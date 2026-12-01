@@ -607,8 +607,11 @@ describe("G23 Items A & C + R1 guards: ThreadFrame, FleetSidebar, SideChat gutte
     expect(fleetScreenSrc).not.toMatch(/<nav aria-label="Machines"[^>]*width:\s*256/);
 
     // DECISIONS 2143e084920: no left-rail Search icon, sole RailAccountMenu pinned to rail bottom on every screen.
+    // Compact Option 1 redesign: RailAccountMenu no longer dumps all 14 LIVE_SETTINGS_SECTIONS in the popover.
     const appSrc = fs.readFileSync(path.join(srcRoot, "App.tsx"), "utf8");
     expect(appSrc).not.toContain("P.RailSearch");
+    expect(appSrc).not.toContain("LIVE_SETTINGS_SECTIONS");
+    expect(appSrc).toContain("settingsPath={ui.settingsPath ?? SETTINGS_GENERAL_PATH}");
     expect(appSrc).toContain("flexGrow: 0");
     expect(appSrc).toContain("flexShrink: 1");
     // R3 P2: V1CommandPalette.onToggleRightPanel routes via toggleBotRightPanel & narrow overlay closes on mode switch / Cmd+W.

@@ -10,7 +10,7 @@ mkdirSync(out, { recursive: true });
 
 async function openAbout(page: Page) {
   await page.getByRole("button", { name: "Account and settings" }).click();
-  await page.getByRole("menuitem", { name: "General", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
   await page.locator("[data-settings-nav]").getByRole("button", { name: "About" }).click();
   await expect(page.locator('[data-settings-page="about"]')).toBeVisible();
 }

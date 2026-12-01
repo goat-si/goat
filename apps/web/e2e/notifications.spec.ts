@@ -58,7 +58,7 @@ async function chooseInSettings(page: Page, trigger: string, option: string) {
 test("a thread that finishes while the person looks at another app notifies, and the click opens it (results on)", async ({ page }) => {
   await open(page);
   await page.getByRole("button", { name: "Account and settings" }).click();
-  await page.getByRole("menuitem", { name: "General", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
   await page.locator("[data-settings-nav]").getByRole("button", { name: "Notifications" }).click();
   await expect(page.locator('[data-settings-page="notifications"]')).toBeVisible();
   await chooseInSettings(page, "Thread notifications", "Notifications only");
@@ -95,7 +95,7 @@ test("out of the box only what needs you notifies, as a banner; the thread on sc
 test("with permission not given yet, Settings offers Allow notifications for the default banners, then banners show", async ({ page }) => {
   await open(page, "default");
   await page.getByRole("button", { name: "Account and settings" }).click();
-  await page.getByRole("menuitem", { name: "General", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
   await page.locator("[data-settings-nav]").getByRole("button", { name: "Notifications" }).click();
   await lookAway(page);
   await card(page, "t-copy", { status: "needs_you", openAsks: 1, needsYou: { kind: "approval", summary: "Run it?" } });
@@ -113,7 +113,7 @@ test("with permission not given yet, Settings offers Allow notifications for the
 test("the Allow notifications row follows a permission granted elsewhere when the window comes back", async ({ page }) => {
   await open(page, "default");
   await page.getByRole("button", { name: "Account and settings" }).click();
-  await page.getByRole("menuitem", { name: "General", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
   await page.locator("[data-settings-nav]").getByRole("button", { name: "Notifications" }).click();
   await expect(page.getByRole("button", { name: "Allow notifications", exact: true })).toBeVisible();
   // Granted in system settings while the app was in the background.

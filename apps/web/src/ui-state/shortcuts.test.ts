@@ -780,4 +780,107 @@ describe("W8-4 GOAT 1 daily shortcut parity & custom keybindings dispatch", () =
     expect(dispatchDailyShortcut(dispatchableEvent("w", { metaKey: true, code: "KeyW" }), botOverlayDeps)).toBe(true);
     expect(closeRightPanelOverlay).toHaveBeenCalledTimes(1);
   });
+
+  it("resolves and dispatches Cmd+, (macOS) and Ctrl+, (Linux/Windows) to open Settings with guards", () => {
+    const macContext = macCtx({ platform: "MacIntel" });
+    const linuxContext = macCtx({ platform: "Linux x86_64" });
+
+    // Both lookup-backed and fallback resolution support Cmd+, / Ctrl+,.
+    expect(resolveDailyShortcut(keyEvent(",", { metaKey: true, code: "Comma" }), macContext)).toEqual({
+      type: "open_settings",
+    });
+    expect(
+      resolveDailyShortcut(
+        keyEvent(",", { metaKey: true, code: "Comma" }),
+        macContext,
+        liveDailyShortcutLookup,
+      ),
+    ).toEqual({ type: "open_settings" });
+    expect(
+      resolveDailyShortcut(
+        keyEvent(",", { ctrlKey: true, code: "Comma" }),
+        linuxContext,
+        liveDailyShortcutLookup,
+      ),
+    ).toEqual({ type: "open_settings" });
+
+    // Guarded in overlay, terminal, keybinding capture, and IME composition.
+    expect(
+      resolveDailyShortcut(
+        keyEvent(",", { metaKey: true, code: "Comma" }),
+        macCtx({ hasOverlay: true }),
+        liveDailyShortcutLookup,
+      ),
+    ).toBeNull();
+    expect(
+      resolveDailyShortcut(
+        keyEvent(",", { metaKey: true, code: "Comma" }),
+        macCtx({ inTerminal: true }),
+        liveDailyShortcutLookup,
+      ),
+    ).toBeNull();
+    expect(
+      resolveDailyShortcut(
+        keyEvent(",", { metaKey: true, code: "Comma" }),
+        macCtx({ inKeybindingCapture: true }),
+        liveDailyShortcutLookup,
+      ),
+    ).toBeNull();
+    expect(
+      resolveDailyShortcut(
+        keyEvent(",", { metaKey: true, code: "Comma", isComposing: true }),
+        macContext,
+        liveDailyShortcutLookup,
+      ),
+    ).toBeNull();
+
+    // Dispatch opens /settings/general by default and preserves last settingsPath when present.
+    const patches: Array<Partial<UiState>> = [];
+    const depsBase = {
+      state: {
+        ui: { ...DEFAULT_UI, mode: "threads" as const },
+        rows: [],
+        main: null,
+        bot: null,
+        cards: {},
+        projects: [],
+      },
+      client: { command: vi.fn(async () => ({ ok: true as const, value: undefined })) } as never,
+      setUi: (patch: Partial<UiState> | ((prev: UiState) => Partial<UiState>)) => {
+        patches.push(typeof patch === "function" ? patch(DEFAULT_UI) : patch);
+      },
+      toggleSidebar: vi.fn(),
+      lookup: liveDailyShortcutLookup,
+      doc: document,
+      platform: "MacIntel",
+      confirmDialogActive: false,
+    };
+
+    const macEvt = dispatchableEvent(",", { metaKey: true, code: "Comma" });
+    expect(dispatchDailyShortcut(macEvt, depsBase)).toBe(true);
+    expect(macEvt.prevented()).toBe(true);
+    expect(patches.at(-1)).toEqual({
+      mode: "settings",
+      settingsPath: "/settings/general",
+      settingsSearch: {},
+    });
+
+    const linuxEvt = dispatchableEvent(",", { ctrlKey: true, code: "Comma" });
+    expect(
+      dispatchDailyShortcut(linuxEvt, {
+        ...depsBase,
+        platform: "Linux x86_64",
+        state: {
+          ...depsBase.state,
+          ui: { ...DEFAULT_UI, mode: "bots", settingsPath: "/settings/appearance" },
+        },
+      }),
+    ).toBe(true);
+    expect(linuxEvt.prevented()).toBe(true);
+    expect(patches.at(-1)).toEqual({
+      mode: "settings",
+      settingsPath: "/settings/appearance",
+      settingsSearch: {},
+    });
+  });
 });

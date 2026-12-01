@@ -54,8 +54,20 @@ export declare const GoatWordmark: ComponentType<SVGProps<SVGSVGElement>>;
 export declare const ProjectAvatar: ComponentType<{ name: string; className?: string }>;
 /** Prepares the thread list's v1 shells for these cards ahead of its next draw (a hidden window does not render). */
 export declare function prepareThreadShells(cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>, all?: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>): void;
-/** The rail's account avatar (where the settings gear was) with its menu: Settings sections and the build line. */
-export declare const RailAccountMenu: ComponentType<{ sections: ReadonlyArray<{ readonly path: string; readonly label: string }>; active: boolean; build: string | null; onOpen: (path: string) => void }>;
+/** Optional identity block shown at the top of the compact rail account popover. */
+export interface RailAccountIdentity {
+  readonly name: string;
+  readonly subtitle?: string | undefined;
+}
+/** The rail's bottom-left account avatar with its compact popover: identity header, Settings, Keyboard shortcuts, Theme picker, and clickable build line (About). */
+export declare const RailAccountMenu: ComponentType<{
+  readonly active: boolean;
+  readonly build: string | null;
+  readonly settingsPath?: string | undefined;
+  readonly identity?: RailAccountIdentity | null | undefined;
+  readonly platform?: string | undefined;
+  readonly onOpen: (path: string) => void;
+}>;
 /** Gap G11: the open thread's header breadcrumb (v1 ChatHeader.tsx:330-372, :421): the project middle-truncates within
  * half the row, the title takes the rest and ellipsizes before the window controls. */
 export declare const ThreadHeaderBreadcrumb: ComponentType<{ project: string; title: string; parent?: { threadId: string; title: string } | null; onOpenThread?: (id: string) => void }>;

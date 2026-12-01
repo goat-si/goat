@@ -32,7 +32,7 @@ import { ThreadMode } from "./threads/ThreadMode.tsx";
 import { WorkerPanel } from "./bot-home/WorkerPanel.tsx";
 import { SETTINGS_ARCHIVED_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_INTEGRATIONS_PATH, SETTINGS_PROVIDERS_PATH, SETTINGS_PROJECTS_PATH } from "./settings/SettingsMode.tsx";
 import { ProjectsSettingsMain } from "./settings/ProjectsSettingsPage.tsx";
-import { SETTINGS_GROUPS, SettingsNav, settingsSection } from "./settings/SettingsNav.tsx";
+import { SettingsNav, settingsSection } from "./settings/SettingsNav.tsx";
 import { PlannedSettingsPage } from "./settings/PlannedSettingsPage.tsx";
 import { AppearanceSettingsMain, SETTINGS_APPEARANCE_PATH } from "./settings/AppearanceSettingsPage.tsx";
 import { DeveloperSettingsMain, SETTINGS_DEVELOPER_PATH } from "./settings/DeveloperSettingsPage.tsx";
@@ -486,9 +486,9 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
       }
       bottom={
         <RailAccountMenu
-          sections={LIVE_SETTINGS_SECTIONS.filter((section) => section.path !== SETTINGS_PERMISSIONS_PATH || permissionsAvailable())}
           active={ui.mode === "settings"}
           build={build ? `${build.commit.slice(0, 7)}${build.dirty ? "+" : ""} · ${build.branch}` : demo ? "Demo" : null}
+          settingsPath={ui.settingsPath ?? SETTINGS_GENERAL_PATH}
           onOpen={(path) => setUi({ mode: "settings", settingsPath: path, settingsSearch: {} })}
         />
       }
@@ -855,9 +855,6 @@ function BotSidebar({ rows, ui, setUi, onNewBot, onOpenPalette, onSelectBot }: {
     </P.Sidebar>
   );
 }
-
-/** The rail avatar menu's Settings sections: every live one, in the Settings nav order. */
-const LIVE_SETTINGS_SECTIONS = SETTINGS_GROUPS.flatMap((group) => group.sections).filter((section) => section.live);
 
 // ---------------------------------------------------------------- chat
 

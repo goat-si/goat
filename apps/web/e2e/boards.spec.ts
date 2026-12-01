@@ -1514,7 +1514,7 @@ test("the row menu is v1's thread menu: settle flips to un-settle, archive leave
   await expect.poll(() => received(page, "archive_thread")).toEqual([expect.objectContaining({ threadId: "t-copy", archived: true })]);
   await expect(page.locator('[data-sidebar-row="goat2-local:t-copy"]')).toHaveCount(0);
   await page.getByRole("button", { name: "Account and settings" }).click();
-  await page.getByRole("menuitem", { name: "General", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
   await page.locator("[data-settings-nav]").getByRole("button", { name: "Archived threads" }).click();
   const archived = page.locator('[data-archived-thread="t-copy"]');
   await expect(archived).toContainText("Update onboarding copy");
@@ -1832,25 +1832,33 @@ test("an answer's single tildes stay literal, ~~double~~ still strikes, in the t
   await expect(bot.locator("del")).toHaveCount(0);
 });
 
-test("the rail's account avatar replaces the settings gear: its menu opens each live Settings section and shows the build (owner 2026-11-30)", async ({ page }) => {
+test("the rail's account avatar replaces the settings gear: its compact popover opens Settings, Keyboard shortcuts, switches Theme live, and opens About via the build row", async ({ page }) => {
   await open(page, "2R-1");
   const avatar = page.getByRole("button", { name: "Account and settings" });
   await expect(avatar).toBeVisible();
   await expect(page.getByRole("button", { name: "Settings", exact: true })).toHaveCount(0);
   await avatar.click();
-  await expect(page.getByRole("menuitem", { name: "General", exact: true })).toBeVisible();
-  const items = await page.getByRole("menuitem").allTextContents();
-  expect(items).toEqual(["General", "Notifications", "Providers", "Bots", "Machines", "Projects", "Archived threads", "Demo"]);
-  await expect(page.getByRole("menuitem", { name: "Demo" })).toHaveAttribute("aria-disabled", "true");
-  await page.getByRole("menuitem", { name: "Notifications", exact: true }).click();
-  await expect(page.locator('[data-settings-page="notifications"]')).toBeVisible();
+  await expect(page.locator("[data-rail-account-header]")).toContainText("Local mode");
+  await expect(page.getByRole("menuitem", { name: "Settings", exact: true })).toBeVisible();
+  await expect(page.getByRole("menuitem")).toHaveCount(3);
+  await expect(page.getByRole("menuitemradio")).toHaveCount(3);
+
+  // Live theme switcher toggles html.dark without closing the popover.
+  await page.getByRole("menuitemradio", { name: "Dark" }).click();
+  await expect(page.locator("html")).toHaveClass(/\bdark\b/);
+  await expect(page.getByRole("menu")).toBeVisible();
+  await page.getByRole("menuitemradio", { name: "Light" }).click();
+  await expect(page.locator("html")).not.toHaveClass(/\bdark\b/);
+  await page.getByRole("menuitemradio", { name: "System" }).click();
+
+  // Build row is clickable (not disabled) and opens Settings › About.
+  const buildRow = page.locator("[data-rail-account-build]");
+  await expect(buildRow).toContainText("Demo");
+  await expect(buildRow).not.toHaveAttribute("aria-disabled", "true");
+  await buildRow.click();
+  await expect(page.locator('[data-settings-page="about"]')).toBeVisible();
   await expect(avatar).toHaveAttribute("aria-current", "page");
-  // Every section opens its own page: the Settings nav marks it current.
-  for (const label of ["General", "Notifications", "Providers", "Bots", "Machines", "Projects", "Archived threads"]) {
-    await avatar.click();
-    await page.getByRole("menuitem", { name: label, exact: true }).click();
-    await expect(page.locator("[data-settings-nav]").getByRole("button", { name: label, exact: true })).toHaveAttribute("aria-current", "page");
-  }
+
   // Keyboard: Enter opens the menu, arrows move, Escape closes it and focus goes back to the avatar; Enter on an item opens it.
   await avatar.focus();
   await page.keyboard.press("Enter");
@@ -1861,11 +1869,11 @@ test("the rail's account avatar replaces the settings gear: its menu opens each 
   await page.keyboard.press("Enter");
   await expect(page.getByRole("menu")).toBeVisible();
   // Opened from the keyboard, the menu focuses its first item (wait for it: a busy machine can be slower than the keys).
-  await expect(page.getByRole("menuitem", { name: "General", exact: true })).toBeFocused();
+  await expect(page.getByRole("menuitem", { name: "Settings", exact: true })).toBeFocused();
   await page.keyboard.press("ArrowDown");
-  await expect(page.getByRole("menuitem", { name: "Notifications", exact: true })).toBeFocused();
+  await expect(page.getByRole("menuitem", { name: "Keyboard shortcuts", exact: true })).toBeFocused();
   await page.keyboard.press("Enter");
-  await expect(page.locator("[data-settings-nav]").getByRole("button", { name: "Notifications", exact: true })).toHaveAttribute("aria-current", "page");
+  await expect(page.locator("[data-settings-nav]").getByRole("button", { name: "Shortcuts", exact: true })).toHaveAttribute("aria-current", "page");
 });
 
 test("Priority lists 50 rows and pages the rest with Show 50 more; its header counts them all (mesh-30, GOAT 2 difference)", async ({ page }) => {

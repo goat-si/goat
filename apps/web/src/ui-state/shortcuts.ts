@@ -17,7 +17,8 @@ export type DailyShortcutAction =
   | { readonly type: "toggle_pin_thread" }
   | { readonly type: "toggle_settle_thread" }
   | { readonly type: "copy_thread_reference" }
-  | { readonly type: "open_favorite_editor" };
+  | { readonly type: "open_favorite_editor" }
+  | { readonly type: "open_settings" };
 
 export interface ShortcutKeyEventLike {
   readonly key: string;
@@ -165,6 +166,11 @@ export function resolveDailyShortcut(
     ) {
       return { type: "toggle_right_panel" };
     }
+    // Cmd+, (macOS) / Ctrl+, (Windows/Linux) -> open Settings (matches RailAccountMenu shortcut hint).
+    if (mod && !event.shiftKey && !event.altKey && (key === "," || event.code === "Comma")) {
+      if (ctx.hasOverlay || ctx.inTerminal) return null;
+      return { type: "open_settings" };
+    }
     return null;
   }
 
@@ -252,6 +258,12 @@ export function resolveDailyShortcut(
   if (key === "w" || event.code === "KeyW") {
     if (ctx.hasOverlay) return null;
     return { type: "close_active" };
+  }
+
+  // Cmd+, (macOS) / Ctrl+, (Windows/Linux) -> open Settings (guarded while overlay or terminal is focused).
+  if (key === "," || event.code === "Comma") {
+    if (ctx.hasOverlay) return null;
+    return { type: "open_settings" };
   }
 
   return null;

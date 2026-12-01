@@ -17,6 +17,7 @@ import {
 } from "@v1/surfaces";
 import type { HostClient } from "../host/client.ts";
 import type { BotRowData } from "../host/store.ts";
+import { SETTINGS_GENERAL_PATH } from "../settings/SettingsMode.tsx";
 import {
   readDomShortcutContext,
   resolveAdjacentThreadId,
@@ -292,6 +293,15 @@ export function dispatchDailyShortcut(
       void (deps.openFavoriteEditor ?? openPathInFavoriteEditor)(target.cwd, target.projectRoot);
       return true;
     }
+
+    case "open_settings":
+      event.preventDefault();
+      deps.setUi({
+        mode: "settings",
+        settingsPath: cur.ui.settingsPath ?? SETTINGS_GENERAL_PATH,
+        settingsSearch: {},
+      });
+      return true;
 
     case "jump_slot": {
       // In Threads mode with visible thread rows, Cmd+1..9 jumps to the Nth thread (v1 THREAD_JUMP_KEYBINDING_COMMANDS).
