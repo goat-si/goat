@@ -1,0 +1,374 @@
+// GOAT 2 Forge client port (P3-G / S12 Web UI half).
+// Bound 1:1 to generated `@goat2/contracts-rs` frames and result types:
+//   - `host_status.forge === true` capability gate (PART1.md rule 6: no lying controls)
+//   - `git_status` -> `CommandValue.gitStatus` (`GitStatusResult`)
+//   - `git_run_action` -> `CommandValue.gitAction` (`GitActionResult`)
+//   - `thread_pull_request` -> `CommandValue.threadPullRequest` (`ThreadPullRequestStatus`)
+//   - `pull_request_get` -> `CommandValue.pullRequest` + `CommandValue.pullRequestDetail`
+//   - `subscribe_pull_request` -> `HostFrame` `pull_request_changed` (`PullRequestDetail`)
+//   - `forge_providers` -> `CommandValue.forgeProviders` (`ForgeProviderStatus[]`)
+// Slice 2 operations not yet served by Host Slice 1 (`git_pull`, `pr_list`, `pr_action`) are
+// excluded from the transport so zero unknown frames can ever be sent.
+// Cache TTLs follow v1 PullRequestService.ts:159-173 @ 916b5ccc1b2 (detail 60s / merged 10m,
+// thread PR / checks 15s), with in-flight coalescing and invalidation on git push/PR actions
+// or `pull_request_changed` frames.
+import { useSyncExternalStore } from "react";
+import type {
+  ForgeProviderStatus,
+  GitActionResult,
+  GitStackedAction,
+  GitStatusResult,
+  PullRequestDetail,
+  PullRequestRef,
+  PullRequestSummary,
+  ThreadId,
+  ThreadPullRequestStatus,
+} from "@goat2/contracts-rs";
+import type { HostClient } from "../../../../host/client.ts";
+import type { CommandBody } from "../../../../host/wire.ts";
+
+export type {
+  ForgeProviderStatus,
+  GitActionResult,
+  GitStackedAction,
+  GitStatusResult,
+  PullRequestDetail,
+  PullRequestRef,
+  PullRequestSummary,
+  ThreadPullRequestStatus,
+};
+
+export const PR_DETAIL_CACHE_TTL_MS = 60_000;
+export const PR_MERGED_DETAIL_CACHE_TTL_MS = 10 * 60_000;
+export const PR_CHECKS_CACHE_TTL_MS = 15_000;
+
+export type ForgeGitStatusInput = Omit<CommandBody<"git_status">, "type">;
+export type ForgeGitActionInput = Omit<CommandBody<"git_run_action">, "type">;
+export type ForgeThreadPrInput = Omit<CommandBody<"thread_pull_request">, "type">;
+export type ForgePullRequestGetInput = Omit<CommandBody<"pull_request_get">, "type">;
+
+export interface ForgePullRequestGetResult {
+  readonly summary: PullRequestSummary;
+  readonly detail?: PullRequestDetail;
+}
+
+export interface ForgePullRequestSubscribeInput {
+  readonly cwd: string;
+  readonly pullRequest: PullRequestRef;
+  readonly threadId?: ThreadId;
+}
+
+export interface ForgePort {
+  /** True only when the host has advertised `host_status.forge === true`. */
+  isEnabled(): boolean;
+  /** Subscribe to capability changes or cache invalidations (git action / `pull_request_changed`). */
+  subscribe(listener: () => void): () => void;
+  /** Monotonic version counter bumped on capability changes and PR updates. */
+  getVersion(): number;
+  getGitStatus(input: ForgeGitStatusInput): Promise<GitStatusResult>;
+  runGitAction(input: ForgeGitActionInput): Promise<GitActionResult>;
+  getThreadPullRequest(input: ForgeThreadPrInput): Promise<ThreadPullRequestStatus>;
+  getPullRequest(input: ForgePullRequestGetInput): Promise<ForgePullRequestGetResult>;
+  subscribePullRequest(
+    input: ForgePullRequestSubscribeInput,
+    cb: (detail: PullRequestDetail) => void,
+  ): () => void;
+  listProviders?(cwd?: string): Promise<ReadonlyArray<ForgeProviderStatus>>;
+}
+
+export function pullRequestKey(ref: PullRequestRef): string {
+  return `${ref.host.toLowerCase()}/${ref.repository.toLowerCase()}#${ref.number}`;
+}
+
+export function summaryToRef(summary: PullRequestSummary): PullRequestRef {
+  return { host: summary.host, repository: summary.repository, number: summary.number };
+}
+
+interface CacheEntry<T> {
+  readonly value: T;
+  readonly expiresAt: number;
+}
+
+function unavailableError(): Error {
+  return new Error("Forge integration is not enabled on this host.");
+}
+
+/** Host-backed ForgePort bound 1:1 to typed `HostClient` commands and `subscribe_pull_request`. */
+export function createHostForgePort(client: HostClient): ForgePort {
+  let enabled = false;
+  let version = 0;
+  const listeners = new Set<() => void>();
+  const threadCache = new Map<string, CacheEntry<ThreadPullRequestStatus>>();
+  const prCache = new Map<string, CacheEntry<ForgePullRequestGetResult>>();
+  const inflight = new Map<string, Promise<unknown>>();
+  let stopCapability: (() => void) | null = null;
+
+  const notify = () => {
+    version += 1;
+    for (const listener of listeners) listener();
+  };
+
+  const startWatching = () => {
+    if (stopCapability !== null) return;
+    stopCapability = client.watchForgeCapability((flag) => {
+      const next = flag === true;
+      if (next !== enabled) {
+        enabled = next;
+        if (!next) {
+          threadCache.clear();
+          prCache.clear();
+        }
+        notify();
+      }
+    });
+  };
+
+  const stopWatching = () => {
+    stopCapability?.();
+    stopCapability = null;
+    enabled = false;
+    threadCache.clear();
+    prCache.clear();
+  };
+
+  async function coalesced<T>(flightKey: string, run: () => Promise<T>): Promise<T> {
+    const existing = inflight.get(flightKey);
+    if (existing !== undefined) return existing as Promise<T>;
+    const promise = run().finally(() => {
+      if (inflight.get(flightKey) === promise) inflight.delete(flightKey);
+    });
+    inflight.set(flightKey, promise);
+    return promise;
+  }
+
+  function cachePrDetail(detail: PullRequestDetail, threadId?: ThreadId) {
+    const key = pullRequestKey(summaryToRef(detail.summary));
+    const ttl =
+      detail.summary.state === "merged" ? PR_MERGED_DETAIL_CACHE_TTL_MS : PR_DETAIL_CACHE_TTL_MS;
+    prCache.set(key, {
+      value: { summary: detail.summary, detail },
+      expiresAt: Date.now() + ttl,
+    });
+    if (threadId !== undefined) {
+      threadCache.set(threadId, {
+        value: { pullRequest: detail.summary, detail },
+        expiresAt: Date.now() + PR_CHECKS_CACHE_TTL_MS,
+      });
+    }
+  }
+
+  return {
+    isEnabled: () => enabled,
+    getVersion: () => version,
+    subscribe(listener) {
+      listeners.add(listener);
+      if (listeners.size === 1) startWatching();
+      return () => {
+        listeners.delete(listener);
+        if (listeners.size === 0) stopWatching();
+      };
+    },
+    async getGitStatus(input) {
+      if (!enabled) throw unavailableError();
+      const key = `git_status:${input.cwd}:${input.threadId ?? ""}:${input.includePr ? "1" : "0"}`;
+      return coalesced(key, async () => {
+        const result = await client.gitStatus(input);
+        if (!result.ok) {
+          throw new Error(result.error?.message ?? "Could not load Git status.");
+        }
+        const status = result.value?.gitStatus;
+        if (!status) {
+          throw new Error("Invalid git_status response from host.");
+        }
+        return status;
+      });
+    },
+    async runGitAction(input) {
+      if (!enabled) throw unavailableError();
+      const result = await client.gitRunAction(input);
+      if (!result.ok) {
+        throw new Error(result.error?.message ?? "Git action failed.");
+      }
+      const gitAction = result.value?.gitAction;
+      if (!gitAction) {
+        throw new Error("Invalid git_run_action response from host.");
+      }
+      if (input.action !== "commit") {
+        if (input.threadId !== undefined) threadCache.delete(input.threadId);
+        else threadCache.clear();
+        if (gitAction.pr.summary) {
+          prCache.delete(pullRequestKey(summaryToRef(gitAction.pr.summary)));
+        }
+        notify();
+      }
+      return gitAction;
+    },
+    async getThreadPullRequest(input) {
+      if (!enabled) return { pullRequest: null };
+      const now = Date.now();
+      const cached = threadCache.get(input.threadId);
+      if (!input.refresh && cached && cached.expiresAt > now) {
+        return cached.value;
+      }
+      const flightKey = `thread_pull_request:${input.threadId}:${input.refresh ? "1" : "0"}`;
+      return coalesced(flightKey, async () => {
+        const result = await client.threadPullRequest(input);
+        if (!result.ok) {
+          throw new Error(result.error?.message ?? "Could not load thread pull request.");
+        }
+        const status: ThreadPullRequestStatus = result.value?.threadPullRequest ?? {
+          pullRequest: null,
+        };
+        threadCache.set(input.threadId, {
+          value: status,
+          expiresAt: Date.now() + PR_CHECKS_CACHE_TTL_MS,
+        });
+        if (status.detail) {
+          cachePrDetail(status.detail);
+        }
+        return status;
+      });
+    },
+    async getPullRequest(input) {
+      if (!enabled) throw unavailableError();
+      const key = pullRequestKey(input.pullRequest);
+      const now = Date.now();
+      const cached = prCache.get(key);
+      if (
+        !input.refresh &&
+        cached &&
+        cached.expiresAt > now &&
+        (!input.includeDetail || cached.value.detail !== undefined)
+      ) {
+        return cached.value;
+      }
+      const flightKey = `pull_request_get:${key}:${input.includeDetail ? "1" : "0"}:${input.refresh ? "1" : "0"}`;
+      return coalesced(flightKey, async () => {
+        const result = await client.pullRequestGet(input);
+        if (!result.ok) {
+          throw new Error(result.error?.message ?? "Could not load pull request.");
+        }
+        const detail = result.value?.pullRequestDetail;
+        const summary = result.value?.pullRequest ?? detail?.summary;
+        if (!summary) {
+          throw new Error("Invalid pull_request_get response from host.");
+        }
+        const answer: ForgePullRequestGetResult = {
+          summary,
+          ...(detail !== undefined ? { detail } : {}),
+        };
+        const ttl =
+          summary.state === "merged" ? PR_MERGED_DETAIL_CACHE_TTL_MS : PR_DETAIL_CACHE_TTL_MS;
+        prCache.set(key, { value: answer, expiresAt: Date.now() + ttl });
+        return answer;
+      });
+    },
+    subscribePullRequest(input, cb) {
+      if (!enabled) return () => {};
+      return client.subscribePullRequest(input, (detail) => {
+        cachePrDetail(detail, input.threadId);
+        cb(detail);
+        notify();
+      });
+    },
+    async listProviders(cwd) {
+      if (!enabled) return [];
+      const result = await client.forgeProviders(cwd ? { cwd } : {});
+      if (!result.ok) {
+        throw new Error(result.error?.message ?? "Could not load forge providers.");
+      }
+      return result.value?.forgeProviders ?? [];
+    },
+  };
+}
+
+const DISABLED_PORT: ForgePort = {
+  isEnabled: () => false,
+  getVersion: () => 0,
+  subscribe: () => () => {},
+  getGitStatus: async () => { throw unavailableError(); },
+  runGitAction: async () => { throw unavailableError(); },
+  getThreadPullRequest: async () => ({ pullRequest: null }),
+  getPullRequest: async () => { throw unavailableError(); },
+  subscribePullRequest: () => () => {},
+  listProviders: async () => [],
+};
+
+const hostPorts = new WeakMap<HostClient, ForgePort>();
+const hostSubscribers = new WeakMap<HostClient, (onStoreChange: () => void) => () => void>();
+let overridePort: ForgePort | null = null;
+let overrideEpoch = 0;
+const overrideListeners = new Set<() => void>();
+
+/** Installs a custom ForgePort (for tests or preview harnesses); pass null to restore host binding. */
+export function installForgePort(port: ForgePort | null): void {
+  overridePort = port;
+  overrideEpoch += 1;
+  for (const listener of overrideListeners) listener();
+}
+
+function resolvePort(client: HostClient | null): ForgePort {
+  if (overridePort !== null) return overridePort;
+  if (client === null) return DISABLED_PORT;
+  const existing = hostPorts.get(client);
+  if (existing !== undefined) return existing;
+  const created = createHostForgePort(client);
+  hostPorts.set(client, created);
+  return created;
+}
+
+function subscribeToResolvedPort(client: HostClient | null, onStoreChange: () => void): () => void {
+  let activeUnsub = resolvePort(client).subscribe(onStoreChange);
+  const onOverride = () => {
+    activeUnsub();
+    activeUnsub = resolvePort(client).subscribe(onStoreChange);
+    onStoreChange();
+  };
+  overrideListeners.add(onOverride);
+  return () => {
+    overrideListeners.delete(onOverride);
+    activeUnsub();
+  };
+}
+
+function subscribeNullClient(onStoreChange: () => void): () => void {
+  return subscribeToResolvedPort(null, onStoreChange);
+}
+
+/** Stable per-client subscribe callback for useSyncExternalStore (avoids re-subscribing on every render). */
+function subscriberForClient(client: HostClient | null): (onStoreChange: () => void) => () => void {
+  if (client === null) return subscribeNullClient;
+  const existing = hostSubscribers.get(client);
+  if (existing !== undefined) return existing;
+  const subscribe = (onStoreChange: () => void) => subscribeToResolvedPort(client, onStoreChange);
+  hostSubscribers.set(client, subscribe);
+  return subscribe;
+}
+
+/** Reactive boolean: true only when forge capability is advertised by the host (or installed override). */
+export function useForgeCapability(client: HostClient | null): boolean {
+  return useSyncExternalStore(
+    subscriberForClient(client),
+    () => resolvePort(client).isEnabled(),
+    () => false,
+  );
+}
+
+/** Reactive ForgePort handle and monotonic version (re-renders on capability or `pull_request_changed` updates). */
+export function useForgePort(client: HostClient | null): {
+  readonly port: ForgePort;
+  readonly enabled: boolean;
+  readonly version: number;
+} {
+  const snapshot = useSyncExternalStore(
+    subscriberForClient(client),
+    () => {
+      const port = resolvePort(client);
+      return `${overrideEpoch}:${port.isEnabled() ? 1 : 0}:${port.getVersion()}`;
+    },
+    () => "0:0:0",
+  );
+  const port = resolvePort(client);
+  const numericVersion = Number(snapshot.split(":")[2] ?? "0");
+  return { port, enabled: port.isEnabled(), version: numericVersion };
+}

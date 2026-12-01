@@ -1,0 +1,423 @@
+// GOAT 2 seam (P3-G / S12): Right panel `Pull Request` detail tab (`surface.kind === "pull-request"`).
+// Lifted from GOAT 1 `apps/web/src/components/pullRequest/PullRequestDetailPanel.tsx`,
+// `PullRequestDetailActions.tsx`, and `PullRequestSummaryTab.tsx` @ 916b5ccc1b2, bound 1:1 to
+// `@goat2/contracts-rs` `pull_request_get` and live `subscribe_pull_request` / `pull_request_changed`.
+// Implements the 4 PRD tabs (Summary / Guide / Timeline / Code). Dock-gated Merge/Close (`pr_action`)
+// lands in Forge Slice 2 and stays honestly disabled here so zero unknown frames are ever sent.
+import { useEffect, useRef, useState } from "react";
+import type {
+  PullRequestDetail,
+  PullRequestDetailTab,
+  PullRequestRef,
+} from "@goat2/contracts-rs";
+import {
+  ArrowLeftIcon,
+  ExternalLinkIcon,
+  FileDiffIcon,
+  GitMergeIcon,
+  RefreshCwIcon,
+} from "../../../components/solar";
+import { Badge } from "../../../components/ui/badge";
+import { Button } from "../../../components/ui/button";
+import { ScrollArea } from "../../../components/ui/scroll-area";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
+import { cn } from "../../../lib/utils";
+import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
+import { pullRequestKey, summaryToRef, useForgePort } from "./forgePort.ts";
+import {
+  deriveChecksState,
+  formatShortRelativeTime,
+  PullRequestChecksList,
+  pullRequestChecksStatePresentation,
+  PullRequestConflictGlyph,
+  PullRequestDiffStat,
+  PullRequestReviewDecisionGlyph,
+  resolvePrStatePresentation,
+  summarizePullRequestChecks,
+} from "./pullRequestPresentation.tsx";
+
+export interface V1PullRequestDetailSurfaceProps {
+  readonly threadId: string | null;
+  readonly cwd: string | null;
+  readonly reference: PullRequestRef;
+  readonly detailTab: PullRequestDetailTab;
+  readonly visible: boolean;
+  readonly onChangeDetailTab: (tab: PullRequestDetailTab) => void;
+  readonly onBackToList: () => void;
+  readonly onOpenDiffTab?: (() => void) | undefined;
+}
+
+const DETAIL_TABS: ReadonlyArray<{ readonly id: PullRequestDetailTab; readonly label: string }> = [
+  { id: "summary", label: "Summary" },
+  { id: "guide", label: "Guide" },
+  { id: "timeline", label: "Timeline" },
+  { id: "code", label: "Code" },
+];
+
+export function V1PullRequestDetailSurface({
+  threadId,
+  cwd,
+  reference,
+  detailTab,
+  visible,
+  onChangeDetailTab,
+  onBackToList,
+  onOpenDiffTab,
+}: V1PullRequestDetailSurfaceProps) {
+  const client = useOptionalHostClient();
+  const { port, enabled, version } = useForgePort(client);
+  const [detail, setDetail] = useState<PullRequestDetail | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [refreshTick, setRefreshTick] = useState(0);
+  const refKey = pullRequestKey(reference);
+  const lastRefKeyRef = useRef(refKey);
+  const lastForcedRefreshRef = useRef(0);
+
+  // ratchet-allow react-effect-hooks -- clears stale detail on reference change and fetches via pull_request_get only while visible and forge enabled
+  useEffect(() => {
+    const forceRefresh = refreshTick !== lastForcedRefreshRef.current;
+    lastForcedRefreshRef.current = refreshTick;
+    if (lastRefKeyRef.current !== refKey) {
+      lastRefKeyRef.current = refKey;
+      setDetail(null);
+      setError(null);
+    }
+    if (!enabled || !visible) return;
+    if (!cwd) {
+      setError("A workspace folder is required to load pull request details.");
+      setLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    void port
+      .getPullRequest({
+        cwd,
+        pullRequest: reference,
+        includeDetail: true,
+        ...(forceRefresh ? { refresh: true } : {}),
+      })
+      .then((loaded) => {
+        if (cancelled) return;
+        const resolvedDetail: PullRequestDetail = loaded.detail ?? { summary: loaded.summary };
+        if (pullRequestKey(summaryToRef(resolvedDetail.summary)) !== refKey) return;
+        setDetail(resolvedDetail);
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setError(err instanceof Error ? err.message : "Could not load pull request details.");
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    enabled,
+    visible,
+    cwd,
+    refKey,
+    reference.host,
+    reference.repository,
+    reference.number,
+    version,
+    refreshTick,
+    port,
+  ]);
+
+  // ratchet-allow react-effect-hooks -- subscribes to live pull_request_changed frames while detail tab is visible
+  useEffect(() => {
+    if (!enabled || !visible || !cwd) return;
+    return port.subscribePullRequest(
+      {
+        cwd,
+        pullRequest: reference,
+        ...(threadId ? { threadId } : {}),
+      },
+      (nextDetail) => {
+        if (pullRequestKey(summaryToRef(nextDetail.summary)) !== refKey) return;
+        setDetail(nextDetail);
+      },
+    );
+  }, [enabled, visible, cwd, threadId, refKey, reference.host, reference.repository, reference.number, port]);
+
+  const activeDetail =
+    detail !== null && pullRequestKey(summaryToRef(detail.summary)) === refKey ? detail : null;
+  const summary = activeDetail?.summary ?? null;
+  const statePresentation = summary
+    ? resolvePrStatePresentation({ state: summary.state, isDraft: summary.isDraft })
+    : null;
+  const checksState =
+    (activeDetail?.checks ? deriveChecksState(activeDetail.checks) : null) ??
+    summary?.checksState ??
+    null;
+  const checksPresentation = checksState ? pullRequestChecksStatePresentation(checksState) : null;
+
+  return (
+    <div
+      data-right-panel="pull-request"
+      data-pr-number={reference.number}
+      className="flex min-h-0 flex-1 flex-col bg-background text-foreground"
+    >
+      {/* Header */}
+      <div className="space-y-2 border-b border-border/60 px-3 py-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    size="icon-xs"
+                    variant="ghost"
+                    aria-label="Back to pull requests"
+                    onClick={onBackToList}
+                  />
+                }
+              >
+                <ArrowLeftIcon aria-hidden className="size-3.5" />
+              </TooltipTrigger>
+              <TooltipPopup side="bottom">All pull requests</TooltipPopup>
+            </Tooltip>
+            <span className="truncate font-mono text-xs text-muted-foreground">
+              {reference.repository}#{reference.number}
+            </span>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1">
+            {summary ? (
+              <a
+                href={summary.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label={`Open PR #${reference.number} on ${reference.host}`}
+                className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+              >
+                <ExternalLinkIcon aria-hidden className="size-3.5" />
+              </a>
+            ) : null}
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    size="icon-xs"
+                    variant="ghost"
+                    aria-label="Refresh pull request"
+                    disabled={loading}
+                    onClick={() => setRefreshTick((tick) => tick + 1)}
+                  />
+                }
+              >
+                <RefreshCwIcon aria-hidden className={cn("size-3.5", loading && "animate-spin")} />
+              </TooltipTrigger>
+              <TooltipPopup side="bottom">Refresh pull request</TooltipPopup>
+            </Tooltip>
+          </div>
+        </div>
+
+        {summary && statePresentation ? (
+          <>
+            <div className="flex items-start gap-2">
+              <statePresentation.Icon
+                aria-hidden
+                className={cn("mt-0.5 size-4 shrink-0", statePresentation.toneClassName)}
+              />
+              <h3 className="min-w-0 flex-1 font-medium text-sm leading-snug">{summary.title}</h3>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 text-2xs text-muted-foreground">
+              <Badge variant="secondary" size="sm">
+                {statePresentation.label}
+              </Badge>
+              <span className="font-mono">
+                {summary.headBranch} → {summary.baseBranch}
+              </span>
+              {summary.additions !== undefined && summary.deletions !== undefined ? (
+                <PullRequestDiffStat additions={summary.additions} deletions={summary.deletions} />
+              ) : null}
+              {summary.reviewDecision ? (
+                <PullRequestReviewDecisionGlyph decision={summary.reviewDecision} />
+              ) : null}
+              <PullRequestConflictGlyph
+                state={summary.state}
+                isDraft={summary.isDraft}
+                mergeability={summary.mergeability}
+                baseBranch={summary.baseBranch}
+              />
+            </div>
+
+            {/* Slice 1 honest action bar: external link live; dock-gated merge/close planned for Slice 2 */}
+            <div className="flex flex-wrap items-center gap-1.5 pt-1">
+              {summary.state === "open" ? (
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <span className="inline-flex">
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          data-pr-detail-merge-planned=""
+                          disabled
+                        >
+                          <GitMergeIcon aria-hidden className="size-3.5" />
+                          <span>Merge (Slice 2)</span>
+                        </Button>
+                      </span>
+                    }
+                  />
+                  <TooltipPopup side="bottom">
+                    Dock-gated merge and close land in Forge Slice 2. Open on {summary.host} to merge now.
+                  </TooltipPopup>
+                </Tooltip>
+              ) : null}
+              <a
+                href={summary.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex h-6 items-center gap-1 rounded-md border border-border/70 px-2 text-xs text-foreground transition-colors hover:bg-accent/60"
+              >
+                <ExternalLinkIcon aria-hidden className="size-3" />
+                <span>Open on {summary.host}</span>
+              </a>
+            </div>
+          </>
+        ) : null}
+
+        {/* Detail tab strip: Summary / Guide / Timeline / Code (v1 rightPanelStore PullRequestDetailTab) */}
+        <div className="flex items-center gap-1 pt-1" role="tablist" aria-label="Pull request sections">
+          {DETAIL_TABS.map((tab) => {
+            const active = detailTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => onChangeDetailTab(tab.id)}
+                className={cn(
+                  "cursor-pointer rounded-md px-2 py-1 text-xs transition-colors",
+                  active
+                    ? "bg-accent font-medium text-foreground"
+                    : "text-muted-foreground hover:bg-accent/50 hover:text-foreground",
+                )}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Tab Body */}
+      <ScrollArea className="min-h-0 flex-1">
+        <div className="space-y-4 p-3 text-sm">
+          {error ? (
+            <div className="flex flex-col items-center gap-2 py-6 text-center">
+              <p className="text-destructive text-xs">{error}</p>
+              <Button size="xs" variant="outline" onClick={() => setRefreshTick((tick) => tick + 1)}>
+                Retry
+              </Button>
+            </div>
+          ) : loading && !activeDetail ? (
+            <p className="py-8 text-center text-muted-foreground text-xs">Loading pull request…</p>
+          ) : !activeDetail ? (
+            <p className="py-8 text-center text-muted-foreground text-xs">Pull request unavailable.</p>
+          ) : detailTab === "summary" ? (
+            <>
+              <section className="space-y-2 rounded-lg border border-border/60 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h4 className="font-medium text-xs">
+                    {checksPresentation?.label ?? "Checks"}
+                  </h4>
+                  {activeDetail.checks ? (
+                    <span className="text-2xs text-muted-foreground">
+                      {summarizePullRequestChecks(activeDetail.checks)}
+                    </span>
+                  ) : null}
+                </div>
+                <PullRequestChecksList checks={activeDetail.checks ?? []} />
+              </section>
+
+              {activeDetail.reviewers && activeDetail.reviewers.length > 0 ? (
+                <section className="space-y-1.5">
+                  <h4 className="font-medium text-xs text-muted-foreground">Reviewers</h4>
+                  <div className="flex flex-wrap gap-1.5">
+                    {activeDetail.reviewers.map((reviewer) => (
+                      <Badge key={reviewer.login} variant="secondary" size="sm">
+                        @{reviewer.login}
+                      </Badge>
+                    ))}
+                  </div>
+                </section>
+              ) : null}
+
+              <section className="space-y-1.5">
+                <h4 className="font-medium text-xs text-muted-foreground">Description</h4>
+                {activeDetail.body && activeDetail.body.trim().length > 0 ? (
+                  <pre className="whitespace-pre-wrap font-sans text-xs leading-relaxed text-foreground">
+                    {activeDetail.body}
+                  </pre>
+                ) : (
+                  <p className="text-muted-foreground text-xs">No description provided.</p>
+                )}
+              </section>
+            </>
+          ) : detailTab === "guide" ? (
+            <div className="space-y-2 py-4 text-center">
+              <p className="font-medium text-xs text-foreground">Review guide</p>
+              <p className="text-muted-foreground text-xs">
+                No review guide generated for PR #{activeDetail.summary.number} yet.
+              </p>
+            </div>
+          ) : detailTab === "timeline" ? (
+            <div className="space-y-2 text-xs">
+              <div className="rounded-lg border border-border/60 p-2.5">
+                <p className="font-medium text-foreground">
+                  {activeDetail.summary.author ? `@${activeDetail.summary.author.login}` : "Author"} opened #{activeDetail.summary.number}
+                </p>
+                <p className="text-muted-foreground">
+                  {activeDetail.summary.headBranch} → {activeDetail.summary.baseBranch}
+                  {activeDetail.headSha ? ` · ${activeDetail.headSha.slice(0, 7)}` : ""}
+                </p>
+              </div>
+              {activeDetail.summary.updatedAt ? (
+                <div className="rounded-lg border border-border/60 p-2.5 text-muted-foreground">
+                  Last updated {formatShortRelativeTime(activeDetail.summary.updatedAt)}
+                </div>
+              ) : null}
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <div className="flex items-center justify-between rounded-lg border border-border/60 p-3">
+                <div className="space-y-0.5">
+                  <p className="font-medium text-xs">
+                    {activeDetail.summary.changedFiles !== undefined
+                      ? `${activeDetail.summary.changedFiles} changed file(s)`
+                      : "Changed files"}
+                  </p>
+                  <p className="font-mono text-2xs text-muted-foreground">
+                    {activeDetail.summary.headBranch} → {activeDetail.summary.baseBranch}
+                  </p>
+                </div>
+                {activeDetail.summary.additions !== undefined && activeDetail.summary.deletions !== undefined ? (
+                  <PullRequestDiffStat
+                    additions={activeDetail.summary.additions}
+                    deletions={activeDetail.summary.deletions}
+                  />
+                ) : null}
+              </div>
+              {onOpenDiffTab ? (
+                <Button size="xs" variant="outline" onClick={onOpenDiffTab}>
+                  <FileDiffIcon aria-hidden className="size-3.5" />
+                  <span>Open in Changes tab</span>
+                </Button>
+              ) : null}
+            </div>
+          )}
+        </div>
+      </ScrollArea>
+    </div>
+  );
+}

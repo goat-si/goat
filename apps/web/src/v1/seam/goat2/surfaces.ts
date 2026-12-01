@@ -47,7 +47,7 @@ import { StorageSettingsScreen as StorageScreen } from "./StorageSettingsScreen"
 import { V1ThreadTimeline as ThreadTimeline } from "./timeline/V1ThreadTimeline.tsx";
 export { openThreadFindForId } from "./timeline/openThreadFind.ts";
 import { V1ThreadProjectScripts as ThreadProjectScripts, V1ThreadTerminal as ThreadTerminal, useThreadTerminalDrawer as useTerminalDrawer } from "./V1ThreadTerminal.tsx";
-import { closeThreadRightPanelTab as closeRightPanelTab, toggleThreadDiffPanel as toggleDiffPanel, toggleThreadRightPanel as toggleRightPanel, V1ThreadRightPanel as ThreadRightPanel, useThreadRightPanel as useRightPanel } from "./rightPanel/V1ThreadRightPanel.tsx";
+import { closeThreadRightPanelTab as closeRightPanelTab, openThreadPullRequest as openPrTab, openThreadPullRequestsList as openPrListTab, toggleThreadDiffPanel as toggleDiffPanel, toggleThreadRightPanel as toggleRightPanel, V1ThreadRightPanel as ThreadRightPanel, useThreadRightPanel as useRightPanel } from "./rightPanel/V1ThreadRightPanel.tsx";
 import { V1AgentsDetailsSection as AgentsDetailsSection } from "./agents/V1AgentsDetailsSection.tsx";
 import { Goat2BrowserHost as BrowserHost } from "./browser/Goat2BrowserHost.tsx";
 import { useV1RequestDock as useRequestDock } from "./dock/useRequestDock.tsx";
@@ -272,3 +272,10 @@ export { installDiskUsagePort } from "./diskUsage";
 export { V1DiskUsageSection } from "./DiskUsageSection";
 export { DiskPressureNotificationCoordinator as V1DiskPressureNotificationCoordinator } from "../../components/DiskPressureNotificationCoordinator";
 export { V1WorktreeTableSection } from "./WorktreeTableSection";
+
+// P3-G / S12: Forge GitActionsControl, Thread PR chip, and Pull Requests panel tabs.
+export { installForgePort, useForgeCapability } from "./forge/forgePort.ts";
+export { V1GitActionsControl } from "./forge/V1GitActionsControl.tsx";
+export { V1ThreadPrChip } from "./forge/V1ThreadPrChip.tsx";
+export const openThreadPullRequest: typeof Api.openThreadPullRequest = openPrTab;
+export const openThreadPullRequestsList: typeof Api.openThreadPullRequestsList = openPrListTab;

@@ -34,16 +34,29 @@ export async function readComputerUsePermissions(enabled: boolean, command: Comm
   return value as unknown as ComputerUsePermissions;
 }
 
+/** Host capability flags advertised on `host_status` (absent or false keeps split features disabled). */
+export type HostCapabilityField = "computerUsePermissions" | "keepAwakeWhileAgentsWork" | "forge";
+
+type HostCapabilityFrame = {
+  computerUsePermissions?: boolean;
+  keepAwakeWhileAgentsWork?: boolean;
+  forge?: boolean;
+};
+
 /** A shared status subscription owned by its active watchers; reconnects reset the capability. */
 export class HostCapabilityFeed {
-  private watchers = new Map<(enabled: boolean | null) => void, "computerUsePermissions" | "keepAwakeWhileAgentsWork">();
+  private watchers = new Map<(enabled: boolean | null) => void, HostCapabilityField>();
   private subId: string | null = null;
   private open = false;
-  private enabled: Record<"computerUsePermissions" | "keepAwakeWhileAgentsWork", boolean | null> = { computerUsePermissions: null, keepAwakeWhileAgentsWork: null };
+  private enabled: Record<HostCapabilityField, boolean | null> = {
+    computerUsePermissions: null,
+    keepAwakeWhileAgentsWork: null,
+    forge: null,
+  };
   private readonly send: (frame: ClientFrame) => void;
   private readonly nextId: () => string;
   constructor(send: (frame: ClientFrame) => void, nextId: () => string) { this.send = send; this.nextId = nextId; }
-  watch(cb: (enabled: boolean | null) => void, field: "computerUsePermissions" | "keepAwakeWhileAgentsWork" = "computerUsePermissions"): () => void {
+  watch(cb: (enabled: boolean | null) => void, field: HostCapabilityField = "computerUsePermissions"): () => void {
     this.watchers.set(cb, field);
     cb(this.enabled[field]);
     if (this.watchers.size === 1 && this.open) this.subscribe();
@@ -52,7 +65,7 @@ export class HostCapabilityFeed {
       if (this.watchers.size === 0) {
         if (this.subId && this.open) this.send({ type: "unsubscribe", subId: this.subId });
         this.subId = null;
-        this.enabled = { computerUsePermissions: null, keepAwakeWhileAgentsWork: null };
+        this.enabled = { computerUsePermissions: null, keepAwakeWhileAgentsWork: null, forge: null };
       }
     };
   }
@@ -60,13 +73,17 @@ export class HostCapabilityFeed {
   onClosed() { this.open = false; this.subId = null; this.set(null); }
   onFrame(frame: HostFrame): boolean {
     if (!this.subId || !("subId" in frame) || frame.subId !== this.subId) return false;
-    if (frame.type === "host_status") this.set(frame as typeof frame & { computerUsePermissions?: boolean; keepAwakeWhileAgentsWork?: boolean });
+    if (frame.type === "host_status") this.set(frame);
     else if (frame.type === "error") this.set(null);
     return true;
   }
   private subscribe() { this.subId = this.nextId(); this.send({ type: "subscribe_host_status", subId: this.subId }); }
-  private set(value: null | { computerUsePermissions?: boolean; keepAwakeWhileAgentsWork?: boolean }) {
-    this.enabled = { computerUsePermissions: value === null ? null : value.computerUsePermissions === true, keepAwakeWhileAgentsWork: value === null ? null : value.keepAwakeWhileAgentsWork === true };
+  private set(value: null | HostCapabilityFrame) {
+    this.enabled = {
+      computerUsePermissions: value === null ? null : value.computerUsePermissions === true,
+      keepAwakeWhileAgentsWork: value === null ? null : value.keepAwakeWhileAgentsWork === true,
+      forge: value === null ? null : value.forge === true,
+    };
     for (const [cb, field] of this.watchers) cb(this.enabled[field]);
   }
 }

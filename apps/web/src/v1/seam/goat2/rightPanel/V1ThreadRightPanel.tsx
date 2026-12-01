@@ -31,8 +31,9 @@
 //   (terminal/terminalSurfaceClose.ts, v1 useRightPanelSurfaceClose.ts).
 import { scopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environment";
 import { ThreadId, type ScopedThreadRef } from "@goat/contracts";
-import { useEffect, useMemo, useRef, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { PreviewSessionSnapshot } from "@goat/contracts";
+import type { PullRequestSummary } from "@goat2/contracts-rs";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { RightPanelTabs } from "../../../components/RightPanelTabs";
 import { RightPanelSheet } from "../../../components/RightPanelSheet";
@@ -75,6 +76,9 @@ import { useTerminalContextInserter } from "../terminal/terminalContextInsert";
 import { terminalSurfaceCloses } from "../terminal/terminalSurfaceClose";
 import { V1FilesSurface } from "../files/V1FilesSurface";
 import { V1ChangesSurface } from "../changes/V1ChangesSurface";
+import { useForgePort } from "../forge/forgePort";
+import { V1PullRequestsSurface } from "../forge/V1PullRequestsSurface";
+import { V1PullRequestDetailSurface } from "../forge/V1PullRequestDetailSurface";
 
 /** The thread whose panel this is; the new-thread page keeps its own panel (v1 keeps one for its draft thread too). */
 export function rightPanelThreadRef(threadId: string | null): ScopedThreadRef {
@@ -82,8 +86,25 @@ export function rightPanelThreadRef(threadId: string | null): ScopedThreadRef {
 }
 
 const NO_PENDING: ReadonlySet<string> = new Set();
-/** Every v1 launcher surface except the pull request pair (see the header). */
+/** Every v1 launcher surface except the pull request pair (shown dynamically once host forge capability is true). */
 const OFFERED_SURFACES: ReadonlySet<RightPanelLauncherSurface> = new Set(["browser", "terminal", "files", "diff", "device"]);
+const OFFERED_SURFACES_WITH_FORGE: ReadonlySet<RightPanelLauncherSurface> = new Set([
+  "browser",
+  "terminal",
+  "files",
+  "diff",
+  "pullRequests",
+  "device",
+]);
+const OFFERED_SURFACES_WITH_LINKED_PR: ReadonlySet<RightPanelLauncherSurface> = new Set([
+  "browser",
+  "terminal",
+  "files",
+  "diff",
+  "pullRequest",
+  "pullRequests",
+  "device",
+]);
 
 type PlannedKind = Exclude<RightPanelSurface["kind"], "side-chat" | "preview" | "terminal" | "agents" | "files" | "file" | "diff">;
 const PLANNED_BY_KIND: Record<PlannedKind, PlannedId> = {
@@ -196,6 +217,22 @@ export function toggleThreadDiffPanel(threadId: string | null): void {
   useRightPanelStore.getState().toggle(rightPanelThreadRef(threadId), "diff");
 }
 
+/** Opens the thread's Pull Requests list tab in the right panel (S12 / P3-G). */
+export function openThreadPullRequestsList(threadId: string | null): void {
+  useRightPanelStore.getState().open(rightPanelThreadRef(threadId), "pull-requests");
+}
+
+/** Opens a specific Pull Request detail tab in the right panel (S12 / P3-G). */
+export function openThreadPullRequest(threadId: string | null, summary: PullRequestSummary): void {
+  useRightPanelStore.getState().openPullRequest(rightPanelThreadRef(threadId), {
+    projectId: "forge",
+    host: summary.host,
+    repository: summary.repository,
+    number: summary.number,
+    url: summary.url,
+  });
+}
+
 type ThreadSurfaceCloser = (surface: RightPanelSurface) => void;
 const threadSurfaceClosers = new Map<string, ThreadSurfaceCloser>();
 
@@ -263,6 +300,35 @@ function PresentRightPanel(
   const store = useRightPanelStore.getState;
   const hasWorkspace = props.cwd !== null && props.cwd !== "";
   const client = useOptionalHostClient();
+  const { port: forgePort, enabled: forgeEnabled, version: forgeVersion } = useForgePort(client);
+  const linkedPrScope = `${props.threadId ?? ""}\u0000${props.cwd ?? ""}`;
+  const [linkedPrEntry, setLinkedPrEntry] = useState<{
+    readonly scope: string;
+    readonly pr: PullRequestSummary | null;
+  }>({ scope: linkedPrScope, pr: null });
+  const linkedPr = linkedPrEntry.scope === linkedPrScope ? linkedPrEntry.pr : null;
+  // ratchet-allow react-effect-hooks -- resolves thread-linked PR for launcher availability only while right panel is open and forge capability is active
+  useEffect(() => {
+    if (!forgeEnabled || !open || props.threadId === null) {
+      setLinkedPrEntry({ scope: linkedPrScope, pr: null });
+      return;
+    }
+    setLinkedPrEntry((prev) =>
+      prev.scope === linkedPrScope ? prev : { scope: linkedPrScope, pr: null },
+    );
+    let cancelled = false;
+    void forgePort
+      .getThreadPullRequest({ threadId: props.threadId })
+      .then((res) => {
+        if (!cancelled) setLinkedPrEntry({ scope: linkedPrScope, pr: res.pullRequest });
+      })
+      .catch(() => {
+        if (!cancelled) setLinkedPrEntry({ scope: linkedPrScope, pr: null });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [forgeEnabled, open, props.threadId, props.cwd, linkedPrScope, forgeVersion, forgePort]);
   // The thread's terminal registry, for "+" -> Terminal: a new tab gets a host terminal, never a made-up id.
   // Its summaries also name the terminal tabs, as the drawer names its rows (v1 ChatView.tsx:902-910, 4138).
   const { registry: terminals, state: terminalState } = useThreadTerminals(client, hasWorkspace ? props.threadId : null);
@@ -388,6 +454,44 @@ function PresentRightPanel(
     <div data-right-panel="diff" className="flex min-h-0 flex-1 flex-col">
       <V1ChangesSurface threadId={props.threadId} cwd={props.cwd} visible={open} />
     </div>
+  ) : forgeEnabled && activeSurface.kind === "pull-requests" ? (
+    // P3-G / S12: the Pull Requests list tab (gated on host forge capability).
+    <V1PullRequestsSurface
+      key={`${scopedThreadKey(ref)}:${props.cwd ?? ""}`}
+      threadId={props.threadId}
+      cwd={props.cwd}
+      visible={open}
+      onSelectPullRequest={(summary) =>
+        store().openPullRequest(ref, {
+          projectId: "forge",
+          host: summary.host,
+          repository: summary.repository,
+          number: summary.number,
+          url: summary.url,
+        })}
+    />
+  ) : forgeEnabled && activeSurface.kind === "pull-request" ? (
+    // P3-G / S12: the Pull Request detail tab (Summary / Guide / Timeline / Code, gated on host forge capability).
+    <V1PullRequestDetailSurface
+      key={`${scopedThreadKey(ref)}:${activeSurface.id}:${props.cwd ?? ""}`}
+      threadId={props.threadId}
+      cwd={props.cwd}
+      reference={{
+        host: activeSurface.host ?? "github.com",
+        repository: activeSurface.repository,
+        number: activeSurface.number,
+      }}
+      detailTab={activeSurface.detailTab ?? "summary"}
+      visible={open}
+      onChangeDetailTab={(tab) => {
+        if (tab === "summary") store().setPullRequestDetailTab(ref, activeSurface.id, "summary");
+        else if (tab === "guide") store().setPullRequestDetailTab(ref, activeSurface.id, "guide");
+        else if (tab === "timeline") store().setPullRequestDetailTab(ref, activeSurface.id, "timeline");
+        else if (tab === "code") store().setPullRequestDetailTab(ref, activeSurface.id, "code");
+      }}
+      onBackToList={() => store().open(ref, "pull-requests")}
+      onOpenDiffTab={hasWorkspace ? () => store().open(ref, "diff") : undefined}
+    />
   ) : (
     <PlannedSurface surface={activeSurface} />
   );
@@ -452,7 +556,16 @@ function PresentRightPanel(
       onAddTerminal={addTerminal}
       onAddDiff={() => store().open(ref, "diff")}
       onAddFiles={() => store().open(ref, "files")}
-      onAddPullRequest={() => {}}
+      onAddPullRequest={() => {
+        if (!linkedPr) return;
+        store().openPullRequest(ref, {
+          projectId: "forge",
+          host: linkedPr.host,
+          repository: linkedPr.repository,
+          number: linkedPr.number,
+          url: linkedPr.url,
+        });
+      }}
       onAddPullRequests={() => store().open(ref, "pull-requests")}
       onAddDevice={() => store().open(ref, "device")}
       onAddSideChat={props.onNewSideChat}
@@ -463,10 +576,16 @@ function PresentRightPanel(
       terminalAvailable={hasWorkspace && terminals !== null}
       diffAvailable={hasWorkspace}
       filesAvailable={hasWorkspace}
-      pullRequestAvailable={false}
-      pullRequestsAvailable={false}
+      pullRequestAvailable={forgeEnabled && linkedPr !== null}
+      pullRequestsAvailable={forgeEnabled}
       deviceAvailable
-      offeredSurfaces={OFFERED_SURFACES}
+      offeredSurfaces={
+        !forgeEnabled
+          ? OFFERED_SURFACES
+          : linkedPr !== null
+            ? OFFERED_SURFACES_WITH_LINKED_PR
+            : OFFERED_SURFACES_WITH_FORGE
+      }
     >
       {content}
     </RightPanelTabs>

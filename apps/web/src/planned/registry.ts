@@ -7,6 +7,7 @@ export const PLANNED = {
   machines: { state: "planned", what: "Pick and wake the machines your bots run on" },
   "settings-section": { state: "planned", what: "This part of Settings" },
   activity: { state: "planned", what: "What every bot did, as a feed" },
+  // Dynamically bypassed when host_status.forge === true (P3-G / S12); delete once forge host merges unconditionally.
   "pull-requests": { state: "planned", what: "Pull requests your bots opened or reviewed" },
   routines: { state: "planned", what: "Schedules and triggers that start bots" },
   notifications: { state: "planned", what: "Notifications and the activity view" },
@@ -15,7 +16,7 @@ export const PLANNED = {
   // File viewers that come with later P3-F slices (office documents; archives and SQLite need jszip and sql.js).
   "files-office": { state: "planned", what: "Preview Word, Excel and PowerPoint files (P3-F)" },
   "files-archive": { state: "planned", what: "List what is inside zip archives and SQLite files (P3-F)" },
-  // Right panel tabs (P3-W frame) whose pages have not landed yet.
+  // Right panel tabs (P3-W frame) whose pages have not landed yet (panel-pull-requests is dynamically live when host_status.forge === true).
   "panel-pull-requests": { state: "planned", what: "The thread's pull requests (P3-G)" },
   "panel-device": { state: "planned", what: "Watch an iOS Simulator or Android Emulator" },
   // Settings › Machines (Paper M1, owner 2026-11-30): drawn as the board shows them; the owning lanes wire them.

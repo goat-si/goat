@@ -15,7 +15,7 @@ import type { El } from "../paper/parts.tsx";
 // row's right end from the title bar down and its own tab row (tabs, "+", full view, collapse) sits in the title bar.
 // G34: the chat column is v1's data-chat-column with its header (data-chat-header) inside (v1 ChatView.tsx:3361-3371), so
 // the terminal drawer's cap (terminalDrawerLayout.ts readDrawerLayout) subtracts the header from the column it measures.
-export function ThreadFrame({ rail, main, header, lights, sidebar, toggle, bottom, panel, stamp, sidebarWidth, headerInset, collapsedInset, sideChat, threadPanel, rightPanel, panelInline, chatAway, rowRef, sidebarResizeHandle, sidebarOverlay, onDismissOverlay }: { rail: ReactNode; main: ReactNode; header: ReactNode; lights: ReactNode; sidebar: ReactNode; toggle: ReactNode; bottom: El; panel: El; stamp: ReactNode; sidebarWidth: number; headerInset?: number | undefined; collapsedInset?: number | undefined;
+export function ThreadFrame({ rail, main, header, headerActions, lights, sidebar, toggle, bottom, panel, stamp, sidebarWidth, headerInset, collapsedInset, sideChat, threadPanel, rightPanel, panelInline, chatAway, rowRef, sidebarResizeHandle, sidebarOverlay, onDismissOverlay }: { rail: ReactNode; main: ReactNode; header: ReactNode; headerActions?: ReactNode; lights: ReactNode; sidebar: ReactNode; toggle: ReactNode; bottom: El; panel: El; stamp: ReactNode; sidebarWidth: number; headerInset?: number | undefined; collapsedInset?: number | undefined;
   /** P3-T wp5b: the side chat toggle, before the details toggle in the header controls order (side chat, menu,
    * terminal, panel); v1 ChatHeader.tsx:506-522. */
   sideChat?: ReactNode;
@@ -55,6 +55,11 @@ export function ThreadFrame({ rail, main, header, lights, sidebar, toggle, botto
               <div data-header-slot="" style={{ display: 'flex', flex: '1 1 0%', minWidth: 0 }}>
                 {header}
               </div>
+              {headerActions ? (
+                <div data-header-actions="" style={{ alignItems: 'center', display: 'flex', flexShrink: 0, gap: '6px', marginLeft: '8px' }}>
+                  {headerActions}
+                </div>
+              ) : null}
               <div data-window-controls="" style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '4px', flexShrink: 0, height: '40px', marginLeft: '8px' }}>
                 {stamp}
                 {sideChat}

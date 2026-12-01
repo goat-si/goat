@@ -175,6 +175,14 @@ export class HostClient {
   private lastFleet: FleetFeed | null = null;
   private readonly hostStatusFeed = new HostStatusFeed((frame) => this.send(frame), () => "host-status-" + (++this.subCounter));
   private readonly hostCapability = new HostCapabilityFeed((frame) => this.send(frame), () => `host-status-${++this.subCounter}`);
+  private readonly pullRequestWatches = new Set<{
+    readonly cwd: string;
+    readonly pullRequest: import("@goat2/contracts-rs").PullRequestRef;
+    readonly threadId?: import("@goat2/contracts-rs").ThreadId;
+    subId: string | null;
+    readonly cb: (detail: import("@goat2/contracts-rs").PullRequestDetail) => void;
+  }>();
+  private readonly pullRequestSubs = new Map<string, (detail: import("@goat2/contracts-rs").PullRequestDetail) => void>();
   /** Paired phones (lane R-E, phones.ts): subscribed only while host_status says the host serves phones. */
   private readonly phonesFeed = new PhonesFeedController((frame) => this.send(frame), (prefix) => `${prefix}-${++this.subCounter}`);
   // C5-37 storage cleanup feed (P5-W serves it): ready once the host answers subscribe_storage_cleanup with a report
@@ -461,6 +469,7 @@ export class HostClient {
       if (this.cleanupWatchers.size > 0) this.subscribeStorageCleanup();
       for (const watch of this.terminalWatches) this.subscribeTerminal(watch);
       for (const watch of this.workspaceWatches) this.subscribeWorkspace(watch);
+      for (const watch of this.pullRequestWatches) this.subscribePullRequestWatch(watch);
     } else if (s === "closed") {
       this.cleanupSubId = null;
       this.setCleanupFeed(NO_STORAGE_CLEANUP);
@@ -475,6 +484,8 @@ export class HostClient {
       this.terminalSubs.clear();
       this.workspaceSubs.clear();
       for (const watch of this.workspaceWatches) watch.subId = null;
+      this.pullRequestSubs.clear();
+      for (const watch of this.pullRequestWatches) watch.subId = null;
       this.terminalInput.clear();
       this.outbox.onDisconnect();
       for (const [reqId, resolve] of this.pending) {
@@ -630,6 +641,10 @@ export class HostClient {
     if (this.hostCapability.onFrame(frame)) return;
     if (this.hostStatusFeed.onFrame(frame)) return;
     if (this.phonesFeed.onFrame(frame)) return;
+    if (frame.type === "pull_request_changed") {
+      this.pullRequestSubs.get(frame.subId)?.(frame.detail);
+      return;
+    }
     if (frame.type === "command_result") {
       this.outbox.onResult(frame);
       const r = this.pending.get(frame.reqId);
@@ -1229,6 +1244,53 @@ export class HostClient {
   /** The pending computer-use permission capability, watched only while its page is open. */
   watchPermissionsCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb); }
   watchKeepAwakeCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "keepAwakeWhileAgentsWork"); }
+  /** True when the host advertises forge + git-actions support on `host_status.forge` (S12 / P3-G). */
+  watchForgeCapability(cb: (enabled: boolean | null) => void): () => void { return this.hostCapability.watch(cb, "forge"); }
+  /** Live `subscribe_pull_request` / `pull_request_changed` subscription (P3-G / S12). */
+  subscribePullRequest(
+    input: {
+      readonly cwd: string;
+      readonly pullRequest: import("@goat2/contracts-rs").PullRequestRef;
+      readonly threadId?: import("@goat2/contracts-rs").ThreadId;
+    },
+    cb: (detail: import("@goat2/contracts-rs").PullRequestDetail) => void,
+  ): () => void {
+    const watch = {
+      cwd: input.cwd,
+      pullRequest: input.pullRequest,
+      ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
+      subId: null as string | null,
+      cb,
+    };
+    this.pullRequestWatches.add(watch);
+    if (this.snapshot.connection === "open") this.subscribePullRequestWatch(watch);
+    return () => {
+      this.pullRequestWatches.delete(watch);
+      if (watch.subId !== null) {
+        this.pullRequestSubs.delete(watch.subId);
+        if (this.snapshot.connection === "open") this.send({ type: "unsubscribe", subId: watch.subId });
+        watch.subId = null;
+      }
+    };
+  }
+  private subscribePullRequestWatch(watch: {
+    readonly cwd: string;
+    readonly pullRequest: import("@goat2/contracts-rs").PullRequestRef;
+    readonly threadId?: import("@goat2/contracts-rs").ThreadId;
+    subId: string | null;
+    readonly cb: (detail: import("@goat2/contracts-rs").PullRequestDetail) => void;
+  }) {
+    const subId = `pr-${++this.subCounter}`;
+    watch.subId = subId;
+    this.pullRequestSubs.set(subId, watch.cb);
+    this.send({
+      type: "subscribe_pull_request",
+      subId,
+      cwd: watch.cwd,
+      pullRequest: watch.pullRequest,
+      ...(watch.threadId !== undefined ? { threadId: watch.threadId } : {}),
+    });
+  }
   /** The host's live pressure, disk and run admission (host_status); the latest frame is replayed, null while unknown. */
   watchHostStatus(cb: (status: HostStatus | null) => void): () => void { return this.hostStatusFeed.watch(cb); }
 
@@ -1288,6 +1350,46 @@ export class HostClient {
     clientRequestId = newId(),
   ): Promise<CommandResult> {
     return this.command(body as CommandBody, clientRequestId);
+  }
+
+  /** Inspect git branch, ahead/behind, working tree, and optional PR status (P3-G / S12). */
+  gitStatus(
+    input: Omit<CommandBody<"git_status">, "type">,
+    clientRequestId = newId(),
+  ): Promise<CommandResult> {
+    return this.command({ type: "git_status", ...input }, clientRequestId);
+  }
+
+  /** Run a stacked git commit / push / create-PR action (P3-G / S12). */
+  gitRunAction(
+    input: Omit<CommandBody<"git_run_action">, "type">,
+    clientRequestId = newId(),
+  ): Promise<CommandResult> {
+    return this.command({ type: "git_run_action", ...input }, clientRequestId);
+  }
+
+  /** Read the pull request linked to a thread (P3-G / S12). */
+  threadPullRequest(
+    input: Omit<CommandBody<"thread_pull_request">, "type">,
+    clientRequestId = newId(),
+  ): Promise<CommandResult> {
+    return this.command({ type: "thread_pull_request", ...input }, clientRequestId);
+  }
+
+  /** Read a pull request summary and optional detail/checks (P3-G / S12). */
+  pullRequestGet(
+    input: Omit<CommandBody<"pull_request_get">, "type">,
+    clientRequestId = newId(),
+  ): Promise<CommandResult> {
+    return this.command({ type: "pull_request_get", ...input }, clientRequestId);
+  }
+
+  /** Read discovered forge providers and auth status (P3-G / S12). */
+  forgeProviders(
+    input: Omit<CommandBody<"forge_providers">, "type"> = {},
+    clientRequestId = newId(),
+  ): Promise<CommandResult> {
+    return this.command({ type: "forge_providers", ...input }, clientRequestId);
   }
 
   close() {

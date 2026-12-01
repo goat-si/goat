@@ -1,0 +1,241 @@
+import { describe, expect, it } from "vitest";
+import type {
+  ClientFrame,
+  GitActionResult,
+  GitStatusResult,
+  HostFrame,
+  PullRequestDetail,
+  PullRequestSummary,
+} from "@goat2/contracts-rs";
+import { HostCapabilityFeed } from "../../../../host/computerUsePermissions.ts";
+import { HostClient } from "../../../../host/client.ts";
+import { memoryStorage } from "../../../../host/outbox.ts";
+import type { ConnectionState, Transport } from "../../../../host/transport.ts";
+import { createHostForgePort } from "./forgePort.ts";
+
+const SAMPLE_PR: PullRequestSummary = {
+  host: "github.com",
+  repository: "goat-si/goat",
+  number: 7712,
+  url: "https://github.com/goat-si/goat/pull/7712",
+  state: "open",
+  title: "Wire S12 forge UI",
+  headBranch: "goat2_neon_s12_forge_ui",
+  baseBranch: "goat2",
+  isDraft: false,
+  updatedAt: "2026-12-01T08:00:00Z",
+  syncedAt: "2026-12-01T08:00:00Z",
+  additions: 120,
+  deletions: 14,
+  changedFiles: 5,
+  checksState: "passing",
+  reviewDecision: "approved",
+  mergeability: "mergeable",
+};
+
+const SAMPLE_DETAIL: PullRequestDetail = {
+  summary: SAMPLE_PR,
+  body: "Lifts GitActionsControl, PR chip, and Pull Requests right-panel tab.",
+  headSha: "abcdef1234567",
+  checks: [
+    { name: "typecheck", status: "success", description: "All clear", url: "https://ci.example/1" },
+  ],
+  mergeCapabilities: { merge: true, squash: true, rebase: false },
+};
+
+const SAMPLE_GIT_STATUS: GitStatusResult = {
+  isRepo: true,
+  hasPrimaryRemote: true,
+  isDefaultRef: false,
+  refName: "goat2_neon_s12_forge_ui",
+  hasUpstream: true,
+  aheadCount: 1,
+  behindCount: 0,
+  aheadOfDefaultCount: 1,
+  hasWorkingTreeChanges: true,
+  workingTree: {
+    rootPath: "/repo",
+    files: [{ path: "README.md", insertions: 2, deletions: 0 }],
+    insertions: 2,
+    deletions: 0,
+  },
+  pr: null,
+};
+
+const SAMPLE_GIT_ACTION: GitActionResult = {
+  action: "commit_push_pr",
+  branch: { status: "skipped_not_requested" },
+  commit: { status: "created", commitSha: "abc1234", subject: "feat: wire forge" },
+  push: { status: "pushed", branch: "goat2_neon_s12_forge_ui", upstreamBranch: "origin/goat2_neon_s12_forge_ui", setUpstream: true },
+  pr: { status: "created", number: 7712, url: SAMPLE_PR.url, summary: SAMPLE_PR },
+};
+
+function makeHarness() {
+  const sent: ClientFrame[] = [];
+  let frameCb: ((frame: HostFrame) => void) | null = null;
+  let stateCb: ((state: ConnectionState) => void) | null = null;
+  const transport: Transport = {
+    send(frame) { sent.push(frame); },
+    onFrame(cb) { frameCb = cb; return () => { frameCb = null; }; },
+    onState(cb) { stateCb = cb; return () => { stateCb = null; }; },
+    close() {},
+  };
+  const client = new HostClient(transport, { outbox: memoryStorage(), cache: null });
+  return {
+    client,
+    sent,
+    open: () => stateCb?.("open"),
+    close: () => stateCb?.("closed"),
+    emit: (frame: HostFrame) => frameCb?.(frame),
+  };
+}
+
+describe("HostCapabilityFeed forge gating and real @goat2/contracts-rs forge wire frames", () => {
+  it("tracks host_status.forge natively and resets on disconnect", () => {
+    const sent: ClientFrame[] = [];
+    const feed = new HostCapabilityFeed((frame) => sent.push(frame), () => "sub-forge");
+    const values: Array<boolean | null> = [];
+    const stop = feed.watch((enabled) => values.push(enabled), "forge");
+    feed.onOpen();
+    expect(sent).toContainEqual({ type: "subscribe_host_status", subId: "sub-forge" });
+
+    feed.onFrame({ type: "host_status", subId: "sub-forge", forge: true } as HostFrame);
+    expect(values.at(-1)).toBe(true);
+
+    feed.onFrame({ type: "host_status", subId: "sub-forge" } as HostFrame);
+    expect(values.at(-1)).toBe(false);
+
+    feed.onClosed();
+    expect(values.at(-1)).toBeNull();
+    stop();
+  });
+
+  it("never sends forge commands while host_status.forge is absent or false", async () => {
+    const h = makeHarness();
+    h.open();
+    const port = createHostForgePort(h.client);
+    const unsub = port.subscribe(() => {});
+    const beforeCount = h.sent.length;
+
+    expect(port.isEnabled()).toBe(false);
+    await expect(port.getGitStatus({ cwd: "/repo" })).rejects.toThrow(/not enabled/i);
+    await expect(port.getThreadPullRequest({ threadId: "t1" })).resolves.toEqual({ pullRequest: null });
+    await expect(
+      port.getPullRequest({ cwd: "/repo", pullRequest: { host: "github.com", repository: "goat-si/goat", number: 7712 } }),
+    ).rejects.toThrow(/not enabled/i);
+    expect(h.sent.length).toBe(beforeCount);
+    unsub();
+  });
+
+  it("sends exact @goat2/contracts-rs git_status, git_run_action (prDraft), thread_pull_request, pull_request_get, and subscribe_pull_request frames", async () => {
+    const h = makeHarness();
+    h.open();
+    const port = createHostForgePort(h.client);
+    const unsub = port.subscribe(() => {});
+
+    // Host advertises forge capability on host_status.
+    const statusSub = h.sent.find((f) => f.type === "subscribe_host_status");
+    expect(statusSub).toBeDefined();
+    if (statusSub?.type === "subscribe_host_status") {
+      h.emit({ type: "host_status", subId: statusSub.subId, forge: true } as HostFrame);
+    }
+    expect(port.isEnabled()).toBe(true);
+
+    // 1. git_status sends exact fields (NO unknown `refresh` field!) and parses value.gitStatus.
+    const statusPromise = port.getGitStatus({ cwd: "/repo", threadId: "t1", includePr: true });
+    const gitStatusFrame = h.sent.find((f) => f.type === "git_status");
+    expect(gitStatusFrame).toMatchObject({ type: "git_status", cwd: "/repo", threadId: "t1", includePr: true });
+    expect("refresh" in (gitStatusFrame ?? {})).toBe(false);
+    if (gitStatusFrame?.type === "git_status") {
+      h.emit({ type: "command_result", reqId: gitStatusFrame.reqId, ok: true, value: { gitStatus: SAMPLE_GIT_STATUS } });
+    }
+    await expect(statusPromise).resolves.toEqual(SAMPLE_GIT_STATUS);
+
+    // 2. git_run_action sends `prDraft` (NOT `draft`!) and parses value.gitAction.
+    const actionPromise = port.runGitAction({
+      cwd: "/repo",
+      action: "commit_push_pr",
+      prDraft: true,
+      threadId: "t1",
+    });
+    const actionFrame = h.sent.find((f) => f.type === "git_run_action");
+    expect(actionFrame).toMatchObject({ type: "git_run_action", cwd: "/repo", action: "commit_push_pr", prDraft: true, threadId: "t1" });
+    expect("draft" in (actionFrame ?? {})).toBe(false);
+    if (actionFrame?.type === "git_run_action") {
+      h.emit({ type: "command_result", reqId: actionFrame.reqId, ok: true, value: { gitAction: SAMPLE_GIT_ACTION } });
+    }
+    await expect(actionPromise).resolves.toEqual(SAMPLE_GIT_ACTION);
+
+    // 3. thread_pull_request coalesces concurrent calls and caches for 15s unless refresh: true.
+    const p1 = port.getThreadPullRequest({ threadId: "t1" });
+    const p2 = port.getThreadPullRequest({ threadId: "t1" });
+    const tprFrames = h.sent.filter((f) => f.type === "thread_pull_request");
+    expect(tprFrames).toHaveLength(1);
+    if (tprFrames[0]?.type === "thread_pull_request") {
+      h.emit({
+        type: "command_result",
+        reqId: tprFrames[0].reqId,
+        ok: true,
+        value: { threadPullRequest: { pullRequest: SAMPLE_PR, detail: SAMPLE_DETAIL } },
+      });
+    }
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(r1.pullRequest?.number).toBe(7712);
+    expect(r2.pullRequest?.number).toBe(7712);
+
+    // Cached hit sends no second frame.
+    await port.getThreadPullRequest({ threadId: "t1" });
+    expect(h.sent.filter((f) => f.type === "thread_pull_request")).toHaveLength(1);
+
+    // 4. pull_request_get with refresh: true sends exact frame and parses pullRequest + pullRequestDetail.
+    const prPromise = port.getPullRequest({
+      cwd: "/repo",
+      pullRequest: { host: "github.com", repository: "goat-si/goat", number: 7712 },
+      includeDetail: true,
+      refresh: true,
+    });
+    const prFrame = h.sent.find((f) => f.type === "pull_request_get");
+    expect(prFrame).toMatchObject({
+      type: "pull_request_get",
+      cwd: "/repo",
+      pullRequest: { host: "github.com", repository: "goat-si/goat", number: 7712 },
+      includeDetail: true,
+      refresh: true,
+    });
+    if (prFrame?.type === "pull_request_get") {
+      h.emit({
+        type: "command_result",
+        reqId: prFrame.reqId,
+        ok: true,
+        value: { pullRequest: SAMPLE_PR, pullRequestDetail: SAMPLE_DETAIL },
+      });
+    }
+    const got = await prPromise;
+    expect(got.summary.number).toBe(7712);
+    expect(got.detail?.headSha).toBe("abcdef1234567");
+
+    // 5. subscribe_pull_request sends ClientFrame and receives HostFrame pull_request_changed.
+    const updates: PullRequestDetail[] = [];
+    const beforeVersion = port.getVersion();
+    const stopSub = port.subscribePullRequest(
+      { cwd: "/repo", pullRequest: { host: "github.com", repository: "goat-si/goat", number: 7712 }, threadId: "t1" },
+      (detail) => updates.push(detail),
+    );
+    const subFrame = h.sent.find((f) => f.type === "subscribe_pull_request");
+    expect(subFrame).toBeDefined();
+    if (subFrame?.type === "subscribe_pull_request") {
+      const updatedDetail: PullRequestDetail = {
+        ...SAMPLE_DETAIL,
+        summary: { ...SAMPLE_PR, checksState: "failing" },
+      };
+      h.emit({ type: "pull_request_changed", subId: subFrame.subId, detail: updatedDetail });
+      expect(updates).toHaveLength(1);
+      expect(updates[0]?.summary.checksState).toBe("failing");
+      expect(port.getVersion()).toBeGreaterThan(beforeVersion);
+    }
+    stopSub();
+    expect(h.sent.some((f) => f.type === "unsubscribe")).toBe(true);
+
+    unsub();
+  });
+});

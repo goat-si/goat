@@ -1,0 +1,396 @@
+// Lifted from GOAT 1 `apps/web/src/components/pullRequest/pullRequestPresentation.tsx`
+// (:78-290), `PullRequestChecksPopover.tsx` (:56-129), `pullRequestDetail.logic.ts` (:52-116),
+// and `PullRequestListRow.tsx` (:15-135) @ 916b5ccc1b2, typed against `@goat2/contracts-rs`.
+import { useState } from "react";
+import type {
+  MergeCapabilities,
+  PullRequestCheck,
+  PullRequestCheckStatus,
+  PullRequestChecksState,
+  PullRequestMergeability,
+  PullRequestReviewDecision,
+  PullRequestState,
+} from "@goat2/contracts-rs";
+import {
+  CircleCheckIcon,
+  CircleDashedIcon,
+  CircleDotIcon,
+  CircleSlashIcon,
+  CircleStopIcon,
+  CircleXIcon,
+  UserCheckIcon,
+  UserRoundIcon,
+  UserRoundXIcon,
+} from "../../../components/solar";
+import {
+  PULL_REQUEST_STATE_PRESENTATION,
+  PullRequestGlyph,
+  type PullRequestStatePresentation,
+} from "../../../components/pullRequest/pullRequestIcons";
+import { Button } from "../../../components/ui/button";
+import { ScrollArea } from "../../../components/ui/scroll-area";
+import { Spinner } from "../../../components/ui/spinner";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
+import { cn } from "../../../lib/utils";
+
+export type PullRequestMergeMethod = "merge" | "squash" | "rebase" | "fast-forward";
+
+export const PULL_REQUEST_MERGE_METHOD_LABELS: Readonly<Record<PullRequestMergeMethod, string>> = {
+  merge: "Merge",
+  squash: "Squash and merge",
+  rebase: "Rebase and merge",
+  "fast-forward": "Fast-forward merge",
+};
+
+export function allowedMergeMethods(capabilities?: MergeCapabilities): PullRequestMergeMethod[] {
+  if (!capabilities) return ["squash", "merge", "rebase"];
+  const methods: PullRequestMergeMethod[] = [];
+  if (capabilities.squash) methods.push("squash");
+  if (capabilities.merge) methods.push("merge");
+  if (capabilities.rebase) methods.push("rebase");
+  if (capabilities["fast-forward"]) methods.push("fast-forward");
+  return methods;
+}
+
+export function resolvePrStatePresentation(input: {
+  readonly state: PullRequestState;
+  readonly isDraft: boolean;
+}): PullRequestStatePresentation {
+  if (input.state === "merged") return PULL_REQUEST_STATE_PRESENTATION.merged;
+  if (input.state === "closed") return PULL_REQUEST_STATE_PRESENTATION.closed;
+  if (input.isDraft) return PULL_REQUEST_STATE_PRESENTATION.draft;
+  return PULL_REQUEST_STATE_PRESENTATION.open;
+}
+
+interface CheckStatusPresentation {
+  readonly label: string;
+  readonly Icon: typeof CircleCheckIcon | typeof Spinner;
+  readonly toneClassName: string;
+}
+
+const CHECK_STATUS_MAP: Readonly<Record<string, CheckStatusPresentation>> = {
+  pending: { label: "Running", Icon: Spinner, toneClassName: "text-warning-foreground" },
+  "action-required": {
+    label: "Awaiting action",
+    Icon: CircleDotIcon,
+    toneClassName: "text-warning-foreground",
+  },
+  success: {
+    label: "Passed",
+    Icon: CircleCheckIcon,
+    toneClassName: "text-success-foreground",
+  },
+  failure: { label: "Failed", Icon: CircleXIcon, toneClassName: "text-destructive" },
+  cancelled: {
+    label: "Cancelled",
+    Icon: CircleStopIcon,
+    toneClassName: "text-muted-foreground/70",
+  },
+  skipped: {
+    label: "Skipped",
+    Icon: CircleSlashIcon,
+    toneClassName: "text-muted-foreground/70",
+  },
+  neutral: {
+    label: "Neutral",
+    Icon: CircleDashedIcon,
+    toneClassName: "text-muted-foreground/70",
+  },
+};
+
+const FALLBACK_CHECK_STATUS: CheckStatusPresentation = {
+  label: "Pending",
+  Icon: CircleDashedIcon,
+  toneClassName: "text-muted-foreground/70",
+};
+
+export function pullRequestCheckStatusLabel(
+  check: Pick<PullRequestCheck, "status" | "url">,
+): string {
+  if (
+    check.status === "action-required" &&
+    check.url !== null &&
+    /\/actions\/runs\/\d+(?:\/|$)/u.test(check.url)
+  ) {
+    return "Awaiting approval";
+  }
+  return (CHECK_STATUS_MAP[check.status] ?? FALLBACK_CHECK_STATUS).label;
+}
+
+export function PullRequestCheckStatusIcon({ status }: { readonly status: PullRequestCheckStatus }) {
+  const presentation = CHECK_STATUS_MAP[status] ?? FALLBACK_CHECK_STATUS;
+  return (
+    <presentation.Icon
+      aria-hidden
+      className={cn("size-3.5 shrink-0", presentation.toneClassName)}
+    />
+  );
+}
+
+interface ChecksStatePresentation {
+  readonly label: string;
+  readonly shortLabel: string;
+  readonly Icon: typeof CircleCheckIcon;
+  readonly toneClassName: string;
+}
+
+const CHECKS_STATE_MAP: Readonly<Record<string, ChecksStatePresentation>> = {
+  passing: {
+    label: "All checks have passed",
+    shortLabel: "Checks passing",
+    Icon: CircleCheckIcon,
+    toneClassName: "text-success-foreground",
+  },
+  failing: {
+    label: "Some checks were not successful",
+    shortLabel: "Checks failing",
+    Icon: CircleXIcon,
+    toneClassName: "text-destructive",
+  },
+  pending: {
+    label: "Some checks haven't completed yet",
+    shortLabel: "Checks pending",
+    Icon: CircleDotIcon,
+    toneClassName: "text-warning-foreground",
+  },
+};
+
+export function pullRequestChecksStatePresentation(state: PullRequestChecksState): ChecksStatePresentation {
+  return CHECKS_STATE_MAP[state] ?? {
+    label: "Checks status unknown",
+    shortLabel: "Checks pending",
+    Icon: CircleDashedIcon,
+    toneClassName: "text-muted-foreground",
+  };
+}
+
+/** v1 pullRequestPresentation.tsx:282-290 @ 916b5ccc1b2 */
+export function deriveChecksState(checks: ReadonlyArray<PullRequestCheck>): PullRequestChecksState | null {
+  if (checks.length === 0) return null;
+  const statuses = new Set<string>(checks.map((check) => check.status));
+  if (statuses.has("failure") || statuses.has("cancelled")) return "failing";
+  if (statuses.has("pending") || statuses.has("action-required")) return "pending";
+  return statuses.has("success") ? "passing" : null;
+}
+
+/** v1 pullRequestDetail.logic.ts groupPullRequestChecks */
+export function groupPullRequestChecks(checks: ReadonlyArray<PullRequestCheck>): {
+  readonly attention: ReadonlyArray<PullRequestCheck>;
+  readonly running: ReadonlyArray<PullRequestCheck>;
+  readonly completed: ReadonlyArray<PullRequestCheck>;
+} {
+  const attention: PullRequestCheck[] = [];
+  const running: PullRequestCheck[] = [];
+  const completed: PullRequestCheck[] = [];
+  for (const check of checks) {
+    if (check.status === "failure" || check.status === "cancelled" || check.status === "action-required") {
+      attention.push(check);
+    } else if (check.status === "pending") {
+      running.push(check);
+    } else {
+      completed.push(check);
+    }
+  }
+  return { attention, running, completed };
+}
+
+export function summarizePullRequestChecks(checks: ReadonlyArray<PullRequestCheck>): string {
+  if (checks.length === 0) return "No checks reported";
+  const failed = checks.filter((c) => c.status === "failure" || c.status === "cancelled").length;
+  const pending = checks.filter((c) => c.status === "pending" || c.status === "action-required").length;
+  const passed = checks.filter((c) => c.status === "success").length;
+  const parts: string[] = [];
+  if (failed > 0) parts.push(`${failed} failing`);
+  if (pending > 0) parts.push(`${pending} pending`);
+  if (passed > 0) parts.push(`${passed} passing`);
+  return parts.length > 0 ? parts.join(", ") : `${checks.length} checks`;
+}
+
+export function pullRequestChecksCountLabel(checks: ReadonlyArray<PullRequestCheck>): string | null {
+  if (checks.length === 0) return null;
+  const passed = checks.filter((c) => c.status === "success").length;
+  return `${passed}/${checks.length}`;
+}
+
+export function PullRequestReviewDecisionGlyph({
+  decision,
+}: {
+  readonly decision: PullRequestReviewDecision;
+}) {
+  const presentation =
+    decision === "approved"
+      ? { Icon: UserCheckIcon, label: "Approved", toneClassName: "text-success-foreground" }
+      : decision === "changes-requested"
+        ? { Icon: UserRoundXIcon, label: "Changes requested", toneClassName: "text-warning-foreground" }
+        : { Icon: UserRoundIcon, label: "Awaiting review", toneClassName: "text-muted-foreground/60" };
+  return (
+    <Tooltip>
+      <TooltipTrigger render={<span className="inline-flex shrink-0" />}>
+        <presentation.Icon aria-hidden className={cn("size-3.5", presentation.toneClassName)} />
+        <span className="sr-only">{presentation.label}</span>
+      </TooltipTrigger>
+      <TooltipPopup>{presentation.label}</TooltipPopup>
+    </Tooltip>
+  );
+}
+
+export function PullRequestStateGlyph({
+  state,
+  isDraft,
+  className,
+}: {
+  readonly state: PullRequestState;
+  readonly isDraft: boolean;
+  readonly className?: string;
+}) {
+  const presentation = resolvePrStatePresentation({ state, isDraft });
+  return (
+    <Tooltip>
+      <TooltipTrigger render={<span className="inline-flex shrink-0" />}>
+        <presentation.Icon
+          role="img"
+          aria-label={presentation.label}
+          className={cn("size-4 shrink-0", presentation.toneClassName, className)}
+        />
+      </TooltipTrigger>
+      <TooltipPopup>{presentation.label}</TooltipPopup>
+    </Tooltip>
+  );
+}
+
+export function PullRequestConflictGlyph({
+  state,
+  isDraft,
+  mergeability,
+  baseBranch,
+  className,
+}: {
+  readonly state: PullRequestState;
+  readonly isDraft: boolean;
+  readonly mergeability?: PullRequestMergeability | undefined;
+  readonly baseBranch?: string | undefined;
+  readonly className?: string;
+}) {
+  if (state !== "open" || isDraft || mergeability !== "conflicting") return null;
+  const label = baseBranch ? `Conflicts with ${baseBranch}` : "Has conflicts";
+  return (
+    <Tooltip>
+      <TooltipTrigger render={<span className="inline-flex shrink-0" />}>
+        <PullRequestGlyph.conflicting
+          role="img"
+          aria-label={label}
+          className={cn("size-3.5 shrink-0 text-destructive", className)}
+        />
+      </TooltipTrigger>
+      <TooltipPopup>{label}</TooltipPopup>
+    </Tooltip>
+  );
+}
+
+export function PullRequestDiffStat({
+  additions,
+  deletions,
+  className,
+}: {
+  readonly additions: number;
+  readonly deletions: number;
+  readonly className?: string;
+}) {
+  return (
+    <span className={cn("inline-flex shrink-0 items-center gap-1 font-mono text-2xs tabular-nums", className)}>
+      <span className="text-diff-addition">+{additions}</span>
+      <span className="text-diff-deletion">-{deletions}</span>
+    </span>
+  );
+}
+
+/** v1 PullRequestChecksPopover.tsx:56-129 @ 916b5ccc1b2 */
+export function PullRequestChecksList({
+  checks,
+  onOpenExternal,
+}: {
+  readonly checks: ReadonlyArray<PullRequestCheck>;
+  readonly onOpenExternal?: ((url: string) => void) | undefined;
+}) {
+  const [showAll, setShowAll] = useState(false);
+  const { attention, running, completed } = groupPullRequestChecks(checks);
+  const canCollapse = attention.length + running.length > 0 && completed.length > 0;
+  const visibleChecks = [...attention, ...running, ...(showAll || !canCollapse ? completed : [])];
+  const hasDetails = visibleChecks.some((check) => check.url !== null);
+
+  if (checks.length === 0) {
+    return <p className="text-muted-foreground text-xs">No checks reported</p>;
+  }
+
+  return (
+    <div className="space-y-1.5">
+      <ScrollArea className="-me-2 w-auto max-h-56">
+        <ul
+          className={cn(
+            "grid gap-x-2 gap-y-1 pe-2",
+            hasDetails
+              ? "grid-cols-[auto_minmax(0,1fr)_auto_auto]"
+              : "grid-cols-[auto_minmax(0,1fr)_auto]",
+          )}
+        >
+          {visibleChecks.map((check, index) => (
+            <li
+              key={`${index}:${check.name}`}
+              className="col-span-full grid grid-cols-subgrid items-center text-xs"
+            >
+              <PullRequestCheckStatusIcon status={check.status} />
+              <Tooltip>
+                <TooltipTrigger render={<span className="min-w-0 truncate">{check.name}</span>} />
+                <TooltipPopup side="top">{check.description ?? check.name}</TooltipPopup>
+              </Tooltip>
+              <span className="justify-self-end whitespace-nowrap text-muted-foreground">
+                {pullRequestCheckStatusLabel(check)}
+              </span>
+              {check.url === null ? null : (
+                <a
+                  href={check.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-primary hover:underline"
+                  onClick={(event) => {
+                    if (onOpenExternal && check.url) {
+                      event.preventDefault();
+                      onOpenExternal(check.url);
+                    }
+                  }}
+                >
+                  Details
+                </a>
+              )}
+            </li>
+          ))}
+        </ul>
+      </ScrollArea>
+      {canCollapse ? (
+        <Button
+          variant="ghost"
+          size="xs"
+          aria-expanded={showAll}
+          onClick={() => setShowAll(!showAll)}
+        >
+          {showAll ? "Show less" : `Show all (${checks.length})`}
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
+export function formatShortRelativeTime(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const parsed = Date.parse(iso);
+  if (Number.isNaN(parsed)) return "";
+  const deltaSeconds = Math.max(0, Math.floor((Date.now() - parsed) / 1000));
+  if (deltaSeconds < 60) return "just now";
+  const minutes = Math.floor(deltaSeconds / 60);
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  const days = Math.floor(hours / 24);
+  if (days < 30) return `${days}d ago`;
+  return new Date(parsed).toLocaleDateString();
+}

@@ -41,7 +41,7 @@ import { SETTINGS_KEYBINDINGS_PATH, ShortcutsSettingsMain } from "./settings/Sho
 import { SETTINGS_STORAGE_PATH, StorageSettingsMain } from "./settings/StorageSettingsPage.tsx";
 import { AboutSettingsMain, SETTINGS_ABOUT_PATH } from "./settings/AboutSettingsPage.tsx";
 import { ThreadNotifications } from "./notifications/ThreadNotifications.tsx";
-import { connectSnoozeSettings, createV1ThreadChipInsertion, GeneralSettingsScreen, Goat2BrowserHost, installProviderPort, installDiskUsagePort, installCleanupPort, installStorageCleanupSettingsWrite, installWorkspaceRestorePort, WorkspaceRestoreBanner, V1WorktreeCleanupNotice, V1DiskPressureNotificationCoordinator, isGoat2RailCustomized, openCommandPalette, RailAccountMenu, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, SkillsMcpSettingsScreen, toggleThreadRightPanel, useFollowUpBehavior, usePublishHostProjects, useThreadSidebarWidth, useV1ComposerTriggers, useV1InboxSummary, useV1ThreadComposerState, V1AppRootOverlay, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1CommandPalette, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1InboxScreen, V1ThreadComposer, V1ThreadTimeline, type Goat2RailDestinationId, type RailMoreDestinationEntry, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "@v1/surfaces";
+import { connectSnoozeSettings, createV1ThreadChipInsertion, GeneralSettingsScreen, Goat2BrowserHost, installProviderPort, installDiskUsagePort, installCleanupPort, installStorageCleanupSettingsWrite, installWorkspaceRestorePort, WorkspaceRestoreBanner, V1WorktreeCleanupNotice, V1DiskPressureNotificationCoordinator, isGoat2RailCustomized, openCommandPalette, openThreadPullRequestsList, RailAccountMenu, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, SkillsMcpSettingsScreen, toggleThreadRightPanel, useFollowUpBehavior, useForgeCapability, usePublishHostProjects, useThreadSidebarWidth, useV1ComposerTriggers, useV1InboxSummary, useV1ThreadComposerState, V1AppRootOverlay, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1CommandPalette, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1InboxScreen, V1ThreadComposer, V1ThreadTimeline, type Goat2RailDestinationId, type RailMoreDestinationEntry, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "@v1/surfaces";
 import { ContextUsageRing } from "./threads/ContextUsageRing.tsx";
 import { deriveStatusBanners, StatusBanners } from "./threads/StatusBanners.tsx";
 import { useProviderUsage } from "./agents/useProviderUsage.ts";
@@ -275,6 +275,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
       panel={btn("Toggle right panel", toggleBotRightPanel, { "aria-pressed": responsiveRightPanel.effectiveOpen, "data-active": responsiveRightPanel.effectiveOpen })} />,
   );
 
+  const forgeEnabled = useForgeCapability(client);
   const resolvedRailDestinations = useMemo(() => resolveGoat2RailDestinations(ui.railPrefs), [ui.railPrefs]);
   const railCustomized = useMemo(() => isGoat2RailCustomized(ui.railPrefs), [ui.railPrefs]);
 
@@ -336,7 +337,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
     },
     pullRequests: {
       label: "Pulls",
-      live: false,
+      live: forgeEnabled,
       icon: (
         <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
           <circle cx="18" cy="18" r="3" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
@@ -345,8 +346,19 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
           <line x1="6" x2="6" y1="9" y2="21" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
       ),
-      onOpen: () => {},
-      renderRailItem: () => <P.RailPulls key="pullRequests" button={plannedProps("pull-requests")} />,
+      onOpen: forgeEnabled ? () => {
+        setUi({ mode: "threads" });
+        openThreadPullRequestsList(ui.threadId);
+      } : () => {},
+      renderRailItem: () => forgeEnabled ? (
+        <P.RailPulls
+          key="pullRequests"
+          button={btn("Pull requests", () => {
+            setUi({ mode: "threads" });
+            openThreadPullRequestsList(ui.threadId);
+          })}
+        />
+      ) : <P.RailPulls key="pullRequests" button={plannedProps("pull-requests")} />,
     },
     memory: {
       label: "Memory",
@@ -394,7 +406,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         />
       ),
     },
-  }), [inbox.count, setUi, ui.mode]);
+  }), [forgeEnabled, inbox.count, setUi, ui.mode, ui.threadId]);
 
   const railMoreDestinations = useMemo<RailMoreDestinationEntry[]>(
     () =>

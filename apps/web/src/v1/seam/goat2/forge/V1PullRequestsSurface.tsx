@@ -1,0 +1,322 @@
+// GOAT 2 seam (P3-G / S12): Right panel `Pull Requests` tab (`surface.kind === "pull-requests"`).
+// Lifted from GOAT 1 `apps/web/src/components/pullRequest/ThreadPullRequestsPanel.tsx` (:69-260)
+// and `PullRequestListRow.tsx` (:15-135) @ 916b5ccc1b2, bound 1:1 to `@goat2/contracts-rs`
+// `thread_pull_request` (`ThreadPullRequestStatus`). Fetches only while `visible` and host
+// forge capability is advertised (`host_status.forge === true`), honoring TTL caches with a
+// one-shot explicit refresh flag. Repo-wide PR listing (`pr_list`) is Slice 2 and honestly noted.
+import { useEffect, useRef, useState } from "react";
+import type { PullRequestState, PullRequestSummary } from "@goat2/contracts-rs";
+import { ArrowUpRightIcon, RefreshCwIcon } from "../../../components/solar";
+import { Button } from "../../../components/ui/button";
+import { Input } from "../../../components/ui/input";
+import { MiddleTruncate } from "../../../components/ui/middle-truncate";
+import { ScrollArea } from "../../../components/ui/scroll-area";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
+import { cn } from "../../../lib/utils";
+import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
+import { pullRequestKey, summaryToRef, useForgePort } from "./forgePort.ts";
+import {
+  formatShortRelativeTime,
+  pullRequestChecksStatePresentation,
+  PullRequestConflictGlyph,
+  PullRequestDiffStat,
+  PullRequestReviewDecisionGlyph,
+  PullRequestStateGlyph,
+} from "./pullRequestPresentation.tsx";
+
+export interface V1PullRequestsSurfaceProps {
+  readonly threadId: string | null;
+  readonly cwd: string | null;
+  readonly visible: boolean;
+  readonly onSelectPullRequest: (summary: PullRequestSummary) => void;
+}
+
+type StateFilter = PullRequestState | "all";
+
+const STATE_FILTERS: ReadonlyArray<{ readonly id: StateFilter; readonly label: string }> = [
+  { id: "open", label: "Open" },
+  { id: "merged", label: "Merged" },
+  { id: "closed", label: "Closed" },
+  { id: "all", label: "All" },
+];
+
+function PullRequestRow({
+  pr,
+  onSelect,
+}: {
+  readonly pr: PullRequestSummary;
+  readonly onSelect: (summary: PullRequestSummary) => void;
+}) {
+  const checksPresentation = pr.checksState ? pullRequestChecksStatePresentation(pr.checksState) : null;
+  const updated = formatShortRelativeTime(pr.updatedAt ?? pr.syncedAt);
+  return (
+    <div
+      data-pr-list-row={pr.number}
+      className="group/pr-row flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-accent/60"
+    >
+      <span className="relative inline-flex w-4 shrink-0 justify-center">
+        <PullRequestStateGlyph state={pr.state} isDraft={pr.isDraft} />
+        <span className="absolute -right-1 -bottom-1 inline-flex">
+          <PullRequestConflictGlyph
+            state={pr.state}
+            isDraft={pr.isDraft}
+            mergeability={pr.mergeability}
+            baseBranch={pr.baseBranch}
+            className="size-3"
+          />
+        </span>
+      </span>
+
+      <button
+        type="button"
+        onClick={() => onSelect(pr)}
+        className="flex min-w-0 flex-1 cursor-pointer flex-col text-left focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring rounded-sm"
+      >
+        <span className="flex min-w-0 items-center gap-1.5">
+          <span className="shrink-0 font-mono text-xs tabular-nums text-muted-foreground">
+            #{pr.number}
+          </span>
+          <span className="min-w-0 truncate text-sm text-foreground">{pr.title}</span>
+          <span className="flex shrink-0 items-center gap-1 text-2xs">
+            {checksPresentation ? (
+              <Tooltip>
+                <TooltipTrigger render={<span className="inline-flex shrink-0" />}>
+                  <checksPresentation.Icon
+                    role="img"
+                    aria-label={checksPresentation.label}
+                    className={cn("size-3.5", checksPresentation.toneClassName)}
+                  />
+                </TooltipTrigger>
+                <TooltipPopup>{checksPresentation.label}</TooltipPopup>
+              </Tooltip>
+            ) : null}
+            {pr.reviewDecision ? (
+              <PullRequestReviewDecisionGlyph decision={pr.reviewDecision} />
+            ) : null}
+          </span>
+          {pr.additions !== undefined && pr.deletions !== undefined ? (
+            <PullRequestDiffStat
+              additions={pr.additions}
+              deletions={pr.deletions}
+              className="ml-auto"
+            />
+          ) : null}
+        </span>
+
+        <span className="flex min-w-0 items-center gap-1.5 overflow-hidden text-2xs text-muted-foreground">
+          {pr.author ? <span className="shrink-0 truncate">@{pr.author.login}</span> : null}
+          <span className="flex min-w-0 items-center gap-1 font-mono">
+            <MiddleTruncate value={pr.headBranch} />
+            <span className="shrink-0">→</span>
+            <MiddleTruncate value={pr.baseBranch} className="max-w-[45%] shrink-0" />
+          </span>
+          {updated ? (
+            <span className="ml-auto shrink-0 whitespace-nowrap tabular-nums">{updated}</span>
+          ) : null}
+        </span>
+      </button>
+
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <a
+              href={pr.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label={`Open PR #${pr.number} on ${pr.host}`}
+              className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 transition-opacity group-hover/pr-row:opacity-100 focus-visible:opacity-100 hover:bg-accent hover:text-foreground"
+            />
+          }
+        >
+          <ArrowUpRightIcon aria-hidden className="size-3.5" />
+        </TooltipTrigger>
+        <TooltipPopup>Open on {pr.host}</TooltipPopup>
+      </Tooltip>
+    </div>
+  );
+}
+
+function matchesSearch(pr: PullRequestSummary, query: string): boolean {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return true;
+  return (
+    `#${pr.number}`.includes(needle) ||
+    String(pr.number).includes(needle) ||
+    pr.title.toLowerCase().includes(needle) ||
+    pr.headBranch.toLowerCase().includes(needle) ||
+    pr.baseBranch.toLowerCase().includes(needle) ||
+    (pr.author?.login.toLowerCase().includes(needle) ?? false)
+  );
+}
+
+export function V1PullRequestsSurface({
+  threadId,
+  cwd,
+  visible,
+  onSelectPullRequest,
+}: V1PullRequestsSurfaceProps) {
+  const client = useOptionalHostClient();
+  const { port, enabled, version } = useForgePort(client);
+  const currentScope = `${threadId ?? ""}\u0000${cwd ?? ""}`;
+  const [stateFilter, setStateFilter] = useState<StateFilter>("open");
+  const [query, setQuery] = useState("");
+  const [threadPrEntry, setThreadPrEntry] = useState<{
+    readonly scope: string;
+    readonly pr: PullRequestSummary | null;
+    readonly error: string | null;
+  }>({ scope: currentScope, pr: null, error: null });
+  const [loading, setLoading] = useState(false);
+  const [refreshTick, setRefreshTick] = useState(0);
+  const lastForcedRefreshRef = useRef(0);
+  const scopeRef = useRef(currentScope);
+  const scopeMatches = threadPrEntry.scope === currentScope;
+  const threadPr = scopeMatches ? threadPrEntry.pr : null;
+  const error = scopeMatches ? threadPrEntry.error : null;
+
+  // ratchet-allow react-effect-hooks -- loads thread-linked pull request via thread_pull_request only while tab is visible and forge capability is active
+  useEffect(() => {
+    const forceRefresh = refreshTick !== lastForcedRefreshRef.current;
+    lastForcedRefreshRef.current = refreshTick;
+    if (scopeRef.current !== currentScope) {
+      scopeRef.current = currentScope;
+      setThreadPrEntry({ scope: currentScope, pr: null, error: null });
+    }
+    if (!enabled || !visible) return;
+    if (!threadId) {
+      setThreadPrEntry({ scope: currentScope, pr: null, error: null });
+      setLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setLoading(true);
+    setThreadPrEntry((prev) =>
+      prev.scope === currentScope ? { ...prev, error: null } : { scope: currentScope, pr: null, error: null },
+    );
+    void port
+      .getThreadPullRequest({
+        threadId,
+        ...(forceRefresh ? { refresh: true } : {}),
+      })
+      .then((res) => {
+        if (cancelled) return;
+        setThreadPrEntry({ scope: currentScope, pr: res.pullRequest, error: null });
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setThreadPrEntry({
+          scope: currentScope,
+          pr: null,
+          error: err instanceof Error ? err.message : "Could not load pull requests.",
+        });
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [enabled, visible, threadId, cwd, currentScope, version, refreshTick, port]);
+
+  const linkedPrs = threadPr ? [threadPr] : [];
+  const filteredThreadPrs = linkedPrs.filter(
+    (pr) => (stateFilter === "all" || pr.state === stateFilter) && matchesSearch(pr, query),
+  );
+
+  return (
+    <div data-right-panel="pull-requests" className="flex min-h-0 flex-1 flex-col bg-background text-foreground">
+      <div className="flex flex-col gap-2 border-b border-border/60 px-3 py-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="font-medium text-sm">Pull requests</h3>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  size="icon-xs"
+                  variant="ghost"
+                  aria-label="Refresh pull requests"
+                  disabled={loading}
+                  onClick={() => setRefreshTick((tick) => tick + 1)}
+                />
+              }
+            >
+              <RefreshCwIcon aria-hidden className={cn("size-3.5", loading && "animate-spin")} />
+            </TooltipTrigger>
+            <TooltipPopup side="bottom">Refresh pull requests</TooltipPopup>
+          </Tooltip>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1" role="tablist" aria-label="Pull request state filter">
+          {STATE_FILTERS.map((filter) => {
+            const active = stateFilter === filter.id;
+            return (
+              <button
+                key={filter.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setStateFilter(filter.id)}
+                className={cn(
+                  "cursor-pointer rounded-md px-2 py-1 text-xs transition-colors",
+                  active
+                    ? "bg-accent font-medium text-foreground"
+                    : "text-muted-foreground hover:bg-accent/50 hover:text-foreground",
+                )}
+              >
+                {filter.label}
+              </button>
+            );
+          })}
+        </div>
+
+        <Input
+          aria-label="Filter pull requests"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          placeholder="Filter by #number, title, branch, or author"
+          size="sm"
+        />
+      </div>
+
+      <ScrollArea className="min-h-0 flex-1">
+        <div className="space-y-3 p-2">
+          {error ? (
+            <div className="flex flex-col items-center gap-2 px-4 py-8 text-center">
+              <p className="text-destructive text-xs">{error}</p>
+              <Button size="xs" variant="outline" onClick={() => setRefreshTick((tick) => tick + 1)}>
+                Retry
+              </Button>
+            </div>
+          ) : loading && filteredThreadPrs.length === 0 ? (
+            <p className="px-2 py-8 text-center text-muted-foreground text-xs">Loading pull requests…</p>
+          ) : filteredThreadPrs.length === 0 ? (
+            <p className="px-2 py-8 text-center text-muted-foreground text-xs">
+              {linkedPrs.length === 0
+                ? "No pull request is linked to this thread yet."
+                : "No linked pull requests match the current filter."}
+            </p>
+          ) : (
+            <section aria-label="Linked to this thread" className="space-y-1">
+              <p className="px-2 font-medium text-2xs uppercase tracking-wide text-muted-foreground">
+                Linked to this thread
+              </p>
+              {filteredThreadPrs.map((pr) => (
+                <PullRequestRow
+                  key={pullRequestKey(summaryToRef(pr))}
+                  pr={pr}
+                  onSelect={onSelectPullRequest}
+                />
+              ))}
+            </section>
+          )}
+          <p
+            data-pr-list-slice2-note=""
+            className="border-t border-border/50 px-2 pt-2 text-2xs text-muted-foreground"
+          >
+            Showing pull requests linked to this thread. Full repository pull request listing lands in Forge Slice 2.
+          </p>
+        </div>
+      </ScrollArea>
+    </div>
+  );
+}

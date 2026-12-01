@@ -1154,3 +1154,25 @@ export declare function installDiskUsagePort(port: { watch: (cb: (status: import
 export declare const V1DiskUsageSection: ComponentType;
 export declare const V1DiskPressureNotificationCoordinator: ComponentType;
 export declare const V1WorktreeTableSection: ComponentType;
+
+// P3-G / S12: Forge GitActionsControl, Thread PR chip, and Pull Requests right-panel tab openers.
+export declare function useForgeCapability(client: import("../../../host/client.ts").HostClient | null): boolean;
+export declare function installForgePort(port: import("./forge/forgePort.ts").ForgePort | null): void;
+export declare const V1GitActionsControl: ComponentType<{
+  readonly threadId?: string | null | undefined;
+  readonly gitCwd: string | null;
+  readonly displayMode?: "toolbar" | "panel" | undefined;
+  readonly compact?: boolean | undefined;
+  readonly workspaceMutationId?: string | null | undefined;
+  readonly onOpenPullRequest?: ((pr: import("@goat2/contracts-rs").PullRequestSummary) => void) | undefined;
+}>;
+export declare const V1ThreadPrChip: ComponentType<{
+  readonly threadId: string;
+  readonly cwd: string | null;
+  readonly onOpenPullRequest: (summary: import("@goat2/contracts-rs").PullRequestSummary) => void;
+}>;
+export declare function openThreadPullRequest(
+  threadId: string | null,
+  summary: import("@goat2/contracts-rs").PullRequestSummary,
+): void;
+export declare function openThreadPullRequestsList(threadId: string | null): void;
