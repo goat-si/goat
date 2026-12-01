@@ -1,0 +1,60 @@
+import { afterEach, expect, it, vi } from "vitest";
+import { AtomRegistry } from "effect/reactivity";
+import { ThreadId } from "@goat/contracts";
+import { threadWorkspaceNeedsAttention } from "../../components/chat/ThreadWorkspaceBanner";
+import { serverEnvironment } from "../state/server";
+import { GOAT2_ENVIRONMENT_ID } from "./environment";
+import { installWorkspaceRestorePort, type WorkspaceRestorePort } from "./workspaceRestore";
+
+const id = ThreadId.make("thread-1");
+const status = { threadId: id, state: "missing" as const, worktreePath: "/work/tree", branch: "topic", snapshot: null };
+const restored = { threadId: id, worktreePath: "/work/tree", branch: "topic", headSha: "abc", restoredFrom: "branch" as const, setupScript: "none" as const };
+const success = (value: object) => ({ type: "command_result" as const, reqId: "r", ok: true, value });
+const unavailable = { type: "command_result" as const, reqId: "r", ok: false, error: { code: "unavailable" as const, reason: "not_available", message: "Not available", retryable: false } };
+afterEach(() => installWorkspaceRestorePort(null));
+
+it("maps the host status to the lifted query", async () => {
+  installWorkspaceRestorePort({ status: async () => success({ threadWorkspaceStatus: status }), restore: async () => success({ threadWorkspaceRestore: restored }) });
+  const registry = AtomRegistry.make();
+  const atom = serverEnvironment.threadWorkspaceStatus({ environmentId: GOAT2_ENVIRONMENT_ID, input: { threadId: id } });
+  const stop = registry.subscribe(atom, () => {});
+  await vi.waitFor(() => expect(registry.get(atom)).toMatchObject({ _tag: "Success", value: status }));
+  expect(threadWorkspaceNeedsAttention(status)).toBe(true);
+  stop(); registry.dispose();
+});
+
+it("maps not_available to no data without retrying", async () => {
+  const read = vi.fn(async () => unavailable);
+  installWorkspaceRestorePort({ status: read, restore: async () => unavailable });
+  const registry = AtomRegistry.make();
+  const atom = serverEnvironment.threadWorkspaceStatus({ environmentId: GOAT2_ENVIRONMENT_ID, input: { threadId: id } });
+  const stop = registry.subscribe(atom, () => {});
+  await vi.waitFor(() => expect(registry.get(atom)).toMatchObject({ _tag: "Success", value: null }));
+  expect(threadWorkspaceNeedsAttention(null)).toBe(false);
+  expect(read).toHaveBeenCalledTimes(1);
+  stop(); registry.dispose();
+});
+
+it("attaches after the port is installed and clears stale data when removed", async () => {
+  const registry = AtomRegistry.make();
+  const atom = serverEnvironment.threadWorkspaceStatus({ environmentId: GOAT2_ENVIRONMENT_ID, input: { threadId: id } });
+  const stop = registry.subscribe(atom, () => {});
+  installWorkspaceRestorePort({ status: async () => success({ threadWorkspaceStatus: status }), restore: async () => unavailable });
+  await vi.waitFor(() => expect(registry.get(atom)).toMatchObject({ _tag: "Success", value: status }));
+  installWorkspaceRestorePort(null);
+  expect(registry.get(atom)._tag).toBe("Initial");
+  stop(); registry.dispose();
+});
+
+it("returns restore success and exposes conflict details to the banner", async () => {
+  const port: WorkspaceRestorePort = { status: async () => unavailable, restore: async () => success({ threadWorkspaceRestore: restored }) };
+  installWorkspaceRestorePort(port);
+  const registry = AtomRegistry.make();
+  const target = { environmentId: GOAT2_ENVIRONMENT_ID, input: { threadId: id, mode: "restore" as const } };
+  expect(await serverEnvironment.restoreThreadWorkspace.run(registry, target)).toMatchObject({ _tag: "Success", value: restored });
+  installWorkspaceRestorePort({ ...port, restore: async () => ({ type: "command_result", reqId: "r", ok: false, error: { code: "conflict", reason: "snapshot_conflict", message: "Snapshot conflicts", retryable: false } }) });
+  const failure = await serverEnvironment.restoreThreadWorkspace.run(registry, target);
+  expect(failure._tag).toBe("Failure");
+  if (failure._tag === "Failure") expect(String(failure.cause)).toContain("Snapshot conflicts");
+  registry.dispose();
+});

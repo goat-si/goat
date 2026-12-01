@@ -6,6 +6,7 @@ import type { ConnectionState } from "../host/transport.ts";
 import type { LogLine, ThreadCard } from "../host/wire.ts";
 import { FENCED_TEXT } from "../host/store.ts";
 import type { UsageSelection } from "../agents/usageSelection.ts";
+import type { ReactNode } from "react";
 
 export type StatusBannerKind = "offline" | "reconnecting" | "host-crash" | "fenced" | "rate-limit";
 
@@ -156,8 +157,9 @@ export function StatusBanners(props: {
   readonly items: ReadonlyArray<StatusBannerItem>;
   readonly maxWidth?: number;
   readonly paddingInline?: number | string;
+  readonly workspace?: ReactNode;
 }) {
-  if (props.items.length === 0) return null;
+  if (props.items.length === 0 && !props.workspace) return null;
   return (
     <div
       data-status-banners=""
@@ -210,6 +212,7 @@ export function StatusBanners(props: {
           </span>
         </div>
       ))}
+      {props.workspace}
     </div>
   );
 }

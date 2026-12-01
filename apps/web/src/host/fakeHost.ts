@@ -34,6 +34,7 @@ export interface FakeThread {
 }
 export interface FakeWorld {
   epoch: string;
+  workspaceRestoreScene?: boolean;
   cleanupPreview?: { requiresConfirmation: boolean };
   bots: BotProfile[];
   threads: Record<string, FakeThread>;
@@ -130,6 +131,7 @@ function cascadeStamp(at: string): string {
 }
 
 export class FakeHost implements Transport {
+  private restoredWorktrees = new Set<string>();
   /** The worktree-cleanup scenes serve C5-37 storage cleanup with a preview; every other scene refuses it (not_available). */
   private cleanupServed = false;
   private cleanupSubs = new Set<string>();
@@ -757,9 +759,23 @@ export class FakeHost implements Transport {
         }
         return this.ok({});
       }
+      case "get_thread_workspace_status": {
+        const card = this.world.threads[frame.threadId]?.card;
+        const path = card?.workspace?.worktreePath;
+        if (!this.world.workspaceRestoreScene || !path) return this.fail("not_available", "Worktree restore is not available.");
+        const branch = card.workspace?.branch ?? "topic";
+        const snapshot = { threadId: frame.threadId, worktreePath: path, branch, baseRef: "main", headSha: "abc", snapshotRef: "refs/goat/snapshots/demo", snapshotSha: "def", createdAt: now, reason: "cleanup" };
+        return this.ok({ threadWorkspaceStatus: { threadId: frame.threadId, state: this.restoredWorktrees.has(frame.threadId) ? "present" : "cleaned", worktreePath: path, branch, snapshot } });
+      }
+      case "restore_thread_workspace": {
+        const card = this.world.threads[frame.threadId]?.card;
+        const path = card?.workspace?.worktreePath;
+        if (!this.world.workspaceRestoreScene || !path) return this.fail("not_available", "Worktree restore is not available.");
+        if (frame.threadId === "t-copy") return { type: "command_result", ok: false, error: { code: "conflict", reason: "snapshot_conflict", message: "Snapshot conflicts with the current worktree.", retryable: false } };
+        this.restoredWorktrees.add(frame.threadId);
+        return this.ok({ threadWorkspaceRestore: { threadId: frame.threadId, worktreePath: path, branch: card.workspace?.branch ?? "topic", headSha: "abc", restoredFrom: "snapshot", setupScript: "none" } });
+      }
       case "run_storage_cleanup":
-      case "get_thread_workspace_status":
-      case "restore_thread_workspace":
         return this.fail("not_available", "storage cleanup is not available on this host yet");
       case "create_phone_invite":
         if (!this.phonesServed) return this.fail("not_available", "Phones are not available in this demo.");

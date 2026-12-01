@@ -42,6 +42,8 @@ import { applyServerSettingsPatch } from "@goat/shared/serverSettings";
 import { officialAcpRegistryIconUrlForAgentId } from "@goat/contracts";
 
 import { cleanupReadyAtom, cleanupReportAtom, currentCleanupPort, writeStorageCleanupSettings } from "../goat2/worktreeCleanup";
+import { currentWorkspaceRestorePort, restoreWorkspace, workspaceStatusAtom } from "../goat2/workspaceRestore";
+import type { ThreadWorkspaceRestoreInput, ThreadWorkspaceRestoreResult, ThreadWorkspaceStatusInput } from "@goat/contracts";
 import type { AtomCommand, AtomCommandResult, EnvironmentAtomCommand } from "@goat/client-runtime/state/runtime";
 import { GOAT2_ENVIRONMENT_ID, GOAT2_ENVIRONMENT_LABEL } from "../goat2/environment";
 import {
@@ -445,6 +447,19 @@ const respondCleanup: EnvironmentAtomCommand<Target<{ previewId: string; respons
 };
 
 export const serverEnvironment = {
+  threadWorkspaceStatus: (target: Target<ThreadWorkspaceStatusInput>) => workspaceStatusAtom(target.environmentId, target.input.threadId),
+  restoreThreadWorkspace: {
+    label: "environment-data:server:restore-thread-workspace",
+    permissionAtom: (environmentId: string | null) => allowed(environmentId),
+    run: async (_registry: unknown, { environmentId, input }: Target<ThreadWorkspaceRestoreInput>): Promise<AtomCommandResult<ThreadWorkspaceRestoreResult, Error>> => {
+      try {
+        if (environmentId !== GOAT2_ENVIRONMENT_ID) throw new Error("Unknown environment " + environmentId);
+        return AsyncResult.success(await restoreWorkspace(currentWorkspaceRestorePort(), input.threadId, input.mode));
+      } catch (error) {
+        return AsyncResult.failure(Cause.fail(error instanceof Error ? error : new Error(String(error))));
+      }
+    },
+  },
   storageCleanupReport: (_target: Target<object>) => cleanupReportAtom,
   respondWorktreeCleanupPreview: respondCleanup,
   targetedHandoff: (_read: unknown) => NO_TARGETED_HANDOFF,

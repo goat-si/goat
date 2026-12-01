@@ -8,7 +8,7 @@ import type { ConnectionState, Transport } from "./transport.ts";
 import { TERMINAL_INPUT_OVERFLOW } from "./wire.ts";
 import type { ClientFrame, CommandBody, CommandResult, DiffList, DiffPatch, FrameOf, HostFrame, HostSettings, InputModeKnown, LogLine, McpServerInput, TerminalCursor, TerminalFrame, ThreadCard } from "./wire.ts";
 import type { ProviderCommandBody, ServerProviderEntry } from "../providers/wire.ts";
-import type { AttachmentUploadRequest, AttachmentUploadUrl, CommandError, FleetSnapshot, Project, VcsListRefsResult } from "@goat2/contracts-rs";
+import type { AttachmentUploadRequest, AttachmentUploadUrl, CommandError, FleetSnapshot, Project, VcsListRefsResult, WorkspaceRestoreMode } from "@goat2/contracts-rs";
 import { PhonesFeedController, type PhonesFeed } from "./phones.ts";
 import { hostHttpBase } from "./hostHttpBase.ts";
 
@@ -1107,6 +1107,14 @@ export class HostClient {
     this.providersSubId = `providers-${++this.subCounter}`;
     this.publishProviderFeed({ generation: this.providerFeed.generation + 1, status: "connecting", refusal: null });
     this.send({ type: "subscribe_providers", subId: this.providersSubId });
+  }
+
+  getThreadWorkspaceStatus(threadId: string): Promise<CommandResult> {
+    return this.command({ type: "get_thread_workspace_status", threadId });
+  }
+
+  restoreThreadWorkspace(threadId: string, mode: WorkspaceRestoreMode): Promise<CommandResult> {
+    return this.command({ type: "restore_thread_workspace", threadId, mode });
   }
 
   /** C5-37 storage cleanup report feed; the latest state is replayed to a new watcher. */

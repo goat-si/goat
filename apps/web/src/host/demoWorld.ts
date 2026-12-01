@@ -7,6 +7,16 @@ import type { Project } from "@goat2/contracts-rs";
 
 /** The boards' clock: 28 Nov 2026, 3:41 PM local. */
 export const DEMO_NOW = new Date(2026, 10, 28, 15, 41, 0);
+export function withWorktreeRestore(world: FakeWorld): FakeWorld {
+  world.workspaceRestoreScene = true;
+  for (const id of ["t-billing", "t-copy"]) {
+    const entry = world.threads[id];
+    if (!entry) continue;
+    const path = `/demo/worktrees/${id}`;
+    entry.card = { ...entry.card, workspace: { mode: "worktree", root: "/demo/repo", worktreePath: path, branch: id, baseRef: "main", managed: true, preparation: null }, engine: { ...entry.card.engine, cwd: path } };
+  }
+  return world;
+}
 const at = (h: number, m: number, s = 0, dayOffset = 0) => new Date(2026, 10, 28 + dayOffset, h, m, s).toISOString();
 const MODEL = { instanceId: "codex", model: "gpt-6.1-sol" };
 const ENGINE = MODEL;

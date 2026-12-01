@@ -1059,6 +1059,11 @@ export interface CleanupPortShape {
 }
 export declare function installCleanupPort(port: CleanupPortShape | null): void;
 export declare function installStorageCleanupSettingsWrite(write: ((patch: import("../../../host/wire.ts").StorageCleanupSettingsPatch) => Promise<void>) | null): void;
+export declare function installWorkspaceRestorePort(port: {
+  status(threadId: string): Promise<import("../../../host/wire.ts").CommandResult>;
+  restore(threadId: string, mode: import("@goat2/contracts-rs").WorkspaceRestoreMode): Promise<import("../../../host/wire.ts").CommandResult>;
+} | null): void;
+export declare const WorkspaceRestoreBanner: ComponentType<{ threadId: string; worktreePath: string; runKey: string }>;
 export declare const V1WorktreeCleanupNotice: ComponentType;
 export declare const V1WorktreeCleanupPreviewPanel: ComponentType;
 export declare const V1WorktreeSettingsSection: ComponentType;
