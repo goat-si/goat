@@ -1,6 +1,6 @@
-// Settings › Source Control: live Forge provider detection, host worktree origin toggle,
-// and local Git / pull request workflow preferences.
-import { useEffect, useState, useSyncExternalStore } from "react";
+// Settings › Source Control: live Git service detection (`forge_providers`), host worktree
+// remote-origin toggle (`newWorktreesStartFromOrigin`), and read-only PR panel pointer.
+import { useEffect, useRef, useState } from "react";
 import type { ForgeProviderStatus, HostSettings } from "../host/wire.ts";
 import { useClient } from "../host/HostProvider.tsx";
 import { FAINT, INK, LINE, MUTED, Toggle, text } from "../providers/ui.tsx";
@@ -11,80 +11,18 @@ import {
   CardHeader,
   MONO_TEXT,
   SECONDARY_BUTTON,
-  SEGMENT_TRACK,
   SettingRow,
   StatusPill,
   disabledStyle,
-  segmentButtonStyle,
   type PillTone,
 } from "./projects/styles.tsx";
 
 export { SETTINGS_SOURCE_CONTROL_PATH };
 
-const WORKFLOW_PREFS_KEY = "goat2:sourceControl.prefs.v1";
-
-export type DefaultPrMode = "ready" | "draft";
-
-export interface SourceControlWorkflowPrefs {
-  readonly defaultPrMode: DefaultPrMode;
-  readonly autoLinkPr: boolean;
-  readonly autoFetchBeforeBranch: boolean;
-}
-
-const DEFAULT_WORKFLOW_PREFS: SourceControlWorkflowPrefs = {
-  defaultPrMode: "ready",
-  autoLinkPr: true,
-  autoFetchBeforeBranch: true,
-};
-
-function loadWorkflowPrefs(): SourceControlWorkflowPrefs {
-  if (typeof localStorage === "undefined") return DEFAULT_WORKFLOW_PREFS;
-  try {
-    const raw = localStorage.getItem(WORKFLOW_PREFS_KEY);
-    if (!raw) return DEFAULT_WORKFLOW_PREFS;
-    const parsed: unknown = JSON.parse(raw);
-    if (typeof parsed !== "object" || parsed === null) return DEFAULT_WORKFLOW_PREFS;
-    const rec = parsed as Record<string, unknown>;
-    return {
-      defaultPrMode: rec.defaultPrMode === "draft" ? "draft" : "ready",
-      autoLinkPr: typeof rec.autoLinkPr === "boolean" ? rec.autoLinkPr : true,
-      autoFetchBeforeBranch:
-        typeof rec.autoFetchBeforeBranch === "boolean" ? rec.autoFetchBeforeBranch : true,
-    };
-  } catch {
-    return DEFAULT_WORKFLOW_PREFS;
-  }
-}
-
-class SourceControlPrefsStore {
-  private state: SourceControlWorkflowPrefs = loadWorkflowPrefs();
-  private listeners = new Set<() => void>();
-
-  get = (): SourceControlWorkflowPrefs => this.state;
-
-  subscribe = (listener: () => void): (() => void) => {
-    this.listeners.add(listener);
-    return () => {
-      this.listeners.delete(listener);
-    };
-  };
-
-  update(patch: Partial<SourceControlWorkflowPrefs>): void {
-    this.state = { ...this.state, ...patch };
-    try {
-      if (typeof localStorage !== "undefined") {
-        localStorage.setItem(WORKFLOW_PREFS_KEY, JSON.stringify(this.state));
-      }
-    } catch {
-      // Keep in-memory state when storage is unavailable.
-    }
-    for (const listener of this.listeners) listener();
-  }
-}
-
-const workflowPrefsStore = new SourceControlPrefsStore();
-
-function providerPill(provider: ForgeProviderStatus): { readonly tone: PillTone; readonly key: "authenticated" | "signedOut" | "missing" | "unknown" } {
+function providerPill(provider: ForgeProviderStatus): {
+  readonly tone: PillTone;
+  readonly key: "authenticated" | "signedOut" | "missing" | "unknown";
+} {
   if (provider.status === "missing") return { tone: "muted", key: "missing" };
   if (provider.auth.status === "authenticated") return { tone: "ready", key: "authenticated" };
   if (provider.auth.status === "unauthenticated") return { tone: "warn", key: "signedOut" };
@@ -94,11 +32,6 @@ function providerPill(provider: ForgeProviderStatus): { readonly tone: PillTone;
 export function SourceControlSettingsMain() {
   const webT = useWebT();
   const client = useClient();
-  const workflowPrefs = useSyncExternalStore(
-    workflowPrefsStore.subscribe,
-    workflowPrefsStore.get,
-    workflowPrefsStore.get,
-  );
 
   const [providers, setProviders] = useState<ReadonlyArray<ForgeProviderStatus>>([]);
   const [forgeLoading, setForgeLoading] = useState(true);
@@ -108,12 +41,17 @@ export function SourceControlSettingsMain() {
   const [savingOrigin, setSavingOrigin] = useState(false);
   const [originError, setOriginError] = useState<string | null>(null);
 
+  const mountedRef = useRef(true);
+  const forgeReqSeqRef = useRef(0);
+
   const fetchProviders = () => {
+    const seq = ++forgeReqSeqRef.current;
     setForgeLoading(true);
     setForgeError(null);
     void client
       .forgeProviders()
       .then((res) => {
+        if (!mountedRef.current || forgeReqSeqRef.current !== seq) return;
         setForgeLoading(false);
         if (res.ok) {
           setProviders(res.value?.forgeProviders ?? []);
@@ -122,6 +60,7 @@ export function SourceControlSettingsMain() {
         setForgeError(res.error?.message ?? webT("app.hostRefused"));
       })
       .catch(() => {
+        if (!mountedRef.current || forgeReqSeqRef.current !== seq) return;
         setForgeLoading(false);
         setForgeError(webT("app.hostRefused"));
       });
@@ -129,14 +68,15 @@ export function SourceControlSettingsMain() {
 
   // oxlint-disable-next-line goat/react-effect-budget -- subscribe to live HostSettings and load forge provider discovery from HostClient on mount
   useEffect(() => {
+    mountedRef.current = true;
     const stopSettings = client.watchSettings(setHostSettings);
-    let active = true;
+    const seq = ++forgeReqSeqRef.current;
     setForgeLoading(true);
     setForgeError(null);
     void client
       .forgeProviders()
       .then((res) => {
-        if (!active) return;
+        if (!mountedRef.current || forgeReqSeqRef.current !== seq) return;
         setForgeLoading(false);
         if (res.ok) {
           setProviders(res.value?.forgeProviders ?? []);
@@ -145,12 +85,12 @@ export function SourceControlSettingsMain() {
         setForgeError(res.error?.message ?? webT("app.hostRefused"));
       })
       .catch(() => {
-        if (!active) return;
+        if (!mountedRef.current || forgeReqSeqRef.current !== seq) return;
         setForgeLoading(false);
         setForgeError(webT("app.hostRefused"));
       });
     return () => {
-      active = false;
+      mountedRef.current = false;
       stopSettings();
     };
   }, [client]);
@@ -165,6 +105,7 @@ export function SourceControlSettingsMain() {
     void client
       .updateSettings({ newWorktreesStartFromOrigin: next })
       .then((res) => {
+        if (!mountedRef.current) return;
         setSavingOrigin(false);
         if (res.ok) {
           setHostSettings((prev) => (prev ? { ...prev, newWorktreesStartFromOrigin: next } : prev));
@@ -173,6 +114,7 @@ export function SourceControlSettingsMain() {
         setOriginError(res.error?.message ?? webT("app.hostRefused"));
       })
       .catch(() => {
+        if (!mountedRef.current) return;
         setSavingOrigin(false);
         setOriginError(webT("app.hostRefused"));
       });
@@ -213,7 +155,7 @@ export function SourceControlSettingsMain() {
           <p style={{ ...text(13, MUTED), margin: 0 }}>{webT("settings.sourceControl.subtitle")}</p>
         </header>
 
-        {/* Forge Providers */}
+        {/* Live Forge Providers */}
         <section aria-label={webT("settings.sourceControl.forgeTitle")} data-forge-providers-card="" style={CARD_STYLE}>
           <CardHeader
             title={webT("settings.sourceControl.forgeTitle")}
@@ -246,14 +188,14 @@ export function SourceControlSettingsMain() {
             <div style={text(12, MUTED)}>{webT("settings.sourceControl.empty")}</div>
           ) : (
             <div style={{ display: "flex", flexDirection: "column" }}>
-              {providers.map((provider, index) => {
+              {providers.map((provider) => {
                 const badge = providerPill(provider);
                 return (
                   <div
                     key={provider.kind}
                     data-forge-provider={provider.kind}
                     style={{
-                      borderTop: index === 0 ? `1px solid ${LINE}` : `1px solid ${LINE}`,
+                      borderTop: `1px solid ${LINE}`,
                       display: "flex",
                       flexDirection: "column",
                       gap: 6,
@@ -318,7 +260,7 @@ export function SourceControlSettingsMain() {
           )}
         </section>
 
-        {/* Host Worktree Defaults */}
+        {/* Live Host Worktree Defaults */}
         <section aria-label={webT("settings.sourceControl.worktreesTitle")} style={CARD_STYLE}>
           <CardHeader
             title={webT("settings.sourceControl.worktreesTitle")}
@@ -349,59 +291,12 @@ export function SourceControlSettingsMain() {
           ) : null}
         </section>
 
-        {/* PR & Git Workflow Preferences */}
-        <section aria-label={webT("settings.sourceControl.workflowTitle")} style={CARD_STYLE}>
+        {/* Read-only pointer to per-thread Pull Requests panel */}
+        <section aria-label={webT("settings.sourceControl.prPanelTitle")} style={CARD_STYLE}>
           <CardHeader
-            title={webT("settings.sourceControl.workflowTitle")}
-            description={webT("settings.sourceControl.workflowSubtitle")}
+            title={webT("settings.sourceControl.prPanelTitle")}
+            description={webT("settings.sourceControl.prPanelLine")}
           />
-
-          <SettingRow
-            label={webT("settings.sourceControl.defaultPrModeTitle")}
-            description={webT("settings.sourceControl.defaultPrModeLine")}
-            first
-          >
-            <div role="group" aria-label={webT("settings.sourceControl.defaultPrModeTitle")} style={SEGMENT_TRACK}>
-              <button
-                type="button"
-                aria-pressed={workflowPrefs.defaultPrMode === "ready"}
-                onClick={() => workflowPrefsStore.update({ defaultPrMode: "ready" })}
-                style={segmentButtonStyle(workflowPrefs.defaultPrMode === "ready")}
-              >
-                {webT("settings.sourceControl.prModeReady")}
-              </button>
-              <button
-                type="button"
-                aria-pressed={workflowPrefs.defaultPrMode === "draft"}
-                onClick={() => workflowPrefsStore.update({ defaultPrMode: "draft" })}
-                style={segmentButtonStyle(workflowPrefs.defaultPrMode === "draft")}
-              >
-                {webT("settings.sourceControl.prModeDraft")}
-              </button>
-            </div>
-          </SettingRow>
-
-          <SettingRow
-            label={webT("settings.sourceControl.autoLinkPrTitle")}
-            description={webT("settings.sourceControl.autoLinkPrLine")}
-          >
-            <Toggle
-              label={webT("settings.sourceControl.autoLinkPrTitle")}
-              on={workflowPrefs.autoLinkPr}
-              onChange={(next) => workflowPrefsStore.update({ autoLinkPr: next })}
-            />
-          </SettingRow>
-
-          <SettingRow
-            label={webT("settings.sourceControl.autoFetchTitle")}
-            description={webT("settings.sourceControl.autoFetchLine")}
-          >
-            <Toggle
-              label={webT("settings.sourceControl.autoFetchTitle")}
-              on={workflowPrefs.autoFetchBeforeBranch}
-              onChange={(next) => workflowPrefsStore.update({ autoFetchBeforeBranch: next })}
-            />
-          </SettingRow>
         </section>
       </div>
     </div>

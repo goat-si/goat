@@ -23,6 +23,7 @@ const cleanups: Array<() => void> = [];
 
 afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup();
+  document.querySelectorAll("body > [data-v1-portal]").forEach((el) => el.remove());
   document.body.innerHTML = "";
   vi.restoreAllMocks();
 });
@@ -33,12 +34,20 @@ function setInputValue(input: HTMLInputElement, value: string) {
   input.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
-function mountAnalysis(snapshot: FleetSnapshot, onOpenSettings = vi.fn()) {
+function mountAnalysis(
+  snapshot: FleetSnapshot,
+  options: {
+    readonly onOpenSettings?: (id: string) => void;
+    readonly onCordonMachine?: ((id: string, cordoned: boolean) => void) | undefined;
+    readonly onDrainMachine?: ((id: string, draining: boolean) => void) | undefined;
+  } = {},
+) {
   Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
   const view = createGoat2FleetAdapter(() => Date.UTC(2026, 10, 30, 12, 0, 0))(snapshot, true);
+  const onOpenSettings = options.onOpenSettings ?? vi.fn();
 
   act(() => {
     root.render(
@@ -48,6 +57,8 @@ function mountAnalysis(snapshot: FleetSnapshot, onOpenSettings = vi.fn()) {
         unavailable={null}
         tabs={<div role="tablist" />}
         onOpenSettings={onOpenSettings}
+        onCordonMachine={options.onCordonMachine}
+        onDrainMachine={options.onDrainMachine}
       />,
     );
   });
@@ -63,7 +74,21 @@ function mountAnalysis(snapshot: FleetSnapshot, onOpenSettings = vi.fn()) {
 }
 
 describe("FleetAnalysis responsive grid, summary strip, overflow actions, and virtualization", () => {
+  const unreportedSnapshot: FleetSnapshot = {
+    machines: [
+      {
+        status: { machine: { nodeId: "dev-1", name: "Primary Studio" }, state: "online" as const, version: "1" },
+        sample,
+      },
+      {
+        status: { machine: { nodeId: "dev-2", name: "Linux Build" }, state: "offline" as const, version: "1" },
+        sample: null,
+      },
+    ],
+  };
+
   const sampleSnapshot = {
+    home: { nodeId: "dev-1", name: "Primary Studio", voterCount: 3, healthy: true },
     machines: [
       {
         status: { machine: { nodeId: "dev-1", name: "Primary Studio" }, state: "online" as const, version: "1" },
@@ -78,12 +103,21 @@ describe("FleetAnalysis responsive grid, summary strip, overflow actions, and vi
       {
         status: { machine: { nodeId: "dev-3", name: "Alert Node" }, state: "blocked" as const, version: "1" },
         sample,
-        relayBytesToday: 1024,
       },
     ],
   } as unknown as FleetSnapshot;
 
-  it("uses responsive full-width grid classes, drops THIS MAC hardcoding, and renders summary strip + Home tag + relay bytes", () => {
+  it("never fabricates Home or Relay values when the host does not report them", () => {
+    const { container } = mountAnalysis(unreportedSnapshot);
+    const strip = container.querySelector<HTMLElement>("[data-fleet-summary-strip]");
+    expect(strip?.querySelector("[data-fleet-relay-today]")?.textContent).toContain("—");
+    expect(strip?.querySelector("[data-fleet-home-summary]")?.textContent).toContain("Not reported");
+    expect(container.querySelector("[data-fleet-home-tag]")).toBeNull();
+    expect(container.querySelector('[data-fleet-host-relay="dev-1"]')?.textContent).toBe("—");
+    expect(container.querySelector("[data-fleet-filter-bar]")).toBeNull();
+  });
+
+  it("uses responsive full-width grid classes, drops THIS MAC hardcoding, and renders host-reported summary strip + Home tag + relay bytes", () => {
     const { container } = mountAnalysis(sampleSnapshot);
 
     const grid = container.querySelector<HTMLElement>("[data-fleet-analysis-grid]");
@@ -108,16 +142,34 @@ describe("FleetAnalysis responsive grid, summary strip, overflow actions, and vi
     const nonHomeRow = container.querySelector<HTMLElement>('[data-fleet-host="dev-2"]');
     expect(nonHomeRow?.querySelector("[data-fleet-home-tag]")).toBeNull();
 
-    // Right-aligned per-host relay bytes column.
+    // Right-aligned per-host relay bytes column (dash when a host did not report bytes).
     const relayCell = container.querySelector<HTMLElement>('[data-fleet-host-relay="dev-1"]');
     expect(relayCell?.textContent).toBe("3 MB");
     expect(relayCell?.style.textAlign).toBe("right");
     expect(relayCell?.style.fontVariantNumeric).toBe("tabular-nums");
+    expect(container.querySelector<HTMLElement>('[data-fleet-host-relay="dev-3"]')?.textContent).toBe("—");
   });
 
-  it("places Cordon and Drain strictly inside the per-host overflow menu (never inline)", () => {
+  it("disables Cordon and Drain honestly when host callbacks are absent, and wires portaled actions when provided", () => {
+    // 1. Without host callbacks: actions are disabled inside portaled menu and never fake state.
+    const { container: disabledContainer, unmount: unmountDisabled } = mountAnalysis(sampleSnapshot);
+    const disabledTrigger = disabledContainer.querySelector<HTMLButtonElement>('[data-fleet-host-menu-trigger="dev-1"]');
+    act(() => {
+      disabledTrigger?.click();
+    });
+    const disabledMenu = document.body.querySelector<HTMLElement>('[role="menu"][data-fleet-host-menu="dev-1"]');
+    expect(disabledMenu).not.toBeNull();
+    expect(disabledContainer.contains(disabledMenu)).toBe(false);
+    expect(disabledMenu?.querySelector<HTMLButtonElement>('[data-fleet-action="cordon"]')?.disabled).toBe(true);
+    expect(disabledMenu?.querySelector<HTMLButtonElement>('[data-fleet-action="drain"]')?.disabled).toBe(true);
+    expect(disabledMenu?.textContent).toContain("Host command unavailable");
+    unmountDisabled();
+
+    // 2. With host callbacks: Cordon and Drain work inside the portaled menu (never inline).
     const onOpenSettings = vi.fn();
-    const { container } = mountAnalysis(sampleSnapshot, onOpenSettings);
+    const onCordonMachine = vi.fn();
+    const onDrainMachine = vi.fn();
+    const { container } = mountAnalysis(sampleSnapshot, { onOpenSettings, onCordonMachine, onDrainMachine });
 
     const visibleButtons = [...container.querySelectorAll("button")].map((b) => b.textContent?.trim());
     expect(visibleButtons).not.toContain("Cordon");
@@ -129,12 +181,13 @@ describe("FleetAnalysis responsive grid, summary strip, overflow actions, and vi
     act(() => {
       trigger?.click();
     });
-    const menu = container.querySelector<HTMLElement>('[role="menu"][data-fleet-host-menu="dev-1"]');
+    const menu = document.body.querySelector<HTMLElement>('[role="menu"][data-fleet-host-menu="dev-1"]');
     expect(menu).not.toBeNull();
 
     act(() => {
       menu?.querySelector<HTMLButtonElement>('[data-fleet-action="cordon"]')?.click();
     });
+    expect(onCordonMachine).toHaveBeenCalledWith("dev-1", true);
     expect(container.querySelector('[data-fleet-control-tag="cordoned"]')?.textContent).toBe("Cordoned");
     expect(container.querySelector("[data-fleet-action-feedback]")?.textContent).toContain("Primary Studio cordoned");
 
@@ -142,28 +195,42 @@ describe("FleetAnalysis responsive grid, summary strip, overflow actions, and vi
       trigger?.click();
     });
     act(() => {
-      container.querySelector<HTMLButtonElement>('[data-fleet-action="drain"]')?.click();
+      document.body.querySelector<HTMLButtonElement>('[data-fleet-action="drain"]')?.click();
     });
+    expect(onDrainMachine).toHaveBeenCalledWith("dev-1", true);
     expect(container.querySelector('[data-fleet-control-tag="draining"]')?.textContent).toBe("Draining");
 
     act(() => {
       trigger?.click();
     });
     act(() => {
-      container.querySelector<HTMLButtonElement>('[data-fleet-action="settings"]')?.click();
+      document.body.querySelector<HTMLButtonElement>('[data-fleet-action="settings"]')?.click();
     });
     expect(onOpenSettings).toHaveBeenCalledWith("dev-1");
   });
 
-  it("supports search and status filtering across Analysis hosts", () => {
-    const { container } = mountAnalysis(sampleSnapshot);
-    expect(container.querySelectorAll("[data-fleet-host]").length).toBe(3);
+  it("shows search and status filtering above 12 hosts", () => {
+    const mixedSnapshot: FleetSnapshot = {
+      machines: Array.from({ length: 15 }, (_, index) => ({
+        status: {
+          machine: {
+            nodeId: `host-${index + 1}`,
+            name: index === 0 ? "Primary Studio" : index === 1 ? "Linux Build" : index === 2 ? "Alert Node" : `Host ${String(index + 1).padStart(2, "0")}`,
+          },
+          state: index === 1 ? ("offline" as const) : index === 2 ? ("blocked" as const) : ("online" as const),
+          version: "1",
+        },
+        sample: index === 1 ? null : sample,
+      })),
+    };
+    const { container } = mountAnalysis(mixedSnapshot);
+    expect(container.querySelector("[data-fleet-filter-bar]")).not.toBeNull();
 
     act(() => {
-      container.querySelector<HTMLButtonElement>('[data-fleet-status-filter="online"]')?.click();
+      container.querySelector<HTMLButtonElement>('[data-fleet-status-filter="offline"]')?.click();
     });
     expect(container.querySelectorAll("[data-fleet-host]").length).toBe(1);
-    expect(container.querySelector('[data-fleet-host="dev-1"]')).not.toBeNull();
+    expect(container.querySelector('[data-fleet-host="host-2"]')).not.toBeNull();
 
     act(() => {
       container.querySelector<HTMLButtonElement>('[data-fleet-status-filter="all"]')?.click();
@@ -173,7 +240,7 @@ describe("FleetAnalysis responsive grid, summary strip, overflow actions, and vi
       if (search) setInputValue(search, "Alert");
     });
     expect(container.querySelectorAll("[data-fleet-host]").length).toBe(1);
-    expect(container.querySelector('[data-fleet-host="dev-3"]')).not.toBeNull();
+    expect(container.querySelector('[data-fleet-host="host-3"]')).not.toBeNull();
   });
 
   it("virtualizes Analysis host rows above 12 hosts", () => {

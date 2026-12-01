@@ -23,8 +23,8 @@ export function FleetSummaryStrip(props: {
   readonly compact?: boolean | undefined;
 }) {
   const { view, cordonedCount = 0, drainingCount = 0, compact = false } = props;
-  const relayLabel = formatRelayBytes(view.relayTotalBytesToday);
-  const homeLabel = view.homeMachineName ?? "Not set";
+  const relayLabel = view.relayTotalBytesToday === null ? "—" : formatRelayBytes(view.relayTotalBytesToday);
+  const homeLabel = view.homeMachineName ?? "Not reported";
 
   return (
     <div
@@ -53,7 +53,12 @@ export function FleetSummaryStrip(props: {
           style={{ alignItems: "baseline", display: "inline-flex", gap: 6, whiteSpace: "nowrap" }}
         >
           <span style={textStyle(12, 16, FAINT, 500)}>Relay today</span>
-          <span style={{ ...textStyle(13, 18, INK, 600), fontVariantNumeric: "tabular-nums" }}>
+          <span
+            style={{
+              ...textStyle(13, 18, view.relayTotalBytesToday === null ? MUTED : INK, 600),
+              fontVariantNumeric: "tabular-nums",
+            }}
+          >
             {relayLabel}
           </span>
         </div>
@@ -68,7 +73,7 @@ export function FleetSummaryStrip(props: {
           <span style={textStyle(12, 16, FAINT, 500)}>Home:</span>
           <span
             style={{
-              ...textStyle(13, 18, INK, 500),
+              ...textStyle(13, 18, view.homeMachineName === null ? MUTED : INK, 500),
               overflow: "hidden",
               textOverflow: "ellipsis",
               whiteSpace: "nowrap",
@@ -85,14 +90,10 @@ export function FleetSummaryStrip(props: {
           style={{ alignItems: "center", display: "inline-flex", gap: 10, ...textStyle(12, 16, MUTED) }}
         >
           {cordonedCount > 0 ? (
-            <span style={{ fontVariantNumeric: "tabular-nums" }}>
-              {cordonedCount} cordoned
-            </span>
+            <span style={{ fontVariantNumeric: "tabular-nums" }}>{cordonedCount} cordoned</span>
           ) : null}
           {drainingCount > 0 ? (
-            <span style={{ fontVariantNumeric: "tabular-nums" }}>
-              {drainingCount} draining
-            </span>
+            <span style={{ fontVariantNumeric: "tabular-nums" }}>{drainingCount} draining</span>
           ) : null}
         </div>
       ) : null}

@@ -141,29 +141,30 @@ describe("Fleet screen text with unknown counts (lane R-E slice F review)", () =
   });
 });
 
-describe("GOAT 2 fleet adapter: Home host and relay transfer totals", () => {
+describe("GOAT 2 fleet adapter: host-reported Home and relay metadata (zero fabrication)", () => {
   const machine = (id: string, name: string, extra: Record<string, unknown> = {}) =>
     ({
       status: { machine: { nodeId: id, name }, state: "online", version: "1" },
       ...extra,
     }) as unknown as import("@goat2/contracts-rs").FleetMachine;
 
-  it("defaults Home to current machine and relay bytes to 0 when host omits optional fields", () => {
+  it("returns null Home and null relay bytes when host has not reported metadata (never fabricates)", () => {
     const view = createGoat2FleetAdapter(() => 1)({
       machines: [machine("dev-1", "Studio"), machine("dev-2", "Worker")],
     }, true);
-    expect(view.homeMachineId).toBe("dev-1");
-    expect(view.homeMachineName).toBe("Studio");
-    expect(view.relayBytesByMachine.get("dev-1")).toBe(0);
-    expect(view.relayBytesByMachine.get("dev-2")).toBe(0);
-    expect(view.relayTotalBytesToday).toBe(0);
+    expect(view.homeMachineId).toBeNull();
+    expect(view.homeMachineName).toBeNull();
+    expect(view.relayBytesByMachine.size).toBe(0);
+    expect(view.relayBytesByMachine.has("dev-1")).toBe(false);
+    expect(view.relayTotalBytesToday).toBeNull();
   });
 
-  it("reads optional additive Home designation and per-host/total relay bytes when reported", () => {
+  it("reads host-reported home and relay metadata via shared fleetControlMeta parser", () => {
     const snapshot = {
+      home: { nodeId: "dev-2", name: "Home Server", voterCount: 3, healthy: true },
       machines: [
         machine("dev-1", "Studio", { relayBytesToday: 1024 * 512 }),
-        machine("dev-2", "Home Server", { isHome: true, relayBytesToday: 1024 * 1024 * 3 }),
+        machine("dev-2", "Home Server", { relayBytesToday: 1024 * 1024 * 3 }),
       ],
     } as unknown as FleetSnapshot;
     const view = createGoat2FleetAdapter(() => 1)(snapshot, true);
@@ -174,24 +175,30 @@ describe("GOAT 2 fleet adapter: Home host and relay transfer totals", () => {
     expect(view.relayTotalBytesToday).toBe(3_670_016);
 
     const explicitTotal = {
-      homeMachineId: "dev-1",
-      relayTotalBytesToday: 9_000_000,
+      home: { nodeId: "dev-1", voterCount: 2, healthy: true },
+      relay: {
+        bytesToday: 9_000_000,
+        capBytes: 10_000_000,
+        perMachineBytes: { "dev-1": 1_000_000 },
+      },
       machines: [
-        machine("dev-1", "Studio", { relayBytesToday: 1_000_000 }),
-        machine("dev-2", "Home Server", { isHome: true, relayBytesToday: 2_000_000 }),
+        machine("dev-1", "Studio"),
+        machine("dev-2", "Home Server"),
       ],
     } as unknown as FleetSnapshot;
     const explicitView = createGoat2FleetAdapter(() => 2)(explicitTotal, true);
     expect(explicitView.homeMachineId).toBe("dev-1");
     expect(explicitView.homeMachineName).toBe("Studio");
     expect(explicitView.relayTotalBytesToday).toBe(9_000_000);
+    expect(explicitView.relayBytesByMachine.get("dev-1")).toBe(1_000_000);
+    expect(explicitView.relayBytesByMachine.has("dev-2")).toBe(false);
   });
 
-  it("handles an empty machine list with null Home and 0 relay bytes", () => {
+  it("handles an empty machine list with null Home and null relay total", () => {
     const view = createGoat2FleetAdapter(() => 1)({ machines: [] }, true);
     expect(view.homeMachineId).toBeNull();
     expect(view.homeMachineName).toBeNull();
-    expect(view.relayTotalBytesToday).toBe(0);
+    expect(view.relayTotalBytesToday).toBeNull();
     expect(view.relayBytesByMachine.size).toBe(0);
   });
 });

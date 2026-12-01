@@ -317,9 +317,14 @@ textarea.goat2-input::placeholder { color: var(--goat2-muted); opacity: 1; }
     minmax(88px, 1fr)
     minmax(88px, 1fr)
     minmax(76px, 0.65fr)
-    36px;
+    minmax(112px, auto);
   padding-inline: 14px;
   width: 100%;
+}
+
+[data-fleet-analysis] {
+  container-type: inline-size;
+  container-name: fleet-analysis;
 }
 
 .fleet-analysis-grid {
@@ -336,7 +341,7 @@ textarea.goat2-input::placeholder { color: var(--goat2-muted); opacity: 1; }
   border-bottom: 1px solid var(--goat2-analysis-rule);
 }
 
-@media (min-width: 1100px) {
+@container fleet-analysis (min-width: 1100px) {
   .fleet-analysis-grid {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
   }
@@ -346,9 +351,26 @@ textarea.goat2-input::placeholder { color: var(--goat2-muted); opacity: 1; }
   }
 }
 
-@media (min-width: 1280px) {
+@container fleet-analysis (min-width: 1280px) {
   .fleet-analysis-grid {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
+  }
+}
+
+@supports not (container-type: inline-size) {
+  @media (min-width: 1100px) {
+    .fleet-analysis-grid {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
+    }
+    .fleet-analysis-threads {
+      border-bottom: none;
+      border-right: 1px solid var(--goat2-analysis-rule);
+    }
+  }
+  @media (min-width: 1280px) {
+    .fleet-analysis-grid {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
+    }
   }
 }
 
@@ -365,4 +387,13 @@ textarea.goat2-input::placeholder { color: var(--goat2-muted); opacity: 1; }
     72px
     32px;
   width: 100%;
+}
+
+[data-fleet-screen] button:focus-visible,
+[data-fleet-screen] [role="row"]:focus-visible,
+[data-fleet-analysis] button:focus-visible,
+[data-fleet-menu] button:focus-visible,
+[data-fleet-sidebar] button:focus-visible {
+  outline: 2px solid var(--goat2-focus-ring);
+  outline-offset: 2px;
 }

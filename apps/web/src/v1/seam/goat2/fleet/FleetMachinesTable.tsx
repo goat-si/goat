@@ -5,6 +5,7 @@ import type { Goat2FleetView } from "./fleetAdapter";
 import { FleetFilterBar } from "./FleetFilterBar";
 import { FleetHostMenu } from "./FleetHostMenu";
 import {
+  FLEET_VIRTUALIZE_THRESHOLD,
   formatRelayBytes,
   machineMatchesQuery,
   machineMatchesStatusFilter,
@@ -74,8 +75,8 @@ export interface FleetMachinesTableProps {
   readonly statusNotice: string | null;
   readonly onSelect: (id: string) => void;
   readonly onOpenSettings: (machineId: string) => void;
-  readonly onToggleCordon: (machineId: string) => void;
-  readonly onToggleDrain: (machineId: string) => void;
+  readonly onToggleCordon?: ((machineId: string) => void) | undefined;
+  readonly onToggleDrain?: ((machineId: string) => void) | undefined;
   readonly dotOf: (view: Goat2FleetView, id: string, live: boolean) => string;
   readonly machineLine: (view: Goat2FleetView, machine: FleetMachine, live: boolean) => string;
 }
@@ -86,17 +87,20 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
   const [statusFilter, setStatusFilter] = useState<FleetStatusFilter>("all");
 
   const allMachines = view.snapshot.machines;
-  const filteredMachines = allMachines.filter(
-    (machine) =>
-      machineMatchesQuery(machine.label, machine.id, query) &&
-      machineMatchesStatusFilter(view, machine.id, live, statusFilter),
-  );
+  const showFilters = allMachines.length > FLEET_VIRTUALIZE_THRESHOLD;
+  const filteredMachines = showFilters
+    ? allMachines.filter(
+        (machine) =>
+          machineMatchesQuery(machine.label, machine.id, query) &&
+          machineMatchesStatusFilter(view, machine.id, live, statusFilter),
+      )
+    : allMachines;
 
   const renderRow = (machine: FleetMachine) => {
     const sample = view.samples.get(machine.id);
     const answering = machine.answering && live;
-    const isHome = machine.id === view.homeMachineId;
-    const relayBytes = view.relayBytesByMachine.get(machine.id) ?? 0;
+    const isHome = view.homeMachineId !== null && machine.id === view.homeMachineId;
+    const relayBytes = view.relayBytesByMachine.get(machine.id);
     const controlMode = hostControls[machine.id] ?? "active";
 
     return (
@@ -116,14 +120,26 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
         }}
         style={{
           borderBottom: "1px solid var(--goat2-line, #F0F0F0)",
-          paddingBlock: 10,
+          boxSizing: "border-box",
+          height: 48,
           minHeight: 48,
           cursor: "pointer",
           backgroundColor:
             props.selected === machine.id ? "var(--goat2-surface-subtle, #FAFAFA)" : undefined,
         }}
       >
-        <div role="cell" style={{ alignItems: "center", boxSizing: "border-box", display: "flex", gap: 8, minWidth: 0 }}>
+        <div
+          role="cell"
+          style={{
+            alignItems: "center",
+            boxSizing: "border-box",
+            display: "flex",
+            flexWrap: "nowrap",
+            gap: 8,
+            minWidth: 0,
+            overflow: "hidden",
+          }}
+        >
           <div style={{ backgroundColor: props.dotOf(view, machine.id, live), borderRadius: 999, flexShrink: 0, height: 7, width: 7 }} />
           <LaptopGlyph size={15} />
           <div style={{ ...text(13, 18, INK, 500), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}>
@@ -177,10 +193,31 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
             whiteSpace: "nowrap",
           }}
         >
-          {formatRelayBytes(relayBytes)}
+          {relayBytes === undefined ? "—" : formatRelayBytes(relayBytes)}
         </div>
 
-        <div role="cell" style={{ alignItems: "center", boxSizing: "border-box", display: "flex", justifyContent: "end" }}>
+        <div role="cell" style={{ alignItems: "center", boxSizing: "border-box", display: "flex", gap: 6, justifyContent: "end" }}>
+          <button
+            type="button"
+            onClick={(event) => {
+              event.stopPropagation();
+              props.onOpenSettings(machine.id);
+            }}
+            className="bg-transparent transition-colors hover:bg-[var(--goat2-surface-muted,#F3F3F3)]"
+            style={{
+              all: "unset",
+              borderRadius: 6,
+              boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
+              boxSizing: "border-box",
+              cursor: "pointer",
+              paddingBlock: 4,
+              paddingInline: 8,
+              whiteSpace: "nowrap",
+              ...text(12, 16, MUTED),
+            }}
+          >
+            Settings…
+          </button>
           <FleetHostMenu
             machineId={machine.id}
             machineLabel={machine.label}
@@ -204,14 +241,16 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
         <div style={text(12, 17, FAINT)}>Each machine reports on its own; rows update as they answer</div>
       </div>
 
-      <FleetFilterBar
-        query={query}
-        onQueryChange={setQuery}
-        statusFilter={statusFilter}
-        onStatusFilterChange={setStatusFilter}
-        totalCount={allMachines.length}
-        matchedCount={filteredMachines.length}
-      />
+      {showFilters ? (
+        <FleetFilterBar
+          query={query}
+          onQueryChange={setQuery}
+          statusFilter={statusFilter}
+          onStatusFilterChange={setStatusFilter}
+          totalCount={allMachines.length}
+          matchedCount={filteredMachines.length}
+        />
+      ) : null}
 
       {statusNotice ? (
         <div
@@ -242,6 +281,7 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
           display: "flex",
           flexDirection: "column",
           minHeight: 0,
+          overflow: "clip",
           width: "100%",
         }}
       >
@@ -251,8 +291,6 @@ export function FleetMachinesTable(props: FleetMachinesTableProps) {
           style={{
             backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
             borderBottom: "1px solid var(--goat2-line, #F0F0F0)",
-            borderTopLeftRadius: 12,
-            borderTopRightRadius: 12,
             paddingBlock: 8,
           }}
         >

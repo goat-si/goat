@@ -1,86 +1,105 @@
 // Summary rows and breadcrumb detail subpages (Machines › Home and Machines › Relay).
-import { useState, useSyncExternalStore } from "react";
-import type { FleetAlert, FleetMachine } from "@goat2/contracts-rs";
-import { useClient } from "../../host/HostProvider.tsx";
+// Strictly driven by host-reported metadata via fleetControlMeta.ts (never fabricates numbers).
+import type { FleetMachine, FleetSnapshot } from "@goat2/contracts-rs";
+import {
+  formatRelayBytes,
+  readHostHomeMetadata,
+  readHostRelayMetadata,
+  relayCapRatio,
+  shouldShowRelayCap,
+  type HostHomeMetadata,
+  type HostRelayMetadata,
+} from "../../fleet/fleetControlMeta.ts";
 import { useWebT, type WebTranslationKey, type WebTranslationVars } from "../../i18n/index.ts";
 import { ChevronRight, FAINT, INK, Laptop, MUTED, mText } from "./MachineControls.tsx";
-import {
-  deriveHomeHealth,
-  deriveRelaySummary,
-  machinesPrefs,
-  resolveHomeMachine,
-  type HomeHealth,
-  type MachinesSubpage,
-  type RelaySummaryView,
-  type RelayUsageOverride,
-} from "./machinePrefs.ts";
 
 type WebTranslate = (key: WebTranslationKey, vars?: WebTranslationVars) => string;
 
-function healthLabel(health: HomeHealth, webT: WebTranslate): string {
+export type MachinesSubpage = "home" | "relay" | null;
+
+export function parseMachinesSubpage(
+  subpage?: string | null,
+  hash?: string | null,
+): MachinesSubpage {
+  if (subpage === "home" || subpage === "relay") return subpage;
+  const normalizedHash = (hash ?? "").replace(/^#/, "").trim().toLowerCase();
+  if (normalizedHash === "home" || normalizedHash === "machines-home") return "home";
+  if (normalizedHash === "relay" || normalizedHash === "machines-relay") return "relay";
+  return null;
+}
+
+function homeHealthState(
+  home: HostHomeMetadata,
+  live: boolean,
+): "healthy" | "attention" | "reconnecting" {
+  if (!live) return "reconnecting";
+  return home.healthy ? "healthy" : "attention";
+}
+
+function healthLabel(
+  health: "healthy" | "attention" | "reconnecting",
+  webT: WebTranslate,
+): string {
   if (health === "attention") return webT("settings.machines.home.healthAttention");
   if (health === "reconnecting") return webT("settings.machines.home.healthReconnecting");
   return webT("settings.machines.home.healthHealthy");
 }
 
-function healthDotColor(health: HomeHealth): string {
+function healthDotColor(health: "healthy" | "attention" | "reconnecting" | "unknown"): string {
   if (health === "attention") return "var(--goat2-status-warn, #C27A0E)";
-  if (health === "reconnecting") return "var(--goat2-disabled-icon, #BDBDBD)";
+  if (health === "reconnecting" || health === "unknown") return "var(--goat2-disabled-icon, #BDBDBD)";
   return "var(--goat2-status-ready, #1F9D55)";
 }
 
 export function formatHomeSummaryLine(
-  homeName: string,
-  voterCount: number,
-  health: HomeHealth,
+  home: HostHomeMetadata | null,
+  live: boolean,
   webT: WebTranslate,
 ): string {
-  const healthText = healthLabel(health, webT);
-  if (voterCount <= 1) {
+  if (home === null) return webT("settings.machines.home.notReportedSummary");
+  const healthText = healthLabel(homeHealthState(home, live), webT);
+  if (home.voterCount === 1) {
     return webT("settings.machines.home.summaryOne", {
-      name: homeName,
+      name: home.name,
       health: healthText,
     });
   }
   return webT("settings.machines.home.summary", {
-    name: homeName,
-    count: voterCount,
+    name: home.name,
+    count: home.voterCount,
     health: healthText,
   });
 }
 
-export function formatRelaySummaryLine(relay: RelaySummaryView, webT: WebTranslate): string {
-  if (relay.showCap) {
+export function formatRelaySummaryLine(
+  relay: HostRelayMetadata | null,
+  webT: WebTranslate,
+): string {
+  if (relay === null) return webT("settings.machines.relay.notReportedSummary");
+  const used = formatRelayBytes(relay.bytesToday);
+  if (shouldShowRelayCap(relay) && relay.capBytes !== null) {
     return webT("settings.machines.relay.summaryAtCap", {
-      usedMb: relay.usedMb,
-      capGb: relay.capGb,
+      used,
+      cap: formatRelayBytes(relay.capBytes),
     });
   }
-  return webT("settings.machines.relay.summaryUnderCap", {
-    usedMb: relay.usedMb,
-  });
+  return webT("settings.machines.relay.summaryUnderCap", { used });
 }
 
 export function FleetTopologySummaryCard({
-  machines,
-  alerts,
+  snapshot,
   live,
-  relayUsage,
   onOpenSubpage,
 }: {
-  readonly machines: readonly FleetMachine[];
-  readonly alerts: readonly FleetAlert[];
+  readonly snapshot: FleetSnapshot | null;
   readonly live: boolean;
-  readonly relayUsage?: RelayUsageOverride;
   readonly onOpenSubpage: (subpage: Exclude<MachinesSubpage, null>) => void;
 }) {
   const webT = useWebT();
-  const prefs = useSyncExternalStore(machinesPrefs.subscribe, machinesPrefs.get, machinesPrefs.get);
-  const home = resolveHomeMachine(machines, prefs.designatedHomeNodeId);
-  const health = deriveHomeHealth(machines, alerts, live);
-  const voterCount = Math.max(1, machines.length);
-  const homeName = home?.status.machine.name ?? webT("settings.machines.thisMac");
-  const relay = deriveRelaySummary(machines, relayUsage);
+  const home = readHostHomeMetadata(snapshot);
+  const relay = readHostRelayMetadata(snapshot);
+  const homeDot = home === null ? healthDotColor("unknown") : healthDotColor(homeHealthState(home, live));
+  const relayCapWarn = shouldShowRelayCap(relay);
 
   return (
     <section
@@ -115,15 +134,21 @@ export function FleetTopologySummaryCard({
         <span
           aria-hidden="true"
           style={{
-            backgroundColor: healthDotColor(health),
+            backgroundColor: homeDot,
             borderRadius: 999,
             flexShrink: 0,
             height: 7,
             width: 7,
           }}
         />
-        <span style={{ ...mText(13, 18, INK, 500), flex: "1 1 0%", fontVariantNumeric: "tabular-nums" }}>
-          {formatHomeSummaryLine(homeName, voterCount, health, webT)}
+        <span
+          style={{
+            ...mText(13, 18, home === null ? MUTED : INK, 500),
+            flex: "1 1 0%",
+            fontVariantNumeric: "tabular-nums",
+          }}
+        >
+          {formatHomeSummaryLine(home, live, webT)}
         </span>
         <ChevronRight />
       </button>
@@ -148,7 +173,7 @@ export function FleetTopologySummaryCard({
         <span
           aria-hidden="true"
           style={{
-            backgroundColor: relay.showCap
+            backgroundColor: relayCapWarn
               ? "var(--goat2-status-warn, #C27A0E)"
               : "var(--goat2-border-strong, #CCCCCC)",
             borderRadius: 999,
@@ -157,7 +182,13 @@ export function FleetTopologySummaryCard({
             width: 7,
           }}
         />
-        <span style={{ ...mText(13, 18, INK, 500), flex: "1 1 0%", fontVariantNumeric: "tabular-nums" }}>
+        <span
+          style={{
+            ...mText(13, 18, relay === null ? MUTED : INK, 500),
+            flex: "1 1 0%",
+            fontVariantNumeric: "tabular-nums",
+          }}
+        >
           {formatRelaySummaryLine(relay, webT)}
         </span>
         <ChevronRight />
@@ -175,7 +206,7 @@ function SubpageBreadcrumb({
 }) {
   const webT = useWebT();
   return (
-    <nav aria-label="Breadcrumb" style={{ alignItems: "center", display: "flex", gap: 6 }}>
+    <nav aria-label={webT("settings.machines.breadcrumbAria")} style={{ alignItems: "center", display: "flex", gap: 6 }}>
       <button
         type="button"
         data-machines-breadcrumb-back=""
@@ -197,42 +228,47 @@ function SubpageBreadcrumb({
 }
 
 export function MachinesHomeSubpage({
-  machines,
-  alerts,
+  snapshot,
   live,
   onBack,
+  onSetHome,
+  onStepDown,
 }: {
-  readonly machines: readonly FleetMachine[];
-  readonly alerts: readonly FleetAlert[];
+  readonly snapshot: FleetSnapshot | null;
   readonly live: boolean;
   readonly onBack: () => void;
+  readonly onSetHome?: ((machine: FleetMachine) => void) | undefined;
+  readonly onStepDown?: (() => void) | undefined;
 }) {
   const webT = useWebT();
-  const client = useClient();
-  const prefs = useSyncExternalStore(machinesPrefs.subscribe, machinesPrefs.get, machinesPrefs.get);
-  const [notice, setNotice] = useState<string | null>(null);
+  const machines = snapshot?.machines ?? [];
+  const home = readHostHomeMetadata(snapshot);
+  const showVoters = home !== null && machines.length >= 2;
 
-  const home = resolveHomeMachine(machines, prefs.designatedHomeNodeId);
-  const homeNodeId = home?.status.machine.nodeId ?? null;
-  const health = deriveHomeHealth(machines, alerts, live);
-  const showVoters = machines.length >= 2;
+  const voterRows: ReadonlyArray<{
+    readonly nodeId: string;
+    readonly name: string;
+    readonly isHome: boolean;
+    readonly machine: FleetMachine | null;
+  }> = (() => {
+    if (!home) return [];
+    const byId = new Map(machines.map((m) => [m.status.machine.nodeId, m]));
+    const ids =
+      home.voterNodeIds && home.voterNodeIds.length > 0
+        ? home.voterNodeIds
+        : [home.nodeId];
+    return ids.map((nodeId) => {
+      const matched = byId.get(nodeId) ?? null;
+      return {
+        nodeId,
+        name: matched?.status.machine.name ?? (nodeId === home.nodeId ? home.name : nodeId),
+        isHome: nodeId === home.nodeId,
+        machine: matched,
+      };
+    });
+  })();
 
-  const handleSetHome = (target: FleetMachine) => {
-    machinesPrefs.setDesignatedHome(target.status.machine.nodeId);
-    setNotice(webT("settings.machines.home.steppedDownStatus", { name: target.status.machine.name }));
-    if (machines[0]?.status.machine.nodeId !== target.status.machine.nodeId) {
-      void client.openMachine(target.status.machine);
-    }
-  };
-
-  const handleStepDown = () => {
-    const fallback =
-      machines.find(
-        (m) => m.status.machine.nodeId !== homeNodeId && m.status.state === "online",
-      ) ?? machines.find((m) => m.status.machine.nodeId !== homeNodeId);
-    if (!fallback) return;
-    handleSetHome(fallback);
-  };
+  const health = home === null ? null : homeHealthState(home, live);
 
   return (
     <div
@@ -245,179 +281,208 @@ export function MachinesHomeSubpage({
       <header style={{ display: "flex", flexDirection: "column", gap: 4 }}>
         <div style={{ alignItems: "center", display: "flex", gap: 10 }}>
           <h1 style={{ margin: 0, ...mText(20, 26, INK, 600) }}>{webT("settings.machines.home.title")}</h1>
-          <span
-            style={{
-              alignItems: "center",
-              backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
-              borderRadius: 999,
-              display: "inline-flex",
-              gap: 6,
-              paddingBlock: 2,
-              paddingInline: 9,
-              ...mText(11, 16, INK, 500),
-            }}
-          >
+          {health !== null ? (
             <span
-              aria-hidden="true"
               style={{
-                backgroundColor: healthDotColor(health),
+                alignItems: "center",
+                backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
                 borderRadius: 999,
-                height: 6,
-                width: 6,
+                display: "inline-flex",
+                gap: 6,
+                paddingBlock: 2,
+                paddingInline: 9,
+                ...mText(11, 16, INK, 500),
               }}
-            />
-            {healthLabel(health, webT)}
-          </span>
+            >
+              <span
+                aria-hidden="true"
+                style={{
+                  backgroundColor: healthDotColor(health),
+                  borderRadius: 999,
+                  height: 6,
+                  width: 6,
+                }}
+              />
+              {healthLabel(health, webT)}
+            </span>
+          ) : null}
         </div>
         <p style={{ margin: 0, ...mText(13, 18, MUTED) }}>{webT("settings.machines.home.subtitle")}</p>
       </header>
 
-      <section
-        style={{
-          backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-          borderRadius: 12,
-          boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
-          display: "flex",
-          flexDirection: "column",
-          gap: 6,
-          padding: 16,
-        }}
-      >
-        <div style={mText(12, 16, FAINT, 500)}>{webT("settings.machines.home.currentLabel")}</div>
-        <div style={{ alignItems: "center", display: "flex", gap: 10 }}>
-          <Laptop size={18} />
-          <div style={mText(14, 20, INK, 600)}>{home?.status.machine.name ?? webT("settings.machines.thisMac")}</div>
-        </div>
-        {!showVoters ? (
-          <p data-home-single-device-note="" style={{ margin: "4px 0 0", ...mText(12, 17, MUTED) }}>
-            {webT("settings.machines.home.singleDeviceNote")}
-          </p>
-        ) : null}
-      </section>
-
-      {showVoters ? (
+      {home === null ? (
         <section
-          aria-label={webT("settings.machines.home.votersTitle")}
-          data-home-voter-controls=""
-          style={{ display: "flex", flexDirection: "column", gap: 8 }}
+          data-home-not-reported=""
+          style={{
+            backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
+            borderRadius: 12,
+            boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
+            display: "flex",
+            flexDirection: "column",
+            gap: 4,
+            padding: 16,
+          }}
         >
-          <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-            <div style={mText(13, 18, INK, 600)}>{webT("settings.machines.home.votersTitle")}</div>
-            <div style={mText(12, 16, MUTED)}>{webT("settings.machines.home.votersSubtitle")}</div>
-          </div>
-
-          {notice ? (
-            <div role="status" style={mText(12, 16, "var(--goat2-status-ready, #1F9D55)")}>
-              {notice}
-            </div>
-          ) : null}
-
-          <div
+          <div style={mText(13, 18, INK, 500)}>{webT("settings.machines.home.notReportedSummary")}</div>
+          <p style={{ margin: 0, ...mText(12, 17, MUTED) }}>{webT("settings.machines.home.notReportedDetail")}</p>
+        </section>
+      ) : (
+        <>
+          <section
             style={{
+              backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
               borderRadius: 12,
               boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
               display: "flex",
               flexDirection: "column",
-              overflow: "clip",
+              gap: 6,
+              padding: 16,
             }}
           >
-            {machines.map((machine, index) => {
-              const id = machine.status.machine.nodeId;
-              const isHome = id === homeNodeId;
-              const isOnline = machine.status.state === "online";
-              return (
-                <div
-                  key={id}
-                  data-home-voter-row={id}
-                  style={{
-                    alignItems: "center",
-                    borderBottom: index === machines.length - 1 ? undefined : "1px solid var(--goat2-line, #F0F0F0)",
-                    display: "flex",
-                    gap: 12,
-                    paddingBlock: 12,
-                    paddingInline: 14,
-                  }}
-                >
-                  <Laptop size={16} />
-                  <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 2, minWidth: 0 }}>
-                    <div style={{ alignItems: "center", display: "flex", gap: 8 }}>
-                      <span style={mText(13, 18, INK, 500)}>{machine.status.machine.name}</span>
-                      <span
-                        style={{
-                          backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
-                          borderRadius: 6,
-                          paddingBlock: 1,
-                          paddingInline: 7,
-                          ...mText(11, 16, isHome ? INK : MUTED, isHome ? 600 : 500),
-                        }}
-                      >
-                        {isHome
-                          ? webT("settings.machines.home.homeBadge")
-                          : webT("settings.machines.home.voterBadge")}
-                      </span>
-                    </div>
-                    <div style={mText(12, 16, MUTED)}>
-                      {isOnline
-                        ? webT("settings.machines.status.online")
-                        : webT("settings.machines.status.switchedOff")}
-                    </div>
-                  </div>
-                  {isHome ? (
-                    <button
-                      type="button"
-                      onClick={handleStepDown}
-                      style={{
-                        all: "unset",
-                        borderRadius: 8,
-                        boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
-                        cursor: "pointer",
-                        height: 28,
-                        paddingInline: 10,
-                        ...mText(12, 16, MUTED, 500),
-                      }}
-                    >
-                      {webT("settings.machines.home.stepDown")}
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={!isOnline}
-                      onClick={() => handleSetHome(machine)}
-                      style={{
-                        all: "unset",
-                        borderRadius: 8,
-                        boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
-                        cursor: isOnline ? "pointer" : "default",
-                        height: 28,
-                        opacity: isOnline ? 1 : 0.5,
-                        paddingInline: 10,
-                        ...mText(12, 16, INK, 500),
-                      }}
-                    >
-                      {webT("settings.machines.home.setAsHome")}
-                    </button>
-                  )}
+            <div style={mText(12, 16, FAINT, 500)}>{webT("settings.machines.home.currentLabel")}</div>
+            <div style={{ alignItems: "center", display: "flex", gap: 10 }}>
+              <Laptop size={18} />
+              <div style={mText(14, 20, INK, 600)}>{home.name}</div>
+            </div>
+            {!showVoters ? (
+              <p data-home-single-device-note="" style={{ margin: "4px 0 0", ...mText(12, 17, MUTED) }}>
+                {webT("settings.machines.home.singleDeviceNote")}
+              </p>
+            ) : null}
+          </section>
+
+          {showVoters ? (
+            <section
+              aria-label={webT("settings.machines.home.votersTitle")}
+              data-home-voter-controls=""
+              style={{ display: "flex", flexDirection: "column", gap: 8 }}
+            >
+              <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+                <div style={mText(13, 18, INK, 600)}>{webT("settings.machines.home.votersTitle")}</div>
+                <div style={{ ...mText(12, 16, MUTED), fontVariantNumeric: "tabular-nums" }}>
+                  {home.voterCount === 1
+                    ? webT("settings.machines.home.votersSubtitleOne")
+                    : webT("settings.machines.home.votersSubtitle", { count: home.voterCount })}
                 </div>
-              );
-            })}
-          </div>
-        </section>
-      ) : null}
+              </div>
+
+              <div
+                style={{
+                  borderRadius: 12,
+                  boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
+                  display: "flex",
+                  flexDirection: "column",
+                  overflow: "clip",
+                }}
+              >
+                {voterRows.map((entry, index) => {
+                  const isOnline = entry.machine?.status.state === "online";
+                  const canSetHome = !entry.isHome && onSetHome !== undefined && entry.machine !== null && isOnline;
+                  const canStepDown = entry.isHome && onStepDown !== undefined;
+                  return (
+                    <div
+                      key={entry.nodeId}
+                      data-home-voter-row={entry.nodeId}
+                      style={{
+                        alignItems: "center",
+                        borderBottom:
+                          index === voterRows.length - 1 ? undefined : "1px solid var(--goat2-line, #F0F0F0)",
+                        display: "flex",
+                        gap: 12,
+                        paddingBlock: 12,
+                        paddingInline: 14,
+                      }}
+                    >
+                      <Laptop size={16} />
+                      <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 2, minWidth: 0 }}>
+                        <div style={{ alignItems: "center", display: "flex", gap: 8 }}>
+                          <span style={mText(13, 18, INK, 500)}>{entry.name}</span>
+                          <span
+                            style={{
+                              backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
+                              borderRadius: 6,
+                              paddingBlock: 1,
+                              paddingInline: 7,
+                              ...mText(11, 16, entry.isHome ? INK : MUTED, entry.isHome ? 600 : 500),
+                            }}
+                          >
+                            {entry.isHome
+                              ? webT("settings.machines.home.homeBadge")
+                              : webT("settings.machines.home.voterBadge")}
+                          </span>
+                        </div>
+                        <div style={mText(12, 16, MUTED)}>
+                          {entry.machine === null
+                            ? entry.nodeId
+                            : isOnline
+                              ? webT("settings.machines.status.online")
+                              : webT("settings.machines.status.switchedOff")}
+                        </div>
+                      </div>
+                      {entry.isHome ? (
+                        <button
+                          type="button"
+                          disabled={!canStepDown}
+                          onClick={() => onStepDown?.()}
+                          style={{
+                            all: "unset",
+                            borderRadius: 8,
+                            boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
+                            cursor: canStepDown ? "pointer" : "default",
+                            height: 28,
+                            opacity: canStepDown ? 1 : 0.45,
+                            paddingInline: 10,
+                            ...mText(12, 16, MUTED, 500),
+                          }}
+                        >
+                          {webT("settings.machines.home.stepDown")}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={!canSetHome}
+                          onClick={() => {
+                            if (entry.machine !== null) onSetHome?.(entry.machine);
+                          }}
+                          style={{
+                            all: "unset",
+                            borderRadius: 8,
+                            boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
+                            cursor: canSetHome ? "pointer" : "default",
+                            height: 28,
+                            opacity: canSetHome ? 1 : 0.45,
+                            paddingInline: 10,
+                            ...mText(12, 16, INK, 500),
+                          }}
+                        >
+                          {webT("settings.machines.home.setAsHome")}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          ) : null}
+        </>
+      )}
     </div>
   );
 }
 
 export function MachinesRelaySubpage({
-  machines,
-  relayUsage,
+  snapshot,
   onBack,
 }: {
-  readonly machines: readonly FleetMachine[];
-  readonly relayUsage?: RelayUsageOverride;
+  readonly snapshot: FleetSnapshot | null;
   readonly onBack: () => void;
 }) {
   const webT = useWebT();
-  const relay = deriveRelaySummary(machines, relayUsage);
+  const machines = snapshot?.machines ?? [];
+  const relay = readHostRelayMetadata(snapshot);
+  const ratio = relayCapRatio(relay);
+  const percent = ratio === null ? null : Math.min(100, Math.round(ratio * 100));
+  const showCap = shouldShowRelayCap(relay) && relay !== null && relay.capBytes !== null && percent !== null;
 
   return (
     <div
@@ -432,121 +497,148 @@ export function MachinesRelaySubpage({
         <p style={{ margin: 0, ...mText(13, 18, MUTED) }}>{webT("settings.machines.relay.subtitle")}</p>
       </header>
 
-      <div style={{ display: "grid", gap: 12, gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))" }}>
-        <div
+      {relay === null ? (
+        <section
+          data-relay-not-reported=""
           style={{
             backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-            borderRadius: 12,
-            boxShadow: "var(--goat2-border, #EFEFEF) 0px 0px 0px 1px inset",
-            display: "flex",
-            flexDirection: "column",
-            gap: 4,
-            padding: 14,
-          }}
-        >
-          <div style={mText(12, 16, MUTED)}>{webT("settings.machines.relay.todayCardLabel")}</div>
-          <div style={{ ...mText(20, 24, INK, 600), fontVariantNumeric: "tabular-nums" }}>
-            {formatRelaySummaryLine(relay, webT)}
-          </div>
-        </div>
-
-        {relay.showCap ? (
-          <div
-            data-relay-cap-detail=""
-            style={{
-              backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-              borderRadius: 12,
-              boxShadow: "var(--goat2-border, #EFEFEF) 0px 0px 0px 1px inset",
-              display: "flex",
-              flexDirection: "column",
-              gap: 8,
-              padding: 14,
-            }}
-          >
-            <div style={{ alignItems: "center", display: "flex", justifyContent: "space-between", gap: 8 }}>
-              <span style={mText(12, 16, MUTED)}>{webT("settings.machines.relay.quotaCardLabel")}</span>
-              <span style={{ ...mText(12, 16, INK, 600), fontVariantNumeric: "tabular-nums" }}>
-                {webT("settings.machines.relay.quotaUsed", { percent: relay.percent })}
-              </span>
-            </div>
-            <div
-              style={{
-                backgroundColor: "var(--goat2-surface-muted, #E5E5E5)",
-                borderRadius: 999,
-                height: 6,
-                overflow: "hidden",
-                width: "100%",
-              }}
-            >
-              <div
-                style={{
-                  backgroundColor: "var(--goat2-status-warn, #C27A0E)",
-                  borderRadius: 999,
-                  height: "100%",
-                  width: `${relay.percent}%`,
-                }}
-              />
-            </div>
-            <div style={mText(12, 16, MUTED)}>
-              {webT("settings.machines.relay.quotaNotice", {
-                percent: relay.percent,
-                capGb: relay.capGb,
-              })}
-            </div>
-          </div>
-        ) : null}
-      </div>
-
-      <section aria-label={webT("settings.machines.relay.perMachineTitle")} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-        <div style={mText(13, 18, INK, 600)}>{webT("settings.machines.relay.perMachineTitle")}</div>
-        <div
-          style={{
             borderRadius: 12,
             boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
             display: "flex",
             flexDirection: "column",
-            overflow: "clip",
+            gap: 4,
+            padding: 16,
           }}
         >
-          {relay.perMachine.length === 0 ? (
-            <div style={{ padding: 14, ...mText(12, 16, FAINT) }}>{webT("settings.machines.relay.perMachineEmpty")}</div>
-          ) : (
-            relay.perMachine.map((entry, index) => {
-              const mb = Math.round(entry.usedBytes / (1024 * 1024));
-              const pathLabel =
-                entry.path === "local"
-                  ? webT("settings.machines.detailsRouteLocal")
-                  : entry.path === "relay"
-                    ? webT("settings.machines.detailsRouteRelay")
-                    : webT("settings.machines.directRoute");
-              return (
-                <div
-                  key={entry.nodeId}
-                  data-relay-machine-row={entry.nodeId}
-                  style={{
-                    alignItems: "center",
-                    borderBottom:
-                      index === relay.perMachine.length - 1 ? undefined : "1px solid var(--goat2-line, #F0F0F0)",
-                    display: "flex",
-                    gap: 12,
-                    paddingBlock: 12,
-                    paddingInline: 14,
-                  }}
-                >
-                  <Laptop size={16} />
-                  <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 2, minWidth: 0 }}>
-                    <span style={mText(13, 18, INK, 500)}>{entry.name}</span>
-                    <span style={mText(12, 16, MUTED)}>{pathLabel}</span>
-                  </div>
-                  <span style={{ ...mText(12, 16, INK, 500), fontVariantNumeric: "tabular-nums" }}>
-                    {webT("settings.machines.relay.machineTransfer", { usedMb: mb })}
+          <div style={mText(13, 18, INK, 500)}>{webT("settings.machines.relay.notReportedSummary")}</div>
+          <p style={{ margin: 0, ...mText(12, 17, MUTED) }}>{webT("settings.machines.relay.notReportedDetail")}</p>
+        </section>
+      ) : (
+        <>
+          <div style={{ display: "grid", gap: 12, gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))" }}>
+            <div
+              style={{
+                backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
+                borderRadius: 12,
+                boxShadow: "var(--goat2-border, #EFEFEF) 0px 0px 0px 1px inset",
+                display: "flex",
+                flexDirection: "column",
+                gap: 4,
+                padding: 14,
+              }}
+            >
+              <div style={mText(12, 16, MUTED)}>{webT("settings.machines.relay.todayCardLabel")}</div>
+              <div style={{ ...mText(20, 24, INK, 600), fontVariantNumeric: "tabular-nums" }}>
+                {formatRelaySummaryLine(relay, webT)}
+              </div>
+            </div>
+
+            {showCap ? (
+              <div
+                data-relay-cap-detail=""
+                style={{
+                  backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
+                  borderRadius: 12,
+                  boxShadow: "var(--goat2-border, #EFEFEF) 0px 0px 0px 1px inset",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 8,
+                  padding: 14,
+                }}
+              >
+                <div style={{ alignItems: "center", display: "flex", justifyContent: "space-between", gap: 8 }}>
+                  <span style={mText(12, 16, MUTED)}>{webT("settings.machines.relay.quotaCardLabel")}</span>
+                  <span style={{ ...mText(12, 16, INK, 600), fontVariantNumeric: "tabular-nums" }}>
+                    {webT("settings.machines.relay.quotaUsed", { percent })}
                   </span>
                 </div>
-              );
-            })
-          )}
-        </div>
-      </section>
+                <div
+                  style={{
+                    backgroundColor: "var(--goat2-surface-muted, #E5E5E5)",
+                    borderRadius: 999,
+                    height: 6,
+                    overflow: "hidden",
+                    width: "100%",
+                  }}
+                >
+                  <div
+                    style={{
+                      backgroundColor: "var(--goat2-status-warn, #C27A0E)",
+                      borderRadius: 999,
+                      height: "100%",
+                      width: `${percent}%`,
+                    }}
+                  />
+                </div>
+                <div style={mText(12, 16, MUTED)}>
+                  {webT("settings.machines.relay.quotaNotice", {
+                    percent,
+                    cap: formatRelayBytes(relay.capBytes),
+                  })}
+                </div>
+              </div>
+            ) : null}
+          </div>
+
+          <section aria-label={webT("settings.machines.relay.perMachineTitle")} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            <div style={mText(13, 18, INK, 600)}>{webT("settings.machines.relay.perMachineTitle")}</div>
+            <div
+              style={{
+                borderRadius: 12,
+                boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
+                display: "flex",
+                flexDirection: "column",
+                overflow: "clip",
+              }}
+            >
+              {machines.length === 0 ? (
+                <div style={{ padding: 14, ...mText(12, 16, FAINT) }}>{webT("settings.machines.relay.perMachineEmpty")}</div>
+              ) : (
+                machines.map((machine, index) => {
+                  const id = machine.status.machine.nodeId;
+                  const bytes = relay.perMachineBytes.get(id);
+                  const pathLabel =
+                    index === 0
+                      ? webT("settings.machines.detailsRouteLocal")
+                      : machine.status.path === "relay"
+                        ? webT("settings.machines.detailsRouteRelay")
+                        : machine.status.directRoute === "lan"
+                          ? webT("settings.machines.detailsRouteLan")
+                          : machine.status.directRoute === "tailscale"
+                            ? webT("settings.machines.detailsRouteDirectMesh")
+                            : webT("settings.machines.directRoute");
+                  return (
+                    <div
+                      key={id}
+                      data-relay-machine-row={id}
+                      style={{
+                        alignItems: "center",
+                        borderBottom:
+                          index === machines.length - 1 ? undefined : "1px solid var(--goat2-line, #F0F0F0)",
+                        display: "flex",
+                        gap: 12,
+                        paddingBlock: 12,
+                        paddingInline: 14,
+                      }}
+                    >
+                      <Laptop size={16} />
+                      <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 2, minWidth: 0 }}>
+                        <span style={mText(13, 18, INK, 500)}>{machine.status.machine.name}</span>
+                        <span style={mText(12, 16, MUTED)}>{pathLabel}</span>
+                      </div>
+                      <span style={{ ...mText(12, 16, bytes === undefined ? FAINT : INK, 500), fontVariantNumeric: "tabular-nums" }}>
+                        {bytes === undefined
+                          ? "—"
+                          : webT("settings.machines.relay.machineTransfer", { used: formatRelayBytes(bytes) })}
+                      </span>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </section>
+        </>
+      )}
     </div>
   );
 }

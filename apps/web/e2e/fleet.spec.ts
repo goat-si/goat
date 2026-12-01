@@ -22,7 +22,7 @@ test("Fleet Table tab shows this device from the host's fleet feed", async ({ pa
   await expect(row).toContainText("31%"); // load 0.31 per core
   await expect(row).toContainText("56%"); // 9 of 16 GiB
   await expect(row).toContainText("59%"); // 582 of 994 GiB used
-  await expect(page.locator("[data-fleet-sidebar]")).toContainText("This Mac · 2 running");
+  await expect(page.locator("[data-fleet-sidebar]")).toContainText("This machine · 2 running");
   await page.screenshot({ path: join(out, "fleet-m7.png") });
 });
 
@@ -68,7 +68,7 @@ test("a refusal after a snapshot shows its reason and the machine as last known"
   });
   await expect(screen.getByRole("status").first()).toHaveText("Last known · this machine's device id cannot be read");
   // The connection is open: the machines say last known, not reconnecting.
-  await expect(page.locator("[data-fleet-sidebar]")).toContainText("This Mac · Last known");
+  await expect(page.locator("[data-fleet-sidebar]")).toContainText("This machine · Last known");
   await expect(page.locator("[data-fleet-screen]")).not.toContainText("Reconnecting");
   // The last-known running count is dimmed like the bars (slice D1).
   await expect(page.locator("[data-fleet-running]")).toHaveCSS("opacity", "0.55");
@@ -81,21 +81,28 @@ test("Settings › Machines (Paper M1): a Fleet row's Settings… opens this mac
   await page.locator("[data-fleet-screen]").getByRole("button", { name: "Settings…" }).click();
   const settings = page.locator('[data-settings-page="machines"]');
   await expect(settings.getByRole("heading", { name: "This device" })).toBeVisible();
-  await expect(settings.getByRole("status")).toHaveText("Online · This Mac · GOAT 0.0.0+demo");
+  await expect(settings.getByRole("status")).toHaveText("Online · This machine · GOAT 0.0.0+demo");
   await expect(settings).toContainText("Running2");
   // Need-you counts come with R-C3: unknown is a dash, never a measured 0.
   await expect(settings).toContainText("Waiting on you—");
   await expect(settings).toContainText("Memory free7 GBof 16 GB");
   await expect(settings).toContainText("Load31%per core");
-  // Controls other lanes own are drawn, disabled, tagged Planned, with the tooltip naming what comes.
-  for (const id of ["machines-run-agents", "machines-connect", "machines-phone-notifications", "machines-pairing", "machines-details", "machines-add"]) {
+  // Host-gated controls stay honestly Planned; phone notifications and details are live.
+  for (const id of ["machines-run-agents", "machines-connect", "machines-pairing", "machines-add"]) {
     await expect(page.locator(`[data-planned-tag="${id}"]`)).toBeVisible();
   }
+  await expect(page.locator('[data-planned-tag="machines-phone-notifications"]')).toHaveCount(0);
+  await expect(page.locator('[data-planned-tag="machines-details"]')).toHaveCount(0);
   await expect(settings.getByRole("switch").first()).toHaveAttribute("aria-disabled", "true");
   await expect(settings.getByRole("switch")).toHaveCount(3);
+  const phoneNotifSwitch = settings.getByRole("switch").nth(2);
+  await expect(phoneNotifSwitch).not.toHaveAttribute("aria-disabled", "true");
   await expect(settings.getByRole("button", { name: /Pair and revoke devices/ }).first()).toBeDisabled();
   await expect(settings.getByRole("button", { name: /Add a machine over SSH/ })).toBeDisabled();
-  await expect(settings.getByRole("button", { name: /Port, routes, webhooks/ })).toBeDisabled();
+  const detailsButton = settings.locator("[data-machine-details] button").first();
+  await expect(detailsButton).toBeEnabled();
+  await detailsButton.click();
+  await expect(settings.locator("[data-machine-details-panel]")).toBeVisible();
   // No sample paired devices from the board: only the line that pairing comes later.
   await expect(settings).toContainText("Pairing phones and computers comes with a later GOAT 2 update.");
   await expect(settings).not.toContainText("iPhone");
@@ -154,7 +161,7 @@ test("identity alerts (R-D): Fleet warns in red, Trust asks first, Settings › 
   await page.getByRole("alertdialog").getByRole("button", { name: "Confirm" }).click();
   await expect.poll(() => sent("forget_machine")).toEqual([{ type: "forget_machine", nodeId: "5d1c2a64-3f0e-4c8e-9a52-1b2c3d4e5f60" }]);
   await expect(settings).toContainText("Remote machines are not available in this demo.");
-  // This Mac is never forgotten from its own page.
+  // This machine is never forgotten from its own page.
   await settings.getByRole("button", { name: /^This device/ }).click();
   await expect(settings.getByRole("button", { name: "Forget device…" })).toHaveCount(0);
   await page.screenshot({ path: join(out, "settings-machines-identity.png") });

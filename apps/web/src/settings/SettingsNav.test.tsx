@@ -167,18 +167,13 @@ describe("SettingsNav keyword search & Planned badge", () => {
     expect(onOpen).toHaveBeenCalledWith(SETTINGS_CHANNELS_PATH);
   });
 
-  it("renders ChannelsSettingsMain for Slack, Telegram, and Discord with interactive toggles and routing config", () => {
+  it("renders ChannelsSettingsMain as an honest read-only overview for Slack, Telegram, and Discord", () => {
     const host = render(createElement(ChannelsSettingsMain));
     expect(host.querySelector('[data-channel-card="slack"]')).not.toBeNull();
     expect(host.querySelector('[data-channel-card="telegram"]')).not.toBeNull();
     expect(host.querySelector('[data-channel-card="discord"]')).not.toBeNull();
-
-    const slackSwitch = host.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="Slack"]')!;
-    expect(slackSwitch.getAttribute("aria-checked")).toBe("false");
-    act(() => {
-      slackSwitch.click();
-    });
-    expect(slackSwitch.getAttribute("aria-checked")).toBe("true");
-    expect(host.textContent).toContain("1 of 3 channels enabled");
+    expect(host.querySelector('[data-channels-readonly-note]')).not.toBeNull();
+    expect(host.textContent).toContain("Not connected · Host connector not available yet");
+    expect(host.querySelectorAll('button[role="switch"]').length).toBe(0);
   });
 });

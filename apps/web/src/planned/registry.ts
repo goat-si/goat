@@ -18,6 +18,11 @@ export const PLANNED = {
   // Right panel tabs whose pages have not landed yet (panel-pull-requests is dynamically live when host_status.forge === true).
   "panel-pull-requests": { state: "planned", what: "The thread's pull requests" },
   "panel-device": { state: "planned", what: "Watch an iOS Simulator or Android Emulator" },
+  // Settings › Machines: controls awaiting host wire commands (phone notifications & details are live).
+  "machines-run-agents": { state: "planned", what: "Choose whether this machine runs agents" },
+  "machines-connect": { state: "planned", what: "Let phones and computers pair with this machine" },
+  "machines-pairing": { state: "planned", what: "Pair and revoke devices" },
+  "machines-add": { state: "planned", what: "Add a machine over SSH or a pairing link" },
 } as const satisfies Record<string, { state: PlannedState; what: string }>;
 export type PlannedId = keyof typeof PLANNED;
 export const plannedTooltip = (id: PlannedId) => `${PLANNED[id].what} · not built yet`;

@@ -1,7 +1,7 @@
 // Settings › Machines › "Devices that can connect": Pair a device shows a QR code with expiry countdown,
 // a phone that scanned it waits with its six-digit code until accepted or declined here, and paired phones are
 // listed with Remove and Revoke all others. The QR text carries the invite secret and stays in local state only.
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { PhoneInvite, PhoneRow } from "@goat2/contracts-rs";
 import { confirmDialog, V1QRCodeSvg } from "@v1/surfaces";
 import { useClient } from "../host/HostProvider.tsx";
@@ -84,8 +84,8 @@ function Waiting({ pairing, busy, onAnswer }: { readonly pairing: PhonePairing; 
   );
 }
 
-/** Live paired-devices and QR pairing section (never renders a Planned stub). */
-export function DevicesSection() {
+/** The live section; `planned` is the disabled section shown while the host serves no phones (`host_status.phones` absent). */
+export function DevicesSection({ planned }: { readonly planned: ReactNode }) {
   const client = useClient();
   const locale = useWebLocale();
   const webT = useWebT();
@@ -120,10 +120,12 @@ export function DevicesSection() {
   useEffect(() => {
     if (lastEnd !== undefined && shown.current.has(lastEnd.pairingId)) setNote(OUTCOME[lastEnd.outcome] ?? null);
   }, [lastEnd]);
+  // oxlint-disable-next-line goat/react-effect-budget -- clears active QR invite when host stops serving phones
+  useEffect(() => { if (feed.capacity === null) setInvite(null); }, [feed.capacity]);
 
+  if (feed.capacity === null) return <>{planned}</>;
   const phones = feed.phones ?? [];
-  const max = feed.capacity?.max ?? null;
-  const atCapacity = max !== null && phones.length >= max;
+  const max = feed.capacity.max;
   const run = async (key: string, send: () => Promise<CommandResult>) => {
     setNote(null);
     setBusy((s) => new Set(s).add(key));
@@ -141,25 +143,20 @@ export function DevicesSection() {
       if (confirmed) void run("remove", () => client.command({ type: "remove_phones", phoneIds: targets.map((p) => p.id) }));
     });
   };
-  const emptyLine = feed.capacity === null
-    ? (feed.unavailable ?? webT("settings.devices.readyToPair"))
-    : feed.phones === null
-      ? (feed.unavailable ?? webT("settings.devices.reading"))
-      : webT("settings.devices.empty");
   return (
     <section aria-label={webT("settings.devices.title")} data-phones="" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
       <div style={{ alignItems: "center", display: "flex", height: 24, justifyContent: "space-between" }}>
         <div style={{ alignItems: "baseline", display: "flex", gap: 8 }}>
           <div style={t(13, 18, INK, 600)}>{webT("settings.devices.title")}</div>
-          {max === null ? null : <div style={{ ...t(12, 16, FAINT), fontVariantNumeric: "tabular-nums" }}>{webT("settings.devices.countOfMax", { count: phones.length, max })}</div>}
+          <div style={{ ...t(12, 16, FAINT), fontVariantNumeric: "tabular-nums" }}>{webT("settings.devices.countOfMax", { count: phones.length, max })}</div>
         </div>
         <div style={{ display: "flex", gap: 6 }}>
           {phones.length > 0
             ? <button type="button" disabled={busy.has("remove")} style={{ ...BUTTON, ...t(13, 16, MUTED) }}
               onClick={() => remove(phones, phones.length === 1 ? webT("settings.devices.confirmRevokeOne") : webT("settings.devices.confirmRevokeMany", { count: phones.length }))}>{webT("settings.devices.revokeAllOthers")}</button>
             : null}
-          <button type="button" data-devices-pair="" disabled={busy.has("invite") || atCapacity} onClick={pair}
-            style={{ ...FRAMED, ...t(13, 16, INK, 500), opacity: busy.has("invite") || atCapacity ? 0.5 : 1 }}>
+          <button type="button" data-devices-pair="" disabled={busy.has("invite") || phones.length >= max} onClick={pair}
+            style={{ ...FRAMED, ...t(13, 16, INK, 500), opacity: busy.has("invite") || phones.length >= max ? 0.5 : 1 }}>
             <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden style={{ flexShrink: 0 }}><path d="M12 5v14M5 12h14" fill="none" stroke={INK} strokeWidth="1.5" strokeLinecap="round" /></svg>
             {webT("settings.devices.pairDevice")}
           </button>
@@ -193,7 +190,7 @@ export function DevicesSection() {
           </div>
         ))}
         {invite === null && feed.pairings.length === 0 && phones.length === 0
-          ? <div style={{ ...t(12, 16, FAINT), paddingBlock: 12, paddingInline: 14 }}>{emptyLine}</div>
+          ? <div style={{ ...t(12, 16, FAINT), paddingBlock: 12, paddingInline: 14 }}>{feed.phones === null ? (feed.unavailable ?? webT("settings.devices.reading")) : webT("settings.devices.empty")}</div>
           : null}
         {note === null ? null : <div role="alert" style={{ ...t(12, 16, SECURITY_RED), paddingBlock: 10, paddingInline: 14 }}>{note}</div>}
       </div>

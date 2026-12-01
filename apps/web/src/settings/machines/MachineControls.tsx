@@ -1,13 +1,14 @@
-// Interactive controls, diagnostics disclosure, and Add-a-machine panel for Settings › Machines.
-import { useEffect, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
-import type { FleetMachine } from "@goat2/contracts-rs";
+// Machine setting controls and live diagnostics disclosure for Settings › Machines.
+import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
+import type { FleetMachine, GoatBotAlertsKnown } from "@goat2/contracts-rs";
 import { useClient } from "../../host/HostProvider.tsx";
 import type { HostSettings } from "../../host/wire.ts";
 import { hostHttpBase } from "../../host/hostHttpBase.ts";
 import { notificationPrefs } from "../../notifications/prefs.ts";
 import { SECURITY_RED } from "../../fleet/machineActions.tsx";
+import { Planned, plannedProps } from "../../planned/Planned.tsx";
+import type { PlannedId } from "../../planned/registry.ts";
 import { useWebT } from "../../i18n/index.ts";
-import { machinesPrefs } from "./machinePrefs.ts";
 
 export const FONT = '"SF Pro", system-ui, sans-serif';
 export const INK = "var(--goat2-ink, #0D0D0D)";
@@ -147,18 +148,87 @@ export function MachineSwitch({
   );
 }
 
+export function PlannedToggle({ id, on }: { readonly id: PlannedId; readonly on: boolean }) {
+  return (
+    <div
+      role="switch"
+      aria-checked={on}
+      {...plannedProps(id)}
+      style={{
+        backgroundColor: on ? INK : "var(--goat2-toggle-off, #D9D9D9)",
+        borderRadius: 999,
+        boxSizing: "border-box",
+        cursor: "default",
+        display: "flex",
+        flexShrink: 0,
+        height: 20,
+        justifyContent: on ? "end" : "start",
+        opacity: 0.5,
+        padding: 2,
+        width: 32,
+      }}
+    >
+      <div
+        style={{
+          backgroundColor: "var(--goat2-primary-ink, #FFFFFF)",
+          borderRadius: 999,
+          flexShrink: 0,
+          height: 16,
+          width: 16,
+        }}
+      />
+    </div>
+  );
+}
+
+export function PlannedButton({
+  id,
+  children,
+  framed = true,
+}: {
+  readonly id: PlannedId;
+  readonly children: ReactNode;
+  readonly framed?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      disabled
+      {...plannedProps(id)}
+      style={{
+        all: "unset",
+        alignItems: "center",
+        borderRadius: 8,
+        boxShadow: framed ? "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset" : undefined,
+        boxSizing: "border-box",
+        cursor: "default",
+        display: "flex",
+        flexShrink: 0,
+        gap: 6,
+        height: framed ? 30 : 28,
+        opacity: 0.5,
+        paddingInline: framed ? 12 : 8,
+      }}
+    >
+      {children}
+    </button>
+  );
+}
+
 export function Row({
   title,
   line,
   control,
   extra,
   last,
+  planned,
 }: {
   readonly title: string;
   readonly line: string;
   readonly control: ReactNode;
   readonly extra?: ReactNode;
   readonly last?: boolean;
+  readonly planned?: PlannedId;
 }) {
   return (
     <div
@@ -174,7 +244,10 @@ export function Row({
     >
       <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 8, minWidth: 0 }}>
         <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-          <div style={mText(13, 18, INK, 500)}>{title}</div>
+          <div style={{ alignItems: "center", display: "flex", gap: 8 }}>
+            <div style={mText(13, 18, INK, 500)}>{title}</div>
+            {planned === undefined ? null : <Planned id={planned} />}
+          </div>
           <div style={mText(12, 16, MUTED)}>{line}</div>
         </div>
         {extra}
@@ -184,7 +257,7 @@ export function Row({
   );
 }
 
-export function Chip({ children, active = true }: { readonly children: string; readonly active?: boolean }) {
+export function Chip({ children, faint = false }: { readonly children: string; readonly faint?: boolean }) {
   return (
     <div
       style={{
@@ -195,7 +268,7 @@ export function Chip({ children, active = true }: { readonly children: string; r
         flexShrink: 0,
         height: 22,
         paddingInline: 8,
-        ...mText(12, 16, active ? INK : FAINT, active ? 500 : undefined),
+        ...mText(12, 16, faint ? FAINT : MUTED),
         whiteSpace: "pre",
       }}
     >
@@ -204,27 +277,39 @@ export function Chip({ children, active = true }: { readonly children: string; r
   );
 }
 
-export function OnThisMachineSection({ machine }: { readonly machine: FleetMachine }) {
+type EnabledBotAlerts = Exclude<GoatBotAlertsKnown, "off">;
+
+function asEnabledBotAlerts(value: string | undefined): EnabledBotAlerts | null {
+  if (value === "needs_you" || value === "needs_you_and_results") return value;
+  return null;
+}
+
+export function OnThisMachineSection() {
   const webT = useWebT();
   const client = useClient();
-  const nodeId = machine.status.machine.nodeId;
-  const prefsState = useSyncExternalStore(machinesPrefs.subscribe, machinesPrefs.get, machinesPrefs.get);
-  const localPrefs = prefsState.byNodeId[nodeId] ?? { runAgents: true, allowConnections: true };
 
   const notifSnapshot = useSyncExternalStore(notificationPrefs.subscribe, notificationPrefs.get, notificationPrefs.get);
   const [hostSettings, setHostSettings] = useState<HostSettings | null>(null);
   const [notifSaving, setNotifSaving] = useState(false);
   const [notifError, setNotifError] = useState<string | null>(null);
 
+  const lastEnabledAlertRef = useRef<EnabledBotAlerts>(
+    asEnabledBotAlerts(notifSnapshot.botAlerts) ?? "needs_you",
+  );
+
   // oxlint-disable-next-line goat/react-effect-budget -- subscribe to live HostSettings feed for phone notification alerts toggle
   useEffect(() => client.watchSettings(setHostSettings), [client]);
 
   const effectiveAlerts = hostSettings?.goatBotAlerts ?? notifSnapshot.botAlerts;
+  const enabledCandidate = asEnabledBotAlerts(effectiveAlerts);
+  if (enabledCandidate !== null) {
+    lastEnabledAlertRef.current = enabledCandidate;
+  }
   const phoneAlertsOn = effectiveAlerts !== "off";
 
   const handleTogglePhoneNotifications = (next: boolean) => {
     if (notifSaving) return;
-    const nextValue = next ? "needs_you" : "off";
+    const nextValue: GoatBotAlertsKnown = next ? lastEnabledAlertRef.current : "off";
     setNotifSaving(true);
     setNotifError(null);
     void client
@@ -263,32 +348,20 @@ export function OnThisMachineSection({ machine }: { readonly machine: FleetMachi
         <Row
           title={webT("settings.machines.runAgentsTitle")}
           line={webT("settings.machines.runAgentsLine")}
-          control={
-            <MachineSwitch
-              testId="run-agents"
-              label={webT("settings.machines.runAgentsTitle")}
-              on={localPrefs.runAgents}
-              onChange={(next) => machinesPrefs.setRunAgents(nodeId, next)}
-            />
-          }
+          planned="machines-run-agents"
+          control={<PlannedToggle id="machines-run-agents" on />}
         />
         <Row
           title={webT("settings.machines.letConnectTitle")}
           line={webT("settings.machines.letConnectLine")}
-          control={
-            <MachineSwitch
-              testId="allow-connections"
-              label={webT("settings.machines.letConnectTitle")}
-              on={localPrefs.allowConnections}
-              onChange={(next) => machinesPrefs.setAllowConnections(nodeId, next)}
-            />
-          }
+          planned="machines-connect"
+          control={<PlannedToggle id="machines-connect" on={false} />}
           extra={
-            <div style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 6 }}>
+            <div style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 6, opacity: 0.6 }}>
               <div style={mText(12, 16, FAINT)}>{webT("settings.machines.reachableFrom")}</div>
-              <Chip active={localPrefs.allowConnections}>{webT("settings.machines.sameNetwork")}</Chip>
-              <Chip active={localPrefs.allowConnections}>{webT("settings.machines.yourTailnet")}</Chip>
-              <Chip active={localPrefs.allowConnections}>{webT("settings.machines.directRoute")}</Chip>
+              <Chip>{webT("settings.machines.sameNetwork")}</Chip>
+              <Chip>{webT("settings.machines.yourTailnet")}</Chip>
+              <Chip faint>{webT("settings.machines.directRoute")}</Chip>
             </div>
           }
         />
@@ -331,22 +404,44 @@ export function MachineDetailsDisclosure({
   const webT = useWebT();
   const [open, setOpen] = useState(false);
   const [copiedField, setCopiedField] = useState<string | null>(null);
+  const copiedTimerRef = useRef<number | null>(null);
+
+  // oxlint-disable-next-line goat/react-effect-budget -- clear copy feedback timer on unmount
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const nodeId = machine.status.machine.nodeId;
-  const endpoint = hostHttpBase() || (typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:8787");
-  const mcpUrl = `${endpoint.replace(/\/$/, "")}/mcp`;
+  const endpoint = current
+    ? hostHttpBase() || (typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:8787")
+    : null;
+  const mcpUrl = endpoint !== null ? `${endpoint.replace(/\/$/, "")}/mcp` : null;
+
   const routeLabel = current
     ? webT("settings.machines.detailsRouteLocal")
     : machine.status.path === "relay"
       ? webT("settings.machines.detailsRouteRelay")
-      : webT("settings.machines.detailsRouteDirect", {
-          route: machine.status.directRoute ?? "lan",
-        });
+      : machine.status.directRoute === "lan"
+        ? webT("settings.machines.detailsRouteLan")
+        : machine.status.directRoute === "tailscale"
+          ? webT("settings.machines.detailsRouteDirectMesh")
+          : webT("settings.machines.directRoute");
 
   const handleCopy = (field: string, value: string) => {
     copyText(value, () => {
       setCopiedField(field);
-      window.setTimeout(() => setCopiedField((prev) => (prev === field ? null : prev)), 1800);
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+      }
+      copiedTimerRef.current = window.setTimeout(() => {
+        setCopiedField((prev) => (prev === field ? null : prev));
+        copiedTimerRef.current = null;
+      }, 1800);
     });
   };
 
@@ -380,7 +475,15 @@ export function MachineDetailsDisclosure({
       >
         <ChevronRight rotated={open} />
         <span style={mText(13, 18, INK, 600)}>{webT("settings.machines.details")}</span>
-        <span style={{ ...mText(12, 16, FAINT), flex: "1 1 0%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+        <span
+          style={{
+            ...mText(12, 16, FAINT),
+            flex: "1 1 0%",
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+            whiteSpace: "nowrap",
+          }}
+        >
           {webT("settings.machines.detailsSummary")}
         </span>
       </button>
@@ -409,9 +512,9 @@ export function MachineDetailsDisclosure({
                 borderRadius: 6,
                 boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
                 cursor: "pointer",
+                flexShrink: 0,
                 paddingBlock: 3,
                 paddingInline: 8,
-                flexShrink: 0,
                 ...mText(11, 15, INK, 500),
               }}
             >
@@ -432,234 +535,39 @@ export function MachineDetailsDisclosure({
             {machine.status.lastSeenAt ?? webT("settings.machines.detailsNow")}
           </span>
 
-          <span style={mText(12, 18, FAINT)}>{webT("settings.machines.detailsEndpoint")}</span>
-          <code style={{ ...mText(12, 18, MUTED), fontFamily: MONO, overflowWrap: "anywhere" }}>{endpoint}</code>
+          {endpoint !== null ? (
+            <>
+              <span style={mText(12, 18, FAINT)}>{webT("settings.machines.detailsEndpoint")}</span>
+              <code style={{ ...mText(12, 18, MUTED), fontFamily: MONO, overflowWrap: "anywhere" }}>{endpoint}</code>
+            </>
+          ) : null}
 
-          <span style={mText(12, 18, FAINT)}>{webT("settings.machines.detailsMcpUrl")}</span>
-          <div style={{ alignItems: "center", display: "flex", gap: 8, justifyContent: "space-between", minWidth: 0 }}>
-            <code style={{ ...mText(12, 18, INK), fontFamily: MONO, overflowWrap: "anywhere" }}>{mcpUrl}</code>
-            <button
-              type="button"
-              onClick={() => handleCopy("mcpUrl", mcpUrl)}
-              style={{
-                all: "unset",
-                borderRadius: 6,
-                boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
-                cursor: "pointer",
-                paddingBlock: 3,
-                paddingInline: 8,
-                flexShrink: 0,
-                ...mText(11, 15, INK, 500),
-              }}
-            >
-              {copiedField === "mcpUrl" ? webT("settings.machines.detailsCopied") : webT("settings.machines.detailsCopy")}
-            </button>
-          </div>
+          {mcpUrl !== null ? (
+            <>
+              <span style={mText(12, 18, FAINT)}>{webT("settings.machines.detailsMcpUrl")}</span>
+              <div style={{ alignItems: "center", display: "flex", gap: 8, justifyContent: "space-between", minWidth: 0 }}>
+                <code style={{ ...mText(12, 18, INK), fontFamily: MONO, overflowWrap: "anywhere" }}>{mcpUrl}</code>
+                <button
+                  type="button"
+                  onClick={() => handleCopy("mcpUrl", mcpUrl)}
+                  style={{
+                    all: "unset",
+                    borderRadius: 6,
+                    boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
+                    cursor: "pointer",
+                    flexShrink: 0,
+                    paddingBlock: 3,
+                    paddingInline: 8,
+                    ...mText(11, 15, INK, 500),
+                  }}
+                >
+                  {copiedField === "mcpUrl" ? webT("settings.machines.detailsCopied") : webT("settings.machines.detailsCopy")}
+                </button>
+              </div>
+            </>
+          ) : null}
         </div>
       ) : null}
-    </section>
-  );
-}
-
-const INSTALL_COMMAND = "curl -fsSL https://get.goat.dev/install.sh | sh";
-
-export function AddMachineDrawer({ onClose }: { readonly onClose: () => void }) {
-  const webT = useWebT();
-  const client = useClient();
-  const [nodeId, setNodeId] = useState("");
-  const [name, setName] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [statusMessage, setStatusMessage] = useState<string | null>(null);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [copiedCmd, setCopiedCmd] = useState(false);
-
-  const handleSubmit = () => {
-    const trimmedId = nodeId.trim();
-    if (!trimmedId) {
-      setErrorMessage(webT("settings.machines.addNodeIdRequired"));
-      return;
-    }
-    const displayName = name.trim() || trimmedId;
-    setBusy(true);
-    setErrorMessage(null);
-    setStatusMessage(null);
-    void client
-      .openMachine({ nodeId: trimmedId, name: displayName })
-      .then((result) => {
-        setBusy(false);
-        if (result.ok) {
-          setStatusMessage(webT("settings.machines.addConnected", { name: displayName }));
-          setNodeId("");
-          setName("");
-          return;
-        }
-        setErrorMessage(result.error?.message ?? webT("app.hostRefused"));
-      })
-      .catch(() => {
-        setBusy(false);
-        setErrorMessage(webT("app.hostRefused"));
-      });
-  };
-
-  return (
-    <section
-      aria-label={webT("settings.machines.addDrawerTitle")}
-      data-add-machine-drawer=""
-      style={{
-        backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-        borderRadius: 12,
-        boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
-        display: "flex",
-        flexDirection: "column",
-        gap: 12,
-        padding: 16,
-      }}
-    >
-      <div style={{ alignItems: "flex-start", display: "flex", gap: 12, justifyContent: "space-between" }}>
-        <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-          <div style={mText(14, 20, INK, 600)}>{webT("settings.machines.addDrawerTitle")}</div>
-          <div style={mText(12, 16, MUTED)}>{webT("settings.machines.addDrawerSubtitle")}</div>
-        </div>
-        <button
-          type="button"
-          onClick={onClose}
-          style={{
-            all: "unset",
-            borderRadius: 6,
-            boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
-            cursor: "pointer",
-            paddingBlock: 4,
-            paddingInline: 10,
-            ...mText(12, 16, MUTED, 500),
-          }}
-        >
-          {webT("settings.machines.addClose")}
-        </button>
-      </div>
-
-      <div style={{ display: "grid", gap: 10, gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))" }}>
-        <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-          <span style={mText(12, 16, INK, 500)}>{webT("settings.machines.addNodeIdLabel")}</span>
-          <input
-            aria-label={webT("settings.machines.addNodeIdLabel")}
-            value={nodeId}
-            disabled={busy}
-            onChange={(e) => {
-              setNodeId(e.target.value);
-              setErrorMessage(null);
-            }}
-            placeholder={webT("settings.machines.addNodeIdPlaceholder")}
-            style={{
-              backgroundColor: "var(--goat2-surface, #FFFFFF)",
-              border: "1px solid var(--goat2-input-border, #DADADA)",
-              borderRadius: 8,
-              boxSizing: "border-box",
-              padding: "7px 10px",
-              ...mText(13, 18, INK),
-              fontFamily: MONO,
-            }}
-          />
-        </label>
-        <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-          <span style={mText(12, 16, INK, 500)}>{webT("settings.machines.addNameLabel")}</span>
-          <input
-            aria-label={webT("settings.machines.addNameLabel")}
-            value={name}
-            disabled={busy}
-            onChange={(e) => setName(e.target.value)}
-            placeholder={webT("settings.machines.addNamePlaceholder")}
-            style={{
-              backgroundColor: "var(--goat2-surface, #FFFFFF)",
-              border: "1px solid var(--goat2-input-border, #DADADA)",
-              borderRadius: 8,
-              boxSizing: "border-box",
-              padding: "7px 10px",
-              ...mText(13, 18, INK),
-            }}
-          />
-        </label>
-      </div>
-
-      <div style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 10 }}>
-        <button
-          type="button"
-          disabled={busy}
-          onClick={handleSubmit}
-          style={{
-            all: "unset",
-            backgroundColor: INK,
-            borderRadius: 8,
-            cursor: busy ? "default" : "pointer",
-            opacity: busy ? 0.6 : 1,
-            paddingBlock: 6,
-            paddingInline: 14,
-            ...mText(12, 16, "var(--goat2-primary-ink, #FFFFFF)", 500),
-          }}
-        >
-          {busy ? webT("settings.machines.addConnecting") : webT("settings.machines.addConnectAction")}
-        </button>
-        {statusMessage ? (
-          <span role="status" style={mText(12, 16, "var(--goat2-status-ready, #1F9D55)")}>
-            {statusMessage}
-          </span>
-        ) : null}
-        {errorMessage ? (
-          <span role="alert" style={mText(12, 16, SECURITY_RED)}>
-            {errorMessage}
-          </span>
-        ) : null}
-      </div>
-
-      <div
-        style={{
-          borderTop: "1px solid var(--goat2-line, #EAEAEA)",
-          display: "flex",
-          flexDirection: "column",
-          gap: 6,
-          paddingTop: 10,
-        }}
-      >
-        <div style={mText(12, 16, FAINT, 500)}>{webT("settings.machines.addInstallLabel")}</div>
-        <div style={{ alignItems: "center", display: "flex", gap: 8, justifyContent: "space-between", flexWrap: "wrap" }}>
-          <code
-            style={{
-              backgroundColor: "var(--goat2-surface, #FFFFFF)",
-              border: "1px solid var(--goat2-border, #ECECEC)",
-              borderRadius: 6,
-              flex: "1 1 240px",
-              fontFamily: MONO,
-              fontSize: 12,
-              lineHeight: "18px",
-              color: INK,
-              padding: "5px 9px",
-              overflowWrap: "anywhere",
-            }}
-          >
-            {INSTALL_COMMAND}
-          </code>
-          <button
-            type="button"
-            onClick={() =>
-              copyText(INSTALL_COMMAND, () => {
-                setCopiedCmd(true);
-                window.setTimeout(() => setCopiedCmd(false), 1800);
-              })
-            }
-            style={{
-              all: "unset",
-              backgroundColor: "var(--goat2-surface, #FFFFFF)",
-              borderRadius: 6,
-              boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
-              cursor: "pointer",
-              paddingBlock: 5,
-              paddingInline: 10,
-              ...mText(12, 16, INK, 500),
-            }}
-          >
-            {copiedCmd ? webT("settings.machines.addCopied") : webT("settings.machines.addCopyCommand")}
-          </button>
-        </div>
-      </div>
     </section>
   );
 }

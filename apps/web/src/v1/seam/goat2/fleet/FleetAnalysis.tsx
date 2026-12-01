@@ -16,6 +16,7 @@ import type { Goat2FleetView } from "./fleetAdapter";
 import { FleetFilterBar } from "./FleetFilterBar";
 import { FleetHostMenu } from "./FleetHostMenu";
 import {
+  FLEET_VIRTUALIZE_THRESHOLD,
   formatRelayBytes,
   machineMatchesQuery,
   machineMatchesStatusFilter,
@@ -111,6 +112,8 @@ export interface FleetAnalysisProps {
   readonly statusNotice?: string | null | undefined;
   readonly onToggleCordon?: ((machineId: string) => void) | undefined;
   readonly onToggleDrain?: ((machineId: string) => void) | undefined;
+  readonly onCordonMachine?: ((machineId: string, cordoned: boolean) => void) | undefined;
+  readonly onDrainMachine?: ((machineId: string, draining: boolean) => void) | undefined;
   readonly onOpenSettings?: ((machineId: string) => void) | undefined;
 }
 
@@ -124,41 +127,43 @@ export function FleetAnalysis(props: FleetAnalysisProps) {
   const hostControls = props.hostControls ?? localControls;
   const statusNotice = props.statusNotice !== undefined ? props.statusNotice : localNotice;
 
-  const toggleCordon = (machineId: string) => {
-    if (props.onToggleCordon) {
-      props.onToggleCordon(machineId);
-      return;
-    }
-    const machineLabel = view.snapshot.machines.find((m) => m.id === machineId)?.label ?? machineId;
-    const nextCordoned = hostControls[machineId] !== "cordoned";
-    setLocalControls((current) => ({
-      ...current,
-      [machineId]: nextCordoned ? "cordoned" : "active",
-    }));
-    setLocalNotice(
-      nextCordoned
-        ? `${machineLabel} cordoned. New runs will not schedule on this host.`
-        : `${machineLabel} uncordoned. Host is accepting new runs.`,
-    );
-  };
+  const cordonHandler: ((machineId: string) => void) | undefined = props.onToggleCordon
+    ? props.onToggleCordon
+    : props.onCordonMachine
+      ? (machineId: string) => {
+          const machineLabel = view.snapshot.machines.find((m) => m.id === machineId)?.label ?? machineId;
+          const nextCordoned = hostControls[machineId] !== "cordoned";
+          setLocalControls((current) => ({
+            ...current,
+            [machineId]: nextCordoned ? "cordoned" : "active",
+          }));
+          setLocalNotice(
+            nextCordoned
+              ? `${machineLabel} cordoned. New runs will not schedule on this host.`
+              : `${machineLabel} uncordoned. Host is accepting new runs.`,
+          );
+          props.onCordonMachine?.(machineId, nextCordoned);
+        }
+      : undefined;
 
-  const toggleDrain = (machineId: string) => {
-    if (props.onToggleDrain) {
-      props.onToggleDrain(machineId);
-      return;
-    }
-    const machineLabel = view.snapshot.machines.find((m) => m.id === machineId)?.label ?? machineId;
-    const nextDraining = hostControls[machineId] !== "draining";
-    setLocalControls((current) => ({
-      ...current,
-      [machineId]: nextDraining ? "draining" : "active",
-    }));
-    setLocalNotice(
-      nextDraining
-        ? `${machineLabel} draining. Active runs will finish before pausing.`
-        : `${machineLabel} drain cancelled. Host returned to active scheduling.`,
-    );
-  };
+  const drainHandler: ((machineId: string) => void) | undefined = props.onToggleDrain
+    ? props.onToggleDrain
+    : props.onDrainMachine
+      ? (machineId: string) => {
+          const machineLabel = view.snapshot.machines.find((m) => m.id === machineId)?.label ?? machineId;
+          const nextDraining = hostControls[machineId] !== "draining";
+          setLocalControls((current) => ({
+            ...current,
+            [machineId]: nextDraining ? "draining" : "active",
+          }));
+          setLocalNotice(
+            nextDraining
+              ? `${machineLabel} draining. Active runs will finish before pausing.`
+              : `${machineLabel} drain cancelled. Host returned to active scheduling.`,
+          );
+          props.onDrainMachine?.(machineId, nextDraining);
+        }
+      : undefined;
 
   const reports = new Map<EnvironmentId, ReadonlyArray<HostStatusEntry>>();
   for (const [id, entry] of view.entries) {
@@ -178,12 +183,15 @@ export function FleetAnalysis(props: FleetAnalysisProps) {
   const { totals } = view.snapshot;
   const reporting = rows.filter((row) => row.tone === "ok").length;
 
-  const filteredRows = rows.filter((row) => {
-    const id = row.machineId ?? row.key;
-    if (!machineMatchesQuery(row.label, id, query)) return false;
-    if (row.machineId === null) return statusFilter === "all";
-    return machineMatchesStatusFilter(view, row.machineId, live, statusFilter);
-  });
+  const showFilters = rows.length > FLEET_VIRTUALIZE_THRESHOLD;
+  const filteredRows = showFilters
+    ? rows.filter((row) => {
+        const id = row.machineId ?? row.key;
+        if (!machineMatchesQuery(row.label, id, query)) return false;
+        if (row.machineId === null) return statusFilter === "all";
+        return machineMatchesStatusFilter(view, row.machineId, live, statusFilter);
+      })
+    : rows;
 
   const controlValues = Object.values(hostControls);
   const cordonedCount = controlValues.filter((mode) => mode === "cordoned").length;
@@ -321,16 +329,18 @@ export function FleetAnalysis(props: FleetAnalysisProps) {
             <div style={{ ...label(11), color: INK }}>{`HOSTS ${reporting}/${totals.machines}`}</div>
           </div>
 
-          <FleetFilterBar
-            query={query}
-            onQueryChange={setQuery}
-            statusFilter={statusFilter}
-            onStatusFilterChange={setStatusFilter}
-            totalCount={rows.length}
-            matchedCount={filteredRows.length}
-          />
+          {showFilters ? (
+            <FleetFilterBar
+              query={query}
+              onQueryChange={setQuery}
+              statusFilter={statusFilter}
+              onStatusFilterChange={setStatusFilter}
+              totalCount={rows.length}
+              matchedCount={filteredRows.length}
+            />
+          ) : null}
 
-          {statusNotice ? (
+          {statusNotice !== null && statusNotice.length > 0 ? (
             <div
               role="status"
               aria-live="polite"
@@ -387,9 +397,12 @@ export function FleetAnalysis(props: FleetAnalysisProps) {
                 const cpuColor = TIER[signalTier("cpu", cpu)];
                 const memColor = TIER[signalTier("memory", mem)];
                 const current = row.machineId !== null && row.machineId === view.currentMachineId;
-                const isHome = row.machineId !== null && row.machineId === view.homeMachineId;
+                const isHome =
+                  row.machineId !== null &&
+                  view.homeMachineId !== null &&
+                  row.machineId === view.homeMachineId;
                 const relayBytes =
-                  row.machineId === null ? 0 : (view.relayBytesByMachine.get(row.machineId) ?? 0);
+                  row.machineId === null ? undefined : view.relayBytesByMachine.get(row.machineId);
                 const hostId = row.machineId ?? row.key;
                 const controlMode = hostControls[hostId] ?? "active";
 
@@ -400,12 +413,14 @@ export function FleetAnalysis(props: FleetAnalysisProps) {
                     className="fleet-analysis-host-grid"
                     style={{
                       borderBottom: `1px solid ${RULE}`,
+                      boxSizing: "border-box",
+                      height: 56,
                       minHeight: 56,
-                      paddingBlock: 8,
+                      overflow: "hidden",
                       opacity: stale ? 0.55 : 1,
                     }}
                   >
-                    <div style={{ alignItems: "center", display: "flex", gap: 8, minWidth: 0 }}>
+                    <div style={{ alignItems: "center", display: "flex", gap: 8, minWidth: 0, overflow: "hidden" }}>
                       <div
                         style={{
                           backgroundColor: stale ? DIM : OK,
@@ -415,8 +430,17 @@ export function FleetAnalysis(props: FleetAnalysisProps) {
                           width: 6,
                         }}
                       />
-                      <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
-                        <div style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 6, minWidth: 0 }}>
+                      <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0, overflow: "hidden" }}>
+                        <div
+                          style={{
+                            alignItems: "center",
+                            display: "flex",
+                            flexWrap: "nowrap",
+                            gap: 6,
+                            minWidth: 0,
+                            overflow: "hidden",
+                          }}
+                        >
                           <span
                             style={{
                               color: INK,
@@ -427,6 +451,7 @@ export function FleetAnalysis(props: FleetAnalysisProps) {
                               overflow: "hidden",
                               textOverflow: "ellipsis",
                               whiteSpace: "nowrap",
+                              minWidth: 0,
                             }}
                           >
                             {row.label}
@@ -529,7 +554,7 @@ export function FleetAnalysis(props: FleetAnalysisProps) {
                         textAlign: "right",
                       }}
                     >
-                      {formatRelayBytes(relayBytes)}
+                      {relayBytes === undefined ? "—" : formatRelayBytes(relayBytes)}
                     </div>
 
                     <div style={{ display: "flex", justifyContent: "flex-end" }}>
@@ -537,8 +562,8 @@ export function FleetAnalysis(props: FleetAnalysisProps) {
                         machineId={hostId}
                         machineLabel={row.label}
                         controlMode={controlMode}
-                        onToggleCordon={toggleCordon}
-                        onToggleDrain={toggleDrain}
+                        onToggleCordon={cordonHandler}
+                        onToggleDrain={drainHandler}
                         onOpenSettings={props.onOpenSettings}
                       />
                     </div>

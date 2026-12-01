@@ -1,5 +1,7 @@
 import type { Goat2FleetView } from "./fleetAdapter";
 
+export { formatRelayBytes } from "../../../../fleet/fleetControlMeta.ts";
+
 export type FleetStatusFilter = "all" | "online" | "offline" | "attention";
 
 export type FleetHostControlMode = "active" | "cordoned" | "draining";
@@ -7,21 +9,6 @@ export type FleetHostControlMode = "active" | "cordoned" | "draining";
 export type FleetHostControlState = Readonly<Record<string, FleetHostControlMode>>;
 
 export const FLEET_VIRTUALIZE_THRESHOLD = 12;
-
-export function formatRelayBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
-  const units = ["B", "KB", "MB", "GB", "TB"] as const;
-  let value = bytes;
-  let unitIndex = 0;
-  while (value >= 1024 && unitIndex < units.length - 1) {
-    value /= 1024;
-    unitIndex += 1;
-  }
-  const unit = units[unitIndex] ?? "TB";
-  if (unitIndex === 0) return `${Math.round(value)} ${unit}`;
-  const formatted = value >= 100 ? Math.round(value).toString() : value.toFixed(1).replace(/\.0$/, "");
-  return `${formatted} ${unit}`;
-}
 
 export function machineMatchesQuery(label: string, id: string, query: string): boolean {
   const normalized = query.trim().toLowerCase();

@@ -528,11 +528,27 @@ describe("Fleet graph fullscreen", () => {
 });
 
 describe("Fleet fluid wide-screen layout, summary strip, overflow actions, filtering, and virtualization", () => {
+  function makeMixedSnapshot(count: number): FleetSnapshot {
+    return {
+      machines: Array.from({ length: count }, (_, index) => ({
+        status: {
+          machine: {
+            nodeId: `node-${index + 1}`,
+            name: index === 0 ? "Studio Home" : index === 1 ? "Build Linux" : index === 2 ? "GPU Runner" : `Worker ${String(index + 1).padStart(2, "0")}`,
+          },
+          state: index === 1 ? ("offline" as const) : index === 2 ? ("update_needed" as const) : ("online" as const),
+          version: "1",
+        },
+        sample: index === 1 ? null : sample,
+      })),
+    };
+  }
+
   function mountFluidFleet(options: {
     readonly data?: FleetSnapshot;
     readonly onOpenSettings?: (id: string) => void;
-    readonly onCordonMachine?: (id: string, cordoned: boolean) => void;
-    readonly onDrainMachine?: (id: string, draining: boolean) => void;
+    readonly onCordonMachine?: ((id: string, cordoned: boolean) => void) | undefined;
+    readonly onDrainMachine?: ((id: string, draining: boolean) => void) | undefined;
   } = {}) {
     Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
     const shims = installGraphJsdomShims();
@@ -541,10 +557,9 @@ describe("Fleet fluid wide-screen layout, summary strip, overflow actions, filte
     document.body.append(container);
     const root = createRoot(container);
     const onOpenSettings = options.onOpenSettings ?? vi.fn();
-    const onCordonMachine = options.onCordonMachine ?? vi.fn();
-    const onDrainMachine = options.onDrainMachine ?? vi.fn();
 
     const richSnapshot = (options.data ?? {
+      home: { nodeId: "dev-1", name: "Studio Home", voterCount: 3, healthy: true },
       machines: [
         {
           status: { machine: { nodeId: "dev-1", name: "Studio Home" }, state: "online" as const, version: "1" },
@@ -559,7 +574,6 @@ describe("Fleet fluid wide-screen layout, summary strip, overflow actions, filte
         {
           status: { machine: { nodeId: "dev-3", name: "GPU Runner" }, state: "update_needed" as const, version: "1" },
           sample,
-          relayBytesToday: 0,
         },
       ],
     }) as unknown as FleetSnapshot;
@@ -576,8 +590,8 @@ describe("Fleet fluid wide-screen layout, summary strip, overflow actions, filte
             selectedMachineId={null}
             onSelectMachine={vi.fn()}
             onOpenSettings={onOpenSettings}
-            onCordonMachine={onCordonMachine}
-            onDrainMachine={onDrainMachine}
+            onCordonMachine={options.onCordonMachine}
+            onDrainMachine={options.onDrainMachine}
           />
         </V1I18n>,
       );
@@ -593,7 +607,7 @@ describe("Fleet fluid wide-screen layout, summary strip, overflow actions, filte
       container.remove();
     };
     activeUnmounts.push(unmount);
-    return { container, onOpenSettings, onCordonMachine, onDrainMachine, unmount };
+    return { container, onOpenSettings, unmount };
   }
 
   function setInputValue(input: HTMLInputElement, value: string) {
@@ -602,8 +616,23 @@ describe("Fleet fluid wide-screen layout, summary strip, overflow actions, filte
     input.dispatchEvent(new Event("input", { bubbles: true }));
   }
 
-  it("renders full-width fluid layout, top summary strip, Home tag, and right-aligned relay bytes", () => {
-    const { container, unmount } = mountFluidFleet();
+  it("never fabricates Home or Relay values when the host does not report them", () => {
+    const { container, unmount } = mountFluidFleet({ data: multiMachineSnapshot });
+
+    const summaryStrip = container.querySelector<HTMLElement>("[data-fleet-summary-strip]");
+    expect(summaryStrip?.querySelector("[data-fleet-relay-today]")?.textContent).toContain("—");
+    expect(summaryStrip?.querySelector("[data-fleet-home-summary]")?.textContent).toContain("Not reported");
+    expect(container.querySelector("[data-fleet-home-tag]")).toBeNull();
+    expect(container.querySelector('[data-fleet-host-relay="dev-1"]')?.textContent).toBe("—");
+    expect(container.querySelector('[data-fleet-host-relay="dev-2"]')?.textContent).toBe("—");
+    // Filter bar stays hidden for <= 12 hosts.
+    expect(container.querySelector("[data-fleet-filter-bar]")).toBeNull();
+    unmount();
+  });
+
+  it("renders full-width fluid layout, host-reported summary strip, Home tag, direct Settings button, and right-aligned relay bytes", () => {
+    const onOpenSettings = vi.fn();
+    const { container, unmount } = mountFluidFleet({ onOpenSettings });
 
     const content = container.querySelector<HTMLElement>("[data-fleet-screen-content]");
     expect(content).not.toBeNull();
@@ -629,11 +658,49 @@ describe("Fleet fluid wide-screen layout, summary strip, overflow actions, filte
     expect(relayCell?.textContent).toBe("2 MB");
     expect(relayCell?.style.textAlign).toBe("right");
     expect(relayCell?.style.fontVariantNumeric).toBe("tabular-nums");
+    expect(container.querySelector<HTMLElement>('[data-fleet-host-relay="dev-3"]')?.textContent).toBe("—");
+
+    // Direct row Settings… button remains clickable alongside the ⋯ menu.
+    const rowSettings = [...(homeRow?.querySelectorAll("button") ?? [])].find((btn) => btn.textContent?.trim() === "Settings…");
+    expect(rowSettings).toBeDefined();
+    act(() => {
+      rowSettings?.click();
+    });
+    expect(onOpenSettings).toHaveBeenCalledWith("dev-1");
 
     unmount();
   });
 
-  it("keeps Cordon and Drain strictly inside the per-host overflow menu and wires Settings", () => {
+  it("renders Cordon and Drain honestly disabled in the portaled menu when no host callbacks are wired", () => {
+    const { container, unmount } = mountFluidFleet();
+
+    const trigger = container.querySelector<HTMLButtonElement>('[data-fleet-host-menu-trigger="dev-1"]');
+    act(() => {
+      trigger?.click();
+    });
+
+    // Menu is portaled to v1PortalRoot() outside the table container so overflow never clips it.
+    const menu = document.body.querySelector<HTMLElement>('[role="menu"][data-fleet-host-menu="dev-1"]');
+    expect(menu).not.toBeNull();
+    expect(container.contains(menu)).toBe(false);
+
+    const cordonItem = menu?.querySelector<HTMLButtonElement>('[role="menuitem"][data-fleet-action="cordon"]');
+    const drainItem = menu?.querySelector<HTMLButtonElement>('[role="menuitem"][data-fleet-action="drain"]');
+    expect(cordonItem?.disabled).toBe(true);
+    expect(cordonItem?.textContent).toContain("Host command unavailable");
+    expect(drainItem?.disabled).toBe(true);
+    expect(drainItem?.textContent).toContain("Host command unavailable");
+
+    act(() => {
+      cordonItem?.click();
+      drainItem?.click();
+    });
+    expect(container.querySelector("[data-fleet-control-tag]")).toBeNull();
+    expect(container.querySelector("[data-fleet-action-feedback]")).toBeNull();
+    unmount();
+  });
+
+  it("wires portaled Cordon and Drain actions with keyboard navigation and focus restoration when host callbacks are provided", () => {
     const onOpenSettings = vi.fn();
     const onCordonMachine = vi.fn();
     const onDrainMachine = vi.fn();
@@ -650,13 +717,38 @@ describe("Fleet fluid wide-screen layout, summary strip, overflow actions, filte
       menuTrigger?.click();
     });
 
-    const menu = container.querySelector<HTMLElement>('[role="menu"][data-fleet-host-menu="dev-1"]');
+    const menu = document.body.querySelector<HTMLElement>('[role="menu"][data-fleet-host-menu="dev-1"]');
     expect(menu).not.toBeNull();
     const cordonItem = menu?.querySelector<HTMLButtonElement>('[role="menuitem"][data-fleet-action="cordon"]');
-    expect(cordonItem?.textContent).toBe("Cordon");
+    const drainItem = menu?.querySelector<HTMLButtonElement>('[role="menuitem"][data-fleet-action="drain"]');
+    const settingsItem = menu?.querySelector<HTMLButtonElement>('[role="menuitem"][data-fleet-action="settings"]');
+    expect(document.activeElement).toBe(cordonItem);
 
+    // ArrowDown, End, Home move focus across enabled menuitems; Escape closes and restores trigger focus.
     act(() => {
-      cordonItem?.click();
+      menu?.dispatchEvent(keyDownEvent("ArrowDown"));
+    });
+    expect(document.activeElement).toBe(drainItem);
+    act(() => {
+      menu?.dispatchEvent(keyDownEvent("End"));
+    });
+    expect(document.activeElement).toBe(settingsItem);
+    act(() => {
+      menu?.dispatchEvent(keyDownEvent("Home"));
+    });
+    expect(document.activeElement).toBe(cordonItem);
+    act(() => {
+      document.dispatchEvent(keyDownEvent("Escape"));
+    });
+    expect(document.body.querySelector('[role="menu"][data-fleet-host-menu="dev-1"]')).toBeNull();
+    expect(document.activeElement).toBe(menuTrigger);
+
+    // Trigger Cordon.
+    act(() => {
+      menuTrigger?.click();
+    });
+    act(() => {
+      document.body.querySelector<HTMLButtonElement>('[role="menuitem"][data-fleet-action="cordon"]')?.click();
     });
     expect(onCordonMachine).toHaveBeenCalledWith("dev-1", true);
     expect(container.querySelector('[data-fleet-control-tag="cordoned"]')?.textContent).toBe("Cordoned");
@@ -666,9 +758,8 @@ describe("Fleet fluid wide-screen layout, summary strip, overflow actions, filte
     act(() => {
       menuTrigger?.click();
     });
-    const drainItem = container.querySelector<HTMLButtonElement>('[role="menuitem"][data-fleet-action="drain"]');
     act(() => {
-      drainItem?.click();
+      document.body.querySelector<HTMLButtonElement>('[role="menuitem"][data-fleet-action="drain"]')?.click();
     });
     expect(onDrainMachine).toHaveBeenCalledWith("dev-1", true);
     expect(container.querySelector('[data-fleet-control-tag="draining"]')?.textContent).toBe("Draining");
@@ -677,29 +768,28 @@ describe("Fleet fluid wide-screen layout, summary strip, overflow actions, filte
     act(() => {
       menuTrigger?.click();
     });
-    const settingsItem = container.querySelector<HTMLButtonElement>('[role="menuitem"][data-fleet-action="settings"]');
     act(() => {
-      settingsItem?.click();
+      document.body.querySelector<HTMLButtonElement>('[role="menuitem"][data-fleet-action="settings"]')?.click();
     });
     expect(onOpenSettings).toHaveBeenCalledWith("dev-1");
     unmount();
   });
 
-  it("filters hosts by search query and status filter (All, Online, Offline, Attention)", () => {
-    const { container, unmount } = mountFluidFleet();
-    expect(container.querySelectorAll("[data-fleet-machine-row]").length).toBe(3);
+  it("shows filter bar above 12 hosts and filters by search query and status (All, Online, Offline, Attention)", () => {
+    const { container, unmount } = mountFluidFleet({ data: makeMixedSnapshot(15) });
+    expect(container.querySelector("[data-fleet-filter-bar]")).not.toBeNull();
 
     act(() => {
       container.querySelector<HTMLButtonElement>('[data-fleet-status-filter="offline"]')?.click();
     });
     expect(container.querySelectorAll("[data-fleet-machine-row]").length).toBe(1);
-    expect(container.querySelector('[data-fleet-machine-row="dev-2"]')).not.toBeNull();
+    expect(container.querySelector('[data-fleet-machine-row="node-2"]')).not.toBeNull();
 
     act(() => {
       container.querySelector<HTMLButtonElement>('[data-fleet-status-filter="attention"]')?.click();
     });
     expect(container.querySelectorAll("[data-fleet-machine-row]").length).toBe(1);
-    expect(container.querySelector('[data-fleet-machine-row="dev-3"]')).not.toBeNull();
+    expect(container.querySelector('[data-fleet-machine-row="node-3"]')).not.toBeNull();
 
     act(() => {
       container.querySelector<HTMLButtonElement>('[data-fleet-status-filter="all"]')?.click();
@@ -710,7 +800,7 @@ describe("Fleet fluid wide-screen layout, summary strip, overflow actions, filte
       if (search) setInputValue(search, "GPU");
     });
     expect(container.querySelectorAll("[data-fleet-machine-row]").length).toBe(1);
-    expect(container.querySelector('[data-fleet-machine-row="dev-3"]')).not.toBeNull();
+    expect(container.querySelector('[data-fleet-machine-row="node-3"]')).not.toBeNull();
 
     unmount();
   });

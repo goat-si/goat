@@ -207,6 +207,7 @@ export function FleetScreen(props: FleetScreenProps) {
   const toggle = (id: string) => props.onSelectMachine(props.selectedMachineId === id ? null : id);
 
   const handleToggleCordon = (machineId: string) => {
+    if (!props.onCordonMachine) return;
     const label = view?.snapshot.machines.find((m) => m.id === machineId)?.label ?? machineId;
     const nextCordoned = hostControls[machineId] !== "cordoned";
     setHostControls((current) => ({
@@ -218,10 +219,11 @@ export function FleetScreen(props: FleetScreenProps) {
         ? `${label} cordoned. New runs will not schedule on this host.`
         : `${label} uncordoned. Host is accepting new runs.`,
     );
-    props.onCordonMachine?.(machineId, nextCordoned);
+    props.onCordonMachine(machineId, nextCordoned);
   };
 
   const handleToggleDrain = (machineId: string) => {
+    if (!props.onDrainMachine) return;
     const label = view?.snapshot.machines.find((m) => m.id === machineId)?.label ?? machineId;
     const nextDraining = hostControls[machineId] !== "draining";
     setHostControls((current) => ({
@@ -233,8 +235,11 @@ export function FleetScreen(props: FleetScreenProps) {
         ? `${label} draining. Active runs will finish before pausing.`
         : `${label} drain cancelled. Host returned to active scheduling.`,
     );
-    props.onDrainMachine?.(machineId, nextDraining);
+    props.onDrainMachine(machineId, nextDraining);
   };
+
+  const cordonHandler = props.onCordonMachine ? handleToggleCordon : undefined;
+  const drainHandler = props.onDrainMachine ? handleToggleDrain : undefined;
 
   const controlValues = Object.values(hostControls);
   const cordonedCount = controlValues.filter((mode) => mode === "cordoned").length;
@@ -262,8 +267,8 @@ export function FleetScreen(props: FleetScreenProps) {
           tabs={<Tabs tab={props.tab} onTab={props.onTab} analysis />}
           hostControls={hostControls}
           statusNotice={statusNotice}
-          onToggleCordon={handleToggleCordon}
-          onToggleDrain={handleToggleDrain}
+          onToggleCordon={cordonHandler}
+          onToggleDrain={drainHandler}
           onOpenSettings={props.onOpenSettings}
         />
       </div>
@@ -341,8 +346,8 @@ export function FleetScreen(props: FleetScreenProps) {
               statusNotice={statusNotice}
               onSelect={toggle}
               onOpenSettings={props.onOpenSettings}
-              onToggleCordon={handleToggleCordon}
-              onToggleDrain={handleToggleDrain}
+              onToggleCordon={cordonHandler}
+              onToggleDrain={drainHandler}
               dotOf={dotOf}
               machineLine={machineLine}
             />

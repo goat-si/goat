@@ -1,6 +1,6 @@
 // Settings › Machines: fleet machine list, Home & Relay summary rows with breadcrumb detail subpages,
-// live machine controls, paired devices, diagnostics disclosure, and Add-a-machine drawer.
-import { useState } from "react";
+// host-wired machine controls, capability-gated device pairing, and live diagnostics disclosure.
+import { useEffect, useRef, useState } from "react";
 import type { FleetAlert, FleetMachine, FleetSnapshot } from "@goat2/contracts-rs";
 import { useFleetFeed } from "../fleet/useFleetFeed.ts";
 import {
@@ -12,10 +12,10 @@ import {
   type MachineActions,
 } from "../fleet/machineActions.tsx";
 import { useClient, useMachineInterest } from "../host/HostProvider.tsx";
+import { Planned, plannedProps } from "../planned/Planned.tsx";
 import { DevicesSection } from "./DevicesSection.tsx";
 import { useWebT, type WebTranslationKey, type WebTranslationVars } from "../i18n/index.ts";
 import {
-  AddMachineDrawer,
   FAINT,
   INK,
   Laptop,
@@ -24,6 +24,7 @@ import {
   MUTED,
   NEEDS_YOU,
   OnThisMachineSection,
+  PlannedButton,
   Plus,
   Row,
   mText,
@@ -32,32 +33,38 @@ import {
   FleetTopologySummaryCard,
   MachinesHomeSubpage,
   MachinesRelaySubpage,
-} from "./machines/MachinesSubpages.tsx";
-import {
-  onlinePeerWorkCounts,
   parseMachinesSubpage,
   type MachinesSubpage,
-  type RelayUsageOverride,
-} from "./machines/machinePrefs.ts";
+} from "./machines/MachinesSubpages.tsx";
 
 type WebTranslate = (key: WebTranslationKey, vars?: WebTranslationVars) => string;
 
 export const SETTINGS_MACHINES_PATH = "/settings/machines";
-export type { MachinesSubpage, RelayUsageOverride };
+export type { MachinesSubpage };
 
 const GIB = 2 ** 30;
+
+function formatOnlineCounts(machine: FleetMachine, webT: WebTranslate): string | null {
+  if (machine.work === undefined) return null;
+  const threadCount = machine.work.running + machine.work.attention;
+  const agentCount = machine.work.agents.length;
+  const threads =
+    threadCount === 1
+      ? webT("settings.machines.status.threadCountOne")
+      : webT("settings.machines.status.threadCountOther", { count: threadCount });
+  const agents =
+    agentCount === 1
+      ? webT("settings.machines.status.agentCountOne")
+      : webT("settings.machines.status.agentCountOther", { count: agentCount });
+  return webT("settings.machines.status.onlineCounts", { threads, agents });
+}
 
 function machineStateText(machine: FleetMachine, current: boolean, live: boolean, webT: WebTranslate): string {
   if (!live) return webT("settings.machines.status.reconnecting");
   if (machine.status.state === "online") {
     if (!current) {
-      const counts = onlinePeerWorkCounts(machine);
-      if (counts !== null) {
-        return webT("settings.machines.status.onlineCounts", {
-          threads: counts.threads,
-          agents: counts.agents,
-        });
-      }
+      const counts = formatOnlineCounts(machine, webT);
+      if (counts !== null) return counts;
     }
     return webT("settings.machines.status.online");
   }
@@ -128,93 +135,70 @@ function ForgetDevice({ machine, actions }: { readonly machine: FleetMachine; re
   );
 }
 
+/** Quiet Connect button for online remote peers that are not yet streaming live telemetry; integrates with MachineInterestCoordinator. */
 function PeerConnectButton({ machine }: { readonly machine: FleetMachine }) {
   const webT = useWebT();
   const client = useClient();
-  const [state, setState] = useState<"idle" | "connecting" | "connected" | "error">("idle");
-  const [errorText, setErrorText] = useState<string | null>(null);
+  const [requested, setRequested] = useState(false);
+  const releaseRef = useRef<(() => void) | null>(null);
+
+  // oxlint-disable-next-line goat/react-effect-budget -- release held machine interest cleanly on unmount or machine change
+  useEffect(() => {
+    return () => {
+      releaseRef.current?.();
+      releaseRef.current = null;
+    };
+  }, [client, machine.status.machine.nodeId]);
 
   const handleConnect = () => {
-    if (state === "connecting") return;
-    setState("connecting");
-    setErrorText(null);
-    const ref = machine.status.machine;
-    void Promise.all([
-      client.openMachine(ref),
-      client.setMachineInterest(ref, "focus"),
-    ])
-      .then(([openRes, interestRes]) => {
-        if (openRes.ok && interestRes.ok) {
-          setState("connected");
-          return;
-        }
-        setState("error");
-        setErrorText(openRes.error?.message ?? interestRes.error?.message ?? webT("app.hostRefused"));
-      })
-      .catch(() => {
-        setState("error");
-        setErrorText(webT("app.hostRefused"));
-      });
+    if (requested) return;
+    setRequested(true);
+    releaseRef.current?.();
+    releaseRef.current = client.holdMachineInterest(machine.status.machine, "focus", { open: true });
   };
 
   return (
-    <div style={{ alignItems: "flex-end", display: "flex", flexDirection: "column", gap: 4, flexShrink: 0 }}>
-      <button
-        type="button"
-        data-peer-connect={machine.status.machine.nodeId}
-        disabled={state === "connecting"}
-        onClick={handleConnect}
-        style={{
-          all: "unset",
-          alignItems: "center",
-          backgroundColor: "var(--goat2-surface, #FFFFFF)",
-          borderRadius: 8,
-          boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
-          boxSizing: "border-box",
-          cursor: state === "connecting" ? "default" : "pointer",
-          display: "flex",
-          height: 30,
-          opacity: state === "connecting" ? 0.6 : 1,
-          paddingInline: 12,
-          ...mText(12, 16, INK, 500),
-        }}
-      >
-        {state === "connecting"
-          ? webT("settings.machines.peerConnecting")
-          : state === "connected"
-            ? webT("settings.machines.peerConnected")
-            : webT("settings.machines.peerConnect")}
-      </button>
-      {errorText ? (
-        <span role="alert" style={mText(11, 14, SECURITY_RED)}>
-          {errorText}
-        </span>
-      ) : null}
-    </div>
+    <button
+      type="button"
+      data-peer-connect={machine.status.machine.nodeId}
+      disabled={requested}
+      onClick={handleConnect}
+      style={{
+        all: "unset",
+        alignItems: "center",
+        backgroundColor: "var(--goat2-surface, #FFFFFF)",
+        borderRadius: 8,
+        boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
+        boxSizing: "border-box",
+        cursor: requested ? "default" : "pointer",
+        display: "flex",
+        flexShrink: 0,
+        height: 30,
+        opacity: requested ? 0.65 : 1,
+        paddingInline: 12,
+        ...mText(12, 16, INK, 500),
+      }}
+    >
+      {requested ? webT("settings.machines.peerConnecting") : webT("settings.machines.peerConnect")}
+    </button>
   );
 }
 
 function Detail({
   machine,
-  machines,
+  snapshot,
   current,
   live,
   alerts,
   actions,
-  relayUsage,
-  addDrawerOpen,
-  onCloseAddDrawer,
   onOpenSubpage,
 }: {
   readonly machine: FleetMachine;
-  readonly machines: readonly FleetMachine[];
+  readonly snapshot: FleetSnapshot | null;
   readonly current: boolean;
   readonly live: boolean;
   readonly alerts: readonly FleetAlert[];
   readonly actions: MachineActions;
-  readonly relayUsage?: RelayUsageOverride;
-  readonly addDrawerOpen: boolean;
-  readonly onCloseAddDrawer: () => void;
   readonly onOpenSubpage: (subpage: Exclude<MachinesSubpage, null>) => void;
 }) {
   const webT = useWebT();
@@ -225,19 +209,12 @@ function Detail({
   const freeGiB = sample === null ? null : Math.round((sample.memoryTotalBytes - sample.memoryUsedBytes) / GIB);
   const totalGiB = sample === null ? null : Math.round(sample.memoryTotalBytes / GIB);
   const waitingOnYou = machine.work === undefined ? "—" : String(machine.work.attention);
-  const showPeerConnect = !current && machine.status.state === "online";
+  const showPeerConnect =
+    !current && machine.status.state === "online" && (machine.sample == null || machine.cached === true);
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 22, marginInline: "auto", maxWidth: 1180, width: "100%" }}>
-      {addDrawerOpen ? <AddMachineDrawer onClose={onCloseAddDrawer} /> : null}
-
-      <FleetTopologySummaryCard
-        machines={machines}
-        alerts={alerts}
-        live={live}
-        {...(relayUsage ? { relayUsage } : {})}
-        onOpenSubpage={onOpenSubpage}
-      />
+      <FleetTopologySummaryCard snapshot={snapshot} live={live} onOpenSubpage={onOpenSubpage} />
 
       <div style={{ alignItems: "center", display: "flex", gap: 14 }}>
         <div
@@ -294,8 +271,40 @@ function Detail({
         </section>
       )}
 
-      {current ? <OnThisMachineSection machine={machine} /> : null}
-      {current ? <DevicesSection /> : null}
+      {current ? <OnThisMachineSection /> : null}
+      {current ? (
+        <DevicesSection
+          planned={
+            <section aria-label={webT("settings.devices.title")} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              <div style={{ alignItems: "center", display: "flex", height: 24, justifyContent: "space-between" }}>
+                <div style={{ alignItems: "center", display: "flex", gap: 8 }}>
+                  <div style={mText(13, 18, INK, 600)}>{webT("settings.devices.title")}</div>
+                  <Planned id="machines-pairing" />
+                </div>
+                <div style={{ display: "flex", gap: 6 }}>
+                  <PlannedButton id="machines-pairing" framed={false}>
+                    <span style={mText(13, 16, MUTED)}>{webT("settings.devices.revokeAllOthers")}</span>
+                  </PlannedButton>
+                  <PlannedButton id="machines-pairing">
+                    <Plus />
+                    <span style={mText(13, 16, INK, 500)}>{webT("settings.devices.pairDevice")}</span>
+                  </PlannedButton>
+                </div>
+              </div>
+              <div
+                style={{
+                  borderRadius: 12,
+                  boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
+                  paddingBlock: 12,
+                  paddingInline: 14,
+                }}
+              >
+                <div style={mText(12, 16, FAINT)}>{webT("settings.devices.plannedLine")}</div>
+              </div>
+            </section>
+          }
+        />
+      ) : null}
 
       <MachineDetailsDisclosure machine={machine} current={current} />
 
@@ -353,8 +362,6 @@ function MachineList(props: {
   readonly live: boolean;
   readonly selected: string | null;
   readonly onSelect: (id: string) => void;
-  readonly onOpenAdd: () => void;
-  readonly addOpen: boolean;
   readonly alerts: readonly FleetAlert[];
 }) {
   const webT = useWebT();
@@ -444,14 +451,7 @@ function MachineList(props: {
   const remoteSubtitle = (m: FleetMachine) => {
     if (!props.live) return webT("settings.machines.status.reconnecting");
     if (m.status.state !== "online") return machineStateText(m, false, true, webT);
-    const counts = onlinePeerWorkCounts(m);
-    if (counts !== null) {
-      return webT("settings.machines.status.onlineCounts", {
-        threads: counts.threads,
-        agents: counts.agents,
-      });
-    }
-    return webT("settings.machines.status.online");
+    return formatOnlineCounts(m, webT) ?? webT("settings.machines.status.online");
   };
 
   const localSubtitle = (m: FleetMachine) => {
@@ -594,26 +594,26 @@ function MachineList(props: {
       </div>
       <button
         type="button"
-        data-machines-add-button=""
-        aria-expanded={props.addOpen}
-        onClick={props.onOpenAdd}
+        disabled
+        {...plannedProps("machines-add")}
         style={{
           all: "unset",
           alignItems: "center",
-          backgroundColor: props.addOpen ? "var(--goat2-row-selected, #ECECEC)" : "var(--goat2-surface, #FFFFFF)",
           borderRadius: 8,
           boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
           boxSizing: "border-box",
-          cursor: "pointer",
+          cursor: "default",
           display: "flex",
           flexShrink: 0,
           gap: 6,
           height: 34,
           justifyContent: "center",
+          opacity: 0.5,
         }}
       >
         <Plus />
         <span style={mText(13, 18, INK, 500)}>{webT("settings.machines.addMachine")}</span>
+        <Planned id="machines-add" style={{ marginLeft: 4 }} />
       </button>
     </nav>
   );
@@ -625,17 +625,19 @@ export interface MachinesSettingsMainProps {
   readonly subpage?: MachinesSubpage | undefined;
   readonly hash?: string | undefined;
   readonly onSubpageChange?: ((subpage: MachinesSubpage) => void) | undefined;
-  readonly relayUsage?: RelayUsageOverride | undefined;
+  readonly onSetHome?: ((machine: FleetMachine) => void) | undefined;
+  readonly onStepDown?: (() => void) | undefined;
 }
 
-/** Settings › Machines main area: machine list, Home & Relay subpages, and live picked-machine detail. */
+/** Settings › Machines main area: machine list, Home & Relay subpages, and picked-machine detail. */
 export function MachinesSettingsMain({
   machineId,
   onSelect,
   subpage,
   hash,
   onSubpageChange,
-  relayUsage,
+  onSetHome,
+  onStepDown,
 }: MachinesSettingsMainProps) {
   const webT = useWebT();
   const feed = useFleetFeed();
@@ -652,8 +654,6 @@ export function MachinesSettingsMain({
     setLocalSubpage(parseMachinesSubpage(subpage, hash));
   }
   const activeSubpage: MachinesSubpage = subpage !== undefined ? subpage : localSubpage;
-
-  const [addDrawerOpen, setAddDrawerOpen] = useState(false);
 
   const setSubpage = (next: MachinesSubpage) => {
     setLocalSubpage(next);
@@ -683,26 +683,22 @@ export function MachinesSettingsMain({
         alerts={alerts}
         selected={activeSubpage === null ? (pickedAlert?.machine.nodeId ?? picked?.status.machine.nodeId ?? null) : null}
         onSelect={handleSelectMachine}
-        addOpen={addDrawerOpen}
-        onOpenAdd={() => {
-          setSubpage(null);
-          setAddDrawerOpen((open) => !open);
-        }}
       />
       <div style={{ flex: "1 1 0%", minWidth: 0, overflowY: "auto", paddingBottom: 32, paddingInline: 36, paddingTop: 28 }}>
         {activeSubpage === "home" ? (
-          <MachinesHomeSubpage machines={machines} alerts={alerts} live={live} onBack={() => setSubpage(null)} />
-        ) : activeSubpage === "relay" ? (
-          <MachinesRelaySubpage
-            machines={machines}
-            {...(relayUsage ? { relayUsage } : {})}
+          <MachinesHomeSubpage
+            snapshot={feed.snapshot}
+            live={live}
             onBack={() => setSubpage(null)}
+            onSetHome={onSetHome}
+            onStepDown={onStepDown}
           />
+        ) : activeSubpage === "relay" ? (
+          <MachinesRelaySubpage snapshot={feed.snapshot} onBack={() => setSubpage(null)} />
         ) : pickedAlert !== null ? (
           <AlertDetail alert={pickedAlert} actions={actions} />
         ) : picked === null ? (
           <div style={{ display: "flex", flexDirection: "column", gap: 18, marginInline: "auto", maxWidth: 1180, width: "100%" }}>
-            {addDrawerOpen ? <AddMachineDrawer onClose={() => setAddDrawerOpen(false)} /> : null}
             <div role="status" style={mText(13, 18, MUTED)}>
               {feed.unavailable ?? (feed.live ? webT("settings.machines.readingMachine") : webT("settings.machines.notConnected"))}
             </div>
@@ -710,14 +706,11 @@ export function MachinesSettingsMain({
         ) : (
           <Detail
             machine={picked}
-            machines={machines}
+            snapshot={feed.snapshot}
             current={picked === machines[0]}
             live={live}
             alerts={alerts}
             actions={actions}
-            {...(relayUsage ? { relayUsage } : {})}
-            addDrawerOpen={addDrawerOpen}
-            onCloseAddDrawer={() => setAddDrawerOpen(false)}
             onOpenSubpage={(next) => setSubpage(next)}
           />
         )}
