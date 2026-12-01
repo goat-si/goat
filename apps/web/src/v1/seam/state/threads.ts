@@ -8,6 +8,7 @@ import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment";
 import { currentGoat2InboxPort, currentGoat2InboxSource, type Goat2InboxResolve } from "../goat2/inbox/source";
 import { dockRequests, KNOWN_APPROVAL_DECISIONS, resolveBody } from "../goat2/dock/requests";
 import type * as DateTime from "effect/DateTime";
+import { recordLocalThreadOpen } from "./threadOpens";
 import { GOAT2_REFS_UNAVAILABLE } from "./vcs";
 
 const noHistory = new Error("GOAT 2 replays the whole thread; there is no earlier history to load.");
@@ -71,7 +72,30 @@ export const threadEnvironment: {
       ),
   },
   updateMetadata: { label: "environment-data:commands:thread:update-metadata", run: async () => AsyncResult.failure(Cause.fail(new Error(GOAT2_REFS_UNAVAILABLE))) },
-  visit: { label: "environment-data:commands:thread:visit", run: async () => AsyncResult.success(undefined) },
+  visit: {
+    label: "environment-data:commands:thread:visit",
+    run: async (_registry, { environmentId, input }) => {
+      if (environmentId === GOAT2_ENVIRONMENT_ID && input && typeof input === "object") {
+        const record = input as {
+          readonly threadId?: unknown;
+          readonly opened?: unknown;
+          readonly searchQuery?: unknown;
+        };
+        const threadId =
+          typeof record.threadId === "string" && record.threadId.length > 0
+            ? record.threadId
+            : null;
+        const searchQuery =
+          typeof record.searchQuery === "string" && record.searchQuery.trim().length > 0
+            ? record.searchQuery
+            : undefined;
+        if (threadId !== null && (record.opened === true || searchQuery !== undefined)) {
+          recordLocalThreadOpen(threadId, Date.now(), searchQuery);
+        }
+      }
+      return AsyncResult.success(undefined);
+    },
+  },
 };
 
 interface Goat2LiveSubagent {

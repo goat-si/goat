@@ -14,6 +14,9 @@
 // project pre-selected. The scope lives for the app session (v1 persists it).
 import { useRef, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { Project as WireProject } from "@goat2/contracts-rs";
+import { ThreadId } from "@goat/contracts";
+import { scopeThreadRef, scopedThreadKey } from "@goat/client-runtime/environment";
+import { openThreadFindOnQuery, type PendingThreadFind } from "../../../components/chat/threadFindStore";
 import { FolderIcon } from "../../../components/solar";
 import { SidebarProjectScope } from "../../../components/sidebar/SidebarProjectScope";
 import { SidebarThreadHeader } from "../../../components/sidebar/SidebarThreadHeader";
@@ -37,6 +40,7 @@ interface SidebarSearchState {
 }
 
 let state: SidebarSearchState = { query: "", highlight: null, results: [], scopeKeys: [] };
+let resultFinds: ReadonlyMap<string, PendingThreadFind> = new Map();
 const listeners = new Set<() => void>();
 function set(patch: Partial<SidebarSearchState>) {
   const next = { ...state, ...patch };
@@ -48,13 +52,36 @@ const subscribe = (l: () => void) => { listeners.add(l); return () => { listener
 export function useThreadSidebarSearch(): SidebarSearchState {
   return useSyncExternalStore(subscribe, () => state, () => state);
 }
-/** The list publishes its results so the header's arrows and Enter walk them. */
-export function publishThreadSidebarResults(results: ReadonlyArray<string>) {
+/** The list publishes its results (and any message-match pending find targets) so the header's arrows and Enter walk them. */
+export function publishThreadSidebarResults(
+  results: ReadonlyArray<string>,
+  finds?: ReadonlyMap<string, PendingThreadFind>,
+) {
+  resultFinds = finds ?? new Map();
   if (results.length === state.results.length && results.every((id, i) => id === state.results[i])) return;
   set({ results });
 }
 export function setThreadSidebarHighlight(threadId: string | null) { set({ highlight: threadId }); }
-export function clearThreadSidebarSearch() { set({ query: "", highlight: null }); }
+export function clearThreadSidebarSearch() {
+  resultFinds = new Map();
+  set({ query: "", highlight: null, results: [] });
+}
+/** Opens a sidebar search result (click or Enter), launching ThreadFind on the matched message when listed via message match (v1 Sidebar.tsx:1223-1233). */
+export function openSidebarSearchResult(
+  threadId: string,
+  onOpenThread: (threadId: string) => void,
+  pendingFind?: PendingThreadFind | null,
+): void {
+  const find = pendingFind === undefined ? resultFinds.get(threadId) : pendingFind;
+  clearThreadSidebarSearch();
+  onOpenThread(threadId);
+  if (find) {
+    openThreadFindOnQuery(
+      scopedThreadKey(scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId))),
+      find,
+    );
+  }
+}
 /** v1 writes a widened scope back (Sidebar.tsx:944-955). */
 export function clearThreadSidebarScope() { set({ scopeKeys: [] }); }
 export const activeResultIndex = (s: SidebarSearchState) => Math.max(0, s.highlight === null ? 0 : s.results.indexOf(s.highlight));
@@ -76,13 +103,14 @@ export function ThreadSidebarHeader(props: {
   const isSearching = search.query.trim().length > 0;
   const active = activeResultIndex(search);
   const unavailable = props.projectsUnavailable ?? null;
-  const clear = () => set({ query: "", highlight: null });
+  const clear = () => clearThreadSidebarSearch();
   // v1 handleThreadSearchKeyDown (Sidebar.tsx:1234-1258). Reads the live module store so rapid
   // ArrowDown+Enter keystrokes in the same frame always target the latest highlight/results.
   const onKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     const current = state;
-    if (event.key === "Escape" && current.query.trim().length > 0) {
+    if (current.query.trim().length === 0) return;
+    if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
       clear();
@@ -100,7 +128,7 @@ export function ThreadSidebarHeader(props: {
     if (event.key === "Enter") {
       event.preventDefault();
       const threadId = current.results[currentActive];
-      if (threadId) { clear(); props.onOpenThread(threadId); }
+      if (threadId) openSidebarSearchResult(threadId, props.onOpenThread);
     }
   };
   const projectScope = unavailable !== null ? (

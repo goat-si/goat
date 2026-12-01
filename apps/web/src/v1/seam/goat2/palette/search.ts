@@ -11,6 +11,8 @@ const COMBINED_QUERY_LIMIT = 20;
 
 export interface PaletteThreadSearchRequest {
   readonly query: string;
+  readonly projectIds?: ReadonlyArray<string>;
+  /** Legacy singular project filter; normalized onto wire `projectIds` by `resolveHostThreadSearcher`. */
   readonly projectId?: string;
   readonly includeArchived?: boolean;
   readonly limit?: number;
@@ -371,19 +373,48 @@ export function mergeThreadSearchResults(
   return merged.slice(0, limit);
 }
 
+const hostSearcherCache = new WeakMap<
+  object,
+  { readonly fn: unknown; readonly searcher: HostThreadSearcher }
+>();
+
 /**
  * Runtime detection of a P5-S `searchThreads` RPC on `HostClient` (or an injected test/host adapter).
  * Returns null when the connected client does not expose a search RPC yet, so the palette stays on
  * instant local card search without showing false errors.
  */
+/** Matches `THREAD_SEARCH_PROJECT_IDS_MAX` in `goat2-contracts` (`crates/goat2-host/src/search/ws.rs`). */
+const WIRE_SEARCH_PROJECT_IDS_MAX = 200;
+
 export function resolveHostThreadSearcher(client: unknown): HostThreadSearcher | null {
   if (!client || typeof client !== "object") return null;
   const candidate = (client as { searchThreads?: unknown }).searchThreads;
   if (typeof candidate !== "function") return null;
-  return async (request, signal) => {
-    const raw = await (candidate as (req: PaletteThreadSearchRequest, sig?: AbortSignal) => Promise<unknown>).call(
+  const cached = hostSearcherCache.get(client);
+  if (cached && cached.fn === candidate) return cached.searcher;
+  const searcher: HostThreadSearcher = async (request, signal) => {
+    if (request.projectIds !== undefined && request.projectIds.length === 0) {
+      return { matches: [] };
+    }
+    const { projectId, projectIds, ...rest } = request;
+    const normalizedProjectIds =
+      projectIds !== undefined
+        ? [...new Set(projectIds)]
+        : projectId !== undefined
+          ? [projectId]
+          : undefined;
+    // Match `ClientFrame::SearchThreads` wire contract (`projectIds?: Array<ProjectId>`, max 200).
+    const wireRequest: Record<string, unknown> = {
+      ...rest,
+      ...(normalizedProjectIds !== undefined &&
+      normalizedProjectIds.length > 0 &&
+      normalizedProjectIds.length <= WIRE_SEARCH_PROJECT_IDS_MAX
+        ? { projectIds: normalizedProjectIds }
+        : {}),
+    };
+    const raw = await (candidate as (req: Record<string, unknown>, sig?: AbortSignal) => Promise<unknown>).call(
       client,
-      request,
+      wireRequest,
       signal,
     );
     if (!raw || typeof raw !== "object") {
@@ -413,6 +444,13 @@ export function resolveHostThreadSearcher(client: unknown): HostThreadSearcher |
       ...(result.indexProgress !== undefined ? { indexProgress: result.indexProgress } : {}),
     };
   };
+  hostSearcherCache.set(client, { fn: candidate, searcher });
+  return searcher;
+}
+
+interface InternalRemoteThreadSearchState extends RemoteThreadSearchState {
+  readonly settledScopeKey?: string | undefined;
+  readonly settledSearcher?: HostThreadSearcher | null | undefined;
 }
 
 /**
@@ -426,6 +464,8 @@ export function usePaletteRemoteThreadSearch(input: {
   readonly active: boolean;
   readonly connected: boolean;
   readonly searcher: HostThreadSearcher | null;
+  readonly projectIds?: ReadonlyArray<string> | undefined;
+  readonly projectId?: string | undefined;
   readonly debounceMs?: number;
 }): RemoteThreadSearchState {
   const {
@@ -433,14 +473,24 @@ export function usePaletteRemoteThreadSearch(input: {
     active,
     connected,
     searcher,
+    projectIds,
+    projectId,
     debounceMs = DEFAULT_REMOTE_SEARCH_DEBOUNCE_MS,
   } = input;
-  const [state, setState] = useState<RemoteThreadSearchState>(EMPTY_REMOTE_STATE);
+  const [state, setState] = useState<InternalRemoteThreadSearchState>(EMPTY_REMOTE_STATE);
   const requestSeqRef = useRef(0);
   const trimmed = query.trim();
+  const hasEmptyProjectScope = projectIds !== undefined && projectIds.length === 0;
+  const scopeKey =
+    projectIds !== undefined
+      ? [...new Set(projectIds)].sort().join("\0")
+      : projectId !== undefined
+        ? projectId
+        : "";
+  const effectiveActive = active && !hasEmptyProjectScope;
 
   useEffect(() => {
-    if (!active || !trimmed || !searcher) {
+    if (!effectiveActive || !trimmed || !searcher) {
       requestSeqRef.current++;
       setState(EMPTY_REMOTE_STATE);
       return;
@@ -450,7 +500,9 @@ export function usePaletteRemoteThreadSearch(input: {
       requestSeqRef.current++;
       setState({
         matches: [],
-        settledQuery: trimmed,
+        settledQuery: null,
+        settledScopeKey: undefined,
+        settledSearcher: null,
         loading: false,
         failed: false,
         statusMessage: "Offline — showing local matches.",
@@ -461,11 +513,18 @@ export function usePaletteRemoteThreadSearch(input: {
 
     const seq = ++requestSeqRef.current;
     const controller = new AbortController();
+    const wireProjectIds = scopeKey ? scopeKey.split("\0") : undefined;
     setState((prev) => {
-      const related = !prev.failed && isRelatedSearchQuery(prev.settledQuery, trimmed);
+      const related =
+        !prev.failed &&
+        prev.settledSearcher === searcher &&
+        prev.settledScopeKey === scopeKey &&
+        isRelatedSearchQuery(prev.settledQuery, trimmed);
       return {
         matches: related ? prev.matches : [],
         settledQuery: related ? prev.settledQuery : null,
+        settledScopeKey: related ? prev.settledScopeKey : undefined,
+        settledSearcher: related ? prev.settledSearcher : null,
         loading: true,
         failed: false,
         statusMessage: null,
@@ -474,7 +533,16 @@ export function usePaletteRemoteThreadSearch(input: {
     });
 
     const timer = setTimeout(() => {
-      void searcher({ query: trimmed, limit: 20 }, controller.signal)
+      void searcher(
+        {
+          query: trimmed,
+          ...(wireProjectIds && wireProjectIds.length <= WIRE_SEARCH_PROJECT_IDS_MAX
+            ? { projectIds: wireProjectIds }
+            : {}),
+          limit: 20,
+        },
+        controller.signal,
+      )
         .then((result) => {
           if (requestSeqRef.current !== seq || controller.signal.aborted) return;
           const indexProgress =
@@ -484,6 +552,8 @@ export function usePaletteRemoteThreadSearch(input: {
           setState({
             matches: result.matches,
             settledQuery: trimmed,
+            settledScopeKey: scopeKey,
+            settledSearcher: searcher,
             loading: false,
             failed: false,
             statusMessage: indexProgress
@@ -497,6 +567,8 @@ export function usePaletteRemoteThreadSearch(input: {
           setState({
             matches: [],
             settledQuery: trimmed,
+            settledScopeKey: scopeKey,
+            settledSearcher: searcher,
             loading: false,
             failed: true,
             statusMessage: "Couldn't search thread messages — showing local matches.",
@@ -509,27 +581,36 @@ export function usePaletteRemoteThreadSearch(input: {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [active, connected, debounceMs, trimmed, searcher]);
+  }, [effectiveActive, connected, debounceMs, scopeKey, trimmed, searcher]);
 
   // Synchronous render-1 projection so query transitions never flash stale results,
   // stale errors, or a premature empty state before the debounce effect commits.
-  if (!active || !trimmed || !searcher) {
+  if (!effectiveActive || !trimmed || !searcher) {
     return EMPTY_REMOTE_STATE;
   }
   if (!connected) {
     return {
       matches: [],
-      settledQuery: trimmed,
+      settledQuery: null,
       loading: false,
       failed: false,
       statusMessage: "Offline — showing local matches.",
       indexProgress: null,
     };
   }
-  if (state.settledQuery === trimmed && !state.loading) {
+  if (
+    state.settledQuery === trimmed &&
+    state.settledScopeKey === scopeKey &&
+    state.settledSearcher === searcher &&
+    !state.loading
+  ) {
     return state;
   }
-  const related = !state.failed && isRelatedSearchQuery(state.settledQuery, trimmed);
+  const related =
+    !state.failed &&
+    state.settledSearcher === searcher &&
+    state.settledScopeKey === scopeKey &&
+    isRelatedSearchQuery(state.settledQuery, trimmed);
   return {
     matches: related ? state.matches : [],
     settledQuery: related ? state.settledQuery : null,

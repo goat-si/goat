@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { LegendListRef } from "@legendapp/list/react";
 import { MessageId, RunId, ThreadId, type AssistantCitation, type OrchestrationV2RunStatus } from "@goat/contracts";
+import type { InlineSkill } from "../../../packages/shared/src/inlineSkills.ts";
 import type { ChatMessage } from "../../../types.ts";
 import { scopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environment";
 import { useIncrementalTimelineEntries } from "../../../hooks/useIncrementalTimelineEntries.ts";
@@ -75,6 +76,8 @@ export interface V1ThreadTimelineProps extends Goat2ThreadInput {
   /** G25-5: opens this thread's right-panel Agents tab (optionally selecting a specific subagent key). */
   readonly onOpenAgentsPanel?: ((selectedAgentKey?: string) => void) | undefined;
   readonly enableFind?: boolean;
+  /** Inline skills whose display names should match inside ThreadFind (`⌘F`). */
+  readonly skills?: readonly InlineSkill[] | undefined;
 }
 
 const RUN_STATUS: Record<string, OrchestrationV2RunStatus> = {
@@ -124,6 +127,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     onOpenAgentsPanel,
     rowsFilter,
     enableFind = false,
+    skills,
   } = props;
   const listRef = useRef<LegendListRef | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -285,7 +289,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
           data-bot-calm-timeline={variant === "bot" ? "" : undefined}
           className={variant === "bot" ? "goat-bot-prose relative flex min-h-0 min-w-0 flex-1 flex-col" : "relative flex min-h-0 min-w-0 flex-1 flex-col"}
         >
-          <ThreadFind enabled={enableFind} threadKey={threadKey} items={projected.visibleTurnItems} cwd={cwd} hasOlder={history?.hasOlder ?? false} loading={history?.loading ?? false} pageError={history?.error ?? null} onLoadOlder={history?.onLoadOlder ?? noop} connected={client?.getSnapshot().connection === "open"}>
+          <ThreadFind enabled={enableFind} threadKey={threadKey} items={projected.visibleTurnItems} cwd={cwd} skills={skills} hasOlder={history?.hasOlder ?? false} loading={history?.loading ?? false} pageError={history?.error ?? null} onLoadOlder={history?.onLoadOlder ?? noop} connected={client?.getSnapshot().connection === "open"}>
           <MessagesTimeline
             isWorking={isWorking}
             activeTurnInProgress={isWorking}

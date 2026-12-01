@@ -151,6 +151,22 @@ describe("palette host search seam (search.ts)", () => {
     };
     const failingSearcher = resolveHostThreadSearcher(failingClient);
     await expect(failingSearcher!({ query: "err" })).rejects.toThrow("Index busy");
+
+    // Normalizes legacy singular projectId and plural projectIds onto wire `projectIds` (never unknown `projectId`).
+    const scopedClient = { searchThreads: vi.fn(async () => ({ matches: [] })) };
+    const scopedSearcher = resolveHostThreadSearcher(scopedClient)!;
+    await scopedSearcher({ query: "scope", projectId: "proj-legacy", limit: 20 });
+    expect(scopedClient.searchThreads).toHaveBeenLastCalledWith(
+      { query: "scope", projectIds: ["proj-legacy"], limit: 20 },
+      undefined,
+    );
+    await scopedSearcher({ query: "scope", projectIds: ["proj-a", "proj-b", "proj-a"], limit: 20 });
+    expect(scopedClient.searchThreads).toHaveBeenLastCalledWith(
+      { query: "scope", projectIds: ["proj-a", "proj-b"], limit: 20 },
+      undefined,
+    );
+    expect(await scopedSearcher({ query: "scope", projectIds: [] })).toEqual({ matches: [] });
+    expect(scopedClient.searchThreads).toHaveBeenCalledTimes(2);
   });
 
   it("debounces remote searches, cancels stale requests, and never caches failures", async () => {

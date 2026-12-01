@@ -8,15 +8,21 @@ import {
   type SettledThreadSearch,
   type ThreadSearchScope,
 } from "@goat/client-runtime/state/thread-search";
+import { messageSearchTokens } from "@goat/shared/paletteSearch";
 import { useEnvironmentQuery } from "../../state/query";
 import { turnItemDetailFamily, turnItemDetailKey } from "../goat2/timeline/hostItems";
 import type { AsyncResult, Atom } from "effect/reactivity";
 import type { VcsListRefsInput, VcsListRefsResult, VcsRef } from "@goat/contracts";
 import { goat2RefsRevision, listGoat2Refs, subscribeGoat2Refs } from "./vcs";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useOptionalHostClient } from "../../../host/HostProvider.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment";
 import { usePalettePort } from "../goat2/palette/palettePort";
-import { usePaletteRemoteThreadSearch } from "../goat2/palette/search";
+import {
+  resolveHostThreadSearcher,
+  usePaletteRemoteThreadSearch,
+  type HostThreadSearcher,
+} from "../goat2/palette/search";
 
 // Lane F (new-thread brief, BranchToolbar): v1 usePaginatedBranches (queries.ts:202-282) over the host's list_refs
 // (vcs.ts listGoat2Refs): pages by cursor of VCS_REF_LIST_LIMIT, merged by name as v1 does, the first page refetched
@@ -129,13 +135,18 @@ export function useProjectPathSearch(
   };
 }
 
-// G20: Bridges v1 CommandPaletteThreadItems's useThreadSearch(environmentIds, query, options) onto GOAT 2's
-// debounced host thread search seam (seam/goat2/palette/search.ts).
+// G20: Bridges v1 CommandPaletteThreadItems & ThreadSidebarList's useThreadSearch(environmentIds, query, options)
+// onto GOAT 2's debounced host thread search seam (seam/goat2/palette/search.ts).
+// Resolves the host client directly via HostProvider (so Sidebar search works even when V1CommandPalette is unmounted)
+// while honoring an explicit palettePort.searcher override in tests.
 const NO_THREAD_SEARCH_MATCHES: ReadonlyArray<EnvironmentThreadSearchMatch> = [];
+const NO_HOST_SUBSCRIBE = () => () => {};
+const READ_HOST_DISCONNECTED = () => false;
+
 export function useThreadSearch(
   environmentIds: ReadonlyArray<EnvironmentId>,
   query: string,
-  _options?: ThreadSearchScope,
+  options?: ThreadSearchScope,
 ): {
   readonly matches: ReadonlyArray<EnvironmentThreadSearchMatch>;
   readonly query: string;
@@ -143,24 +154,53 @@ export function useThreadSearch(
   readonly failed: boolean;
 } {
   const port = usePalettePort();
+  const client = useOptionalHostClient();
+  const clientConnected = useSyncExternalStore(
+    client ? client.subscribe : NO_HOST_SUBSCRIBE,
+    client ? () => client.getSnapshot().connection === "open" : READ_HOST_DISCONNECTED,
+    READ_HOST_DISCONNECTED,
+  );
+  const portSearcher = port?.searcher ?? null;
+  const searcher = portSearcher ?? resolveHostThreadSearcher(client);
+  const connected = portSearcher !== null ? (port?.connected ?? false) : clientConnected;
+
   const trimmed = query.trim();
   const hasLocalEnv = environmentIds.includes(GOAT2_ENVIRONMENT_ID);
-  const connected = port?.connected ?? false;
-  const active = hasLocalEnv && trimmed.length >= 2 && port?.searcher !== null && port?.searcher !== undefined;
+  const hasEmptyProjectScope =
+    options?.projectIds !== undefined && options.projectIds.length === 0;
+  const scopedProjectIds =
+    options?.projectIds !== undefined && options.projectIds.length > 0
+      ? options.projectIds
+      : undefined;
+  const scopeKey = scopedProjectIds ? [...new Set(scopedProjectIds)].sort().join("\0") : "";
+  // Mirror GOAT 1 state/queries.ts:128: gate remote message search on messageSearchTokens(trimmed).long.length > 0
+  // so 1-2 char Latin queries skip remote RPCs while 2-char Korean/CJK tokens do trigger remote search.
+  const hasSearchableToken =
+    options?.titlesOnly !== true && messageSearchTokens(trimmed).long.length > 0;
+  const active = hasLocalEnv && !hasEmptyProjectScope && hasSearchableToken && searcher !== null;
+
   const remote = usePaletteRemoteThreadSearch({
     query: trimmed,
     active,
     connected,
-    searcher: port?.searcher ?? null,
+    searcher,
+    ...(scopedProjectIds !== undefined ? { projectIds: scopedProjectIds } : {}),
   });
 
   const convertedMatches = useMemo<ReadonlyArray<EnvironmentThreadSearchMatch>>(() => {
     if (!active || remote.matches.length === 0) return NO_THREAD_SEARCH_MATCHES;
+    const scopedSet = scopeKey ? new Set(scopeKey.split("\0")) : null;
     const out: EnvironmentThreadSearchMatch[] = [];
     for (const match of remote.matches) {
+      // Local title search already ranks title hits cleanly; never coerce "title" into "assistant".
+      if (match.source === "title") continue;
+      if (scopedSet !== null) {
+        if (match.projectId == null || !scopedSet.has(match.projectId)) continue;
+      }
       const snippet = (match.snippet ?? "").trim().slice(0, 240);
       if (!snippet) continue;
-      const source = match.source === "user_message" || match.source === "user" ? "user" : "assistant";
+      const source =
+        match.source === "user_message" || match.source === "user" ? "user" : "assistant";
       out.push({
         environmentId: GOAT2_ENVIRONMENT_ID,
         threadId: ThreadId.make(match.threadId),
@@ -172,28 +212,41 @@ export function useThreadSearch(
       });
     }
     return out;
-  }, [active, remote.matches]);
+  }, [active, remote.matches, scopeKey]);
 
   // Mirror GOAT 1 state/queries.ts:137-151: synchronous pending when the trimmed query
-  // has not settled yet, and visibleThreadSearch clears stale results across unrelated queries.
+  // has not settled yet, and visibleThreadSearch clears stale results across unrelated queries or scopes.
   const settledForCurrent = active && connected && remote.settledQuery === trimmed && !remote.loading;
   const isPending = active && connected && (remote.loading || remote.settledQuery !== trimmed);
   const failed = settledForCurrent && remote.failed;
   const ready: SettledThreadSearch | null =
     settledForCurrent && !remote.failed ? { query: trimmed, matches: convertedMatches } : null;
 
-  const [previous, setPrevious] = useState<SettledThreadSearch | null>(null);
-  if (!active && previous !== null) {
+  const [previous, setPrevious] = useState<{
+    readonly scopeKey: string;
+    readonly searcher: HostThreadSearcher | null;
+    readonly settled: SettledThreadSearch;
+  } | null>(null);
+  if (
+    (!active ||
+      (previous !== null && (previous.scopeKey !== scopeKey || previous.searcher !== searcher))) &&
+    previous !== null
+  ) {
     setPrevious(null);
   } else if (
     ready !== null &&
-    (previous?.query !== ready.query || previous?.matches !== ready.matches)
+    (previous?.scopeKey !== scopeKey ||
+      previous.searcher !== searcher ||
+      previous.settled.query !== ready.query ||
+      previous.settled.matches !== ready.matches)
   ) {
-    setPrevious(ready);
+    setPrevious({ scopeKey, searcher, settled: ready });
   }
 
+  const scopedPrevious =
+    previous?.scopeKey === scopeKey && previous.searcher === searcher ? previous.settled : null;
   const visible = active
-    ? visibleThreadSearch(trimmed, ready, previous)
+    ? visibleThreadSearch(trimmed, ready, scopedPrevious)
     : { query: "", matches: NO_THREAD_SEARCH_MATCHES };
 
   return {

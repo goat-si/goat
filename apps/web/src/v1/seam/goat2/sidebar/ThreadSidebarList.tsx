@@ -60,18 +60,11 @@ import { SidebarPriorityHeader } from "../../../components/sidebar/SidebarPriori
 import { buildSidebarSubagentIndex, searchSidebarThreads, sortPriorityThreadsForSidebar, type SidebarSection } from "../../../components/Sidebar.logic.ts";
 import { isInSidebarProjectScope } from "../../../components/sidebar/projectScope.ts";
 import { completeSidebarRouteReveal, resolveSidebarRouteReveal } from "../../../components/sidebar/routeReveal.ts";
+import { findForMessageMatch } from "../../../components/chat/threadFindStore.ts";
 import { useThreadSearch } from "../../state/queries.ts";
 import type { Project as WireProject } from "@goat2/contracts-rs";
-import {
-  activeResultIndex,
-  clearThreadSidebarScope,
-  clearThreadSidebarSearch,
-  publishThreadSidebarResults,
-  setThreadSidebarHighlight,
-  threadSidebarRouteReveal,
-  useThreadSidebarSearch,
-} from "./ThreadSidebarHeader.tsx";
-import { environmentProjectsOf, rowProjectOf, scopedProjectKeysOf, sidebarProjectGroupsOf, sidebarProjectLookupOf } from "./sidebarProjects.ts";
+import { activeResultIndex, clearThreadSidebarScope, openSidebarSearchResult, publishThreadSidebarResults, setThreadSidebarHighlight, threadSidebarRouteReveal, useThreadSidebarSearch } from "./ThreadSidebarHeader.tsx";
+import { environmentProjectsOf, rowProjectOf, scopedProjectIdsOf, scopedProjectKeysOf, sidebarProjectGroupsOf, sidebarProjectLookupOf } from "./sidebarProjects.ts";
 import { createSidebarListMotion } from "../../../components/Sidebar.motion.ts";
 import { SIDEBAR_DRAG_DISTANCE, SidebarPointerSensor } from "../../../components/Sidebar.pointer.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
@@ -330,10 +323,9 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const activeKey = routeOwnerId ? scopedThreadKey(scopeThreadRef(GOAT2_ENVIRONMENT_ID, routeOwnerId as never)) : null;
   const openChildShell = openedChild ? cardShell(openedChild.child, cards) : null;
   // The header's project scope (v1 projectScopeKeys) arranges finished history; active work stays listed
-  // (v1 isInSidebarProjectScope). Search combines v1's title matches with live host message matches (Sidebar.tsx:1095-1140).
+  // (v1 isInSidebarProjectScope). Search combines v1's title matches with live host message matches (Sidebar.tsx:972-978, 1095-1140).
   const search = useThreadSidebarSearch();
   const isSearching = search.query.trim().length > 0;
-  const threadSearch = useThreadSearch(SEARCH_ENVIRONMENT_IDS, isSearching ? search.query : "");
   const [shownMessageOrder, setShownMessageOrder] = useState<ShownOrder | null>(null);
   const hostProjects = environmentProjectsOf(props.projects ?? NO_PROJECTS);
   const projectGroups = sidebarProjectGroupsOf(hostProjects);
@@ -356,6 +348,8 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     findThread: (key) => shells.find((thread) => keyOf(thread) === key),
   });
   const scopedKeys = widensScope ? null : chosenKeys;
+  const scopedProjectIds = widensScope ? undefined : scopedProjectIdsOf(projectGroups, search.scopeKeys);
+  const threadSearch = useThreadSearch(SEARCH_ENVIRONMENT_IDS, isSearching ? search.query : "", scopedProjectIds ? { projectIds: scopedProjectIds } : undefined);
   useEffect(() => { if (widensScope) clearThreadSidebarScope(); }, [widensScope]);
   // The reveal is spent once the open thread is listed (v1 completes it when the open row mounts), so a scope the person
   // chooses afterwards is never widened again by the same route; a route whose card has not arrived yet keeps it pending.
@@ -407,8 +401,14 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     }),
   );
   const searchResultIds = searchResults.map((thread) => thread.id as string);
-  const searchResultsKey = searchResultIds.join("\n");
-  useLayoutEffect(() => { publishThreadSidebarResults(searchResultsKey ? searchResultsKey.split("\n") : []); }, [searchResultsKey]);
+  const searchResultFinds = new Map(
+    threadContentResults.flatMap((thread) => {
+      const match = threadSearchMatchByKey.get(threadSearchMatchKey({ environmentId: thread.environmentId, threadId: thread.id }));
+      return match ? [[thread.id as string, findForMessageMatch(match, threadSearch.query)] as const] : [];
+    }),
+  );
+  const searchResultsKey = `${searchResultIds.join("\n")}\0${threadSearch.query}\0${[...searchResultFinds.entries()].map(([id, f]) => `${id}:${f.query}:${f.start?.entryId ?? ""}`).join("|")}`;
+  useLayoutEffect(() => { publishThreadSidebarResults(searchResultIds, searchResultFinds); }, [searchResultsKey]);
   // v1 Sidebar.tsx:1070-1079, 2983-2985: each owner row carries its delegated children's pending request.
   const allShells = subagentShells.length === 0 ? shells : [...shells, ...subagentShells];
   const { attentionByOwnerKey } = buildSidebarSubagentIndex(allShells);
@@ -859,7 +859,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
         searchQuery={search.query}
         searchMatchQuery={threadSearch.query}
         onHighlight={() => setThreadSidebarHighlight(thread.id as string)}
-        onSelect={() => { clearThreadSidebarSearch(); props.onOpenThread(thread.id as string); }}
+        onSelect={() => openSidebarSearchResult(thread.id as string, props.onOpenThread, searchResultFinds.get(thread.id as string) ?? null)}
         onContextMenu={(_ref, position) => openMenu(key, position, true)}
         onFileDropThreads={noop}
       />
@@ -900,7 +900,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
               keyOf={keyOf}
               highlightedIndex={searchHighlightedIndex}
               renderResult={renderSearchResult}
-              extraData={{ searchHighlightedIndex, activeKey, query: search.query, matchQuery: threadSearch.query, providerEntries }}
+              extraData={{ searchHighlightedIndex, activeKey, query: search.query, matchQuery: threadSearch.query, searchResultsKey, providerEntries }}
             />
           ) : (
             <ul id="sidebar-thread-search-results" role="listbox" aria-label="Thread search results" className="flex flex-col gap-px">
