@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import fs from "node:fs";
+import path from "node:path";
 import { createElement, act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
@@ -217,5 +219,85 @@ describe("StatusBanners", () => {
     expect(invalidResetBanners).toHaveLength(1);
     expect(invalidResetBanners[0]?.detail).not.toContain("Invalid Date");
     expect(invalidResetBanners[0]?.detail).toContain("Session quota is exhausted.");
+  });
+});
+
+function stripCommentsAndTokenFallbacks(source: string): string {
+  return source
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .split("\n")
+    .map((line) => line.replace(/\/\/.*$/, ""))
+    .join("\n")
+    .replace(/var\(--goat2-[^)]+\)/g, "");
+}
+
+describe("threads danger CSS token discipline", () => {
+  it("uses var(--goat2-danger, #D83A3A) for overloaded ContextUsageRing stroke and popover text", () => {
+    const host = render(
+      createElement(ContextUsageRing, {
+        usage: {
+          usedTokens: 192_000,
+          maxTokens: 200_000,
+        },
+      }),
+    );
+
+    const ringRoot = host.querySelector("[data-context-usage-ring]");
+    expect(ringRoot?.getAttribute("data-context-overloaded")).toBe("true");
+
+    const circles = host.querySelectorAll("svg circle");
+    expect(circles).toHaveLength(2);
+    expect(circles[1]?.getAttribute("stroke")).toBe("var(--goat2-danger, #D83A3A)");
+
+    const btn = host.querySelector<HTMLButtonElement>("[data-context-usage-ring] button");
+    expect(btn).not.toBeNull();
+    act(() => btn?.click());
+
+    const popover = host.querySelector("[data-context-usage-popover]");
+    expect(popover).not.toBeNull();
+    const pctDiv = Array.from(popover?.querySelectorAll("div") ?? []).find((el) =>
+      el.textContent?.includes("96% used"),
+    );
+    expect(pctDiv).toBeDefined();
+    expect(pctDiv?.style.color).toBe("var(--goat2-danger, #D83A3A)");
+  });
+
+  it("uses var(--goat2-danger, #D83A3A) for urgent StatusBanners dot and muted token for non-urgent", () => {
+    const host = render(
+      createElement(StatusBanners, {
+        items: [
+          { id: "crash", kind: "host-crash", label: "Host disconnected", detail: "Lost host", urgent: true },
+          { id: "offline", kind: "offline", label: "Offline", detail: "Not connected" },
+        ],
+      }),
+    );
+
+    const urgentDot = host.querySelector<HTMLSpanElement>('[data-status-banner="host-crash"] > span[aria-hidden="true"]');
+    expect(urgentDot?.style.backgroundColor).toBe("var(--goat2-danger, #D83A3A)");
+
+    const normalDot = host.querySelector<HTMLSpanElement>('[data-status-banner="offline"] > span[aria-hidden="true"]');
+    expect(normalDot?.style.backgroundColor).toBe("var(--goat2-muted, #5E5E64)");
+  });
+
+  it("defines --goat2-danger: #D83A3A in app.css :root without any html.dark override", () => {
+    const appCss = fs.readFileSync(path.resolve(import.meta.dirname, "../app.css"), "utf8");
+    const rootBlock = appCss.match(/:root\s*\{([\s\S]*?)\}/)?.[1] ?? "";
+    expect(rootBlock).toContain("--goat2-danger: #D83A3A;");
+
+    const darkBlocks = Array.from(appCss.matchAll(/html\.dark[^{]*\{([\s\S]*?)\}/g), (m) => m[1] ?? "");
+    expect(darkBlocks.length).toBeGreaterThan(0);
+    for (const block of darkBlocks) {
+      expect(block).not.toMatch(/--goat2-danger\s*:/);
+    }
+  });
+
+  it("leaves zero raw non-fallback hex literals in ContextUsageRing.tsx and StatusBanners.tsx", () => {
+    const rawHexRe = /#[0-9a-fA-F]{3,8}\b/g;
+    for (const filename of ["ContextUsageRing.tsx", "StatusBanners.tsx"]) {
+      const source = fs.readFileSync(path.resolve(import.meta.dirname, filename), "utf8");
+      const cleaned = stripCommentsAndTokenFallbacks(source);
+      const matches = cleaned.match(rawHexRe);
+      expect(matches, `${filename} contains raw non-fallback hexes: ${matches?.join(", ")}`).toBeNull();
+    }
   });
 });

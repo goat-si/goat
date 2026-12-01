@@ -198,7 +198,7 @@ export function StatusBanners(props: {
           <span
             aria-hidden="true"
             style={{
-              backgroundColor: item.urgent ? "#D83A3A" : "var(--goat2-muted, #5E5E64)",
+              backgroundColor: item.urgent ? "var(--goat2-danger, #D83A3A)" : "var(--goat2-muted, #5E5E64)",
               borderRadius: "50%",
               flexShrink: 0,
               height: 6,

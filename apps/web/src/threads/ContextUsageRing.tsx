@@ -111,9 +111,9 @@ export function ContextUsageRing(props: {
         ? `Context window ${summary.formattedUsedPercentage} used`
         : `Context window ${formatContextTokens(summary.usedTokens)} tokens used`;
 
-  // DESIGN.md tokens: neutral ink / muted / track; warning state only uses #D83A3A with text label.
+  // DESIGN.md tokens: neutral ink / muted / track; warning state only uses --goat2-danger (#D83A3A) with text label.
   const trackStroke = summary === null ? "var(--goat2-faint, #8A8A90)" : "var(--goat2-ring-track, #DCDCE0)";
-  const progressStroke = summary?.overloaded ? "#D83A3A" : "var(--goat2-ink, #111113)";
+  const progressStroke = summary?.overloaded ? "var(--goat2-danger, #D83A3A)" : "var(--goat2-ink, #111113)";
 
   return (
     <span
@@ -188,7 +188,7 @@ export function ContextUsageRing(props: {
             <div style={{ fontWeight: 500 }}>{unreported}</div>
           ) : summary.maxTokens !== null && summary.formattedUsedPercentage ? (
             <>
-              <div style={{ fontWeight: 600, color: summary.overloaded ? "#D83A3A" : "var(--goat2-ink, #111113)", fontVariantNumeric: "tabular-nums" }}>
+              <div style={{ fontWeight: 600, color: summary.overloaded ? "var(--goat2-danger, #D83A3A)" : "var(--goat2-ink, #111113)", fontVariantNumeric: "tabular-nums" }}>
                 {summary.formattedUsedPercentage} used ({summary.formattedRemainingPercentage} left)
               </div>
               <div style={{ color: "var(--goat2-muted, #5E5E64)", fontVariantNumeric: "tabular-nums" }}>
