@@ -517,6 +517,12 @@ fn stray_monitor_dry_run_and_cleanup_handle_toctou_and_escalation() {
     assert_eq!(dry_res.stopped, 0);
     assert_eq!(dry_res.skipped, 5);
     assert_eq!(dry_res.failed, 0);
+    assert!(
+        dry_res
+            .entries
+            .iter()
+            .all(|e| e.outcome == StrayCleanupOutcome::DryRun)
+    );
     assert!(dry_inspector.term_calls().is_empty());
     assert!(dry_inspector.kill_calls().is_empty());
 

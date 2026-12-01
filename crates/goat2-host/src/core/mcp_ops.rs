@@ -5890,15 +5890,19 @@ impl McpHost for Host {
         fn select_bucket(
             snapshot: &goat2_contracts::UsageLedgerSnapshot,
             window: goat2_contracts::UsageLedgerWindow,
-        ) -> &goat2_contracts::UsageLedgerBucket {
+        ) -> goat2_contracts::UsageLedgerBucket {
             match window {
-                goat2_contracts::UsageLedgerWindow::Today => &snapshot.today,
-                goat2_contracts::UsageLedgerWindow::Week7d => &snapshot.week_7d,
-                goat2_contracts::UsageLedgerWindow::Month30d => &snapshot.month_30d,
+                goat2_contracts::UsageLedgerWindow::Today => snapshot.today.clone(),
+                goat2_contracts::UsageLedgerWindow::Week7d => snapshot.week_7d.clone(),
+                goat2_contracts::UsageLedgerWindow::Month30d => snapshot.month_30d.clone(),
                 goat2_contracts::UsageLedgerWindow::Quarter90d => {
-                    snapshot.quarter_90d.as_ref().unwrap_or(&snapshot.all)
+                    snapshot.quarter_90d.clone().unwrap_or_else(|| {
+                        crate::providers::usage_ledger::empty_wire_bucket(
+                            goat2_contracts::UsageLedgerWindow::Quarter90d,
+                        )
+                    })
                 }
-                goat2_contracts::UsageLedgerWindow::All => &snapshot.all,
+                goat2_contracts::UsageLedgerWindow::All => snapshot.all.clone(),
             }
         }
 
@@ -6051,9 +6055,7 @@ impl McpHost for Host {
             reachability: FleetUsageReachability::Reachable,
             error: None,
             generated_at: Some(local_snapshot.generated_at.clone()),
-            bucket: args
-                .window
-                .map(|w| select_bucket(&local_snapshot, w).clone()),
+            bucket: args.window.map(|w| select_bucket(&local_snapshot, w)),
             snapshot: args.window.is_none().then_some(local_snapshot.clone()),
         };
 
@@ -6110,9 +6112,7 @@ impl McpHost for Host {
                         reachability: FleetUsageReachability::Reachable,
                         error: None,
                         generated_at: Some(remote.snapshot.generated_at.clone()),
-                        bucket: args
-                            .window
-                            .map(|w| select_bucket(&remote.snapshot, w).clone()),
+                        bucket: args.window.map(|w| select_bucket(&remote.snapshot, w)),
                         snapshot: args.window.is_none().then_some(remote.snapshot),
                     },
                     Err(PeerStatusError::VersionMismatch) => FleetHostUsageEntry {

@@ -174,6 +174,7 @@ struct Inner {
     environment_id: String,
     ticket_ttl: Duration,
     clock: ClockFn,
+    scan_lock: Mutex<()>,
     latest_report: Mutex<Option<StorageUsageReport>>,
     tickets: Mutex<HashMap<String, StoredTicket>>,
 }
@@ -208,6 +209,7 @@ impl StorageConsentGuard {
                 environment_id,
                 ticket_ttl,
                 clock,
+                scan_lock: Mutex::new(()),
                 latest_report: Mutex::new(None),
                 tickets: Mutex::new(HashMap::new()),
             }),
@@ -254,6 +256,11 @@ impl StorageConsentGuard {
 
     /// Walk `<data_dir>` (bounded, never traversing symlinks), classify items, and cache the report.
     pub fn scan(&self) -> StorageUsageReport {
+        let _scan_guard = self
+            .inner
+            .scan_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let started = Instant::now();
         let now = (self.inner.clock)();
         let scanned_at = now.to_rfc3339_opts(SecondsFormat::Millis, true);
@@ -681,26 +688,28 @@ impl StorageConsentGuard {
                         removed_files: removed.files,
                     });
                 }
-                Err(SafeRemoveError::Unsafe(msg)) => {
+                Err(SafeRemoveError::Unsafe { message, partial }) => {
+                    freed_bytes = freed_bytes.saturating_add(partial.bytes);
                     results.push(StorageCleanItemResult {
                         id: live_item.id.clone(),
                         kind: live_item.kind,
                         path: live_item.path.clone(),
                         outcome: "refused_unsafe".to_owned(),
-                        reason: msg,
-                        bytes: 0,
-                        removed_files: 0,
+                        reason: message,
+                        bytes: partial.bytes,
+                        removed_files: partial.files,
                     });
                 }
-                Err(SafeRemoveError::Io(msg)) => {
+                Err(SafeRemoveError::Io { message, partial }) => {
+                    freed_bytes = freed_bytes.saturating_add(partial.bytes);
                     results.push(StorageCleanItemResult {
                         id: live_item.id.clone(),
                         kind: live_item.kind,
                         path: live_item.path.clone(),
                         outcome: "failed".to_owned(),
-                        reason: msg,
-                        bytes: 0,
-                        removed_files: 0,
+                        reason: message,
+                        bytes: partial.bytes,
+                        removed_files: partial.files,
                     });
                 }
             }
@@ -1099,41 +1108,84 @@ fn prune_old_tickets(tickets: &mut HashMap<String, StoredTicket>, now: DateTime<
     }
 }
 
+#[derive(Default, Clone, Copy)]
 struct RemovedStats {
     bytes: u64,
     files: u64,
 }
 
+impl RemovedStats {
+    fn add_assign(&mut self, other: Self) {
+        self.bytes = self.bytes.saturating_add(other.bytes);
+        self.files = self.files.saturating_add(other.files);
+    }
+}
+
 enum SafeRemoveError {
-    Unsafe(String),
-    Io(String),
+    Unsafe {
+        message: String,
+        partial: RemovedStats,
+    },
+    Io {
+        message: String,
+        partial: RemovedStats,
+    },
+}
+
+impl SafeRemoveError {
+    fn with_added_partial(self, prefix: RemovedStats) -> Self {
+        match self {
+            Self::Unsafe {
+                message,
+                mut partial,
+            } => {
+                partial.add_assign(prefix);
+                Self::Unsafe { message, partial }
+            }
+            Self::Io {
+                message,
+                mut partial,
+            } => {
+                partial.add_assign(prefix);
+                Self::Io { message, partial }
+            }
+        }
+    }
 }
 
 fn safe_remove_within(
     canonical_root: &Path,
     target: &Path,
 ) -> Result<RemovedStats, SafeRemoveError> {
-    let meta = fs::symlink_metadata(target)
-        .map_err(|e| SafeRemoveError::Io(format!("could not inspect target: {e}")))?;
+    let meta = fs::symlink_metadata(target).map_err(|e| SafeRemoveError::Io {
+        message: format!("could not inspect target: {e}"),
+        partial: RemovedStats::default(),
+    })?;
 
     if meta.file_type().is_symlink() {
-        return Err(SafeRemoveError::Unsafe(
-            "Refusing to delete symlink target.".to_owned(),
-        ));
+        return Err(SafeRemoveError::Unsafe {
+            message: "Refusing to delete symlink target.".to_owned(),
+            partial: RemovedStats::default(),
+        });
     }
 
-    let canonical_target = fs::canonicalize(target)
-        .map_err(|e| SafeRemoveError::Io(format!("could not canonicalize target: {e}")))?;
+    let canonical_target = fs::canonicalize(target).map_err(|e| SafeRemoveError::Io {
+        message: format!("could not canonicalize target: {e}"),
+        partial: RemovedStats::default(),
+    })?;
     if canonical_target == canonical_root || !canonical_target.starts_with(canonical_root) {
-        return Err(SafeRemoveError::Unsafe(
-            "Refusing to delete path outside host data directory.".to_owned(),
-        ));
+        return Err(SafeRemoveError::Unsafe {
+            message: "Refusing to delete path outside host data directory.".to_owned(),
+            partial: RemovedStats::default(),
+        });
     }
 
     if meta.is_file() {
         let len = meta.len();
-        fs::remove_file(&canonical_target)
-            .map_err(|e| SafeRemoveError::Io(format!("could not remove file: {e}")))?;
+        fs::remove_file(&canonical_target).map_err(|e| SafeRemoveError::Io {
+            message: format!("could not remove file: {e}"),
+            partial: RemovedStats::default(),
+        })?;
         return Ok(RemovedStats {
             bytes: len,
             files: 1,
@@ -1144,9 +1196,10 @@ fn safe_remove_within(
         return safe_remove_dir_recursive(canonical_root, &canonical_target, 0);
     }
 
-    Err(SafeRemoveError::Unsafe(
-        "Refusing to delete unsupported filesystem entry.".to_owned(),
-    ))
+    Err(SafeRemoveError::Unsafe {
+        message: "Refusing to delete unsupported filesystem entry.".to_owned(),
+        partial: RemovedStats::default(),
+    })
 }
 
 fn safe_remove_dir_recursive(
@@ -1155,51 +1208,69 @@ fn safe_remove_dir_recursive(
     depth: usize,
 ) -> Result<RemovedStats, SafeRemoveError> {
     if depth > MAX_WALK_DEPTH {
-        return Err(SafeRemoveError::Unsafe(
-            "Refusing to delete directory exceeding maximum depth.".to_owned(),
-        ));
+        return Err(SafeRemoveError::Unsafe {
+            message: "Refusing to delete directory exceeding maximum depth.".to_owned(),
+            partial: RemovedStats::default(),
+        });
     }
 
-    let mut total = RemovedStats { bytes: 0, files: 0 };
-    let entries = fs::read_dir(dir)
-        .map_err(|e| SafeRemoveError::Io(format!("could not list directory: {e}")))?;
+    let mut total = RemovedStats::default();
+    let entries = fs::read_dir(dir).map_err(|e| SafeRemoveError::Io {
+        message: format!("could not list directory: {e}"),
+        partial: total,
+    })?;
 
     for entry_res in entries {
-        let entry = entry_res
-            .map_err(|e| SafeRemoveError::Io(format!("could not read directory entry: {e}")))?;
+        let entry = entry_res.map_err(|e| SafeRemoveError::Io {
+            message: format!("could not read directory entry: {e}"),
+            partial: total,
+        })?;
         let path = entry.path();
-        let meta = fs::symlink_metadata(&path)
-            .map_err(|e| SafeRemoveError::Io(format!("could not inspect child entry: {e}")))?;
+        let meta = fs::symlink_metadata(&path).map_err(|e| SafeRemoveError::Io {
+            message: format!("could not inspect child entry: {e}"),
+            partial: total,
+        })?;
         if meta.file_type().is_symlink() {
-            return Err(SafeRemoveError::Unsafe(
-                "Refusing to traverse or remove symlink inside target directory.".to_owned(),
-            ));
+            return Err(SafeRemoveError::Unsafe {
+                message: "Refusing to traverse or remove symlink inside target directory."
+                    .to_owned(),
+                partial: total,
+            });
         }
-        let canonical_child = fs::canonicalize(&path)
-            .map_err(|e| SafeRemoveError::Io(format!("could not canonicalize child: {e}")))?;
+        let canonical_child = fs::canonicalize(&path).map_err(|e| SafeRemoveError::Io {
+            message: format!("could not canonicalize child: {e}"),
+            partial: total,
+        })?;
         if canonical_child == canonical_root || !canonical_child.starts_with(canonical_root) {
-            return Err(SafeRemoveError::Unsafe(
-                "Refusing to delete child path outside host data directory.".to_owned(),
-            ));
+            return Err(SafeRemoveError::Unsafe {
+                message: "Refusing to delete child path outside host data directory.".to_owned(),
+                partial: total,
+            });
         }
         if meta.is_file() {
             let len = meta.len();
-            fs::remove_file(&canonical_child)
-                .map_err(|e| SafeRemoveError::Io(format!("could not remove file: {e}")))?;
+            fs::remove_file(&canonical_child).map_err(|e| SafeRemoveError::Io {
+                message: format!("could not remove file: {e}"),
+                partial: total,
+            })?;
             total.bytes = total.bytes.saturating_add(len);
             total.files = total.files.saturating_add(1);
         } else if meta.is_dir() {
-            let sub = safe_remove_dir_recursive(canonical_root, &canonical_child, depth + 1)?;
-            total.bytes = total.bytes.saturating_add(sub.bytes);
-            total.files = total.files.saturating_add(sub.files);
+            match safe_remove_dir_recursive(canonical_root, &canonical_child, depth + 1) {
+                Ok(sub) => total.add_assign(sub),
+                Err(err) => return Err(err.with_added_partial(total)),
+            }
         } else {
-            return Err(SafeRemoveError::Unsafe(
-                "Refusing to delete unsupported child entry.".to_owned(),
-            ));
+            return Err(SafeRemoveError::Unsafe {
+                message: "Refusing to delete unsupported child entry.".to_owned(),
+                partial: total,
+            });
         }
     }
 
-    fs::remove_dir(dir)
-        .map_err(|e| SafeRemoveError::Io(format!("could not remove directory: {e}")))?;
+    fs::remove_dir(dir).map_err(|e| SafeRemoveError::Io {
+        message: format!("could not remove directory: {e}"),
+        partial: total,
+    })?;
     Ok(total)
 }

@@ -1790,9 +1790,7 @@ fn antigravity_sqlite_wal_protobuf_reads_live_wal_dedups_and_avoids_thinking_dou
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn encode_step_metadata(
-        created_secs: i64,
-        completed_secs: Option<i64>,
+    fn encode_usage_stats(
         model_enum: u64,
         input_tokens: u64,
         total_output_tokens: u64,
@@ -1813,19 +1811,58 @@ fn antigravity_sqlite_wal_protobuf_reads_live_wal_dedups_and_avoids_thinking_dou
         }
         encode_varint_field(9, reasoning_tokens, &mut usage);
         encode_varint_field(10, response_output_tokens, &mut usage);
+        usage
+    }
 
+    fn encode_step_metadata(
+        created_secs: i64,
+        completed_secs: Option<i64>,
+        primary_usage: &[u8],
+        step_model_name: Option<(u32, &str, u64)>,
+        retries: &[Vec<u8>],
+    ) -> Vec<u8> {
         let mut meta = Vec::new();
         encode_bytes_field(1, &encode_timestamp(created_secs, 0), &mut meta);
         if let Some(comp) = completed_secs {
             encode_bytes_field(8, &encode_timestamp(comp, 0), &mut meta);
         }
-        encode_bytes_field(9, &usage, &mut meta);
+        encode_bytes_field(9, primary_usage, &mut meta);
+        if let Some((name_field, name, model_id)) = step_model_name {
+            let mut m = Vec::new();
+            if model_id > 0 {
+                encode_varint_field(1, model_id, &mut m);
+            }
+            encode_bytes_field(name_field, name.as_bytes(), &mut m);
+            encode_bytes_field(24, &m, &mut meta);
+        }
+        for retry_usage in retries {
+            let mut retry_msg = Vec::new();
+            encode_bytes_field(2, retry_usage, &mut retry_msg);
+            encode_bytes_field(28, &retry_msg, &mut meta);
+        }
         meta
     }
 
-    fn encode_gen_metadata(field_num: u32, model_display_name: &str) -> Vec<u8> {
+    fn encode_gen_metadata_row(
+        name_field: u32,
+        model_display_name: &str,
+        model_id: u64,
+        usage: Option<&[u8]>,
+        ts_secs: Option<i64>,
+    ) -> Vec<u8> {
         let mut inner = Vec::new();
-        encode_bytes_field(field_num, model_display_name.as_bytes(), &mut inner);
+        if model_id > 0 {
+            encode_varint_field(3, model_id, &mut inner);
+        }
+        if let Some(u) = usage {
+            encode_bytes_field(4, u, &mut inner);
+        }
+        if let Some(ts) = ts_secs {
+            let mut f9 = Vec::new();
+            encode_bytes_field(4, &encode_timestamp(ts, 0), &mut f9);
+            encode_bytes_field(9, &f9, &mut inner);
+        }
+        encode_bytes_field(name_field, model_display_name.as_bytes(), &mut inner);
         let mut outer = Vec::new();
         encode_bytes_field(1, &inner, &mut outer);
         outer
@@ -1856,56 +1893,64 @@ fn antigravity_sqlite_wal_protobuf_reads_live_wal_dedups_and_avoids_thinking_dou
     let ten_days_ago = parse_utc("2026-11-20T10:00:00Z").timestamp();
     let today_completed = parse_utc("2026-11-30T11:00:00Z").timestamp();
 
-    // 1. Primary WAL-mode DB kept open with wal_autocheckpoint=0 so rows live ONLY in `-wal`!
+    // 1. Primary WAL-mode DB using REAL Antigravity schema: separate `gen_metadata(idx, data)`
+    // and `steps(idx, metadata)` tables, kept open with wal_autocheckpoint=0 so rows live in `-wal`.
     let live_db_path = primary_dir.join("conv-live.db");
     let live_conn = Connection::open(&live_db_path).expect("open live WAL db");
     live_conn
         .execute_batch(
             "PRAGMA journal_mode=WAL;
              PRAGMA wal_autocheckpoint=0;
-             CREATE TABLE steps (id INTEGER PRIMARY KEY, metadata BLOB, gen_metadata BLOB);",
+             CREATE TABLE gen_metadata (idx INTEGER, data BLOB);
+             CREATE TABLE steps (idx INTEGER, metadata BLOB);",
         )
         .unwrap();
 
-    // Row 1: field 3 = 1000 == field 9 (300 thinking) + field 10 (700 visible response).
-    // created_at is 10 days ago, completed_at is today -> MUST appear in Today bucket!
+    // Row 0: field 3 = 1000 == field 9 (300 thinking) + field 10 (700 visible response).
+    // Model name comes from joined `gen_metadata(idx=0)` (field 1 -> 21 = "Gemini 4 Neon").
+    // Plus a retry usage (step field 28 -> 2) with visible-only f3=500, f9=100, f10=500 and
+    // model_enum=1402 (resolved via MODEL_IDS -> "claude-opus-5-5")!
+    let usage_1 = encode_usage_stats(1532, 1_000, 1_000, 200, 500, Some("resp-001"), 300, 700);
+    let retry_usage = encode_usage_stats(1402, 400, 500, 0, 100, Some("resp-retry-001"), 100, 500);
     let meta_1 = encode_step_metadata(
         ten_days_ago,
         Some(today_completed),
-        42,
-        1_000,
-        1_000,
-        200,
-        500,
-        Some("resp-001"),
-        300,
-        700,
+        &usage_1,
+        None,
+        &[retry_usage],
     );
-    let gen_1 = encode_gen_metadata(21, "Gemini 4 Neon");
+    let gen_1 = encode_gen_metadata_row(21, "Gemini 4 Neon", 1532, None, None);
     live_conn
         .execute(
-            "INSERT INTO steps (metadata, gen_metadata) VALUES (?1, ?2)",
-            (&meta_1, &gen_1),
+            "INSERT INTO gen_metadata (idx, data) VALUES (0, ?1)",
+            (&gen_1,),
+        )
+        .unwrap();
+    live_conn
+        .execute(
+            "INSERT INTO steps (idx, metadata) VALUES (0, ?1)",
+            (&meta_1,),
         )
         .unwrap();
 
-    // Row 2: zero tokens with no response_id -> MUST be skipped!
-    let meta_zero = encode_step_metadata(today_completed, None, 42, 0, 0, 0, 0, None, 0, 0);
+    // Row 1: zero tokens with no response_id -> MUST be skipped!
+    let usage_zero = encode_usage_stats(1532, 0, 0, 0, 0, None, 0, 0);
+    let meta_zero = encode_step_metadata(today_completed, None, &usage_zero, None, &[]);
     live_conn
         .execute(
-            "INSERT INTO steps (metadata, gen_metadata) VALUES (?1, NULL)",
+            "INSERT INTO steps (idx, metadata) VALUES (1, ?1)",
             (&meta_zero,),
         )
         .unwrap();
 
-    // Row 3: truncated/corrupt protobuf blob -> MUST fail safely without panicking!
+    // Row 2: truncated/corrupt protobuf blob -> MUST fail safely without panicking!
     let corrupt_blob: &[u8] = &[
         0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     ];
     live_conn
         .execute(
-            "INSERT INTO steps (metadata, gen_metadata) VALUES (?1, ?2)",
-            (corrupt_blob, corrupt_blob),
+            "INSERT INTO steps (idx, metadata) VALUES (2, ?1)",
+            (corrupt_blob,),
         )
         .unwrap();
 
@@ -1919,50 +1964,65 @@ fn antigravity_sqlite_wal_protobuf_reads_live_wal_dedups_and_avoids_thinking_dou
         let dup_conn = Connection::open(instance_dir.join("conv-dup.db")).unwrap();
         dup_conn
             .execute_batch(
-                "CREATE TABLE steps (id INTEGER PRIMARY KEY, metadata BLOB, gen_metadata BLOB);",
+                "CREATE TABLE gen_metadata (idx INTEGER, data BLOB);
+                 CREATE TABLE steps (idx INTEGER, metadata BLOB);",
             )
             .unwrap();
+        let meta_dup = encode_step_metadata(
+            ten_days_ago,
+            Some(today_completed),
+            &usage_1,
+            Some((12, "Gemini 4 Neon", 1532)),
+            &[],
+        );
         dup_conn
             .execute(
-                "INSERT INTO steps (metadata, gen_metadata) VALUES (?1, ?2)",
-                (&meta_1, &gen_1),
+                "INSERT INTO steps (idx, metadata) VALUES (0, ?1)",
+                (&meta_dup,),
             )
             .unwrap();
     }
 
-    // 3. CLI DB under `<home>/.gemini/antigravity-cli/conversations/` using field 19 ("Orchestrator").
+    // 3. `gen_metadata`-only DB (NO `steps` table!) under `antigravity-cli/conversations/`
+    // with `trajectory_metadata_blob` timestamp fallback and field 19 = "Orchestrator".
     {
         let cli_conn = Connection::open(cli_dir.join("conv-cli.db")).unwrap();
         cli_conn
             .execute_batch(
-                "CREATE TABLE steps (id INTEGER PRIMARY KEY, metadata BLOB, gen_metadata BLOB);",
+                "CREATE TABLE gen_metadata (idx INTEGER, data BLOB);
+                 CREATE TABLE trajectory_metadata_blob (data BLOB);",
             )
             .unwrap();
-        let meta_2 = encode_step_metadata(
-            today_completed,
-            Some(today_completed),
-            7,
-            500,
-            400,
-            0,
-            100,
-            Some("resp-002"),
-            150,
-            250,
-        );
-        let gen_2 = encode_gen_metadata(19, "Orchestrator");
+        let mut traj = Vec::new();
+        encode_bytes_field(2, &encode_timestamp(today_completed, 0), &mut traj);
         cli_conn
             .execute(
-                "INSERT INTO steps (metadata, gen_metadata) VALUES (?1, ?2)",
-                (&meta_2, &gen_2),
+                "INSERT INTO trajectory_metadata_blob (data) VALUES (?1)",
+                (&traj,),
             )
+            .unwrap();
+        let usage_2 = encode_usage_stats(1667, 500, 400, 0, 100, Some("resp-002"), 150, 250);
+        let gen_2 = encode_gen_metadata_row(19, "Orchestrator", 1667, Some(&usage_2), None);
+        cli_conn
+            .execute(
+                "INSERT INTO gen_metadata (idx, data) VALUES (0, ?1)",
+                (&gen_2,),
+            )
+            .unwrap();
+    }
+
+    // 4. Non-conversation summary index DB (neither `gen_metadata` nor `steps`) -> ignored cleanly.
+    {
+        let idx_conn = Connection::open(primary_dir.join("conversation_summaries.db")).unwrap();
+        idx_conn
+            .execute_batch("CREATE TABLE summaries (id INTEGER PRIMARY KEY, title TEXT);")
             .unwrap();
     }
 
     let mut ledger = UsageLedger::open(UsageLedgerConfig::new(&home, Some(data)));
     let stats = ledger.scan().expect("initial WAL scan");
-    assert_eq!(stats.files_discovered, 3);
-    assert_eq!(stats.files_scanned, 3);
+    assert_eq!(stats.files_discovered, 4);
+    assert_eq!(stats.files_scanned, 4);
 
     // Must be classified strictly under Antigravity (never Gemini).
     let snap = ledger.snapshot_at(now);
@@ -1972,18 +2032,18 @@ fn antigravity_sqlite_wal_protobuf_reads_live_wal_dedups_and_avoids_thinking_dou
             .iter()
             .all(|r| r.provider == UsageProvider::Antigravity)
     );
-    // Both resp-001 (deduped across 2 DBs!) and resp-002 fall into Today (completed_at preferred).
-    assert_eq!(snap.today.totals.event_count, 2);
-    assert_eq!(snap.all.totals.event_count, 2);
+    // 3 distinct events: resp-001 (deduped across 2 DBs), resp-retry-001 (retry), resp-002 (gen-only).
+    assert_eq!(snap.today.totals.event_count, 3);
+    assert_eq!(snap.all.totals.event_count, 3);
 
-    // Check resp-001 ("Gemini 4 Neon") token non-overlap and exact cost (ZERO thinking double-count!):
+    // Check resp-001 ("gemini-4-neon") token non-overlap and exact cost (ZERO thinking double-count!):
     // input=1000, cache_read=500, cache_write=200, output=700, reasoning=300 => total=2700 (NOT 3000!).
     let neon = snap
         .today
         .by_model
         .iter()
-        .find(|m| m.model == "Gemini 4 Neon")
-        .expect("Gemini 4 Neon row");
+        .find(|m| m.model == "gemini-4-neon")
+        .expect("gemini-4-neon row");
     assert_eq!(neon.aggregate.event_count, 1);
     assert_eq!(neon.aggregate.input_tokens, 1_000);
     assert_eq!(neon.aggregate.cache_read_tokens, 500);
@@ -1999,41 +2059,50 @@ fn antigravity_sqlite_wal_protobuf_reads_live_wal_dedups_and_avoids_thinking_dou
     // (1000*2 + 500*0.2 + 200*2 + 700*12 + 300*12) / 1e6 = 14500 / 1e6 = 0.0145 USD.
     assert_approx(neon.aggregate.effective_cost_usd, 0.0145);
 
-    // Check resp-002 ("Orchestrator" -> gemini-pro-orchestrator: in=$2.00, cr=$0.20, out=$12.00):
+    // Check retry event resolved via MODEL_IDS (1402 -> "claude-opus-5-5") AND visible-only f3=500,
+    // f9=100, f10=500 => total_output=max(500, 600)=600, reasoning=100, output=500 (zero undercount!).
+    let retry = snap
+        .today
+        .by_model
+        .iter()
+        .find(|m| m.model == "claude-opus-5-5")
+        .expect("claude-opus-5-5 retry row");
+    assert_eq!(retry.aggregate.output_tokens, 500);
+    assert_eq!(retry.aggregate.reasoning_tokens, 100);
+    assert_eq!(retry.aggregate.total_tokens, 1_100);
+    assert!(retry.aggregate.effective_cost_usd > 0.0);
+
+    // Check resp-002 from `gen_metadata`-only DB ("Orchestrator" + model_id 1667 -> "gemini-pro-orchestrator").
     let orch = snap
         .today
         .by_model
         .iter()
-        .find(|m| m.model == "Orchestrator")
-        .expect("Orchestrator row");
+        .find(|m| m.model == "gemini-pro-orchestrator")
+        .expect("gemini-pro-orchestrator row from gen_metadata-only DB");
     assert_eq!(orch.aggregate.output_tokens, 250);
     assert_eq!(orch.aggregate.reasoning_tokens, 150);
     assert_eq!(orch.aggregate.total_tokens, 1_000);
     // (500*2 + 100*0.2 + 250*12 + 150*12) / 1e6 = 5820 / 1e6 = 0.00582 USD.
     assert_approx(orch.aggregate.effective_cost_usd, 0.00582);
 
-    // Second scan with no WAL changes skips all 3 DBs.
+    // Second scan with no WAL changes skips all 4 DBs.
     let stats_noop = ledger.scan().expect("noop WAL scan");
-    assert_eq!(stats_noop.files_skipped_unchanged, 3);
+    assert_eq!(stats_noop.files_skipped_unchanged, 4);
     assert_eq!(stats_noop.files_scanned, 0);
 
     // Commit a NEW row into the live `-wal` WITHOUT checkpointing the main `.db` file!
+    let usage_3 = encode_usage_stats(1532, 200, 100, 0, 0, Some("resp-003"), 40, 60);
     let meta_3 = encode_step_metadata(
         today_completed,
         Some(today_completed + 60),
-        42,
-        200,
-        100,
-        0,
-        0,
-        Some("resp-003"),
-        40,
-        60,
+        &usage_3,
+        Some((8, "Gemini 4 Neon", 1532)),
+        &[],
     );
     live_conn
         .execute(
-            "INSERT INTO steps (metadata, gen_metadata) VALUES (?1, ?2)",
-            (&meta_3, &gen_1),
+            "INSERT INTO steps (idx, metadata) VALUES (3, ?1)",
+            (&meta_3,),
         )
         .unwrap();
 
@@ -2043,7 +2112,7 @@ fn antigravity_sqlite_wal_protobuf_reads_live_wal_dedups_and_avoids_thinking_dou
     assert_eq!(stats_wal_update.events_added, 1);
 
     let snap2 = ledger.snapshot_at(now);
-    assert_eq!(snap2.today.totals.event_count, 3);
+    assert_eq!(snap2.today.totals.event_count, 4);
     drop(live_conn);
 }
 

@@ -50,8 +50,9 @@ pub fn usage_args() -> Vec<String> {
     .map(str::to_owned)
     .to_vec()
 }
-/// How long `agy --version` may take.
-const VERSION_TIMEOUT: Duration = Duration::from_secs(6);
+/// How long `agy --version` may take (kept <= 5 s so a cold version check leaves >= 25 s of
+/// `ANTIGRAVITY_MAX_USAGE_BUDGET = 30s` for `agy -p /usage --print-timeout 25s`).
+const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
 /// Versions read per binary (resolved path, modified time, length): one `--version` per installed
 /// binary instead of one per probe (cc-02 review P3). At most [MAX_CACHED_VERSIONS].
 type BinaryKey = (std::path::PathBuf, std::time::SystemTime, u64);
@@ -610,11 +611,11 @@ mod tests {
             .expect("--print-timeout flag present");
         assert_eq!(args.get(timeout_idx + 1).map(String::as_str), Some("25s"));
         assert!(
-            crate::probe::ANTIGRAVITY_MAX_USAGE_BUDGET >= Duration::from_secs(28),
-            "usage budget must exceed PRINT_TIMEOUT"
+            crate::probe::ANTIGRAVITY_MAX_USAGE_BUDGET >= Duration::from_secs(30),
+            "usage budget must cover cold --version plus PRINT_TIMEOUT"
         );
         assert!(
-            crate::probe::PROBE_FULL_ENVELOPE >= Duration::from_secs(36),
+            crate::probe::PROBE_FULL_ENVELOPE >= Duration::from_secs(38),
             "probe envelope must leave room for status check plus full usage budget"
         );
     }
@@ -643,8 +644,8 @@ mod tests {
             &agy,
             &env,
             None,
-            Duration::from_secs(10),
-            Duration::from_secs(6),
+            Duration::from_secs(15),
+            Duration::from_secs(5),
         )
         .await;
         let UsageRun::Windows(windows) = ok_run else {
@@ -653,27 +654,29 @@ mod tests {
         assert_eq!(windows.len(), 4);
         assert!(ready_path.exists());
 
-        // Now test a slower CLI that signals readiness then sleeps past a tight budget.
-        let slow_ready = dir.path().join("slow-ready");
+        // Tight-budget test: warm the version cache first, then run a hanging usage CLI with a
+        // bounded 2 s budget. Every way the run can exceed the budget ends `Failed` (no timing
+        // dependency on how quickly the shell starts on a loaded host).
         let slow_agy = fake_agy(
             dir.path(),
             "1.5.21",
-            &format!(
-                "touch '{}'; sleep 10; cat '{}'",
-                slow_ready.display(),
-                json_path.display()
-            ),
+            &format!("sleep 30; cat '{}'", json_path.display()),
         );
-        // Warm the version cache first so the tight budget tests the usage invocation cleanly.
-        let _ = cli_version(&slow_agy, &env, None, Duration::from_secs(10)).await;
+        let ver = cli_version(&slow_agy, &env, None, Duration::from_secs(10)).await;
+        assert!(
+            matches!(ver, Ok(Some(_))),
+            "expected warmed --version check to succeed, got {ver:?}"
+        );
+        let started = std::time::Instant::now();
         let tight = run_usage_with(
             &slow_agy,
             &env,
             None,
-            Duration::from_millis(400),
-            Duration::from_secs(6),
+            Duration::from_secs(2),
+            Duration::from_secs(5),
         )
         .await;
         assert_eq!(tight, UsageRun::Failed);
+        assert!(started.elapsed() < Duration::from_secs(15), "not bounded");
     }
 }

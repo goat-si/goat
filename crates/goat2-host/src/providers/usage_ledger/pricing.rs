@@ -182,6 +182,7 @@ static MODEL_PRICING: &[ModelPricing] = &[
     },
     // Google Gemini / Antigravity
     standard_pricing("gemini-4-neon", UsageProvider::Gemini, 2.00, 0.20, 12.00),
+    standard_pricing("gemini-4-argon", UsageProvider::Gemini, 1.25, 0.125, 10.00),
     standard_pricing("gemini-4-carbon", UsageProvider::Gemini, 1.25, 0.125, 10.00),
     standard_pricing("gemini-4-hydrogen", UsageProvider::Gemini, 0.30, 0.03, 2.50),
     standard_pricing(
@@ -205,8 +206,20 @@ static MODEL_PRICING: &[ModelPricing] = &[
         0.125,
         10.00,
     ),
+    standard_pricing("gemini-3.8-flash", UsageProvider::Gemini, 0.50, 0.05, 3.00),
+    standard_pricing("gemini-3.7-flash", UsageProvider::Gemini, 0.50, 0.05, 3.00),
+    standard_pricing("gemini-3.6-flash", UsageProvider::Gemini, 0.50, 0.05, 3.00),
+    standard_pricing("gemini-3.5-flash", UsageProvider::Gemini, 0.50, 0.05, 3.00),
+    standard_pricing("gemini-3.1-pro", UsageProvider::Gemini, 2.00, 0.20, 12.00),
     standard_pricing("gemini-3-pro", UsageProvider::Gemini, 2.00, 0.20, 12.00),
     standard_pricing("gemini-3-flash", UsageProvider::Gemini, 0.50, 0.05, 3.00),
+    standard_pricing(
+        "gemini-3-flash-preview",
+        UsageProvider::Gemini,
+        0.50,
+        0.05,
+        3.00,
+    ),
     standard_pricing("gemini-2.5-pro", UsageProvider::Gemini, 1.25, 0.125, 10.00),
     standard_pricing("gemini-2.5-flash", UsageProvider::Gemini, 0.30, 0.03, 2.50),
     standard_pricing(
@@ -480,6 +493,13 @@ pub fn lookup_pricing(model: &str) -> Option<&'static ModelPricing> {
 
     if let Some(alias) = canonical_display_alias(&normalized)
         && let Some(found) = lookup_exact(alias)
+    {
+        return Some(found);
+    }
+
+    let agy_rate = super::antigravity_proto::antigravity_rate_model(&normalized);
+    if agy_rate != normalized
+        && let Some(found) = lookup_exact(&agy_rate)
     {
         return Some(found);
     }

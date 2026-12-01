@@ -387,8 +387,8 @@ pub struct CurlPricingFetcher;
 impl PricingFetcher for CurlPricingFetcher {
     fn fetch(&self, url: &str) -> Result<String, String> {
         let trimmed = url.trim();
-        if !trimmed.starts_with("https://") && !trimmed.starts_with("http://") {
-            return Err("pricing URL must start with http:// or https://".to_owned());
+        if !trimmed.starts_with("https://") {
+            return Err("pricing URL must start with https://".to_owned());
         }
         let output = std::process::Command::new("curl")
             .args([
@@ -562,11 +562,22 @@ impl PricingCatalog {
             return None;
         }
         let normalized = normalize_model_slug(&exact_lower);
+        let agy_rate = super::antigravity_proto::antigravity_rate_model(&normalized);
 
         if let Some(found) = lookup_in_map(&self.overrides, &exact_lower, &normalized) {
             return Some(found.clone());
         }
+        if agy_rate != normalized
+            && let Some(found) = lookup_in_map(&self.overrides, &agy_rate, &agy_rate)
+        {
+            return Some(found.clone());
+        }
         if let Some(found) = lookup_in_map(&self.cached, &exact_lower, &normalized) {
+            return Some(found.clone());
+        }
+        if agy_rate != normalized
+            && let Some(found) = lookup_in_map(&self.cached, &agy_rate, &agy_rate)
+        {
             return Some(found.clone());
         }
         lookup_pricing(model).map(CatalogModelPricing::from)

@@ -289,20 +289,28 @@ pub async fn probe_instance_with(
     let factory = instance_factory(factory, target)?;
     if factory.flavor().driver() == "antigravity" {
         let config = factory.probe_config().clone();
-        return Ok(antigravity::check_antigravity_provider_with(
-            &factory, &config, options,
-        ));
+        let options = options.clone();
+        return tokio::task::spawn_blocking(move || {
+            antigravity::check_antigravity_provider_with(&factory, &config, &options)
+        })
+        .await
+        .map_err(|join_err| {
+            goat2_engine_api::EngineError::Unavailable(format!(
+                "Antigravity provider check task failed: {join_err}"
+            ))
+        });
     }
     Ok(probe_provider(&factory).await)
 }
 
-/// Safe envelope for `probe_instance_full` (leaves >= 6 s margin under host `PROBE_DEADLINE = 42s`).
-pub const PROBE_FULL_ENVELOPE: std::time::Duration = std::time::Duration::from_secs(36);
+/// Safe envelope for `probe_instance_full` (leaves >= 6 s margin under host `PROBE_DEADLINE = 44s`).
+pub const PROBE_FULL_ENVELOPE: std::time::Duration = std::time::Duration::from_secs(38);
 /// Minimum remaining budget to attempt an optional usage fetch.
 const MIN_USAGE_BUDGET: std::time::Duration = std::time::Duration::from_secs(1);
 /// Maximum optional usage budget per provider.
-/// `agy -p /usage` can take 14-20 s under macOS load; its `--print-timeout` is 25 s.
-pub const ANTIGRAVITY_MAX_USAGE_BUDGET: std::time::Duration = std::time::Duration::from_secs(28);
+/// `agy -p /usage` can take 14-20 s under macOS load; its `--print-timeout` is 25 s, plus up to 5 s
+/// for a cold `--version` check.
+pub const ANTIGRAVITY_MAX_USAGE_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
 const GROK_MAX_USAGE_BUDGET: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// `EngineFactory::probe_instance_full`: [probe_instance_with] plus provider-specific usage
@@ -323,7 +331,7 @@ pub async fn probe_instance_full(
                 let factory_for_probe = factory.clone();
                 let config_for_probe = config.clone();
                 let options_for_probe = options.clone();
-                tokio::task::spawn_blocking(move || {
+                match tokio::task::spawn_blocking(move || {
                     antigravity::check_antigravity_provider_with(
                         &factory_for_probe,
                         &config_for_probe,
@@ -331,9 +339,14 @@ pub async fn probe_instance_full(
                     )
                 })
                 .await
-                .unwrap_or_else(|_| {
-                    antigravity::check_antigravity_provider_with(&factory, &config, options)
-                })
+                {
+                    Ok(probe) => probe,
+                    Err(join_err) => {
+                        return Err(goat2_engine_api::EngineError::Unavailable(format!(
+                            "Antigravity provider check task failed: {join_err}"
+                        )));
+                    }
+                }
             };
             let remaining = PROBE_FULL_ENVELOPE.saturating_sub(started.elapsed());
             let usage = if remaining < MIN_USAGE_BUDGET {

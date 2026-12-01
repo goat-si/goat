@@ -51,8 +51,8 @@ pub use pricing::{
     lookup_pricing, normalize_model_slug, parse_litellm_catalog, sanitize_reported_cost,
 };
 pub use service::{
-    DEFAULT_REFRESH_INTERVAL, MAX_WIRE_SESSIONS, UsageLedgerService, empty_wire_snapshot,
-    to_wire_snapshot,
+    DEFAULT_REFRESH_INTERVAL, MAX_WIRE_SESSIONS, UsageLedgerService, empty_wire_bucket,
+    empty_wire_snapshot, to_wire_snapshot,
 };
 pub use types::{
     DailyUsageRow, ModelUsageRow, ProviderUsageRow, ScanStats, SessionUsageRow, TokenCounts,

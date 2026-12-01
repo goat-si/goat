@@ -306,7 +306,7 @@ pub fn empty_wire_snapshot() -> WireSnapshot {
     }
 }
 
-fn empty_wire_bucket(window: WireWindow) -> WireBucket {
+pub fn empty_wire_bucket(window: WireWindow) -> WireBucket {
     WireBucket {
         window,
         totals: WireAggregate {

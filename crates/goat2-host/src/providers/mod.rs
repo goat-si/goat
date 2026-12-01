@@ -31,7 +31,7 @@ const FILE: &str = "provider-instances.json";
 /// Folder under the data dir that holds each non-default instance's private home.
 const HOMES: &str = "provider-homes";
 /// Upper bound on one driver's probe; a slower probe is reported as timed out.
-pub(crate) const PROBE_DEADLINE: Duration = Duration::from_secs(42);
+pub(crate) const PROBE_DEADLINE: Duration = Duration::from_secs(44);
 /// How long before a refresh's deadline it stops waiting for probes (at most a tenth of the time
 /// left), for the marking, publishing and the connection's flush that follow.
 const ANSWER_MARGIN: Duration = Duration::from_millis(500);

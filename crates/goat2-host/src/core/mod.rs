@@ -1377,6 +1377,7 @@ impl Host {
         self.inner.usage_ledger.start_background();
         self.inner.scheduled_tasks.start_background(self);
         self.spawn_memory_sync_trigger_loop();
+        self.spawn_stray_scan_loop();
         let host = self.clone();
         let cleanup = tokio::spawn(async move {
             crate::worktree::wiring::cleanup_orphan_forks(&host).await;
@@ -1408,6 +1409,23 @@ impl Host {
 
     pub fn diagnostics(&self) -> Option<&crate::diagnostics::HostDiagnostics> {
         self.inner.diagnostics.as_ref()
+    }
+
+    fn spawn_stray_scan_loop(&self) {
+        let Some(diag) = self.inner.diagnostics.clone() else {
+            return;
+        };
+        let task = tokio::spawn(async move {
+            const STRAY_SCAN_INTERVAL: Duration = Duration::from_secs(5 * 60);
+            let mut interval = tokio::time::interval(STRAY_SCAN_INTERVAL);
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                interval.tick().await;
+                let monitor = diag.strays().clone();
+                let _ = tokio::task::spawn_blocking(move || monitor.scan()).await;
+            }
+        });
+        self.track(&task);
     }
 
     fn spawn_memory_sync_trigger_loop(&self) {

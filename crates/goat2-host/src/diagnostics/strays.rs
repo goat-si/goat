@@ -102,6 +102,7 @@ pub enum StrayCleanupOutcome {
     StoppedTerm,
     StoppedKill,
     AlreadyExited,
+    DryRun,
     SkippedIdentityChanged,
     SkippedProtected,
     Failed,
@@ -113,6 +114,7 @@ impl StrayCleanupOutcome {
             Self::StoppedTerm => "stopped_term",
             Self::StoppedKill => "stopped_kill",
             Self::AlreadyExited => "already_exited",
+            Self::DryRun => "dry_run",
             Self::SkippedIdentityChanged => "skipped_identity_changed",
             Self::SkippedProtected => "skipped_protected",
             Self::Failed => "failed",
@@ -708,7 +710,9 @@ impl StrayProcessMonitor {
                 continue;
             };
             let base_path = Path::new(&base_dir);
-            let home_exists = base_path.exists();
+            // Fail closed on EACCES / IO errors: treat an unreadable home as present so a live
+            // server whose directory cannot be probed is never classified as `home_deleted`.
+            let home_exists = base_path.try_exists().unwrap_or(true);
             let resolved_home = if home_exists {
                 fs::canonicalize(base_path).unwrap_or_else(|_| base_path.to_path_buf())
             } else {
@@ -812,7 +816,7 @@ impl StrayProcessMonitor {
                     pid: stray.pid,
                     base_dir: stray.base_dir.clone(),
                     reason: stray.reason,
-                    outcome: StrayCleanupOutcome::SkippedProtected,
+                    outcome: StrayCleanupOutcome::DryRun,
                     message: Some("dry_run: would stop stray process".to_owned()),
                 }
             } else {
@@ -822,6 +826,7 @@ impl StrayProcessMonitor {
             match entry.outcome {
                 StrayCleanupOutcome::StoppedTerm | StrayCleanupOutcome::StoppedKill => stopped += 1,
                 StrayCleanupOutcome::AlreadyExited
+                | StrayCleanupOutcome::DryRun
                 | StrayCleanupOutcome::SkippedIdentityChanged
                 | StrayCleanupOutcome::SkippedProtected => skipped += 1,
                 StrayCleanupOutcome::Failed => failed += 1,

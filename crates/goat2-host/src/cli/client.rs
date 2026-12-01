@@ -1114,11 +1114,13 @@ async fn execute_usage(data_dir: &Path, window: UsageLedgerWindow, refresh: bool
     };
 
     let bucket = match window {
-        UsageLedgerWindow::Today => &snapshot.today,
-        UsageLedgerWindow::Week7d => &snapshot.week_7d,
-        UsageLedgerWindow::Month30d => &snapshot.month_30d,
-        UsageLedgerWindow::Quarter90d => snapshot.quarter_90d.as_ref().unwrap_or(&snapshot.all),
-        UsageLedgerWindow::All => &snapshot.all,
+        UsageLedgerWindow::Today => snapshot.today.clone(),
+        UsageLedgerWindow::Week7d => snapshot.week_7d.clone(),
+        UsageLedgerWindow::Month30d => snapshot.month_30d.clone(),
+        UsageLedgerWindow::Quarter90d => snapshot.quarter_90d.clone().unwrap_or_else(|| {
+            crate::providers::usage_ledger::empty_wire_bucket(UsageLedgerWindow::Quarter90d)
+        }),
+        UsageLedgerWindow::All => snapshot.all.clone(),
     };
 
     let mut payload = json!({
