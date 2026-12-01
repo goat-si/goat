@@ -30,6 +30,7 @@ pub mod prepare;
 pub mod redact;
 pub mod remove;
 pub mod setup_script;
+pub mod snapshot;
 pub mod space;
 pub mod wiring;
 
