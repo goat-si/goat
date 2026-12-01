@@ -1648,6 +1648,13 @@
         }
       ]
     },
+    "SearchQuery": {
+      "description": "After trimming, Rust enforces 2–200 UTF-16 code units; JSON Schema counts Unicode code points and cannot express that bound exactly.",
+      "maxLength": 200,
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": "string"
+    },
     "SecretReference": {
       "description": "v1 `SecretReference`: a pointer into a password manager (stage 2), e.g. a 1Password `op://` path.\nReading applies v1's checks (provider slug of at most 64, one-line reference of at most 1024\nUTF-16 units, both trimmed and non-blank); read errors and `Debug` never show the reference.",
       "properties": {
@@ -4800,7 +4807,7 @@
       "type": "object"
     },
     {
-      "description": "Search thread titles and finished messages (P5-S; v1 `orchestration.searchThreads`,\nthreadSearch.ts:15-53 @ 916b5ccc1b2). Answer: `command_result` with `searchThreads`,\na read outside the command lock: its `clientRequestId` is reserved with its arguments\n(another command or other arguments under it: `idempotency_conflict`), an identical repeat\nsearches again and nothing is replayed. `query` is\ntrimmed: under 2 or over 200 characters is `invalid_request`; a host without a search index\nanswers `not_available`. Every option is absent-only (null invalid).",
+      "description": "Search thread titles and finished messages (P5-S; v1 `orchestration.searchThreads`,\nthreadSearch.ts:15-53 @ 916b5ccc1b2). Answer: `command_result` with `searchThreads`,\na read outside the command lock: its `clientRequestId` is reserved with its arguments\n(another command or other arguments under it: `idempotency_conflict`), an identical repeat\nsearches again and nothing is replayed. The bounds are the frame's own (a bad frame\notherwise): `query` trimmed to 2..=200 UTF-16 units (MCP `thread.search`'s `SearchQuery`),\n`limit` 1..=50, at most 200 `projectIds`, every option absent-only (null invalid). A host\nwithout a search index answers `not_available`; more than 2 running and 8 waiting searches on\none connection answer `search_busy` (resource_exhausted, retryable).",
       "properties": {
         "clientRequestId": {
           "maxLength": 256,
@@ -4834,9 +4841,8 @@
           "type": "array"
         },
         "query": {
-          "maxLength": 200,
-          "minLength": 2,
-          "type": "string"
+          "$ref": "#/$defs/SearchQuery",
+          "description": "Trimmed, then 2..=200 UTF-16 units (the MCP `thread.search` query type)."
         },
         "reqId": {
           "maxLength": 256,

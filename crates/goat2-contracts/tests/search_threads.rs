@@ -1,0 +1,105 @@
+//! search_threads (P5-S): the frame's and the answer's bounds, refused by serde and the schema
+//! alike (lane C review P2s), and a worst-case answer far under the host frame cap.
+
+use goat2_contracts::limits::HOST_FRAME_MAX_BYTES;
+use goat2_contracts::{ClientFrame, HostFrame};
+use serde_json::{Value, json};
+
+fn frame(extra: Value) -> Value {
+    let mut f = json!({"type":"search_threads","reqId":"r","clientRequestId":"k","query":"plover"});
+    for (k, v) in extra.as_object().unwrap() {
+        f[k] = v.clone();
+    }
+    f
+}
+
+fn hit(title: &str, snippet: &str) -> Value {
+    json!({"threadId":"t","title":title,"status":"idle","updatedAt":"2026-12-01T00:00:00Z",
+        "archived":false,"source":"assistant","snippet":snippet})
+}
+
+fn answer(matches: Vec<Value>) -> Value {
+    json!({"type":"command_result","reqId":"r","ok":true,"value":{"searchThreads":{
+        "matches":matches,"total":1,"hasMore":false,"nextOffset":null,"truncated":false,
+        "indexComplete":true}}})
+}
+
+#[test]
+fn bad_search_frames_and_answers_are_refused_by_serde_and_schema() {
+    let client =
+        jsonschema::validator_for(&goat2_contracts::codegen::schema_value::<ClientFrame>())
+            .unwrap();
+    let host =
+        jsonschema::validator_for(&goat2_contracts::codegen::schema_value::<HostFrame>()).unwrap();
+    let ids: Vec<String> = (0..201).map(|n| format!("p{n}")).collect();
+    for bad in [
+        frame(json!({"limit": null})),
+        frame(json!({"projectIds": null})),
+        frame(json!({"includeArchived": null})),
+        frame(json!({"titlesOnly": null})),
+        frame(json!({"offset": null})),
+        frame(json!({"query": ""})),
+        frame(json!({"query": "   "})),
+        frame(json!({"query": "x".repeat(201)})),
+        frame(json!({"projectIds": ids})),
+        frame(json!({"limit": 0})),
+        frame(json!({"limit": 51})),
+    ] {
+        assert!(!client.is_valid(&bad), "schema accepted {bad}");
+        assert!(
+            serde_json::from_value::<ClientFrame>(bad.clone()).is_err(),
+            "serde accepted {bad}"
+        );
+    }
+    // The documented residual, shared with MCP thread.search (SearchQuery): the schema cannot say
+    // "2 UTF-16 units after trimming", so one character passes it while serde refuses it.
+    let one = frame(json!({"query": "a"}));
+    assert!(client.is_valid(&one));
+    assert!(serde_json::from_value::<ClientFrame>(one).is_err());
+    // The bounds themselves pass both.
+    let ids: Vec<String> = (0..200).map(|n| format!("p{n}")).collect();
+    for good in [
+        frame(json!({"query": "ab", "limit": 1})),
+        frame(json!({"query": "x".repeat(200), "limit": 50, "projectIds": ids})),
+    ] {
+        assert!(client.is_valid(&good), "schema refused {good}");
+        assert!(
+            serde_json::from_value::<ClientFrame>(good.clone()).is_ok(),
+            "serde refused {good}"
+        );
+    }
+    let ok = hit("t", "s");
+    for bad in [
+        answer(vec![ok.clone(); 51]),
+        answer(vec![hit(&"x".repeat(201), "s")]),
+        answer(vec![hit("t", &"x".repeat(241))]),
+    ] {
+        assert!(
+            !host.is_valid(&bad),
+            "schema accepted an answer out of bounds"
+        );
+        assert!(
+            serde_json::from_value::<HostFrame>(bad).is_err(),
+            "serde accepted an answer out of bounds"
+        );
+    }
+    let edge = answer(vec![hit(&"x".repeat(200), &"x".repeat(240)); 50]);
+    assert!(host.is_valid(&edge));
+    assert!(serde_json::from_value::<HostFrame>(edge).is_ok());
+}
+
+#[test]
+fn a_worst_case_search_answer_stays_far_under_the_host_frame_cap() {
+    // 50 hits; each title 200 four-byte characters, snippet 120 astral characters (240 UTF-16
+    // units), and ids, times and project at sizes far past what the host writes.
+    let long = "😀".repeat(200);
+    let snippet = "😀".repeat(120);
+    let id = "i".repeat(256);
+    let one = json!({"threadId":id,"projectId":id,"title":long,"status":"needs_you",
+        "updatedAt":"2026-12-01T00:00:00.123456789Z","archived":true,"source":"assistant",
+        "snippet":snippet,"messageId":id,"messageCreatedAt":"2026-12-01T00:00:00.123456789Z",
+        "runId":id});
+    let frame: HostFrame = serde_json::from_value(answer(vec![one; 50])).unwrap();
+    let bytes = serde_json::to_vec(&frame).unwrap().len();
+    assert!(bytes < HOST_FRAME_MAX_BYTES / 64, "{bytes} bytes");
+}

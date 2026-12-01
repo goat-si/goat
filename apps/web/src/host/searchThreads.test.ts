@@ -46,6 +46,13 @@ describe("HostClient.searchThreads (search_threads, P5-S)", () => {
     const other = await client.command({ type: "search_threads", query: "something else" }, "same-key");
     expect(other).toMatchObject({ ok: false, error: { reason: "idempotency_conflict" } });
   });
+  it("sends only the frame's own fields", async () => {
+    const { client, fake } = await setup();
+    await client.searchThreads({ query: "plover", limit: 3, projectId: "p1" } as unknown as Parameters<HostClient["searchThreads"]>[0]);
+    const sent = fake.received.filter((f) => (f as { type?: string }).type === "search_threads");
+    expect(sent).toHaveLength(1);
+    expect(Object.keys(sent[0]!).sort()).toEqual(["clientRequestId", "limit", "query", "reqId", "type"]);
+  });
   it("matches the contract fixtures", () => {
     expect(client_frame__search_threads.type).toBe("search_threads");
     expect(host_frame__command_result_search_threads.value.searchThreads.matches[0]!.runId).toBe("run-1");

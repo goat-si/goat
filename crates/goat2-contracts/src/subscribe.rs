@@ -1722,9 +1722,11 @@ pub enum ClientFrame {
     /// threadSearch.ts:15-53 @ 916b5ccc1b2). Answer: `command_result` with `searchThreads`,
     /// a read outside the command lock: its `clientRequestId` is reserved with its arguments
     /// (another command or other arguments under it: `idempotency_conflict`), an identical repeat
-    /// searches again and nothing is replayed. `query` is
-    /// trimmed: under 2 or over 200 characters is `invalid_request`; a host without a search index
-    /// answers `not_available`. Every option is absent-only (null invalid).
+    /// searches again and nothing is replayed. The bounds are the frame's own (a bad frame
+    /// otherwise): `query` trimmed to 2..=200 UTF-16 units (MCP `thread.search`'s `SearchQuery`),
+    /// `limit` 1..=50, at most 200 `projectIds`, every option absent-only (null invalid). A host
+    /// without a search index answers `not_available`; more than 2 running and 8 waiting searches on
+    /// one connection answer `search_busy` (resource_exhausted, retryable).
     SearchThreads {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
@@ -1732,13 +1734,13 @@ pub enum ClientFrame {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
-        #[schemars(length(min = 2, max = 200))]
-        query: String,
+        /// Trimmed, then 2..=200 UTF-16 units (the MCP `thread.search` query type).
+        query: crate::SearchQuery,
         /// Only threads in these projects (v1 `projectIds`); absent searches every project.
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
-            deserialize_with = "crate::serde_util::present_nonnull"
+            deserialize_with = "crate::thread_search::search_project_ids"
         )]
         #[ts(optional)]
         #[schemars(with = "Vec<String>", length(max = 200))]
@@ -1765,7 +1767,7 @@ pub enum ClientFrame {
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
-            deserialize_with = "crate::serde_util::present_nonnull"
+            deserialize_with = "crate::thread_search::search_limit"
         )]
         #[ts(optional)]
         #[schemars(with = "u32", range(min = 1, max = 50))]

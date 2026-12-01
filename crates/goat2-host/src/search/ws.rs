@@ -2,23 +2,22 @@
 //! workspace file reads are. Its `clientRequestId` is reserved with its arguments
 //! ([WsHost::reserve_read]): another command or other arguments under the key are an
 //! `idempotency_conflict`, an identical repeat searches again (nothing is replayed). The index is
-//! read on a blocking thread.
-
-use goat2_contracts::{
-    ClientFrame, CommandValue, HostFrame, ProjectId, RunId, THREAD_SEARCH_LIMIT_MAX,
-    THREAD_SEARCH_PROJECT_IDS_MAX, THREAD_SEARCH_QUERY_MAX_CHARS, ThreadSearchHit,
-    ThreadSearchProgress, ThreadSearchResults,
-};
+//! read on a blocking thread. The frame's bounds (query, limit, projectIds) are serde's.
 
 use std::sync::Arc;
 
+use goat2_contracts::limits::CARD_TITLE_MAX_CHARS;
+use goat2_contracts::{
+    ClientFrame, CommandValue, HostFrame, ProjectId, RunId, SearchSnippet, THREAD_SEARCH_LIMIT_MAX,
+    ThreadSearchHit, ThreadSearchProgress, ThreadSearchResults,
+};
 use serde_json::Value;
 
 use super::{SearchIndex, SearchMatch, SearchRequest, SearchResults, run_search};
-use crate::api::{CommandError, Reason, WsHost, command_error};
+use crate::api::{Reason, WsHost, command_error};
 
-/// v1 `OrchestrationSearchThreadsInput.query`: at least 2 characters once trimmed.
-const QUERY_MIN_CHARS: usize = 2;
+/// v1 `buildSearchSnippet` length (SearchSnippet), in UTF-16 units.
+const SNIPPET_MAX_UTF16: usize = 240;
 
 /// A `search_threads` frame taken apart.
 pub struct Taken {
@@ -26,7 +25,7 @@ pub struct Taken {
     /// The key and the arguments it is reserved with (the frame without `reqId`).
     key: String,
     args: Value,
-    pub request: Result<SearchRequest, CommandError>,
+    pub request: SearchRequest,
 }
 
 /// The frame's request, or the frame back when it is not `search_threads`.
@@ -54,7 +53,7 @@ pub fn take_frame(frame: ClientFrame) -> Result<Taken, ClientFrame> {
             key: client_request_id,
             args,
             request: request(
-                query,
+                query.0,
                 project_ids,
                 include_archived,
                 titles_only,
@@ -66,6 +65,25 @@ pub fn take_frame(frame: ClientFrame) -> Result<Taken, ClientFrame> {
     }
 }
 
+fn request(
+    query: String,
+    project_ids: Option<Vec<ProjectId>>,
+    include_archived: Option<bool>,
+    titles_only: Option<bool>,
+    limit: Option<u32>,
+    offset: Option<u32>,
+) -> SearchRequest {
+    SearchRequest {
+        query,
+        project_ids,
+        include_archived: include_archived == Some(true),
+        titles_only: titles_only == Some(true),
+        limit: limit.unwrap_or(THREAD_SEARCH_LIMIT_MAX) as usize,
+        offset: offset.unwrap_or(0) as usize,
+        ..SearchRequest::default()
+    }
+}
+
 /// Reserve the frame's key, then search: the `command_result` for one `search_threads` frame.
 pub async fn serve(host: &dyn WsHost, taken: Taken) -> HostFrame {
     if let Err(error) = host.reserve_read(&taken.key, taken.args).await {
@@ -74,62 +92,12 @@ pub async fn serve(host: &dyn WsHost, taken: Taken) -> HostFrame {
     reply(host.search_index(), taken.req_id, taken.request).await
 }
 
-#[allow(clippy::result_large_err)] // the contracts CommandError, as core/commands.rs change()
-fn request(
-    query: String,
-    project_ids: Option<Vec<ProjectId>>,
-    include_archived: Option<bool>,
-    titles_only: Option<bool>,
-    limit: Option<u32>,
-    offset: Option<u32>,
-) -> Result<SearchRequest, CommandError> {
-    let query = query.trim().to_owned();
-    let chars = query.chars().count();
-    if !(QUERY_MIN_CHARS..=THREAD_SEARCH_QUERY_MAX_CHARS).contains(&chars) {
-        return Err(command_error(
-            Reason::InvalidRequest,
-            format!(
-                "query must be {QUERY_MIN_CHARS} to {THREAD_SEARCH_QUERY_MAX_CHARS} characters"
-            ),
-        ));
-    }
-    if project_ids
-        .as_ref()
-        .is_some_and(|ids| ids.len() > THREAD_SEARCH_PROJECT_IDS_MAX)
-    {
-        return Err(command_error(
-            Reason::InvalidRequest,
-            format!("at most {THREAD_SEARCH_PROJECT_IDS_MAX} projectIds"),
-        ));
-    }
-    let limit = limit.unwrap_or(THREAD_SEARCH_LIMIT_MAX);
-    if !(1..=THREAD_SEARCH_LIMIT_MAX).contains(&limit) {
-        return Err(command_error(
-            Reason::InvalidRequest,
-            format!("limit must be 1 to {THREAD_SEARCH_LIMIT_MAX}"),
-        ));
-    }
-    Ok(SearchRequest {
-        query,
-        project_ids,
-        include_archived: include_archived == Some(true),
-        titles_only: titles_only == Some(true),
-        limit: limit as usize,
-        offset: offset.unwrap_or(0) as usize,
-        ..SearchRequest::default()
-    })
-}
-
-/// The `command_result` for one `search_threads` frame.
+/// Search `index` (None: this host serves no search) and answer.
 pub async fn reply(
     index: Option<Arc<SearchIndex>>,
     req_id: String,
-    request: Result<SearchRequest, CommandError>,
+    request: SearchRequest,
 ) -> HostFrame {
-    let request = match request {
-        Ok(request) => request,
-        Err(error) => return HostFrame::command_err(req_id, error),
-    };
     let Some(index) = index else {
         return HostFrame::command_err(
             req_id,
@@ -137,10 +105,14 @@ pub async fn reply(
         );
     };
     match run_search(index, request).await {
-        Err(error) => HostFrame::command_err(
-            req_id,
-            command_error(Reason::Internal, format!("thread search failed: {error}")),
-        ),
+        Err(error) => {
+            // The detail (SQLite or store text) stays in the host log, never on the wire.
+            tracing::warn!(%error, "search_threads failed");
+            HostFrame::command_err(
+                req_id,
+                command_error(Reason::Internal, "thread search failed"),
+            )
+        }
         Ok(results) => HostFrame::command_ok(
             req_id,
             CommandValue {
@@ -151,13 +123,91 @@ pub async fn reply(
     }
 }
 
+/// Thread searches running at once on one connection; later ones wait for a slot, so a UI
+/// searching on every keystroke cannot pile up index reads.
+pub const SEARCHES_IN_FLIGHT: usize = 2;
+/// Searches that may wait for a slot on one connection; past that a search answers
+/// `search_busy` (resource_exhausted, retryable) at once (lane C review P2).
+pub const SEARCHES_WAITING: usize = 8;
+
+/// One connection's search admission: at most [SEARCHES_IN_FLIGHT] running and
+/// [SEARCHES_WAITING] waiting.
+#[derive(Clone)]
+pub struct Gate {
+    slots: Arc<tokio::sync::Semaphore>,
+    pending: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Default for Gate {
+    fn default() -> Self {
+        Self {
+            slots: Arc::new(tokio::sync::Semaphore::new(SEARCHES_IN_FLIGHT)),
+            pending: Arc::default(),
+        }
+    }
+}
+
+/// A search let in: counts as pending until dropped.
+pub struct Admitted {
+    slots: Arc<tokio::sync::Semaphore>,
+    pending: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Drop for Admitted {
+    fn drop(&mut self) {
+        self.pending
+            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl Admitted {
+    /// Wait for a running slot.
+    pub async fn slot(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        self.slots.clone().acquire_owned().await.ok()
+    }
+}
+
+impl Gate {
+    /// Let a search in, or None when the connection has as many running and waiting as it may.
+    pub fn admit(&self) -> Option<Admitted> {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.pending
+            .fetch_update(SeqCst, SeqCst, |n| {
+                (n < SEARCHES_IN_FLIGHT + SEARCHES_WAITING).then_some(n + 1)
+            })
+            .ok()?;
+        Some(Admitted {
+            slots: self.slots.clone(),
+            pending: self.pending.clone(),
+        })
+    }
+}
+
+/// The answer to a search the connection's [Gate] refused.
+pub fn busy(req_id: String) -> HostFrame {
+    HostFrame::command_err(
+        req_id,
+        command_error(
+            Reason::SearchBusy,
+            "too many thread searches on this connection; try again",
+        ),
+    )
+}
+
 fn count(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 
+/// The answer, within its own bounds: at most [THREAD_SEARCH_LIMIT_MAX] hits, titles of at most
+/// [CARD_TITLE_MAX_CHARS] characters, snippets of at most 240 UTF-16 units.
 pub(crate) fn results_wire(results: SearchResults) -> ThreadSearchResults {
     ThreadSearchResults {
-        matches: results.matches.into_iter().map(hit_wire).collect(),
+        matches: results
+            .matches
+            .into_iter()
+            .take(THREAD_SEARCH_LIMIT_MAX as usize)
+            .map(hit_wire)
+            .collect(),
         total: count(results.total),
         has_more: results.next_offset.is_some(),
         next_offset: results.next_offset.map(count),
@@ -170,18 +220,70 @@ pub(crate) fn results_wire(results: SearchResults) -> ThreadSearchResults {
     }
 }
 
+/// The longest prefix of `text` within `max` UTF-16 units (a whole character at the end).
+fn clamp_utf16(text: String, max: usize) -> String {
+    let mut used = 0;
+    for (at, c) in text.char_indices() {
+        used += c.len_utf16();
+        if used > max {
+            return text[..at].to_owned();
+        }
+    }
+    text
+}
+
 fn hit_wire(m: SearchMatch) -> ThreadSearchHit {
     ThreadSearchHit {
         thread_id: m.thread_id,
         project_id: m.project_id,
-        title: m.title,
+        title: m.title.chars().take(CARD_TITLE_MAX_CHARS).collect(),
         status: m.status,
         updated_at: m.updated_at,
         archived: m.archived,
         source: m.source,
-        snippet: m.snippet,
+        snippet: SearchSnippet(clamp_utf16(m.snippet, SNIPPET_MAX_UTF16)),
         message_id: m.message_id,
         message_created_at: m.message_created_at,
         run_id: m.run_id.map(|run| RunId::from(run.as_str())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_snippet_is_cut_to_240_utf16_units_at_a_whole_character() {
+        // 239 units, then a character of two units: it does not fit and is left out whole.
+        let text = format!("{}😀", "a".repeat(239));
+        assert_eq!(clamp_utf16(text, SNIPPET_MAX_UTF16), "a".repeat(239));
+        assert_eq!(
+            clamp_utf16("😀".repeat(120), SNIPPET_MAX_UTF16),
+            "😀".repeat(120)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_connection_runs_two_searches_lets_eight_wait_and_refuses_the_next() {
+        let gate = Gate::default();
+        let admitted: Vec<Admitted> = (0..SEARCHES_IN_FLIGHT + SEARCHES_WAITING)
+            .map(|_| gate.admit().expect("within the bound"))
+            .collect();
+        assert!(
+            gate.admit().is_none(),
+            "an eleventh search waits for nothing"
+        );
+        let first = admitted[0].slot().await.unwrap();
+        let second = admitted[1].slot().await.unwrap();
+        // Both running slots are taken: a third search waits.
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), admitted[2].slot())
+                .await
+                .is_err()
+        );
+        drop((first, second));
+        let mut admitted = admitted;
+        admitted.pop();
+        assert!(gate.admit().is_some(), "a finished search makes room");
     }
 }

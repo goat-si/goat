@@ -1111,7 +1111,18 @@ export class HostClient {
    * newest first, one hit per thread. Every call reads the index again. The palette's resolveHostThreadSearcher calls it
    * with an AbortSignal: an aborted search resolves with its result ignored (the host answers every search). */
   async searchThreads(input: Omit<CommandBody<"search_threads">, "type">, _signal?: AbortSignal): Promise<SearchThreadsAnswer> {
-    const result = await this.command({ type: "search_threads", ...input });
+    // The frame is built from its named fields only: a caller's other keys (the palette's singular projectId) never
+    // ride along to the host, which ignores what it does not know (lane G).
+    const { query, projectIds, includeArchived, titlesOnly, limit, offset } = input;
+    const result = await this.command({
+      type: "search_threads",
+      query,
+      ...(projectIds !== undefined ? { projectIds } : {}),
+      ...(includeArchived !== undefined ? { includeArchived } : {}),
+      ...(titlesOnly !== undefined ? { titlesOnly } : {}),
+      ...(limit !== undefined ? { limit } : {}),
+      ...(offset !== undefined ? { offset } : {}),
+    });
     if (result.ok && result.value?.searchThreads) return { ok: true, value: result.value.searchThreads };
     return { ok: false, error: result.error ?? { code: "internal", reason: "internal", message: "The host answered search_threads without results.", retryable: false } };
   }

@@ -51,6 +51,7 @@ import type { ScreenTabNavPhase } from "./ScreenTabNavPhase.ts";
 import type { ScreenTabOutcome } from "./ScreenTabOutcome.ts";
 import type { ScreenTabRef } from "./ScreenTabRef.ts";
 import type { ScreenTabReset } from "./ScreenTabReset.ts";
+import type { SearchQuery } from "./SearchQuery.ts";
 import type { SecretRequestAnswer } from "./SecretRequestAnswer.ts";
 import type { SnoozePresetInput } from "./SnoozePresetInput.ts";
 import type { StartMode } from "./StartMode.ts";
@@ -260,7 +261,11 @@ limit?: number, } | { "type": "git_status", reqId: string, clientRequestId: stri
  * When true, also consult the linked/open PR for the current branch (default false: zero
  * forge I/O on passive status reads).
  */
-includePr?: boolean, } | { "type": "git_run_action", reqId: string, clientRequestId: string, cwd: string, action: GitStackedAction, commitMessage?: string, featureBranch?: boolean, branchName?: string, filePaths?: Array<string>, prTitle?: string, prBody?: string, prBaseBranch?: string, prDraft?: boolean, threadId?: ThreadId, } | { "type": "forge_providers", reqId: string, clientRequestId: string, cwd?: string, } | { "type": "pull_request_get", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, includeDetail?: boolean, refresh?: boolean, } | { "type": "thread_pull_request", reqId: string, clientRequestId: string, threadId: ThreadId, refresh?: boolean, } | { "type": "subscribe_pull_request", subId: string, cwd: string, pullRequest: PullRequestRef, threadId?: ThreadId, } | { "type": "search_threads", reqId: string, clientRequestId: string, query: string,
+includePr?: boolean, } | { "type": "git_run_action", reqId: string, clientRequestId: string, cwd: string, action: GitStackedAction, commitMessage?: string, featureBranch?: boolean, branchName?: string, filePaths?: Array<string>, prTitle?: string, prBody?: string, prBaseBranch?: string, prDraft?: boolean, threadId?: ThreadId, } | { "type": "forge_providers", reqId: string, clientRequestId: string, cwd?: string, } | { "type": "pull_request_get", reqId: string, clientRequestId: string, cwd: string, pullRequest: PullRequestRef, includeDetail?: boolean, refresh?: boolean, } | { "type": "thread_pull_request", reqId: string, clientRequestId: string, threadId: ThreadId, refresh?: boolean, } | { "type": "subscribe_pull_request", subId: string, cwd: string, pullRequest: PullRequestRef, threadId?: ThreadId, } | { "type": "search_threads", reqId: string, clientRequestId: string,
+/**
+ * Trimmed, then 2..=200 UTF-16 units (the MCP `thread.search` query type).
+ */
+query: SearchQuery,
 /**
  * Only threads in these projects (v1 `projectIds`); absent searches every project.
  */

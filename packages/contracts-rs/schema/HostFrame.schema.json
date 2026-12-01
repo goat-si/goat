@@ -9988,6 +9988,10 @@
       ],
       "type": "object"
     },
+    "SearchSnippet": {
+      "maxLength": 240,
+      "type": "string"
+    },
     "SecretDelivery": {
       "anyOf": [
         {
@@ -11812,8 +11816,8 @@
           "type": "string"
         },
         "snippet": {
-          "description": "At most 240 characters around the match (v1 `buildSearchSnippet`).",
-          "type": "string"
+          "$ref": "#/$defs/SearchSnippet",
+          "description": "At most 240 UTF-16 units around the match (v1 `buildSearchSnippet`)."
         },
         "source": {
           "$ref": "#/$defs/ThreadSearchSource",
@@ -11826,6 +11830,8 @@
           "$ref": "#/$defs/ThreadId"
         },
         "title": {
+          "description": "The card's title (at most [CARD_TITLE_MAX_CHARS] characters).",
+          "maxLength": 200,
           "type": "string"
         },
         "updatedAt": {
@@ -11892,6 +11898,7 @@
           "items": {
             "$ref": "#/$defs/ThreadSearchHit"
           },
+          "maxItems": 50,
           "type": "array"
         },
         "nextOffset": {

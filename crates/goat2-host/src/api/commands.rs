@@ -73,6 +73,8 @@ pub enum Reason {
     PhonesNotRevokedAtNode,
     /// This machine lists the most phones it can (8, R-D).
     PhonesFull,
+    /// Too many thread searches running or waiting on one connection (search_threads, P5-S).
+    SearchBusy,
     /// A phone pairing was answered already (R-D).
     AlreadyAnswered,
     /// No phone pairing of that id waits (R-D).
@@ -119,6 +121,7 @@ impl Reason {
             Self::PhonesNotSaved => "phones_not_saved",
             Self::PhonesNotRevokedAtNode => "phones_not_revoked_at_node",
             Self::PhonesFull => "phones_full",
+            Self::SearchBusy => "search_busy",
             Self::AlreadyAnswered => "already_answered",
             Self::PairingNotFound => "pairing_not_found",
             Self::InviteAlreadyCreated => "invite_already_created",
@@ -156,7 +159,9 @@ impl Reason {
             | Self::HandoffPending
             | Self::AlreadyAnswered
             | Self::InviteAlreadyCreated => AgentSurfaceErrorCode::Conflict,
-            Self::ChildBudget | Self::PhonesFull => AgentSurfaceErrorCode::ResourceExhausted,
+            Self::ChildBudget | Self::PhonesFull | Self::SearchBusy => {
+                AgentSurfaceErrorCode::ResourceExhausted
+            }
             Self::PayloadTooLarge | Self::InvalidRequest => AgentSurfaceErrorCode::InvalidRequest,
             Self::NotAvailable => AgentSurfaceErrorCode::Unavailable,
             Self::PhonesNotRevokedAtNode => AgentSurfaceErrorCode::Unavailable,
@@ -170,7 +175,10 @@ impl Reason {
 
     /// True only when repeating cannot duplicate an effect and may succeed later.
     pub fn retryable(self) -> bool {
-        matches!(self, Self::ChildBudget | Self::PhonesNotRevokedAtNode)
+        matches!(
+            self,
+            Self::ChildBudget | Self::PhonesNotRevokedAtNode | Self::SearchBusy
+        )
     }
 }
 

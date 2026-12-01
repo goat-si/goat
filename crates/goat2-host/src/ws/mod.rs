@@ -420,9 +420,6 @@ impl Tx {
 /// Changes tab reads (vcs_diff / vcs_patch) one connection may have in flight (v1 review.ts:48 reads 4
 /// patches at once); more are refused with busy.
 const VCS_READS_IN_FLIGHT: usize = 4;
-/// Thread searches (`search_threads`, P5-S) running at once on one connection; later ones wait for
-/// a slot, so a UI searching on every keystroke cannot pile up index reads.
-const SEARCHES_IN_FLIGHT: usize = 2;
 
 fn send(tx: &Tx, frame: impl serde::Serialize) {
     let Ok(text) = serde_json::to_string(&frame) else {
@@ -692,7 +689,8 @@ async fn connection(socket: WebSocket, app: App) {
     // Changes tab reads in flight on this connection (lane P3-D): at most VCS_READS_IN_FLIGHT, and
     // each answer waits for the client to read the queue down before it is queued.
     let vcs_slots = Arc::new(tokio::sync::Semaphore::new(VCS_READS_IN_FLIGHT));
-    let search_slots = Arc::new(tokio::sync::Semaphore::new(SEARCHES_IN_FLIGHT));
+    // Thread searches on this connection: two running, eight waiting, then search_busy (P5-S).
+    let search_gate = crate::search::ws::Gate::default();
     // Workspace listings and open-folder watches (lane P3-F); their frames share the control channel.
     let mut files_conn = crate::files::ws::Conn::default();
     // Terminal command results and errors: small control frames, never dropped.
@@ -734,7 +732,14 @@ async fn connection(socket: WebSocket, app: App) {
                         };
                         // search_threads (P5-S) is an index read: answered by the search module, outside the command lock.
                         let frame = match crate::search::ws::take_frame(frame) {
-                            Ok(taken) => { let (tx, host, slots) = (tx.clone(), app.host.clone(), search_slots.clone()); tokio::spawn(async move { let Ok(_slot) = slots.acquire_owned().await else { return }; send(&tx, crate::search::ws::serve(&*host, taken).await) }); continue; }
+                            Ok(taken) => {
+                                let Some(admitted) = search_gate.admit() else { send(&tx, crate::search::ws::busy(taken.req_id)); continue; };
+                                let (tx, host) = (tx.clone(), app.host.clone());
+                                tokio::spawn(async move {
+                                    if let Some(_slot) = admitted.slot().await { send(&tx, crate::search::ws::serve(&*host, taken).await) }
+                                });
+                                continue;
+                            }
                             Err(frame) => frame,
                         };
                         // Forge & Git status reads (P3-G): answered outside the command lock.
@@ -4181,44 +4186,19 @@ mod tests {
         let reply = read(&mut ws).await;
         assert_eq!(reply["ok"], true, "{reply}");
         assert_eq!(reply["value"]["searchThreads"]["total"], 0, "{reply}");
-        // v1 query bounds (2..=200 once trimmed) and limit 1..=50: invalid_request.
-        for (req, frame) in [
-            (
-                "b1",
-                json!({"type":"search_threads","reqId":"b1","clientRequestId":"k","query":" a "}),
-            ),
-            (
-                "b2",
-                json!({"type":"search_threads","reqId":"b2","clientRequestId":"k","query":"x".repeat(201)}),
-            ),
-            (
-                "b3",
-                json!({"type":"search_threads","reqId":"b3","clientRequestId":"k","query":"test","limit":51}),
-            ),
-            (
-                "b4",
-                json!({"type":"search_threads","reqId":"b4","clientRequestId":"k","query":"test","limit":0}),
-            ),
-        ] {
-            write(&mut ws, frame).await;
-            let reply = read(&mut ws).await;
-            assert_eq!(
-                (
-                    reply["reqId"].as_str(),
-                    reply["ok"].as_bool(),
-                    reply["error"]["reason"].as_str()
-                ),
-                (Some(req), Some(false), Some("invalid_request")),
-                "{reply}"
-            );
-        }
-        // Options are absent-only: null is a bad frame.
-        write(
-            &mut ws,
+        // v1 query bounds (2..=200 UTF-16 units once trimmed), limit 1..=50 and null options are
+        // the frame's own (serde): a bad frame, never a search.
+        for frame in [
+            json!({"type":"search_threads","reqId":"b1","clientRequestId":"k","query":" a "}),
+            json!({"type":"search_threads","reqId":"b2","clientRequestId":"k","query":"x".repeat(201)}),
+            json!({"type":"search_threads","reqId":"b3","clientRequestId":"k","query":"test","limit":51}),
+            json!({"type":"search_threads","reqId":"b4","clientRequestId":"k","query":"test","limit":0}),
             json!({"type":"search_threads","reqId":"b5","clientRequestId":"k","query":"test","limit":null}),
-        )
-        .await;
-        assert_eq!(read(&mut ws).await["type"], "error");
+        ] {
+            write(&mut ws, frame.clone()).await;
+            let reply = read(&mut ws).await;
+            assert_eq!(reply["type"], "error", "{frame} -> {reply}");
+        }
     }
     #[tokio::test]
     async fn list_refs_answers_the_folders_refs_or_is_repo_false() {

@@ -5,10 +5,11 @@
 //! update time, paging, and the index's backfill progress while it is still being filled.
 
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de};
 use ts_rs::TS;
 
-use crate::{ProjectId, RunId, ThreadId, ThreadSearchSource, ThreadStatus};
+use crate::limits::CARD_TITLE_MAX_CHARS;
+use crate::{ProjectId, RunId, SearchSnippet, ThreadId, ThreadSearchSource, ThreadStatus};
 
 /// v1 `THREAD_SEARCH_QUERY_MAX_LENGTH` (threadSearch.ts:16); the query is trimmed first.
 pub const THREAD_SEARCH_QUERY_MAX_CHARS: usize = 200;
@@ -16,6 +17,46 @@ pub const THREAD_SEARCH_QUERY_MAX_CHARS: usize = 200;
 pub const THREAD_SEARCH_LIMIT_MAX: u32 = 50;
 /// At most this many `projectIds` in one search.
 pub const THREAD_SEARCH_PROJECT_IDS_MAX: usize = 200;
+
+/// `search_threads.limit`: 1..=[THREAD_SEARCH_LIMIT_MAX] (null and other values refused).
+pub(crate) fn search_limit<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
+    let n = u32::deserialize(d)?;
+    if (1..=THREAD_SEARCH_LIMIT_MAX).contains(&n) {
+        Ok(Some(n))
+    } else {
+        Err(de::Error::custom("invalid input"))
+    }
+}
+
+/// `search_threads.projectIds`: at most [THREAD_SEARCH_PROJECT_IDS_MAX] (null refused).
+pub(crate) fn search_project_ids<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Vec<ProjectId>>, D::Error> {
+    let ids = Vec::<ProjectId>::deserialize(d)?;
+    if ids.len() <= THREAD_SEARCH_PROJECT_IDS_MAX {
+        Ok(Some(ids))
+    } else {
+        Err(de::Error::custom("invalid input"))
+    }
+}
+
+fn hit_title<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let title = String::deserialize(d)?;
+    if title.chars().count() <= CARD_TITLE_MAX_CHARS {
+        Ok(title)
+    } else {
+        Err(de::Error::custom("invalid input"))
+    }
+}
+
+fn hit_list<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<ThreadSearchHit>, D::Error> {
+    let hits = Vec::<ThreadSearchHit>::deserialize(d)?;
+    if hits.len() <= THREAD_SEARCH_LIMIT_MAX as usize {
+        Ok(hits)
+    } else {
+        Err(de::Error::custom("invalid input"))
+    }
+}
 
 /// One matching thread: its best hit (newest matching message, else its title).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
@@ -30,6 +71,9 @@ pub struct ThreadSearchHit {
     #[ts(optional)]
     #[schemars(with = "String")]
     pub project_id: Option<ProjectId>,
+    /// The card's title (at most [CARD_TITLE_MAX_CHARS] characters).
+    #[serde(deserialize_with = "hit_title")]
+    #[schemars(length(max = 200))]
     pub title: String,
     pub status: ThreadStatus,
     /// The card's last update (RFC 3339).
@@ -37,8 +81,8 @@ pub struct ThreadSearchHit {
     pub archived: bool,
     /// `title`, `user` (a person's message) or `assistant` (a finished answer).
     pub source: ThreadSearchSource,
-    /// At most 240 characters around the match (v1 `buildSearchSnippet`).
-    pub snippet: String,
+    /// At most 240 UTF-16 units around the match (v1 `buildSearchSnippet`).
+    pub snippet: SearchSnippet,
     /// The message the snippet is from; absent for a title hit.
     #[serde(
         default,
@@ -82,6 +126,8 @@ pub struct ThreadSearchProgress {
 #[serde(rename_all = "camelCase")]
 pub struct ThreadSearchResults {
     /// Newest first (the thread's last update), one per thread, this page only.
+    #[serde(deserialize_with = "hit_list")]
+    #[schemars(length(max = 50))]
     pub matches: Vec<ThreadSearchHit>,
     /// Matching threads across all pages.
     pub total: u32,
