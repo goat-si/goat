@@ -2554,46 +2554,25 @@ async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                 Err(e) => Err(Refused::passing(Reason::Internal, e)),
             }
         }
-        // v1 respondPreview: seen starts the one-day wait, confirm removes the planned worktrees now.
+        // v1 respondPreview (worktree/cleanup_run.rs respond_and_publish): ignored while the
+        // preview is off; seen starts the one-day wait and republishes, confirm removes now.
         Command::RespondWorktreeCleanupPreview {
             preview_id,
             response,
             ..
         } => {
-            let data_dir = host.inner.opts.data_dir.clone();
-            let id = preview_id.0.clone();
-            let confirm = matches!(
+            match Box::pin(crate::worktree::cleanup_run::respond_and_publish(
+                host,
+                preview_id.0.clone(),
                 response,
-                goat2_contracts::storage_cleanup::CleanupPreviewResponse::Confirm
-            );
-            let answered = tokio::task::spawn_blocking(move || {
-                crate::worktree::cleanup_run::respond(&data_dir, &id, &response)
-            })
+            ))
             .await
-            .map_err(|e| Refused::passing(Reason::Internal, e.to_string()))?
-            .map_err(|e| Refused::passing(Reason::Internal, e))?;
-            if answered && confirm {
-                match Box::pin(crate::worktree::cleanup_run::run(
-                    host,
-                    goat2_contracts::storage_cleanup::StorageCleanupTrigger::Manual,
-                ))
-                .await
-                {
-                    Ok(report) => Ok(CommandValue {
-                        storage_cleanup_report: Some(report),
-                        ..CommandValue::default()
-                    }),
-                    Err(e) => Err(Refused::passing(Reason::Internal, e)),
-                }
-            } else {
-                Ok(CommandValue {
-                    storage_cleanup_report: host
-                        .inner
-                        .storage_cleanup
-                        .latest()
-                        .map(|r| (*r).clone()),
+            {
+                Ok(report) => Ok(CommandValue {
+                    storage_cleanup_report: report,
                     ..CommandValue::default()
-                })
+                }),
+                Err(e) => Err(Refused::passing(Reason::Internal, e)),
             }
         }
         Command::GetThreadWorkspaceStatus { .. }

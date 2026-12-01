@@ -503,6 +503,50 @@ pub fn respond(
     Ok(true)
 }
 
+/// The `respond_worktree_cleanup_preview` command (v1 StorageCleanup.respondPreview,
+/// storageCleanup.ts:1078-1096 @916b5ccc1b2). While the preview setting is off a response changes
+/// nothing (a preview left from when it was on can't approve or start anything). An answered
+/// "confirm" runs now; an answered "seen" runs a sweep that republishes the preview with its new
+/// start time (it removes nothing unless the preview already allows it, as v1's requestSweep). The
+/// answer is the latest report.
+pub async fn respond_and_publish(
+    host: &crate::core::Host,
+    preview_id: String,
+    response: CleanupPreviewResponse,
+) -> Result<Option<StorageCleanupReport>, String> {
+    let latest = || host.inner.storage_cleanup.latest().map(|r| (*r).clone());
+    if !host
+        .inner
+        .settings
+        .get()
+        .storage_cleanup
+        .worktree_cleanup_preview
+    {
+        return Ok(latest());
+    }
+    let confirm = matches!(response, CleanupPreviewResponse::Confirm);
+    let data_dir = host.inner.opts.data_dir.clone();
+    let answered = tokio::task::spawn_blocking(move || respond(&data_dir, &preview_id, &response))
+        .await
+        .map_err(|e| e.to_string())??;
+    if !answered {
+        return Ok(latest());
+    }
+    if confirm {
+        return Box::pin(run(host, StorageCleanupTrigger::Manual))
+            .await
+            .map(Some);
+    }
+    // "seen" is saved; a failed republish only leaves the older report showing.
+    match Box::pin(run(host, StorageCleanupTrigger::Automatic)).await {
+        Ok(report) => Ok(Some(report)),
+        Err(e) => {
+            tracing::warn!(error = %e, "cleanup sweep after a seen preview failed");
+            Ok(latest())
+        }
+    }
+}
+
 /// Retained trash older than 7 days goes (never younger than 1 hour).
 fn expire_trash(trash_root: &Path, now: i64) {
     let Ok(entries) = std::fs::read_dir(trash_root) else {

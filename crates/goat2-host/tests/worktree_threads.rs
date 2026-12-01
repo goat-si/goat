@@ -2066,6 +2066,71 @@ async fn storage_cleanup_previews_first_then_removes_after_confirm() {
             .contains("less than an hour")
     );
 
+    let respond = |key: &str, response: &str| {
+        frame(
+            serde_json::json!({"type":"respond_worktree_cleanup_preview","reqId":key,
+            "clientRequestId":key,"previewId":preview.id.0,"response":response}),
+        )
+    };
+    let set_preview = |key: &str, on: bool| {
+        frame(
+            serde_json::json!({"type":"update_settings","reqId":key,"clientRequestId":key,
+            "storageCleanup":{"worktreeCleanupPreview":on}}),
+        )
+    };
+
+    // Preview off: a response changes nothing (v1 storageCleanup.ts:1083).
+    t.host.command(set_preview("sc-off", false)).await.unwrap();
+    let report = t
+        .host
+        .command(respond("sc-seen-off", "seen"))
+        .await
+        .unwrap()
+        .storage_cleanup_report
+        .expect("the latest report");
+    let shown = report
+        .worktree_preview
+        .clone()
+        .expect("still the first preview");
+    assert!(shown.seen_at.is_none(), "{report:?}");
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(data.join("worktree-cleanup-preview.json")).unwrap())
+            .unwrap();
+    assert!(saved["seenAt"].is_null(), "{saved}");
+    t.host.command(set_preview("sc-on", true)).await.unwrap();
+
+    // Seen: the preview is republished with its start time, and nothing is removed yet
+    // (v1 storageCleanup.ts:1093-1094).
+    let mut sub = t.host.watch_storage_cleanup();
+    sub.borrow_and_update();
+    let report = t
+        .host
+        .command(respond("sc-seen", "seen"))
+        .await
+        .unwrap()
+        .storage_cleanup_report
+        .expect("the republished report");
+    let shown = report
+        .worktree_preview
+        .clone()
+        .expect("the preview, now seen");
+    assert_eq!(shown.id, preview.id);
+    assert!(
+        shown.seen_at.is_some() && shown.activates_at.is_some(),
+        "{report:?}"
+    );
+    assert_eq!(report.counts.removed, 0, "{report:?}");
+    assert!(stale.exists() && dirty.exists());
+    assert!(sub.has_changed().unwrap(), "the seen report is published");
+    let published = sub.borrow_and_update().clone().expect("a published report");
+    assert!(
+        published
+            .worktree_preview
+            .as_ref()
+            .and_then(|p| p.seen_at.clone())
+            .is_some()
+    );
+
     // Confirm: the planned worktrees go, each with a snapshot; the fresh one stays.
     let report = t
         .host
