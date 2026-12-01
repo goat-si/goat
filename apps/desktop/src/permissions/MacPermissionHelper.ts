@@ -109,6 +109,7 @@ export class MacPermissionHelper {
     iconPaths: readonly string[],
     isGranted: () => boolean | Promise<boolean>,
     target?: MacPermissionTarget,
+    expired?: () => boolean,
   ) {
     this.close();
     const generation = this.generation;
@@ -121,7 +122,7 @@ export class MacPermissionHelper {
         return false;
       });
     if (alreadyGranted) return false;
-    if (generation !== this.generation) return false;
+    if (generation !== this.generation || expired?.()) return false;
     const bundle = target?.bundlePath ?? macAppBundlePath(this.electron.app.getPath("exe"));
     if (!bundle) return false;
     if (owner?.isDestroyed()) return false;
@@ -132,7 +133,7 @@ export class MacPermissionHelper {
       iconPaths
         .map((iconPath) => this.electron.nativeImage.createFromPath(iconPath))
         .find((image) => !image.isEmpty());
-    if (generation !== this.generation) return false;
+    if (generation !== this.generation || expired?.()) return false;
     if (!appIcon) throw new Error("The packaged GOAT icon is missing.");
     const icon = appIcon.resize({ width: 64, height: 64 });
     const window = new this.electron.BrowserWindow({
@@ -253,6 +254,7 @@ export class MacPermissionHelper {
       await window.loadURL(
         `data:text/html;charset=utf-8,${encodeURIComponent(helperHtml(permission, icon.toDataURL(), target?.name ?? "GOAT"))}`,
       );
+      if (expired?.()) { if (!window.isDestroyed()) window.destroy(); return false; }
       if (!window.isDestroyed()) {
         loaded = true;
         if (unanswered) say("unanswered");

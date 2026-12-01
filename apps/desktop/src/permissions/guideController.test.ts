@@ -102,3 +102,11 @@ it("returns unavailable when helper.show throws", async () => {
     executable: "/Applications/GOAT.app/Contents/MacOS/GOAT", preload: "", icons: [], granted: () => false, resolveTarget: (path: string) => path });
   assert.deepEqual(await c.showPermissionGuide("id", "accessibility", "local"), { refused: true, reason: "unavailable" });
 });
+
+it("refuses when deadline passes during grant check", async () => {
+  let expired = false, shows = 0;
+  const c = createGuideController({ helper: { close() {}, async show() { shows++; return true; } }, platform: "darwin", packaged: true,
+    executable: "/Applications/GOAT.app/Contents/MacOS/GOAT", preload: "", icons: [], granted: async () => { expired = true; return false; }, resolveTarget: (path: string) => path });
+  assert.deepEqual(await c.showPermissionGuide("id", "accessibility", "local", { expired: () => expired } as never), { refused: true, reason: "expired" });
+  assert.equal(shows, 0);
+});

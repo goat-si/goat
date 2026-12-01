@@ -25,6 +25,7 @@ export async function readComputerUsePermissions(enabled: boolean, command: Comm
     : !record(value.panes) ? "panes"
     : !pane(value.panes.accessibility) ? "panes.accessibility"
     : !pane(value.panes.screenRecording) ? "panes.screenRecording"
+    : value.grantee !== undefined && (!record(value.grantee) || typeof value.grantee.name !== "string" || typeof value.grantee.bundleId !== "string") ? "grantee"
     : typeof value.checkedAt !== "number" || !Number.isSafeInteger(value.checkedAt) || value.checkedAt < 0 ? "checkedAt" : null;
   if (field) {
     console.error(`Invalid computer-use permissions response: ${field}`, result.reqId ? { reqId: result.reqId } : undefined);

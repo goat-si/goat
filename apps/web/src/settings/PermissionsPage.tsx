@@ -1,5 +1,6 @@
 // GOAT 1 CuaSetupDialog.logic.ts:113-122 and CuaGrantSteps.tsx:27-80 @ 916b5ccc1b2.
 // Notification permission handling: GOAT 1 NotificationSettings.tsx:49-76 @ 916b5ccc1b2.
+// C5-44 identifies the app whose grants are reported; v1 passes a target to MacPermissions.ts:31-43 @ 916b5ccc1b2.
 import { useEffect, useState } from "react";
 import { useClient } from "../host/HostProvider.tsx";
 import { readComputerUsePermissions, type ComputerUsePermissions } from "../host/computerUsePermissions.ts";
@@ -78,7 +79,7 @@ export function PermissionsSettingsMain() {
       {rows.map(({ pane, title, description }) => {
         const status = pane === "accessibility" ? grantLabel(grants?.accessibility) : pane === "screen-recording" ? grantLabel(grants?.screenRecording) : pane === "notifications" ? notificationLabel(notification) : null;
         return <div key={pane} style={{ display: "flex", alignItems: "center", gap: 16, padding: "12px 0", borderBottom: "1px solid var(--goat2-line, #eee)" }}>
-          <div style={{ flex: 1, minWidth: 0 }}><div style={text(13, INK, 500)}>{title}</div>{description && <div style={text(12, MUTED)}>{description}</div>}{status && <div style={text(12, MUTED)}>{status}</div>}</div>
+          <div style={{ flex: 1, minWidth: 0 }}><div style={text(13, INK, 500)}>{title}</div>{description && <div style={text(12, MUTED)}>{description}</div>}{status && <div style={text(12, MUTED)}>{status}{grants?.grantee?.name && (pane === "accessibility" || pane === "screen-recording") ? ` · ${grants.grantee.name}` : ""}</div>}</div>
           {(pane === "accessibility" || pane === "screen-recording") && <button type="button" aria-label={`Open guide for ${title}`} disabled={!window.goat2Desktop?.openPermissionGuide} onClick={() => openGuide(pane)} style={{ background: "var(--goat2-surface, white)", border: "1px solid var(--goat2-border-strong, #dadada)", borderRadius: 6, cursor: "pointer", padding: "5px 10px", ...text(12, INK, 500) }}>Open guide</button>}
           <button type="button" aria-label={`Open System Settings for ${title}`} disabled={!window.goat2Desktop?.openSystemSettings} onClick={() => open(pane)} style={{ background: "var(--goat2-surface, white)", border: "1px solid var(--goat2-border-strong, #dadada)", borderRadius: 6, cursor: "pointer", padding: "5px 10px", ...text(12, INK, 500) }}>Open System Settings</button>
         </div>;

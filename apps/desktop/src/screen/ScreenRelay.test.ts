@@ -2,7 +2,8 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import type { AgentTabRef, AutomationEvent, AutomationPort, AutomationReceipt } from "../preview/automation/AutomationPort.ts";
-import { createScreenRelay, eventFrame, serveRequest, type RelaySocket } from "./ScreenRelay.ts";
+import { createScreenRelay, eventFrame, serveRequest, type RelaySocket, type ScreenRelayDeps } from "./ScreenRelay.ts";
+import { packagedGuideAvailable } from "../permissions/guideController.ts";
 
 const EPOCH = "0123456789abcdef0123456789abcdef";
 const CREDENTIAL = "C".repeat(43);
@@ -80,7 +81,7 @@ function fakePort(over: Partial<AutomationPort> = {}) {
   return { port, calls, emit: (event: AutomationEvent) => [...listeners].forEach((l) => l(event)), disposed: () => disposed, listeners };
 }
 
-function harness(port = fakePort()) {
+function harness(port = fakePort(), guide?: ScreenRelayDeps["guide"], permissionGuideAvailable = !!guide) {
   let clock = 1_000;
   /** How far this desktop's wall clock is from the host's (negative: behind). */
   let wallOffset = 0;
@@ -89,6 +90,8 @@ function harness(port = fakePort()) {
   const timers: Array<{ run: () => void; ms: number; cancelled: boolean }> = [];
   const logs: string[] = [];
   const relay = createScreenRelay({
+    ...(guide ? { guide } : {}),
+    permissionGuideAvailable,
     automation: {
       epoch: EPOCH,
       portFor: () => {
@@ -128,6 +131,46 @@ function harness(port = fakePort()) {
 }
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+test("only a packaged macOS app advertises the guide capability", () => {
+  for (const [platform, packaged, expected] of [["darwin", true, true], ["darwin", false, false], ["linux", true, false]] as const) {
+    const h = harness(fakePort(), undefined, packagedGuideAvailable(platform, packaged));
+    const socket = h.attach();
+    const attach = socket.sent.find((f) => f.type === "desktop_screen_attach")!;
+    assert.deepEqual(attach.capabilities, expected ? ["permission_guide"] : undefined);
+    h.relay.stop();
+  }
+});
+
+test("guide frames map outcomes, deadlines, repeats and close", async () => {
+  const calls: unknown[][] = [];
+  const closed: string[] = [];
+  let answer: Awaited<ReturnType<NonNullable<ScreenRelayDeps["guide"]>["showPermissionGuide"]>> = { shown: true };
+  const h = harness(fakePort(), { async showPermissionGuide(...args) { calls.push(args); return answer; }, closePermissionGuide(id) { closed.push(id); } });
+  const socket = h.attach();
+  const guideId = (label: string) => `${EPOCH}.host0123456789abcdef-1:${["shown", "granted", "unsupported", "not_authorized", "unavailable", "expired", "unknown"].indexOf(label) + 1}`;
+  const frame = (id: string, permission = "accessibility", budgetMs = 5000) => ({ type: "show_permission_guide", id: guideId(id), permission, budgetMs, deadlineAtMs: 6000, target: { bundlePath: "/App.app/Contents/Helpers/Helper.app", name: "Helper" } });
+  socket.receive(frame("shown")); await settle();
+  assert.deepEqual(socket.sent.at(-1)?.outcome, { kind: "shown" });
+  assert.deepEqual(calls[0]?.slice(0, 3), [guideId("shown"), "accessibility", "host"]);
+  assert.deepEqual((calls[0]?.[3] as { target: unknown }).target, { bundlePath: "/App.app/Contents/Helpers/Helper.app", name: "Helper" });
+  socket.receive(frame("shown")); await settle(); assert.equal(calls.length, 1);
+  assert.deepEqual(socket.sent.at(-1)?.outcome, { kind: "shown" });
+  answer = { already_granted: true }; socket.receive(frame("granted", "screen_recording")); await settle();
+  assert.deepEqual(socket.sent.at(-1)?.outcome, { kind: "already_granted" }); assert.equal(calls[1]?.[1], "screen-recording");
+  for (const reason of ["unsupported", "not_authorized", "unavailable"] as const) {
+    answer = { refused: true, reason }; socket.receive(frame(reason)); await settle();
+    assert.deepEqual(socket.sent.at(-1)?.outcome, { kind: "refused", reason, nothingSent: true });
+  }
+  const count = calls.length;
+  socket.receive(frame("expired", "accessibility", 0)); await settle();
+  assert.deepEqual(socket.sent.at(-1)?.outcome, { kind: "refused", reason: "expired", nothingSent: true });
+  socket.receive(frame("unknown", "future")); await settle();
+  assert.deepEqual(socket.sent.at(-1)?.outcome, { kind: "refused", reason: "unsupported", nothingSent: true });
+  assert.equal(calls.length, count);
+  socket.receive({ type: "close_permission_guide", id: guideId("shown") }); assert.deepEqual(closed, [guideId("shown")]);
+  h.relay.stop();
+});
 
 test("attaches with the credential, epoch and version over the UI token, and answers pings", () => {
   const h = harness();
@@ -382,4 +425,51 @@ test("requests before the attach is confirmed are refused, and stop closes every
   assert.equal(socket.closed, true);
   h.relay.update({ wsUrl: "ws://127.0.0.1:3873/ws", token: "x", credential: CREDENTIAL });
   assert.equal(h.sockets.length, 1, "nothing reconnects after stop");
+});
+
+test("guide expiration during controller work replies expired", async () => {
+  let h: ReturnType<typeof harness>;
+  h = harness(fakePort(), { async showPermissionGuide(_id, _permission, _source, options) { h.advance(5001); return options.expired() ? { refused: true, reason: "expired" } : { shown: true }; }, closePermissionGuide() {} });
+  const socket = h.attach();
+  socket.receive({ type: "show_permission_guide", id: ID, budgetMs: 5000, deadlineAtMs: 6000, permission: "accessibility", target: { bundlePath: "/App.app", name: "App" } });
+  await settle(); assert.deepEqual(socket.sent.at(-1)?.outcome, { kind: "refused", reason: "expired", nothingSent: true }); h.relay.stop();
+});
+
+test("guide replay floor and disconnect discard stale replies", async () => {
+  let shows = 0; const closed: string[] = [];
+  const h = harness(fakePort(), { async showPermissionGuide() { shows++; return { shown: true }; }, closePermissionGuide(id) { closed.push(id); } });
+  let socket = h.attach();
+  const id = (n: number) => `${EPOCH}.host0123456789abcdef-1:${n}`;
+  const request = (n: number) => socket.receive({ type: "show_permission_guide", id: id(n), budgetMs: 5000, deadlineAtMs: 6000, permission: "accessibility", target: { bundlePath: "/App.app", name: "App" } });
+  for (let n = 1; n <= 65; n++) request(n);
+  await settle(); assert.equal(shows, 65);
+  request(1); await settle(); assert.equal(shows, 65); assert.deepEqual(socket.sent.at(-1)?.outcome, { kind: "refused", reason: "expired", nothingSent: true });
+  socket.onclose?.({}); assert.ok(closed.includes(id(65)));
+  h.timers.at(-1)!.run(); socket = h.sockets.at(-1)!; socket.onopen?.({}); socket.receive({ type: "host_status", subId: "screen-relay-status", screenRelay: true }); socket.receive({ type: "command_result", reqId: socket.sent.at(-1)?.reqId, ok: true }); request(65); await settle(); assert.equal(shows, 66);
+  h.relay.update({ wsUrl: "ws://127.0.0.1:3874/ws", token: "other", credential: CREDENTIAL });
+  socket = h.sockets.at(-1)!; socket.onopen?.({}); socket.receive({ type: "host_status", subId: "screen-relay-status", screenRelay: true }); socket.receive({ type: "command_result", reqId: socket.sent.at(-1)?.reqId, ok: true });
+  request(65); await settle(); assert.equal(shows, 67); h.relay.stop();
+});
+
+test("unadvertised guide is refused before controller dispatch", async () => {
+  let calls = 0; const h = harness(fakePort(), { async showPermissionGuide() { calls++; return { shown: true }; }, closePermissionGuide() {} }, false);
+  const socket = h.attach(); socket.receive({ type: "show_permission_guide", id: ID, budgetMs: 5000, deadlineAtMs: 6000, permission: "accessibility", target: { bundlePath: "/App.app", name: "App" } });
+  await settle(); assert.deepEqual(socket.sent.at(-1)?.outcome, { kind: "refused", reason: "unsupported", nothingSent: true }); assert.equal(calls, 0); h.relay.stop();
+});
+
+test("guide rejects targets outside the C5-44 schema", async () => {
+  let calls = 0; const h = harness(fakePort(), { async showPermissionGuide() { calls++; return { shown: true }; }, closePermissionGuide() {} });
+  const socket = h.attach();
+  const invalid = [
+    { bundlePath: "relative.app", name: "App" }, { bundlePath: "/App", name: "App" },
+    { bundlePath: `/${"a".repeat(4093)}.app`, name: "App" }, { bundlePath: "/App.app", name: "" },
+    { bundlePath: "/App.app", name: "a".repeat(129) }, { bundlePath: "/App.app", name: " App" },
+    { bundlePath: "/App.app", name: "App " }, { bundlePath: "/App.app", name: "App\nName" },
+    { bundlePath: "/App.app", name: "App\u0085Name" }, { bundlePath: "/App.app", name: "App\u2028Name" },
+  ];
+  for (const [index, target] of invalid.entries()) {
+    socket.receive({ type: "show_permission_guide", id: `${EPOCH}.host0123456789abcdef-1:${index + 1}`, budgetMs: 5000, deadlineAtMs: 6000, permission: "accessibility", target });
+    await settle(); assert.deepEqual(socket.sent.at(-1)?.outcome, { kind: "refused", reason: "not_authorized", nothingSent: true }, JSON.stringify(target));
+  }
+  assert.equal(calls, 0); h.relay.stop();
 });

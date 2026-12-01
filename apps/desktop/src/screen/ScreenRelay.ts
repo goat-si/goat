@@ -25,6 +25,10 @@
 // node --test.
 import { deadlineClock, type AgentTabRef, type AutomationEvent, type AutomationPort, type AutomationReceipt, type AutomationRefusal } from "../preview/automation/AutomationPort.ts";
 
+// C5-44 guide frames; v1 MacPermissions.ts:31-43 and ipc/methods/cua.ts @ 916b5ccc1b2.
+type GuideResult = { shown: true } | { already_granted: true } | { refused: true; reason: "unsupported" | "not_authorized" | "unavailable" | "expired" };
+type GuideOutcome = { kind: "shown" | "already_granted" } | { kind: "refused"; reason: string; nothingSent: true };
+
 /** The relay protocol version this desktop speaks (SCREEN_RELAY_VERSION). */
 export const SCREEN_RELAY_VERSION = 2;
 /** Refusal reasons the host gives an attach (only these are logged). */
@@ -54,6 +58,8 @@ export interface ScreenRelayTarget {
 }
 
 export interface ScreenRelayDeps {
+  readonly permissionGuideAvailable?: boolean;
+  readonly guide?: { showPermissionGuide(id: string, permission: "accessibility" | "screen-recording", source: "host", options: { target: { bundlePath: string; name: string }; expired: () => boolean }): Promise<GuideResult>; closePermissionGuide(id: string): void };
   readonly automation: { readonly epoch: string; portFor(threadKey: string): AutomationPort };
   readonly connect: (url: string) => RelaySocket;
   /** A display label for this machine (attach.machine). */
@@ -209,6 +215,11 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
   const expiredIds = new Set<string>();
   /** Per host start and attachment (the id's client part): ids at or below the highest trimmed seq stay expired. */
   const expiredFloor = new Map<string, number>();
+  const guideReplies = new Map<string, Promise<GuideOutcome>>();
+  const guideFloor = new Map<string, number>();
+  let activeGuideId: string | null = null;
+  const pendingGuides = new Set<string>();
+  let guideGeneration = 0;
   const idParts = (id: string): { client: string; seq: number } | null => {
     const match = /^[0-9a-f]{32}\.([^:\s]{1,95}):(\d{1,15})$/.exec(id);
     const [, client, seq] = match ?? [];
@@ -250,6 +261,13 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
     }, ms);
   };
   const drop = () => {
+    guideGeneration++;
+    if (activeGuideId !== null) deps.guide?.closePermissionGuide(activeGuideId);
+    for (const id of pendingGuides) deps.guide?.closePermissionGuide(id);
+    pendingGuides.clear();
+    activeGuideId = null;
+    guideReplies.clear();
+    guideFloor.clear();
     const old = socket;
     socket = null;
     attached = false;
@@ -323,6 +341,47 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
       reply(outcome);
     });
   };
+  const onGuide = (own: RelaySocket, frame: Record<string, unknown>) => {
+    const arrived = monotonic();
+    const id = frame["id"];
+    if (typeof id !== "string") return;
+    const reply = (outcome: GuideOutcome) => send(own, { type: "permission_guide_reply", id, outcome });
+    const previous = guideReplies.get(id);
+    if (previous) { void previous.then(reply); return; }
+    const refuse = (reason: string): GuideOutcome => ({ kind: "refused", reason, nothingSent: true });
+    const parts = idParts(id);
+    if (!parts || parts.seq <= (guideFloor.get(parts.client) ?? 0)) { reply(refuse("expired")); return; }
+    const budget = frame["budgetMs"];
+    const at = frame["deadlineAtMs"];
+    const budgetMs = Number.isSafeInteger(budget) && (budget as number) > 0 ? budget as number : 0;
+    const wallLeft = Number.isSafeInteger(at) ? (at as number) - now() : 0;
+    const deadline = arrived + Math.max(0, wallLeft > budgetMs + 50 ? 0 : Math.min(budgetMs, wallLeft));
+    const permission = frame["permission"];
+    const target = frame["target"] as { bundlePath?: unknown; name?: unknown } | null;
+    let result: Promise<GuideOutcome>;
+    if (monotonic() >= deadline) result = Promise.resolve(refuse("expired"));
+    else if (!attached) result = Promise.resolve(refuse("not_authorized"));
+    else if (!deps.permissionGuideAvailable) result = Promise.resolve(refuse("unsupported"));
+    else if (permission !== "accessibility" && permission !== "screen_recording") result = Promise.resolve(refuse("unsupported"));
+    else if (!target || typeof target.bundlePath !== "string" || target.bundlePath.length > 4096 || !/^\/[\s\S]*\.app$(?![\s\S])/.test(target.bundlePath) || typeof target.name !== "string" || target.name.length > 128 || !/^[^\s\x00-\x1f\x7f-\x9f\u2028\u2029](?:[^\x00-\x1f\x7f-\x9f\u2028\u2029]*[^\s\x00-\x1f\x7f-\x9f\u2028\u2029])?$/.test(target.name)) result = Promise.resolve(refuse("not_authorized"));
+    else if (!deps.guide) result = Promise.resolve(refuse("unavailable"));
+    else {
+      try {
+        pendingGuides.add(id);
+        const generation = guideGeneration;
+        result = deps.guide.showPermissionGuide(id, permission === "screen_recording" ? "screen-recording" : permission, "host", { target: { bundlePath: target.bundlePath, name: target.name }, expired: () => monotonic() >= deadline })
+          .then((answer): GuideOutcome => { if (generation === guideGeneration) { pendingGuides.delete(id); if ("shown" in answer) activeGuideId = id; } return "shown" in answer ? { kind: "shown" } : "already_granted" in answer ? { kind: "already_granted" } : refuse(answer.reason); }, () => { pendingGuides.delete(id); return refuse("unavailable"); });
+      } catch { pendingGuides.delete(id); result = Promise.resolve(refuse("unavailable")); }
+    }
+    guideReplies.set(id, result);
+    if (guideReplies.size > 64) {
+      const oldest = guideReplies.keys().next().value!;
+      guideReplies.delete(oldest);
+      const oldParts = idParts(oldest);
+      if (oldParts) guideFloor.set(oldParts.client, Math.max(guideFloor.get(oldParts.client) ?? 0, oldParts.seq));
+    }
+    void result.then(reply);
+  };
   const onMessage = (own: RelaySocket, data: unknown) => {
     if (socket !== own || typeof data !== "string") return;
     let frame: Record<string, unknown>;
@@ -368,6 +427,12 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
       case "screen_tab_request":
         onRequest(own, frame);
         return;
+      case "show_permission_guide":
+        onGuide(own, frame);
+        return;
+      case "close_permission_guide":
+        if (attached && typeof frame["id"] === "string") { deps.guide?.closePermissionGuide(frame["id"]); if (activeGuideId === frame["id"]) activeGuideId = null; }
+        return;
     }
   };
   function open(): void {
@@ -407,6 +472,7 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
         epoch: deps.automation.epoch,
         relayCredential: current.credential,
         machine: deps.machine.slice(0, 256) || "GOAT desktop",
+        ...(deps.permissionGuideAvailable ? { capabilities: ["permission_guide"] } : {}),
       });
     };
     own.onmessage = (event) => onMessage(own, event.data);

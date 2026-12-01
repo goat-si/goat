@@ -50,3 +50,10 @@ it("closes when granted and suppresses superseded opens", async () => {
   let release!: (v: boolean) => void; const pending = new Promise<boolean>(resolve => { release = resolve; });
   const first = open(f, () => pending); await open(f); release(false); assert.equal(await first, false); assert.equal(f.windows.length, 2); f.helper.close();
 });
+
+it("does not create a window when deadline passes during helper grant check", async () => {
+  const f = fixture(); let expired = false;
+  const show = f.helper.show.bind(f.helper) as (...args: any[]) => Promise<boolean>;
+  assert.equal(await show("accessibility", "/preload", null, ["/icon"], async () => { expired = true; return false; }, target, () => expired), false);
+  assert.equal(f.windows.length, 0);
+});

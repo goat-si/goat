@@ -1,4 +1,5 @@
-import { showPermissionGuide } from "./permissions/showPermissionGuide.ts";
+import { showPermissionGuide, closePermissionGuide } from "./permissions/showPermissionGuide.ts";
+import { packagedGuideAvailable } from "./permissions/guideController.ts";
 import { openPermissionGuide, openSystemSettings } from "./permissions/systemSettings.ts";
 import { IPC_CHANNELS } from "./ipcChannels.ts";
 // GOAT 2 Electron shell (structure/10_processes.md): main owns windows only. It attaches to this
@@ -245,6 +246,8 @@ const previewManager = createPreviewManager(
 // Lane P3-S: the desktop half of the host's tab relay (screen/ScreenRelay.ts). Main attaches to the host with the relay
 // credential from host.json and serves screen cells' tab requests through the automation port above.
 const screenRelay = createScreenRelay({
+  guide: { showPermissionGuide, closePermissionGuide },
+  permissionGuideAvailable: packagedGuideAvailable(process.platform, app.isPackaged),
   automation: previewManager.automation,
   connect: (url) => new WebSocket(url) as unknown as RelaySocket,
   machine: hostname(),

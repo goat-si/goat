@@ -71,6 +71,16 @@ describe("permissions", () => {
     expect(el.textContent).toContain("Try again later.");
     await act(async () => root.unmount()); el.remove();
   });
+  it("names the grantee on both computer-use rows", async () => {
+    watch.mockImplementation((cb) => { cb(true); return () => {}; });
+    command.mockResolvedValue({ ok: true, value: { computerUsePermissions: { ...validPermissions, grantee: { name: "GOAT Helper", bundleId: "si.goat.helper" } } } });
+    Object.defineProperty(window, "goat2Desktop", { configurable: true, value: { platform: "darwin" } });
+    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
+    const el = document.createElement("div"); document.body.append(el); const root = createRoot(el);
+    await act(async () => root.render(<PermissionsSettingsMain />));
+    expect(el.textContent?.match(/GOAT Helper/g)).toHaveLength(2);
+    await act(async () => root.unmount()); el.remove();
+  });
   it("offers guide actions for the two computer-use permissions", async () => {
     watch.mockImplementation((cb) => { cb(null); return () => {}; });
     const openPermissionGuide = vi.fn().mockResolvedValue(true);
