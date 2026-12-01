@@ -272,3 +272,242 @@ fn a_resend_from_another_placer_after_failover_finds_the_first_placers_row() {
         assert_eq!(row.placer, "node-a");
     }
 }
+
+fn candidate(host_key: Option<&str>) -> PlacementCandidate {
+    PlacementCandidate {
+        host_key: host_key.map(str::to_owned),
+        reachable: true,
+        compatible: true,
+        drain_state: DrainState::Active,
+        pressure_level: Some(HostPressureLevel::Ok),
+        load_per_core: Some(0.25),
+        running: 0,
+        pending: 0,
+        max_threads: Some(8),
+        memory_free_ratio: Some(0.75),
+        disk_available_bytes: Some(100 * (1 << 30)),
+        platform_os: Some("linux".to_owned()),
+        providers: vec![PlacementProvider {
+            instance_id: "codex-main".to_owned(),
+            driver: "codex".to_owned(),
+            active: true,
+        }],
+        relayed: false,
+    }
+}
+
+#[test]
+fn score_and_rank_excludes_unhealthy_cordoned_full_and_mismatched_candidates() {
+    let mut unreachable = candidate(Some("unreach"));
+    unreachable.reachable = false;
+
+    let mut incompat = candidate(Some("incompat"));
+    incompat.compatible = false;
+
+    let mut cordoned = candidate(Some("cordoned"));
+    cordoned.drain_state = DrainState::Cordoned;
+
+    let mut draining = candidate(Some("draining"));
+    draining.drain_state = DrainState::Draining;
+
+    let mut drained = candidate(Some("drained"));
+    drained.drain_state = DrainState::Drained;
+
+    let mut critical = candidate(Some("critical"));
+    critical.pressure_level = Some(HostPressureLevel::Critical);
+
+    let mut full = candidate(Some("full"));
+    full.max_threads = Some(4);
+    full.running = 2;
+    full.pending = 2;
+
+    let mut low_disk = candidate(Some("low-disk"));
+    low_disk.disk_available_bytes = Some(1024);
+
+    let mut unknown_disk = candidate(Some("no-disk"));
+    unknown_disk.disk_available_bytes = None;
+
+    let mut wrong_os = candidate(Some("mac-box"));
+    wrong_os.platform_os = Some("darwin".to_owned());
+
+    let mut inactive_provider = candidate(Some("inactive-prov"));
+    inactive_provider.providers[0].active = false;
+
+    let good = candidate(Some("good"));
+
+    let reqs = PlacementRequirements {
+        platform: Some("linux".to_owned()),
+        provider_instance_id: Some("codex-main".to_owned()),
+        driver: Some("codex".to_owned()),
+        min_disk_bytes: Some(10 * (1 << 30)),
+        prefer_direct: true,
+    };
+
+    let ranking = score_and_rank_candidates(
+        &[
+            unreachable,
+            incompat,
+            cordoned,
+            draining,
+            drained,
+            critical,
+            full,
+            low_disk,
+            unknown_disk,
+            wrong_os,
+            inactive_provider,
+            good,
+        ],
+        &reqs,
+    );
+
+    assert_eq!(ranking.eligible.len(), 1);
+    assert_eq!(ranking.eligible[0].rank, 1);
+    assert_eq!(ranking.eligible[0].host_key.as_deref(), Some("good"));
+    assert_eq!(ranking.recommended, Some(Some("good".to_owned())));
+
+    let skipped_reasons = |host: &str| -> Vec<&'static str> {
+        ranking
+            .skipped
+            .iter()
+            .find(|s| s.host_key.as_deref() == Some(host))
+            .expect("skipped entry")
+            .reasons
+            .iter()
+            .map(PlacementExclusionReason::as_str)
+            .collect()
+    };
+    assert_eq!(skipped_reasons("unreach"), vec!["unreachable"]);
+    assert_eq!(skipped_reasons("incompat"), vec!["incompatible"]);
+    assert_eq!(skipped_reasons("cordoned"), vec!["cordoned"]);
+    assert_eq!(skipped_reasons("draining"), vec!["draining"]);
+    assert_eq!(skipped_reasons("drained"), vec!["drained"]);
+    assert_eq!(skipped_reasons("critical"), vec!["critical_pressure"]);
+    assert_eq!(skipped_reasons("full"), vec!["at_capacity"]);
+    assert_eq!(skipped_reasons("low-disk"), vec!["insufficient_disk"]);
+    assert_eq!(skipped_reasons("no-disk"), vec!["insufficient_disk"]);
+    assert_eq!(skipped_reasons("mac-box"), vec!["platform_mismatch"]);
+    assert_eq!(
+        skipped_reasons("inactive-prov"),
+        vec!["missing_provider_instance", "missing_driver"]
+    );
+}
+
+#[test]
+fn score_and_rank_orders_by_pressure_direct_route_load_running_memory_disk_and_key() {
+    let mut elevated = candidate(Some("z-elevated"));
+    elevated.pressure_level = Some(HostPressureLevel::Elevated);
+    elevated.load_per_core = Some(0.05);
+
+    let mut relayed = candidate(Some("a-relayed"));
+    relayed.relayed = true;
+    relayed.load_per_core = Some(0.05);
+
+    let mut heavy_load = candidate(Some("b-load"));
+    heavy_load.load_per_core = Some(0.90);
+
+    let mut busy_threads = candidate(Some("c-busy"));
+    busy_threads.load_per_core = Some(0.30);
+    busy_threads.running = 3;
+
+    let mut low_mem = candidate(Some("d-mem"));
+    low_mem.load_per_core = Some(0.30);
+    low_mem.running = 1;
+    low_mem.memory_free_ratio = Some(0.20);
+
+    let mut high_mem_low_disk = candidate(Some("e-disk"));
+    high_mem_low_disk.load_per_core = Some(0.30);
+    high_mem_low_disk.running = 1;
+    high_mem_low_disk.memory_free_ratio = Some(0.80);
+    high_mem_low_disk.disk_available_bytes = Some(20 * (1 << 30));
+
+    let mut tie_b = candidate(Some("f-tie-b"));
+    tie_b.load_per_core = Some(0.30);
+    tie_b.running = 1;
+    tie_b.memory_free_ratio = Some(0.80);
+    tie_b.disk_available_bytes = Some(80 * (1 << 30));
+
+    let mut tie_a = candidate(Some("f-tie-a"));
+    tie_a.load_per_core = Some(0.30);
+    tie_a.running = 1;
+    tie_a.memory_free_ratio = Some(0.80);
+    tie_a.disk_available_bytes = Some(80 * (1 << 30));
+
+    let mut local_tie = candidate(None);
+    local_tie.load_per_core = Some(0.30);
+    local_tie.running = 1;
+    local_tie.memory_free_ratio = Some(0.80);
+    local_tie.disk_available_bytes = Some(80 * (1 << 30));
+
+    let reqs = PlacementRequirements {
+        prefer_direct: true,
+        ..Default::default()
+    };
+    let ranking = score_and_rank_candidates(
+        &[
+            elevated,
+            relayed.clone(),
+            heavy_load,
+            busy_threads,
+            low_mem,
+            high_mem_low_disk,
+            tie_b,
+            tie_a,
+            local_tie.clone(),
+        ],
+        &reqs,
+    );
+
+    let keys: Vec<Option<&str>> = ranking
+        .eligible
+        .iter()
+        .map(|r| r.host_key.as_deref())
+        .collect();
+    assert_eq!(
+        keys,
+        vec![
+            None,
+            Some("f-tie-a"),
+            Some("f-tie-b"),
+            Some("e-disk"),
+            Some("d-mem"),
+            Some("c-busy"),
+            Some("b-load"),
+            Some("a-relayed"),
+            Some("z-elevated"),
+        ]
+    );
+    assert_eq!(ranking.recommended, Some(None));
+    assert_eq!(ranking.eligible[0].rank, 1);
+    assert!(ranking.eligible[7].relayed);
+
+    // When prefer_direct is false, the lower-load relayed host outranks the higher-load local host.
+    let no_direct_pref = PlacementRequirements {
+        prefer_direct: false,
+        ..Default::default()
+    };
+    let ranking2 = score_and_rank_candidates(&[local_tie, relayed], &no_direct_pref);
+    assert_eq!(ranking2.recommended, Some(Some("a-relayed".to_owned())));
+}
+
+#[test]
+fn platform_normalization_matches_macos_and_windows_aliases() {
+    let mut mac = candidate(Some("mac"));
+    mac.platform_os = Some("macos".to_owned());
+    let mut win = candidate(Some("win"));
+    win.platform_os = Some("windows".to_owned());
+
+    let req_mac = PlacementRequirements {
+        platform: Some("darwin".to_owned()),
+        ..Default::default()
+    };
+    let r_mac = score_and_rank_candidates(&[mac.clone(), win.clone()], &req_mac);
+    assert_eq!(r_mac.recommended, Some(Some("mac".to_owned())));
+
+    let req_win = PlacementRequirements {
+        platform: Some("WIN32".to_owned()),
+        ..Default::default()
+    };
+    let r_win = score_and_rank_candidates(&[mac, win], &req_win);
+    assert_eq!(r_win.recommended, Some(Some("win".to_owned())));
+}

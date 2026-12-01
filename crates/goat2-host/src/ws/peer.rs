@@ -1,17 +1,16 @@
-//! The peer router (R-D S13; owner and lane E, 2026-11-30): what another machine of this mesh reaches over the Pen 2
-//! service stream `goat2`. A separate axum Router on the same host state, never mounted on the UI listener and fed
-//! only Pen-delivered streams ([serve_peers]); the caller is the Pen node the delivery proved (pen/proof.rs), never a
-//! token. In this slice a peer may only read this host's cards: `subscribe_cards` (its `includeRemote` is forced off,
-//! so cards never travel two hops), `unsubscribe` and `pong`; every other frame is refused, nothing reaches the store
-//! or an actor. Each stream gets the UI's queue cap and in-place overflow catch-up (the same [cards] task) and its
-//! host frame cap (C5-28: a frame over it is refused on the same queue path, never cut), and the
-//! Pen listener's caps (32 per node, 128 in total, proof before any byte is read) sit in front of it. Who may do what
-//! is one function, [PeerAccess::peer_may], so per-device rules, cordon and revoke plug in there later; a member
-//! that leaves the mesh loses its open streams at once.
+//! The peer router: what another machine of this mesh reaches over the Pen 2 service stream
+//! `goat2`. A separate axum Router on the same host state, never mounted on the UI listener and fed
+//! only Pen-delivered streams ([serve_peers]); the caller is the Pen node the delivery proved,
+//! never a bearer token. Card streams force `includeRemote` off so cards never travel two hops,
+//! and every stream shares the host's queue cap, frame cap, and listener caps. Authorization is
+//! enforced fail-closed in [PeerAccess::peer_may] by member role ([PeerRole]), explicit member
+//! revocation, and local cordon/drain state ([goat2_fleet::admission::DrainState]); any member
+//! leaving the mesh, losing its role capability, being revoked, or losing remote-dispatch access
+//! when this host is cordoned/draining has its affected open streams closed immediately.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use axum::Router;
@@ -20,6 +19,8 @@ use axum::extract::{ConnectInfo, State, WebSocketUpgrade};
 use axum::response::{IntoResponse, Response};
 use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::{ClientFrame, HostFrame};
+use goat2_fleet::RelayTrafficCounters;
+use goat2_fleet::admission::DrainState;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, watch};
 
@@ -101,6 +102,86 @@ pub struct PeerProviderSummary {
     pub installed: bool,
 }
 
+/// Serde adapter for `Option<DrainState>` (snake_case string on the wire).
+pub(crate) mod option_drain_state_serde {
+    use goat2_fleet::admission::DrainState;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S>(value: &Option<DrainState>, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match value {
+            Some(state) => serializer.serialize_str(state.as_str()),
+            None => serializer.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<Option<DrainState>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = Option::<String>::deserialize(deserializer)?;
+        match raw {
+            None => Ok(None),
+            Some(s) => DrainState::parse(&s)
+                .map(Some)
+                .ok_or_else(|| serde::de::Error::custom(format!("unknown drain state: {s}"))),
+        }
+    }
+}
+
+/// Serde adapter for `Option<RelayTrafficCounters>` (camelCase JSON object on the wire).
+pub(crate) mod option_relay_telemetry_serde {
+    use goat2_fleet::RelayTrafficCounters;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct WireRelayTrafficCounters {
+        bytes_in: u64,
+        bytes_out: u64,
+        relayed_connections: u32,
+        direct_connections: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        active_relay_url: Option<String>,
+    }
+
+    pub fn serialize<S>(
+        value: &Option<RelayTrafficCounters>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match value {
+            Some(counters) => WireRelayTrafficCounters {
+                bytes_in: counters.bytes_in,
+                bytes_out: counters.bytes_out,
+                relayed_connections: counters.relayed_connections,
+                direct_connections: counters.direct_connections,
+                active_relay_url: counters.active_relay_url.clone(),
+            }
+            .serialize(serializer),
+            None => serializer.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<Option<RelayTrafficCounters>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let wire = Option::<WireRelayTrafficCounters>::deserialize(deserializer)?;
+        Ok(wire.map(|counters| RelayTrafficCounters {
+            bytes_in: counters.bytes_in,
+            bytes_out: counters.bytes_out,
+            relayed_connections: counters.relayed_connections,
+            direct_connections: counters.direct_connections,
+            active_relay_url: counters.active_relay_url,
+        }))
+    }
+}
+
 /// Live host status payload returned by a peer on [PEER_HOST_STATUS_PATH] right after `mesh_hello`.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -128,12 +209,35 @@ pub struct PeerHostStatus {
     pub threads: PeerThreadCounts,
     #[serde(default)]
     pub providers: Vec<PeerProviderSummary>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "option_relay_telemetry_serde"
+    )]
+    pub relay_telemetry: Option<RelayTrafficCounters>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "option_drain_state_serde"
+    )]
+    pub drain_state: Option<DrainState>,
 }
 
 /// Build this host's live [PeerHostStatus] snapshot from [WsHost] state.
 pub fn build_peer_host_status(
     host: &dyn WsHost,
     machine: goat2_contracts::MachineRef,
+) -> PeerHostStatus {
+    build_peer_host_status_with_telemetry(host, machine, Some(DrainState::Active), None)
+}
+
+/// Build this host's live [PeerHostStatus] snapshot with explicit cordon/drain state and relay
+/// telemetry counters.
+pub fn build_peer_host_status_with_telemetry(
+    host: &dyn WsHost,
+    machine: goat2_contracts::MachineRef,
+    drain_state: Option<DrainState>,
+    relay_telemetry: Option<RelayTrafficCounters>,
 ) -> PeerHostStatus {
     let status = host.host_status();
     let local_fleet = host.fleet().and_then(|res| res.ok()).and_then(|snap| {
@@ -196,6 +300,8 @@ pub fn build_peer_host_status(
         work: local_fleet.and_then(|f| f.work),
         threads,
         providers,
+        relay_telemetry,
+        drain_state,
     }
 }
 
@@ -223,11 +329,34 @@ pub enum PeerCapability {
     ControlRaft,
 }
 
-/// The one place that decides what a peer may do: today any other member of this mesh (same owner's devices,
-/// pinned and proved by Pen) may read cards and host status; this host never serves itself.
+/// Role assigned to a mesh peer for fail-closed capability checks in [PeerAccess::peer_may].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PeerRole {
+    /// Full mesh peer: cards, host status, usage, remote dispatch (when active), memory sync and control Raft.
+    #[default]
+    Peer,
+    /// Observer / consensus voter: cards, host status and the control Raft transport.
+    Voter,
+    /// Compute worker: cards, host status, and remote dispatch (when active); no memory sync.
+    Worker,
+    /// Phone client: fail-closed on the peer router for every capability.
+    Phone,
+}
+
+#[derive(Debug, Default)]
+struct PeerPolicy {
+    roles: BTreeMap<String, PeerRole>,
+    revoked: BTreeSet<String>,
+    drain_state: DrainState,
+}
+
+/// Central peer capability gate enforcing membership, per-member [PeerRole], explicit revocation,
+/// and local host [DrainState]. Notifies all subscribed peer streams immediately when policy or
+/// membership changes.
 pub struct PeerAccess {
     self_id: String,
     members: watch::Sender<BTreeSet<String>>,
+    policy: Mutex<PeerPolicy>,
 }
 
 impl PeerAccess {
@@ -235,6 +364,7 @@ impl PeerAccess {
         Arc::new(PeerAccess {
             self_id: self_id.into(),
             members: watch::channel(BTreeSet::new()).0,
+            policy: Mutex::new(PeerPolicy::default()),
         })
     }
 
@@ -253,16 +383,146 @@ impl PeerAccess {
         self.set_members(BTreeSet::new());
     }
 
+    /// Assign an explicit [PeerRole] to `node_id` and wake all open peer streams immediately.
+    pub fn set_member_role(&self, node_id: impl Into<String>, role: PeerRole) {
+        let changed = {
+            let mut policy = self.policy.lock().unwrap_or_else(|p| p.into_inner());
+            policy.roles.insert(node_id.into(), role) != Some(role)
+        };
+        if changed {
+            self.members.send_modify(|_| {});
+        }
+    }
+
+    /// Replace the explicit role table and wake all open peer streams if anything changed.
+    pub fn set_member_roles(&self, roles: BTreeMap<String, PeerRole>) {
+        let changed = {
+            let mut policy = self.policy.lock().unwrap_or_else(|p| p.into_inner());
+            let diff = policy.roles != roles;
+            policy.roles = roles;
+            diff
+        };
+        if changed {
+            self.members.send_modify(|_| {});
+        }
+    }
+
+    /// Effective [PeerRole] of a current non-self mesh member (`None` for self or non-members).
+    pub fn member_role(&self, node_id: &str) -> Option<PeerRole> {
+        if node_id == self.self_id || !self.members.borrow().contains(node_id) {
+            return None;
+        }
+        let policy = self.policy.lock().unwrap_or_else(|p| p.into_inner());
+        Some(policy.roles.get(node_id).copied().unwrap_or(PeerRole::Peer))
+    }
+
+    /// Explicitly revoke `node_id`, failing closed for all capabilities and closing open streams.
+    pub fn revoke_member(&self, node_id: impl Into<String>) {
+        let changed = {
+            let mut policy = self.policy.lock().unwrap_or_else(|p| p.into_inner());
+            policy.revoked.insert(node_id.into())
+        };
+        if changed {
+            self.members.send_modify(|_| {});
+        }
+    }
+
+    /// Clear an explicit revocation for `node_id` and wake subscribers.
+    pub fn clear_revocation(&self, node_id: &str) {
+        let changed = {
+            let mut policy = self.policy.lock().unwrap_or_else(|p| p.into_inner());
+            policy.revoked.remove(node_id)
+        };
+        if changed {
+            self.members.send_modify(|_| {});
+        }
+    }
+
+    /// True if `node_id` is currently explicitly revoked.
+    pub fn is_revoked(&self, node_id: &str) -> bool {
+        self.policy
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .revoked
+            .contains(node_id)
+    }
+
+    /// Update the local host's [DrainState]; any non-active state denies `RemoteDispatch` and
+    /// closes open `/mesh/rpc` streams immediately while keeping read-only status/card streams open.
+    pub fn set_drain_state(&self, state: DrainState) {
+        let changed = {
+            let mut policy = self.policy.lock().unwrap_or_else(|p| p.into_inner());
+            let diff = policy.drain_state != state;
+            policy.drain_state = state;
+            diff
+        };
+        if changed {
+            self.members.send_modify(|_| {});
+        }
+    }
+
+    /// Current local host [DrainState].
+    pub fn drain_state(&self) -> DrainState {
+        self.policy
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .drain_state
+    }
+
+    /// True if `node_id` is authorized for at least one [PeerCapability].
+    pub fn peer_has_any_capability(&self, node_id: &str) -> bool {
+        [
+            PeerCapability::ReadCards,
+            PeerCapability::ReadHostStatus,
+            PeerCapability::RemoteDispatch,
+            PeerCapability::MemorySync,
+        ]
+        .into_iter()
+        .any(|cap| self.peer_may(node_id, cap))
+    }
+
     pub fn peer_may(&self, node_id: &str, capability: PeerCapability) -> bool {
-        match capability {
-            PeerCapability::ReadCards
-            | PeerCapability::ReadHostStatus
-            | PeerCapability::ReadUsage
-            | PeerCapability::RemoteDispatch
-            | PeerCapability::MemorySync
-            | PeerCapability::ControlRaft => {
-                node_id != self.self_id && self.members.borrow().contains(node_id)
-            }
+        if node_id == self.self_id || !self.members.borrow().contains(node_id) {
+            return false;
+        }
+        let policy = self.policy.lock().unwrap_or_else(|p| p.into_inner());
+        if policy.revoked.contains(node_id) {
+            return false;
+        }
+        let role = policy.roles.get(node_id).copied().unwrap_or(PeerRole::Peer);
+        let accepting_placements = policy.drain_state.is_accepting_placements();
+        match (role, capability) {
+            (PeerRole::Phone, _) => false,
+            // Consensus voters speak the control Raft transport; they read cards and host status only.
+            (
+                PeerRole::Voter,
+                PeerCapability::ReadCards
+                | PeerCapability::ReadHostStatus
+                | PeerCapability::ControlRaft,
+            ) => true,
+            (
+                PeerRole::Voter,
+                PeerCapability::ReadUsage
+                | PeerCapability::RemoteDispatch
+                | PeerCapability::MemorySync,
+            ) => false,
+            (PeerRole::Worker, PeerCapability::ReadCards | PeerCapability::ReadHostStatus) => true,
+            (PeerRole::Worker, PeerCapability::RemoteDispatch) => accepting_placements,
+            (
+                PeerRole::Worker,
+                PeerCapability::ReadUsage
+                | PeerCapability::MemorySync
+                | PeerCapability::ControlRaft,
+            ) => false,
+            (
+                PeerRole::Peer,
+                PeerCapability::ReadCards
+                | PeerCapability::ReadHostStatus
+                | PeerCapability::ReadUsage
+                | PeerCapability::MemorySync
+                | PeerCapability::ControlRaft,
+            ) => true,
+            (PeerRole::Peer, PeerCapability::RemoteDispatch) => accepting_placements,
         }
     }
 
@@ -343,8 +603,9 @@ pub fn peer_io<S: AsyncRead + AsyncWrite + Send + Unpin + 'static>(
     })
 }
 
-/// A proved Pen delivery as a peer stream, or None (dropped: the connection closes) when this caller may not read
-/// cards (this host itself, or not a member of the mesh now). The listener already proved it and holds its place.
+/// A proved Pen delivery as a peer stream, or None (dropped: the connection closes) when this
+/// caller has no peer capability (phone, revoked, self, or non-member). The listener already
+/// proved it and holds its place.
 pub fn accept_delivery(
     access: &PeerAccess,
     delivery: goat2_mesh::pen::Delivery,
@@ -354,8 +615,11 @@ pub fn accept_delivery(
         tracing::info!("peer stream refused: not a member delivery");
         return None;
     };
-    if !access.peer_may(&caller.node_id, PeerCapability::ReadCards) {
-        tracing::info!(node = %caller.node_id, "peer stream refused: not a member of this mesh, or this host");
+    if !access.peer_has_any_capability(&caller.node_id) {
+        tracing::info!(
+            node = %caller.node_id,
+            "peer stream refused: caller has no peer capability"
+        );
         return None;
     }
     let peer = Peer {
@@ -532,7 +796,12 @@ async fn host_status_connection(
         let _ = socket.close().await;
         return;
     };
-    let payload = build_peer_host_status(app.host.as_ref(), machine);
+    let payload = build_peer_host_status_with_telemetry(
+        app.host.as_ref(),
+        machine,
+        Some(app.access.drain_state()),
+        None,
+    );
     let Ok(payload_text) = serde_json::to_string(&payload) else {
         let _ = socket.close().await;
         return;

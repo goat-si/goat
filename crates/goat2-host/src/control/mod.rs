@@ -10,11 +10,16 @@ use crate::core::Host;
 use crate::secrets::approval_values::ApprovalValues;
 
 pub(crate) mod gate;
-pub(crate) mod machine;
+pub mod machine;
 pub(crate) mod provider;
 pub(crate) mod settings;
 #[cfg(test)]
 mod tests;
+
+pub use machine::{
+    DrainRegistryError, MachineDrainRegistry, admit_placement_for_host, complete_drain_machine,
+    cordon_machine, drain_machine, machine_drain_state, select_placement_target, uncordon_machine,
+};
 
 /// Recursively redacts all strings in `value` using longest-first replacement of `extra_secrets`
 /// (with `crate::secrets::redact::replacement()`) followed by `crate::secrets::redact::redact_text`.

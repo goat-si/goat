@@ -355,3 +355,136 @@ fn answers_carry_v1_classifications_text_and_may_have_started() {
         assert_eq!(answer.message(), message, "{answer:?}");
     }
 }
+
+#[test]
+fn drain_state_transitions_and_string_roundtrip() {
+    assert_eq!(DrainState::default(), DrainState::Active);
+    for (state, text, accepting) in [
+        (DrainState::Active, "active", true),
+        (DrainState::Cordoned, "cordoned", false),
+        (DrainState::Draining, "draining", false),
+        (DrainState::Drained, "drained", false),
+    ] {
+        assert_eq!(state.as_str(), text);
+        assert_eq!(state.to_string(), text);
+        assert_eq!(DrainState::parse(text), Some(state));
+        assert_eq!(text.parse::<DrainState>(), Ok(state));
+        assert_eq!(state.is_accepting_placements(), accepting);
+        assert_eq!(state.is_cordoned(), !accepting);
+    }
+    assert_eq!(DrainState::parse("unknown"), None);
+    assert!("unknown".parse::<DrainState>().is_err());
+
+    // cordon preserves non-active states.
+    assert_eq!(DrainState::Active.cordon(), DrainState::Cordoned);
+    assert_eq!(DrainState::Cordoned.cordon(), DrainState::Cordoned);
+    assert_eq!(DrainState::Draining.cordon(), DrainState::Draining);
+    assert_eq!(DrainState::Drained.cordon(), DrainState::Drained);
+
+    // begin_drain settles immediately at 0 runs, otherwise enters Draining.
+    assert_eq!(DrainState::Active.begin_drain(0), DrainState::Drained);
+    assert_eq!(DrainState::Cordoned.begin_drain(0), DrainState::Drained);
+    assert_eq!(DrainState::Active.begin_drain(3), DrainState::Draining);
+    assert_eq!(DrainState::Cordoned.begin_drain(1), DrainState::Draining);
+
+    // observe_active_runs only transitions Draining -> Drained at 0.
+    assert_eq!(
+        DrainState::Draining.observe_active_runs(2),
+        DrainState::Draining
+    );
+    assert_eq!(
+        DrainState::Draining.observe_active_runs(0),
+        DrainState::Drained
+    );
+    assert_eq!(
+        DrainState::Cordoned.observe_active_runs(0),
+        DrainState::Cordoned
+    );
+    assert_eq!(
+        DrainState::Active.observe_active_runs(0),
+        DrainState::Active
+    );
+
+    // complete_drain validates strictly and fails closed.
+    assert_eq!(
+        DrainState::Active.complete_drain(0),
+        Err(DrainTransitionError::NotDraining)
+    );
+    assert_eq!(
+        DrainState::Cordoned.complete_drain(0),
+        Err(DrainTransitionError::NotDraining)
+    );
+    assert_eq!(
+        DrainState::Drained.complete_drain(0),
+        Err(DrainTransitionError::AlreadyDrained)
+    );
+    assert_eq!(
+        DrainState::Draining.complete_drain(2),
+        Err(DrainTransitionError::ActiveRunsRemaining { active_runs: 2 })
+    );
+    assert_eq!(
+        DrainState::Draining.complete_drain(0),
+        Ok(DrainState::Drained)
+    );
+
+    // uncordon returns every state back to Active.
+    for state in [
+        DrainState::Active,
+        DrainState::Cordoned,
+        DrainState::Draining,
+        DrainState::Drained,
+    ] {
+        assert_eq!(state.uncordon(), DrainState::Active);
+    }
+}
+
+#[test]
+fn admit_with_drain_state_fences_all_non_active_states_and_preserves_known_retries() {
+    let base = ctx();
+    let first = match admit_with_drain_state(
+        None,
+        key("active-k"),
+        "node-a",
+        "digest-1",
+        &base,
+        DrainState::Active,
+    ) {
+        AdmitDecision::Admitted(r) => r,
+        other => panic!("expected admitted while active, got {other:?}"),
+    };
+
+    for state in [
+        DrainState::Cordoned,
+        DrainState::Draining,
+        DrainState::Drained,
+    ] {
+        let decision = admit_with_drain_state(
+            None,
+            key(&format!("blocked-{}", state.as_str())),
+            "node-a",
+            "digest-1",
+            &base,
+            state,
+        );
+        match decision {
+            AdmitDecision::RefusedFenced(refused_row) => {
+                assert_eq!(refused_row.state, ReservationState::Fenced);
+                assert_eq!(refused_row.refused, Some(FencedRefusal::Cordoned));
+            }
+            other => panic!("expected RefusedFenced(Cordoned) for {state:?}, got {other:?}"),
+        }
+
+        // Retrying an already-admitted key still answers Known even while cordoned/draining/drained.
+        assert_eq!(
+            admit_with_drain_state(
+                Some(&first),
+                first.key.clone(),
+                "node-a",
+                "digest-1",
+                &base,
+                state,
+            ),
+            AdmitDecision::Known(first.clone())
+        );
+    }
+}

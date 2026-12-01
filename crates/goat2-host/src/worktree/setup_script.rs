@@ -8,12 +8,15 @@
 //! `async: false` must exit 0 before the agent starts; an async script (the default) keeps running
 //! while the agent works and its failure only marks the setup step failed.
 
+use std::collections::BTreeMap;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tokio::io::AsyncReadExt;
 
 use super::git::{GroupGuard, LineSplitter};
@@ -78,6 +81,342 @@ pub fn setup_script_env(project_root: &Path, worktree: Option<&Path>) -> Vec<(St
     env
 }
 
+/// Optional runtime environment overrides for setup scripts.
+#[derive(Debug, Clone, Default)]
+pub struct SetupScriptEnvOptions<'a> {
+    /// Per-worktree scratch folder (`GOAT_SCRATCH`), kept under `~/.cache/goat2/scratch/`.
+    pub scratch_dir: Option<&'a Path>,
+    /// User home directory used to locate the single machine-shared `pnpm` store.
+    pub home: Option<&'a Path>,
+}
+
+/// Returns the single machine-shared `pnpm` store directory for `home`.
+pub fn shared_pnpm_store_dir(home: Option<&Path>) -> Option<PathBuf> {
+    let home = home.filter(|h| !h.as_os_str().is_empty())?;
+    #[cfg(target_os = "macos")]
+    {
+        Some(home.join("Library").join("pnpm").join("store").join("v11"))
+    }
+    #[cfg(windows)]
+    {
+        Some(
+            home.join("AppData")
+                .join("Local")
+                .join("pnpm")
+                .join("store")
+                .join("v11"),
+        )
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        Some(
+            home.join(".local")
+                .join("share")
+                .join("pnpm")
+                .join("store")
+                .join("v11"),
+        )
+    }
+}
+
+/// Builds the full setup script environment including `GOAT_SCRATCH` and the shared `pnpm` store.
+pub fn setup_script_env_with_options(
+    project_root: &Path,
+    worktree: Option<&Path>,
+    opts: &SetupScriptEnvOptions<'_>,
+) -> Vec<(String, String)> {
+    let mut env = setup_script_env(project_root, worktree);
+    if let Some(scratch) = opts.scratch_dir {
+        env.push((
+            "GOAT_SCRATCH".into(),
+            scratch.to_string_lossy().into_owned(),
+        ));
+    }
+    if let Some(store) = shared_pnpm_store_dir(opts.home) {
+        let store_str = store.to_string_lossy().into_owned();
+        env.push(("npm_config_store_dir".into(), store_str.clone()));
+        env.push(("PNPM_STORE_DIR".into(), store_str));
+    }
+    env
+}
+
+/// File storing SHA-256 approved setup script digests under `<data_dir>`.
+pub const APPROVED_SETUP_SCRIPTS_FILE: &str = "approved-setup-scripts.json";
+const APPROVED_SETUP_SCRIPTS_VERSION: u32 = 1;
+
+fn format_sha256_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn is_valid_sha256_hex(digest: &str) -> bool {
+    digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Deterministic SHA-256 hex digest over canonicalized setup script fields
+/// (`name`, `command`, and sync/async execution mode).
+pub fn compute_script_sha256(script: &ProjectScriptSpec) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(script.name.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(script.command.as_bytes());
+    hasher.update(b"\0");
+    if script.is_async() {
+        hasher.update(b"async");
+    } else {
+        hasher.update(b"sync");
+    }
+    format_sha256_hex(&hasher.finalize())
+}
+
+/// Computes the lowercase hex SHA-256 digest of a hook or script file on disk.
+pub fn compute_file_sha256(path: &Path) -> std::io::Result<String> {
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        let read = file.read(&mut buf)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buf[..read]);
+    }
+    Ok(format_sha256_hex(&hasher.finalize()))
+}
+
+/// Fail-closed errors from setup script and hook SHA-256 verification.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScriptDigestError {
+    Unapproved {
+        script_name: String,
+        digest: String,
+    },
+    DigestMismatch {
+        script_name: String,
+        expected: String,
+        actual: String,
+    },
+    StoreUnreadable {
+        detail: String,
+    },
+}
+
+impl std::fmt::Display for ScriptDigestError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unapproved {
+                script_name,
+                digest,
+            } => write!(
+                f,
+                "setup script \"{script_name}\" (sha256:{digest}) is not approved for execution"
+            ),
+            Self::DigestMismatch {
+                script_name,
+                expected,
+                actual,
+            } => write!(
+                f,
+                "setup script \"{script_name}\" SHA-256 mismatch (expected {expected}, got {actual})"
+            ),
+            Self::StoreUnreadable { detail } => {
+                write!(f, "setup script digest verification failed: {detail}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for ScriptDigestError {}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ApprovedScriptDigestsFile {
+    version: u32,
+    scripts: BTreeMap<String, String>,
+}
+
+/// Persisted or in-memory set of SHA-256 approved setup script digests.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ApprovedScriptDigests {
+    scripts: BTreeMap<String, String>,
+}
+
+impl ApprovedScriptDigests {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Computes and approves the SHA-256 digest of `script`, returning the digest.
+    pub fn approve_script(&mut self, script: &ProjectScriptSpec) -> String {
+        let digest = compute_script_sha256(script);
+        self.scripts.insert(script.name.clone(), digest.clone());
+        digest
+    }
+
+    /// Approves an explicit SHA-256 hex digest for `script_name`.
+    pub fn approve_digest(
+        &mut self,
+        script_name: impl Into<String>,
+        sha256_hex: impl Into<String>,
+    ) {
+        self.scripts
+            .insert(script_name.into(), sha256_hex.into().to_ascii_lowercase());
+    }
+
+    /// Removes approval for `script_name`.
+    pub fn revoke_script(&mut self, script_name: &str) -> bool {
+        self.scripts.remove(script_name).is_some()
+    }
+
+    /// Returns the approved digest for `script_name`, if present.
+    pub fn expected_digest(&self, script_name: &str) -> Option<&str> {
+        self.scripts.get(script_name).map(String::as_str)
+    }
+
+    /// Loads `<data_dir>/approved-setup-scripts.json`. A missing file yields an empty approval
+    /// table (which fails closed on any setup script); any unreadable or malformed file fails
+    /// closed with [`ScriptDigestError::StoreUnreadable`].
+    pub fn load_from_data_dir(data_dir: &Path) -> Result<Self, ScriptDigestError> {
+        let path = data_dir.join(APPROVED_SETUP_SCRIPTS_FILE);
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Self::new()),
+            Err(err) => {
+                return Err(ScriptDigestError::StoreUnreadable {
+                    detail: format!("could not read {}: {err}", path.display()),
+                });
+            }
+        };
+        let parsed: ApprovedScriptDigestsFile =
+            serde_json::from_slice(&bytes).map_err(|err| ScriptDigestError::StoreUnreadable {
+                detail: format!("invalid JSON in {}: {err}", path.display()),
+            })?;
+        if parsed.version != APPROVED_SETUP_SCRIPTS_VERSION {
+            return Err(ScriptDigestError::StoreUnreadable {
+                detail: format!(
+                    "unsupported version {} in {}",
+                    parsed.version,
+                    path.display()
+                ),
+            });
+        }
+        let mut scripts = BTreeMap::new();
+        for (name, digest) in parsed.scripts {
+            let normalized = digest.to_ascii_lowercase();
+            if !is_valid_sha256_hex(&normalized) {
+                return Err(ScriptDigestError::StoreUnreadable {
+                    detail: format!(
+                        "invalid SHA-256 digest for script \"{name}\" in {}",
+                        path.display()
+                    ),
+                });
+            }
+            scripts.insert(name, normalized);
+        }
+        Ok(Self { scripts })
+    }
+
+    /// Atomically persists `<data_dir>/approved-setup-scripts.json` via write-and-rename.
+    pub fn save_to_data_dir(&self, data_dir: &Path) -> std::io::Result<()> {
+        std::fs::create_dir_all(data_dir)?;
+        let path = data_dir.join(APPROVED_SETUP_SCRIPTS_FILE);
+        let tmp = data_dir.join(format!(
+            ".{APPROVED_SETUP_SCRIPTS_FILE}.tmp-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        let payload = ApprovedScriptDigestsFile {
+            version: APPROVED_SETUP_SCRIPTS_VERSION,
+            scripts: self.scripts.clone(),
+        };
+        let mut bytes = serde_json::to_vec_pretty(&payload)?;
+        bytes.push(b'\n');
+        let result = (|| -> std::io::Result<()> {
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp)?;
+            file.write_all(&bytes)?;
+            file.sync_all()?;
+            drop(file);
+            std::fs::rename(&tmp, &path)?;
+            #[cfg(unix)]
+            std::fs::File::open(data_dir)?.sync_all()?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        result
+    }
+}
+
+/// Policy controlling where setup script SHA-256 approvals are loaded from.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum SetupScriptApproval {
+    /// Load approvals from `<data_dir>/approved-setup-scripts.json` (fail-closed).
+    #[default]
+    FromDataDir,
+    /// Use an explicit in-memory approval set (fail-closed for unapproved or modified scripts).
+    Explicit(ApprovedScriptDigests),
+}
+
+/// Fail-closed SHA-256 verification of a worktree setup script against `approved`.
+pub fn verify_setup_script_digest(
+    script: &ProjectScriptSpec,
+    approved: &ApprovedScriptDigests,
+) -> Result<String, ScriptDigestError> {
+    let actual = compute_script_sha256(script);
+    let Some(expected) = approved.expected_digest(&script.name) else {
+        return Err(ScriptDigestError::Unapproved {
+            script_name: script.name.clone(),
+            digest: actual,
+        });
+    };
+    if !is_valid_sha256_hex(expected) {
+        return Err(ScriptDigestError::StoreUnreadable {
+            detail: format!("invalid approved digest for script \"{}\"", script.name),
+        });
+    }
+    if expected.eq_ignore_ascii_case(&actual) {
+        Ok(actual)
+    } else {
+        Err(ScriptDigestError::DigestMismatch {
+            script_name: script.name.clone(),
+            expected: expected.to_ascii_lowercase(),
+            actual,
+        })
+    }
+}
+
+/// Fail-closed SHA-256 verification of a hook or script file on disk against `expected_sha256`.
+pub fn verify_hook_file_digest(
+    hook_path: &Path,
+    expected_sha256: &str,
+) -> Result<String, ScriptDigestError> {
+    let expected = expected_sha256.trim().to_ascii_lowercase();
+    if !is_valid_sha256_hex(&expected) {
+        return Err(ScriptDigestError::StoreUnreadable {
+            detail: format!(
+                "expected SHA-256 digest for {} is malformed",
+                hook_path.display()
+            ),
+        });
+    }
+    let actual =
+        compute_file_sha256(hook_path).map_err(|err| ScriptDigestError::StoreUnreadable {
+            detail: format!("could not read hook {}: {err}", hook_path.display()),
+        })?;
+    if actual == expected {
+        Ok(actual)
+    } else {
+        Err(ScriptDigestError::DigestMismatch {
+            script_name: hook_path.display().to_string(),
+            expected,
+            actual,
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SetupCompletion {
     /// `None` when the script was killed by a signal.
@@ -102,7 +441,7 @@ const EXIT_DRAIN: Duration = Duration::from_secs(1);
 
 /// Runs the script until its shell exits. Each output line goes to `on_line`. Dropping the
 /// future kills the script's process group; once the shell has exited, anything it left running
-/// in the background is left alone (as v1's terminal does).
+/// in the background is left alone.
 #[cfg(unix)]
 pub async fn run_setup_script(
     shell: &Path,
@@ -111,18 +450,43 @@ pub async fn run_setup_script(
     worktree: &Path,
     on_line: Arc<dyn Fn(&str) + Send + Sync>,
 ) -> std::io::Result<SetupCompletion> {
+    let home = std::env::var_os("HOME")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    let scratch_dir = home.as_deref().and_then(|h| {
+        super::directory::resolve_worktree_scratch_dir(Some(h), worktree, worktree).ok()
+    });
+    let opts = SetupScriptEnvOptions {
+        scratch_dir: scratch_dir.as_deref(),
+        home: home.as_deref(),
+    };
+    run_setup_script_with_options(shell, script, project_root, worktree, &opts, on_line).await
+}
+
+/// Runs the setup script with explicit scratch directory and home options (injecting
+/// `GOAT_SCRATCH`, `npm_config_store_dir`, and `PNPM_STORE_DIR` into the child environment).
+#[cfg(unix)]
+pub async fn run_setup_script_with_options(
+    shell: &Path,
+    script: &ProjectScriptSpec,
+    project_root: &Path,
+    worktree: &Path,
+    opts: &SetupScriptEnvOptions<'_>,
+    on_line: Arc<dyn Fn(&str) + Send + Sync>,
+) -> std::io::Result<SetupCompletion> {
+    if let Some(scratch) = opts.scratch_dir {
+        std::fs::create_dir_all(scratch)?;
+    }
     let started = Instant::now();
     let mut cmd = Command::new(shell);
     cmd.arg("-l")
         .arg("-c")
         .arg(&script.command)
         .current_dir(worktree);
-    for (k, v) in setup_script_env(project_root, Some(worktree)) {
+    for (k, v) in setup_script_env_with_options(project_root, Some(worktree), opts) {
         cmd.env(k, v);
     }
     cmd.stdin(Stdio::null()).kill_on_drop(true);
-    // Stdout and stderr share one pipe, as in v1's terminal: the script's output is read in the
-    // order it was written, so a prompt on one stream always comes before the value on the other.
     let (merged, writer) = std::io::pipe()?;
     cmd.stdout(Stdio::from(writer.try_clone()?))
         .stderr(Stdio::from(writer));
@@ -169,15 +533,33 @@ pub async fn run_setup_script(
     })
 }
 
-/// Elsewhere the setup script is refused with its reason: GOAT 2 runs it through a login shell
-/// with one ordered output pipe and kills its process group on cancel, which this host has only
-/// on macOS and Linux so far (Windows shells come with Part 2's Windows support).
+/// Refused on non-Unix hosts until platform shell support is added.
 #[cfg(not(unix))]
 pub async fn run_setup_script(
+    shell: &Path,
+    script: &ProjectScriptSpec,
+    project_root: &Path,
+    worktree: &Path,
+    on_line: Arc<dyn Fn(&str) + Send + Sync>,
+) -> std::io::Result<SetupCompletion> {
+    run_setup_script_with_options(
+        shell,
+        script,
+        project_root,
+        worktree,
+        &SetupScriptEnvOptions::default(),
+        on_line,
+    )
+    .await
+}
+
+#[cfg(not(unix))]
+pub async fn run_setup_script_with_options(
     _shell: &Path,
     _script: &ProjectScriptSpec,
     _project_root: &Path,
     _worktree: &Path,
+    _opts: &SetupScriptEnvOptions<'_>,
     _on_line: Arc<dyn Fn(&str) + Send + Sync>,
 ) -> std::io::Result<SetupCompletion> {
     Err(std::io::Error::new(

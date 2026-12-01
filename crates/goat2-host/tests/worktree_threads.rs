@@ -84,6 +84,30 @@ fn git(cwd: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
+fn approve_fixture_setup_scripts(data: &Path, root: &Path) {
+    use goat2_host::worktree::setup_script::{ApprovedScriptDigests, ProjectScriptSpec};
+    let Ok(text) = std::fs::read_to_string(root.join("goat.json")) else {
+        return;
+    };
+    let Ok(file) = serde_json::from_str::<goat2_contracts::GoatProjectFile>(&text) else {
+        return;
+    };
+    let mut approved = ApprovedScriptDigests::load_from_data_dir(data).unwrap_or_default();
+    for s in file.scripts.unwrap_or_default() {
+        let spec = ProjectScriptSpec {
+            id: s.name.as_str().to_owned(),
+            name: s.name.as_str().to_owned(),
+            command: s.command.as_str().to_owned(),
+            run_on_worktree_create: s.run_on_worktree_create.unwrap_or(false),
+            run_async: s.run_async,
+        };
+        if spec.run_on_worktree_create {
+            approved.approve_script(&spec);
+        }
+    }
+    approved.save_to_data_dir(data).unwrap();
+}
+
 /// A project with a blocking goat.json setup script that leaves a marker in the worktree.
 fn project(dir: &Path) -> PathBuf {
     let root = dir.join("project");
@@ -98,6 +122,7 @@ fn project(dir: &Path) -> PathBuf {
     std::fs::write(root.join(".gitignore"), ".setup-done\n").unwrap();
     git(&root, &["add", "."]);
     git(&root, &["commit", "-q", "-m", "init"]);
+    approve_fixture_setup_scripts(&dir.join("data"), &root);
     root
 }
 
@@ -460,6 +485,9 @@ fn gated_setup(root: &Path, gate: &Path, before: &str, then: &str) {
         "runOnWorktreeCreate": true, "async": false}]});
     std::fs::write(root.join("goat.json"), json.to_string()).unwrap();
     git(root, &["commit", "-q", "-am", "gated setup"]);
+    if let Some(parent) = root.parent() {
+        approve_fixture_setup_scripts(&parent.join("data"), root);
+    }
 }
 
 fn workspace(t: &T, id: &ThreadId) -> goat2_contracts::ThreadWorkspace {
@@ -648,6 +676,7 @@ async fn retry_after_a_failed_setup_continues_in_the_same_worktree() {
         "runOnWorktreeCreate": true, "async": false}]});
     std::fs::write(root.join("goat.json"), json.to_string()).unwrap();
     git(&root, &["commit", "-q", "-am", "failing setup"]);
+    approve_fixture_setup_scripts(&data, &root);
     let t = open(&data).await;
     let generated = start(
         &t,
@@ -1355,6 +1384,7 @@ async fn a_launch_that_cannot_be_saved_fails_the_start_and_an_unreadable_one_fai
     )
     .unwrap();
     git(&root, &["commit", "-q", "-am", "failing setup"]);
+    approve_fixture_setup_scripts(&data, &root);
     let t = open(&data).await;
     let ws = || {
         strategy(

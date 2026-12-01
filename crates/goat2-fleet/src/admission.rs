@@ -319,5 +319,143 @@ pub fn admit(
     }
 }
 
+/// Host cordon and drain lifecycle state governing placement admission.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DrainState {
+    #[default]
+    Active,
+    Cordoned,
+    Draining,
+    Drained,
+}
+
+/// Errors returned when a [DrainState] transition cannot be satisfied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DrainTransitionError {
+    AlreadyDrained,
+    ActiveRunsRemaining { active_runs: u32 },
+    NotDraining,
+}
+
+impl std::fmt::Display for DrainTransitionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::AlreadyDrained => write!(f, "host is already drained"),
+            Self::ActiveRunsRemaining { active_runs } => {
+                write!(f, "cannot complete drain with {active_runs} active run(s)")
+            }
+            Self::NotDraining => write!(f, "host is not currently draining"),
+        }
+    }
+}
+
+impl std::error::Error for DrainTransitionError {}
+
+impl DrainState {
+    /// Canonical lowercase snake_case representation.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Cordoned => "cordoned",
+            Self::Draining => "draining",
+            Self::Drained => "drained",
+        }
+    }
+
+    /// Parse a canonical snake_case drain state string.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "active" => Some(Self::Active),
+            "cordoned" => Some(Self::Cordoned),
+            "draining" => Some(Self::Draining),
+            "drained" => Some(Self::Drained),
+            _ => None,
+        }
+    }
+
+    /// True only when the host may accept new remote placements.
+    pub fn is_accepting_placements(self) -> bool {
+        matches!(self, Self::Active)
+    }
+
+    /// True when new remote placements must be refused (`Cordoned`, `Draining`, or `Drained`).
+    pub fn is_cordoned(self) -> bool {
+        !self.is_accepting_placements()
+    }
+
+    /// Transition `Active -> Cordoned`; preserves `Cordoned`, `Draining`, and `Drained`.
+    pub fn cordon(self) -> Self {
+        match self {
+            Self::Active => Self::Cordoned,
+            other => other,
+        }
+    }
+
+    /// Return any state to `Active`, resuming placement admission.
+    pub fn uncordon(self) -> Self {
+        Self::Active
+    }
+
+    /// Begin draining the host; settles immediately to `Drained` when no runs are active.
+    pub fn begin_drain(self, active_runs: u32) -> Self {
+        if active_runs == 0 {
+            Self::Drained
+        } else {
+            Self::Draining
+        }
+    }
+
+    /// Advance a `Draining` host to `Drained` once active runs drop to zero.
+    pub fn observe_active_runs(self, active_runs: u32) -> Self {
+        if self == Self::Draining && active_runs == 0 {
+            Self::Drained
+        } else {
+            self
+        }
+    }
+
+    /// Explicitly complete a drain, failing closed unless currently `Draining` with zero active runs.
+    pub fn complete_drain(self, active_runs: u32) -> Result<Self, DrainTransitionError> {
+        match self {
+            Self::Drained => Err(DrainTransitionError::AlreadyDrained),
+            Self::Active | Self::Cordoned => Err(DrainTransitionError::NotDraining),
+            Self::Draining if active_runs > 0 => {
+                Err(DrainTransitionError::ActiveRunsRemaining { active_runs })
+            }
+            Self::Draining => Ok(Self::Drained),
+        }
+    }
+}
+
+impl std::fmt::Display for DrainState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for DrainState {
+    type Err = &'static str;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse(s).ok_or("unknown drain state")
+    }
+}
+
+/// Evaluate placement admission while enforcing a host's [DrainState].
+/// Any non-active state (`Cordoned`, `Draining`, or `Drained`) fences new keys with
+/// [FencedRefusal::Cordoned], while retries of existing keys continue to answer from their row.
+pub fn admit_with_drain_state(
+    existing: Option<&Reservation>,
+    key: PlacementKey,
+    placer: &str,
+    digest: &str,
+    ctx: &AdmitContext,
+    drain_state: DrainState,
+) -> AdmitDecision {
+    let mut effective = *ctx;
+    effective.cordoned = effective.cordoned || drain_state.is_cordoned();
+    admit(existing, key, placer, digest, &effective)
+}
+
 #[cfg(test)]
 mod tests;

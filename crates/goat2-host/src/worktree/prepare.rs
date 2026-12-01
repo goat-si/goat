@@ -23,11 +23,14 @@ use super::create::{
     CreateWorktreeInput, SubmoduleMode, create_worktree, fetch_worktree_base_commit,
     inspect_existing_branch, release_worktree, resolve_worktree_base_remote,
 };
-use super::directory::managed_worktrees_directories;
+use super::directory::{managed_worktrees_directories, resolve_worktree_scratch_dir};
 use super::git::{Git, GitFailureReason};
 use super::preflight::{PreflightError, WorktreeLaunch, check_worktree_base};
 use super::prep_log::PreparationLog;
-use super::setup_script::{ProjectScriptSpec, run_setup_script, setup_project_script};
+use super::setup_script::{
+    ApprovedScriptDigests, ProjectScriptSpec, SetupScriptApproval, SetupScriptEnvOptions,
+    run_setup_script_with_options, setup_project_script, verify_setup_script_digest,
+};
 
 /// v1 `newWorktreesStartFromOrigin` default (`settings.ts:1307-1309`).
 pub const START_FROM_ORIGIN_DEFAULT: bool = true;
@@ -251,6 +254,16 @@ pub async fn prepare_with(
     req: &PrepareRequest,
     on_progress: OnProgress<'_>,
 ) -> Result<Prepared, PreparationFailure> {
+    prepare_with_approval(git, req, &SetupScriptApproval::FromDataDir, on_progress).await
+}
+
+/// [`prepare_with`] with an explicit setup-script SHA-256 approval policy.
+pub async fn prepare_with_approval(
+    git: &Git,
+    req: &PrepareRequest,
+    approval: &SetupScriptApproval,
+    on_progress: OnProgress<'_>,
+) -> Result<Prepared, PreparationFailure> {
     let log = Log(Arc::new(Mutex::new(PreparationLog::new())));
     if req.extras.carry_snapshot.is_some()
         && !matches!(req.strategy, WorkspaceStrategy::Worktree { .. })
@@ -412,7 +425,7 @@ pub async fn prepare_with(
                         resume.path
                     ));
                     let path = PathBuf::from(&resume.path);
-                    run_setup(&path, &req.project_root, &req.shell, &log)
+                    run_setup(&path, req, None, approval, &log)
                         .await
                         .map_err(|mut f| {
                             f.created = Some(Box::new(resume.clone()));
@@ -608,12 +621,18 @@ pub async fn prepare_with(
                     f
                 })?;
             }
-            run_setup(&created.path, &req.project_root, &req.shell, &log)
-                .await
-                .map_err(|mut f| {
-                    f.created = Some(Box::new(checkout));
-                    f
-                })?;
+            run_setup(
+                &created.path,
+                req,
+                created.scratch.as_deref(),
+                approval,
+                &log,
+            )
+            .await
+            .map_err(|mut f| {
+                f.created = Some(Box::new(checkout));
+                f
+            })?;
             let mut workspace = initial_workspace(&req.project_root, &req.strategy);
             workspace.worktree_path = Some(created.path.to_string_lossy().into_owned());
             workspace.branch = Some(branch);
@@ -706,19 +725,46 @@ async fn resumable(git: &Git, req: &PrepareRequest, resume: &CreatedCheckout) ->
     same_path && check.same_repository && check.branch.as_deref() == Some(resume.branch.as_str())
 }
 
-/// The worktree's `goat.json` setup script (v1 `ThreadLaunchService.ts:740-822`): a blocking one
-/// must exit 0 before the agent starts; an async one (the default) keeps running beside it.
+/// Runs the worktree's setup script after enforcing the fail-closed SHA-256 approval gate and
+/// wiring `GOAT_SCRATCH` plus the shared `pnpm` store into its environment.
 async fn run_setup(
     worktree: &Path,
-    project_root: &Path,
-    shell: &Path,
+    req: &PrepareRequest,
+    scratch: Option<&Path>,
+    approval: &SetupScriptApproval,
     log: &Log,
 ) -> Result<(), PreparationFailure> {
     let Some(script) = goat_json_setup_script(worktree) else {
         return Ok(());
     };
-    // The setup script uses the checkout: a cleanup removing it holds it exclusively (lane E P2 on
-    // the removal ordering), so the script never runs in a folder that is being moved.
+    let approved = match approval {
+        SetupScriptApproval::FromDataDir => {
+            let data_dir = req.default_dir.parent().unwrap_or(&req.default_dir);
+            ApprovedScriptDigests::load_from_data_dir(data_dir).map_err(|err| {
+                fail(
+                    log,
+                    PreparationFailureReason::SetupScript,
+                    false,
+                    format!("Setup script refused by SHA-256 verification gate: {err}"),
+                )
+            })?
+        }
+        SetupScriptApproval::Explicit(approved) => approved.clone(),
+    };
+    let verified_digest = verify_setup_script_digest(&script, &approved).map_err(|err| {
+        fail(
+            log,
+            PreparationFailureReason::SetupScript,
+            false,
+            format!("Setup script refused by SHA-256 verification gate: {err}"),
+        )
+    })?;
+    let resolved_scratch = match scratch {
+        Some(existing) => Some(existing.to_path_buf()),
+        None => resolve_worktree_scratch_dir(req.home.as_deref(), &req.default_dir, worktree).ok(),
+    };
+    // The setup script uses the checkout: a cleanup removing it holds it exclusively, so the
+    // script never runs in a folder that is being moved.
     let hold = super::lease::try_share(worktree).map_err(|reason| {
         fail(
             log,
@@ -728,23 +774,33 @@ async fn run_setup(
         )
     })?;
     log.note(&format!(
-        "Running setup script \"{}\": {}",
-        script.name, script.command
+        "Running verified setup script \"{}\" (sha256:{}): {}",
+        script.name,
+        &verified_digest[..12],
+        script.command
     ));
     let lines = log.0.clone();
     let on_line: Arc<dyn Fn(&str) + Send + Sync> =
         Arc::new(move |l: &str| lines.lock().unwrap().append(l));
     if script.is_async() {
-        let (shell, script, root, wt) = (
-            shell.to_path_buf(),
+        let (shell, script, root, wt, home, scratch_dir) = (
+            req.shell.clone(),
             script.clone(),
-            project_root.to_path_buf(),
+            req.project_root.clone(),
             worktree.to_path_buf(),
+            req.home.clone(),
+            resolved_scratch,
         );
         tokio::spawn(async move {
             // Held for as long as the script runs.
             let _hold = hold;
-            match run_setup_script(&shell, &script, &root, &wt, on_line).await {
+            let env_opts = SetupScriptEnvOptions {
+                scratch_dir: scratch_dir.as_deref(),
+                home: home.as_deref(),
+            };
+            match run_setup_script_with_options(&shell, &script, &root, &wt, &env_opts, on_line)
+                .await
+            {
                 Ok(done) if done.exit_code == Some(0) => {}
                 Ok(done) => {
                     tracing::warn!(worktree = %wt.display(), exit = ?done.exit_code, "async setup script failed")
@@ -757,7 +813,20 @@ async fn run_setup(
         return Ok(());
     }
     let _hold = hold;
-    match run_setup_script(shell, &script, project_root, worktree, on_line).await {
+    let env_opts = SetupScriptEnvOptions {
+        scratch_dir: resolved_scratch.as_deref(),
+        home: req.home.as_deref(),
+    };
+    match run_setup_script_with_options(
+        &req.shell,
+        &script,
+        &req.project_root,
+        worktree,
+        &env_opts,
+        on_line,
+    )
+    .await
+    {
         Ok(done) if done.exit_code == Some(0) => {
             log.note("Setup script exited with 0.");
             Ok(())

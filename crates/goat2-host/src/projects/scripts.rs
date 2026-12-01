@@ -58,6 +58,25 @@ pub fn check_project_script(scripts: &[ProjectScript]) -> Option<&ProjectScript>
     scripts.iter().find(|s| s.run_as_check == Some(true))
 }
 
+/// Returns every project script configured with `stop_on_settle == Some(true)`.
+pub fn stop_on_settle_scripts(scripts: &[ProjectScript]) -> Vec<&ProjectScript> {
+    scripts
+        .iter()
+        .filter(|s| s.stop_on_settle == Some(true))
+        .collect()
+}
+
+/// A live project script process tracked by the host so settlement can terminate it when
+/// `stop_on_settle` is enabled.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunningScriptProcess {
+    pub thread_id: ThreadId,
+    pub worktree_path: String,
+    pub script_id: String,
+    pub pid: u32,
+    pub stop_on_settle: bool,
+}
+
 /// v1 `appendOutputTail` (`ObservedCheckService.ts:83-90`): keeps the last lines a check printed,
 /// bounded in both line count (40) and UTF-16 code units (4,000, matching JS `.length`).
 pub fn append_output_tail(lines: &mut Vec<String>, line: String) {
@@ -150,10 +169,13 @@ struct ChecksState {
     in_flight: HashSet<(ThreadId, RunId)>,
 }
 
-/// Host state for project lifecycle scripts (`runOnSettle` dedupe + `runAsCheck` durable ledger).
+/// Host state for project lifecycle scripts (`runOnSettle` dedupe + `stop_on_settle` process
+/// tracking + `runAsCheck` durable ledger).
 pub struct ProjectScripts {
-    /// Per-thread `settledAt` timestamp of the last `runOnSettle` execution (v1 `settleActionRunAt`).
+    /// Per-thread `settledAt` timestamp of the last settlement script execution.
     settle_action_run_at: Mutex<HashMap<ThreadId, String>>,
+    /// Tracked running script processes eligible for `stop_on_settle` termination.
+    running_scripts: Mutex<Vec<RunningScriptProcess>>,
     checks_path: PathBuf,
     checks: Mutex<ChecksState>,
 }
@@ -203,6 +225,7 @@ impl ProjectScripts {
         }
         let this = Self {
             settle_action_run_at: Mutex::new(HashMap::new()),
+            running_scripts: Mutex::new(Vec::new()),
             checks_path,
             checks: Mutex::new(ChecksState {
                 file,
@@ -216,12 +239,122 @@ impl ProjectScripts {
         this
     }
 
-    /// Clear in-memory settle dedupe state when a thread is deleted.
+    /// Clear in-memory settle dedupe and tracked script entries when a thread is deleted.
     pub fn forget_thread(&self, thread_id: &ThreadId) {
         self.settle_action_run_at
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .remove(thread_id);
+        self.running_scripts
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|entry| &entry.thread_id != thread_id);
+    }
+
+    /// Registers a running project script process so thread settlement can stop it when
+    /// `stop_on_settle` is enabled.
+    pub fn register_running_script(
+        &self,
+        thread_id: ThreadId,
+        worktree_path: impl Into<String>,
+        script_id: impl Into<String>,
+        pid: u32,
+        stop_on_settle: bool,
+    ) {
+        let worktree_path = worktree_path.into();
+        let script_id = script_id.into();
+        let mut guard = self
+            .running_scripts
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        guard.retain(|entry| {
+            !(entry.thread_id == thread_id && entry.script_id == script_id && entry.pid == pid)
+        });
+        guard.push(RunningScriptProcess {
+            thread_id,
+            worktree_path,
+            script_id,
+            pid,
+            stop_on_settle,
+        });
+    }
+
+    /// Removes a tracked project script process from the registry.
+    pub fn unregister_running_script(&self, thread_id: &ThreadId, script_id: &str, pid: u32) {
+        self.running_scripts
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|entry| {
+                !(&entry.thread_id == thread_id && entry.script_id == script_id && entry.pid == pid)
+            });
+    }
+
+    /// Snapshot of currently tracked running script processes.
+    pub fn running_scripts(&self) -> Vec<RunningScriptProcess> {
+        self.running_scripts
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    /// Returns whether any tracked running script matches `(thread_id, worktree_path)` with
+    /// `stop_on_settle` enabled.
+    fn has_stop_on_settle_candidates(
+        &self,
+        thread_id: &ThreadId,
+        worktree_path: &str,
+        stop_script_ids: &HashSet<String>,
+    ) -> bool {
+        let guard = self
+            .running_scripts
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        guard.iter().any(|entry| {
+            let belongs = &entry.thread_id == thread_id
+                || paths::same_folder(&entry.worktree_path, worktree_path);
+            let should_stop = entry.stop_on_settle || stop_script_ids.contains(&entry.script_id);
+            belongs && should_stop
+        })
+    }
+
+    /// Terminates tracked processes matching `(thread_id, worktree_path)` that are marked
+    /// `stop_on_settle` (either at registration time or in `stop_script_ids`), removing them from
+    /// the registry. Returns the number of processes signaled.
+    pub async fn stop_scripts_on_settle(
+        &self,
+        thread_id: &ThreadId,
+        worktree_path: &str,
+        stop_script_ids: &HashSet<String>,
+    ) -> usize {
+        let targets: Vec<RunningScriptProcess> = {
+            let mut guard = self
+                .running_scripts
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let mut matched = Vec::new();
+            let mut remaining = Vec::with_capacity(guard.len());
+            for entry in guard.drain(..) {
+                let belongs = &entry.thread_id == thread_id
+                    || paths::same_folder(&entry.worktree_path, worktree_path);
+                let should_stop =
+                    entry.stop_on_settle || stop_script_ids.contains(&entry.script_id);
+                if belongs && should_stop {
+                    matched.push(entry);
+                } else {
+                    remaining.push(entry);
+                }
+            }
+            *guard = remaining;
+            matched
+        };
+
+        let mut stopped = 0usize;
+        for entry in targets {
+            if terminate_process_group(entry.pid).await {
+                stopped += 1;
+            }
+        }
+        stopped
     }
 
     /// Read observed check state for `(thread_id, run_id)` (v1 `readObservedCheckState`).
@@ -365,8 +498,51 @@ impl ProjectScripts {
     }
 }
 
-/// Spawn `runOnSettle` cleanup for a thread that just settled (manual or automatic).
-/// Non-blocking: never holds up settlement or rolls it back.
+#[cfg(unix)]
+async fn terminate_process_group(pid: u32) -> bool {
+    if pid == 0 || pid == std::process::id() {
+        return false;
+    }
+    let pgid = -(pid as libc::pid_t);
+    let target_pid = pid as libc::pid_t;
+    // SAFETY: sending SIGTERM to a tracked child process group (falling back to pid if not a
+    // process-group leader).
+    let signaled_group = unsafe { libc::kill(pgid, libc::SIGTERM) } == 0;
+    let signaled = if signaled_group {
+        true
+    } else {
+        unsafe { libc::kill(target_pid, libc::SIGTERM) == 0 }
+    };
+    if !signaled {
+        return false;
+    }
+    // Bounded grace period before escalating to SIGKILL.
+    let deadline = Instant::now() + Duration::from_millis(500);
+    while Instant::now() < deadline {
+        // SAFETY: signal 0 only probes process existence.
+        let alive = unsafe { libc::kill(target_pid, 0) == 0 };
+        if !alive {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    // SAFETY: escalate to SIGKILL on the process group and pid if still alive.
+    unsafe {
+        if signaled_group {
+            let _ = libc::kill(pgid, libc::SIGKILL);
+        }
+        let _ = libc::kill(target_pid, libc::SIGKILL);
+    }
+    true
+}
+
+#[cfg(not(unix))]
+async fn terminate_process_group(_pid: u32) -> bool {
+    false
+}
+
+/// Spawn settlement lifecycle actions (`stop_on_settle` and `runOnSettle`) for a thread that just
+/// settled (manual or automatic). Non-blocking: never holds up settlement or rolls it back.
 pub(crate) fn on_thread_settled(host: &Host, thread_id: ThreadId) {
     let host_clone = host.clone();
     let handle = tokio::spawn(async move {
@@ -375,7 +551,7 @@ pub(crate) fn on_thread_settled(host: &Host, thread_id: ThreadId) {
     host.track(&handle);
 }
 
-async fn run_settle_script_for_thread(host: &Host, thread_id: &ThreadId) {
+pub(crate) async fn run_settle_script_for_thread(host: &Host, thread_id: &ThreadId) {
     let Some(settled) = host.inner.store.card(thread_id) else {
         return;
     };
@@ -389,7 +565,7 @@ async fn run_settle_script_for_thread(host: &Host, thread_id: &ThreadId) {
         .filter(|p| !p.trim().is_empty())
         .map(str::to_owned)
     else {
-        // Shared checkout skips runOnSettle (v1 ThreadSettlementService.ts:834-835).
+        // Shared checkout skips settle actions.
         return;
     };
     let Some(project_id) = settled.project_id.clone() else {
@@ -401,23 +577,23 @@ async fn run_settle_script_for_thread(host: &Host, thread_id: &ThreadId) {
     let Some(project) = projects.get(&project_id, false) else {
         return;
     };
-    let Some(script) = settle_project_script(&project.scripts).cloned() else {
-        return;
-    };
-
-    if !Path::new(&worktree_path).exists() {
-        // v1 settlementMissingWorktree.ts:7-22.
-        tracing::warn!(
-            thread = %thread_id,
-            project = %project_id,
-            script_id = %script.id.as_str(),
-            worktree_path = %worktree_path,
-            "settle script skipped: the thread's worktree no longer exists"
-        );
+    let stop_script_ids: HashSet<String> = stop_on_settle_scripts(&project.scripts)
+        .into_iter()
+        .map(|s| s.id.as_str().to_owned())
+        .collect();
+    let has_tracked_stop = host.inner.project_scripts.has_stop_on_settle_candidates(
+        thread_id,
+        &worktree_path,
+        &stop_script_ids,
+    );
+    let settle_script = settle_project_script(&project.scripts).cloned();
+    if !has_tracked_stop && stop_script_ids.is_empty() && settle_script.is_none() {
         return;
     }
 
-    // Recheck after filesystem I/O: re-engaged threads must not be cleaned up (v1 :841-844).
+    let worktree_exists = Path::new(&worktree_path).exists();
+
+    // Recheck after filesystem I/O: re-engaged threads must not be cleaned up.
     let Some(thread) = host.inner.store.card(thread_id) else {
         return;
     };
@@ -428,8 +604,8 @@ async fn run_settle_script_for_thread(host: &Host, thread_id: &ThreadId) {
         return;
     };
 
-    // Worktree sharing guard (v1 ThreadSettlementService.ts:845-855):
-    // Archived threads count because unarchiving one resumes it in the same checkout.
+    // Worktree sharing guard: do not stop shared scripts or run settle cleanup while another
+    // unsettled thread shares this worktree (and subagents skip when any sharer exists).
     let sharers: Vec<_> = host
         .inner
         .store
@@ -453,7 +629,7 @@ async fn run_settle_script_for_thread(host: &Host, thread_id: &ThreadId) {
         return;
     }
 
-    // Per-settlement dedupe (v1 settleActionRunAt).
+    // Per-settlement dedupe.
     {
         let mut seen = host
             .inner
@@ -465,6 +641,37 @@ async fn run_settle_script_for_thread(host: &Host, thread_id: &ThreadId) {
             return;
         }
         seen.insert(thread_id.clone(), settled_at);
+    }
+
+    // Stop any tracked running scripts configured with `stop_on_settle`.
+    if has_tracked_stop || !stop_script_ids.is_empty() {
+        let stopped = host
+            .inner
+            .project_scripts
+            .stop_scripts_on_settle(thread_id, &worktree_path, &stop_script_ids)
+            .await;
+        if stopped > 0 {
+            tracing::info!(
+                thread = %thread_id,
+                project = %project_id,
+                stopped,
+                "stopped running scripts on thread settlement"
+            );
+        }
+    }
+
+    let Some(script) = settle_script else {
+        return;
+    };
+    if !worktree_exists {
+        tracing::warn!(
+            thread = %thread_id,
+            project = %project_id,
+            script_id = %script.id.as_str(),
+            worktree_path = %worktree_path,
+            "settle script skipped: the thread's worktree no longer exists"
+        );
+        return;
     }
 
     let shell = host

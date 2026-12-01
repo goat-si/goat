@@ -1,18 +1,25 @@
 //! `host.status` (`goat_host_status`) MCP handler: live local metrics/capacity/placement and
-//! remote Pen 2 host status RPC (Bridge #1).
+//! remote Pen 2 host status RPC.
 
-use std::cmp::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
-use goat2_contracts::{HostPressureLevel, MachineRef, ServerProviderState};
+use goat2_contracts::{MachineRef, ServerProviderState};
+use goat2_fleet::RelayTrafficCounters;
+use goat2_fleet::admission::DrainState;
+use goat2_fleet::placement::{
+    PlacementCandidate, PlacementProvider, PlacementRequirements, score_and_rank_candidates,
+};
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 
 use crate::api::{ErrorCode, HostStatusArgs, HostStatusPlacementArgs, SurfaceResult, WsHost};
+use crate::control::machine::{machine_drain_state, relay_telemetry_json};
 use crate::core::Host;
 use crate::pen_links::PeerStatusError;
-use crate::ws::peer::{MESH_MIN_PROTOCOL, MESH_PROTOCOL, PeerHostStatus, build_peer_host_status};
+use crate::ws::peer::{
+    MESH_MIN_PROTOCOL, MESH_PROTOCOL, PeerHostStatus, build_peer_host_status_with_telemetry,
+};
 
 /// Maximum concurrent Pen 2 peer RPCs during a `host.status` fan-out.
 const MAX_FANOUT_CONCURRENCY: usize = 8;
@@ -57,7 +64,13 @@ pub(crate) async fn execute(host: &Host, args: HostStatusArgs) -> SurfaceResult 
             || local_machine.as_ref().is_some_and(|m| m.node_id == target)
         {
             let local_status = build_local_status(host).await;
-            let entries = vec![entry_from_peer_status(None, &local_status, None)];
+            let entries = vec![entry_from_peer_status(
+                None,
+                &local_status,
+                None,
+                DrainState::Active,
+                None,
+            )];
             return build_response(entries, args.placement.as_ref());
         }
 
@@ -105,7 +118,15 @@ pub(crate) async fn execute(host: &Host, args: HostStatusArgs) -> SurfaceResult 
         {
             Ok(remote_status) => {
                 let compat = compatibility_for(&remote_status);
-                entry_from_peer_status(Some(&device_id), &remote_status, Some(compat))
+                let local_drain = machine_drain_state(host, &device_id);
+                let relay = links.relay_counters_for_device(&device_id);
+                entry_from_peer_status(
+                    Some(&device_id),
+                    &remote_status,
+                    Some(compat),
+                    local_drain,
+                    Some(relay),
+                )
             }
             Err(PeerStatusError::IdentityMismatch) => {
                 return SurfaceResult::err(
@@ -150,7 +171,13 @@ pub(crate) async fn execute(host: &Host, args: HostStatusArgs) -> SurfaceResult 
 
     // Local entry (always first).
     let local_status = build_local_status(host).await;
-    let mut entries = vec![entry_from_peer_status(None, &local_status, None)];
+    let mut entries = vec![entry_from_peer_status(
+        None,
+        &local_status,
+        None,
+        DrainState::Active,
+        None,
+    )];
 
     // Fan-out to bound Pen 2 mesh members unless `local: true`, with strict concurrency,
     // response-size cap, and overall wall-clock budget.
@@ -194,15 +221,23 @@ pub(crate) async fn execute(host: &Host, args: HostStatusArgs) -> SurfaceResult 
                     )),
                 };
                 let cached = links.cached_host_status(&device_id);
-                (device_id, res, cached)
+                let relay = links.relay_counters_for_device(&device_id);
+                (device_id, res, cached, relay)
             });
         }
         let results = futures_util::future::join_all(futures).await;
-        for (device_id, res, cached) in results {
+        for (device_id, res, cached, relay) in results {
             let entry = match res {
                 Ok(remote_status) => {
                     let compat = compatibility_for(&remote_status);
-                    entry_from_peer_status(Some(&device_id), &remote_status, Some(compat))
+                    let local_drain = machine_drain_state(host, &device_id);
+                    entry_from_peer_status(
+                        Some(&device_id),
+                        &remote_status,
+                        Some(compat),
+                        local_drain,
+                        Some(relay),
+                    )
                 }
                 Err(PeerStatusError::VersionMismatch) => unsupported_entry(
                     &device_id,
@@ -234,7 +269,16 @@ async fn build_local_status(host: &Host) -> PeerHostStatus {
         node_id: "local".to_owned(),
         name: goat2_fleet::label::machine_label(),
     });
-    let mut status = build_peer_host_status(host, machine);
+    let drain_state = machine_drain_state(host, &machine.node_id);
+    let relay_telemetry = host
+        .inner
+        .pen_links
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .as_ref()
+        .map(|links| links.aggregate_relay_counters());
+    let mut status =
+        build_peer_host_status_with_telemetry(host, machine, Some(drain_state), relay_telemetry);
     // Ensure local capacity metrics are populated even before the background pressure sampler's first tick.
     if status.sample.is_none()
         && let Some(hs) = WsHost::host_status(host)
@@ -263,29 +307,61 @@ fn compatibility_for(remote: &PeerHostStatus) -> &'static str {
 
 struct EvaluatedEntry {
     json: Value,
-    host_key: Option<String>,
-    reachable: bool,
-    compatible: bool,
-    pressure_level: Option<HostPressureLevel>,
-    load_per_core: Option<f64>,
-    running: u32,
-    memory_free_ratio: Option<f64>,
-    disk_available_bytes: Option<u64>,
-    platform_os: Option<String>,
-    providers: Vec<(String, String, bool)>,
+    candidate: PlacementCandidate,
+}
+
+fn effective_drain_state(
+    local_override: DrainState,
+    remote_reported: Option<DrainState>,
+) -> DrainState {
+    if local_override != DrainState::Active {
+        local_override
+    } else {
+        remote_reported.unwrap_or(DrainState::Active)
+    }
+}
+
+fn effective_relay_telemetry(
+    local_counters: Option<RelayTrafficCounters>,
+    remote_reported: Option<&RelayTrafficCounters>,
+) -> Option<RelayTrafficCounters> {
+    match (local_counters, remote_reported) {
+        (Some(mut local), Some(remote)) => {
+            if local.total_bytes() == 0 && !local.is_relayed() && local.direct_connections == 0 {
+                return Some(remote.clone());
+            }
+            if local.active_relay_url.is_none() {
+                local.active_relay_url = remote.active_relay_url.clone();
+            }
+            Some(local)
+        }
+        (Some(local), None) => Some(local),
+        (None, Some(remote)) => Some(remote.clone()),
+        (None, None) => None,
+    }
 }
 
 fn entry_from_peer_status(
     host_id: Option<&str>,
     status: &PeerHostStatus,
     compatibility: Option<&'static str>,
+    local_drain_override: DrainState,
+    local_relay_counters: Option<RelayTrafficCounters>,
 ) -> EvaluatedEntry {
+    let drain_state = effective_drain_state(local_drain_override, status.drain_state);
+    let relay_telemetry =
+        effective_relay_telemetry(local_relay_counters, status.relay_telemetry.as_ref());
+
     let metrics = metrics_json(status);
     let mut obj = serde_json::Map::new();
     obj.insert("host".into(), host_id.map_or(Value::Null, |h| json!(h)));
     obj.insert("machine".into(), json!(status.machine));
     obj.insert("reachability".into(), json!("reachable"));
     obj.insert("serverVersion".into(), json!(status.server_version));
+    obj.insert("drainState".into(), json!(drain_state.as_str()));
+    if let Some(ref relay) = relay_telemetry {
+        obj.insert("relayTelemetry".into(), relay_telemetry_json(relay));
+    }
     obj.insert(
         "protocol".into(),
         json!({
@@ -326,30 +402,47 @@ fn entry_from_peer_status(
         .as_ref()
         .map(|a| a.running)
         .unwrap_or(status.threads.running);
+    let pending = status
+        .admission
+        .as_ref()
+        .map(|a| a.waiting)
+        .unwrap_or(status.threads.queued);
+    let max_threads = status
+        .sample
+        .as_ref()
+        .and_then(|s| s.max_threads)
+        .or_else(|| status.admission.as_ref().and_then(|a| a.max_runs));
     let providers = status
         .providers
         .iter()
-        .map(|p| {
-            (
-                p.instance_id.clone(),
-                p.driver.clone(),
-                p.enabled && p.status != ServerProviderState::Disabled,
-            )
+        .map(|p| PlacementProvider {
+            instance_id: p.instance_id.clone(),
+            driver: p.driver.clone(),
+            active: p.enabled && p.status != ServerProviderState::Disabled,
         })
         .collect();
+    let relayed = relay_telemetry
+        .as_ref()
+        .is_some_and(RelayTrafficCounters::is_relayed);
 
     EvaluatedEntry {
         json: Value::Object(obj),
-        host_key: host_id.map(str::to_owned),
-        reachable: true,
-        compatible: compatibility != Some("incompatible"),
-        pressure_level: status.pressure.as_ref().map(|p| p.level.clone()),
-        load_per_core,
-        running,
-        memory_free_ratio,
-        disk_available_bytes,
-        platform_os: Some(status.platform.clone()),
-        providers,
+        candidate: PlacementCandidate {
+            host_key: host_id.map(str::to_owned),
+            reachable: true,
+            compatible: compatibility != Some("incompatible"),
+            drain_state,
+            pressure_level: status.pressure.as_ref().map(|p| p.level.clone()),
+            load_per_core,
+            running,
+            pending,
+            max_threads,
+            memory_free_ratio,
+            disk_available_bytes,
+            platform_os: Some(status.platform.clone()),
+            providers,
+            relayed,
+        },
     }
 }
 
@@ -361,16 +454,22 @@ fn unsupported_entry(host_id: &str, compatibility: &'static str, message: &str) 
             "compatibility": compatibility,
             "message": message,
         }),
-        host_key: Some(host_id.to_owned()),
-        reachable: false,
-        compatible: false,
-        pressure_level: None,
-        load_per_core: None,
-        running: 0,
-        memory_free_ratio: None,
-        disk_available_bytes: None,
-        platform_os: None,
-        providers: Vec::new(),
+        candidate: PlacementCandidate {
+            host_key: Some(host_id.to_owned()),
+            reachable: false,
+            compatible: false,
+            drain_state: DrainState::Active,
+            pressure_level: None,
+            load_per_core: None,
+            running: 0,
+            pending: 0,
+            max_threads: None,
+            memory_free_ratio: None,
+            disk_available_bytes: None,
+            platform_os: None,
+            providers: Vec::new(),
+            relayed: false,
+        },
     }
 }
 
@@ -387,20 +486,34 @@ fn unreachable_entry(
         obj.insert("lastKnown".into(), json!(true));
         obj.insert("machine".into(), json!(status.machine));
         obj.insert("serverVersion".into(), json!(status.server_version));
+        if let Some(ds) = status.drain_state {
+            obj.insert("drainState".into(), json!(ds.as_str()));
+        }
+        if let Some(ref relay) = status.relay_telemetry {
+            obj.insert("relayTelemetry".into(), relay_telemetry_json(relay));
+        }
         obj.insert("metrics".into(), metrics_json(status));
     }
     EvaluatedEntry {
         json: Value::Object(obj),
-        host_key: Some(host_id.to_owned()),
-        reachable: false,
-        compatible: false,
-        pressure_level: None,
-        load_per_core: None,
-        running: 0,
-        memory_free_ratio: None,
-        disk_available_bytes: None,
-        platform_os: None,
-        providers: Vec::new(),
+        candidate: PlacementCandidate {
+            host_key: Some(host_id.to_owned()),
+            reachable: false,
+            compatible: false,
+            drain_state: cached
+                .and_then(|s| s.drain_state)
+                .unwrap_or(DrainState::Active),
+            pressure_level: None,
+            load_per_core: None,
+            running: 0,
+            pending: 0,
+            max_threads: None,
+            memory_free_ratio: None,
+            disk_available_bytes: None,
+            platform_os: None,
+            providers: Vec::new(),
+            relayed: false,
+        },
     }
 }
 
@@ -483,126 +596,50 @@ fn build_response_with_truncation(
     SurfaceResult::ok(Value::Object(out))
 }
 
-fn platform_matches(actual: &str, wanted: &str) -> bool {
-    let norm = |s: &str| match s.trim().to_ascii_lowercase().as_str() {
-        "darwin" | "mac" | "osx" => "macos".to_owned(),
-        "win32" | "win" => "windows".to_owned(),
-        other => other.to_owned(),
-    };
-    norm(actual) == norm(wanted)
-}
-
 fn rank_placement(entries: &[EvaluatedEntry], reqs: &HostStatusPlacementArgs) -> Value {
-    struct Ranked<'a> {
-        entry: &'a EvaluatedEntry,
-        pressure_rank: u8,
-        load: f64,
-    }
-    let mut eligible: Vec<Ranked<'_>> = Vec::new();
-    let mut skipped: Vec<Value> = Vec::new();
+    let candidates: Vec<PlacementCandidate> = entries.iter().map(|e| e.candidate.clone()).collect();
+    let placement_reqs = PlacementRequirements {
+        platform: reqs.platform.clone(),
+        provider_instance_id: reqs.provider_instance_id.clone(),
+        driver: reqs.driver.clone(),
+        min_disk_bytes: None,
+        prefer_direct: true,
+    };
+    let ranking = score_and_rank_candidates(&candidates, &placement_reqs);
 
-    for entry in entries {
-        let mut reasons: Vec<&'static str> = Vec::new();
-        if !entry.reachable {
-            reasons.push("unreachable");
-        }
-        if !entry.compatible {
-            reasons.push("incompatible");
-        }
-        if matches!(entry.pressure_level, Some(HostPressureLevel::Critical)) {
-            reasons.push("critical_pressure");
-        }
-        if let Some(want_os) = reqs.platform.as_deref().filter(|s| !s.trim().is_empty())
-            && !entry
-                .platform_os
-                .as_deref()
-                .is_some_and(|os| platform_matches(os, want_os))
-        {
-            reasons.push("platform_mismatch");
-        }
-        if let Some(want_id) = reqs
-            .provider_instance_id
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            && !entry
-                .providers
-                .iter()
-                .any(|(id, _, active)| *active && id == want_id)
-        {
-            reasons.push("missing_provider_instance");
-        }
-        if let Some(want_driver) = reqs.driver.as_deref().filter(|s| !s.trim().is_empty())
-            && !entry
-                .providers
-                .iter()
-                .any(|(_, driver, active)| *active && driver.eq_ignore_ascii_case(want_driver))
-        {
-            reasons.push("missing_driver");
-        }
-
-        if reasons.is_empty() {
-            let pressure_rank = match entry.pressure_level {
-                Some(HostPressureLevel::Ok) | None => 0,
-                Some(HostPressureLevel::Elevated) => 1,
-                Some(HostPressureLevel::Critical) => 2,
-                Some(HostPressureLevel::Unknown(_)) => 1,
-            };
-            eligible.push(Ranked {
-                entry,
-                pressure_rank,
-                load: entry.load_per_core.unwrap_or(0.5),
-            });
-        } else {
-            skipped.push(json!({
-                "host": entry.host_key,
-                "reasons": reasons,
-            }));
-        }
-    }
-
-    eligible.sort_by(|a, b| {
-        a.pressure_rank
-            .cmp(&b.pressure_rank)
-            .then_with(|| a.load.partial_cmp(&b.load).unwrap_or(Ordering::Equal))
-            .then_with(|| a.entry.running.cmp(&b.entry.running))
-            .then_with(|| {
-                b.entry
-                    .memory_free_ratio
-                    .unwrap_or(0.0)
-                    .partial_cmp(&a.entry.memory_free_ratio.unwrap_or(0.0))
-                    .unwrap_or(Ordering::Equal)
-            })
-            .then_with(|| {
-                b.entry
-                    .disk_available_bytes
-                    .cmp(&a.entry.disk_available_bytes)
-            })
-            .then_with(|| a.entry.host_key.cmp(&b.entry.host_key))
-    });
-
-    let ranked_json: Vec<Value> = eligible
+    let ranked_json: Vec<Value> = ranking
+        .eligible
         .iter()
-        .enumerate()
-        .map(|(idx, r)| {
+        .map(|r| {
             json!({
-                "rank": idx + 1,
-                "host": r.entry.host_key,
-                "pressure": r.entry.pressure_level,
-                "loadPerCore": r.entry.load_per_core,
-                "running": r.entry.running,
+                "rank": r.rank,
+                "host": r.host_key,
+                "score": r.score,
+                "pressure": r.pressure_level,
+                "loadPerCore": r.load_per_core,
+                "running": r.running,
+                "relayed": r.relayed,
             })
         })
         .collect();
 
-    let recommended = eligible
-        .first()
-        .map(|r| r.entry.host_key.clone().map_or(Value::Null, |h| json!(h)));
+    let skipped_json: Vec<Value> = ranking
+        .skipped
+        .iter()
+        .map(|s| {
+            let reasons: Vec<&'static str> = s.reasons.iter().map(|r| r.as_str()).collect();
+            json!({
+                "host": s.host_key,
+                "reasons": reasons,
+            })
+        })
+        .collect();
 
     let mut out = serde_json::Map::new();
-    if let Some(rec) = recommended {
-        out.insert("recommended".into(), rec);
+    if let Some(rec) = ranking.recommended {
+        out.insert("recommended".into(), rec.map_or(Value::Null, |h| json!(h)));
     }
     out.insert("eligible".into(), Value::Array(ranked_json));
-    out.insert("skipped".into(), Value::Array(skipped));
+    out.insert("skipped".into(), Value::Array(skipped_json));
     Value::Object(out)
 }
