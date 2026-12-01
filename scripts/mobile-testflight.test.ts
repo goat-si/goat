@@ -1,0 +1,236 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+import {
+  DEFAULT_IOS_TEAM_ID,
+  MOBILE_APP_IDENTITY,
+} from "../packages/v1/shared/src/mobileAppIdentity.ts";
+
+import {
+  apiKeyArgs,
+  archiveProblems,
+  exportOptionsPlist,
+  parseOptions,
+  type ArchiveFacts,
+} from "./mobile-testflight.ts";
+
+describe("parseOptions", () => {
+  it("uploads production with an epoch-minute build number by default", () => {
+    assert.deepEqual(parseOptions([], 1_792_000_000_000), {
+      variant: "production",
+      buildNumber: "29866666",
+      mode: "upload",
+      dryRun: false,
+    });
+  });
+
+  it("parses variant, simulator, export-only, dry-run, and explicit build number flags", () => {
+    assert.deepEqual(parseOptions(["--variant", "preview", "--dry-run", "--build-number", "42"]), {
+      variant: "preview",
+      buildNumber: "42",
+      mode: "upload",
+      dryRun: true,
+    });
+    assert.deepEqual(parseOptions(["--simulator"], 1_792_000_000_000), {
+      variant: "production",
+      buildNumber: "29866666",
+      mode: "simulator",
+      dryRun: false,
+    });
+    assert.deepEqual(parseOptions(["--export-only"], 1_792_000_000_000), {
+      variant: "production",
+      buildNumber: "29866666",
+      mode: "export",
+      dryRun: false,
+    });
+  });
+
+  it("rejects invalid build numbers, disallowed variants, and unknown arguments", () => {
+    assert.throws(() => parseOptions(["--build-number", "0"]), /positive integer/);
+    assert.throws(() => parseOptions(["--build-number", "1.2"]), /positive integer/);
+    assert.throws(() => parseOptions(["--build-number"]), /positive integer/);
+    assert.throws(() => parseOptions(["--variant", "development"]), /production or preview/);
+    assert.throws(() => parseOptions(["--unknown-flag"]), /Unknown argument --unknown-flag/);
+  });
+});
+
+describe("apiKeyArgs", () => {
+  it("returns null when no App Store Connect API key is configured", () => {
+    assert.equal(apiKeyArgs({}), null);
+  });
+
+  it("returns full xcodebuild authentication flags when all three variables are set", () => {
+    assert.deepEqual(
+      apiKeyArgs({
+        ASC_KEY_PATH: " /keys/AuthKey_ABC123.p8 ",
+        ASC_KEY_ID: " ABC123 ",
+        ASC_ISSUER_ID: " 11111111-2222-3333-4444-555555555555 ",
+      }),
+      [
+        "-authenticationKeyPath",
+        "/keys/AuthKey_ABC123.p8",
+        "-authenticationKeyID",
+        "ABC123",
+        "-authenticationKeyIssuerID",
+        "11111111-2222-3333-4444-555555555555",
+      ],
+    );
+  });
+
+  it("throws when the API key is only partially configured", () => {
+    assert.throws(() => apiKeyArgs({ ASC_KEY_ID: "ABC123" }), /ASC_KEY_PATH/);
+    assert.throws(
+      () => apiKeyArgs({ ASC_KEY_PATH: "/keys/AuthKey.p8", ASC_KEY_ID: "ABC123" }),
+      /ASC_ISSUER_ID/,
+    );
+  });
+});
+
+describe("exportOptionsPlist", () => {
+  it("generates upload and export plists with teamID, fixed build number, and symbols", () => {
+    const uploadPlist = exportOptionsPlist({ teamId: "U9ATA49N28", destination: "upload" });
+    assert.match(uploadPlist, /<key>destination<\/key><string>upload<\/string>/);
+    assert.match(uploadPlist, /<key>teamID<\/key><string>U9ATA49N28<\/string>/);
+    assert.match(uploadPlist, /<key>manageAppVersionAndBuildNumber<\/key><false\/>/);
+    assert.match(uploadPlist, /<key>uploadSymbols<\/key><true\/>/);
+
+    const exportPlist = exportOptionsPlist({ teamId: "U9ATA49N28", destination: "export" });
+    assert.match(exportPlist, /<key>destination<\/key><string>export<\/string>/);
+    assert.match(exportPlist, /<key>teamID<\/key><string>U9ATA49N28<\/string>/);
+    assert.match(exportPlist, /<key>manageAppVersionAndBuildNumber<\/key><false\/>/);
+    assert.match(exportPlist, /<key>uploadSymbols<\/key><true\/>/);
+  });
+
+  it("escapes XML special characters in teamId and rejects an empty teamId", () => {
+    const plist = exportOptionsPlist({ teamId: 'A&B<"C">', destination: "export" });
+    assert.match(plist, /<key>teamID<\/key><string>A&amp;B&lt;&quot;C&quot;&gt;<\/string>/);
+    assert.throws(() => exportOptionsPlist({ teamId: "   ", destination: "upload" }), /team ID/);
+  });
+});
+
+describe("archiveProblems", () => {
+  const expected = {
+    appName: "GOAT 2",
+    scheme: "goat",
+    bundleId: "si.goat.goat2.mobile",
+    buildNumber: "29866666",
+  };
+  const appBundle = {
+    name: "GOAT2.app",
+    bundleId: "si.goat.goat2.mobile",
+    version: "29866666",
+  };
+  const widgetsBundle = {
+    name: "ExpoWidgetsTarget.appex",
+    bundleId: "si.goat.goat2.mobile.widgets",
+    version: "29866666",
+  };
+  const sharingBundle = {
+    name: "ShareExtension.appex",
+    bundleId: "si.goat.goat2.mobile.sharing",
+    version: "29866666",
+  };
+  const good: ArchiveFacts = {
+    bundles: [appBundle, widgetsBundle, sharingBundle],
+    embedded: {
+      name: "GOAT 2",
+      scheme: "goat",
+      ios: { bundleIdentifier: "si.goat.goat2.mobile" },
+    },
+  };
+
+  it("accepts a valid GOAT 2 archive with widgets and sharing extensions", () => {
+    assert.deepEqual(archiveProblems(good, expected), []);
+  });
+
+  it("rejects GOAT 1 identity collision", () => {
+    assert.deepEqual(
+      archiveProblems(
+        {
+          bundles: [
+            { name: "GOAT.app", bundleId: "si.goat.mobile", version: "29866666" },
+            { name: "ExpoWidgetsTarget.appex", bundleId: "si.goat.mobile.widgets", version: "29866666" },
+          ],
+          embedded: {
+            name: "GOAT",
+            scheme: "goat",
+            ios: { bundleIdentifier: "si.goat.mobile" },
+          },
+        },
+        expected,
+      ),
+      [
+        "app bundle id is si.goat.mobile",
+        "ExpoWidgetsTarget.appex bundle id is si.goat.mobile.widgets",
+        "embedded name is GOAT",
+        "embedded bundle id is si.goat.mobile",
+      ],
+    );
+  });
+
+  it("rejects wrong extension bundle ID and mismatched embedded bundle ID", () => {
+    assert.deepEqual(
+      archiveProblems(
+        {
+          bundles: [
+            appBundle,
+            widgetsBundle,
+            { name: "ShareExtension.appex", bundleId: "si.goat.mobile.sharing", version: "29866666" },
+          ],
+          embedded: {
+            name: "GOAT 2",
+            scheme: "goat",
+            ios: { bundleIdentifier: "si.goat.goat2.mobile.preview" },
+          },
+        },
+        expected,
+      ),
+      [
+        "ShareExtension.appex bundle id is si.goat.mobile.sharing",
+        "embedded bundle id is si.goat.goat2.mobile.preview",
+      ],
+    );
+  });
+
+  it("rejects wrong build number and missing embedded config", () => {
+    assert.deepEqual(
+      archiveProblems(
+        {
+          bundles: [appBundle, { ...widgetsBundle, version: "1" }, sharingBundle],
+          embedded: null,
+        },
+        expected,
+      ),
+      ["ExpoWidgetsTarget.appex has build 1", "the app has no embedded Expo config"],
+    );
+  });
+
+  it("rejects mismatched embedded name and scheme", () => {
+    assert.deepEqual(
+      archiveProblems(
+        {
+          bundles: [appBundle, widgetsBundle, sharingBundle],
+          embedded: {
+            name: "GOAT 2 Preview",
+            scheme: "goat-preview",
+            ios: { bundleIdentifier: "si.goat.goat2.mobile" },
+          },
+        },
+        expected,
+      ),
+      ["embedded name is GOAT 2 Preview", "embedded scheme is goat-preview"],
+    );
+  });
+});
+
+describe("MOBILE_APP_IDENTITY for GOAT 2", () => {
+  it("exposes GOAT 2 production and preview identities and default team ID", () => {
+    assert.equal(DEFAULT_IOS_TEAM_ID, "U9ATA49N28");
+    assert.equal(MOBILE_APP_IDENTITY.production.appName, "GOAT 2");
+    assert.equal(MOBILE_APP_IDENTITY.production.iosBundleIdentifier, "si.goat.goat2.mobile");
+    assert.equal(MOBILE_APP_IDENTITY.production.xcodeName, "GOAT2");
+    assert.equal(MOBILE_APP_IDENTITY.preview.appName, "GOAT 2 Preview");
+    assert.equal(MOBILE_APP_IDENTITY.preview.iosBundleIdentifier, "si.goat.goat2.mobile.preview");
+    assert.equal(MOBILE_APP_IDENTITY.preview.xcodeName, "GOAT2Preview");
+  });
+});

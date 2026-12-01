@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 const { mocks, Children } = vi.hoisted(() => ({
   mocks: {
     platform: "ios",
+    applicationId: "si.goat.goat2.mobile",
     available: true,
     pending: false,
     openURL: vi.fn(),
@@ -19,7 +20,12 @@ vi.mock("react-native", () => ({
   Platform: { select: (values: Record<string, unknown>) => values[mocks.platform] },
   Linking: { openURL: mocks.openURL },
 }));
-vi.mock("expo-application", () => ({ applicationId: "si.goat.mobile", nativeBuildVersion: "1" }));
+vi.mock("expo-application", () => ({
+  get applicationId() {
+    return mocks.applicationId;
+  },
+  nativeBuildVersion: "1",
+}));
 vi.mock("expo-constants", () => ({ default: { expoConfig: { version: "1.0" } } }));
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
 vi.mock("../../components/ui/Dialog", () => ({ alert: mocks.alert }));
@@ -65,6 +71,7 @@ describe("About update actions (#3810)", () => {
     "checks updates and opens the %s beta destination, reporting link failures",
     async (platform, url) => {
       mocks.platform = platform;
+      mocks.applicationId = "si.goat.goat2.mobile";
       vi.resetModules();
       const { SettingsAboutRouteScreen } = await import("./SettingsAboutRouteScreen");
       mocks.available = true;
@@ -127,4 +134,25 @@ describe("About update actions (#3810)", () => {
     expect(container.textContent).not.toContain("Check for app updates");
     await act(async () => root.unmount());
   });
+  it.each([
+    ["ios", "si.goat.mobile"],
+    ["android", "si.goat.mobile"],
+    ["ios", "si.goat.goat2.mobile.dev"],
+    ["android", "si.goat.goat2.mobile.preview"],
+  ])(
+    "hides beta builds on %s for non-production applicationId %s",
+    async (platform, applicationId) => {
+      mocks.platform = platform;
+      mocks.applicationId = applicationId;
+      mocks.available = true;
+      (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+      const { SettingsAboutRouteScreen } = await import("./SettingsAboutRouteScreen");
+      const container = document.createElement("div");
+      const root = createRoot(container);
+      await act(async () => root.render(<SettingsAboutRouteScreen />));
+      expect(container.textContent).not.toContain("Check beta builds");
+      await act(async () => root.unmount());
+      mocks.applicationId = "si.goat.goat2.mobile";
+    },
+  );
 });

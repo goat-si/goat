@@ -19,25 +19,25 @@ export interface MobileAppIdentity {
 
 export const MOBILE_APP_IDENTITY = {
   development: {
-    appName: "GOAT Dev",
+    appName: "GOAT 2 Dev",
     scheme: "goat-dev",
-    iosBundleIdentifier: "si.goat.mobile.dev",
-    androidPackage: "si.goat.mobile.dev",
-    xcodeName: "GOATDev",
+    iosBundleIdentifier: "si.goat.goat2.mobile.dev",
+    androidPackage: "si.goat.goat2.mobile.dev",
+    xcodeName: "GOAT2Dev",
   },
   preview: {
-    appName: "GOAT Preview",
+    appName: "GOAT 2 Preview",
     scheme: "goat-preview",
-    iosBundleIdentifier: "si.goat.mobile.preview",
-    androidPackage: "si.goat.mobile.preview",
-    xcodeName: "GOATPreview",
+    iosBundleIdentifier: "si.goat.goat2.mobile.preview",
+    androidPackage: "si.goat.goat2.mobile.preview",
+    xcodeName: "GOAT2Preview",
   },
   production: {
-    appName: "GOAT",
+    appName: "GOAT 2",
     scheme: "goat",
-    iosBundleIdentifier: "si.goat.mobile",
-    androidPackage: "si.goat.mobile",
-    xcodeName: "GOAT",
+    iosBundleIdentifier: "si.goat.goat2.mobile",
+    androidPackage: "si.goat.goat2.mobile",
+    xcodeName: "GOAT2",
   },
 } as const satisfies Record<MobileAppVariant, MobileAppIdentity>;
 

@@ -61,9 +61,9 @@ function parseBuildNumber(value: string | undefined): string | null {
 }
 
 const DEVELOPMENT_ASSETS = {
-  appIcon: fromRepoRoot(BRAND_ASSET_PATHS.developmentIosIconPng),
-  iosIcon: fromRepoRoot(BRAND_ASSET_PATHS.developmentIconComposerProject),
-  splashIcon: fromRepoRoot(BRAND_ASSET_PATHS.developmentIosIconPng),
+  appIcon: fromRepoRoot(BRAND_ASSET_PATHS.goat2IosIconPng),
+  iosIcon: fromRepoRoot(BRAND_ASSET_PATHS.goat2IosIconPng),
+  splashIcon: fromRepoRoot(BRAND_ASSET_PATHS.goat2IosIconPng),
   androidAdaptiveForeground,
   androidAdaptiveBackgroundColor: BRAND_CHANNEL_ICON_BACKGROUND.dev,
   androidAdaptiveBackgroundImage: "./assets/android-icon-background-dev.png",
@@ -74,9 +74,9 @@ const DEVELOPMENT_ASSETS = {
 } as const;
 
 const PREVIEW_ASSETS = {
-  appIcon: fromRepoRoot(BRAND_ASSET_PATHS.nightlyIosIconPng),
-  iosIcon: fromRepoRoot(BRAND_ASSET_PATHS.nightlyIconComposerProject),
-  splashIcon: fromRepoRoot(BRAND_ASSET_PATHS.nightlyIosIconPng),
+  appIcon: fromRepoRoot(BRAND_ASSET_PATHS.goat2IosIconPng),
+  iosIcon: fromRepoRoot(BRAND_ASSET_PATHS.goat2IosIconPng),
+  splashIcon: fromRepoRoot(BRAND_ASSET_PATHS.goat2IosIconPng),
   androidAdaptiveForeground,
   androidAdaptiveBackgroundColor: BRAND_CHANNEL_ICON_BACKGROUND.nightly,
   androidAdaptiveBackgroundImage: "./assets/android-icon-background-nightly.png",
@@ -87,9 +87,9 @@ const PREVIEW_ASSETS = {
 } as const;
 
 const RELEASE_ASSETS = {
-  appIcon: fromRepoRoot(BRAND_ASSET_PATHS.productionIosIconPng),
-  iosIcon: fromRepoRoot(BRAND_ASSET_PATHS.productionIconComposerProject),
-  splashIcon: fromRepoRoot(BRAND_ASSET_PATHS.productionIosIconPng),
+  appIcon: fromRepoRoot(BRAND_ASSET_PATHS.goat2IosIconPng),
+  iosIcon: fromRepoRoot(BRAND_ASSET_PATHS.goat2IosIconPng),
+  splashIcon: fromRepoRoot(BRAND_ASSET_PATHS.goat2IosIconPng),
   androidAdaptiveForeground,
   androidAdaptiveBackgroundColor: BRAND_CHANNEL_ICON_BACKGROUND.stable,
   androidAdaptiveBackgroundImage: undefined,
@@ -145,7 +145,7 @@ const widgetsPlugin: NonNullable<ExpoConfig["plugins"]>[number] = [
       {
         name: "SubscriptionUsage",
         displayName: "Subscription usage",
-        description: "Subscription quotas from your connected GOAT environments.",
+        description: "Subscription quotas from your connected GOAT 2 environments.",
         ios: {
           configuration: {
             title: "Subscription usage",
@@ -195,7 +195,7 @@ const widgetsPlugin: NonNullable<ExpoConfig["plugins"]>[number] = [
       {
         name: "AgentActivity",
         displayName: "Agent Activity",
-        description: "Shows the current state of active GOAT agents.",
+        description: "Shows the current state of active GOAT 2 agents.",
         android: null,
         ios: { supportedFamilies: ["systemSmall", "systemMedium", "accessoryRectangular"] },
       },
@@ -229,10 +229,10 @@ const sharingPlugin: NonNullable<ExpoConfig["plugins"]>[number] = [
 
 const config: ExpoConfig = {
   name: variant.appName,
-  slug: "goat",
+  slug: "goat2",
   platforms: ["ios", "android"],
   scheme: variant.scheme,
-  version: repoEnv.GOAT_MOBILE_VERSION ?? "2.1.0",
+  version: repoEnv.GOAT_MOBILE_VERSION ?? "1.0.0",
   runtimeVersion: {
     // Skip costly fingerprinting on dev launches; preview and production OTAs require matching native projects.
     policy: runtimeVersionPolicy,
@@ -271,8 +271,8 @@ const config: ExpoConfig = {
         NSAllowsArbitraryLoads: true,
       },
       NSLocalNetworkUsageDescription:
-        "Allow GOAT to connect to GOAT servers on your local network or tailnet.",
-      NSPhotoLibraryAddUsageDescription: "Allow GOAT to save images to your photo library.",
+        "Allow GOAT 2 to connect to GOAT 2 servers on your local network or tailnet.",
+      NSPhotoLibraryAddUsageDescription: "Allow GOAT 2 to save images to your photo library.",
       // System picture in picture needs background audio to start and survive outside the app.
       UIBackgroundModes: ["audio"],
       ITSAppUsesNonExemptEncryption: false,
@@ -352,7 +352,7 @@ const config: ExpoConfig = {
     [
       "expo-audio",
       {
-        microphonePermission: "Allow GOAT to use your microphone for voice input.",
+        microphonePermission: "Allow GOAT 2 to use your microphone for voice input.",
         recordAudioAndroid: false,
         enableBackgroundPlayback: false,
         enableBackgroundRecording: false,
@@ -361,7 +361,7 @@ const config: ExpoConfig = {
     [
       "expo-camera",
       {
-        cameraPermission: "Allow GOAT to access your camera so you can scan pairing QR codes.",
+        cameraPermission: "Allow GOAT 2 to access your camera so you can scan pairing QR codes.",
         microphonePermission: false,
         barcodeScannerEnabled: true,
         recordAudioAndroid: false,

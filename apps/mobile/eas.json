@@ -59,7 +59,7 @@
     "testflight": {
       "extends": "production",
       "env": {
-        "GOAT_MOBILE_VERSION": "3.0.0"
+        "GOAT_MOBILE_VERSION": "1.0.0"
       }
     },
     "production": {

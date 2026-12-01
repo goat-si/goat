@@ -3,6 +3,7 @@ import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScroll
 import * as Application from "expo-application";
 import Constants from "expo-constants";
 import { BRAND_CHANNEL_LABEL } from "@goat/shared/brandChannels";
+import { MOBILE_APP_IDENTITY } from "@goat/shared/mobileAppIdentity";
 import { settlePromise } from "@goat/client-runtime/state/runtime";
 import { useRef, useState } from "react";
 import { Linking, Platform, View } from "react-native";
@@ -27,7 +28,7 @@ export function SettingsAboutRouteScreen() {
   const insets = useSafeAreaInsets();
 
   return (
-    <SettingsScreen title="About GOAT">
+    <SettingsScreen title="About GOAT 2">
       <ScrollView
         contentInsetAdjustmentBehavior="automatic"
         showsVerticalScrollIndicator={false}
@@ -52,6 +53,10 @@ function AppSettingsSection() {
   const updateState =
     checkState.state === "current" && confirmationExpired ? "idle" : checkState.state;
   const updateInFlight = useRef(false);
+  const productionAppId = Platform.select({
+    ios: MOBILE_APP_IDENTITY.production.iosBundleIdentifier,
+    android: MOBILE_APP_IDENTITY.production.androidPackage,
+  });
   const betaChannel = Platform.select({
     ios: { label: "TestFlight", url: "https://testflight.apple.com/join/4PXeSgXv" },
     android: {
@@ -149,7 +154,9 @@ function AppSettingsSection() {
           onPress={() => void checkForUpdate(true)}
         />
       ) : null}
-      {Application.applicationId === "si.goat.mobile" && betaChannel ? (
+      {productionAppId !== undefined &&
+      Application.applicationId === productionAppId &&
+      betaChannel ? (
         <SettingsRow
           icon="arrow.up.right"
           label={gt("Check beta builds")}

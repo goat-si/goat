@@ -1,3 +1,7 @@
+import fs from "node:fs";
+import path from "node:path";
+
+import type { ExpoConfig } from "expo/config";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
 // Keep config parsing independent of local env files and build credentials.
@@ -15,6 +19,18 @@ async function loadConfig(variant: string | undefined) {
   return (await import("./app.config.ts")).default;
 }
 
+function getPluginOptions(
+  config: ExpoConfig,
+  pluginName: string,
+): Record<string, unknown> | undefined {
+  for (const entry of config.plugins ?? []) {
+    if (Array.isArray(entry) && entry[0] === pluginName && typeof entry[1] === "object" && entry[1] !== null) {
+      return entry[1] as Record<string, unknown>;
+    }
+  }
+  return undefined;
+}
+
 it.each(["prod", ""])("rejects APP_VARIANT=%j before selecting production IDs", async (value) => {
   await expect(loadConfig(value)).rejects.toThrow(
     "APP_VARIANT must be development, preview, or production.",
@@ -22,12 +38,100 @@ it.each(["prod", ""])("rejects APP_VARIANT=%j before selecting production IDs", 
 });
 
 it.each([
-  [undefined, "si.goat.mobile"],
-  ["development", "si.goat.mobile.dev"],
-  ["preview", "si.goat.mobile.preview"],
-  ["production", "si.goat.mobile"],
-])("keeps the iOS and Android identifiers for APP_VARIANT=%j", async (value, identifier) => {
-  const config = await loadConfig(value);
-  expect(config.ios?.bundleIdentifier).toBe(identifier);
-  expect(config.android?.package).toBe(identifier);
+  [undefined, "GOAT 2", "goat", "si.goat.goat2.mobile"],
+  ["development", "GOAT 2 Dev", "goat-dev", "si.goat.goat2.mobile.dev"],
+  ["preview", "GOAT 2 Preview", "goat-preview", "si.goat.goat2.mobile.preview"],
+  ["production", "GOAT 2", "goat", "si.goat.goat2.mobile"],
+])(
+  "sets GOAT 2 identity, icons, and identifiers for APP_VARIANT=%j",
+  async (value, expectedName, expectedScheme, identifier) => {
+    const config = await loadConfig(value);
+    expect(config.name).toBe(expectedName);
+    expect(config.slug).toBe("goat2");
+    expect(config.version).toBe("1.0.0");
+    expect(config.scheme).toBe(expectedScheme);
+    expect(config.ios?.bundleIdentifier).toBe(identifier);
+    expect(config.android?.package).toBe(identifier);
+    expect(config.ios?.appleTeamId).toBe("U9ATA49N28");
+    expect(config.ios?.entitlements?.["keychain-access-groups"]).toEqual([
+      `$(AppIdentifierPrefix)${identifier}`,
+    ]);
+    expect(config.icon).toBe("../../assets/goat2/goat2-ios-1024.png");
+    expect(config.ios?.icon).toBe("../../assets/goat2/goat2-ios-1024.png");
+  },
+);
+
+it("derives expo-widgets and expo-sharing identifiers from the GOAT 2 bundle ID", async () => {
+  const config = await loadConfig("production");
+
+  const widgetsOptions = getPluginOptions(config, "expo-widgets");
+  expect(widgetsOptions).toBeDefined();
+  expect(widgetsOptions?.bundleIdentifier).toBe("si.goat.goat2.mobile.widgets");
+  expect(widgetsOptions?.groupIdentifier).toBe("group.si.goat.goat2.mobile");
+
+  const widgets = widgetsOptions?.widgets;
+  expect(Array.isArray(widgets)).toBe(true);
+  if (Array.isArray(widgets)) {
+    for (const widget of widgets) {
+      expect(typeof widget.description).toBe("string");
+      expect(widget.description).toContain("GOAT 2");
+    }
+  }
+
+  const sharingOptions = getPluginOptions(config, "expo-sharing");
+  expect(sharingOptions).toBeDefined();
+  expect(sharingOptions?.ios).toMatchObject({
+    extensionBundleIdentifier: "si.goat.goat2.mobile.sharing",
+    appGroupId: "group.si.goat.goat2.mobile",
+  });
+});
+
+it("uses GOAT 2 in iOS permission strings and plugin permission descriptions", async () => {
+  const config = await loadConfig("production");
+
+  expect(config.ios?.infoPlist?.NSLocalNetworkUsageDescription).toContain("GOAT 2");
+  expect(config.ios?.infoPlist?.NSPhotoLibraryAddUsageDescription).toContain("GOAT 2");
+
+  const audioOptions = getPluginOptions(config, "expo-audio");
+  expect(audioOptions?.microphonePermission).toContain("GOAT 2");
+
+  const cameraOptions = getPluginOptions(config, "expo-camera");
+  expect(cameraOptions?.cameraPermission).toContain("GOAT 2");
+});
+
+it("ships an App Store Connect compliant opaque 1024x1024 RGB iOS icon PNG", () => {
+  const iconPath = path.resolve(import.meta.dirname, "../../assets/goat2/goat2-ios-1024.png");
+  const buffer = fs.readFileSync(iconPath);
+
+  const pngSignature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  expect(buffer.subarray(0, 8).equals(pngSignature)).toBe(true);
+
+  let offset = 8;
+  let width = 0;
+  let height = 0;
+  let bitDepth = 0;
+  let colorType = -1;
+  const chunkTypes: string[] = [];
+
+  while (offset + 12 <= buffer.length) {
+    const length = buffer.readUInt32BE(offset);
+    const type = buffer.subarray(offset + 4, offset + 8).toString("ascii");
+    chunkTypes.push(type);
+
+    if (type === "IHDR") {
+      const ihdr = buffer.subarray(offset + 8, offset + 8 + length);
+      width = ihdr.readUInt32BE(0);
+      height = ihdr.readUInt32BE(4);
+      bitDepth = ihdr[8] ?? 0;
+      colorType = ihdr[9] ?? -1;
+    }
+
+    offset += 12 + length;
+  }
+
+  expect(width).toBe(1024);
+  expect(height).toBe(1024);
+  expect(bitDepth).toBe(8);
+  expect(colorType).toBe(2); // 8-bit RGB, no alpha channel
+  expect(chunkTypes).not.toContain("tRNS");
 });

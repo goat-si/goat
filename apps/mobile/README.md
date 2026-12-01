@@ -1,63 +1,49 @@
-# GOAT Mobile
+# GOAT 2 Mobile
 
 > [!WARNING]
-> GOAT Mobile is in beta. Testers install it from [trygoat.ai/mobile](https://trygoat.ai/mobile/)
-> (TestFlight on iOS, Firebase App Distribution on Android); see
-> [Mobile beta builds](../../docs/operations/mobile-testflight.md). You can also build it from source.
+> GOAT 2 Mobile is in beta. For TestFlight archiving and upload instructions, see
+> [GOAT 2 iOS TestFlight Builds](../../docs/operations/mobile-testflight-goat2.md).
 
 ## Quickstart
 
 > [!NOTE]
 > Uses native modules so using Expo Go is not supported. You need to use the Expo Dev Client.
 
-This app has three variants:
+This app has three GOAT 2 variants, isolated from GOAT 1 (`si.goat.mobile*`) so both apps can be
+installed side-by-side:
 
-- `development`: Expo dev client, installable side-by-side as `GOAT Dev` (`si.goat.mobile.dev`)
-- `preview`: persistent internal preview build, installable side-by-side as `GOAT Preview` (`si.goat.mobile.preview`)
-- `production`: TestFlight/release build as `GOAT` (`si.goat.mobile`)
+| Variant       | App name         | iOS bundle ID                  | Android package                | Xcode name     |
+| ------------- | ---------------- | ------------------------------ | ------------------------------ | -------------- |
+| `development` | `GOAT 2 Dev`     | `si.goat.goat2.mobile.dev`     | `si.goat.goat2.mobile.dev`     | `GOAT2Dev`     |
+| `preview`     | `GOAT 2 Preview` | `si.goat.goat2.mobile.preview` | `si.goat.goat2.mobile.preview` | `GOAT2Preview` |
+| `production`  | `GOAT 2`         | `si.goat.goat2.mobile`         | `si.goat.goat2.mobile`         | `GOAT2`        |
 
-Names, URL schemes (`goat`, `goat-preview`, `goat-dev`) and bundle ids live in
-[`packages/shared/src/mobileAppIdentity.ts`](../../packages/shared/src/mobileAppIdentity.ts).
+Names, URL schemes (`goat`, `goat-preview`, `goat-dev`, retained until Wave 2 `W2-6`), and bundle
+identifiers live in
+[`packages/v1/shared/src/mobileAppIdentity.ts`](../../packages/v1/shared/src/mobileAppIdentity.ts).
 
 Run commands from `apps/mobile`.
 
-GOAT Connect is coming soon. Upstream's Connect stack is disabled in every build by
-`GOAT_CONNECT_ENABLED=false` in `@goat/shared/goatConnect`, even with public configuration.
-Use [direct pairing or Tailscale](../../docs/user/remote-access.md#tailscale-https).
-Dormant Connect configuration belongs in the repository-root `.env` or `.env.local`,
-not an `apps/mobile/.env` file; see the [setup runbook](../../docs/operations/connect-setup.md).
+GOAT Connect is disabled in every build while `GOAT_CONNECT_ENABLED=false` in
+`@goat/shared/goatConnect`, even when public configuration is present. Use direct pairing or
+Tailscale for remote access. Dormant Connect configuration belongs in the repository-root `.env` or
+`.env.local`, not an `apps/mobile/.env` file.
 
 ## Development
 
-For simulator, emulator, or Android phone development, boot or connect a device, then install the
-native client that matches this checkout before starting Metro:
+Build and run the local iOS dev client:
 
 ```bash
-vp run mobile:install ios [simulator-udid]
-# Or: vp run mobile:install android [emulator-or-phone-serial]
-vp run dev:client
+vp run ios:dev
 ```
 
-The device argument can be omitted when exactly one device is booted or connected. The helper
-compares this checkout's Expo fingerprint and the installed binary with its last install record,
-and reuses a matching client. Otherwise it installs the build for that fingerprint from
-`~/.cache/goat/native-clients/artifacts`, then the shared task cache, and builds only when
-neither has it. One iOS simulator build serves every iPhone and iPad simulator, and one APK per
-ABI (x86_64 or arm64-v8a) serves every emulator and phone of that ABI. Build output goes to the
-log file it prints (`GOAT_NATIVE_CLIENT_VERBOSE=1` streams it instead). Builds are shared back when
-your task-cache login (`bash infra/task-cache/install.sh`) can write. `GOAT_NATIVE_CLIENT_CACHE=read`
-skips the upload and `off` skips the shared cache. Physical iPhones still use `vp run ios:dev`.
+Build and run the local Android dev client:
 
-`--session <name>` installs into an agent-device session opened elsewhere, such as a device pool
-or a cloud simulator, instead of a local device: `vp run mobile:install android --session pool-1
---metro http://<this-machine>:8081`. It uses only the cached build (x86_64 by default; `--abi`
-for ARM) and fails with the next step when no machine has built this fingerprint yet.
+```bash
+vp run android:dev
+```
 
-For a read-only decision, run `node ../../scripts/mobile-native-client.ts check <ios|android>
-[device]`: exit 0 means compatible, 2 means an install is needed, and 1 means an operational error.
-An externally installed client is unverified until the helper installs it once.
-
-Start Metro for an already verified dev client:
+Start Metro for an already installed dev client:
 
 ```bash
 vp run dev:client
@@ -73,15 +59,6 @@ vp run dev:client:reset
 Run that reset once after installing or changing the Uniwind dependency patch. Cached transforms
 can otherwise reference its previous pnpm package path. Ordinary Metro starts still keep the cache.
 
-Component edits use Fast Refresh. See [mobile development lifecycle](../../docs/internals/mobile-development.md)
-before changing runtime ownership or refresh behavior.
-
-Build and run the local iOS dev client:
-
-```bash
-vp run ios:dev
-```
-
 After changing a native dependency patch, rerun CocoaPods before rebuilding an existing iOS
 project. pnpm gives each patch hash a new package path; Pods can otherwise keep compiling the
 previous directory.
@@ -92,7 +69,7 @@ entitlement, and native Sign in with Apple entitlement; builds without this opt-
 
 ```bash
 GOAT_IOS_PERSONAL_TEAM=1 \
-GOAT_IOS_PERSONAL_TEAM_BUNDLE_ID=com.example.goat.dev \
+GOAT_IOS_PERSONAL_TEAM_BUNDLE_ID=com.example.goat2.dev \
 vp run ios:dev
 ```
 
@@ -106,7 +83,7 @@ The Personal Team equivalent also needs a unique bundle identifier:
 
 ```bash
 GOAT_IOS_PERSONAL_TEAM=1 \
-GOAT_IOS_PERSONAL_TEAM_BUNDLE_ID=com.example.goat \
+GOAT_IOS_PERSONAL_TEAM_BUNDLE_ID=com.example.goat2 \
 vp run ios:release
 ```
 
@@ -121,28 +98,46 @@ Inspect the resolved Expo config for a variant:
 ```bash
 vp run config:dev
 vp run config:preview
+vp run config:prod
 ```
 
-Run static checks for mobile native code:
+## TestFlight and Simulator Release Builds
+
+Archive, verify, and upload GOAT 2 to TestFlight (or run an unsigned arm64 simulator Release build)
+via [`scripts/mobile-testflight.ts`](../../scripts/mobile-testflight.ts):
 
 ```bash
-node ../../scripts/mobile-native-static-check.ts
+vp run ios:testflight          # node ../../scripts/mobile-testflight.ts
+vp run ios:simulator-release   # node ../../scripts/mobile-testflight.ts --simulator
 ```
 
-The native lint task runs SwiftLint for Swift plus ktlint and detekt for Kotlin. Missing native tools are reported as warnings and skipped locally. CI installs the default toolset from `apps/mobile/Brewfile` before running the native checks.
+You can also invoke the script directly with flags such as `--variant preview`, `--export-only`,
+`--dry-run`, or `--build-number <N>`:
+
+```bash
+node ../../scripts/mobile-testflight.ts --dry-run
+node ../../scripts/mobile-testflight.ts --variant preview --export-only
+```
+
+See [GOAT 2 iOS TestFlight Builds](../../docs/operations/mobile-testflight-goat2.md) for signing
+setup, App Store Connect prerequisites, and archive verification details.
 
 ## EAS Builds
 
-Preview and production variants use Expo fingerprinting so OTA updates only reach binaries with matching native dependencies, config plugins, and patches. CI uses the `preview:dev` profile to reuse a compatible native build when possible.
+Preview and production variants use Expo fingerprinting so OTA updates only reach binaries with
+matching native dependencies, config plugins, and patches. CI uses the `preview:dev` profile to
+reuse a compatible native build when possible.
 
-The development variant uses `appVersion` to avoid recalculating the native fingerprint for each Metro launch manifest. `MOBILE_VERSION_POLICY` can override either default. If you distribute a custom Release build with the development identity and publish OTA updates to it, set `MOBILE_VERSION_POLICY=fingerprint` for both its build and updates. Changing the runtime policy requires a native rebuild for OTA matching; an existing dev client can still load local Metro bundles.
+The development variant uses `appVersion` to avoid recalculating the native fingerprint for each
+Metro launch manifest. `MOBILE_VERSION_POLICY` can override either default. If you distribute a
+custom Release build with the development identity and publish OTA updates to it, set
+`MOBILE_VERSION_POLICY=fingerprint` for both its build and updates. Changing the runtime policy
+requires a native rebuild for OTA matching; an existing dev client can still load local Metro
+bundles.
 
-Clerk and relay EAS variables do not enable Connect while the shared gate is off.
-The [setup runbook](../../docs/operations/connect-setup.md) retains those settings for
-the dormant implementation.
-EAS builds and OTA updates also need an EAS project the GOAT account owns:
-set `GOAT_MOBILE_EAS_PROJECT_ID` and `GOAT_MOBILE_EAS_OWNER`. Without them the binary ships with
-updates off.
+Clerk and relay EAS variables do not enable Connect while the shared gate is off. EAS builds and
+OTA updates require an environment-provided `GOAT_MOBILE_EAS_PROJECT_ID` (and
+`GOAT_MOBILE_EAS_OWNER` for EAS builds). Without them the binary ships with updates off.
 
 Create a PR preview dev-client build manually:
 

@@ -1,0 +1,97 @@
+# GOAT 2 iOS TestFlight Builds
+
+GOAT 2's iOS app is archived and uploaded from a Mac with Xcode, signed by the GOAT Apple Developer
+team (`U9ATA49N28`). [`scripts/mobile-testflight.ts`](../../scripts/mobile-testflight.ts) automates
+prebuild, archiving, archive identity verification, and TestFlight upload. Bundle identifiers, app
+names, and Xcode scheme names come from
+[`packages/v1/shared/src/mobileAppIdentity.ts`](../../packages/v1/shared/src/mobileAppIdentity.ts).
+
+## App identity
+
+| Variant       | App name         | iOS bundle ID                   | Xcode name     | Extensions                  | App group                               |
+| ------------- | ---------------- | ------------------------------- | -------------- | --------------------------- | --------------------------------------- |
+| `production`  | `GOAT 2`         | `si.goat.goat2.mobile`          | `GOAT2`        | `.widgets`, `.sharing`      | `group.si.goat.goat2.mobile`            |
+| `preview`     | `GOAT 2 Preview` | `si.goat.goat2.mobile.preview`  | `GOAT2Preview` | `.widgets`, `.sharing`      | `group.si.goat.goat2.mobile.preview`    |
+| `development` | `GOAT 2 Dev`     | `si.goat.goat2.mobile.dev`      | `GOAT2Dev`     | `.widgets`, `.sharing`      | `group.si.goat.goat2.mobile.dev`        |
+
+- **Zero collision with GOAT 1**: GOAT 2 uses the `si.goat.goat2.mobile*` bundle identifier and app
+  group namespace, so it installs side-by-side with GOAT 1 (`si.goat.mobile*`) on the same device
+  and has a separate App Store Connect record.
+- **URL schemes**: Deep-link URL schemes (`goat`, `goat-preview`, `goat-dev`) intentionally stay
+  unchanged until Wave 2 (`W2-6`).
+- **iOS app icon**: Uses the opaque RGB 1024×1024 icon at
+  [`assets/goat2/goat2-ios-1024.png`](../../assets/goat2/goat2-ios-1024.png) (no alpha channel, as
+  required by App Store Connect).
+
+## Once per Mac and per app
+
+1. **Signing credentials for team `U9ATA49N28`** (overridable via `GOAT_IOS_TEAM_ID`):
+   - Sign in to Xcode with an Apple account in the team (**Xcode > Settings > Accounts > + > Apple
+     Account**). The script verifies that the team appears in Xcode's provisioning accounts.
+   - Or supply an App Store Connect API key (App Manager or Admin role) via `ASC_KEY_PATH` (path to
+     the `.p8` file), `ASC_KEY_ID`, and `ASC_ISSUER_ID` in the environment or repository-root
+     `.env.local`. Keep the key file outside the repository.
+2. **CocoaPods**: Install CocoaPods (`brew install cocoapods`).
+3. **Registered device**: Automatic signing archives with a development profile before export
+   re-signs for App Store Connect, and Apple generates a development profile only when the team has
+   at least one registered iOS device. Connect an unlocked iPhone by cable and trust it; the script
+   passes `-allowProvisioningDeviceRegistration` so the first archive registers the device.
+4. **App Store Connect app record**: Create the app record in
+   [App Store Connect](https://appstoreconnect.apple.com/apps) (**Apps > + > New App**, platform
+   iOS, name **GOAT 2**, bundle ID `si.goat.goat2.mobile`, any SKU). The bundle ID appears after the
+   first archive registers it through automatic signing, or can be registered manually under
+   **Certificates, Identifiers & Profiles > Identifiers**. Uploading to a bundle ID without an app
+   record fails.
+
+Automatic signing provisions the Apple Distribution certificate and App Store profiles for the app,
+widget extension (`.widgets`), share extension (`.sharing`), and their shared app group on the first
+archive.
+
+## Local commands
+
+From the repository root:
+
+```bash
+node scripts/mobile-testflight.ts                       # production: archive, verify, and upload
+node scripts/mobile-testflight.ts --variant preview     # preview variant: archive, verify, and upload
+node scripts/mobile-testflight.ts --simulator           # unsigned arm64 simulator Release build
+node scripts/mobile-testflight.ts --export-only         # signed IPA in apps/mobile/.testflight, no upload
+node scripts/mobile-testflight.ts --dry-run             # print prebuild and xcodebuild commands only
+node scripts/mobile-testflight.ts --build-number 42     # override the default build number
+```
+
+Or via pnpm workspace scripts:
+
+```bash
+pnpm --filter @goat/mobile run ios:testflight
+pnpm --filter @goat/mobile run ios:simulator-release
+```
+
+### Build numbers and archive verification
+
+- `CURRENT_PROJECT_VERSION` (`CFBundleVersion`) defaults to minutes since the Unix epoch. Two runs
+  in the same minute receive the same number; pass a higher `--build-number <N>` when retrying an
+  upload because App Store Connect rejects duplicate build numbers.
+- Before exporting or uploading, the script inspects the `.xcarchive` and refuses to proceed if the
+  app bundle ID, extension bundle IDs (`.widgets`, `.sharing`), `CFBundleVersion`, or embedded
+  `EXConstants.bundle/app.config` (`name`, `scheme`, `ios.bundleIdentifier`) do not match the target
+  GOAT 2 variant and build number.
+- `ExportOptions.plist` sets `manageAppVersionAndBuildNumber` to `false` (preserving the prebuilt
+  build number across app and extensions) and `uploadSymbols` to `true`.
+
+After upload, App Store Connect processes the build for a few minutes before it appears in
+TestFlight (**TestFlight > Internal Testing** requires no Beta App Review).
+
+## EAS `testflight` profile
+
+Cloud builds and submissions are configured in [`apps/mobile/eas.json`](../../apps/mobile/eas.json)
+and [`apps/mobile/app.config.ts`](../../apps/mobile/app.config.ts):
+
+- The `testflight` build profile extends `production` and sets `GOAT_MOBILE_VERSION: "1.0.0"`.
+- `GOAT_MOBILE_EAS_PROJECT_ID` is **environment-only** (not hardcoded in the repository). Without
+  `GOAT_MOBILE_EAS_PROJECT_ID` (and `GOAT_MOBILE_EAS_OWNER` for EAS builds), OTA updates stay
+  disabled. Set `GOAT_MOBILE_UPDATES_ENABLED=0` to explicitly disable updates even when a project ID
+  is present.
+
+See [`apps/mobile/README.md`](../../apps/mobile/README.md) for local development, Personal Team
+builds, and additional EAS profiles.

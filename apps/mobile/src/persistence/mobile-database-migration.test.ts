@@ -123,7 +123,7 @@ import { openMigratedMobileDatabase } from "./mobile-database-migration";
 
 const has = (name: string) => native.files.has(native.pathOf(name));
 const put = (name: string, contents = "") => native.files.set(native.pathOf(name), contents);
-const ANDROID_SQLITE_DIRECTORY = "/data/data/si.goat.mobile.dev/files/SQLite";
+const ANDROID_SQLITE_DIRECTORY = "/data/data/si.goat.goat2.mobile.dev/files/SQLite";
 
 beforeEach(() => {
   native.files.clear();

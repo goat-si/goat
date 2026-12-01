@@ -86,31 +86,34 @@ describe("measurement script and running app compatibility", () => {
   });
 
   it.each([
-    "si.goat.mobile",
-    "si.goat.mobile.dev",
-    "si.goat.mobile.preview",
+    "si.goat.goat2.mobile",
+    "si.goat.goat2.mobile.dev",
+    "si.goat.goat2.mobile.preview",
     "com.t3tools.t3code.dev",
   ])("discovers current or older app %s", (id) => {
     expect(isRenderCounterApp(id)).toBe(true);
   });
 
-  it("rejects an unrelated app attached to Metro", () => {
+  it("rejects an unrelated or GOAT 1 app attached to Metro", () => {
     expect(isRenderCounterApp("com.example.other")).toBe(false);
-    expect(isRenderCounterApp("si.goat.mobile.unrelated")).toBe(false);
+    expect(isRenderCounterApp("si.goat.mobile")).toBe(false);
+    expect(isRenderCounterApp("si.goat.mobile.dev")).toBe(false);
+    expect(isRenderCounterApp("si.goat.mobile.preview")).toBe(false);
+    expect(isRenderCounterApp("si.goat.goat2.mobile.unrelated")).toBe(false);
   });
 });
 
 describe("measurement link scheme", () => {
   it.each([
-    ["si.goat.mobile.dev", "goat-dev"],
-    ["si.goat.mobile.preview", "goat-preview"],
-    ["si.goat.mobile", "goat"],
+    ["si.goat.goat2.mobile.dev", "goat-dev"],
+    ["si.goat.goat2.mobile.preview", "goat-preview"],
+    ["si.goat.goat2.mobile", "goat"],
     ["com.t3tools.t3code.dev", "t3code-dev"],
   ])("opens the discovered %s app with its registered scheme", (appId, scheme) => {
     expect(renderCounterScheme(appId!)).toBe(scheme);
   });
 
-  it.each(["si.goat.mobile.dev", "com.t3tools.t3code.dev"])("honors --scheme for %s", (appId) =>
+  it.each(["si.goat.goat2.mobile.dev", "com.t3tools.t3code.dev"])("honors --scheme for %s", (appId) =>
     expect(renderCounterScheme(appId, "custom-scheme")).toBe("custom-scheme"),
   );
 });
