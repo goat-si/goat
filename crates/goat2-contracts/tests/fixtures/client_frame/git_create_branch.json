@@ -1,0 +1,1 @@
+{"type":"git_create_branch","reqId":"r","clientRequestId":"c","cwd":"/work/repo","branch":"feat/new-branch","startPoint":"main","checkout":true,"threadId":"t1"}

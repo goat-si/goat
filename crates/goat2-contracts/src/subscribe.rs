@@ -1666,6 +1666,81 @@ pub enum ClientFrame {
         #[schemars(with = "ThreadId")]
         thread_id: Option<ThreadId>,
     },
+    /// Create a local Git branch from an optional start point (default `HEAD`), optionally checking
+    /// it out (default `true`; v1 `vcs.createRef`, `packages/contracts/src/git.ts:189-199`).
+    /// Answer: `command_result` with `gitCreateBranch`. Deduped by `clientRequestId`, serialized
+    /// per repository outside the global command lock.
+    #[serde(deserialize_with = "closed_git_create_branch")]
+    #[schemars(extend("additionalProperties" = false))]
+    GitCreateBranch {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        #[schemars(length(min = 1, max = 256))]
+        branch: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "String", length(min = 1, max = 256))]
+        start_point: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        checkout: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+    },
+    /// Switch to an existing local Git branch or materialize & track a remote-tracking branch
+    /// (v1 `vcs.switchRef`, `packages/contracts/src/git.ts:201-205,324-327`). Answer:
+    /// `command_result` with `gitCheckoutBranch`. Deduped by `clientRequestId`, serialized per
+    /// repository outside the global command lock.
+    #[serde(deserialize_with = "closed_git_checkout_branch")]
+    #[schemars(extend("additionalProperties" = false))]
+    GitCheckoutBranch {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        #[schemars(length(min = 1, max = 256))]
+        branch: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+    },
+    /// Delete a local Git branch (`-d` by default, `-D` when `force: true`), refusing current,
+    /// default, and worktree-checked-out branches. Answer: `command_result` with
+    /// `gitDeleteBranch`. Deduped by `clientRequestId`, serialized per repository outside the
+    /// global command lock.
+    #[serde(deserialize_with = "closed_git_delete_branch")]
+    #[schemars(extend("additionalProperties" = false))]
+    GitDeleteBranch {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        #[schemars(length(min = 1, max = 256))]
+        branch: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        force: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+    },
     /// Probe forge providers and authentication status on this host (P3-G; `forge.providers`).
     /// Answer: `command_result` with `forgeProviders`. Read outside the command lock.
     #[serde(deserialize_with = "closed_forge_providers")]
@@ -3437,6 +3512,15 @@ impl ClientFrame {
             | Self::GitRunAction {
                 client_request_id, ..
             }
+            | Self::GitCreateBranch {
+                client_request_id, ..
+            }
+            | Self::GitCheckoutBranch {
+                client_request_id, ..
+            }
+            | Self::GitDeleteBranch {
+                client_request_id, ..
+            }
             | Self::ForgeProviders {
                 client_request_id, ..
             }
@@ -3723,6 +3807,33 @@ pub struct CommandValue {
     #[ts(optional)]
     #[schemars(with = "crate::GitActionResult")]
     pub git_action: Option<crate::GitActionResult>,
+    /// Result of `git_create_branch`. Absent-only; null is invalid.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::GitCreateBranchResult")]
+    pub git_create_branch: Option<crate::GitCreateBranchResult>,
+    /// Result of `git_checkout_branch`. Absent-only; null is invalid.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::GitCheckoutBranchResult")]
+    pub git_checkout_branch: Option<crate::GitCheckoutBranchResult>,
+    /// Result of `git_delete_branch`. Absent-only; null is invalid.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::GitDeleteBranchResult")]
+    pub git_delete_branch: Option<crate::GitDeleteBranchResult>,
     /// Result of `forge_providers` (P3-G). Absent-only; null is invalid.
     #[serde(
         default,
@@ -5623,6 +5734,113 @@ fn closed_git_run_action<'de, D: serde::Deserializer<'de>>(
         pr_body,
         pr_base_branch,
         r.pr_draft,
+        r.thread_id,
+    ))
+}
+
+#[allow(clippy::type_complexity)]
+type GitCreateBranchFields = (
+    String,
+    String,
+    crate::ProjectText,
+    String,
+    Option<String>,
+    Option<bool>,
+    Option<ThreadId>,
+);
+fn closed_git_create_branch<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<GitCreateBranchFields, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        #[serde(deserialize_with = "client_frame_id")]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        branch: String,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        start_point: Option<String>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        checkout: Option<bool>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        thread_id: Option<ThreadId>,
+    }
+    let invalid = || serde::de::Error::custom("invalid client frame");
+    let r = Raw::deserialize(d).map_err(|_| invalid())?;
+    let branch = trimmed_bounded(r.branch, 1, 256, false).ok_or_else(invalid)?;
+    let start_point = match r.start_point {
+        Some(v) => Some(trimmed_bounded(v, 1, 256, false).ok_or_else(invalid)?),
+        None => None,
+    };
+    Ok((
+        r.req_id,
+        r.client_request_id,
+        r.cwd,
+        branch,
+        start_point,
+        r.checkout,
+        r.thread_id,
+    ))
+}
+
+type GitCheckoutBranchFields = (String, String, crate::ProjectText, String, Option<ThreadId>);
+fn closed_git_checkout_branch<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<GitCheckoutBranchFields, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        #[serde(deserialize_with = "client_frame_id")]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        branch: String,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        thread_id: Option<ThreadId>,
+    }
+    let invalid = || serde::de::Error::custom("invalid client frame");
+    let r = Raw::deserialize(d).map_err(|_| invalid())?;
+    let branch = trimmed_bounded(r.branch, 1, 256, false).ok_or_else(invalid)?;
+    Ok((r.req_id, r.client_request_id, r.cwd, branch, r.thread_id))
+}
+
+type GitDeleteBranchFields = (
+    String,
+    String,
+    crate::ProjectText,
+    String,
+    Option<bool>,
+    Option<ThreadId>,
+);
+fn closed_git_delete_branch<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<GitDeleteBranchFields, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        #[serde(deserialize_with = "client_frame_id")]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        branch: String,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        force: Option<bool>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        thread_id: Option<ThreadId>,
+    }
+    let invalid = || serde::de::Error::custom("invalid client frame");
+    let r = Raw::deserialize(d).map_err(|_| invalid())?;
+    let branch = trimmed_bounded(r.branch, 1, 256, false).ok_or_else(invalid)?;
+    Ok((
+        r.req_id,
+        r.client_request_id,
+        r.cwd,
+        branch,
+        r.force,
         r.thread_id,
     ))
 }

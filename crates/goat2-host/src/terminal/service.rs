@@ -225,6 +225,7 @@ struct AttachedState {
 
 struct Attached {
     id: u64,
+    thread_id: String,
     channel: u32,
     client: HcClient,
     revoked: AtomicBool,
@@ -277,6 +278,21 @@ impl Registry {
     fn forget(&mut self, address: &str) {
         self.attached.remove(address);
         self.ended.retain(|a| a != address);
+    }
+
+    fn forget_thread(&mut self, thread_id: &str) -> Vec<String> {
+        let addresses: Vec<String> = self
+            .attached
+            .iter()
+            .filter(|(_, attached)| attached.thread_id == thread_id)
+            .map(|(address, _)| address.clone())
+            .collect();
+        for address in &addresses {
+            self.forget(address);
+        }
+        // Drop any orphaned ended markers that no longer have an attached entry.
+        self.ended.retain(|a| self.attached.contains_key(a));
+        addresses
     }
 
     fn revoke(&mut self, address: &str) {
@@ -508,14 +524,17 @@ impl TerminalService {
         self.finished.subscribe()
     }
 
-    async fn client(&self) -> Result<HcClient, HcError> {
+    async fn connect_client(&self, spawn_if_missing: bool) -> Result<Option<HcClient>, HcError> {
         let mut connection = self.connection.lock().await;
         if let Some(client) = connection.as_ref().filter(|c| !c.is_closed()) {
-            return Ok(client.clone());
+            return Ok(Some(client.clone()));
         }
         let client = match HcClient::connect(&self.config.socket).await {
             Ok((client, _)) => client,
             Err(HcError::Unavailable(first)) => {
+                if !spawn_if_missing {
+                    return Ok(None);
+                }
                 let Some(program) = &self.config.hc_program else {
                     return Err(HcError::Unavailable(format!(
                         "{first}; no hc program to start it"
@@ -549,7 +568,19 @@ impl TerminalService {
             Arc::clone(&self.finished),
         ));
         *connection = Some(client.clone());
-        Ok(client)
+        Ok(Some(client))
+    }
+
+    async fn client(&self) -> Result<HcClient, HcError> {
+        self.connect_client(true).await.and_then(|client| {
+            client.ok_or_else(|| HcError::Unavailable("herdr-core is unavailable".into()))
+        })
+    }
+
+    /// Reuses an existing live core connection or connects to an already-running herdr-core socket
+    /// without ever spawning `hc server start`. Returns `Ok(None)` when no core is listening.
+    async fn try_existing_client(&self) -> Result<Option<HcClient>, HcError> {
+        self.connect_client(false).await
     }
 
     async fn owned_record(
@@ -948,17 +979,18 @@ impl TerminalService {
                 return Ok(found);
             }
         }
-        if info.is_none() {
+        let Some(info) = info else {
             return Err(TerminalError::Core(HcError::Rpc {
                 kind: "not_found".into(),
                 message: format!("no terminal {address}"),
                 hint: None,
             }));
-        }
+        };
         // The attach runs in its own task so a cancelled caller never strands a core channel.
         let task = tokio::spawn(attach_task(AttachTask {
             client,
             address: address.to_string(),
+            thread_id: info.thread_id,
             cols,
             rows,
             owner: self.owner.clone(),
@@ -1121,11 +1153,23 @@ impl TerminalService {
     /// until a person closes it.
     pub async fn close(&self, address: &str) -> Result<(), TerminalError> {
         let client = self.client().await?;
-        let info = match self.owned_record(&client, address).await {
+        self.close_with_client(&client, address).await
+    }
+
+    async fn close_with_client(
+        &self,
+        client: &HcClient,
+        address: &str,
+    ) -> Result<(), TerminalError> {
+        let info = match self.owned_record(client, address).await {
             Ok(info) => info,
             // Already removed (a resent close, or another view closed it first): nothing is left to end.
             Err(TerminalError::Core(HcError::Rpc { kind, .. })) if kind == "not_found" => {
                 self.registry.lock().expect("registry").forget(address);
+                self.generations
+                    .lock()
+                    .expect("generations")
+                    .remove(address);
                 return Ok(());
             }
             Err(e) => return Err(e),
@@ -1146,6 +1190,10 @@ impl TerminalService {
                         .lock()
                         .expect("registry")
                         .forget(&info.address);
+                    self.generations
+                        .lock()
+                        .expect("generations")
+                        .remove(&info.address);
                     return Ok(());
                 }
                 Err(e) => return Err(e.into()),
@@ -1171,20 +1219,110 @@ impl TerminalService {
         Ok(())
     }
 
-    /// Ends every live terminal of a thread (the thread was deleted).
+    /// Ends and removes every terminal of a thread (live and finished) and clears all local
+    /// tracking state, without starting a stopped herdr-core daemon (used when a thread is
+    /// deleted or archived). Bounded by a 5 s daemon timeout so a wedged daemon never stalls
+    /// cleanup tasks indefinitely; local state is always cleared even on connect/RPC/timeout errors.
     pub async fn close_thread(&self, thread_id: &str) -> Result<(), TerminalError> {
-        for terminal in self.list(thread_id).await? {
-            if terminal.live {
-                self.close(&terminal.address).await?;
+        const CLOSE_THREAD_TIMEOUT: Duration = Duration::from_secs(5);
+        self.close_thread_with_timeout(thread_id, CLOSE_THREAD_TIMEOUT)
+            .await
+    }
+
+    pub async fn close_thread_with_timeout(
+        &self,
+        thread_id: &str,
+        timeout: Duration,
+    ) -> Result<(), TerminalError> {
+        let mut first_error: Option<TerminalError> = None;
+        let daemon_close = async {
+            match self.try_existing_client().await {
+                Ok(Some(client)) => {
+                    match client
+                        .call(
+                            "terminal.list",
+                            json!({"all": true, "labels": {LABEL_THREAD: thread_id, LABEL_DATA: &*self.owner.data_label}}),
+                        )
+                        .await
+                    {
+                        Ok(result) => {
+                            let terminals: Vec<TerminalInfo> = result
+                                .get("terminals")
+                                .and_then(Value::as_array)
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|r| self.owner.info(r))
+                                .filter(|t| t.thread_id == thread_id)
+                                .collect();
+                            for terminal in terminals {
+                                if let Err(err) =
+                                    self.close_with_client(&client, &terminal.address).await
+                                    && !matches!(
+                                        &err,
+                                        TerminalError::Core(HcError::Rpc { kind, .. })
+                                            if kind == "not_found"
+                                    )
+                                    && first_error.is_none()
+                                {
+                                    first_error = Some(err);
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            first_error = Some(err.into());
+                        }
+                    }
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    first_error = Some(err.into());
+                }
+            }
+        };
+        if tokio::time::timeout(timeout, daemon_close).await.is_err() && first_error.is_none() {
+            first_error = Some(TerminalError::Core(HcError::Unavailable(
+                "terminal daemon timed out while closing thread terminals".into(),
+            )));
+        }
+        // Always clear any lingering local registry, generation, and open-dedupe entries for this thread.
+        let forgotten = self
+            .registry
+            .lock()
+            .expect("registry")
+            .forget_thread(thread_id);
+        if !forgotten.is_empty() {
+            let mut gens = self.generations.lock().expect("generations");
+            for address in &forgotten {
+                gens.remove(address);
             }
         }
-        Ok(())
+        self.opens.lock().expect("opens").retain(|(_, args, cell)| {
+            let matches_info = cell
+                .get()
+                .and_then(|r| r.as_ref().ok())
+                .is_some_and(|info| info.thread_id == thread_id);
+            let matches_open_args = serde_json::from_str::<Value>(args)
+                .ok()
+                .and_then(|v| {
+                    v.as_array()
+                        .and_then(|a| a.first())
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                })
+                .is_some_and(|first| first == thread_id);
+            !(matches_info || matches_open_args)
+        });
+        match first_error {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
     }
 }
 
 struct AttachTask {
     client: HcClient,
     address: String,
+    thread_id: String,
     cols: u16,
     rows: u16,
     owner: Owner,
@@ -1236,6 +1374,7 @@ async fn attach_task(t: AttachTask) -> Result<Arc<Attached>, TerminalError> {
     let stream = t.client.open_stream(channel);
     let attached = Arc::new(Attached {
         id: t.epoch,
+        thread_id: t.thread_id,
         channel,
         client: t.client.clone(),
         revoked: AtomicBool::new(false),

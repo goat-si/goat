@@ -3,6 +3,10 @@ import type { PullRequestDetail } from "./PullRequestDetail.ts";
 import type { PullRequestSummary } from "./PullRequestSummary.ts";
 
 /**
- * Answer to `thread_pull_request`: the linked pull request for a thread, if any.
+ * Answer to `thread_pull_request`: the linked pull request(s) for a thread, if any.
  */
-export type ThreadPullRequestStatus = { pullRequest: PullRequestSummary | null, detail?: PullRequestDetail, };
+export type ThreadPullRequestStatus = { pullRequest: PullRequestSummary | null, detail?: PullRequestDetail,
+/**
+ * All pull requests linked to the thread when non-empty.
+ */
+pullRequests?: Array<PullRequestSummary>, };

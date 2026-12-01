@@ -1447,3 +1447,183 @@ async fn until(ready: impl Fn() -> bool) {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
+
+/// Uploaded video, audio, and image attachments (both direct thread uploads and bound drafts,
+/// including generic `application/octet-stream` uploads detected by extension or magic bytes)
+/// serve with accurate MIME types and full HTTP 206 `Range` support, while HTML and SVG uploads
+/// remain download-safe `application/octet-stream`.
+#[tokio::test]
+async fn uploaded_media_attachments_serve_accurate_mime_and_ranges_while_svg_stays_download_safe() {
+    let t = setup().await;
+    let thread = t.thread("start").await;
+    let client = reqwest::Client::new();
+
+    let mp4_bytes = b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00mp41isom".to_vec();
+    let flac_bytes = b"fLaC\x00\x00\x00\x220123456789abcdef".to_vec();
+    let webm_bytes = b"synthetic-webm-payload-bytes".to_vec();
+    let ogg_bytes = b"OggS\x00\x02\x00\x00audio-bytes-here".to_vec();
+    let avif_bytes = b"\x00\x00\x00\x1cftypavif\x00\x00\x00\x00mif1avif".to_vec();
+    let svg_bytes =
+        b"<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>".to_vec();
+
+    let cases: Vec<(&str, &str, &str, Vec<u8>, &str)> = vec![
+        (
+            "mp4",
+            "demo.mp4",
+            "video/mp4",
+            mp4_bytes.clone(),
+            "video/mp4",
+        ),
+        (
+            "webm-ext",
+            "clip.webm",
+            "application/octet-stream",
+            webm_bytes.clone(),
+            "video/webm",
+        ),
+        (
+            "flac-sniff",
+            "recording.bin",
+            "application/octet-stream",
+            flac_bytes.clone(),
+            "audio/flac",
+        ),
+        (
+            "ogg",
+            "voice.ogg",
+            "audio/ogg",
+            ogg_bytes.clone(),
+            "audio/ogg",
+        ),
+        (
+            "m4a",
+            "memo.m4a",
+            "audio/x-m4a",
+            mp4_bytes.clone(),
+            "audio/mp4",
+        ),
+        (
+            "avif",
+            "photo.avif",
+            "image/avif",
+            avif_bytes.clone(),
+            "image/avif",
+        ),
+        (
+            "svg-safe",
+            "icon.svg",
+            "image/svg+xml",
+            svg_bytes.clone(),
+            "application/octet-stream",
+        ),
+    ];
+
+    for (key, name, declared_mime, body, want_served_mime) in cases {
+        let up = t
+            .create(
+                &thread,
+                key,
+                AttachmentUploadRequest::File {
+                    name: name.into(),
+                    mime_type: declared_mime.into(),
+                    size_bytes: body.len() as u64,
+                },
+            )
+            .await
+            .unwrap();
+        let sent = attachment(t.put(&up.relative_url, body.clone()).await).await;
+        let shown = t
+            .host
+            .command(ClientFrame::CreateAssetUrl {
+                req_id: format!("show-{key}"),
+                client_request_id: format!("show-{key}"),
+                thread_id: thread.clone(),
+                attachment_id: sent.id.clone(),
+            })
+            .await
+            .unwrap()
+            .asset_url
+            .unwrap();
+
+        let full_url = format!("{}{}", t.base, shown.relative_url);
+        let served = client.get(&full_url).send().await.unwrap();
+        assert_eq!(served.status(), 200, "{key}");
+        assert_eq!(served.headers()["content-type"], want_served_mime, "{key}");
+        assert_eq!(served.headers()["accept-ranges"], "bytes", "{key}");
+        assert_eq!(
+            served.headers()["content-length"],
+            body.len().to_string(),
+            "{key}"
+        );
+        if key == "svg-safe" {
+            assert!(
+                served.headers().get("content-security-policy").is_none(),
+                "svg upload served as octet-stream without active CSP"
+            );
+        }
+        assert_eq!(served.bytes().await.unwrap().as_ref(), body.as_slice());
+
+        // Range 206 Partial Content works on the uploaded thread blob.
+        let partial = client
+            .get(&full_url)
+            .header("range", "bytes=4-9")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(partial.status(), 206, "{key}");
+        assert_eq!(partial.headers()["content-type"], want_served_mime, "{key}");
+        assert_eq!(
+            partial.headers()["content-range"],
+            format!("bytes 4-9/{}", body.len()),
+            "{key}"
+        );
+        assert_eq!(partial.headers()["content-length"], "6", "{key}");
+        assert_eq!(partial.bytes().await.unwrap().as_ref(), &body[4..=9]);
+    }
+
+    // Bound draft video upload also preserves accurate MIME + 206 Range after bind.
+    let draft_up = t
+        .draft(
+            "draft-mp4",
+            AttachmentUploadRequest::File {
+                name: "draft_clip.mp4".into(),
+                mime_type: "application/octet-stream".into(),
+                size_bytes: mp4_bytes.len() as u64,
+            },
+        )
+        .await
+        .unwrap();
+    let draft_sent = attachment(t.put(&draft_up.relative_url, mp4_bytes.clone()).await).await;
+    let bound_thread = t
+        .start_with("start-draft-mp4", Some("watch"), vec![draft_sent.clone()])
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    t.until_settled(&draft_sent.id).await;
+    let shown = t
+        .host
+        .command(ClientFrame::CreateAssetUrl {
+            req_id: "show-draft-mp4".into(),
+            client_request_id: "show-draft-mp4".into(),
+            thread_id: bound_thread,
+            attachment_id: draft_sent.id.clone(),
+        })
+        .await
+        .unwrap()
+        .asset_url
+        .unwrap();
+    let partial = client
+        .get(format!("{}{}", t.base, shown.relative_url))
+        .header("range", "Bytes=0-7")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(partial.status(), 206);
+    assert_eq!(partial.headers()["content-type"], "video/mp4");
+    assert_eq!(
+        partial.headers()["content-range"],
+        format!("bytes 0-7/{}", mp4_bytes.len())
+    );
+    assert_eq!(partial.bytes().await.unwrap().as_ref(), &mp4_bytes[0..=7]);
+}

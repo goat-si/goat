@@ -412,6 +412,18 @@ impl Host {
         // delete the thread is still there, and a fresh actor may already be using it.
         if seq.is_some() || result.is_ok() {
             self.forget_thread(id);
+            let terminals = self.inner.terminals.clone();
+            let thread_id = id.clone();
+            let cleanup = tokio::spawn(async move {
+                if let Err(err) = terminals.close_thread(thread_id.as_str()).await {
+                    tracing::warn!(
+                        thread_id = %thread_id,
+                        error = %err,
+                        "failed to close terminals for deleted thread"
+                    );
+                }
+            });
+            self.track(&cleanup);
             if had_worktree
                 && crate::worktree::cleanup_run::rules(&self.inner.settings.get())
                     .is_some_and(|r| r.worktree_on_delete)

@@ -1641,3 +1641,669 @@ fn a_fresh_admission_is_released_when_its_owner_unwinds() {
     assert!(result.is_err());
     assert_eq!(state.lock().unwrap().fresh_flights, 0);
 }
+
+// =========================================================================
+// Wave B-3: Multi-PR ForgeHost & Git Branch Ops unit tests
+// =========================================================================
+
+fn make_pr_summary(
+    number: u32,
+    head_branch: &str,
+    state: PullRequestState,
+    title: &str,
+) -> PullRequestSummary {
+    PullRequestSummary {
+        host: "github.com".into(),
+        repository: "owner/repo".into(),
+        number: NonZeroU32::new(number).unwrap(),
+        url: format!("https://github.com/owner/repo/pull/{number}"),
+        state,
+        title: title.into(),
+        head_branch: head_branch.into(),
+        base_branch: "main".into(),
+        is_draft: false,
+        updated_at: Some("2026-12-01T10:00:00Z".into()),
+        synced_at: "2026-12-01T10:00:00Z".into(),
+        author: None,
+        additions: None,
+        deletions: None,
+        changed_files: None,
+        review_decision: None,
+        checks_state: None,
+        mergeability: None,
+        rebase_required: None,
+    }
+}
+
+struct MultiPrBackend {
+    summaries: Mutex<HashMap<u32, PullRequestSummary>>,
+    unavailable: Mutex<std::collections::HashSet<u32>>,
+}
+
+impl MultiPrBackend {
+    fn new(items: Vec<PullRequestSummary>) -> Arc<Self> {
+        let mut map = HashMap::new();
+        for item in items {
+            map.insert(item.number.get(), item);
+        }
+        Arc::new(Self {
+            summaries: Mutex::new(map),
+            unavailable: Mutex::new(std::collections::HashSet::new()),
+        })
+    }
+}
+
+#[async_trait]
+impl ForgeBackend for MultiPrBackend {
+    async fn read_pull_request(
+        &self,
+        request: &PullRequestRef,
+    ) -> Result<PullRequestSummary, ForgeBackendError> {
+        if self
+            .unavailable
+            .lock()
+            .unwrap()
+            .contains(&request.number.get())
+        {
+            return Err(Box::new(ForgeError::Unavailable));
+        }
+        self.summaries
+            .lock()
+            .unwrap()
+            .get(&request.number.get())
+            .cloned()
+            .ok_or_else(|| Box::new(ForgeError::NotFound) as ForgeBackendError)
+    }
+
+    async fn read_detail(
+        &self,
+        request: &PullRequestRef,
+    ) -> Result<PullRequestDetail, ForgeBackendError> {
+        let summary = self.read_pull_request(request).await?;
+        Ok(PullRequestDetail {
+            summary,
+            body: Some(format!("Body for #{}", request.number)),
+            head_sha: Some(format!("sha-{}", request.number)),
+            reviewers: None,
+            checks: None,
+            merge_capabilities: None,
+        })
+    }
+
+    async fn read_providers(
+        &self,
+        _request: &PullRequestRef,
+    ) -> Result<Vec<ForgeProviderStatus>, ForgeBackendError> {
+        Ok(Vec::new())
+    }
+}
+
+fn run_git_sync(cwd: &std::path::Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(cwd)
+        .env("GIT_AUTHOR_NAME", "GOAT Test")
+        .env("GIT_AUTHOR_EMAIL", "test@goat.local")
+        .env("GIT_COMMITTER_NAME", "GOAT Test")
+        .env("GIT_COMMITTER_EMAIL", "test@goat.local")
+        .output()
+        .expect("spawn git");
+    assert!(
+        out.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+fn init_test_repo_with_origin() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let bare = dir.path().join("origin.git");
+    let work = dir.path().join("work");
+    std::fs::create_dir_all(&bare).unwrap();
+    std::fs::create_dir_all(&work).unwrap();
+    run_git_sync(&bare, &["init", "--bare", "--initial-branch=main"]);
+    run_git_sync(&work, &["init", "--initial-branch=main"]);
+    run_git_sync(&work, &["config", "user.name", "GOAT Test"]);
+    run_git_sync(&work, &["config", "user.email", "test@goat.local"]);
+    run_git_sync(&work, &["config", "commit.gpgsign", "false"]);
+    run_git_sync(&work, &["config", "tag.gpgsign", "false"]);
+    std::fs::write(work.join("README.md"), "hello\n").unwrap();
+    run_git_sync(&work, &["add", "README.md"]);
+    run_git_sync(&work, &["commit", "-m", "initial"]);
+    run_git_sync(&work, &["remote", "add", "origin", bare.to_str().unwrap()]);
+    run_git_sync(&work, &["push", "-u", "origin", "main"]);
+    run_git_sync(&work, &["remote", "set-head", "origin", "main"]);
+    (dir, bare, work)
+}
+
+#[tokio::test]
+async fn multi_pr_link_update_unlink_forget_and_persistence_roundtrip() {
+    use super::host::{ForgeHost, ForgeHostConfig};
+    use goat2_contracts::ThreadId;
+
+    let data = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let cwd = repo.path().to_path_buf();
+    let tid = ThreadId::new("th-multi");
+
+    let forge = ForgeHost::open(
+        data.path().to_path_buf(),
+        Some(ForgeHostConfig::default()),
+        None,
+    );
+    let pr1 = make_pr_summary(1, "feat/one", PullRequestState::Open, "PR One");
+    let pr2 = make_pr_summary(2, "feat/two", PullRequestState::Open, "PR Two");
+
+    // 1. Linking PR #1 and PR #2 keeps BOTH.
+    forge.link_thread_pr(tid.clone(), cwd.clone(), pr1.clone());
+    forge.link_thread_pr(tid.clone(), cwd.clone(), pr2.clone());
+    let all = forge.linked_thread_prs(&tid);
+    assert_eq!(all.len(), 2);
+    assert_eq!(all[0].summary.number.get(), 1);
+    assert_eq!(all[1].summary.number.get(), 2);
+    assert_eq!(
+        forge.linked_thread_pr(&tid).unwrap().summary.number.get(),
+        2
+    );
+
+    // 2. Updating PR #1 (with different host/repo casing) updates only PR #1, preserving PR #2.
+    let mut pr1_updated =
+        make_pr_summary(1, "feat/one", PullRequestState::Merged, "PR One Updated");
+    pr1_updated.host = "GITHUB.COM".into();
+    pr1_updated.repository = "Owner/Repo".into();
+    forge.link_thread_pr(tid.clone(), cwd.clone(), pr1_updated);
+    let all = forge.linked_thread_prs(&tid);
+    assert_eq!(all.len(), 2);
+    assert_eq!(all[0].summary.title, "PR One Updated");
+    assert_eq!(all[0].summary.state, PullRequestState::Merged);
+    assert_eq!(all[1].summary.number.get(), 2);
+    assert_eq!(all[1].summary.title, "PR Two");
+    // Primary prefers open PR #2 over merged PR #1.
+    assert_eq!(
+        forge.linked_thread_pr(&tid).unwrap().summary.number.get(),
+        2
+    );
+
+    // 3. Reloading from disk preserves both linked PRs.
+    let reloaded = ForgeHost::open(
+        data.path().to_path_buf(),
+        Some(ForgeHostConfig::default()),
+        None,
+    );
+    let reloaded_all = reloaded.linked_thread_prs(&tid);
+    assert_eq!(reloaded_all.len(), 2);
+    assert_eq!(reloaded_all[0].summary.title, "PR One Updated");
+    assert_eq!(reloaded_all[1].summary.number.get(), 2);
+
+    // 4. Unlinking PR #1 leaves PR #2 intact and persists.
+    let mut rx = reloaded.subscribe_invalidations();
+    assert!(reloaded.unlink_thread_pr(
+        &tid,
+        &goat2_contracts::PullRequestRef {
+            host: "github.com".into(),
+            repository: "owner/repo".into(),
+            number: NonZeroU32::new(1).unwrap(),
+        }
+    ));
+    let inv = rx.try_recv().expect("unlink should invalidate PR #1");
+    assert_eq!(inv.number.get(), 1);
+    assert!(!reloaded.unlink_thread_pr(
+        &tid,
+        &goat2_contracts::PullRequestRef {
+            host: "github.com".into(),
+            repository: "owner/repo".into(),
+            number: NonZeroU32::new(1).unwrap(),
+        }
+    ));
+    let remaining = reloaded.linked_thread_prs(&tid);
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].summary.number.get(), 2);
+
+    // 5. forget_thread_prs clears all remaining PRs and persists.
+    reloaded.forget_thread_prs(&tid);
+    assert!(reloaded.linked_thread_prs(&tid).is_empty());
+    assert!(reloaded.linked_thread_pr(&tid).is_none());
+    let reloaded_after_forget = ForgeHost::open(
+        data.path().to_path_buf(),
+        Some(ForgeHostConfig::default()),
+        None,
+    );
+    assert!(reloaded_after_forget.linked_thread_prs(&tid).is_empty());
+}
+
+#[test]
+fn legacy_single_pr_and_multi_pr_json_load_seamlessly_and_deduplicate() {
+    use super::host::{ForgeHost, ForgeHostConfig, LinkedPullRequest};
+    use goat2_contracts::ThreadId;
+
+    let data = tempfile::tempdir().unwrap();
+    let cwd = std::path::PathBuf::from("/work/repo");
+    let legacy_pr = LinkedPullRequest {
+        cwd: cwd.clone(),
+        summary: make_pr_summary(10, "feat/legacy", PullRequestState::Open, "Legacy"),
+    };
+    let dup_a = LinkedPullRequest {
+        cwd: cwd.clone(),
+        summary: make_pr_summary(20, "feat/a", PullRequestState::Open, "Old Title"),
+    };
+    let mut dup_b = LinkedPullRequest {
+        cwd: cwd.clone(),
+        summary: make_pr_summary(20, "feat/a", PullRequestState::Open, "New Title"),
+    };
+    dup_b.summary.repository = "OWNER/REPO".into();
+    let other = LinkedPullRequest {
+        cwd,
+        summary: make_pr_summary(21, "feat/b", PullRequestState::Open, "Second"),
+    };
+
+    let raw = serde_json::json!({
+        "th-legacy": legacy_pr,
+        "th-array": [dup_a, other, dup_b],
+        "th-empty": [],
+    });
+    std::fs::write(
+        data.path().join("thread-prs.json"),
+        serde_json::to_vec_pretty(&raw).unwrap(),
+    )
+    .unwrap();
+
+    let forge = ForgeHost::open(
+        data.path().to_path_buf(),
+        Some(ForgeHostConfig::default()),
+        None,
+    );
+    let legacy = forge.linked_thread_prs(&ThreadId::new("th-legacy"));
+    assert_eq!(legacy.len(), 1);
+    assert_eq!(legacy[0].summary.number.get(), 10);
+
+    let array = forge.linked_thread_prs(&ThreadId::new("th-array"));
+    assert_eq!(array.len(), 2);
+    assert_eq!(array[0].summary.number.get(), 20);
+    assert_eq!(array[0].summary.title, "New Title");
+    assert_eq!(array[1].summary.number.get(), 21);
+
+    assert!(
+        forge
+            .linked_thread_prs(&ThreadId::new("th-empty"))
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn multi_pr_git_status_matching_thread_pull_request_refresh_and_cwd_invalidation() {
+    use super::host::{ForgeHost, ForgeHostConfig};
+    use goat2_contracts::ThreadId;
+
+    let (_dir, _bare, work) = init_test_repo_with_origin();
+    let data = tempfile::tempdir().unwrap();
+
+    let pr1_cached = make_pr_summary(1, "feat/a", PullRequestState::Open, "PR 1 Old");
+    let pr2_cached = make_pr_summary(2, "feat/b", PullRequestState::Open, "PR 2 Old");
+    let pr3_merged = make_pr_summary(3, "feat/a", PullRequestState::Merged, "PR 3 Merged");
+    let pr4_missing = make_pr_summary(4, "feat/stale", PullRequestState::Open, "PR 4 Cached Stale");
+
+    let pr1_fresh = make_pr_summary(1, "feat/a", PullRequestState::Open, "PR 1 Fresh");
+    let pr2_fresh = make_pr_summary(2, "feat/b", PullRequestState::Open, "PR 2 Fresh");
+    let backend = MultiPrBackend::new(vec![
+        pr1_fresh.clone(),
+        pr2_fresh.clone(),
+        pr3_merged.clone(),
+    ]);
+    // Simulate PR #3 returning Unavailable and PR #4 returning NotFound (not in backend.summaries).
+    backend.unavailable.lock().unwrap().insert(3);
+
+    let forge = ForgeHost::open(
+        data.path().to_path_buf(),
+        Some(ForgeHostConfig {
+            service: Some(ForgeService::new(backend.clone())),
+            ..Default::default()
+        }),
+        None,
+    );
+
+    let tid = ThreadId::new("th-multi-ops");
+    let other_tid = ThreadId::new("th-sibling-cwd");
+    forge.link_thread_pr(tid.clone(), work.clone(), pr1_cached);
+    forge.link_thread_pr(tid.clone(), work.clone(), pr3_merged);
+    forge.link_thread_pr(tid.clone(), work.clone(), pr4_missing);
+    forge.link_thread_pr(tid.clone(), work.clone(), pr2_cached);
+    forge.link_thread_pr(
+        other_tid.clone(),
+        work.clone(),
+        make_pr_summary(99, "feat/other", PullRequestState::Open, "Other Thread PR"),
+    );
+
+    // 1. git_status on branch `feat/a` matches open PR #1 (preferring open over merged PR #3,
+    //    even though PR #2 is linked later).
+    run_git_sync(&work, &["checkout", "-b", "feat/a"]);
+    let st_a = forge.git_status(&work, Some(&tid), true).await.unwrap();
+    assert_eq!(st_a.pr.as_ref().map(|p| p.number.get()), Some(1));
+
+    // Switch to `feat/b` -> matches PR #2.
+    run_git_sync(&work, &["checkout", "-b", "feat/b"]);
+    let st_b = forge.git_status(&work, Some(&tid), true).await.unwrap();
+    assert_eq!(st_b.pr.as_ref().map(|p| p.number.get()), Some(2));
+
+    // 2. thread_pull_request refreshes ALL linked PRs in place without overwriting siblings,
+    //    falling back to cached summaries for PR #3 (Unavailable) and PR #4 (NotFound) without
+    //    failing the whole response or losing refreshed updates for PR #1 and PR #2.
+    let status = forge
+        .thread_pull_request(&tid, Some(work.clone()), true)
+        .await
+        .unwrap();
+    let prs = status.pull_requests.expect("pull_requests present");
+    assert_eq!(prs.len(), 4);
+    assert_eq!(prs[0].number.get(), 1);
+    assert_eq!(prs[0].title, "PR 1 Fresh");
+    assert_eq!(prs[1].number.get(), 3);
+    assert_eq!(prs[1].title, "PR 3 Merged");
+    assert_eq!(prs[2].number.get(), 4);
+    assert_eq!(prs[2].title, "PR 4 Cached Stale");
+    assert_eq!(prs[3].number.get(), 2);
+    assert_eq!(prs[3].title, "PR 2 Fresh");
+    // Primary is PR #2 (most recent open PR), with its detail attached.
+    assert_eq!(status.pull_request.as_ref().unwrap().number.get(), 2);
+    assert_eq!(
+        status.detail.as_ref().and_then(|d| d.head_sha.as_deref()),
+        Some("sha-2")
+    );
+    // Persisted links were updated in place without dropping any sibling.
+    let persisted = forge.linked_thread_prs(&tid);
+    assert_eq!(persisted.len(), 4);
+    assert_eq!(persisted[0].summary.title, "PR 1 Fresh");
+    assert_eq!(persisted[2].summary.title, "PR 4 Cached Stale");
+    assert_eq!(persisted[3].summary.title, "PR 2 Fresh");
+
+    // 3. invalidate_linked_for_cwd invalidates ALL linked PRs for the thread and same cwd.
+    let mut rx = forge.subscribe_invalidations();
+    forge.invalidate_linked_for_cwd(&work, Some(&tid));
+    let mut invalidated_nums = Vec::new();
+    while let Ok(r) = rx.try_recv() {
+        invalidated_nums.push(r.number.get());
+    }
+    invalidated_nums.sort();
+    assert_eq!(invalidated_nums, vec![1, 2, 3, 4, 99]);
+}
+
+#[tokio::test]
+async fn git_branch_ops_create_checkout_delete_and_worktree_safety() {
+    use super::git_actions::{CheckoutBranchInput, CreateBranchInput, DeleteBranchInput};
+    use super::host::{ForgeHost, ForgeHostConfig, ForgeHostError};
+
+    let (dir, bare, work) = init_test_repo_with_origin();
+    let data = tempfile::tempdir().unwrap();
+    let forge = ForgeHost::open(
+        data.path().to_path_buf(),
+        Some(ForgeHostConfig::default()),
+        None,
+    );
+
+    let main_sha = run_git_sync(&work, &["rev-parse", "HEAD"]);
+
+    // 1. Create branch with checkout=true.
+    let created = forge
+        .git_create_branch(CreateBranchInput {
+            cwd: work.clone(),
+            branch: "feat/create-co".into(),
+            start_point: None,
+            checkout: true,
+        })
+        .await
+        .unwrap();
+    assert_eq!(created.branch, "feat/create-co");
+    assert!(created.checked_out);
+    assert_eq!(created.commit_sha, main_sha);
+    assert_eq!(
+        run_git_sync(&work, &["rev-parse", "--abbrev-ref", "HEAD"]),
+        "feat/create-co"
+    );
+
+    // Make a commit on feat/create-co so it diverges from main.
+    std::fs::write(work.join("feat.txt"), "diverged\n").unwrap();
+    run_git_sync(&work, &["add", "feat.txt"]);
+    run_git_sync(&work, &["commit", "-m", "feat commit"]);
+    let feat_sha = run_git_sync(&work, &["rev-parse", "HEAD"]);
+
+    // 2. Create branch with checkout=false from explicit start_point `main`.
+    let created_no_co = forge
+        .git_create_branch(CreateBranchInput {
+            cwd: work.clone(),
+            branch: "feat/no-co".into(),
+            start_point: Some("main".into()),
+            checkout: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(created_no_co.branch, "feat/no-co");
+    assert!(!created_no_co.checked_out);
+    assert_eq!(created_no_co.commit_sha, main_sha);
+    assert_eq!(
+        run_git_sync(&work, &["rev-parse", "--abbrev-ref", "HEAD"]),
+        "feat/create-co"
+    );
+
+    // 3. Duplicate branch refusal & option-like ref refusal.
+    assert!(matches!(
+        forge
+            .git_create_branch(CreateBranchInput {
+                cwd: work.clone(),
+                branch: "feat/no-co".into(),
+                start_point: None,
+                checkout: false,
+            })
+            .await,
+        Err(ForgeHostError::Precondition(_))
+    ));
+    assert!(matches!(
+        forge
+            .git_create_branch(CreateBranchInput {
+                cwd: work.clone(),
+                branch: "--evil".into(),
+                start_point: None,
+                checkout: false,
+            })
+            .await,
+        Err(ForgeHostError::InvalidRequest(_))
+    ));
+
+    // 4. Unborn HEAD refusal when creating without start_point.
+    let unborn = dir.path().join("unborn");
+    std::fs::create_dir_all(&unborn).unwrap();
+    run_git_sync(&unborn, &["init", "--initial-branch=main"]);
+    assert!(matches!(
+        forge
+            .git_create_branch(CreateBranchInput {
+                cwd: unborn,
+                branch: "feat/unborn".into(),
+                start_point: None,
+                checkout: true,
+            })
+            .await,
+        Err(ForgeHostError::Precondition(_))
+    ));
+
+    // 5. Checkout local branch `main`.
+    let switched = forge
+        .git_checkout_branch(CheckoutBranchInput {
+            cwd: work.clone(),
+            branch: "main".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(switched.branch, "main");
+    assert_eq!(switched.upstream_ref.as_deref(), Some("origin/main"));
+    assert_eq!(switched.commit_sha, main_sha);
+
+    // 6. Push a branch to bare origin, delete local copy, then checkout `origin/remote-only` ->
+    //    materializes local `remote-only` tracking `origin/remote-only`.
+    run_git_sync(&work, &["checkout", "-b", "remote-only"]);
+    std::fs::write(work.join("remote.txt"), "from remote\n").unwrap();
+    run_git_sync(&work, &["add", "remote.txt"]);
+    run_git_sync(&work, &["commit", "-m", "remote commit"]);
+    let remote_sha = run_git_sync(&work, &["rev-parse", "HEAD"]);
+    run_git_sync(&work, &["push", "origin", "remote-only"]);
+    run_git_sync(&work, &["checkout", "main"]);
+    run_git_sync(&work, &["branch", "-D", "remote-only"]);
+    assert_eq!(
+        run_git_sync(&bare, &["rev-parse", "refs/heads/remote-only"]),
+        remote_sha
+    );
+
+    let tracked = forge
+        .git_checkout_branch(CheckoutBranchInput {
+            cwd: work.clone(),
+            branch: "origin/remote-only".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(tracked.branch, "remote-only");
+    assert_eq!(tracked.upstream_ref.as_deref(), Some("origin/remote-only"));
+    assert_eq!(tracked.commit_sha, remote_sha);
+
+    // Calling checkout on `origin/remote-only` again when local `remote-only` already exists
+    // switches to the existing local branch cleanly.
+    run_git_sync(&work, &["checkout", "main"]);
+    let switched_again = forge
+        .git_checkout_branch(CheckoutBranchInput {
+            cwd: work.clone(),
+            branch: "origin/remote-only".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(switched_again.branch, "remote-only");
+
+    // 7. Linked worktree safety: checkout and delete refuse branch checked out in another worktree.
+    let wt = dir.path().join("linked-wt");
+    run_git_sync(
+        &work,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "wt-busy",
+            wt.to_str().unwrap(),
+            "main",
+        ],
+    );
+    let wt_co_err = forge
+        .git_checkout_branch(CheckoutBranchInput {
+            cwd: work.clone(),
+            branch: "wt-busy".into(),
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&wt_co_err, ForgeHostError::Precondition(msg) if msg.contains("worktree")),
+        "{wt_co_err:?}"
+    );
+    let wt_del_err = forge
+        .git_delete_branch(DeleteBranchInput {
+            cwd: work.clone(),
+            branch: "wt-busy".into(),
+            force: true,
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&wt_del_err, ForgeHostError::Precondition(msg) if msg.contains("worktree")),
+        "{wt_del_err:?}"
+    );
+
+    // 8. Delete safety checks:
+    //    - refuse deleting default branch (`main`) even when not current and force=true
+    let def_err = forge
+        .git_delete_branch(DeleteBranchInput {
+            cwd: work.clone(),
+            branch: "main".into(),
+            force: true,
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&def_err, ForgeHostError::Precondition(msg) if msg.contains("default branch")),
+        "{def_err:?}"
+    );
+    //    - refuse deleting current branch (`remote-only`)
+    let cur_err = forge
+        .git_delete_branch(DeleteBranchInput {
+            cwd: work.clone(),
+            branch: "remote-only".into(),
+            force: true,
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&cur_err, ForgeHostError::Precondition(msg) if msg.contains("currently checked-out")),
+        "{cur_err:?}"
+    );
+    //    - delete merged branch (`feat/no-co`) with force=false succeeds
+    run_git_sync(&work, &["checkout", "main"]);
+    let del_merged = forge
+        .git_delete_branch(DeleteBranchInput {
+            cwd: work.clone(),
+            branch: "feat/no-co".into(),
+            force: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(del_merged.branch, "feat/no-co");
+    assert!(!del_merged.forced);
+    assert_eq!(del_merged.deleted_sha, main_sha);
+    //    - refuse unmerged branch (`feat/create-co`) when force=false (Precondition)
+    let unmerged_err = forge
+        .git_delete_branch(DeleteBranchInput {
+            cwd: work.clone(),
+            branch: "feat/create-co".into(),
+            force: false,
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&unmerged_err, ForgeHostError::Precondition(msg) if msg.contains("not fully merged")),
+        "{unmerged_err:?}"
+    );
+    //    - delete unmerged branch (`feat/create-co`) when force=true succeeds
+    let del_forced = forge
+        .git_delete_branch(DeleteBranchInput {
+            cwd: work.clone(),
+            branch: "feat/create-co".into(),
+            force: true,
+        })
+        .await
+        .unwrap();
+    assert_eq!(del_forced.branch, "feat/create-co");
+    assert!(del_forced.forced);
+    assert_eq!(del_forced.deleted_sha, feat_sha);
+    //    - non-existent branch -> NotFound
+    assert!(matches!(
+        forge
+            .git_delete_branch(DeleteBranchInput {
+                cwd: work.clone(),
+                branch: "does-not-exist".into(),
+                force: false,
+            })
+            .await,
+        Err(ForgeHostError::NotFound(_))
+    ));
+    //    - invalid ref / non-repo refusal
+    assert!(matches!(
+        forge
+            .git_checkout_branch(CheckoutBranchInput {
+                cwd: work.clone(),
+                branch: "--bad".into(),
+            })
+            .await,
+        Err(ForgeHostError::InvalidRequest(_))
+    ));
+    let plain = tempfile::tempdir().unwrap();
+    assert!(matches!(
+        forge
+            .git_checkout_branch(CheckoutBranchInput {
+                cwd: plain.path().to_path_buf(),
+                branch: "main".into(),
+            })
+            .await,
+        Err(ForgeHostError::Precondition(_))
+    ));
+}

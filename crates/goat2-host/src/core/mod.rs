@@ -1888,6 +1888,7 @@ impl Host {
             .remove(id);
         self.revoke_tokens(id);
         self.inner.project_scripts.forget_thread(id);
+        self.inner.forge.forget_thread_prs(id);
         self.notify_secret_request(id);
     }
 

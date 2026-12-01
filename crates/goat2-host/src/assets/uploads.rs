@@ -1012,14 +1012,33 @@ impl AttachmentUploads {
         format!("{attachment_id}{ext}")
     }
 
-    /// The asset index type: an image of the four types as that image; any other upload as an
-    /// octet stream, so an uploaded .html file downloads instead of opening as a page (P3-R
-    /// review on a452dc8c367).
-    fn index_mime(mime: &str) -> &str {
-        match mime {
-            "image/gif" | "image/jpeg" | "image/png" | "image/webp" => mime,
-            _ => "application/octet-stream",
+    /// The asset index type: safe media types (raster images, video, audio) are preserved for
+    /// inline preview and playback (falling back to filename extension and magic-byte sniffing
+    /// when the declared type is empty or generic `application/octet-stream`). Active documents
+    /// (`text/html`, `image/svg+xml`) and other non-media uploads stay `application/octet-stream`
+    /// so they download instead of opening as pages (P3-R review on a452dc8c367).
+    fn index_mime(mime: &str, name: &str, path: &Path) -> &'static str {
+        let detected = super::detect_safe_media_mime(mime, Some(name), None);
+        if detected != "application/octet-stream" {
+            return detected;
         }
+        let base = mime
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        if !matches!(
+            base.as_str(),
+            "" | "application/octet-stream" | "binary/octet-stream" | "application/unknown"
+        ) {
+            return "application/octet-stream";
+        }
+        let mut header = [0u8; 64];
+        let read = std::fs::File::open(path)
+            .and_then(|mut f| f.read(&mut header))
+            .unwrap_or(0);
+        super::detect_safe_media_mime(mime, Some(name), Some(&header[..read]))
     }
 
     /// Publish the part file into the thread's blobs, then the asset index, then the record, so a
@@ -1108,14 +1127,9 @@ impl AttachmentUploads {
         // A draft has no asset index until a thread binds it.
         let indexed = !is_draft(thread_id);
         if indexed {
+            let index_mime = Self::index_mime(&upload.mime_type, &upload.name, &final_path);
             self.assets
-                .adopt_thread_blob(
-                    thread_id,
-                    attachment_id,
-                    Self::index_mime(&upload.mime_type),
-                    &blob,
-                    digest,
-                )
+                .adopt_thread_blob(thread_id, attachment_id, index_mime, &blob, digest)
                 .map_err(|e| {
                     undo(match e {
                         super::AssetError::Conflict => UploadError::Conflict,
@@ -1499,14 +1513,13 @@ impl AttachmentUploads {
             )
             .map_err(|_| BindFailed::Undo)?;
             self.failpoint(BindStep::AfterLink)?;
+            let index_mime = Self::index_mime(
+                &upload.mime_type,
+                &upload.name,
+                &thread_dir.join(BLOB_DIR).join(&name),
+            );
             self.assets
-                .adopt_thread_blob(
-                    thread_id,
-                    id,
-                    Self::index_mime(&upload.mime_type),
-                    &blob,
-                    &digest,
-                )
+                .adopt_thread_blob(thread_id, id, index_mime, &blob, &digest)
                 .map_err(|_| BindFailed::Undo)?;
             self.failpoint(BindStep::AfterIndex)?;
             let mut entry = upload;

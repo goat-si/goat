@@ -863,6 +863,36 @@ export const client_frame__get_turn_item_run = {
   "type": "get_turn_item"
 } satisfies ClientFrame;
 
+export const client_frame__git_checkout_branch = {
+  "branch": "feat/existing",
+  "clientRequestId": "c",
+  "cwd": "/work/repo",
+  "reqId": "r",
+  "threadId": "t1",
+  "type": "git_checkout_branch"
+} satisfies ClientFrame;
+
+export const client_frame__git_create_branch = {
+  "branch": "feat/new-branch",
+  "checkout": true,
+  "clientRequestId": "c",
+  "cwd": "/work/repo",
+  "reqId": "r",
+  "startPoint": "main",
+  "threadId": "t1",
+  "type": "git_create_branch"
+} satisfies ClientFrame;
+
+export const client_frame__git_delete_branch = {
+  "branch": "feat/old",
+  "clientRequestId": "c",
+  "cwd": "/work/repo",
+  "force": false,
+  "reqId": "r",
+  "threadId": "t1",
+  "type": "git_delete_branch"
+} satisfies ClientFrame;
+
 export const client_frame__git_run_action = {
   "action": "commit_push_pr",
   "clientRequestId": "c",

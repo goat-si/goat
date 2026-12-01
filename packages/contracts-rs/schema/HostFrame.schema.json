@@ -1303,6 +1303,18 @@
           "$ref": "#/$defs/GitActionResult",
           "description": "Result of `git_run_action` (P3-G). Absent-only; null is invalid."
         },
+        "gitCheckoutBranch": {
+          "$ref": "#/$defs/GitCheckoutBranchResult",
+          "description": "Result of `git_checkout_branch`. Absent-only; null is invalid."
+        },
+        "gitCreateBranch": {
+          "$ref": "#/$defs/GitCreateBranchResult",
+          "description": "Result of `git_create_branch`. Absent-only; null is invalid."
+        },
+        "gitDeleteBranch": {
+          "$ref": "#/$defs/GitDeleteBranchResult",
+          "description": "Result of `git_delete_branch`. Absent-only; null is invalid."
+        },
         "gitStatus": {
           "$ref": "#/$defs/GitStatusResult",
           "description": "Result of `git_status` (P3-G). Absent-only; null is invalid."
@@ -3678,6 +3690,25 @@
         }
       ]
     },
+    "GitCheckoutBranchResult": {
+      "description": "Answer to `git_checkout_branch` (v1 `VcsSwitchRefResult`, `packages/contracts/src/git.ts:324-327`).",
+      "properties": {
+        "branch": {
+          "type": "string"
+        },
+        "commitSha": {
+          "type": "string"
+        },
+        "upstreamRef": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "branch",
+        "commitSha"
+      ],
+      "type": "object"
+    },
     "GitCommitStep": {
       "description": "Commit step outcome of `git_run_action` (v1 `git.ts:320-324`).",
       "properties": {
@@ -3710,6 +3741,46 @@
           "type": "string"
         }
       ]
+    },
+    "GitCreateBranchResult": {
+      "description": "Answer to `git_create_branch` (v1 `VcsCreateRefResult`, `packages/contracts/src/git.ts:196-199`).",
+      "properties": {
+        "branch": {
+          "type": "string"
+        },
+        "checkedOut": {
+          "type": "boolean"
+        },
+        "commitSha": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "branch",
+        "checkedOut",
+        "commitSha"
+      ],
+      "type": "object"
+    },
+    "GitDeleteBranchResult": {
+      "description": "Answer to `git_delete_branch`.",
+      "properties": {
+        "branch": {
+          "type": "string"
+        },
+        "deletedSha": {
+          "type": "string"
+        },
+        "forced": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "branch",
+        "forced",
+        "deletedSha"
+      ],
+      "type": "object"
     },
     "GitPrStep": {
       "description": "Pull request step outcome of `git_run_action` (v1 `git.ts:331-338`).",
@@ -12649,7 +12720,7 @@
       ]
     },
     "ThreadPullRequestStatus": {
-      "description": "Answer to `thread_pull_request`: the linked pull request for a thread, if any.",
+      "description": "Answer to `thread_pull_request`: the linked pull request(s) for a thread, if any.",
       "properties": {
         "detail": {
           "$ref": "#/$defs/PullRequestDetail"
@@ -12663,6 +12734,13 @@
               "type": "null"
             }
           ]
+        },
+        "pullRequests": {
+          "description": "All pull requests linked to the thread when non-empty.",
+          "items": {
+            "$ref": "#/$defs/PullRequestSummary"
+          },
+          "type": "array"
         }
       },
       "required": [

@@ -12,14 +12,15 @@ use std::collections::HashMap;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use goat2_contracts::{
-    ForgeProviderStatus, GitActionResult, GitPushStepStatus, GitStatusResult, PullRequestDetail,
-    PullRequestState, PullRequestSummary, ThreadId, ThreadPullRequestStatus,
+    ForgeProviderStatus, GitActionResult, GitCheckoutBranchResult, GitCreateBranchResult,
+    GitDeleteBranchResult, GitPushStepStatus, GitStatusResult, PullRequestDetail, PullRequestState,
+    PullRequestSummary, ThreadId, ThreadPullRequestStatus,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -29,8 +30,9 @@ use tokio::sync::broadcast;
 
 use super::credentials::{CredentialSource, CredentialStore};
 use super::git_actions::{
-    CreatePrInput, ForgePrDriver, GitActionError, StackedActionInput, read_git_status,
-    resolve_common_dir, run_stacked_action,
+    CheckoutBranchInput, CreateBranchInput, CreatePrInput, DeleteBranchInput, ForgePrDriver,
+    GitActionError, StackedActionInput, checkout_branch, create_branch, delete_branch,
+    read_git_status, resolve_common_dir, run_stacked_action,
 };
 use super::helper::{HelperBackend, HelperConfig};
 use super::{
@@ -145,6 +147,7 @@ impl From<GitActionError> for ForgeHostError {
         match value {
             GitActionError::InvalidRequest(msg) => Self::InvalidRequest(msg),
             GitActionError::Precondition(msg) => Self::Precondition(msg),
+            GitActionError::NotFound(msg) => Self::NotFound(msg),
             GitActionError::Unavailable(msg) => Self::Unavailable(msg),
             GitActionError::GitFailed(msg) | GitActionError::ForgeFailed(msg) => Self::Failed(msg),
         }
@@ -177,7 +180,35 @@ pub struct LinkedPullRequest {
     pub summary: PullRequestSummary,
 }
 
+fn pr_identity_key(
+    host: &str,
+    repository: &str,
+    number: NonZeroU32,
+) -> (String, String, NonZeroU32) {
+    (
+        host.to_ascii_lowercase(),
+        repository.to_ascii_lowercase(),
+        number,
+    )
+}
+
+fn primary_linked_pr(entries: &[LinkedPullRequest]) -> Option<&LinkedPullRequest> {
+    entries
+        .iter()
+        .rev()
+        .find(|link| link.summary.state == PullRequestState::Open)
+        .or_else(|| entries.last())
+}
+
 impl LinkedPullRequest {
+    pub(crate) fn identity_key(&self) -> (String, String, NonZeroU32) {
+        pr_identity_key(
+            &self.summary.host,
+            &self.summary.repository,
+            self.summary.number,
+        )
+    }
+
     pub fn pr_ref(&self) -> PullRequestRef {
         PullRequestRef {
             cwd: self.cwd.clone(),
@@ -253,7 +284,8 @@ pub struct ForgeHost {
     git: Git,
     poll: ForgePollCadence,
     repo_locks: Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
-    thread_prs: Mutex<HashMap<ThreadId, LinkedPullRequest>>,
+    thread_prs: Mutex<HashMap<ThreadId, Vec<LinkedPullRequest>>>,
+    thread_prs_save_lock: Mutex<()>,
     pr_invalidated: broadcast::Sender<PullRequestRef>,
     active_surfaces: Arc<AtomicUsize>,
 }
@@ -299,6 +331,7 @@ impl ForgeHost {
             poll: cfg.poll,
             repo_locks: Mutex::new(HashMap::new()),
             thread_prs: Mutex::new(thread_prs),
+            thread_prs_save_lock: Mutex::new(()),
             pr_invalidated,
             active_surfaces: Arc::new(AtomicUsize::new(0)),
         })
@@ -390,7 +423,8 @@ impl ForgeHost {
         ))
     }
 
-    /// Link a PR to a thread and persist the non-secret mapping atomically.
+    /// Link (or update in place) a PR on a thread without overwriting sibling linked PRs, and
+    /// persist the non-secret mapping atomically.
     pub fn link_thread_pr(&self, thread_id: ThreadId, cwd: PathBuf, summary: PullRequestSummary) {
         let pr_ref = PullRequestRef {
             cwd: cwd.clone(),
@@ -398,21 +432,112 @@ impl ForgeHost {
             repository: summary.repository.clone(),
             number: summary.number,
         };
-        let snapshot = {
-            let mut map = self.thread_prs.lock().expect("thread prs");
-            map.insert(thread_id, LinkedPullRequest { cwd, summary });
-            map.clone()
-        };
-        save_thread_prs(&self.data_dir, &snapshot);
+        let entry = LinkedPullRequest { cwd, summary };
+        let key = entry.identity_key();
+        {
+            let _save_guard = self.thread_prs_save_lock.lock().expect("thread prs save");
+            let snapshot = {
+                let mut map = self.thread_prs.lock().expect("thread prs");
+                let list = map.entry(thread_id).or_default();
+                if let Some(existing) = list.iter_mut().find(|l| l.identity_key() == key) {
+                    *existing = entry;
+                } else {
+                    list.push(entry);
+                }
+                map.clone()
+            };
+            save_thread_prs(&self.data_dir, &snapshot);
+        }
         self.invalidate_pr(&pr_ref);
     }
 
-    pub fn linked_thread_pr(&self, thread_id: &ThreadId) -> Option<LinkedPullRequest> {
+    /// Unlink a single matching PR from a thread (dropping the thread key if empty), persist,
+    /// and invalidate that PR. Returns `true` if a matching link was removed.
+    pub fn unlink_thread_pr(
+        &self,
+        thread_id: &ThreadId,
+        pr: &goat2_contracts::PullRequestRef,
+    ) -> bool {
+        let target = pr_identity_key(&pr.host, &pr.repository, pr.number);
+        let removed_refs: Vec<PullRequestRef> = {
+            let _save_guard = self.thread_prs_save_lock.lock().expect("thread prs save");
+            let mut removed = Vec::new();
+            let snapshot = {
+                let mut map = self.thread_prs.lock().expect("thread prs");
+                if let Some(list) = map.get_mut(thread_id) {
+                    let mut idx = 0;
+                    while idx < list.len() {
+                        if list[idx].identity_key() == target {
+                            let link = list.remove(idx);
+                            removed.push(link.pr_ref());
+                        } else {
+                            idx += 1;
+                        }
+                    }
+                    if list.is_empty() {
+                        map.remove(thread_id);
+                    }
+                }
+                (!removed.is_empty()).then(|| map.clone())
+            };
+            if let Some(snapshot) = snapshot {
+                save_thread_prs(&self.data_dir, &snapshot);
+            }
+            removed
+        };
+        if removed_refs.is_empty() {
+            return false;
+        }
+        for pr_ref in removed_refs {
+            self.invalidate_pr(&pr_ref);
+        }
+        true
+    }
+
+    /// Return all pull requests linked to `thread_id`.
+    pub fn linked_thread_prs(&self, thread_id: &ThreadId) -> Vec<LinkedPullRequest> {
         self.thread_prs
             .lock()
             .expect("thread prs")
             .get(thread_id)
             .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Backward-compatible primary PR accessor (prefers the most recently linked open PR, else
+    /// the most recently linked PR).
+    pub fn linked_thread_pr(&self, thread_id: &ThreadId) -> Option<LinkedPullRequest> {
+        self.thread_prs
+            .lock()
+            .expect("thread prs")
+            .get(thread_id)
+            .and_then(|list| primary_linked_pr(list))
+            .cloned()
+    }
+
+    /// Remove all linked PRs for a deleted thread, persisting and invalidating if anything was
+    /// removed.
+    pub fn forget_thread_prs(&self, thread_id: &ThreadId) {
+        let removed_refs: Vec<PullRequestRef> = {
+            let _save_guard = self.thread_prs_save_lock.lock().expect("thread prs save");
+            let (removed, snapshot) = {
+                let mut map = self.thread_prs.lock().expect("thread prs");
+                match map.remove(thread_id) {
+                    Some(links) if !links.is_empty() => (
+                        links.into_iter().map(|l| l.pr_ref()).collect(),
+                        Some(map.clone()),
+                    ),
+                    _ => (Vec::new(), None),
+                }
+            };
+            if let Some(snapshot) = snapshot {
+                save_thread_prs(&self.data_dir, &snapshot);
+            }
+            removed
+        };
+        for pr_ref in removed_refs {
+            self.invalidate_pr(&pr_ref);
+        }
     }
 
     /// Invalidate cached forge entries for `pr` and wake open `subscribe_pull_request` surfaces.
@@ -423,24 +548,32 @@ impl ForgeHost {
         let _ = self.pr_invalidated.send(pr.clone());
     }
 
-    /// Invalidate every linked PR whose repository shares `cwd` (after a push).
-    fn invalidate_linked_for_cwd(&self, cwd: &Path, thread_id: Option<&ThreadId>) {
+    /// Invalidate every linked PR for `thread_id` and every linked PR across threads whose
+    /// canonical `cwd` matches (e.g. after a push).
+    pub fn invalidate_linked_for_cwd(&self, cwd: &Path, thread_id: Option<&ThreadId>) {
         let mut refs = Vec::new();
         let canonical = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
         {
             let map = self.thread_prs.lock().expect("thread prs");
             if let Some(tid) = thread_id
-                && let Some(link) = map.get(tid)
+                && let Some(links) = map.get(tid)
             {
-                refs.push(link.pr_ref());
-            }
-            for link in map.values() {
-                let link_canon =
-                    std::fs::canonicalize(&link.cwd).unwrap_or_else(|_| link.cwd.clone());
-                if link_canon == canonical {
+                for link in links {
                     let r = link.pr_ref();
                     if !refs.contains(&r) {
                         refs.push(r);
+                    }
+                }
+            }
+            for links in map.values() {
+                for link in links {
+                    let link_canon =
+                        std::fs::canonicalize(&link.cwd).unwrap_or_else(|_| link.cwd.clone());
+                    if link_canon == canonical {
+                        let r = link.pr_ref();
+                        if !refs.contains(&r) {
+                            refs.push(r);
+                        }
                     }
                 }
             }
@@ -460,11 +593,22 @@ impl ForgeHost {
         let mut status = read_git_status(&self.git, cwd).await?;
         if include_pr && status.is_repo {
             if let Some(tid) = thread_id
-                && let Some(linked) = self.linked_thread_pr(tid)
-                && status.ref_name.as_deref() == Some(linked.summary.head_branch.as_str())
+                && let Some(branch) = status.ref_name.as_deref()
             {
-                status.pr = Some(linked.summary);
-                return Ok(status);
+                let linked = self.linked_thread_prs(tid);
+                let matching: Vec<&LinkedPullRequest> = linked
+                    .iter()
+                    .filter(|l| l.summary.head_branch == branch)
+                    .collect();
+                if let Some(matched) = matching
+                    .iter()
+                    .rev()
+                    .find(|l| l.summary.state == PullRequestState::Open)
+                    .or_else(|| matching.last())
+                {
+                    status.pr = Some(matched.summary.clone());
+                    return Ok(status);
+                }
             }
             if let Some(branch) = status.ref_name.as_deref()
                 && status.has_upstream
@@ -477,6 +621,52 @@ impl ForgeHost {
             }
         }
         Ok(status)
+    }
+
+    /// Create a local Git branch, serialized per repository.
+    pub async fn git_create_branch(
+        &self,
+        input: CreateBranchInput,
+    ) -> Result<GitCreateBranchResult, ForgeHostError> {
+        let lock = resolve_common_dir(&self.git, &input.cwd)
+            .await?
+            .map(|common| self.repo_lock(common));
+        let _guard = match &lock {
+            Some(l) => Some(l.lock().await),
+            None => None,
+        };
+        create_branch(&self.git, input).await.map_err(Into::into)
+    }
+
+    /// Switch to an existing local branch or track a remote-tracking branch, serialized per
+    /// repository.
+    pub async fn git_checkout_branch(
+        &self,
+        input: CheckoutBranchInput,
+    ) -> Result<GitCheckoutBranchResult, ForgeHostError> {
+        let lock = resolve_common_dir(&self.git, &input.cwd)
+            .await?
+            .map(|common| self.repo_lock(common));
+        let _guard = match &lock {
+            Some(l) => Some(l.lock().await),
+            None => None,
+        };
+        checkout_branch(&self.git, input).await.map_err(Into::into)
+    }
+
+    /// Delete a local Git branch safely, serialized per repository.
+    pub async fn git_delete_branch(
+        &self,
+        input: DeleteBranchInput,
+    ) -> Result<GitDeleteBranchResult, ForgeHostError> {
+        let lock = resolve_common_dir(&self.git, &input.cwd)
+            .await?
+            .map(|common| self.repo_lock(common));
+        let _guard = match &lock {
+            Some(l) => Some(l.lock().await),
+            None => None,
+        };
+        delete_branch(&self.git, input).await.map_err(Into::into)
     }
 
     /// Run a local stacked Git action (`commit`, `push`, `create_pr`, `commit_push`,
@@ -722,15 +912,16 @@ impl ForgeHost {
         }
     }
 
-    /// Read a thread's linked PR (for the PR chip), optionally discovering or refreshing it.
+    /// Read a thread's linked PR(s) (for the PR chip and multi-PR list), optionally discovering or
+    /// refreshing them in place without overwriting siblings.
     pub async fn thread_pull_request(
         &self,
         thread_id: &ThreadId,
         thread_cwd: Option<PathBuf>,
         refresh: bool,
     ) -> Result<ThreadPullRequestStatus, ForgeHostError> {
-        let mut linked = self.linked_thread_pr(thread_id);
-        if linked.is_none()
+        let mut linked = self.linked_thread_prs(thread_id);
+        if linked.is_empty()
             && refresh
             && let Some(cwd) = thread_cwd.as_deref()
             && let Ok(status) = read_git_status(&self.git, cwd).await
@@ -739,57 +930,100 @@ impl ForgeHost {
             && let Some(branch) = status.ref_name.as_deref()
             && let Ok(Some(found)) = self.pr_driver.find_open_pr(cwd, branch).await
         {
-            self.link_thread_pr(thread_id.clone(), cwd.to_path_buf(), found.clone());
-            linked = Some(LinkedPullRequest {
-                cwd: cwd.to_path_buf(),
-                summary: found,
-            });
+            self.link_thread_pr(thread_id.clone(), cwd.to_path_buf(), found);
+            linked = self.linked_thread_prs(thread_id);
         }
-        let Some(linked) = linked else {
+        if linked.is_empty() {
             return Ok(ThreadPullRequestStatus {
                 pull_request: None,
                 detail: None,
+                pull_requests: None,
             });
-        };
-        if self.service.is_some() {
-            let pr_ref = goat2_contracts::PullRequestRef {
-                host: linked.summary.host.clone(),
-                repository: linked.summary.repository.clone(),
-                number: linked.summary.number,
-            };
-            match self
-                .pull_request_get(linked.cwd.clone(), pr_ref, true, refresh)
-                .await
-            {
-                Ok((summary, detail)) => {
-                    if summary != linked.summary {
-                        let snapshot = {
-                            let mut map = self.thread_prs.lock().expect("thread prs");
-                            map.insert(
-                                thread_id.clone(),
-                                LinkedPullRequest {
-                                    cwd: linked.cwd,
-                                    summary: summary.clone(),
-                                },
-                            );
-                            map.clone()
-                        };
-                        save_thread_prs(&self.data_dir, &snapshot);
-                    }
-                    return Ok(ThreadPullRequestStatus {
-                        pull_request: Some(summary),
-                        detail,
-                    });
-                }
-                Err(ForgeHostError::Unavailable(_)) => {
-                    // Fall back to the cached linked summary if forge helper/credential is unavailable.
-                }
-                Err(err) => return Err(err),
-            }
         }
+        if self.service.is_some() {
+            let mut refreshed: Vec<(PullRequestSummary, Option<PullRequestDetail>)> =
+                Vec::with_capacity(linked.len());
+            let mut updates: Vec<(PathBuf, PullRequestSummary)> = Vec::new();
+            for entry in &linked {
+                let pr_ref = goat2_contracts::PullRequestRef {
+                    host: entry.summary.host.clone(),
+                    repository: entry.summary.repository.clone(),
+                    number: entry.summary.number,
+                };
+                match self
+                    .pull_request_get(entry.cwd.clone(), pr_ref, true, refresh)
+                    .await
+                {
+                    Ok((summary, detail)) => {
+                        if summary != entry.summary {
+                            updates.push((entry.cwd.clone(), summary.clone()));
+                        }
+                        refreshed.push((summary, detail));
+                    }
+                    Err(ForgeHostError::Unavailable(_)) => {
+                        // Fall back to the cached linked summary if forge helper/credential is unavailable.
+                        refreshed.push((entry.summary.clone(), None));
+                    }
+                    Err(err) => {
+                        // Never let one stale/deleted/unreachable linked PR discard sibling updates
+                        // or fail the thread's multi-PR answer; fall back to its cached summary.
+                        tracing::warn!(
+                            thread_id = %thread_id,
+                            pr_number = entry.summary.number.get(),
+                            error = %err,
+                            "linked PR refresh failed; keeping cached summary"
+                        );
+                        refreshed.push((entry.summary.clone(), None));
+                    }
+                }
+            }
+            if !updates.is_empty() {
+                let _save_guard = self.thread_prs_save_lock.lock().expect("thread prs save");
+                let snapshot = {
+                    let mut map = self.thread_prs.lock().expect("thread prs");
+                    let mut changed = false;
+                    if let Some(entries) = map.get_mut(thread_id) {
+                        for (cwd, summary) in updates {
+                            let key =
+                                pr_identity_key(&summary.host, &summary.repository, summary.number);
+                            if let Some(slot) = entries.iter_mut().find(|l| l.identity_key() == key)
+                            {
+                                slot.cwd = cwd;
+                                slot.summary = summary;
+                                changed = true;
+                            }
+                        }
+                    }
+                    changed.then(|| map.clone())
+                };
+                if let Some(snapshot) = snapshot {
+                    save_thread_prs(&self.data_dir, &snapshot);
+                }
+            }
+            let primary_idx = refreshed
+                .iter()
+                .rposition(|(summary, _)| summary.state == PullRequestState::Open)
+                .unwrap_or(refreshed.len() - 1);
+            let primary_summary = refreshed[primary_idx].0.clone();
+            let primary_detail = refreshed[primary_idx].1.clone();
+            let pull_requests: Vec<PullRequestSummary> =
+                refreshed.into_iter().map(|(summary, _)| summary).collect();
+            return Ok(ThreadPullRequestStatus {
+                pull_request: Some(primary_summary),
+                detail: primary_detail,
+                pull_requests: Some(pull_requests),
+            });
+        }
+        let primary = primary_linked_pr(&linked)
+            .expect("linked is non-empty")
+            .summary
+            .clone();
+        let pull_requests: Vec<PullRequestSummary> =
+            linked.into_iter().map(|l| l.summary).collect();
         Ok(ThreadPullRequestStatus {
-            pull_request: Some(linked.summary),
+            pull_request: Some(primary),
             detail: None,
+            pull_requests: Some(pull_requests),
         })
     }
 
@@ -858,22 +1092,57 @@ fn helper_config_from_vars(
     })
 }
 
-fn load_thread_prs(data_dir: &Path) -> HashMap<ThreadId, LinkedPullRequest> {
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum PersistedThreadPrs {
+    Many(Vec<LinkedPullRequest>),
+    One(Box<LinkedPullRequest>),
+}
+
+fn load_thread_prs(data_dir: &Path) -> HashMap<ThreadId, Vec<LinkedPullRequest>> {
     let path = data_dir.join(THREAD_PRS_FILE);
     let Ok(text) = std::fs::read_to_string(&path) else {
         return HashMap::new();
     };
-    serde_json::from_str(&text).unwrap_or_default()
+    let Ok(raw) = serde_json::from_str::<HashMap<ThreadId, PersistedThreadPrs>>(&text) else {
+        return HashMap::new();
+    };
+    let mut loaded = HashMap::with_capacity(raw.len());
+    for (tid, entry) in raw {
+        let items = match entry {
+            PersistedThreadPrs::Many(list) => list,
+            PersistedThreadPrs::One(single) => vec![*single],
+        };
+        let mut deduped: Vec<LinkedPullRequest> = Vec::with_capacity(items.len());
+        for item in items {
+            let key = item.identity_key();
+            if let Some(existing) = deduped.iter_mut().find(|l| l.identity_key() == key) {
+                *existing = item;
+            } else {
+                deduped.push(item);
+            }
+        }
+        if !deduped.is_empty() {
+            loaded.insert(tid, deduped);
+        }
+    }
+    loaded
 }
 
-fn save_thread_prs(data_dir: &Path, map: &HashMap<ThreadId, LinkedPullRequest>) {
+static THREAD_PRS_SAVE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn save_thread_prs(data_dir: &Path, map: &HashMap<ThreadId, Vec<LinkedPullRequest>>) {
     let Ok(bytes) = serde_json::to_vec_pretty(map) else {
         return;
     };
     let path = data_dir.join(THREAD_PRS_FILE);
-    let tmp = data_dir.join(format!("{THREAD_PRS_FILE}.tmp.{}", std::process::id()));
-    if std::fs::write(&tmp, bytes).is_ok() {
-        let _ = std::fs::rename(&tmp, &path);
+    let seq = THREAD_PRS_SAVE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = data_dir.join(format!(
+        "{THREAD_PRS_FILE}.tmp.{}.{seq}",
+        std::process::id()
+    ));
+    if std::fs::write(&tmp, bytes).is_ok() && std::fs::rename(&tmp, &path).is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
 }
 

@@ -1297,8 +1297,11 @@ async fn handle_merge_back_inner(
             // git, a snapshot and a folder move (P5-W): never under the command lock.
             | Command::RemoveWorktree { .. }
             | Command::RestoreThreadWorkspace { .. }
-            // Local Git commit/push/create-PR (P3-G): serialized per-repo, never under the command lock.
+            // Local Git commit/push/create-PR & branch ops (P3-G): serialized per-repo, never under the command lock.
             | Command::GitRunAction { .. }
+            | Command::GitCreateBranch { .. }
+            | Command::GitCheckoutBranch { .. }
+            | Command::GitDeleteBranch { .. }
             | Command::RunStorageCleanup { .. }
             | Command::RespondWorktreeCleanupPreview { .. }
             // Pen 2 remote machine open/interest may dial a remote peer: never under the command lock.
@@ -1328,7 +1331,13 @@ async fn handle_merge_back_inner(
         host,
         key: &key,
         answered,
-        unknown_on_drop: matches!(frame, Command::GitRunAction { .. }),
+        unknown_on_drop: matches!(
+            frame,
+            Command::GitRunAction { .. }
+                | Command::GitCreateBranch { .. }
+                | Command::GitCheckoutBranch { .. }
+                | Command::GitDeleteBranch { .. }
+        ),
     };
     // A file save's cached reply keeps no path; a replay rebuilds it from the retry's own arguments
     // (lane C review on be147f7).
@@ -2202,6 +2211,9 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::ListRefs { .. }
         | Command::GitStatus { .. }
         | Command::GitRunAction { .. }
+        | Command::GitCreateBranch { .. }
+        | Command::GitCheckoutBranch { .. }
+        | Command::GitDeleteBranch { .. }
         | Command::ForgeProviders { .. }
         | Command::PullRequestGet { .. }
         | Command::ThreadPullRequest { .. }
@@ -4039,6 +4051,138 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                 }
             }
         }
+        Command::GitCreateBranch {
+            cwd,
+            branch,
+            start_point,
+            checkout,
+            thread_id,
+            ..
+        } => {
+            let cwd_path = std::path::PathBuf::from(cwd.as_str());
+            if let Err(err) = crate::forge::ws::validate_cwd_and_thread(
+                host,
+                cwd_path.clone(),
+                thread_id.as_ref(),
+            )
+            .await
+            {
+                return Err(Refused::passing_error(err));
+            }
+            let input = crate::forge::git_actions::CreateBranchInput {
+                cwd: cwd_path,
+                branch,
+                start_point,
+                checkout: checkout.unwrap_or(true),
+            };
+            match host.inner.forge.git_create_branch(input).await {
+                Ok(result) => Ok(CommandValue {
+                    git_create_branch: Some(result),
+                    ..Default::default()
+                }),
+                Err(err) => {
+                    let passing = matches!(
+                        err,
+                        crate::forge::host::ForgeHostError::InvalidRequest(_)
+                            | crate::forge::host::ForgeHostError::Precondition(_)
+                            | crate::forge::host::ForgeHostError::NotFound(_)
+                            | crate::forge::host::ForgeHostError::Unavailable(_)
+                    );
+                    let wire = crate::forge::ws::map_forge_error(err);
+                    if passing {
+                        Err(Refused::passing_error(wire))
+                    } else {
+                        Err(wire.into())
+                    }
+                }
+            }
+        }
+        Command::GitCheckoutBranch {
+            cwd,
+            branch,
+            thread_id,
+            ..
+        } => {
+            let cwd_path = std::path::PathBuf::from(cwd.as_str());
+            if let Err(err) = crate::forge::ws::validate_cwd_and_thread(
+                host,
+                cwd_path.clone(),
+                thread_id.as_ref(),
+            )
+            .await
+            {
+                return Err(Refused::passing_error(err));
+            }
+            let input = crate::forge::git_actions::CheckoutBranchInput {
+                cwd: cwd_path,
+                branch,
+            };
+            match host.inner.forge.git_checkout_branch(input).await {
+                Ok(result) => Ok(CommandValue {
+                    git_checkout_branch: Some(result),
+                    ..Default::default()
+                }),
+                Err(err) => {
+                    let passing = matches!(
+                        err,
+                        crate::forge::host::ForgeHostError::InvalidRequest(_)
+                            | crate::forge::host::ForgeHostError::Precondition(_)
+                            | crate::forge::host::ForgeHostError::NotFound(_)
+                            | crate::forge::host::ForgeHostError::Unavailable(_)
+                    );
+                    let wire = crate::forge::ws::map_forge_error(err);
+                    if passing {
+                        Err(Refused::passing_error(wire))
+                    } else {
+                        Err(wire.into())
+                    }
+                }
+            }
+        }
+        Command::GitDeleteBranch {
+            cwd,
+            branch,
+            force,
+            thread_id,
+            ..
+        } => {
+            let cwd_path = std::path::PathBuf::from(cwd.as_str());
+            if let Err(err) = crate::forge::ws::validate_cwd_and_thread(
+                host,
+                cwd_path.clone(),
+                thread_id.as_ref(),
+            )
+            .await
+            {
+                return Err(Refused::passing_error(err));
+            }
+            let input = crate::forge::git_actions::DeleteBranchInput {
+                cwd: cwd_path,
+                branch,
+                force: force == Some(true),
+            };
+            match host.inner.forge.git_delete_branch(input).await {
+                Ok(result) => Ok(CommandValue {
+                    git_delete_branch: Some(result),
+                    ..Default::default()
+                }),
+                Err(err) => {
+                    let passing = matches!(
+                        err,
+                        crate::forge::host::ForgeHostError::InvalidRequest(_)
+                            | crate::forge::host::ForgeHostError::Precondition(_)
+                            | crate::forge::host::ForgeHostError::NotFound(_)
+                            | crate::forge::host::ForgeHostError::Unavailable(_)
+                    );
+                    let wire = crate::forge::ws::map_forge_error(err);
+                    if passing {
+                        Err(Refused::passing_error(wire))
+                    } else {
+                        Err(wire.into())
+                    }
+                }
+            }
+        }
         _ => Err(command_error(Reason::InvalidRequest, "not a command frame").into()),
     }
 }
@@ -4802,6 +4946,25 @@ pub(crate) fn driver_display_name(driver: &str) -> &str {
     }
 }
 
+fn spawn_close_thread_terminals(host: &Host, thread_ids: Vec<ThreadId>) {
+    if thread_ids.is_empty() {
+        return;
+    }
+    let terminals = host.inner.terminals.clone();
+    let cleanup = tokio::spawn(async move {
+        for tid in thread_ids {
+            if let Err(err) = terminals.close_thread(tid.as_str()).await {
+                tracing::warn!(
+                    thread_id = %tid,
+                    error = %err,
+                    "failed to close thread terminals after archive"
+                );
+            }
+        }
+    });
+    host.track(&cleanup);
+}
+
 #[allow(clippy::result_large_err)]
 fn archive_thread(host: &Host, thread_id: &ThreadId, archived: bool) -> CommandReply {
     let store = &host.inner.store;
@@ -4819,7 +4982,11 @@ fn archive_thread(host: &Host, thread_id: &ThreadId, archived: bool) -> CommandR
         )
     };
     if card.side_chat_of.is_some() {
-        return set_archived(thread_id, archived.then(crate::util::now_rfc3339));
+        let reply = set_archived(thread_id, archived.then(crate::util::now_rfc3339))?;
+        if archived {
+            spawn_close_thread_terminals(host, vec![thread_id.clone()]);
+        }
+        return Ok(reply);
     }
     if card.archived_at.is_some() == archived {
         return Ok(thread_value(thread_id));
@@ -4833,10 +5000,15 @@ fn archive_thread(host: &Host, thread_id: &ThreadId, archived: bool) -> CommandR
         // Side chats go first: if a write fails, the parent stays open and a retry runs the whole
         // cascade again, restamping side chats an earlier failed attempt already archived.
         let at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
+        let mut to_close = Vec::new();
         for side in sides.filter(|side| side.archived_at.as_deref().is_none_or(cascade_stamp)) {
             set_archived(&side.id, Some(at.clone()))?;
+            to_close.push(side.id);
         }
-        set_archived(thread_id, Some(at))
+        let reply = set_archived(thread_id, Some(at))?;
+        to_close.push(thread_id.clone());
+        spawn_close_thread_terminals(host, to_close);
+        Ok(reply)
     } else {
         // Release the cascade's side chats before clearing the timestamp needed to retry it.
         if let Some(at) = card.archived_at {
@@ -5597,62 +5769,62 @@ mod dedupe_tests {
 
     #[tokio::test]
     async fn simultaneous_merge_requests_join_or_conflict() {
-        merge_test("join").await;
+        Box::pin(merge_test("join")).await;
     }
 
     #[tokio::test]
     async fn merge_caller_cancellation_preserves_acceptance() {
-        merge_test("cancel").await;
+        Box::pin(merge_test("cancel")).await;
     }
 
     #[tokio::test]
     async fn merge_settlement_failure_remains_unknown() {
-        merge_test("settlement").await;
+        Box::pin(merge_test("settlement")).await;
     }
 
     #[tokio::test]
     async fn merge_shutdown_aborts_paused_preparation() {
-        merge_test("shutdown").await;
+        Box::pin(merge_test("shutdown")).await;
     }
 
     #[tokio::test]
     async fn merge_back_shutdown_bounded_admitting_reopens_unknown() {
-        merge_test("bounded").await;
+        Box::pin(merge_test("bounded")).await;
     }
 
     #[tokio::test]
     async fn merge_back_caller_ends_after_admission_releases_receipt() {
-        merge_test("fence-ended").await;
+        Box::pin(merge_test("fence-ended")).await;
     }
 
     #[tokio::test]
     async fn merge_back_stopping_caller_releases_receipt() {
-        merge_test("fence-stopping").await;
+        Box::pin(merge_test("fence-stopping")).await;
     }
 
     #[tokio::test]
     async fn merge_back_replaced_caller_releases_receipt() {
-        merge_test("fence-replaced").await;
+        Box::pin(merge_test("fence-replaced")).await;
     }
 
     #[tokio::test]
     async fn merge_back_concurrent_caller_ending_releases_receipt() {
-        merge_test("fence-concurrent").await;
+        Box::pin(merge_test("fence-concurrent")).await;
     }
 
     #[tokio::test]
     async fn merge_back_ended_caller_receipt_absent_after_restart() {
-        merge_test("fence-restart").await;
+        Box::pin(merge_test("fence-restart")).await;
     }
 
     #[tokio::test]
     async fn merge_back_self_caller_ends_before_actor_step() {
-        merge_test("fence-self").await;
+        Box::pin(merge_test("fence-self")).await;
     }
 
     #[tokio::test]
     async fn merge_back_late_turn_started_keeps_stop_fence() {
-        merge_test("fence-late-start").await;
+        Box::pin(merge_test("fence-late-start")).await;
     }
 
     async fn merge_test(case: &str) {

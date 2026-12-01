@@ -951,3 +951,557 @@ async fn a_restarting_kept_terminal_keeps_its_last_output_until_the_core_says_re
         core.log()
     );
 }
+
+#[tokio::test]
+async fn close_thread_tears_down_live_and_ended_terminals_leaving_other_threads_untouched() {
+    let core = FakeCore::start(vec![]).await;
+    let terminals = TerminalService::new(config(&core));
+
+    // thr_1: two live terminals (one opened via open_once + cleared to populate generations/opens)
+    // plus one ended terminal.
+    let (live_a, _) = terminals
+        .open_once(
+            "k-thr1-a",
+            "thr_1",
+            "/tmp",
+            vec![],
+            Default::default(),
+            80,
+            24,
+        )
+        .await
+        .unwrap();
+    let live_b = terminals
+        .open("thr_1", "/tmp", vec![], 80, 24)
+        .await
+        .unwrap();
+    let ended_c = terminals
+        .open("thr_1", "/tmp", vec![], 80, 24)
+        .await
+        .unwrap();
+    let mut sub_a = terminals
+        .subscribe(&live_a.address, None, 1 << 20, 80, 24)
+        .await
+        .unwrap();
+    let mut sub_c = terminals
+        .subscribe(&ended_c.address, None, 1 << 20, 80, 24)
+        .await
+        .unwrap();
+    terminals.clear(&live_a.address).await.unwrap();
+    assert_eq!(terminals.generation(&live_a.address), 1);
+
+    core.finish(&ended_c.address, "exited", Some(0));
+    core.close_streams(
+        &ended_c.address,
+        json!({"reason": "exited", "exit_code": 0}),
+    );
+    assert_eq!(until_exited(&mut sub_c.events).await["reason"], "exited");
+
+    // thr_2: one live terminal and one ended terminal (must stay completely untouched).
+    let keep_live = terminals
+        .open("thr_2", "/tmp", vec![], 80, 24)
+        .await
+        .unwrap();
+    let keep_ended = terminals
+        .open("thr_2", "/tmp", vec![], 80, 24)
+        .await
+        .unwrap();
+    core.finish(&keep_ended.address, "exited", Some(0));
+    core.close_streams(
+        &keep_ended.address,
+        json!({"reason": "exited", "exit_code": 0}),
+    );
+
+    assert_eq!(terminals.list("thr_1").await.unwrap().len(), 3);
+    assert_eq!(terminals.list("thr_2").await.unwrap().len(), 2);
+
+    terminals.close_thread("thr_1").await.unwrap();
+
+    // Every thr_1 terminal (live AND ended) is gone from core and local state.
+    assert!(terminals.list("thr_1").await.unwrap().is_empty());
+    assert_eq!(until_exited(&mut sub_a.events).await["reason"], "killed");
+    assert_eq!(terminals.generation(&live_a.address), 0);
+    for addr in [&live_a.address, &live_b.address, &ended_c.address] {
+        assert!(matches!(
+            terminals.read(addr, None, 64),
+            Err(TerminalError::NotAttached(_))
+        ));
+    }
+
+    // thr_2's live and ended terminals remain untouched.
+    let kept = terminals.list("thr_2").await.unwrap();
+    assert_eq!(kept.len(), 2);
+    assert!(
+        kept.iter()
+            .any(|t| t.address == keep_live.address && t.live)
+    );
+    assert!(
+        kept.iter()
+            .any(|t| t.address == keep_ended.address && !t.live)
+    );
+
+    let log = core.log();
+    for addr in [&live_a.address, &live_b.address] {
+        assert!(log.contains(&format!("kill {addr}")), "{log:?}");
+        assert!(log.contains(&format!("rm {addr}")), "{log:?}");
+    }
+    assert!(
+        !log.contains(&format!("kill {}", ended_c.address)),
+        "{log:?}"
+    );
+    assert!(log.contains(&format!("rm {}", ended_c.address)), "{log:?}");
+    for addr in [&keep_live.address, &keep_ended.address] {
+        assert!(!log.contains(&format!("kill {addr}")), "{log:?}");
+        assert!(!log.contains(&format!("rm {addr}")), "{log:?}");
+    }
+}
+
+#[tokio::test]
+async fn close_thread_without_running_core_never_spawns_hc() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("hc-was-spawned");
+    let sentinel = dir.path().join("fake-hc");
+    std::fs::write(
+        &sentinel,
+        format!("#!/bin/sh\ntouch '{}'\nexit 1\n", marker.display()),
+    )
+    .unwrap();
+    let mut perms = std::fs::metadata(&sentinel).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&sentinel, perms).unwrap();
+
+    let terminals = TerminalService::new(TerminalConfig {
+        data_dir: PathBuf::from(DATA),
+        socket: dir.path().join("missing.sock"),
+        hc_program: Some(sentinel),
+        history_lines: 100,
+        history_bytes: 1024,
+    });
+
+    terminals.close_thread("thr_never_opened").await.unwrap();
+    assert!(
+        !marker.exists(),
+        "close_thread must never spawn hc server start when no core is listening"
+    );
+}
+
+#[tokio::test]
+async fn deleting_a_thread_via_host_closes_its_terminals_and_leaves_others_running() {
+    use std::sync::Arc;
+
+    use goat2_contracts::{ClientFrame, ModelSelection, ThreadKind};
+
+    use crate::api::WsHost;
+    use crate::core::{Host, HostOptions};
+    use crate::engine::fake::{FakeEngine, FakeScript};
+    use crate::stall::StallRecorder;
+    use crate::store::LaneAStore;
+
+    let core = FakeCore::start(vec![]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = LaneAStore::open(dir.path()).unwrap();
+    let mut opts = HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into());
+    opts.terminal_config = Some(TerminalConfig {
+        data_dir: dir.path().to_path_buf(),
+        socket: core.socket.clone(),
+        hc_program: None,
+        history_lines: 5_000,
+        history_bytes: 1 << 20,
+    });
+    let host = Host::open(
+        opts,
+        Arc::new(store),
+        Arc::new(FakeEngine::new(FakeScript::default())),
+        StallRecorder::open(dir.path()).unwrap(),
+    )
+    .unwrap();
+    host.start(&[]).await.unwrap();
+
+    let start_thread = |key: &str| {
+        let host = host.clone();
+        let key = key.to_string();
+        async move {
+            host.command(ClientFrame::StartThread {
+                attachments: None,
+                machine: None,
+                req_id: format!("r-{key}"),
+                client_request_id: key.clone(),
+                kind: ThreadKind::User,
+                title: Some(key),
+                bot_id: None,
+                parent: None,
+                side_chat_of: None,
+                model_selection: Some(ModelSelection {
+                    instance_id: "codex".into(),
+                    model: "test-model".into(),
+                    options: None,
+                }),
+                runtime_mode: None,
+                cwd: Some("/tmp".into()),
+                text: None,
+                mode: None,
+                workspace_strategy: None,
+                project_id: None,
+            })
+            .await
+            .unwrap()
+            .thread_id
+            .unwrap()
+        }
+    };
+
+    let doomed = start_thread("doomed").await;
+    let kept = start_thread("kept").await;
+    let terminals = host.terminals().unwrap();
+
+    let t_live_1 = terminals
+        .open(doomed.as_str(), "/tmp", vec![], 80, 24)
+        .await
+        .unwrap();
+    let t_live_2 = terminals
+        .open(doomed.as_str(), "/tmp", vec![], 80, 24)
+        .await
+        .unwrap();
+    let t_ended = terminals
+        .open(doomed.as_str(), "/tmp", vec![], 80, 24)
+        .await
+        .unwrap();
+    let mut doomed_sub = terminals
+        .subscribe(&t_live_1.address, None, 1 << 20, 80, 24)
+        .await
+        .unwrap();
+    core.finish(&t_ended.address, "exited", Some(0));
+    core.close_streams(
+        &t_ended.address,
+        json!({"reason": "exited", "exit_code": 0}),
+    );
+
+    let t_kept = terminals
+        .open(kept.as_str(), "/tmp", vec![], 80, 24)
+        .await
+        .unwrap();
+    let mut kept_sub = terminals
+        .subscribe(&t_kept.address, None, 1 << 20, 80, 24)
+        .await
+        .unwrap();
+    shown_until(&mut kept_sub, "PAINT").await;
+
+    assert_eq!(terminals.list(doomed.as_str()).await.unwrap().len(), 3);
+    assert_eq!(terminals.list(kept.as_str()).await.unwrap().len(), 1);
+
+    host.delete_thread(&doomed).await.unwrap();
+
+    // Zero leaked sessions for the deleted thread (cleanup runs asynchronously off command_lock).
+    assert_eq!(
+        until_exited(&mut doomed_sub.events).await["reason"],
+        "killed"
+    );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while !terminals.list(doomed.as_str()).await.unwrap().is_empty() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for deleted thread terminals to close"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let log = core.log();
+    assert!(
+        log.contains(&format!("kill {}", t_live_1.address)),
+        "{log:?}"
+    );
+    assert!(log.contains(&format!("rm {}", t_live_1.address)), "{log:?}");
+    assert!(
+        log.contains(&format!("kill {}", t_live_2.address)),
+        "{log:?}"
+    );
+    assert!(log.contains(&format!("rm {}", t_live_2.address)), "{log:?}");
+    assert!(log.contains(&format!("rm {}", t_ended.address)), "{log:?}");
+
+    // The other thread's terminal keeps running and accepts input.
+    let kept_list = terminals.list(kept.as_str()).await.unwrap();
+    assert_eq!(kept_list.len(), 1);
+    assert_eq!(kept_list[0].address, t_kept.address);
+    assert!(kept_list[0].live);
+    terminals.write(&t_kept.address, b"ok\r").await.unwrap();
+    assert_eq!(next_output(&mut kept_sub.events).await, "echo:ok\r");
+
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn archiving_a_thread_via_host_closes_its_terminals_and_leaves_others_running() {
+    use std::sync::Arc;
+
+    use goat2_contracts::{ClientFrame, ModelSelection, ThreadKind};
+
+    use crate::api::WsHost;
+    use crate::core::{Host, HostOptions};
+    use crate::engine::fake::{FakeEngine, FakeScript};
+    use crate::stall::StallRecorder;
+    use crate::store::LaneAStore;
+
+    let core = FakeCore::start(vec![]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = LaneAStore::open(dir.path()).unwrap();
+    let mut opts = HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into());
+    opts.terminal_config = Some(TerminalConfig {
+        data_dir: dir.path().to_path_buf(),
+        socket: core.socket.clone(),
+        hc_program: None,
+        history_lines: 5_000,
+        history_bytes: 1 << 20,
+    });
+    let host = Host::open(
+        opts,
+        Arc::new(store),
+        Arc::new(FakeEngine::new(FakeScript::default())),
+        StallRecorder::open(dir.path()).unwrap(),
+    )
+    .unwrap();
+    host.start(&[]).await.unwrap();
+
+    let start_thread = |key: &str| {
+        let host = host.clone();
+        let key = key.to_string();
+        async move {
+            host.command(ClientFrame::StartThread {
+                attachments: None,
+                machine: None,
+                req_id: format!("r-{key}"),
+                client_request_id: key.clone(),
+                kind: ThreadKind::User,
+                title: Some(key),
+                bot_id: None,
+                parent: None,
+                side_chat_of: None,
+                model_selection: Some(ModelSelection {
+                    instance_id: "codex".into(),
+                    model: "test-model".into(),
+                    options: None,
+                }),
+                runtime_mode: None,
+                cwd: Some("/tmp".into()),
+                text: None,
+                mode: None,
+                workspace_strategy: None,
+                project_id: None,
+            })
+            .await
+            .unwrap()
+            .thread_id
+            .unwrap()
+        }
+    };
+
+    let archived = start_thread("to-archive").await;
+    let kept = start_thread("kept-active").await;
+    let terminals = host.terminals().unwrap();
+
+    let t_arch = terminals
+        .open(archived.as_str(), "/tmp", vec![], 80, 24)
+        .await
+        .unwrap();
+    let t_kept = terminals
+        .open(kept.as_str(), "/tmp", vec![], 80, 24)
+        .await
+        .unwrap();
+
+    assert_eq!(terminals.list(archived.as_str()).await.unwrap().len(), 1);
+    assert_eq!(terminals.list(kept.as_str()).await.unwrap().len(), 1);
+
+    host.command(ClientFrame::ArchiveThread {
+        req_id: "r-archive".into(),
+        client_request_id: "c-archive".into(),
+        thread_id: archived.clone(),
+        archived: true,
+    })
+    .await
+    .unwrap();
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while !terminals.list(archived.as_str()).await.unwrap().is_empty() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for archived thread terminals to close"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let log = core.log();
+    assert!(log.contains(&format!("kill {}", t_arch.address)), "{log:?}");
+    assert!(log.contains(&format!("rm {}", t_arch.address)), "{log:?}");
+
+    let kept_list = terminals.list(kept.as_str()).await.unwrap();
+    assert_eq!(kept_list.len(), 1);
+    assert_eq!(kept_list[0].address, t_kept.address);
+    assert!(kept_list[0].live);
+
+    host.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn wedged_terminal_daemon_never_blocks_archive_or_delete_or_following_commands() {
+    use std::sync::Arc;
+
+    use goat2_contracts::{ClientFrame, ModelSelection, ThreadKind};
+    use tokio::net::UnixListener;
+
+    use crate::api::WsHost;
+    use crate::core::{Host, HostOptions};
+    use crate::engine::fake::{FakeEngine, FakeScript};
+    use crate::stall::StallRecorder;
+    use crate::store::LaneAStore;
+
+    // Short path under /tmp: a long $TMPDIR exceeds the Unix socket path limit (SUN_LEN).
+    let dir = tempfile::Builder::new()
+        .prefix("hcw")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let sock = dir.path().join("wedged-hc.sock");
+    let listener = UnixListener::bind(&sock).unwrap();
+    // Accept every connection and hold it open without ever sending a hello reply.
+    let accept_task = tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((stream, _)) = listener.accept().await {
+            held.push(stream);
+        }
+    });
+
+    let (store, _) = LaneAStore::open(dir.path()).unwrap();
+    let mut opts = HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into());
+    opts.terminal_config = Some(TerminalConfig {
+        data_dir: dir.path().to_path_buf(),
+        socket: sock,
+        hc_program: None,
+        history_lines: 5_000,
+        history_bytes: 1 << 20,
+    });
+    let host = Host::open(
+        opts,
+        Arc::new(store),
+        Arc::new(FakeEngine::new(FakeScript::default())),
+        StallRecorder::open(dir.path()).unwrap(),
+    )
+    .unwrap();
+    host.start(&[]).await.unwrap();
+
+    let start_thread = |key: &str| {
+        let host = host.clone();
+        let key = key.to_string();
+        async move {
+            host.command(ClientFrame::StartThread {
+                attachments: None,
+                machine: None,
+                req_id: format!("r-{key}"),
+                client_request_id: key.clone(),
+                kind: ThreadKind::User,
+                title: Some(key),
+                bot_id: None,
+                parent: None,
+                side_chat_of: None,
+                model_selection: Some(ModelSelection {
+                    instance_id: "codex".into(),
+                    model: "test-model".into(),
+                    options: None,
+                }),
+                runtime_mode: None,
+                cwd: Some("/tmp".into()),
+                text: None,
+                mode: None,
+                workspace_strategy: None,
+                project_id: None,
+            })
+            .await
+            .unwrap()
+            .thread_id
+            .unwrap()
+        }
+    };
+
+    let t_archive = start_thread("wedged-archive").await;
+    let t_delete = start_thread("wedged-delete").await;
+    let t_follow = start_thread("wedged-follow").await;
+
+    // All three commands must complete promptly (< 1 s) even though the daemon never replies.
+    tokio::time::timeout(
+        Duration::from_secs(1),
+        host.command(ClientFrame::ArchiveThread {
+            req_id: "r-w-arch".into(),
+            client_request_id: "c-w-arch".into(),
+            thread_id: t_archive,
+            archived: true,
+        }),
+    )
+    .await
+    .expect("archive_thread must not block on wedged terminal daemon")
+    .unwrap();
+
+    tokio::time::timeout(
+        Duration::from_secs(1),
+        host.command(ClientFrame::RenameThread {
+            req_id: "r-w-rename".into(),
+            client_request_id: "c-w-rename".into(),
+            thread_id: t_follow,
+            title: "still responsive".into(),
+        }),
+    )
+    .await
+    .expect("following locked command must complete immediately")
+    .unwrap();
+
+    tokio::time::timeout(
+        Duration::from_secs(1),
+        host.command(ClientFrame::DeleteThread {
+            req_id: "r-w-del".into(),
+            client_request_id: "c-w-del".into(),
+            thread_id: t_delete,
+        }),
+    )
+    .await
+    .expect("delete_thread must not block on wedged terminal daemon")
+    .unwrap();
+
+    host.shutdown().await;
+    accept_task.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn close_thread_with_timeout_cleans_local_state_when_daemon_is_wedged() {
+    use tokio::net::UnixListener;
+
+    // Short path under /tmp: a long $TMPDIR exceeds the Unix socket path limit (SUN_LEN).
+    let dir = tempfile::Builder::new()
+        .prefix("hct")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let sock = dir.path().join("wedged-timeout.sock");
+    let listener = UnixListener::bind(&sock).unwrap();
+    let accept_task = tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((stream, _)) = listener.accept().await {
+            held.push(stream);
+        }
+    });
+
+    let terminals = TerminalService::new(TerminalConfig {
+        data_dir: PathBuf::from(DATA),
+        socket: sock,
+        hc_program: None,
+        history_lines: 100,
+        history_bytes: 1024,
+    });
+
+    let err = tokio::time::timeout(
+        Duration::from_secs(1),
+        terminals.close_thread_with_timeout("thr_wedged", Duration::from_millis(50)),
+    )
+    .await
+    .expect("close_thread_with_timeout must return promptly on wedged daemon")
+    .expect_err("wedged daemon should report timeout error");
+    assert!(err.to_string().contains("timed out"), "{err}");
+
+    accept_task.abort();
+}

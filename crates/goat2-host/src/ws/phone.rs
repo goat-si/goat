@@ -442,7 +442,12 @@ pub fn phone_frame_allowed(frame: &ClientFrame) -> bool {
         | ClientFrame::MemoryRebuildIndex { .. }
         // Denied: host-local CLI usage ledger (no phone consumer; the mobile Usage tab reads providers and cards)
         | ClientFrame::SubscribeUsage { .. }
-        | ClientFrame::QueryUsage { .. } => false,
+        | ClientFrame::QueryUsage { .. }
+        // Denied: git branch create/checkout/delete (no phone consumer yet; allow explicitly once
+        // the mobile app ships a branch picker)
+        | ClientFrame::GitCreateBranch { .. }
+        | ClientFrame::GitCheckoutBranch { .. }
+        | ClientFrame::GitDeleteBranch { .. } => false,
     }
 }
 

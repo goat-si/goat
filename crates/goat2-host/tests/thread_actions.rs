@@ -2404,3 +2404,75 @@ async fn the_delete_thread_frame_deletes_the_thread() {
         .unwrap_err();
     assert_eq!(again.reason, "thread_not_found");
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn deleting_a_thread_never_spawns_hc_when_no_core_is_running() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("hc-spawned");
+    let sentinel = dir.path().join("sentinel-hc");
+    std::fs::write(
+        &sentinel,
+        format!("#!/bin/sh\ntouch '{}'\nexit 1\n", marker.display()),
+    )
+    .unwrap();
+    let mut perms = std::fs::metadata(&sentinel).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&sentinel, perms).unwrap();
+
+    let (store, _) = LaneAStore::open(dir.path()).unwrap();
+    let mut host_opts = opts(dir.path(), 1, None);
+    host_opts.terminal_config = Some(goat2_host::terminal::TerminalConfig {
+        data_dir: dir.path().to_path_buf(),
+        socket: dir.path().join("no-core.sock"),
+        hc_program: Some(sentinel),
+        history_lines: 100,
+        history_bytes: 1024,
+    });
+    let host = Host::open(
+        host_opts,
+        Arc::new(store),
+        Arc::new(FakeEngine::new(FakeScript::default())),
+        StallRecorder::open(dir.path()).unwrap(),
+    )
+    .unwrap();
+    host.start(&[]).await.unwrap();
+
+    let id = host
+        .command(ClientFrame::StartThread {
+            attachments: None,
+            machine: None,
+            req_id: "r-del".into(),
+            client_request_id: "del-no-hc".into(),
+            kind: ThreadKind::User,
+            title: Some("no-hc".into()),
+            bot_id: None,
+            parent: None,
+            side_chat_of: None,
+            model_selection: Some(ModelSelection {
+                instance_id: "codex".into(),
+                model: "test-model".into(),
+                options: None,
+            }),
+            runtime_mode: None,
+            cwd: Some("/tmp".into()),
+            text: None,
+            mode: None,
+            workspace_strategy: None,
+            project_id: None,
+        })
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+
+    host.delete_thread(&id).await.unwrap();
+    assert!(host.store().card(&id).is_none());
+    assert!(
+        !marker.exists(),
+        "delete_thread must never spawn hc server start when no terminal core is running"
+    );
+    host.shutdown().await;
+}

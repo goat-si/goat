@@ -404,3 +404,66 @@ fn parsers_match_v1() {
         "fatal: not a git repository (or any of the parent directories): .git"
     ));
 }
+
+#[test]
+fn detached_and_slashed_worktrees_and_trimmed_query() {
+    let f = fixture();
+    let wt_slash = f.root.join("wt-slash");
+    sh(
+        &f.clone,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "feat/wt-slash",
+            wt_slash.to_str().unwrap(),
+        ],
+    );
+    let wt_detached = f.root.join("wt-detached");
+    sh(
+        &f.clone,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            wt_detached.to_str().unwrap(),
+            "HEAD",
+        ],
+    );
+
+    // Linked worktree on a branch with slashes reports worktree_path from both checkouts.
+    let from_main = list(&f.clone, |r| r.ref_kind = Some(VcsRefKind::Local));
+    assert!(same_path(
+        find(&from_main, "feat/wt-slash").worktree_path.as_ref(),
+        &wt_slash
+    ));
+
+    // Detached linked worktree: no branch is `current`, main and feat/wt-slash keep their
+    // worktree paths, and nothing points at the detached worktree.
+    let from_detached = list(&wt_detached, |r| r.ref_kind = Some(VcsRefKind::Local));
+    assert!(from_detached.is_repo);
+    assert!(from_detached.refs.iter().all(|r| !r.current));
+    assert!(same_path(
+        find(&from_detached, "main").worktree_path.as_ref(),
+        &f.clone
+    ));
+    assert!(same_path(
+        find(&from_detached, "feat/wt-slash").worktree_path.as_ref(),
+        &wt_slash
+    ));
+    assert!(
+        from_detached
+            .refs
+            .iter()
+            .all(|r| !same_path(r.worktree_path.as_ref(), &wt_detached))
+    );
+
+    // Trimmed whitespace query and defensive limit=0 fallback.
+    let trimmed = list(&f.clone, |r| r.query = Some("  wt-slash  ".into()));
+    assert_eq!(names(&trimmed), ["feat/wt-slash"]);
+    let zero_limit = list(&f.clone, |r| r.limit = Some(0));
+    assert!(!zero_limit.refs.is_empty());
+    assert_eq!(zero_limit.next_cursor, None);
+}

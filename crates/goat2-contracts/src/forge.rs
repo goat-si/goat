@@ -535,7 +535,41 @@ pub struct GitActionResult {
     pub pr: GitPrStep,
 }
 
-/// Answer to `thread_pull_request`: the linked pull request for a thread, if any.
+/// Answer to `git_create_branch` (v1 `VcsCreateRefResult`, `packages/contracts/src/git.ts:196-199`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GitCreateBranchResult {
+    pub branch: String,
+    pub checked_out: bool,
+    pub commit_sha: String,
+}
+
+/// Answer to `git_checkout_branch` (v1 `VcsSwitchRefResult`, `packages/contracts/src/git.ts:324-327`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GitCheckoutBranchResult {
+    pub branch: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "String")]
+    #[ts(optional)]
+    pub upstream_ref: Option<String>,
+    pub commit_sha: String,
+}
+
+/// Answer to `git_delete_branch`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GitDeleteBranchResult {
+    pub branch: String,
+    pub forced: bool,
+    pub deleted_sha: String,
+}
+
+/// Answer to `thread_pull_request`: the linked pull request(s) for a thread, if any.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadPullRequestStatus {
@@ -550,4 +584,13 @@ pub struct ThreadPullRequestStatus {
     #[schemars(with = "PullRequestDetail")]
     #[ts(optional)]
     pub detail: Option<PullRequestDetail>,
+    /// All pull requests linked to the thread when non-empty.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "Vec<PullRequestSummary>")]
+    #[ts(optional)]
+    pub pull_requests: Option<Vec<PullRequestSummary>>,
 }

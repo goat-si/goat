@@ -705,14 +705,22 @@ pub fn list_refs(request: &ListRefsRequest) -> Result<VcsListRefsResult, ListRef
         Some(VcsRefKind::Remote) => r.is_remote == Some(true),
         Some(VcsRefKind::All) | None => true,
     });
-    if let Some(query) = request.query.as_deref().filter(|q| !q.is_empty()) {
+    if let Some(query) = request
+        .query
+        .as_deref()
+        .map(trim_ascii)
+        .filter(|q| !q.is_empty())
+    {
         let query = query.to_lowercase();
         refs.retain(|r| r.name.as_str().to_lowercase().contains(&query));
     }
     // v1 paginateBranches (gitBranchListQuery.ts:17-37).
     let total = refs.len();
     let cursor = (request.cursor.unwrap_or(0) as usize).min(total);
-    let limit = request.limit.unwrap_or(VCS_LIST_REFS_DEFAULT_LIMIT) as usize;
+    let limit = request
+        .limit
+        .filter(|&l| l > 0)
+        .unwrap_or(VCS_LIST_REFS_DEFAULT_LIMIT) as usize;
     let page: Vec<VcsRef> = refs.into_iter().skip(cursor).take(limit).collect();
     let end = cursor + page.len();
     Ok(VcsListRefsResult {

@@ -1097,6 +1097,9 @@ export class FakeHost implements Transport {
         return this.fail("not_available", "Remote machines are not available in this demo.");
       case "git_status":
       case "git_run_action":
+      case "git_create_branch":
+      case "git_checkout_branch":
+      case "git_delete_branch":
       case "forge_providers":
       case "pull_request_get":
       case "thread_pull_request":

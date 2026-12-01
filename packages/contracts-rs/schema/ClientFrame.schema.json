@@ -4710,6 +4710,140 @@
     },
     {
       "additionalProperties": false,
+      "description": "Create a local Git branch from an optional start point (default `HEAD`), optionally checking\nit out (default `true`; v1 `vcs.createRef`, `packages/contracts/src/git.ts:189-199`).\nAnswer: `command_result` with `gitCreateBranch`. Deduped by `clientRequestId`, serialized\nper repository outside the global command lock.",
+      "properties": {
+        "branch": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "checkout": {
+          "type": "boolean"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "startPoint": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "git_create_branch",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "branch"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Switch to an existing local Git branch or materialize & track a remote-tracking branch\n(v1 `vcs.switchRef`, `packages/contracts/src/git.ts:201-205,324-327`). Answer:\n`command_result` with `gitCheckoutBranch`. Deduped by `clientRequestId`, serialized per\nrepository outside the global command lock.",
+      "properties": {
+        "branch": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "git_checkout_branch",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "branch"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Delete a local Git branch (`-d` by default, `-D` when `force: true`), refusing current,\ndefault, and worktree-checked-out branches. Answer: `command_result` with\n`gitDeleteBranch`. Deduped by `clientRequestId`, serialized per repository outside the\nglobal command lock.",
+      "properties": {
+        "branch": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "force": {
+          "type": "boolean"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "git_delete_branch",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "branch"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
       "description": "Probe forge providers and authentication status on this host (P3-G; `forge.providers`).\nAnswer: `command_result` with `forgeProviders`. Read outside the command lock.",
       "properties": {
         "clientRequestId": {

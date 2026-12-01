@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use goat2_contracts::{ClientFrame, ModelSelection, ThreadId, ThreadKind};
 use goat2_host::api::WsHost;
-use goat2_host::assets::{AssetError, AssetService, AssetSource, HTML_CSP};
+use goat2_host::assets::{AssetError, AssetService, AssetSource, HTML_CSP, XML_CSP};
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeEngine, FakeScript};
 use goat2_host::stall::StallRecorder;
@@ -221,4 +221,317 @@ async fn create_asset_url_answers_a_url_or_a_refusal() {
             .reason,
         "thread_not_found"
     );
+}
+
+#[tokio::test]
+async fn range_requests_and_head_work_on_both_workspace_files_and_thread_blobs() {
+    let f = Fixture::new().await;
+    let a = f.assets();
+    let payload: Vec<u8> = b"0123456789abcdef".to_vec(); // 16 bytes
+    let total = payload.len();
+
+    // Prepare a WorkspaceFile video, an empty WorkspaceFile, a ThreadBlob video, a ThreadBlob audio,
+    // and an empty ThreadBlob.
+    let ws = tempfile::tempdir().unwrap();
+    std::fs::write(ws.path().join("clip.mp4"), &payload).unwrap();
+    std::fs::write(ws.path().join("empty.mp4"), b"").unwrap();
+    let cwd = ws.path().to_str().unwrap().to_string();
+
+    let ws_url = a
+        .mint(AssetSource::WorkspaceFile {
+            cwd: cwd.clone(),
+            relative_path: "clip.mp4".into(),
+        })
+        .unwrap();
+    let ws_empty_url = a
+        .mint(AssetSource::WorkspaceFile {
+            cwd,
+            relative_path: "empty.mp4".into(),
+        })
+        .unwrap();
+
+    a.put_thread_blob(&f.thread, "vid-1", "video/mp4", &payload)
+        .unwrap();
+    a.put_thread_blob(&f.thread, "aud-1", "audio/mpeg", &payload)
+        .unwrap();
+    a.put_thread_blob(&f.thread, "empty-vid", "video/mp4", b"")
+        .unwrap();
+
+    let blob_vid_url = a
+        .mint(AssetSource::ThreadBlob {
+            thread_id: f.thread.clone(),
+            attachment_id: "vid-1".into(),
+        })
+        .unwrap();
+    assert!(
+        blob_vid_url.relative_url.ends_with("/vid-1.mp4"),
+        "{}",
+        blob_vid_url.relative_url
+    );
+    let blob_aud_url = a
+        .mint(AssetSource::ThreadBlob {
+            thread_id: f.thread.clone(),
+            attachment_id: "aud-1".into(),
+        })
+        .unwrap();
+    assert!(
+        blob_aud_url.relative_url.ends_with("/aud-1.mp3"),
+        "{}",
+        blob_aud_url.relative_url
+    );
+    let blob_empty_url = a
+        .mint(AssetSource::ThreadBlob {
+            thread_id: f.thread.clone(),
+            attachment_id: "empty-vid".into(),
+        })
+        .unwrap();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, goat2_host::assets::router(a))
+            .await
+            .unwrap()
+    });
+    let client = reqwest::Client::new();
+
+    for (label, url, want_mime) in [
+        ("workspace mp4", ws_url.relative_url.as_str(), "video/mp4"),
+        (
+            "thread blob mp4",
+            blob_vid_url.relative_url.as_str(),
+            "video/mp4",
+        ),
+        (
+            "thread blob mp3",
+            blob_aud_url.relative_url.as_str(),
+            "audio/mpeg",
+        ),
+    ] {
+        let full_url = format!("http://{addr}{url}");
+
+        // 200 OK full GET.
+        let r = client.get(&full_url).send().await.unwrap();
+        assert_eq!(r.status(), 200, "{label}");
+        assert_eq!(r.headers()["content-type"], want_mime, "{label}");
+        assert_eq!(r.headers()["accept-ranges"], "bytes", "{label}");
+        assert_eq!(r.headers()["content-length"], total.to_string(), "{label}");
+        assert_eq!(r.bytes().await.unwrap().as_ref(), payload.as_slice());
+
+        // 206 Partial Content: explicit start-end.
+        let r = client
+            .get(&full_url)
+            .header("range", "bytes=2-5")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 206, "{label}");
+        assert_eq!(r.headers()["content-type"], want_mime, "{label}");
+        assert_eq!(r.headers()["accept-ranges"], "bytes", "{label}");
+        assert_eq!(r.headers()["content-range"], "bytes 2-5/16", "{label}");
+        assert_eq!(r.headers()["content-length"], "4", "{label}");
+        assert_eq!(r.bytes().await.unwrap().as_ref(), b"2345");
+
+        // 206 Partial Content: suffix range bytes=-4.
+        let r = client
+            .get(&full_url)
+            .header("range", "bytes=-4")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 206, "{label}");
+        assert_eq!(r.headers()["content-range"], "bytes 12-15/16", "{label}");
+        assert_eq!(r.headers()["content-length"], "4", "{label}");
+        assert_eq!(r.bytes().await.unwrap().as_ref(), b"cdef");
+
+        // 206 Partial Content: open-ended range bytes=10-.
+        let r = client
+            .get(&full_url)
+            .header("range", "bytes=10-")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 206, "{label}");
+        assert_eq!(r.headers()["content-range"], "bytes 10-15/16", "{label}");
+        assert_eq!(r.headers()["content-length"], "6", "{label}");
+        assert_eq!(r.bytes().await.unwrap().as_ref(), b"abcdef");
+
+        // 206 Partial Content: case-insensitive unit "Bytes=0-3".
+        let r = client
+            .get(&full_url)
+            .header("range", "Bytes=0-3")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 206, "{label}");
+        assert_eq!(r.headers()["content-range"], "bytes 0-3/16", "{label}");
+        assert_eq!(r.headers()["content-length"], "4", "{label}");
+        assert_eq!(r.bytes().await.unwrap().as_ref(), b"0123");
+
+        // 416 Range Not Satisfiable: start >= total and suffix 0.
+        for bad in ["bytes=16-", "bytes=20-30", "bytes=-0"] {
+            let r = client
+                .get(&full_url)
+                .header("range", bad)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r.status(), 416, "{label} {bad}");
+            assert_eq!(r.headers()["content-range"], "bytes */16", "{label} {bad}");
+        }
+
+        // HEAD without Range -> 200 with accurate Content-Length and empty body.
+        let r = client.head(&full_url).send().await.unwrap();
+        assert_eq!(r.status(), 200, "{label} HEAD");
+        assert_eq!(r.headers()["content-type"], want_mime, "{label} HEAD");
+        assert_eq!(r.headers()["accept-ranges"], "bytes", "{label} HEAD");
+        assert_eq!(
+            r.headers()["content-length"],
+            total.to_string(),
+            "{label} HEAD"
+        );
+        assert!(r.bytes().await.unwrap().is_empty(), "{label} HEAD body");
+
+        // HEAD with Range -> 206 with Content-Range, accurate Content-Length, empty body.
+        let r = client
+            .head(&full_url)
+            .header("range", "bytes=1-4")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 206, "{label} HEAD range");
+        assert_eq!(
+            r.headers()["content-range"],
+            "bytes 1-4/16",
+            "{label} HEAD range"
+        );
+        assert_eq!(r.headers()["content-length"], "4", "{label} HEAD range");
+        assert!(
+            r.bytes().await.unwrap().is_empty(),
+            "{label} HEAD range body"
+        );
+    }
+
+    // Empty (0-byte) assets: every byte range returns 416 with Content-Range: bytes */0.
+    for (label, url) in [
+        ("empty workspace", ws_empty_url.relative_url.as_str()),
+        ("empty blob", blob_empty_url.relative_url.as_str()),
+    ] {
+        let full_url = format!("http://{addr}{url}");
+        for spec in ["bytes=0-0", "bytes=0-", "bytes=-1"] {
+            let r = client
+                .get(&full_url)
+                .header("range", spec)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r.status(), 416, "{label} {spec}");
+            assert_eq!(r.headers()["content-range"], "bytes */0", "{label} {spec}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn media_mime_types_are_served_accurately_for_workspace_and_thread_blobs() {
+    let f = Fixture::new().await;
+    let a = f.assets();
+    let ws = tempfile::tempdir().unwrap();
+    let cwd = ws.path().to_str().unwrap().to_string();
+
+    let media_cases = [
+        ("v.mp4", "video/mp4"),
+        ("v.webm", "video/webm"),
+        ("v.mov", "video/quicktime"),
+        ("v.ogv", "video/ogg"),
+        ("a.mp3", "audio/mpeg"),
+        ("a.wav", "audio/wav"),
+        ("a.ogg", "audio/ogg"),
+        ("a.m4a", "audio/mp4"),
+        ("a.flac", "audio/flac"),
+        ("a.aac", "audio/aac"),
+        ("a.opus", "audio/opus"),
+        ("i.png", "image/png"),
+        ("i.jpg", "image/jpeg"),
+        ("i.webp", "image/webp"),
+        ("i.avif", "image/avif"),
+        ("i.gif", "image/gif"),
+        ("i.heic", "image/heic"),
+    ];
+
+    let mut urls = Vec::new();
+    for (idx, (filename, expected_mime)) in media_cases.iter().enumerate() {
+        std::fs::write(ws.path().join(filename), b"media-bytes").unwrap();
+        let ws_url = a
+            .mint(AssetSource::WorkspaceFile {
+                cwd: cwd.clone(),
+                relative_path: (*filename).into(),
+            })
+            .unwrap();
+        urls.push((
+            format!("ws:{filename}"),
+            ws_url.relative_url,
+            *expected_mime,
+        ));
+
+        let att_id = format!("media-{idx}");
+        a.put_thread_blob(&f.thread, &att_id, expected_mime, b"media-bytes")
+            .unwrap();
+        let blob_url = a
+            .mint(AssetSource::ThreadBlob {
+                thread_id: f.thread.clone(),
+                attachment_id: att_id,
+            })
+            .unwrap();
+        urls.push((
+            format!("blob:{filename}"),
+            blob_url.relative_url,
+            *expected_mime,
+        ));
+    }
+
+    // Security invariants: workspace SVG keeps XML_CSP; put_thread_blob rejects SVG and PDF.
+    std::fs::write(ws.path().join("vector.svg"), b"<svg/>").unwrap();
+    let svg_url = a
+        .mint(AssetSource::WorkspaceFile {
+            cwd,
+            relative_path: "vector.svg".into(),
+        })
+        .unwrap();
+    assert_eq!(
+        a.put_thread_blob(&f.thread, "bad-svg", "image/svg+xml", b"<svg/>"),
+        Err(AssetError::UnsupportedType)
+    );
+    assert_eq!(
+        a.put_thread_blob(&f.thread, "bad-pdf", "application/pdf", b"%PDF-1.4"),
+        Err(AssetError::UnsupportedType)
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, goat2_host::assets::router(a))
+            .await
+            .unwrap()
+    });
+    let client = reqwest::Client::new();
+
+    for (label, url, want_mime) in urls {
+        let r = client
+            .get(format!("http://{addr}{url}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 200, "{label}");
+        assert_eq!(r.headers()["content-type"], want_mime, "{label}");
+        assert_eq!(r.headers()["x-content-type-options"], "nosniff", "{label}");
+    }
+
+    let svg = client
+        .get(format!("http://{addr}{}", svg_url.relative_url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(svg.status(), 200);
+    assert_eq!(svg.headers()["content-type"], "image/svg+xml");
+    assert_eq!(svg.headers()["content-security-policy"], XML_CSP);
 }

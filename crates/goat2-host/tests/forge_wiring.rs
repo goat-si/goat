@@ -269,6 +269,8 @@ fn init_repo_with_origin() -> (TempDir, PathBuf, PathBuf) {
     run_git(&work, &["init", "--initial-branch=main"]);
     run_git(&work, &["config", "user.name", "GOAT Test"]);
     run_git(&work, &["config", "user.email", "test@goat.local"]);
+    run_git(&work, &["config", "commit.gpgsign", "false"]);
+    run_git(&work, &["config", "tag.gpgsign", "false"]);
     std::fs::write(work.join("README.md"), "# initial\n").unwrap();
     run_git(&work, &["add", "README.md"]);
     run_git(&work, &["commit", "-m", "initial commit"]);
@@ -344,10 +346,11 @@ async fn send_json(ws: &mut Ws, value: Value) {
 }
 
 async fn recv_until(ws: &mut Ws, pred: impl Fn(&Value) -> bool) -> Value {
+    let mut seen = Vec::new();
     loop {
         let msg = tokio::time::timeout(Duration::from_secs(10), ws.next())
             .await
-            .expect("ws frame before timeout")
+            .unwrap_or_else(|e| panic!("ws frame before timeout: {e:?}; seen={seen:?}"))
             .expect("ws open")
             .expect("ws ok");
         if let Message::Text(text) = msg {
@@ -355,6 +358,7 @@ async fn recv_until(ws: &mut Ws, pred: impl Fn(&Value) -> bool) -> Value {
             if pred(&v) {
                 return v;
             }
+            seen.push(v);
         }
     }
 }
@@ -1715,6 +1719,407 @@ async fn p1_6_base_head_guard_and_partial_failure_details_and_invalidation() {
         "pushed"
     );
     assert_eq!(pr_driver.created_calls.load(Ordering::SeqCst), calls_before);
+
+    host.shutdown().await;
+    server.abort();
+}
+
+// =========================================================================
+// Wave B-3: Wire-level Multi-PR & Git Branch Ops integration tests
+// =========================================================================
+
+struct PerPrMockBackend {
+    details: Mutex<std::collections::HashMap<u32, ProtoDetail>>,
+}
+
+impl PerPrMockBackend {
+    fn new(items: Vec<ProtoDetail>) -> Arc<Self> {
+        let mut map = std::collections::HashMap::new();
+        for item in items {
+            map.insert(item.summary.number.get(), item);
+        }
+        Arc::new(Self {
+            details: Mutex::new(map),
+        })
+    }
+}
+
+#[async_trait]
+impl ForgeBackend for PerPrMockBackend {
+    async fn read_pull_request(
+        &self,
+        request: &PullRequestRef,
+    ) -> Result<PullRequestSummary, ForgeBackendError> {
+        self.details
+            .lock()
+            .unwrap()
+            .get(&request.number.get())
+            .map(|d| d.summary.clone())
+            .ok_or_else(|| Box::new(goat2_host::forge::ForgeError::NotFound) as ForgeBackendError)
+    }
+
+    async fn read_detail(
+        &self,
+        request: &PullRequestRef,
+    ) -> Result<ProtoDetail, ForgeBackendError> {
+        self.details
+            .lock()
+            .unwrap()
+            .get(&request.number.get())
+            .cloned()
+            .ok_or_else(|| Box::new(goat2_host::forge::ForgeError::NotFound) as ForgeBackendError)
+    }
+
+    async fn read_providers(
+        &self,
+        _request: &PullRequestRef,
+    ) -> Result<Vec<ProtoProviderStatus>, ForgeBackendError> {
+        Ok(Vec::new())
+    }
+}
+
+#[tokio::test]
+async fn wave_b3_multi_pr_thread_pull_request_and_git_status_over_ws() {
+    let (_repo_dir, _bare, work) = init_repo_with_origin();
+    let data = tempfile::tempdir().unwrap();
+
+    let mut d1 = sample_detail(PullRequestChecksState::Passing, "success");
+    d1.summary.number = NonZeroU32::new(101).unwrap();
+    d1.summary.url = "https://github.com/owner/repo/pull/101".into();
+    d1.summary.head_branch = "feat/pr-101".into();
+    d1.summary.title = "PR 101 Live".into();
+    d1.head_sha = Some("sha101".into());
+
+    let mut d2 = sample_detail(PullRequestChecksState::Pending, "pending");
+    d2.summary.number = NonZeroU32::new(202).unwrap();
+    d2.summary.url = "https://github.com/owner/repo/pull/202".into();
+    d2.summary.head_branch = "feat/pr-202".into();
+    d2.summary.title = "PR 202 Live".into();
+    d2.head_sha = Some("sha202".into());
+
+    let backend = PerPrMockBackend::new(vec![d1.clone(), d2.clone()]);
+    let pr_driver = MockPrDriver::new();
+    let (host, mut ws, server) = start_ws_host_with_config(
+        data.path(),
+        Some(ForgeHostConfig {
+            service: Some(ForgeService::new(backend)),
+            helper: None,
+            pr_driver: Some(pr_driver),
+            credential_source: None,
+            poll: ForgePollCadence::default(),
+            git: Default::default(),
+        }),
+    )
+    .await;
+
+    let thread_id = start_thread(&host, &work).await;
+    let tid = goat2_contracts::ThreadId::new(thread_id.clone());
+    let cwd = work.to_string_lossy().into_owned();
+
+    // Link two PRs on the same thread (different branches) with stale titles.
+    let mut cached1 = d1.summary.clone();
+    cached1.title = "PR 101 Cached".into();
+    let mut cached2 = d2.summary.clone();
+    cached2.title = "PR 202 Cached".into();
+    host.forge()
+        .link_thread_pr(tid.clone(), work.clone(), cached1);
+    host.forge()
+        .link_thread_pr(tid.clone(), work.clone(), cached2);
+
+    // 1. thread_pull_request returns BOTH PRs refreshed in `pullRequests` and primary in `pullRequest`.
+    send_json(
+        &mut ws,
+        json!({
+            "type": "thread_pull_request",
+            "reqId": "multi-tpr",
+            "clientRequestId": "multi-tpr-key",
+            "threadId": thread_id,
+            "refresh": true,
+        }),
+    )
+    .await;
+    let tpr = recv_until(&mut ws, |v| v["reqId"] == "multi-tpr").await;
+    assert_eq!(tpr["ok"], true, "{tpr}");
+    let payload = &tpr["value"]["threadPullRequest"];
+    assert_eq!(payload["pullRequest"]["number"], 202);
+    assert_eq!(payload["detail"]["headSha"], "sha202");
+    let list = payload["pullRequests"]
+        .as_array()
+        .expect("pullRequests array");
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[0]["number"], 101);
+    assert_eq!(list[0]["title"], "PR 101 Live");
+    assert_eq!(list[1]["number"], 202);
+    assert_eq!(list[1]["title"], "PR 202 Live");
+
+    // 2. git_status matches the linked PR for the currently checked-out branch (`feat/pr-101`).
+    run_git(&work, &["checkout", "-b", "feat/pr-101"]);
+    send_json(
+        &mut ws,
+        json!({
+            "type": "git_status",
+            "reqId": "gs-101",
+            "clientRequestId": "gs-101",
+            "cwd": cwd,
+            "threadId": thread_id,
+            "includePr": true,
+        }),
+    )
+    .await;
+    let gs = recv_until(&mut ws, |v| v["reqId"] == "gs-101").await;
+    assert_eq!(gs["ok"], true, "{gs}");
+    assert_eq!(gs["value"]["gitStatus"]["pr"]["number"], 101);
+    assert_eq!(gs["value"]["gitStatus"]["pr"]["title"], "PR 101 Live");
+
+    host.shutdown().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn wave_b3_git_branch_ops_over_ws_and_worktree_safety() {
+    let (repo_dir, _bare, work) = init_repo_with_origin();
+    let (_out_dir, _out_bare, outside) = init_repo_with_origin();
+    let data = tempfile::tempdir().unwrap();
+    let backend =
+        MockForgeBackend::with_detail(sample_detail(PullRequestChecksState::Passing, "success"));
+    let pr_driver = MockPrDriver::new();
+    let (host, mut ws, server) =
+        start_ws_host(data.path(), backend.clone(), pr_driver.clone()).await;
+
+    let thread_id = start_thread(&host, &work).await;
+    let cwd = work.to_string_lossy().into_owned();
+
+    // 1. Workspace confinement enforced on branch ops.
+    send_json(
+        &mut ws,
+        json!({
+            "type": "git_create_branch",
+            "reqId": "unconfined-br",
+            "clientRequestId": "unconfined-br",
+            "cwd": outside.to_string_lossy(),
+            "branch": "feat/nope",
+        }),
+    )
+    .await;
+    let confined = recv_until(&mut ws, |v| v["reqId"] == "unconfined-br").await;
+    assert_eq!(confined["ok"], false, "{confined}");
+    assert_eq!(confined["error"]["reason"], "not_allowed");
+
+    // 2. git_create_branch (checkout defaults to true) + idempotency dedupe & conflict.
+    let create_frame = json!({
+        "type": "git_create_branch",
+        "reqId": "br-create-1",
+        "clientRequestId": "br-create-key",
+        "cwd": cwd,
+        "branch": "feat/ws-branch",
+        "threadId": thread_id,
+    });
+    send_json(&mut ws, create_frame.clone()).await;
+    let res = recv_until(&mut ws, |v| v["reqId"] == "br-create-1").await;
+    assert_eq!(res["ok"], true, "{res}");
+    assert_eq!(res["value"]["gitCreateBranch"]["branch"], "feat/ws-branch");
+    assert_eq!(res["value"]["gitCreateBranch"]["checkedOut"], true);
+    let created_sha = res["value"]["gitCreateBranch"]["commitSha"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        run_git(&work, &["rev-parse", "--abbrev-ref", "HEAD"]),
+        "feat/ws-branch"
+    );
+
+    // Dedupe replay returns cached result without failing with "already exists".
+    let mut replay = create_frame;
+    replay["reqId"] = json!("br-create-replay");
+    send_json(&mut ws, replay).await;
+    let rep = recv_until(&mut ws, |v| v["reqId"] == "br-create-replay").await;
+    assert_eq!(rep["ok"], true, "{rep}");
+    assert_eq!(rep["value"]["deduped"], true);
+    assert_eq!(rep["value"]["gitCreateBranch"]["commitSha"], created_sha);
+
+    // Same clientRequestId with different args -> idempotency_conflict.
+    send_json(
+        &mut ws,
+        json!({
+            "type": "git_create_branch",
+            "reqId": "br-create-conflict",
+            "clientRequestId": "br-create-key",
+            "cwd": cwd,
+            "branch": "feat/other",
+            "threadId": thread_id,
+        }),
+    )
+    .await;
+    let conf = recv_until(&mut ws, |v| v["reqId"] == "br-create-conflict").await;
+    assert_eq!(conf["ok"], false, "{conf}");
+    assert_eq!(conf["error"]["reason"], "idempotency_conflict");
+
+    // Create an unmerged commit on `feat/ws-branch`.
+    std::fs::write(work.join("branch.txt"), "unmerged\n").unwrap();
+    run_git(&work, &["add", "branch.txt"]);
+    run_git(&work, &["commit", "-m", "branch work"]);
+
+    // Push a remote-only branch to origin so we can test remote-tracking checkout over WS.
+    run_git(&work, &["checkout", "-b", "feat/remote-ws", "main"]);
+    std::fs::write(work.join("r.txt"), "remote\n").unwrap();
+    run_git(&work, &["add", "r.txt"]);
+    run_git(&work, &["commit", "-m", "remote commit"]);
+    run_git(&work, &["push", "origin", "feat/remote-ws"]);
+    run_git(&work, &["checkout", "main"]);
+    run_git(&work, &["branch", "-D", "feat/remote-ws"]);
+
+    // 3. git_checkout_branch on remote-tracking ref `origin/feat/remote-ws`.
+    send_json(
+        &mut ws,
+        json!({
+            "type": "git_checkout_branch",
+            "reqId": "br-co-remote",
+            "clientRequestId": "br-co-remote",
+            "cwd": cwd,
+            "branch": "origin/feat/remote-ws",
+            "threadId": thread_id,
+        }),
+    )
+    .await;
+    let co_remote = recv_until(&mut ws, |v| v["reqId"] == "br-co-remote").await;
+    assert_eq!(co_remote["ok"], true, "{co_remote}");
+    assert_eq!(
+        co_remote["value"]["gitCheckoutBranch"]["branch"],
+        "feat/remote-ws"
+    );
+    assert_eq!(
+        co_remote["value"]["gitCheckoutBranch"]["upstreamRef"],
+        "origin/feat/remote-ws"
+    );
+
+    // 4. Create a linked worktree on `wt/locked-branch`, verify checkout & delete refuse cleanly.
+    let linked_wt = repo_dir.path().join("ws-linked-wt");
+    run_git(
+        &work,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "wt/locked-branch",
+            linked_wt.to_str().unwrap(),
+            "main",
+        ],
+    );
+    send_json(
+        &mut ws,
+        json!({
+            "type": "git_checkout_branch",
+            "reqId": "br-co-wt",
+            "clientRequestId": "br-co-wt",
+            "cwd": cwd,
+            "branch": "wt/locked-branch",
+            "threadId": thread_id,
+        }),
+    )
+    .await;
+    let co_wt = recv_until(&mut ws, |v| v["reqId"] == "br-co-wt").await;
+    assert_eq!(co_wt["ok"], false, "{co_wt}");
+    assert_eq!(co_wt["error"]["code"], "failed_precondition");
+    assert!(
+        co_wt["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("worktree")
+    );
+
+    // 5. Switch back to `main`, verify delete rules over WS:
+    //    - option-like `--flag` -> invalid_request
+    //    - default branch `main` -> failed_precondition
+    //    - unmerged `feat/ws-branch` with force: false -> failed_precondition
+    //    - unmerged `feat/ws-branch` with force: true -> ok
+    //    - deleting `feat/ws-branch` again -> not_found
+    send_json(
+        &mut ws,
+        json!({
+            "type": "git_checkout_branch",
+            "reqId": "br-co-main",
+            "clientRequestId": "br-co-main",
+            "cwd": cwd,
+            "branch": "main",
+            "threadId": thread_id,
+        }),
+    )
+    .await;
+    assert_eq!(
+        recv_until(&mut ws, |v| v["reqId"] == "br-co-main").await["ok"],
+        true
+    );
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "git_delete_branch",
+            "reqId": "br-del-flag",
+            "clientRequestId": "br-del-flag",
+            "cwd": cwd,
+            "branch": "--force",
+            "threadId": thread_id,
+        }),
+    )
+    .await;
+    let del_flag = recv_until(&mut ws, |v| v["reqId"] == "br-del-flag").await;
+    assert_eq!(del_flag["ok"], false, "{del_flag}");
+    assert_eq!(del_flag["error"]["code"], "invalid_request");
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "git_delete_branch",
+            "reqId": "br-del-unmerged",
+            "clientRequestId": "br-del-unmerged",
+            "cwd": cwd,
+            "branch": "feat/ws-branch",
+            "force": false,
+            "threadId": thread_id,
+        }),
+    )
+    .await;
+    let del_unmerged = recv_until(&mut ws, |v| v["reqId"] == "br-del-unmerged").await;
+    assert_eq!(del_unmerged["ok"], false, "{del_unmerged}");
+    assert_eq!(del_unmerged["error"]["code"], "failed_precondition");
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "git_delete_branch",
+            "reqId": "br-del-force",
+            "clientRequestId": "br-del-force",
+            "cwd": cwd,
+            "branch": "feat/ws-branch",
+            "force": true,
+            "threadId": thread_id,
+        }),
+    )
+    .await;
+    let del_force = recv_until(&mut ws, |v| v["reqId"] == "br-del-force").await;
+    assert_eq!(del_force["ok"], true, "{del_force}");
+    assert_eq!(
+        del_force["value"]["gitDeleteBranch"]["branch"],
+        "feat/ws-branch"
+    );
+    assert_eq!(del_force["value"]["gitDeleteBranch"]["forced"], true);
+
+    send_json(
+        &mut ws,
+        json!({
+            "type": "git_delete_branch",
+            "reqId": "br-del-missing",
+            "clientRequestId": "br-del-missing",
+            "cwd": cwd,
+            "branch": "feat/ws-branch",
+            "force": true,
+            "threadId": thread_id,
+        }),
+    )
+    .await;
+    let del_missing = recv_until(&mut ws, |v| v["reqId"] == "br-del-missing").await;
+    assert_eq!(del_missing["ok"], false, "{del_missing}");
+    assert_eq!(del_missing["error"]["code"], "not_found");
 
     host.shutdown().await;
     server.abort();

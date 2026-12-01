@@ -71,15 +71,180 @@ pub const HTML_CSP: &str = "sandbox allow-scripts allow-forms allow-popups allow
 pub const XML_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
 const INDEX_FILE: &str = "assets.json";
 
-/// Image types a thread blob may hold (v1 PROVIDER_SEND_TURN_SUPPORTED_IMAGE_MIME_TYPES, the
-/// preview list), and text/html for pages.
-const THREAD_BLOB_TYPES: [&str; 5] = [
-    "image/png",
-    "image/jpeg",
-    "image/gif",
-    "image/webp",
-    "text/html",
-];
+/// Safe media MIME types that a thread blob may hold and serve inline (raster images, video,
+/// audio; never active documents like `text/html` or `image/svg+xml`).
+pub fn normalize_safe_media_mime(mime: &str) -> Option<&'static str> {
+    let base = mime
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    match base.as_str() {
+        "image/png" => Some("image/png"),
+        "image/jpeg" | "image/jpg" => Some("image/jpeg"),
+        "image/gif" => Some("image/gif"),
+        "image/webp" => Some("image/webp"),
+        "image/avif" => Some("image/avif"),
+        "image/bmp" | "image/x-ms-bmp" => Some("image/bmp"),
+        "image/x-icon" | "image/vnd.microsoft.icon" => Some("image/x-icon"),
+        "image/heic" => Some("image/heic"),
+        "image/heif" => Some("image/heif"),
+        "image/tiff" => Some("image/tiff"),
+        "image/apng" => Some("image/apng"),
+        "video/mp4" | "video/x-m4v" => Some("video/mp4"),
+        "video/webm" => Some("video/webm"),
+        "video/quicktime" => Some("video/quicktime"),
+        "video/ogg" => Some("video/ogg"),
+        "video/x-matroska" => Some("video/x-matroska"),
+        "video/x-msvideo" | "video/avi" => Some("video/x-msvideo"),
+        "audio/mpeg" | "audio/mp3" => Some("audio/mpeg"),
+        "audio/wav" | "audio/x-wav" | "audio/wave" => Some("audio/wav"),
+        "audio/ogg" => Some("audio/ogg"),
+        "audio/mp4" | "audio/x-m4a" => Some("audio/mp4"),
+        "audio/webm" => Some("audio/webm"),
+        "audio/flac" | "audio/x-flac" => Some("audio/flac"),
+        "audio/aac" | "audio/x-aac" => Some("audio/aac"),
+        "audio/opus" => Some("audio/opus"),
+        _ => None,
+    }
+}
+
+/// Types a thread blob may hold via [`AssetService::put_thread_blob`] and serve as-is: all safe
+/// media types plus `text/html` for `html.render` / McpApp pages. Generic file uploads never pass
+/// `text/html` into the asset index (`uploads.rs` uses [`detect_safe_media_mime`]).
+fn normalize_thread_blob_mime(mime: &str) -> Option<&'static str> {
+    let base = mime
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if base == "text/html" {
+        Some("text/html")
+    } else {
+        normalize_safe_media_mime(&base)
+    }
+}
+
+fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+/// Magic-byte sniffing for common safe media formats (images, video, audio). Never returns active
+/// document types (`text/html`, `image/svg+xml`).
+pub fn sniff_media_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Some("image/png");
+    }
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Some("image/jpeg");
+    }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return Some("image/gif");
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" {
+        return match &bytes[8..12] {
+            b"WEBP" => Some("image/webp"),
+            b"WAVE" => Some("audio/wav"),
+            b"AVI " => Some("video/x-msvideo"),
+            _ => None,
+        };
+    }
+    if bytes.len() >= 18 && &bytes[0..2] == b"BM" && bytes[6..10] == [0, 0, 0, 0] {
+        return Some("image/bmp");
+    }
+    if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
+        return match &bytes[8..12] {
+            b"avif" | b"avis" => Some("image/avif"),
+            b"heic" | b"heix" | b"hevc" | b"hevx" => Some("image/heic"),
+            b"mif1" | b"msf1" | b"heif" => Some("image/heif"),
+            b"qt  " => Some("video/quicktime"),
+            b"M4A " | b"M4B " => Some("audio/mp4"),
+            _ => Some("video/mp4"),
+        };
+    }
+    if bytes.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
+        return if contains_subslice(bytes, b"webm") {
+            Some("video/webm")
+        } else if contains_subslice(bytes, b"matroska") {
+            Some("video/x-matroska")
+        } else {
+            Some("video/webm")
+        };
+    }
+    if bytes.starts_with(b"OggS") {
+        return if contains_subslice(bytes, b"\x80theora") || contains_subslice(bytes, b"fishead") {
+            Some("video/ogg")
+        } else {
+            Some("audio/ogg")
+        };
+    }
+    if bytes.starts_with(b"fLaC") {
+        return Some("audio/flac");
+    }
+    if bytes.starts_with(b"ID3") {
+        return Some("audio/mpeg");
+    }
+    if bytes.len() >= 2 && bytes[0] == 0xFF {
+        // AAC ADTS frame sync (12 sync bits, layer == 00).
+        if (bytes[1] & 0xF6) == 0xF0 {
+            return Some("audio/aac");
+        }
+        // MPEG audio frame sync (11 sync bits, non-reserved version & non-zero layer).
+        if (bytes[1] & 0xE0) == 0xE0 && (bytes[1] & 0x18) != 0x08 && (bytes[1] & 0x06) != 0x00 {
+            return Some("audio/mpeg");
+        }
+    }
+    None
+}
+
+/// Determine the safe inline MIME type for an uploaded attachment.
+///
+/// - Safe raster images, video, and audio declared MIME types are normalized and preserved.
+/// - Non-generic non-media types (including `text/html`, `image/svg+xml`, `application/pdf`,
+///   `text/plain`) always downgrade to `application/octet-stream` so untrusted uploads never open
+///   as active documents.
+/// - Generic/empty declared MIME types (`application/octet-stream`, `binary/octet-stream`,
+///   `application/unknown`, `""`) fall back to the file name's media extension and then magic-byte
+///   sniffing, still strictly bounded to safe media types.
+pub fn detect_safe_media_mime(
+    declared_mime: &str,
+    file_name: Option<&str>,
+    header_bytes: Option<&[u8]>,
+) -> &'static str {
+    let base = declared_mime
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if let Some(safe) = normalize_safe_media_mime(&base) {
+        return safe;
+    }
+    let is_generic = matches!(
+        base.as_str(),
+        "" | "application/octet-stream" | "binary/octet-stream" | "application/unknown"
+    );
+    if !is_generic {
+        return "application/octet-stream";
+    }
+    if let Some(name) = file_name {
+        let from_ext = content_type_for_path(Path::new(name));
+        if let Some(safe) = normalize_safe_media_mime(from_ext) {
+            return safe;
+        }
+        if matches!(from_ext, "text/html" | "image/svg+xml" | "application/pdf") {
+            return "application/octet-stream";
+        }
+    }
+    if let Some(bytes) = header_bytes
+        && let Some(sniffed) = sniff_media_mime(bytes)
+    {
+        return sniffed;
+    }
+    "application/octet-stream"
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum AssetError {
@@ -137,10 +302,24 @@ pub enum RangeAsk {
     Unsatisfiable,
 }
 
+fn parse_u64_digits(s: &str) -> Option<u64> {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse::<u64>().ok()
+}
+
 pub fn parse_range(header: Option<&str>, total: u64) -> RangeAsk {
-    let Some(spec) = header.and_then(|h| h.trim().strip_prefix("bytes=")) else {
+    let Some(trimmed) = header.map(str::trim) else {
         return RangeAsk::Whole;
     };
+    let Some((unit, spec)) = trimmed.split_once('=') else {
+        return RangeAsk::Whole;
+    };
+    // RFC 9110 §14.1.2: range units are case-insensitive ("bytes" / "Bytes" / "BYTES").
+    if !unit.eq_ignore_ascii_case("bytes") {
+        return RangeAsk::Whole;
+    }
     if spec.contains(',') {
         return RangeAsk::Whole;
     }
@@ -150,7 +329,7 @@ pub fn parse_range(header: Option<&str>, total: u64) -> RangeAsk {
     let (first, last) = (first.trim(), last.trim());
     let (start, end) = if first.is_empty() {
         // A suffix: the last `n` bytes.
-        let Ok(n) = last.parse::<u64>() else {
+        let Some(n) = parse_u64_digits(last) else {
             return RangeAsk::Whole;
         };
         if n == 0 || total == 0 {
@@ -158,14 +337,14 @@ pub fn parse_range(header: Option<&str>, total: u64) -> RangeAsk {
         }
         (total.saturating_sub(n), total - 1)
     } else {
-        let Ok(start) = first.parse::<u64>() else {
+        let Some(start) = parse_u64_digits(first) else {
             return RangeAsk::Whole;
         };
         let end = if last.is_empty() {
             u64::MAX
         } else {
-            match last.parse::<u64>() {
-                Ok(end) if end >= start => end,
+            match parse_u64_digits(last) {
+                Some(end) if end >= start => end,
                 _ => return RangeAsk::Whole,
             }
         };
@@ -175,7 +354,7 @@ pub fn parse_range(header: Option<&str>, total: u64) -> RangeAsk {
         (start, end.min(total - 1))
     };
     // One answer holds at most MAX_WORKSPACE_FILE bytes; a reader asks again from where it ends.
-    RangeAsk::Bytes(start, end.min(start + MAX_WORKSPACE_FILE - 1))
+    RangeAsk::Bytes(start, end.min(start.saturating_add(MAX_WORKSPACE_FILE - 1)))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -245,12 +424,33 @@ fn thread_folder(threads_dir: &Path, thread_id: &ThreadId) -> Option<PathBuf> {
 }
 
 fn extension_for(mime: &str) -> &'static str {
-    match mime {
-        "image/png" => "png",
-        "image/jpeg" => "jpg",
-        "image/gif" => "gif",
-        "image/webp" => "webp",
-        "text/html" => "html",
+    match normalize_thread_blob_mime(mime) {
+        Some("image/png") => "png",
+        Some("image/jpeg") => "jpg",
+        Some("image/gif") => "gif",
+        Some("image/webp") => "webp",
+        Some("image/avif") => "avif",
+        Some("image/bmp") => "bmp",
+        Some("image/x-icon") => "ico",
+        Some("image/heic") => "heic",
+        Some("image/heif") => "heif",
+        Some("image/tiff") => "tiff",
+        Some("image/apng") => "apng",
+        Some("video/mp4") => "mp4",
+        Some("video/webm") => "webm",
+        Some("video/quicktime") => "mov",
+        Some("video/ogg") => "ogv",
+        Some("video/x-matroska") => "mkv",
+        Some("video/x-msvideo") => "avi",
+        Some("audio/mpeg") => "mp3",
+        Some("audio/wav") => "wav",
+        Some("audio/ogg") => "ogg",
+        Some("audio/mp4") => "m4a",
+        Some("audio/webm") => "weba",
+        Some("audio/flac") => "flac",
+        Some("audio/aac") => "aac",
+        Some("audio/opus") => "opus",
+        Some("text/html") => "html",
         _ => "bin",
     }
 }
@@ -265,7 +465,7 @@ pub fn content_type_for_path(path: &Path) -> &'static str {
         .to_ascii_lowercase();
     match ext.as_str() {
         "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
+        "jpg" | "jpeg" | "jfif" => "image/jpeg",
         "gif" => "image/gif",
         "webp" => "image/webp",
         "avif" => "image/avif",
@@ -274,15 +474,24 @@ pub fn content_type_for_path(path: &Path) -> &'static str {
         "svg" => "image/svg+xml",
         "heic" => "image/heic",
         "heif" => "image/heif",
+        "tif" | "tiff" => "image/tiff",
+        "apng" => "image/apng",
         "pdf" => "application/pdf",
         "html" | "htm" => "text/html",
         "mp4" | "m4v" => "video/mp4",
         "webm" => "video/webm",
         "mov" => "video/quicktime",
+        "ogv" => "video/ogg",
+        "mkv" => "video/x-matroska",
+        "avi" => "video/x-msvideo",
         "mp3" => "audio/mpeg",
         "wav" => "audio/wav",
-        "ogg" => "audio/ogg",
+        "ogg" | "oga" => "audio/ogg",
+        "opus" => "audio/opus",
         "m4a" => "audio/mp4",
+        "aac" => "audio/aac",
+        "flac" => "audio/flac",
+        "weba" => "audio/webm",
         _ => "application/octet-stream",
     }
 }
@@ -359,15 +568,9 @@ impl AssetService {
         if !valid_attachment_id(attachment_id) {
             return Err(AssetError::InvalidId);
         }
-        let mime = mime
-            .split(';')
-            .next()
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase();
-        if !THREAD_BLOB_TYPES.contains(&mime.as_str()) {
-            return Err(AssetError::UnsupportedType);
-        }
+        let mime = normalize_thread_blob_mime(mime)
+            .ok_or(AssetError::UnsupportedType)?
+            .to_string();
         let cap = if mime == "text/html" {
             MAX_THREAD_HTML
         } else {
@@ -429,7 +632,7 @@ impl AssetService {
     /// An attachment upload's blob, already published into the thread's blobs (uploads.rs), kept
     /// under its attachment id with [Self::put_thread_blob]'s rule: the same blob and bytes again
     /// change nothing, anything else under that id is a conflict. Any type is kept; one outside
-    /// [THREAD_BLOB_TYPES] is served as a download-safe octet stream ([Self::read_thread_blob]).
+    /// [normalize_thread_blob_mime] is served as a download-safe octet stream ([Self::read_thread_blob]).
     pub(crate) fn adopt_thread_blob(
         &self,
         thread_id: &ThreadId,
@@ -525,11 +728,9 @@ impl AssetService {
             .read_blob(thread_id, &entry.blob)
             .map_err(|_| AssetError::NotFound)?;
         // Only a type this service keeps is served as such (an edited index serves bytes).
-        let mime = if THREAD_BLOB_TYPES.contains(&entry.mime.as_str()) {
-            entry.mime
-        } else {
-            "application/octet-stream".to_string()
-        };
+        let mime = normalize_thread_blob_mime(&entry.mime)
+            .unwrap_or("application/octet-stream")
+            .to_string();
         Ok((bytes, mime))
     }
 
@@ -598,9 +799,10 @@ impl AssetService {
         self.serve_range(token, None)
     }
 
-    /// [Self::serve] for an HTTP `Range` header: a workspace file answers one range with only those
-    /// bytes read (so files larger than [MAX_WORKSPACE_FILE] can be paged, as v1's large-file viewer
-    /// does); a thread file, or a request without a range, gets the whole asset.
+    /// [Self::serve] for an HTTP `Range` header: both workspace files and thread blobs answer a
+    /// valid byte range with 206 Partial Content (`RangeAsk::Bytes`), or 416 when unsatisfiable
+    /// (enabling video/audio scrubbing on thread attachments as well as large workspace file
+    /// paging); a request without a range gets the whole asset.
     pub fn serve_range(&self, token: &str, range: Option<&str>) -> Result<ServedAsset, AssetError> {
         let source = {
             let claims = self.claims.lock().expect("asset claims");
@@ -619,12 +821,28 @@ impl AssetService {
                 // (lane E review of 8c583c014a).
                 let _slot = WorkspaceRead::take(&self.workspace_reads).ok_or(AssetError::Busy)?;
                 let (bytes, mime) = self.read_thread_blob(&thread_id, &attachment_id)?;
-                Ok(ServedAsset {
-                    total: bytes.len() as u64,
-                    bytes,
-                    content_type: mime,
-                    range: None,
-                })
+                let total = bytes.len() as u64;
+                match parse_range(range, total) {
+                    RangeAsk::Unsatisfiable => Err(AssetError::Unsatisfiable(total)),
+                    RangeAsk::Bytes(start, end) => {
+                        let slice = bytes
+                            .get(start as usize..=end as usize)
+                            .ok_or(AssetError::Unsatisfiable(total))?
+                            .to_vec();
+                        Ok(ServedAsset {
+                            bytes: slice,
+                            content_type: mime,
+                            total,
+                            range: Some((start, end)),
+                        })
+                    }
+                    RangeAsk::Whole => Ok(ServedAsset {
+                        bytes,
+                        content_type: mime,
+                        total,
+                        range: None,
+                    }),
+                }
             }
             AssetSource::WorkspaceFile { cwd, relative_path } => {
                 // Resolved again with the asset rules and opened without following links (P3-F).
@@ -649,7 +867,10 @@ impl AssetService {
                         file.take(end - start + 1)
                             .read_to_end(&mut bytes)
                             .map_err(|_| AssetError::NotFound)?;
-                        let end = start + (bytes.len() as u64).saturating_sub(1);
+                        if bytes.is_empty() {
+                            return Err(AssetError::Unsatisfiable(0));
+                        }
+                        let end = start + (bytes.len() as u64) - 1;
                         Ok(ServedAsset {
                             bytes,
                             content_type,
@@ -770,6 +991,7 @@ pub fn router(assets: Arc<AssetService>) -> axum::Router {
             Ok(Ok(asset)) => {
                 let partial = asset.range;
                 let total = asset.total;
+                let content_length = asset.bytes.len();
                 let mut response = asset.bytes.into_response();
                 if let Some((start, end)) = partial {
                     *response.status_mut() = StatusCode::PARTIAL_CONTENT;
@@ -779,6 +1001,10 @@ pub fn router(assets: Arc<AssetService>) -> axum::Router {
                         response.headers_mut().insert("content-range", value);
                     }
                 }
+                response.headers_mut().insert(
+                    axum::http::header::CONTENT_LENGTH,
+                    HeaderValue::from(content_length),
+                );
                 response
                     .headers_mut()
                     .insert("accept-ranges", HeaderValue::from_static("bytes"));
@@ -794,6 +1020,8 @@ pub fn router(assets: Arc<AssetService>) -> axum::Router {
             Ok(Err(AssetError::TooLarge)) => refusal(StatusCode::PAYLOAD_TOO_LARGE),
             Ok(Err(AssetError::Unsatisfiable(total))) => {
                 let mut r = refusal(StatusCode::RANGE_NOT_SATISFIABLE);
+                r.headers_mut()
+                    .insert("accept-ranges", HeaderValue::from_static("bytes"));
                 if let Ok(value) = HeaderValue::from_str(&format!("bytes */{total}")) {
                     r.headers_mut().insert("content-range", value);
                 }
@@ -882,4 +1110,305 @@ pub fn upload_router(uploads: Arc<uploads::AttachmentUploads>) -> axum::Router {
             axum::routing::put(put).post(put).options(preflight),
         )
         .with_state(uploads)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_range_handles_rfc_9110_cases() {
+        assert_eq!(parse_range(None, 100), RangeAsk::Whole);
+        assert_eq!(parse_range(Some("bytes=0-9"), 100), RangeAsk::Bytes(0, 9));
+        // Case-insensitive range unit.
+        assert_eq!(parse_range(Some("Bytes=0-9"), 100), RangeAsk::Bytes(0, 9));
+        assert_eq!(parse_range(Some("BYTES=10-"), 100), RangeAsk::Bytes(10, 99));
+        assert_eq!(parse_range(Some("ByTeS=-5"), 100), RangeAsk::Bytes(95, 99));
+        // Empty asset (total == 0): every valid byte range is unsatisfiable (416).
+        assert_eq!(parse_range(Some("bytes=0-0"), 0), RangeAsk::Unsatisfiable);
+        assert_eq!(parse_range(Some("bytes=0-"), 0), RangeAsk::Unsatisfiable);
+        assert_eq!(parse_range(Some("bytes=-1"), 0), RangeAsk::Unsatisfiable);
+        assert_eq!(parse_range(Some("bytes=-0"), 0), RangeAsk::Unsatisfiable);
+        // Out of bounds / zero suffix.
+        assert_eq!(
+            parse_range(Some("bytes=100-"), 100),
+            RangeAsk::Unsatisfiable
+        );
+        assert_eq!(
+            parse_range(Some("bytes=100-105"), 100),
+            RangeAsk::Unsatisfiable
+        );
+        assert_eq!(parse_range(Some("bytes=-0"), 100), RangeAsk::Unsatisfiable);
+        // Syntactically invalid ranges are ignored (200 Whole).
+        assert_eq!(parse_range(Some("bytes=5-2"), 100), RangeAsk::Whole);
+        assert_eq!(parse_range(Some("bytes=+0-5"), 100), RangeAsk::Whole);
+        assert_eq!(parse_range(Some("bytes=0-+5"), 100), RangeAsk::Whole);
+        assert_eq!(parse_range(Some("bytes=-+5"), 100), RangeAsk::Whole);
+        assert_eq!(parse_range(Some("bytes=0-1, 4-5"), 100), RangeAsk::Whole);
+        assert_eq!(parse_range(Some("bytes =0-1"), 100), RangeAsk::Whole);
+        assert_eq!(parse_range(Some("items=0-1"), 100), RangeAsk::Whole);
+        // Saturation near u64::MAX does not overflow.
+        assert_eq!(
+            parse_range(Some(&format!("bytes={}-", u64::MAX - 5)), u64::MAX),
+            RangeAsk::Bytes(u64::MAX - 5, u64::MAX - 1)
+        );
+    }
+
+    #[test]
+    fn content_type_for_path_covers_media_and_images() {
+        for (name, want) in [
+            ("clip.mp4", "video/mp4"),
+            ("clip.M4V", "video/mp4"),
+            ("clip.webm", "video/webm"),
+            ("clip.mov", "video/quicktime"),
+            ("clip.ogv", "video/ogg"),
+            ("clip.mkv", "video/x-matroska"),
+            ("clip.avi", "video/x-msvideo"),
+            ("song.mp3", "audio/mpeg"),
+            ("song.wav", "audio/wav"),
+            ("song.ogg", "audio/ogg"),
+            ("song.oga", "audio/ogg"),
+            ("song.opus", "audio/opus"),
+            ("song.m4a", "audio/mp4"),
+            ("song.aac", "audio/aac"),
+            ("song.flac", "audio/flac"),
+            ("song.weba", "audio/webm"),
+            ("pic.png", "image/png"),
+            ("pic.jpg", "image/jpeg"),
+            ("pic.jpeg", "image/jpeg"),
+            ("pic.jfif", "image/jpeg"),
+            ("pic.gif", "image/gif"),
+            ("pic.webp", "image/webp"),
+            ("pic.avif", "image/avif"),
+            ("pic.bmp", "image/bmp"),
+            ("pic.ico", "image/x-icon"),
+            ("pic.svg", "image/svg+xml"),
+            ("pic.heic", "image/heic"),
+            ("pic.heif", "image/heif"),
+            ("pic.tif", "image/tiff"),
+            ("pic.tiff", "image/tiff"),
+            ("pic.apng", "image/apng"),
+            ("doc.pdf", "application/pdf"),
+            ("page.html", "text/html"),
+            ("page.htm", "text/html"),
+            ("unknown.xyz", "application/octet-stream"),
+        ] {
+            assert_eq!(content_type_for_path(Path::new(name)), want, "{name}");
+        }
+    }
+
+    #[test]
+    fn sniff_and_detect_safe_media_mime_preserve_security_invariants() {
+        // Declared safe media types (including aliases and parameters) are normalized.
+        assert_eq!(
+            detect_safe_media_mime("video/mp4; codecs=avc1", None, None),
+            "video/mp4"
+        );
+        assert_eq!(
+            detect_safe_media_mime("audio/x-m4a", None, None),
+            "audio/mp4"
+        );
+        assert_eq!(
+            detect_safe_media_mime("audio/x-wav", None, None),
+            "audio/wav"
+        );
+        assert_eq!(
+            detect_safe_media_mime("audio/opus", None, None),
+            "audio/opus"
+        );
+        assert_eq!(
+            detect_safe_media_mime("image/avif", None, None),
+            "image/avif"
+        );
+        assert_eq!(
+            detect_safe_media_mime("image/heic", None, None),
+            "image/heic"
+        );
+
+        // Security invariants: HTML, SVG, JS, XML, PDF never become inline types via upload detection.
+        for bad in [
+            "text/html",
+            "text/html; charset=utf-8",
+            "image/svg+xml",
+            "application/xhtml+xml",
+            "text/javascript",
+            "application/pdf",
+            "text/plain",
+        ] {
+            assert_eq!(
+                detect_safe_media_mime(bad, Some("clip.mp4"), Some(b"\x00\x00\x00\x18ftypisom")),
+                "application/octet-stream",
+                "{bad}"
+            );
+        }
+        // Generic MIME with .html or .svg filename never promotes even if bytes look like PNG.
+        assert_eq!(
+            detect_safe_media_mime(
+                "application/octet-stream",
+                Some("evil.html"),
+                Some(b"\x89PNG\r\n\x1a\n")
+            ),
+            "application/octet-stream"
+        );
+        assert_eq!(
+            detect_safe_media_mime(
+                "application/octet-stream",
+                Some("icon.svg"),
+                Some(b"\x89PNG\r\n\x1a\n")
+            ),
+            "application/octet-stream"
+        );
+
+        // Generic/empty MIME falls back to safe media extension.
+        assert_eq!(
+            detect_safe_media_mime("application/octet-stream", Some("demo.mp4"), None),
+            "video/mp4"
+        );
+        assert_eq!(
+            detect_safe_media_mime("", Some("voice.flac"), None),
+            "audio/flac"
+        );
+        assert_eq!(
+            detect_safe_media_mime("binary/octet-stream", Some("shot.heic"), None),
+            "image/heic"
+        );
+
+        // Generic MIME with unknown extension sniffs magic bytes accurately.
+        assert_eq!(
+            detect_safe_media_mime(
+                "application/octet-stream",
+                Some("blob.bin"),
+                Some(b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00")
+            ),
+            "video/mp4"
+        );
+        assert_eq!(
+            detect_safe_media_mime(
+                "application/octet-stream",
+                Some("blob.bin"),
+                Some(b"\x00\x00\x00\x14ftypqt  \x00\x00\x00\x00")
+            ),
+            "video/quicktime"
+        );
+        assert_eq!(
+            detect_safe_media_mime(
+                "application/octet-stream",
+                Some("blob.bin"),
+                Some(b"\x00\x00\x00\x18ftypM4A \x00\x00\x00\x00")
+            ),
+            "audio/mp4"
+        );
+        assert_eq!(
+            detect_safe_media_mime(
+                "application/octet-stream",
+                Some("blob.bin"),
+                Some(b"\x1a\x45\xdf\xa3\x93\x42\x82\x84webm")
+            ),
+            "video/webm"
+        );
+        assert_eq!(
+            detect_safe_media_mime(
+                "application/octet-stream",
+                Some("blob.bin"),
+                Some(b"\x1a\x45\xdf\xa3\x93\x42\x82\x88matroska")
+            ),
+            "video/x-matroska"
+        );
+        assert_eq!(
+            detect_safe_media_mime(
+                "application/octet-stream",
+                Some("blob.bin"),
+                Some(b"RIFF\x24\x00\x00\x00WAVEfmt ")
+            ),
+            "audio/wav"
+        );
+        assert_eq!(
+            detect_safe_media_mime(
+                "application/octet-stream",
+                Some("blob.bin"),
+                Some(b"RIFF\x24\x00\x00\x00WEBPVP8 ")
+            ),
+            "image/webp"
+        );
+        assert_eq!(
+            detect_safe_media_mime(
+                "application/octet-stream",
+                Some("blob.bin"),
+                Some(b"OggS\x00\x02\x00\x00")
+            ),
+            "audio/ogg"
+        );
+        assert_eq!(
+            detect_safe_media_mime(
+                "application/octet-stream",
+                Some("blob.bin"),
+                Some(b"OggS\x00\x02\x80theora")
+            ),
+            "video/ogg"
+        );
+        assert_eq!(
+            detect_safe_media_mime(
+                "application/octet-stream",
+                Some("blob.bin"),
+                Some(b"fLaC\x00\x00\x00\x22")
+            ),
+            "audio/flac"
+        );
+        assert_eq!(
+            detect_safe_media_mime(
+                "application/octet-stream",
+                Some("blob.bin"),
+                Some(b"ID3\x04\x00\x00\x00")
+            ),
+            "audio/mpeg"
+        );
+        assert_eq!(
+            detect_safe_media_mime(
+                "application/octet-stream",
+                Some("blob.bin"),
+                Some(&[0xFF, 0xFB, 0x90, 0x00])
+            ),
+            "audio/mpeg"
+        );
+        assert_eq!(
+            detect_safe_media_mime(
+                "application/octet-stream",
+                Some("blob.bin"),
+                Some(&[0xFF, 0xF1, 0x50, 0x80])
+            ),
+            "audio/aac"
+        );
+        assert_eq!(
+            detect_safe_media_mime(
+                "application/octet-stream",
+                Some("blob.bin"),
+                Some(b"\x89PNG\r\n\x1a\n")
+            ),
+            "image/png"
+        );
+        assert_eq!(
+            detect_safe_media_mime(
+                "application/octet-stream",
+                Some("blob.bin"),
+                Some(&[0xFF, 0xD8, 0xFF, 0xE0])
+            ),
+            "image/jpeg"
+        );
+        assert_eq!(
+            detect_safe_media_mime(
+                "application/octet-stream",
+                Some("blob.bin"),
+                Some(b"GIF89a\x01\x00")
+            ),
+            "image/gif"
+        );
+        assert_eq!(
+            detect_safe_media_mime(
+                "application/octet-stream",
+                Some("blob.bin"),
+                Some(b"plain text bytes")
+            ),
+            "application/octet-stream"
+        );
+    }
 }
