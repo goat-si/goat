@@ -427,6 +427,83 @@ pub enum ClientFrame {
         preview_id: crate::storage_cleanup::CleanupPreviewId,
         response: crate::storage_cleanup::CleanupPreviewResponse,
     },
+    /// Inventory is a read: identical requests rescan. Repo is an absolute path; absent scans all
+    /// registered projects. An unknown or unregistered repo is invalid_request. Repo is capped at
+    /// 4096 UTF-16 units; overlong paths are refused with a fixed invalid_request error.
+    #[serde(deserialize_with = "closed_list_worktrees")]
+    #[schemars(extend("additionalProperties" = false))]
+    ListWorktrees {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::worktree_inventory::path::optional",
+            serialize_with = "crate::worktree_inventory::path::serialize_optional"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::ProjectText", extend("maxLength" = 4096))]
+        repo: Option<crate::ProjectText>,
+    },
+    /// Refusals: busy and in_use (conflict); main_checkout, project_folder and unsaved_work
+    /// (failed_precondition); not_a_worktree and thread_not_found (not_found). Force overrides
+    /// unsaved_work. Changed contents kept in trash are returned in recoverablePath. Path is capped
+    /// at 4096 UTF-16 units; overlong paths are refused with a fixed invalid_request error.
+    #[serde(deserialize_with = "closed_remove_worktree")]
+    #[schemars(extend("additionalProperties" = false, "oneOf" = [{"required":["path"],"not":{"required":["threadId"]}}, {"required":["threadId"],"not":{"required":["path"]}}]))]
+    RemoveWorktree {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::worktree_inventory::path::optional",
+            serialize_with = "crate::worktree_inventory::path::serialize_optional"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::ProjectText", extend("maxLength" = 4096))]
+        path: Option<crate::ProjectText>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ThreadId")]
+        thread_id: Option<ThreadId>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        force: Option<bool>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        delete_branch: Option<bool>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        delete_unsaved_branch: Option<bool>,
+    },
     /// A read: the same key asks again, without replay.
     #[serde(deserialize_with = "closed_get_thread_workspace_status")]
     #[schemars(extend("additionalProperties" = false))]
@@ -2621,6 +2698,12 @@ impl ClientFrame {
             | Self::GetThreadWorkspaceStatus {
                 client_request_id, ..
             }
+            | Self::ListWorktrees {
+                client_request_id, ..
+            }
+            | Self::RemoveWorktree {
+                client_request_id, ..
+            }
             | Self::RestoreThreadWorkspace {
                 client_request_id, ..
             }
@@ -2878,6 +2961,22 @@ pub enum StartMode {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CommandValue {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::WorktreeInventory")]
+    pub worktree_inventory: Option<Box<crate::WorktreeInventory>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::WorktreeRemoval")]
+    pub worktree_removal: Option<Box<crate::WorktreeRemoval>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -4124,6 +4223,62 @@ closed_frame!(closed_get_thread_workspace_status, (String, String, ThreadId), {
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     thread_id: ThreadId
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id));
+closed_frame!(closed_list_worktrees, (String, String, Option<crate::ProjectText>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    #[serde(default, deserialize_with = "crate::worktree_inventory::path::optional")] repo: Option<crate::ProjectText>
+}, |r: Raw| (r.req_id, r.client_request_id, r.repo));
+
+#[allow(clippy::type_complexity)]
+fn closed_remove_worktree<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<
+    (
+        String,
+        String,
+        Option<crate::ProjectText>,
+        Option<ThreadId>,
+        Option<bool>,
+        Option<bool>,
+        Option<bool>,
+    ),
+    D::Error,
+> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        #[serde(deserialize_with = "client_frame_id")]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        client_request_id: String,
+        #[serde(
+            default,
+            deserialize_with = "crate::worktree_inventory::path::optional"
+        )]
+        path: Option<crate::ProjectText>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        thread_id: Option<ThreadId>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        force: Option<bool>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        delete_branch: Option<bool>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        delete_unsaved_branch: Option<bool>,
+    }
+    let r = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid client frame"))?;
+    if r.path.is_some() == r.thread_id.is_some() {
+        return Err(serde::de::Error::custom("invalid client frame"));
+    }
+    Ok((
+        r.req_id,
+        r.client_request_id,
+        r.path,
+        r.thread_id,
+        r.force,
+        r.delete_branch,
+        r.delete_unsaved_branch,
+    ))
+}
 closed_frame!(closed_restore_thread_workspace, (String, String, ThreadId, crate::storage_cleanup::WorkspaceRestoreMode), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,

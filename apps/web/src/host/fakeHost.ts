@@ -624,7 +624,7 @@ export class FakeHost implements Transport {
     // arguments (another command reusing it conflicts) but every call is answered afresh. stop_agents
     // likewise (ClientFrame StopAgents): a retry runs again and reports the current state.
     // get_thread_workspace_status is a read reserved the same way (C5-37 review P1).
-    if (frame.type === "handoff_take_over" || frame.type === "stop_agents" || frame.type === "get_thread_workspace_status") {
+    if (frame.type === "handoff_take_over" || frame.type === "stop_agents" || frame.type === "get_thread_workspace_status" || frame.type === "list_worktrees") {
       const result = this.run(frame);
       if (!seen) this.results.set(clientRequestId, { args: key, result, rerun: true });
       this.emit({ ...result, reqId } as CommandResult);
@@ -634,7 +634,7 @@ export class FakeHost implements Transport {
     // Like goat2-host (core/commands.rs dedupe, e2a1add82a9): a refusal for a passing condition that applied
     // nothing (the session's terminal UI holding the thread) keeps the request id reserved for these arguments
     // but reruns on a retry with the same id, so Resend works once the terminal UI closes.
-    const passing = !result.ok && (result.error?.message === TUI_HOLDS || (result.error?.reason === "not_available" && (frame.type === "run_storage_cleanup" || frame.type === "respond_worktree_cleanup_preview" || frame.type === "restore_thread_workspace")));
+    const passing = !result.ok && (result.error?.message === TUI_HOLDS || (result.error?.reason === "not_available" && (frame.type === "run_storage_cleanup" || frame.type === "respond_worktree_cleanup_preview" || frame.type === "restore_thread_workspace" || frame.type === "remove_worktree")));
     this.results.set(clientRequestId, { args: key, result, ...(passing ? { rerun: true } : {}) });
     this.emit({ ...result, reqId } as CommandResult);
   }
@@ -765,6 +765,9 @@ export class FakeHost implements Transport {
         }
         return this.ok({});
       }
+      case "list_worktrees":
+      case "remove_worktree":
+        return this.fail("not_available", "Worktree inventory is not available on this host yet.");
       case "get_thread_workspace_status": {
         const card = this.world.threads[frame.threadId]?.card;
         const path = card?.workspace?.worktreePath;

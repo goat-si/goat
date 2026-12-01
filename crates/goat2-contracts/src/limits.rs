@@ -185,6 +185,8 @@ pub const WS_MAX_CLIENT_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
 ///    for any part a host cannot send, that `acceptParts` subscription then ends (the client
 ///    subscribes again with a new `subId`).
 pub const HOST_FRAME_MAX_BYTES: usize = 8 * 1024 * 1024;
+/// Maximum serialized worktree inventory, leaving half a host frame for its envelope.
+pub const WORKTREE_INVENTORY_MAX_BYTES: usize = 4 * 1024 * 1024;
 /// Terminal grid bounds for `terminal_open`, `subscribe_terminal` and `terminal_resize`
 /// (v1 `packages/contracts/src/terminal.ts:164-169` @916b5ccc1b2).
 pub const TERMINAL_COLS_MAX: u16 = 1000;

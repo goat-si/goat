@@ -1,0 +1,223 @@
+{
+  "$defs": {
+    "InventoryReason": {
+      "maxLength": 512,
+      "minLength": 1,
+      "type": "string"
+    },
+    "InventoryTitle": {
+      "maxLength": 256,
+      "minLength": 1,
+      "pattern": "^\\S(?:[\\s\\S]*\\S)?$",
+      "type": "string"
+    },
+    "IsoDateTime": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+      "type": "string"
+    },
+    "McpThreadStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "idle",
+            "preparing",
+            "queued",
+            "starting",
+            "running",
+            "waiting",
+            "completed",
+            "interrupted",
+            "failed",
+            "cancelled",
+            "rolled_back"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ProjectId": {
+      "description": "A project the thread belongs to (card index column).",
+      "type": "string"
+    },
+    "SafeInteger": {
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "WorktreeInventoryCleanup": {
+      "properties": {
+        "planned": {
+          "description": "True when the next automatic run will remove this worktree.",
+          "type": "boolean"
+        },
+        "reason": {
+          "$ref": "#/$defs/InventoryReason",
+          "description": "The cleanup preview's kept or removed reason."
+        }
+      },
+      "required": [
+        "planned",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "WorktreeInventoryThread": {
+      "properties": {
+        "archived": {
+          "type": "boolean"
+        },
+        "busy": {
+          "type": "boolean"
+        },
+        "status": {
+          "$ref": "#/$defs/McpThreadStatus",
+          "maxLength": 256,
+          "minLength": 1
+        },
+        "threadId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "title": {
+          "$ref": "#/$defs/InventoryTitle",
+          "description": "The host trims the title and cuts a longer title to 256 UTF-16 units with an ellipsis."
+        }
+      },
+      "required": [
+        "threadId",
+        "title",
+        "status",
+        "archived",
+        "busy"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "One worktree. The host clamps titles before writing; managed=false means set by hand. Paths\nand repository are ProjectText, capped here at 4096 UTF-16 units on both read and write.",
+  "properties": {
+    "aheadCount": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SafeInteger"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "branch": {
+      "maxLength": 1024,
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "cleanup": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/WorktreeInventoryCleanup"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "dirtyCount": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SafeInteger"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "lastUsedAt": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/IsoDateTime"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "maxLength": 64
+    },
+    "main": {
+      "type": "boolean"
+    },
+    "managed": {
+      "description": "False means set by hand, outside the managed folder.",
+      "type": "boolean"
+    },
+    "missing": {
+      "type": "boolean"
+    },
+    "path": {
+      "maxLength": 4096,
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": "string"
+    },
+    "projectId": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProjectId"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "maxLength": 256,
+      "minLength": 1
+    },
+    "repository": {
+      "maxLength": 4096,
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": "string"
+    },
+    "sizeBytes": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SafeInteger"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Bytes actually freed, excluding APFS clone sharing; null until measured."
+    },
+    "threads": {
+      "items": {
+        "$ref": "#/$defs/WorktreeInventoryThread"
+      },
+      "maxItems": 200,
+      "type": "array"
+    }
+  },
+  "required": [
+    "path",
+    "repository",
+    "branch",
+    "main",
+    "missing",
+    "managed",
+    "threads",
+    "dirtyCount",
+    "aheadCount",
+    "projectId",
+    "sizeBytes",
+    "lastUsedAt",
+    "cleanup"
+  ],
+  "title": "WorktreeInventoryRow",
+  "type": "object"
+}

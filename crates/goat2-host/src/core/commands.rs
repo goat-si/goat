@@ -890,7 +890,10 @@ async fn handle_merge_back_inner(
     }
     // A status lookup is a read: its key is reserved with its arguments like the files reads (another
     // command or other arguments under it conflict), and each identical use asks again (review P1).
-    if matches!(frame, Command::GetThreadWorkspaceStatus { .. }) {
+    if matches!(
+        frame,
+        Command::GetThreadWorkspaceStatus { .. } | Command::ListWorktrees { .. }
+    ) {
         crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;
         return Err(command_error(
             Reason::NotAvailable,
@@ -1807,6 +1810,8 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::CreateAttachmentUploadUrl { .. }
         | Command::CreatePhoneInvite { .. }
         | Command::GetThreadWorkspaceStatus { .. }
+        | Command::ListWorktrees { .. }
+        | Command::RemoveWorktree { .. }
         | Command::RemovePhones { .. }
         | Command::RespondWorktreeCleanupPreview { .. }
         | Command::RestoreThreadWorkspace { .. }
@@ -2273,6 +2278,8 @@ async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -
         Command::RunStorageCleanup { .. }
         | Command::RespondWorktreeCleanupPreview { .. }
         | Command::GetThreadWorkspaceStatus { .. }
+        | Command::ListWorktrees { .. }
+        | Command::RemoveWorktree { .. }
         | Command::RestoreThreadWorkspace { .. } => Err(Refused::passing(
             Reason::NotAvailable,
             "storage cleanup is not available on this host yet",
@@ -4396,6 +4403,42 @@ fn handoff_take_over(
 mod dedupe_tests {
 
     use super::*;
+
+    #[tokio::test]
+    async fn inventory_read_reserves_without_caching_a_reply() {
+        use crate::api::WsHost;
+        use crate::core::HostOptions;
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::stall::StallRecorder;
+        use crate::store::LaneAStore;
+        use std::sync::Arc;
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into()),
+            Arc::new(store),
+            Arc::new(FakeEngine::new(FakeScript::default())),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        let frame: Command = serde_json::from_value(serde_json::json!({
+            "type":"list_worktrees", "reqId":"r", "clientRequestId":"inventory-key"
+        }))
+        .unwrap();
+        assert!(host.command(frame).await.is_err());
+        let entry = host
+            .inner
+            .dedupe
+            .lock()
+            .unwrap()
+            .get("inventory-key")
+            .unwrap();
+        assert!(entry.rerun);
+        assert!(
+            entry.reply.is_ok(),
+            "reads must not retain the refusal as a cached reply"
+        );
+    }
 
     /// C5-36 review P1: a start recovered from the log after a restart matches a resend only when
     /// its attachments are the same too.

@@ -1,0 +1,15 @@
+{
+  "path": "/other",
+  "repository": "/repo",
+  "branch": null,
+  "main": false,
+  "missing": true,
+  "managed": false,
+  "threads": [],
+  "dirtyCount": null,
+  "aheadCount": null,
+  "projectId": null,
+  "sizeBytes": null,
+  "lastUsedAt": null,
+  "cleanup": null
+}

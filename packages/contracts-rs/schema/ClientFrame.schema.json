@@ -2238,6 +2238,104 @@
     },
     {
       "additionalProperties": false,
+      "description": "Inventory is a read: identical requests rescan. Repo is an absolute path; absent scans all\nregistered projects. An unknown or unregistered repo is invalid_request. Repo is capped at\n4096 UTF-16 units; overlong paths are refused with a fixed invalid_request error.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "repo": {
+          "maxLength": 4096,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "list_worktrees",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Refusals: busy and in_use (conflict); main_checkout, project_folder and unsaved_work\n(failed_precondition); not_a_worktree and thread_not_found (not_found). Force overrides\nunsaved_work. Changed contents kept in trash are returned in recoverablePath. Path is capped\nat 4096 UTF-16 units; overlong paths are refused with a fixed invalid_request error.",
+      "oneOf": [
+        {
+          "not": {
+            "required": [
+              "threadId"
+            ]
+          },
+          "required": [
+            "path"
+          ]
+        },
+        {
+          "not": {
+            "required": [
+              "path"
+            ]
+          },
+          "required": [
+            "threadId"
+          ]
+        }
+      ],
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "deleteBranch": {
+          "type": "boolean"
+        },
+        "deleteUnsavedBranch": {
+          "type": "boolean"
+        },
+        "force": {
+          "type": "boolean"
+        },
+        "path": {
+          "maxLength": 4096,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "remove_worktree",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
       "description": "A read: the same key asks again, without replay.",
       "properties": {
         "clientRequestId": {

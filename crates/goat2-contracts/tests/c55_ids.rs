@@ -117,6 +117,14 @@ fn client_ids_are_nonempty_and_bounded_in_utf16() {
             vec!["reqId", "clientRequestId"],
         ),
         (
+            json!({"type":"list_worktrees","reqId":"r","clientRequestId":"c"}),
+            vec!["reqId", "clientRequestId"],
+        ),
+        (
+            json!({"type":"remove_worktree","reqId":"r","clientRequestId":"c","path":"/repo/wt"}),
+            vec!["reqId", "clientRequestId"],
+        ),
+        (
             json!({"type":"restore_thread_workspace","reqId":"r","clientRequestId":"c","threadId":"t","mode":"restore"}),
             vec!["reqId", "clientRequestId"],
         ),

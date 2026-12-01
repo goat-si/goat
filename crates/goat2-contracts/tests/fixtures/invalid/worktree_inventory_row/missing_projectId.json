@@ -1,0 +1,25 @@
+{
+  "path": "/repo/wt",
+  "repository": "/repo",
+  "branch": "topic",
+  "main": false,
+  "missing": false,
+  "managed": true,
+  "threads": [
+    {
+      "threadId": "t-1",
+      "title": "Fix",
+      "status": "running",
+      "archived": false,
+      "busy": true
+    }
+  ],
+  "dirtyCount": 1,
+  "aheadCount": 2,
+  "sizeBytes": 1024,
+  "lastUsedAt": "2026-11-30T00:00:00Z",
+  "cleanup": {
+    "planned": false,
+    "reason": "In use"
+  }
+}

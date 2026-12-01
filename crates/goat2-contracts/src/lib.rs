@@ -61,6 +61,7 @@ pub mod vcs;
 pub mod vcs_refs;
 pub mod workspace;
 pub mod workspace_files;
+pub mod worktree_inventory;
 pub mod worktrees_directory;
 
 pub use attachment_upload::{
@@ -113,4 +114,5 @@ pub use vcs::*;
 pub use vcs_refs::*;
 pub use workspace::*;
 pub use workspace_files::*;
+pub use worktree_inventory::*;
 pub use worktrees_directory::*;

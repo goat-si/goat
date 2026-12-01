@@ -1,0 +1,12 @@
+{
+  "threadId": "t-1",
+  "worktreePath": "/repo/wt",
+  "branch": "topic",
+  "baseRef": "main",
+  "headSha": "nope",
+  "snapshotRef": "refs/goat/snapshot",
+  "snapshotSha": "def123",
+  "createdAt": "2026-11-30T00:00:00Z",
+  "reason": "cleanup",
+  "restoredAt": null
+}

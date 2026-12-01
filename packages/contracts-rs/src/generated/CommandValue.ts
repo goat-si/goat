@@ -34,12 +34,14 @@ import type { WorkspaceFile } from "./WorkspaceFile.ts";
 import type { WorkspaceFileWritten } from "./WorkspaceFileWritten.ts";
 import type { WorkspaceGitStatusList } from "./WorkspaceGitStatusList.ts";
 import type { WorkspaceListing } from "./WorkspaceListing.ts";
+import type { WorktreeInventory } from "./WorktreeInventory.ts";
 import type { WorktreeMcpHandoffResult } from "./WorktreeMcpHandoffResult.ts";
+import type { WorktreeRemoval } from "./WorktreeRemoval.ts";
 
 /**
  * `command_result.value`: ids the command created or touched.
  */
-export type CommandValue = { storageCleanupReport?: StorageCleanupReport, threadWorkspaceStatus?: ThreadWorkspaceStatus, threadWorkspaceRestore?: ThreadWorkspaceRestoreResult,
+export type CommandValue = { worktreeInventory?: WorktreeInventory, worktreeRemoval?: WorktreeRemoval, storageCleanupReport?: StorageCleanupReport, threadWorkspaceStatus?: ThreadWorkspaceStatus, threadWorkspaceRestore?: ThreadWorkspaceRestoreResult,
 /**
  * Result of handoff_worktree.
  */

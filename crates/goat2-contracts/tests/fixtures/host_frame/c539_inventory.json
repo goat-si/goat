@@ -1,0 +1,67 @@
+{
+  "type": "command_result",
+  "reqId": "r",
+  "ok": true,
+  "value": {
+    "worktreeInventory": {
+      "worktrees": [
+        {
+          "path": "/repo/wt",
+          "repository": "/repo",
+          "branch": "topic",
+          "main": false,
+          "missing": false,
+          "managed": true,
+          "threads": [
+            {
+              "threadId": "t-1",
+              "title": "Fix",
+              "status": "running",
+              "archived": false,
+              "busy": true
+            }
+          ],
+          "dirtyCount": 1,
+          "aheadCount": 2,
+          "projectId": "p-1",
+          "sizeBytes": 1024,
+          "lastUsedAt": "2026-11-30T00:00:00Z",
+          "cleanup": {
+            "planned": false,
+            "reason": "In use"
+          }
+        },
+        {
+          "path": "/other",
+          "repository": "/repo",
+          "branch": null,
+          "main": false,
+          "missing": true,
+          "managed": false,
+          "threads": [],
+          "dirtyCount": null,
+          "aheadCount": null,
+          "projectId": null,
+          "sizeBytes": null,
+          "lastUsedAt": null,
+          "cleanup": null
+        }
+      ],
+      "snapshots": [
+        {
+          "threadId": "t-1",
+          "worktreePath": "/repo/wt",
+          "branch": "topic",
+          "baseRef": "main",
+          "headSha": "abc123",
+          "snapshotRef": "refs/goat/snapshot",
+          "snapshotSha": "def123",
+          "createdAt": "2026-11-30T00:00:00Z",
+          "reason": "cleanup",
+          "restoredAt": null
+        }
+      ],
+      "truncated": false
+    }
+  }
+}

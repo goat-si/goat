@@ -1,0 +1,65 @@
+{
+  "$defs": {
+    "InventoryTitle": {
+      "maxLength": 256,
+      "minLength": 1,
+      "pattern": "^\\S(?:[\\s\\S]*\\S)?$",
+      "type": "string"
+    },
+    "McpThreadStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "idle",
+            "preparing",
+            "queued",
+            "starting",
+            "running",
+            "waiting",
+            "completed",
+            "interrupted",
+            "failed",
+            "cancelled",
+            "rolled_back"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "archived": {
+      "type": "boolean"
+    },
+    "busy": {
+      "type": "boolean"
+    },
+    "status": {
+      "$ref": "#/$defs/McpThreadStatus",
+      "maxLength": 256,
+      "minLength": 1
+    },
+    "threadId": {
+      "maxLength": 256,
+      "minLength": 1,
+      "type": "string"
+    },
+    "title": {
+      "$ref": "#/$defs/InventoryTitle",
+      "description": "The host trims the title and cuts a longer title to 256 UTF-16 units with an ellipsis."
+    }
+  },
+  "required": [
+    "threadId",
+    "title",
+    "status",
+    "archived",
+    "busy"
+  ],
+  "title": "WorktreeInventoryThread",
+  "type": "object"
+}

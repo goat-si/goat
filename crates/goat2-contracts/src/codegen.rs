@@ -28,7 +28,13 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 124] = [
+pub const ROOTS: [&str; 130] = [
+    "WorktreeInventory",
+    "WorktreeInventoryRow",
+    "WorktreeInventoryThread",
+    "WorktreeInventoryCleanup",
+    "WorktreeSnapshotRow",
+    "WorktreeRemoval",
     "MeshCache",
     "StorageCleanupSettings",
     "StorageCleanupReport",
@@ -226,6 +232,12 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<ThreadWorkspaceRestoreResult>(&cfg)?;
         export::<WorktreeCleanupPreview>(&cfg)?;
         export::<WorktreeSnapshot>(&cfg)?;
+        export::<WorktreeInventory>(&cfg)?;
+        export::<WorktreeInventoryRow>(&cfg)?;
+        export::<WorktreeInventoryThread>(&cfg)?;
+        export::<WorktreeInventoryCleanup>(&cfg)?;
+        export::<WorktreeSnapshotRow>(&cfg)?;
+        export::<WorktreeRemoval>(&cfg)?;
         export::<ThreadWorkspaceRestoreFailure>(&cfg)?;
         export::<WorktreeCleanup>(&cfg)?;
         export::<WorktreeCleanupRules>(&cfg)?;
@@ -396,6 +408,7 @@ pub fn render_limits() -> String {
         CARD_FILE_FORMAT_VERSION,
         CARD_FILE_PENDING_HANDOFF_VERSION,
         HOST_FRAME_MAX_BYTES,
+        WORKTREE_INVENTORY_MAX_BYTES,
         MAX_SAFE_WIRE_INTEGER,
         CARD_TITLE_MAX_CHARS,
         NEEDS_YOU_SUMMARY_MAX_CHARS,
@@ -562,6 +575,12 @@ pub fn render_json_schemas() -> Files {
     schema_file::<ThreadWorkspaceRestoreResult>(&mut files, "ThreadWorkspaceRestoreResult");
     schema_file::<WorktreeCleanupPreview>(&mut files, "WorktreeCleanupPreview");
     schema_file::<WorktreeSnapshot>(&mut files, "WorktreeSnapshot");
+    schema_file::<WorktreeInventory>(&mut files, "WorktreeInventory");
+    schema_file::<WorktreeInventoryRow>(&mut files, "WorktreeInventoryRow");
+    schema_file::<WorktreeInventoryThread>(&mut files, "WorktreeInventoryThread");
+    schema_file::<WorktreeInventoryCleanup>(&mut files, "WorktreeInventoryCleanup");
+    schema_file::<WorktreeSnapshotRow>(&mut files, "WorktreeSnapshotRow");
+    schema_file::<WorktreeRemoval>(&mut files, "WorktreeRemoval");
     schema_file::<ThreadWorkspaceRestoreFailure>(&mut files, "ThreadWorkspaceRestoreFailure");
     schema_file::<WorktreeCleanup>(&mut files, "WorktreeCleanup");
     schema_file::<WorktreeCleanupRules>(&mut files, "WorktreeCleanupRules");
@@ -722,6 +741,12 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "thread_workspace_restore_result",
         "worktree_cleanup_preview",
         "worktree_snapshot",
+        "worktree_inventory",
+        "worktree_inventory_row",
+        "worktree_inventory_thread",
+        "worktree_inventory_cleanup",
+        "worktree_snapshot_row",
+        "worktree_removal",
         "thread_workspace_restore_failure",
         "worktree_cleanup",
         "worktree_cleanup_rules",

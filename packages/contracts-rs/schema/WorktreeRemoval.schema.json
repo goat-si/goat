@@ -1,0 +1,52 @@
+{
+  "$defs": {
+    "InventoryNote": {
+      "maxLength": 1024,
+      "minLength": 0,
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "branch": {
+      "maxLength": 1024,
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "branchDeleted": {
+      "type": "boolean"
+    },
+    "notes": {
+      "items": {
+        "$ref": "#/$defs/InventoryNote"
+      },
+      "maxItems": 50,
+      "type": "array"
+    },
+    "recoverablePath": {
+      "maxLength": 4096,
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "removed": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "removed",
+    "branch",
+    "branchDeleted",
+    "notes",
+    "recoverablePath"
+  ],
+  "title": "WorktreeRemoval",
+  "type": "object"
+}

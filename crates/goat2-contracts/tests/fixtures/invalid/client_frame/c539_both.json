@@ -1,0 +1,7 @@
+{
+  "type": "remove_worktree",
+  "reqId": "r",
+  "clientRequestId": "k",
+  "path": "/a",
+  "threadId": "t"
+}

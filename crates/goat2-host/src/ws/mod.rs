@@ -594,6 +594,31 @@ fn error(
 /// The bad_frame message for a frame that failed to parse or decode. serde's own text can quote
 /// the offending input (`invalid type: string "..."`), and a frame can carry secrets (credentials in
 /// provider_auth_respond, message text), so the reply names only the position or the frame type.
+// Only classify a path length error as a command refusal if the rest of the frame decodes. This
+// preserves the normal bad_frame path for malformed requests and never includes the input in reply.
+fn overlong_worktree_path(value: &Value) -> Option<String> {
+    let key = match value.get("type")?.as_str()? {
+        "list_worktrees" => "repo",
+        "remove_worktree" => "path",
+        _ => return None,
+    };
+    let raw = value.get(key)?.as_str()?;
+    let path = goat2_contracts::ProjectText::parse(raw).ok()?;
+    if path.as_str().encode_utf16().count() <= 4096 {
+        return None;
+    }
+    let mut checked = value.clone();
+    checked[key] = Value::String("/worktree".into());
+    let frame: ClientFrame = serde_json::from_value(checked).ok()?;
+    if !matches!(
+        frame,
+        ClientFrame::ListWorktrees { .. } | ClientFrame::RemoveWorktree { .. }
+    ) {
+        return None;
+    }
+    value.get("reqId")?.as_str().map(str::to_owned)
+}
+
 fn bad_frame_message(value: Option<&Value>, parse: Option<&serde_json::Error>) -> String {
     if let Some(e) = parse {
         return format!(
@@ -659,7 +684,14 @@ async fn connection(socket: WebSocket, app: App) {
                         // first, then version), never through the command path or its cache.
                         if value.get("type").and_then(Value::as_str) == Some("desktop_screen_attach") { relay_attach(&app, &tx, &value, &mut relay_seq); continue; }
                         let req_id = value.get("reqId").and_then(Value::as_str).map(str::to_owned);
-                        let frame: ClientFrame = match serde_json::from_value(value.clone()) { Ok(f) => f, Err(_) => { error(&tx,None,None,"bad_frame",bad_frame_message(Some(&value),None)); continue; } };
+                        let frame: ClientFrame = match serde_json::from_value(value.clone()) { Ok(f) => f, Err(_) => {
+                            if let Some(req_id) = overlong_worktree_path(&value) {
+                                send(&tx, HostFrame::command_err(req_id, crate::api::command_error(crate::api::Reason::InvalidRequest, "worktree path is too long")));
+                            } else {
+                                error(&tx,None,None,"bad_frame",bad_frame_message(Some(&value),None));
+                            }
+                            continue;
+                        } };
                         // Terminal frames (lane P3-T) and workspace frames (lane P3-F) are served by their
                         // modules, outside the command lock.
                         let frame = { let mut spawn_sub = |sub_id: String, handle: JoinHandle<()>, live: Option<Arc<AtomicBool>>| { subs.insert(sub_id,Sub::new(handle,None,live)); };

@@ -1,0 +1,6 @@
+{
+  "type": "remove_worktree",
+  "reqId": "r",
+  "clientRequestId": "k",
+  "path": "/repo/wt"
+}

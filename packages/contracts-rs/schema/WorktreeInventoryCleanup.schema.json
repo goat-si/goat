@@ -1,0 +1,26 @@
+{
+  "$defs": {
+    "InventoryReason": {
+      "maxLength": 512,
+      "minLength": 1,
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "planned": {
+      "description": "True when the next automatic run will remove this worktree.",
+      "type": "boolean"
+    },
+    "reason": {
+      "$ref": "#/$defs/InventoryReason",
+      "description": "The cleanup preview's kept or removed reason."
+    }
+  },
+  "required": [
+    "planned",
+    "reason"
+  ],
+  "title": "WorktreeInventoryCleanup",
+  "type": "object"
+}
