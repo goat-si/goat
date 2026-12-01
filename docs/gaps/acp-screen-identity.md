@@ -1,6 +1,6 @@
 # ACP screen approval identity
 
-**Closed (P2-B, 2026-12-01).** Every approval the ACP driver raises now carries its target tool
+**Closed (P2-B, 2026-12-01).** Merged as goat2 `b11e692a69b` and fix-forward `82cd6595c29`. Live discovery proven at 13:12: in GOAT 2 (Dev) `d8077e1` an Antigravity thread discovered and called `goat_screen_run` and its cell completed (value 2). That thread ran in full access, so no approval card appeared; the approval-card identity check in a non-full-access thread is pending with the owner. Every approval the ACP driver raises now carries its target tool
 (server, tool name, call id) or is refused (`crates/goat2-engine-acp/src/approval_identity.rs`). The
 driver compares three sources for the call id: the permission request's `toolCall`, its own record of
 the call's raw `tool_call` / `tool_call_update` updates (taken before a flavor rewrites them) and the
