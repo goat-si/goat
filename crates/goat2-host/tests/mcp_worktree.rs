@@ -1,11 +1,11 @@
 use goat2_contracts::{
-    EngineConfig, FollowUpMode, LogEvent, ProjectId, ProjectText, RunId, ThreadChanged,
-    ThreadCreated, ThreadId, ThreadKind, ThreadWorkspace,
+    EngineConfig, FollowUpMode, ItemId, LogEvent, ParentRef, ProjectId, ProjectText, RunId,
+    ThreadChanged, ThreadCreated, ThreadId, ThreadKind, ThreadWorkspace,
 };
 use goat2_host::{
     api::{
         Caller, McpHost, SurfaceResult, WorktreeCleanupArgs, WorktreeInventoryArgs,
-        WorktreeRemoveArgs, WsHost,
+        WorktreeListArgs, WorktreeRemoveArgs, WsHost,
     },
     core::{Host, HostOptions},
     engine::fake::{FakeCall, FakeEngine, FakeScript},
@@ -33,6 +33,396 @@ fn value(result: SurfaceResult) -> Value {
         SurfaceResult::Ok { value, .. } => value,
         other => panic!("expected success: {other:?}"),
     }
+}
+
+fn repo(dir: &Path, branches: &[&str]) {
+    std::fs::create_dir_all(dir).unwrap();
+    git(dir, &["init", "-q", "-b", "main"]);
+    git(dir, &["config", "user.email", "test@example.invalid"]);
+    git(dir, &["config", "user.name", "Test"]);
+    std::fs::write(dir.join("file"), "initial").unwrap();
+    git(dir, &["add", "file"]);
+    git(dir, &["commit", "-qm", "initial"]);
+    for branch in branches {
+        git(dir, &["branch", branch]);
+    }
+}
+
+/// worktree.list reads only the caller's own thread or one of its children (review P1 on
+/// da5dfca1): another thread, here in another project, is refused before its card's project or
+/// worktree is read and before git runs, so none of that project's refs or paths come back.
+#[tokio::test]
+async fn worktree_list_reads_only_own_thread_and_own_children() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let data = base.join("data");
+    let mine = base.join("mine");
+    let theirs = base.join("theirs");
+    repo(&mine, &["alpha", "beta", "feature-one", "feature-two"]);
+    repo(&theirs, &["secret-branch"]);
+    let secret_tree = base.join("secret tree");
+    git(
+        &theirs,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            secret_tree.to_str().unwrap(),
+            "secret-branch",
+        ],
+    );
+    let projects = Projects::open(ProjectsOptions::for_data_dir(&data)).unwrap();
+    for (id, root) in [("mine", &mine), ("theirs", &theirs)] {
+        projects
+            .create(ProjectCreate {
+                project_id: ProjectId::new(id),
+                title: ProjectText::parse(id).unwrap(),
+                workspace_root: root.display().to_string(),
+                create_workspace_root_if_missing: false,
+                scripts: None,
+                key: None,
+            })
+            .unwrap();
+    }
+    drop(projects);
+    let (store, _) = LaneAStore::open(&data).unwrap();
+    let engine: EngineConfig = serde_json::from_value(json!({"providerInstanceId":"codex", "modelSelection":{"instanceId":"codex","model":"test"}, "runtimeMode":"full-access", "cwd":"/"})).unwrap();
+    let create = |id: &str, project: &str, parent: Option<&str>| {
+        store
+            .create(
+                &ThreadId::from(id),
+                ThreadCreated {
+                    kind: ThreadKind::Worker,
+                    title: id.into(),
+                    project_id: Some(ProjectId::new(project)),
+                    bot_id: None,
+                    parent: parent.map(|p| ParentRef {
+                        thread_id: ThreadId::from(p),
+                        by_item_id: ItemId::new("spawn"),
+                    }),
+                    side_chat_of: None,
+                    forked_from: None,
+                    engine_ref: None,
+                    workspace: None,
+                    client_request_id: None,
+                    request_hash: None,
+                    engine: engine.clone(),
+                    follow_up_mode: FollowUpMode::Steer,
+                },
+            )
+            .unwrap();
+    };
+    create("caller", "mine", None);
+    create("child", "mine", Some("caller"));
+    create("stranger", "theirs", None);
+    let secret: ThreadWorkspace = serde_json::from_value(json!({"mode":"worktree", "root":theirs, "worktreePath":secret_tree, "branch":"secret-branch", "baseRef":null, "managed":true, "preparation":null})).unwrap();
+    store
+        .append(
+            &ThreadId::from("stranger"),
+            vec![LogEvent::ThreadChanged(Box::new(ThreadChanged {
+                workspace: Some(Some(secret)),
+                ..Default::default()
+            }))],
+        )
+        .unwrap();
+    let host = Host::open(
+        HostOptions::new(data.clone(), 1, "token".into(), mine.display().to_string()),
+        Arc::new(store),
+        Arc::new(FakeEngine::new(FakeScript::default())),
+        StallRecorder::open(&data).unwrap(),
+    )
+    .unwrap();
+    let caller = Caller {
+        process_generation: 1,
+        thread_id: ThreadId::from("caller"),
+        run_id: RunId::from("run"),
+        kind: ThreadKind::Worker,
+    };
+    let list = |args: Value| {
+        let args: WorktreeListArgs = serde_json::from_value(args).unwrap();
+        let host = &host;
+        let caller = &caller;
+        async move { serde_json::to_value(host.worktree_list(caller, args).await).unwrap() }
+    };
+    let names = |result: &Value| -> Vec<String> {
+        result["value"]["refs"]
+            .as_array()
+            .unwrap_or_else(|| panic!("expected refs: {result}"))
+            .iter()
+            .map(|r| r["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    // Another project's thread: refused, and the answer carries no refs or paths of it.
+    let refused = list(json!({"threadId":"stranger"})).await;
+    assert_eq!(refused["status"], "error", "{refused}");
+    assert_eq!(refused["error"]["reason"], "not_your_child", "{refused}");
+    assert!(refused.get("value").is_none(), "{refused}");
+    let text = refused.to_string();
+    assert!(
+        !text.contains("secret") && !text.contains(theirs.to_str().unwrap()),
+        "{refused}"
+    );
+    let missing = list(json!({"threadId":"nobody"})).await;
+    assert_eq!(missing["error"]["reason"], "thread_not_found", "{missing}");
+
+    // The caller's own thread and its own child are listed.
+    let own = list(json!({})).await;
+    assert!(names(&own).contains(&"alpha".to_owned()), "{own}");
+    let child = list(json!({"threadId":"child"})).await;
+    assert_eq!(names(&child), names(&own), "{child}");
+    let explicit_own = list(json!({"threadId":"caller"})).await;
+    assert_eq!(names(&explicit_own), names(&own));
+
+    // The query filters through the handler.
+    let filtered = list(json!({"threadId":"child", "query":"feature"})).await;
+    assert_eq!(
+        names(&filtered),
+        ["feature-one", "feature-two"],
+        "{filtered}"
+    );
+    assert_eq!(filtered["value"]["totalCount"], 2);
+
+    // A short page answers a cursor to the next one, and that cursor continues the list.
+    let total = names(&own).len();
+    assert_eq!(total, 5, "{own}");
+    let first = list(json!({"limit":2})).await;
+    assert_eq!(names(&first).len(), 2, "{first}");
+    assert_eq!(first["value"]["nextCursor"], 2, "{first}");
+    assert_eq!(first["value"]["totalCount"], 5);
+    let second = list(json!({"limit":2, "cursor":2})).await;
+    assert_eq!(second["value"]["nextCursor"], 4, "{second}");
+    let last = list(json!({"limit":2, "cursor":4})).await;
+    assert_eq!(last["value"]["nextCursor"], Value::Null, "{last}");
+    let paged: Vec<String> = [first, second, last].iter().flat_map(names).collect();
+    assert_eq!(paged, names(&own));
+}
+
+/// worktree.inventory and the worktree.cleanup preview list only worktrees of the caller's
+/// projects: its own thread's project and its own direct children's projects. Another project's
+/// repository given as repo is refused; a caller with no project sees nothing.
+#[tokio::test]
+async fn inventory_and_cleanup_preview_show_only_the_callers_projects() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let data = base.join("data");
+    let a = base.join("repo-a");
+    let b = base.join("repo-b");
+    repo(&a, &["a-branch"]);
+    repo(&b, &["b-branch"]);
+    let a_tree = base.join("a-tree");
+    let b_tree = base.join("b-tree");
+    git(
+        &a,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            a_tree.to_str().unwrap(),
+            "a-branch",
+        ],
+    );
+    git(
+        &b,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            b_tree.to_str().unwrap(),
+            "b-branch",
+        ],
+    );
+    let projects = Projects::open(ProjectsOptions::for_data_dir(&data)).unwrap();
+    for (id, root) in [("a", &a), ("b", &b)] {
+        projects
+            .create(ProjectCreate {
+                project_id: ProjectId::new(id),
+                title: ProjectText::parse(id).unwrap(),
+                workspace_root: root.display().to_string(),
+                create_workspace_root_if_missing: false,
+                scripts: None,
+                key: None,
+            })
+            .unwrap();
+    }
+    drop(projects);
+    let (store, _) = LaneAStore::open(&data).unwrap();
+    let engine: EngineConfig = serde_json::from_value(json!({"providerInstanceId":"codex", "modelSelection":{"instanceId":"codex","model":"test"}, "runtimeMode":"full-access", "cwd":"/"})).unwrap();
+    let create = |id: &str, project: Option<&str>, parent: Option<&str>| {
+        store
+            .create(
+                &ThreadId::from(id),
+                ThreadCreated {
+                    kind: ThreadKind::Worker,
+                    title: id.into(),
+                    project_id: project.map(ProjectId::new),
+                    bot_id: None,
+                    parent: parent.map(|p| ParentRef {
+                        thread_id: ThreadId::from(p),
+                        by_item_id: ItemId::new("spawn"),
+                    }),
+                    side_chat_of: None,
+                    forked_from: None,
+                    engine_ref: None,
+                    workspace: None,
+                    client_request_id: None,
+                    request_hash: None,
+                    engine: engine.clone(),
+                    follow_up_mode: FollowUpMode::Steer,
+                },
+            )
+            .unwrap();
+    };
+    create("in-a", Some("a"), None);
+    create("parent", None, None);
+    create("child-in-b", Some("b"), Some("parent"));
+    create("loner", None, None);
+    // A foreign-project thread whose workspace sits inside A's checkout/worktree (e.g. a nested
+    // monorepo project) must never leak its thread id or title to Project A's caller in either
+    // worktree.inventory or worktree.cleanup preview.
+    let nested_ws: ThreadWorkspace = serde_json::from_value(json!({
+        "mode": "worktree",
+        "root": a,
+        "worktreePath": a_tree,
+        "branch": "a-branch",
+        "baseRef": null,
+        "managed": true,
+        "preparation": null
+    }))
+    .unwrap();
+    store
+        .create(
+            &ThreadId::from("stranger-nested"),
+            ThreadCreated {
+                kind: ThreadKind::Worker,
+                title: "Confidential client X deal".into(),
+                project_id: Some(ProjectId::new("b")),
+                bot_id: None,
+                parent: None,
+                side_chat_of: None,
+                forked_from: None,
+                engine_ref: None,
+                workspace: Some(nested_ws),
+                client_request_id: None,
+                request_hash: None,
+                engine: engine.clone(),
+                follow_up_mode: FollowUpMode::Steer,
+            },
+        )
+        .unwrap();
+    let host = Host::open(
+        HostOptions::new(data.clone(), 1, "token".into(), a.display().to_string()),
+        Arc::new(store),
+        Arc::new(FakeEngine::new(FakeScript::default())),
+        StallRecorder::open(&data).unwrap(),
+    )
+    .unwrap();
+    let caller = |id: &str| Caller {
+        process_generation: 1,
+        thread_id: ThreadId::from(id),
+        run_id: RunId::from("run"),
+        kind: ThreadKind::Worker,
+    };
+    let inventory = |id: &'static str, repo: Option<&Path>| {
+        let args = WorktreeInventoryArgs {
+            repo: repo.map(|r| r.display().to_string()),
+        };
+        let host = &host;
+        let caller = caller(id);
+        async move { serde_json::to_value(host.worktree_inventory(&caller, args).await).unwrap() }
+    };
+    let preview = |id: &'static str, repo: Option<&Path>| {
+        let args = WorktreeCleanupArgs {
+            repo: repo.map(|r| r.display().to_string()),
+            dry_run: true,
+            client_request_id: format!("sweep-{id}"),
+        };
+        let host = &host;
+        let caller = caller(id);
+        async move { serde_json::to_value(host.worktree_cleanup(&caller, args).await).unwrap() }
+    };
+    let inventory_paths = |result: &Value| -> Vec<String> {
+        result["value"]["worktrees"]
+            .as_array()
+            .unwrap_or_else(|| panic!("expected worktrees: {result}"))
+            .iter()
+            .map(|e| e["path"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let preview_paths = |result: &Value| -> Vec<String> {
+        ["removed", "kept"]
+            .iter()
+            .flat_map(|list| {
+                result["value"][list]
+                    .as_array()
+                    .unwrap_or_else(|| panic!("expected {list}: {result}"))
+                    .clone()
+            })
+            .map(|e| e["path"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let path = |p: &Path| p.to_str().unwrap().to_owned();
+
+    // A caller in project A sees A's worktrees and none of B's, in both tools, and never sees
+    // metadata of a foreign-project thread whose workspace sits inside A's tree.
+    let inv_a = inventory("in-a", None).await;
+    let inv_a_text = inv_a.to_string();
+    assert!(
+        !inv_a_text.contains("stranger-nested")
+            && !inv_a_text.contains("Confidential client X deal"),
+        "foreign thread metadata leaked in worktree.inventory: {inv_a}"
+    );
+    let seen = inventory_paths(&inv_a);
+    assert!(
+        seen.contains(&path(&a_tree)) && seen.contains(&path(&a)),
+        "{seen:?}"
+    );
+    assert!(
+        !seen.contains(&path(&b_tree)) && !seen.contains(&path(&b)),
+        "{seen:?}"
+    );
+    let prev_a = preview("in-a", None).await;
+    let prev_a_text = prev_a.to_string();
+    assert!(
+        !prev_a_text.contains("stranger-nested")
+            && !prev_a_text.contains("Confidential client X deal"),
+        "foreign thread metadata leaked in worktree.cleanup preview: {prev_a}"
+    );
+    let swept = preview_paths(&prev_a);
+    assert!(swept.contains(&path(&a_tree)), "{swept:?}");
+    assert!(!swept.contains(&path(&b_tree)), "{swept:?}");
+    // Its own repository by name still answers.
+    let own = inventory_paths(&inventory("in-a", Some(&a)).await);
+    assert!(own.contains(&path(&a_tree)), "{own:?}");
+
+    // B's repository, a folder inside B's worktree, or a `..` escape to a nonexistent path under
+    // B given as repo is refused in both tools before git runs.
+    let escaped_missing = a.join("../repo-b/nonexistent");
+    for repo in [b.as_path(), b_tree.as_path(), escaped_missing.as_path()] {
+        for refused in [
+            inventory("in-a", Some(repo)).await,
+            preview("in-a", Some(repo)).await,
+        ] {
+            assert_eq!(refused["status"], "error", "{refused}");
+            assert_eq!(refused["error"]["code"], "permission_denied", "{refused}");
+            assert_eq!(refused["error"]["reason"], "not_your_project", "{refused}");
+            assert!(!refused.to_string().contains(&path(&b_tree)), "{refused}");
+        }
+    }
+
+    // A direct child's project counts: the parent (no project itself) sees B only.
+    let parent = inventory_paths(&inventory("parent", None).await);
+    assert!(parent.contains(&path(&b_tree)), "{parent:?}");
+    assert!(!parent.contains(&path(&a_tree)), "{parent:?}");
+    // The child itself sees its own project B.
+    let child = inventory_paths(&inventory("child-in-b", None).await);
+    assert!(child.contains(&path(&b_tree)) && !child.contains(&path(&a_tree)));
+
+    // No project and no children: empty lists, and any repo is refused.
+    assert!(inventory_paths(&inventory("loner", None).await).is_empty());
+    assert!(preview_paths(&preview("loner", None).await).is_empty());
+    let refused = inventory("loner", Some(&a)).await;
+    assert_eq!(refused["error"]["reason"], "not_your_project", "{refused}");
 }
 
 #[tokio::test]
@@ -238,10 +628,41 @@ async fn inventory_and_preview_read_managed_worktrees_without_removing_them() {
     .unwrap();
     let caller = Caller {
         process_generation: 1,
-        thread_id: ThreadId::from("caller"),
+        thread_id: caller_id.clone(),
         run_id: RunId::from("run"),
         kind: ThreadKind::Worker,
     };
+    let refs = value(
+        host.worktree_list(
+            &caller,
+            WorktreeListArgs {
+                thread_id: None,
+                query: None,
+                cursor: None,
+                limit: None,
+                ref_kind: None,
+                include_matching_remote_refs: None,
+            },
+        )
+        .await,
+    );
+    let branches = refs["refs"].as_array().unwrap();
+    assert!(
+        branches
+            .iter()
+            .any(|r| r["name"] == "clean" && r["worktreePath"] == clean.to_str().unwrap())
+    );
+    // Listed from the caller's own worktree, so its branch is the current one.
+    assert!(branches.iter().any(|r| r["name"] == "busy"
+        && r["worktreePath"] == busy.to_str().unwrap()
+        && r["current"] == true));
+    assert!(
+        branches
+            .iter()
+            .any(|r| r["name"] == "spaced" && r["worktreePath"] == spaced.to_str().unwrap())
+    );
+    assert_eq!(refs["isRepo"], true);
+    assert_eq!(refs["nextCursor"], serde_json::Value::Null);
     let inventory = value(
         host.worktree_inventory(
             &caller,

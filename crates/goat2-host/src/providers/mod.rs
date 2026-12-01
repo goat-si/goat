@@ -46,6 +46,21 @@ pub const REFRESH_ANSWER_WITHIN: Duration = Duration::from_secs(10);
 /// from the instances file, never on the providers frame.
 const SECRETS_FILE: &str = "provider-secrets.json";
 
+/// Shortest provider secret (API key, password, sign-in value) a save accepts, in characters.
+/// provider.list redacts stored values as substrings only from this length on: shorter
+/// needles would corrupt ordinary text (a 3-letter PIN inside model names). Saves refuse
+/// shorter secrets, and provider.list masks a value already stored shorter than this by exact
+/// whole-field equality (core/mcp_ops.rs provider_list).
+pub(crate) const MIN_SECRET_CHARS: usize = 6;
+
+/// The refusal for a non-empty secret shorter than [MIN_SECRET_CHARS]. Names only, never values.
+fn short_secret(name: &str, value: &str) -> Option<String> {
+    let count = value.chars().count();
+    (count > 0 && count < MIN_SECRET_CHARS).then(|| {
+        format!("{name}: API keys shorter than {MIN_SECRET_CHARS} characters can't be saved")
+    })
+}
+
 pub(crate) mod settings;
 
 /// v1 `ProviderDriverKind` of registry agents: an instance names its agent with `acpAgentId`.
@@ -340,6 +355,13 @@ impl Providers {
         instance_id: &str,
         values: BTreeMap<String, String>,
     ) -> Result<(), String> {
+        // Checked before anything is written (see MIN_SECRET_CHARS).
+        if let Some(refusal) = values
+            .iter()
+            .find_map(|(name, value)| short_secret(name, value))
+        {
+            return Err(refusal);
+        }
         {
             let _writer = self.writer.lock().expect("provider settings writer");
             let (instances, secrets, version) = {
@@ -464,6 +486,21 @@ impl Providers {
     /// The latest published list (`None` before the first probes finished).
     pub fn current(&self) -> ProviderList {
         self.list.borrow().clone()
+    }
+
+    /// Every non-empty stored secret value, for provider.list's redaction. Values must remain in
+    /// memory and must never be logged or returned to clients. Values of at least
+    /// [MIN_SECRET_CHARS] are redacted as substrings; shorter ones (stored before saves refused
+    /// them) only by exact whole-field equality, since short needles corrupt normal text.
+    pub(crate) fn redaction_values(&self) -> Vec<String> {
+        let state = self.state.lock().expect("providers");
+        state
+            .secrets
+            .values()
+            .flat_map(|values| values.values())
+            .filter(|value| !value.is_empty())
+            .cloned()
+            .collect()
     }
 
     /// The capabilities an instance's driver reports (G16: a provider move needs both sides to
@@ -1233,6 +1270,16 @@ impl Providers {
                 next.driver
             )));
         }
+        // Short secrets are refused before anything is written (see MIN_SECRET_CHARS): secret
+        // config keys as apply_config stores them (trimmed); environment variables are checked
+        // after apply_environment below so reserved names still fail with their own error.
+        for (key, value) in &config.0 {
+            if settings::is_secret_config_key(&next.driver, key)
+                && let Some(refusal) = value.as_deref().and_then(|v| short_secret(key, v.trim()))
+            {
+                return Err(ProviderRefusal::Invalid(refusal));
+            }
+        }
         let _writer = self.writer.lock().expect("provider settings writer");
         let (instances, secrets, secrets_changed, full_config, version) = {
             let state = self.state.lock().expect("providers");
@@ -1330,6 +1377,16 @@ impl Providers {
                 .unwrap_or_default();
             let env_values = settings::apply_environment(&existing_env, environment)
                 .map_err(ProviderRefusal::Invalid)?;
+            // Fail closed when `sensitive` is omitted (`None`): every environment variable is
+            // persisted in provider-secrets.json unless explicitly marked `sensitive: Some(false)`.
+            for change in environment {
+                if change.sensitive != Some(false)
+                    && let Some(refusal) =
+                        (change.value.as_deref()).and_then(|v| short_secret(&change.name, v))
+                {
+                    return Err(ProviderRefusal::Invalid(refusal));
+                }
+            }
             next.environment = env_values.keys().cloned().collect();
             // Names a sign-in set stay marked while the instance still has them.
             next.sign_in_environment = signed_in_names
@@ -3870,6 +3927,138 @@ mod probe_full_usage_tests {
                 .and_then(|l| l.env.get("CLAUDE_CODE_AUTO_COMPACT_WINDOW"))
                 .is_none()
         );
+    }
+
+    /// Owner decision 2026-12-01: provider.list redacts stored secrets as substrings only from
+    /// MIN_SECRET_CHARS on, so a save refuses a shorter secret before anything is written.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn short_provider_secrets_are_refused_before_anything_is_written() {
+        let dir = crate::server::test_support::private_tempdir();
+        let path = dir.path().to_path_buf();
+        let opts = HostOptions {
+            memory_sample: Duration::from_secs(3600),
+            ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
+        };
+        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
+        let stall = crate::stall::StallRecorder::open(&path).unwrap();
+        let fake = Arc::new(crate::engine::fake::FakeEngine::new(
+            crate::engine::fake::FakeScript::default(),
+        ));
+        let mut factories: BTreeMap<String, Arc<dyn crate::engine::EngineFactory>> =
+            BTreeMap::new();
+        factories.insert("codex".into(), fake.clone());
+        factories.insert("opencode".into(), fake.clone());
+        let host = Host::open_with_factories(opts, Arc::new(store), factories, stall).unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        let providers = &host.inner.providers;
+        let secrets_path = path.join("provider-secrets.json");
+        let opencode = || ProviderInstance {
+            instance_id: "oc-short".into(),
+            driver: "opencode".into(),
+            enabled: true,
+            ..Default::default()
+        };
+        let password = |value: &str| {
+            goat2_contracts::ProviderConfigPatch(BTreeMap::from([(
+                settings::SERVER_PASSWORD.to_owned(),
+                Some(value.to_owned()),
+            )]))
+        };
+        let variable = |value: &str, sensitive: bool| goat2_contracts::ProviderEnvironmentPatch {
+            name: "OPENCODE_KEY".to_owned(),
+            value: Some(value.to_owned()),
+            sensitive: Some(sensitive),
+        };
+        let refused = |err: ProviderRefusal| match err {
+            ProviderRefusal::Invalid(m) => {
+                assert!(
+                    m.contains("shorter than 6 characters can't be saved"),
+                    "{m}"
+                );
+                assert!(
+                    !m.contains("12345") && !m.contains("abcde"),
+                    "value in message: {m}"
+                );
+            }
+            other => panic!("expected invalid: {other:?}"),
+        };
+
+        // A 5-character password (6 before the store's trim), a 5-character sensitive variable,
+        // and a 5-character variable omitting `sensitive` (defaults to secret) are all refused;
+        // nothing is saved.
+        refused(
+            providers
+                .set_instance(&host, opencode(), &password(" 12345 "), &[])
+                .unwrap_err(),
+        );
+        refused(
+            providers
+                .set_instance(
+                    &host,
+                    opencode(),
+                    &Default::default(),
+                    &[variable("abcde", true)],
+                )
+                .unwrap_err(),
+        );
+        refused(
+            providers
+                .set_instance(
+                    &host,
+                    opencode(),
+                    &Default::default(),
+                    &[goat2_contracts::ProviderEnvironmentPatch {
+                        name: "OPENCODE_KEY".to_owned(),
+                        value: Some("abcde".to_owned()),
+                        sensitive: None,
+                    }],
+                )
+                .unwrap_err(),
+        );
+        assert!(providers.instance("oc-short").is_none());
+        assert!(!secrets_path.exists(), "a refused save wrote secrets");
+
+        // Six characters save, and a short non-sensitive variable is not a secret.
+        providers
+            .set_instance(
+                &host,
+                opencode(),
+                &password("123456"),
+                &[variable("abcdef", true)],
+            )
+            .unwrap();
+        providers
+            .set_instance(
+                &host,
+                opencode(),
+                &Default::default(),
+                &[variable("1", false)],
+            )
+            .unwrap();
+        let saved = std::fs::read_to_string(&secrets_path).unwrap();
+        assert!(saved.contains("123456"), "6-character password not saved");
+
+        // A sign-in value is refused the same way and leaves the stored values as they were.
+        let err = providers
+            .store_sign_in_environment(
+                &host,
+                "oc-short",
+                BTreeMap::from([("SIGN_IN_KEY".into(), "abcde".into())]),
+            )
+            .unwrap_err();
+        assert!(
+            err.contains("shorter than 6 characters can't be saved"),
+            "{err}"
+        );
+        assert_eq!(std::fs::read_to_string(&secrets_path).unwrap(), saved);
+        providers
+            .store_sign_in_environment(
+                &host,
+                "oc-short",
+                BTreeMap::from([("SIGN_IN_KEY".into(), "abcdef".into())]),
+            )
+            .unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -23,6 +23,13 @@ pub use envelope::{ErrorCode, Handoff, NextCall, SurfaceError, SurfaceResult};
 
 use crate::store::ThreadStore;
 
+/// Provider capability listing arguments (v1 orchestratorMcpCapabilities.ts:12).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProviderListArgs {
+    pub search: Option<String>,
+}
+
 /// Arguments for a fork of the caller's thread or direct child.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -68,6 +75,18 @@ pub enum MergeBackSourcePoint {
     LatestStable,
     Run { run_id: RunId },
     Checkpoint { checkpoint_id: String },
+}
+
+/// Branch ref listing for a thread's project workspace.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorktreeListArgs {
+    pub thread_id: Option<ThreadId>,
+    pub query: Option<goat2_contracts::VcsListRefsQuery>,
+    pub cursor: Option<u32>,
+    pub limit: Option<u32>,
+    pub ref_kind: Option<goat2_contracts::VcsRefKind>,
+    pub include_matching_remote_refs: Option<bool>,
 }
 
 /// Local worktree inventory arguments.
@@ -1013,6 +1032,7 @@ pub trait McpHost: Send + Sync + 'static {
         args: &WorkspaceWriteArgs,
     ) -> Result<(), SurfaceError>;
     async fn workspace_write(&self, caller: &Caller, args: WorkspaceWriteArgs) -> SurfaceResult;
+    async fn worktree_list(&self, caller: &Caller, args: WorktreeListArgs) -> SurfaceResult;
     async fn worktree_inventory(
         &self,
         caller: &Caller,
@@ -1035,6 +1055,7 @@ pub trait McpHost: Send + Sync + 'static {
         caller: &Caller,
         args: goat2_contracts::ProjectListInput,
     ) -> SurfaceResult;
+    async fn provider_list(&self, caller: &Caller, args: ProviderListArgs) -> SurfaceResult;
     async fn project_read(
         &self,
         caller: &Caller,

@@ -4,6 +4,138 @@
     "hostRoutable": false,
     "annotations": {
       "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "effect": "read",
+    "path": "worktree.list",
+    "name": "goat_worktree_list",
+    "summary": "List branch refs and their associated checkout paths for a thread's workspace (omit threadId for this thread) using the app's ref inventory.",
+    "description": "Read branch refs and associated checkout paths for a thread's workspace; omit threadId for this thread. Detached worktrees without a branch are excluded. Use goat_worktree_inventory for every worktree and its threads or unsaved work.",
+    "guide": "This uses the app's ref inventory for the thread's worktree, or its project workspace when no worktree is bound.\n\nUse goat_worktree_inventory for every worktree with its threads and unsaved work, goat_worktree_status for this thread's binding, and goat_worktree_handoff to create a worktree for this thread.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "threadId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "query": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "cursor": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "refKind": {
+          "type": "string",
+          "enum": [
+            "all",
+            "local",
+            "remote"
+          ]
+        },
+        "includeMatchingRemoteRefs": {
+          "type": "boolean"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "isAtRepositoryRoot": {
+          "type": "boolean"
+        },
+        "refs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "isRemote": {
+                "type": "boolean"
+              },
+              "remoteName": {
+                "type": "string"
+              },
+              "upstreamRef": {
+                "type": "string"
+              },
+              "current": {
+                "type": "boolean"
+              },
+              "isDefault": {
+                "type": "boolean"
+              },
+              "worktreePath": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "name",
+              "current",
+              "isDefault",
+              "worktreePath"
+            ]
+          }
+        },
+        "isRepo": {
+          "type": "boolean"
+        },
+        "hasPrimaryRemote": {
+          "type": "boolean"
+        },
+        "nextCursor": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "totalCount": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "refs",
+        "isRepo",
+        "hasPrimaryRemote",
+        "nextCursor",
+        "totalCount"
+      ]
+    },
+    "examples": [
+      {
+        "title": "List refs for a thread",
+        "args": {
+          "threadId": "thread-1",
+          "query": "feature",
+          "cursor": 0,
+          "limit": 50,
+          "refKind": "local",
+          "includeMatchingRemoteRefs": false
+        }
+      }
+    ]
+  },
+  {
+    "requires": "either",
+    "hostRoutable": false,
+    "annotations": {
+      "idempotentHint": false,
       "openWorldHint": false
     },
     "effect": "read",

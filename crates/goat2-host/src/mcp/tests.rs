@@ -12,6 +12,7 @@ struct Fake {
     screen_calls: std::sync::Mutex<Vec<(api::Caller, goat2_contracts::ScreenRunRequest)>>,
     caller_calls: AtomicUsize,
     routes: std::sync::Mutex<Vec<&'static str>>,
+    provider_searches: std::sync::Mutex<Vec<Option<String>>>,
     remove_outcome: std::sync::atomic::AtomicUsize,
     merge_source: std::sync::Mutex<Option<ThreadId>>,
     /// queued_run.start calls that reached the host.
@@ -33,6 +34,15 @@ struct Fake {
 
 #[async_trait]
 impl McpHost for Fake {
+    async fn provider_list(&self, _: &api::Caller, args: api::ProviderListArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("provider.list");
+        self.provider_searches.lock().unwrap().push(args.search);
+        SurfaceResult::ok(json!({}))
+    }
+    async fn worktree_list(&self, _: &api::Caller, _: api::WorktreeListArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("worktree.list");
+        SurfaceResult::ok(json!({}))
+    }
     async fn worktree_inventory(
         &self,
         _: &api::Caller,
@@ -1240,6 +1250,7 @@ fn registry_examples_decode() {
                 }
                 "thread.start" => serde_json::from_value::<api::ThreadStartMcpInput>(a).map(|_| ()),
                 "thread.send" => serde_json::from_value::<api::ThreadSendArgs>(a).map(|_| ()),
+                "worktree.list" => serde_json::from_value::<api::WorktreeListArgs>(a).map(|_| ()),
                 "thread.send_attachments" => {
                     serde_json::from_value::<api::ThreadSendAttachmentsArgs>(a).map(|_| ())
                 }
@@ -1272,6 +1283,7 @@ fn registry_examples_decode() {
                 "project.list" => {
                     serde_json::from_value::<goat2_contracts::ProjectListInput>(a).map(|_| ())
                 }
+                "provider.list" => serde_json::from_value::<api::ProviderListArgs>(a).map(|_| ()),
                 "project.read" => {
                     serde_json::from_value::<goat2_contracts::ProjectReadInput>(a).map(|_| ())
                 }
@@ -1443,6 +1455,7 @@ fn registry_schema_fields_match_structs() {
                 fields::<api::ThreadStartMcpInput>(&full);
             }
             "thread.send" => fields::<api::ThreadSendArgs>(e),
+            "worktree.list" => fields::<api::WorktreeListArgs>(e),
             "thread.send_attachments" => fields::<api::ThreadSendAttachmentsArgs>(e),
             "attachment.prepare_upload" => fields::<api::AttachmentPrepareUploadArgs>(e),
             "attachment.pending_list" => fields::<api::AttachmentPendingListArgs>(e),
@@ -1455,6 +1468,7 @@ fn registry_schema_fields_match_structs() {
             "workspace.read" => fields::<api::WorkspaceReadArgs>(e),
             "workspace.search" => fields::<api::WorkspaceSearchArgs>(e),
             "project.list" => fields::<goat2_contracts::ProjectListInput>(e),
+            "provider.list" => fields::<api::ProviderListArgs>(e),
             "project.read" => fields::<goat2_contracts::ProjectReadInput>(e),
             "project.create" => {
                 let mut full = e.clone();
@@ -1608,6 +1622,7 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "decision.read"
                 | "decision.answer"
                 | "decision.escalate"
+                | "worktree.list"
                 | "worktree.inventory"
                 | "worktree.cleanup"
                 | "worktree.remove"
@@ -1615,6 +1630,7 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "workspace.read"
                 | "workspace.search"
                 | "project.list"
+                | "provider.list"
                 | "project.read"
                 | "project.create"
                 | "project.update"
@@ -2238,6 +2254,69 @@ async fn organize_denial_does_not_wait_for_inflight_key() {
 }
 
 #[tokio::test]
+async fn provider_list_validates_and_routes_all_spellings() {
+    let (url, host) = serve().await;
+    let e = entry("provider.list").unwrap();
+    assert_eq!(e["hostRoutable"], false);
+    let schema = jsonschema::validator_for(&e["inputSchema"]).unwrap();
+    for args in [
+        json!({"search":""}),
+        json!({"search":"a".repeat(201)}),
+        json!({"search":null}),
+        json!({"search":7}),
+        json!({"host":"remote"}),
+        json!({"other":true}),
+    ] {
+        assert!(!schema.is_valid(&args), "{args}");
+        let result = call(
+            &url,
+            "good",
+            "goat_call",
+            json!({"path":"provider.list", "args":args}),
+        )
+        .await;
+        assert_eq!(result["error"]["reason"], "invalid_params", "{result}");
+    }
+    for args in [json!({"search":"  "}), json!({"search":"😀".repeat(101)})] {
+        let result = call(
+            &url,
+            "good",
+            "goat_call",
+            json!({"path":"provider.list", "args":args}),
+        )
+        .await;
+        assert_eq!(result["error"]["reason"], "invalid_params", "{result}");
+    }
+    assert!(host.routes.lock().unwrap().is_empty());
+    for path in [
+        "provider.list",
+        "goat_provider_list",
+        "orchestrator_capabilities",
+    ] {
+        let result = call(
+            &url,
+            "good",
+            "goat_call",
+            json!({"path":path, "args":{"search":"  opus  "}}),
+        )
+        .await;
+        assert_eq!(result["status"], "ok", "{path}: {result}");
+    }
+    let result = call(
+        &url,
+        "good",
+        "goat_call",
+        json!({"path":"provider.list", "args":{"search":"a".repeat(200)}}),
+    )
+    .await;
+    assert_eq!(result["status"], "ok", "{result}");
+    let searches = host.provider_searches.lock().unwrap();
+    assert_eq!(searches.len(), 4);
+    assert!(searches[..3].iter().all(|s| s.as_deref() == Some("opus")));
+    assert_eq!(searches[3].as_deref(), Some("a".repeat(200).as_str()));
+}
+
+#[tokio::test]
 async fn workspace_search_bad_args_never_reach_host() {
     let (url, host) = serve().await;
     for args in [
@@ -2791,6 +2870,28 @@ async fn worktree_remove_validates_authorizes_and_replays() {
     assert_eq!(used, unused);
     assert_eq!(used["error"]["reason"], "not_allowed");
     assert_eq!(host.routes.lock().unwrap().as_slice(), &["worktree.remove"]);
+}
+
+#[tokio::test]
+async fn worktree_list_bad_args_never_reach_host() {
+    let (url, host) = serve().await;
+    for args in [
+        json!({"host":"remote"}),
+        json!({"unknown":true}),
+        json!({"limit":0}),
+        json!({"limit":201}),
+    ] {
+        let before = host.routes.lock().unwrap().len();
+        let result = call(
+            &url,
+            "good",
+            "goat_call",
+            json!({"path":"worktree.list", "args":args}),
+        )
+        .await;
+        assert_eq!(result["error"]["reason"], "invalid_params", "{result}");
+        assert_eq!(host.routes.lock().unwrap().len(), before);
+    }
 }
 
 /// C5-36 attachments over MCP: keys and targets are checked before the caller is resolved or the

@@ -649,6 +649,10 @@ async fn dispatch(
             host.workspace_read(caller, decode!(args, e, api::WorkspaceReadArgs))
                 .await
         }
+        "worktree.list" => {
+            host.worktree_list(caller, decode!(args, e, api::WorktreeListArgs))
+                .await
+        }
         "worktree.inventory" => {
             host.worktree_inventory(caller, decode!(args, e, api::WorktreeInventoryArgs))
                 .await
@@ -664,6 +668,11 @@ async fn dispatch(
         "project.list" => {
             host.project_list(caller, decode!(args, e, goat2_contracts::ProjectListInput))
                 .await
+        }
+        "provider.list" => {
+            let mut a = decode!(args, e, api::ProviderListArgs);
+            a.search = a.search.map(|s| s.trim().to_owned());
+            host.provider_list(caller, a).await
         }
         "project.read" => {
             host.project_read(caller, decode!(args, e, goat2_contracts::ProjectReadInput))
@@ -918,6 +927,9 @@ impl Service {
             "workspace.read" => {
                 serde_json::from_value::<api::WorkspaceReadArgs>(args.clone()).map(|_| ())
             }
+            "worktree.list" => {
+                serde_json::from_value::<api::WorktreeListArgs>(args.clone()).map(|_| ())
+            }
             "worktree.inventory" => {
                 serde_json::from_value::<api::WorktreeInventoryArgs>(args.clone()).map(|_| ())
             }
@@ -939,6 +951,9 @@ impl Service {
             "project.list" => {
                 serde_json::from_value::<goat2_contracts::ProjectListInput>(args.clone())
                     .map(|_| ())
+            }
+            "provider.list" => {
+                serde_json::from_value::<api::ProviderListArgs>(args.clone()).map(|_| ())
             }
             "project.read" => {
                 serde_json::from_value::<goat2_contracts::ProjectReadInput>(args.clone())
@@ -1006,6 +1021,16 @@ impl Service {
                 err.to_string()
             };
             return invalid(e, message);
+        }
+        if path == "provider.list"
+            && args.get("search").is_some_and(|search| {
+                search.as_str().is_none_or(|s| {
+                    let trimmed = s.trim();
+                    trimmed.is_empty() || trimmed.encode_utf16().count() > 200
+                })
+            })
+        {
+            return invalid(e, "Invalid provider search".into());
         }
         if path == "workspace.search" {
             let a: api::WorkspaceSearchArgs =
@@ -1182,6 +1207,14 @@ impl Service {
                     false,
                 );
             }
+        }
+        if path == "worktree.list"
+            && args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .is_some_and(|n| !(1..=200).contains(&n))
+        {
+            return invalid(e, "limit must be between 1 and 200".into());
         }
         if matches!(path, "worktree.inventory" | "worktree.cleanup")
             && args.get("repo").is_some_and(|value| {
