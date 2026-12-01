@@ -28,7 +28,7 @@ const text = (size: number, line: number, color: string, weight?: number): CSSPr
  * asks for the person (an update to run) is GOAT's needs-you blue (owner 2026-11-30).
  */
 const NEEDS_YOU = "var(--goat2-accent-blue, #0169CC)";
-const DOT = { online: "#34C759", off: "var(--goat2-disabled-icon, #BDBDBD)", update: NEEDS_YOU, waiting: "var(--goat2-disabled-icon, #BDBDBD)" } as const;
+const DOT = { online: "var(--goat2-fleet-online, #34C759)", off: "var(--goat2-disabled-icon, #BDBDBD)", update: NEEDS_YOU, waiting: "var(--goat2-disabled-icon, #BDBDBD)" } as const;
 
 function dotOf(view: Goat2FleetView, id: string, live: boolean): string {
   const state = view.records.get(id)?.status.state;
@@ -181,7 +181,7 @@ function GraphCard(props: { readonly view: Goat2FleetView; readonly selected: st
       <FleetGraph snapshot={view.snapshot} connections={view.connections} currentMachineId={view.currentMachineId}
         selectedMachineId={props.selected} onSelectMachine={props.onSelect} heat={view.heat} />
       <div style={{ alignItems: "center", backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)", boxShadow: "var(--goat2-border, #ECECEC) 0px 1px 0px inset", boxSizing: "border-box", display: "flex", flexWrap: "wrap", gap: 14, paddingBlock: 10, paddingInline: 16 }}>
-        {legend({ backgroundColor: "#2F80ED" }, "Running")}
+        {legend({ backgroundColor: "var(--goat2-fleet-running, #2F80ED)" }, "Running")}
         {/* Needs you is GOAT's needs-you blue in Fleet too (owner 2026-11-30); the board's orange is replaced. */}
         {legend({ backgroundColor: NEEDS_YOU }, "Needs you")}
         {legend({ boxShadow: "var(--goat2-faint, #8F8F8F) 0px 0px 0px 1.5px inset" }, "Reported")}

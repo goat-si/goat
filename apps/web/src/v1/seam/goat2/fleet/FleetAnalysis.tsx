@@ -22,9 +22,17 @@ const SANS = '"SF Pro", system-ui, sans-serif';
 const INK = "var(--goat2-ink, #0D0D0D)";
 const DIM = "var(--goat2-muted, #6B7780)";
 const RULE = "var(--goat2-analysis-rule, #E6EBEF)";
-const ACCENT = "#0A84D6";
+const ACCENT = "var(--goat2-fleet-accent, #0A84D6)";
+const ACCENT_TRANSPARENT = `rgb(from ${ACCENT} r g b / 0)`;
+const RUNNING = "var(--goat2-fleet-running, #2F80ED)";
+const OK = "var(--goat2-fleet-ok, #059669)";
 /** The board's tones per v1 heat tier (normal, warm, hot, burning). */
-const TIER: Record<FleetHeatTier, string> = { normal: ACCENT, warm: "#D97706", hot: "#EA580C", burning: "#DC2626" };
+const TIER: Record<FleetHeatTier, string> = {
+  normal: ACCENT,
+  warm: "var(--goat2-fleet-warm, #D97706)",
+  hot: "var(--goat2-fleet-hot, #EA580C)",
+  burning: "var(--goat2-danger-strong, #DC2626)",
+};
 const NEEDS_YOU = "var(--goat2-accent-blue, #0169CC)";
 
 const label = (size = 10): CSSProperties => ({ boxSizing: "border-box", color: DIM, fontFamily: MONO, fontSize: size, letterSpacing: "0.12em", lineHeight: "14px", whiteSpace: "pre" });
@@ -101,13 +109,13 @@ export function FleetAnalysis(props: { readonly view: Goat2FleetView; readonly l
         <div style={{ flexGrow: 1 }} />
         {props.tabs}
       </header>
-      <div aria-hidden style={{ backgroundImage: `linear-gradient(in oklab 90deg, ${ACCENT}00 0%, ${ACCENT} 50%, ${ACCENT}00 100%)`, flexShrink: 0, height: 1 }} />
+      <div aria-hidden style={{ backgroundImage: `linear-gradient(in oklab 90deg, ${ACCENT_TRANSPARENT} 0%, ${ACCENT} 50%, ${ACCENT_TRANSPARENT} 100%)`, flexShrink: 0, height: 1 }} />
       {props.alerts == null ? null : <div style={{ boxSizing: "border-box", flexShrink: 0, maxWidth: 760, paddingInline: 28, paddingTop: 14 }}>{props.alerts}</div>}
       <Bracket at="tl" /><Bracket at="tr" /><Bracket at="bl" /><Bracket at="br" />
       <div style={{ boxSizing: "border-box", display: "flex", flexGrow: 1, minHeight: 0 }}>
         <section aria-label="Threads" style={{ boxShadow: `${RULE} -1px 0px 0px inset`, boxSizing: "border-box", display: "flex", flexDirection: "column", flexShrink: 0, gap: 18, padding: 22, width: 300 }}>
           <div style={{ ...label(11), color: INK }}>THREADS</div>
-          <Stat dot="#2F80ED" name="RUNNING" value={view.runningKnown ? totals.running : "—"} line={`on ${totals.machines} ${totals.machines === 1 ? "machine" : "machines"}`} />
+          <Stat dot={RUNNING} name="RUNNING" value={view.runningKnown ? totals.running : "—"} line={`on ${totals.machines} ${totals.machines === 1 ? "machine" : "machines"}`} />
           {/* Unknown until the host sends need-you counts (R-C3): a dash, not a measured 0. */}
           <Stat dot={NEEDS_YOU} name="NEED YOU" value={view.attentionKnown ? totals.attention : "—"} />
         </section>
@@ -134,7 +142,7 @@ export function FleetAnalysis(props: { readonly view: Goat2FleetView; readonly l
                 <li key={row.key} data-fleet-host="" style={{ boxShadow: `${RULE} 0px -1px 0px inset`, display: "flex", flexDirection: "column", justifyContent: "center", height: 50, opacity: stale ? 0.55 : 1 }}>
                   <div style={{ alignItems: "center", display: "flex", gap: 10 }}>
                     <div style={{ alignItems: "center", display: "flex", flexShrink: 0, gap: 7, width: 160, minWidth: 0 }}>
-                      <div style={{ backgroundColor: stale ? DIM : "#059669", borderRadius: 3, flexShrink: 0, height: 6, width: 6 }} />
+                      <div style={{ backgroundColor: stale ? DIM : OK, borderRadius: 3, flexShrink: 0, height: 6, width: 6 }} />
                       <div style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
                         <div style={{ color: INK, fontFamily: SANS, fontSize: 13, fontWeight: 500, lineHeight: "17px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{row.label}</div>
                         <div style={{ ...mono(DIM, 10), lineHeight: "13px" }}>{stale ? "LAST KNOWN" : current ? "THIS MAC" : "MACHINE"}</div>

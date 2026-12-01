@@ -61,6 +61,13 @@
   --goat2-analysis-rule: #E6EBEF;
   --goat2-analysis-dotted: #C9D3DA;
   --goat2-analysis-bg: linear-gradient(rgba(10, 132, 214, 0.06) 1px, rgba(0, 0, 0, 0) 1px) 0% 0% / 28px 28px, linear-gradient(90deg, rgba(10, 132, 214, 0.06) 1px, rgba(0, 0, 0, 0) 1px) 0% 0% / 28px 28px, radial-gradient(circle at 55% 40%, rgba(10, 132, 214, 0.05), rgba(0, 0, 0, 0) 55%) 0% 0% / 100% 100% rgb(255, 255, 255);
+  --goat2-fleet-accent: #0A84D6;
+  --goat2-fleet-running: #2F80ED;
+  --goat2-fleet-online: #34C759;
+  --goat2-fleet-ok: #059669;
+  --goat2-fleet-warm: #D97706;
+  --goat2-fleet-hot: #EA580C;
+  --goat2-danger-strong: #DC2626;
 }
 
 /* Harmonized with GOAT v1 dark palette (apps/web/src/v1/index.css :root / [data-app-sidebar] @variant dark). */
