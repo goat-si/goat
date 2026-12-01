@@ -7,7 +7,7 @@ import { demoWorld, withWorktreeCleanup } from "../../../host/demoWorld.ts";
 import { HostClient } from "../../../host/client.ts";
 import { memoryStorage } from "../../../host/outbox.ts";
 import { WORKTREE_CLEANUP_OFF } from "@goat/contracts";
-import { Goat2WorktreeCleanupPreviewPanel, installCleanupPort } from "./worktreeCleanup";
+import { Goat2WorktreeCleanupPreviewPanel, installCleanupPort, installStorageCleanupSettingsWrite } from "./worktreeCleanup";
 import { V1AppRootOverlay } from "./V1AppRootOverlay";
 
 const output = "../../../../../../.vitest/";
@@ -23,8 +23,8 @@ for (const theme of ["light", "dark"] as const) {
       const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
       installCleanupPort({ watch: (cb) => client.watchStorageCleanup(cb),
         respond: async (input) => { const r = await client.respondWorktreeCleanupPreview(input); if (!r.ok) throw new Error(r.error?.message); },
-        update: async (patch) => { const r = await client.updateStorageCleanupSettings(patch); if (!r.ok) throw new Error(r.error?.message); },
       });
+      installStorageCleanupSettingsWrite(async (patch) => { const r = await client.updateStorageCleanupSettings(patch); if (!r.ok) throw new Error(r.error?.message); });
       const host = document.createElement("div");
       host.style.width = "800px";
       host.style.padding = "24px";
@@ -44,7 +44,7 @@ for (const theme of ["light", "dark"] as const) {
         else expect(sent).toContainEqual(expect.objectContaining({ type: "update_settings", storageCleanup: WORKTREE_CLEANUP_OFF }));
       } finally {
         await act(async () => root.unmount());
-        host.remove(); installCleanupPort(null); client.close();
+        host.remove(); installStorageCleanupSettingsWrite(null); installCleanupPort(null); client.close();
         document.documentElement.classList.remove("dark");
         document.documentElement.style.colorScheme = "";
       }

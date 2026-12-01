@@ -1,0 +1,48 @@
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { expect, it } from "vitest";
+import { page, userEvent } from "vitest/browser";
+import { FakeHost } from "../../../host/fakeHost";
+import { demoWorld } from "../../../host/demoWorld";
+import { HostClient } from "../../../host/client";
+import { HostProvider } from "../../../host/HostProvider";
+import { memoryStorage } from "../../../host/outbox";
+import { WorktreeSettingsSection } from "../../../settings/storage/WorktreeSettingsSection";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+for (const theme of ["light", "dark"] as const) {
+  it(`${theme}: renders and saves the host's worktree settings`, async () => {
+    await page.viewport(1000, 800);
+    document.documentElement.classList.toggle("dark", theme === "dark");
+    document.documentElement.style.colorScheme = theme;
+    const fake = new FakeHost(demoWorld());
+    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
+    const host = document.createElement("div");
+    host.style.width = "800px";
+    document.body.append(host);
+    const root = createRoot(host);
+    try {
+      await act(async () => root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><WorktreeSettingsSection /></HostProvider>));
+      await expect.poll(() => host.textContent).toContain("Keep the most recently used worktrees");
+      const archive = host.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Clean up when a thread is archived"]');
+      const recent = host.querySelector<HTMLInputElement>('input[aria-label="Keep the most recently used worktrees in worktrees"]');
+      expect(archive?.getAttribute("aria-checked")).toBe("true");
+      expect(recent?.value).toBe("15");
+      await page.screenshot({ element: host, path: `../../../../../../.vitest/worktree-storage-${theme}.png` });
+      if (!archive || !recent) throw new Error("Missing worktree controls");
+      await userEvent.click(archive);
+      await expect.poll(() => archive.getAttribute("aria-checked")).toBe("false");
+      await expect.poll(() => fake.received.some((frame) => frame.type === "update_settings" && JSON.stringify(frame.storageCleanup) === JSON.stringify({ worktreeOnArchive: false }))).toBe(true);
+      await userEvent.clear(recent);
+      await userEvent.fill(recent, "20");
+      await userEvent.keyboard("{Enter}");
+      await expect.poll(() => fake.received.some((frame) => frame.type === "update_settings" && JSON.stringify(frame.storageCleanup) === JSON.stringify({ worktreeKeepRecent: 20 }))).toBe(true);
+      await expect.poll(() => recent.value).toBe("20");
+    } finally {
+      await act(async () => root.unmount());
+      host.remove(); client.close();
+      document.documentElement.classList.remove("dark");
+      document.documentElement.style.colorScheme = "";
+    }
+  });
+}

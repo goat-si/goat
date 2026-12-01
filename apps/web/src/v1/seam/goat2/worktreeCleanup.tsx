@@ -14,7 +14,12 @@ export interface CleanupPort {
   /** The host's storage cleanup feed (C5-37): ready once the host serves it. */
   readonly watch: (cb: (feed: CleanupFeed) => void) => () => void;
   readonly respond: (input: { previewId: string; response: "seen" | "confirm" }) => Promise<void>;
-  readonly update: (patch: typeof StorageCleanupSettingsPatch.Type) => Promise<void>;
+}
+let settingsWrite: ((patch: typeof StorageCleanupSettingsPatch.Type) => Promise<void>) | null = null;
+export function installStorageCleanupSettingsWrite(write: typeof settingsWrite) { settingsWrite = write; }
+export function writeStorageCleanupSettings(patch: typeof StorageCleanupSettingsPatch.Type): Promise<void> {
+  if (!settingsWrite) throw new Error("GOAT is not connected to its host yet.");
+  return settingsWrite(patch);
 }
 const NO_FEED: CleanupFeed = { ready: false, report: null };
 let port: CleanupPort | null = null;

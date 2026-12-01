@@ -41,7 +41,7 @@ import { AsyncResult, Atom } from "effect/reactivity";
 import { applyServerSettingsPatch } from "@goat/shared/serverSettings";
 import { officialAcpRegistryIconUrlForAgentId } from "@goat/contracts";
 
-import { cleanupReadyAtom, cleanupReportAtom, currentCleanupPort } from "../goat2/worktreeCleanup";
+import { cleanupReadyAtom, cleanupReportAtom, currentCleanupPort, writeStorageCleanupSettings } from "../goat2/worktreeCleanup";
 import type { AtomCommand, AtomCommandResult, EnvironmentAtomCommand } from "@goat/client-runtime/state/runtime";
 import { GOAT2_ENVIRONMENT_ID, GOAT2_ENVIRONMENT_LABEL } from "../goat2/environment";
 import {
@@ -167,7 +167,7 @@ const updateSettingsCommand: EnvironmentAtomCommand<Target<SettingsUpdateInput>,
       // v1 WorktreeCleanupPreviewPanel.tsx:73-80 sends only this storage patch.
       if (input.patch.storageCleanup !== undefined) {
         if (input.providerInstanceMutation || Object.keys(input.patch).length !== 1) throw new Error("A worktree cleanup update cannot be combined with other settings.");
-        await currentCleanupPort().update(input.patch.storageCleanup);
+        await writeStorageCleanupSettings(input.patch.storageCleanup);
         const saved = applyServerSettingsPatch(registry.get(goat2SettingsAtom), input.patch);
         registry.set(goat2SettingsAtom, saved);
         return AsyncResult.success(saved);
