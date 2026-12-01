@@ -1,36 +1,87 @@
-// Electron fuses for GOAT 2 (Dev) (owner 2026-11-30): the installed app must never take a Node
-// inspector from another process. EnableNodeCliInspectArguments off makes Electron ignore --inspect*
-// flags and stops SIGUSR1 (process._debugProcess) from opening the main process inspector, so a lane's
-// probe can't attach to Dev and leave a dialog that blocks the next install. GOAT2_DEV_INSPECT=1 at
-// build time keeps the inspector for a deliberate debugging build. Run before signing: flipping fuses
-// changes the Electron Framework binary.
+// Electron fuses for GOAT 2 (Wave 7-2): locks all 6 security fuses while keeping Decision B1
+// (RunAsNode) intact/configurable for engineHelperEnv.ts until measured.
+//
+// Security locks applied before signing (flipping fuses modifies Electron Framework):
+//   1. EnableCookieEncryption                = true
+//   2. EnableNodeOptionsEnvironmentVariable  = false
+//   3. EnableNodeCliInspectArguments         = false (or true only when GOAT2_DEV_INSPECT=1)
+//   4. EnableEmbeddedAsarIntegrityValidation = true
+//   5. OnlyLoadAppFromAsar                   = true
+//   6. GrantFileProtocolExtraPrivileges      = false
+// Decision B1:
+//   - RunAsNode = true by default (override with GOAT2_ELECTRON_RUN_AS_NODE=0 to test B1 off)
+//
 // Usage: node apps/desktop/scripts/set-electron-fuses.ts "<path to .app>"
-import { FuseState, FuseV1Options, FuseVersion, flipFuses, getCurrentFuseWire } from "@electron/fuses";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { flipFuses, getCurrentFuseWire } from "@electron/fuses";
+import {
+  buildElectronFuseConfig,
+  expectedElectronFuseStates,
+  formatFuseState,
+  parseElectronFuseEnv,
+  type ElectronFusePolicyOptions,
+  type ResolvedElectronFusePolicy,
+  resolveElectronFusePolicy,
+} from "./electron-fuses-config.ts";
 
-const app = process.argv[2];
-if (app === undefined) {
-  console.error("usage: set-electron-fuses.ts <app>");
-  process.exit(2);
+export interface ApplyElectronFusesResult {
+  readonly policy: ResolvedElectronFusePolicy;
+  readonly sentinelsFlipped: number;
+  readonly states: ReadonlyArray<{ readonly name: string; readonly state: string }>;
 }
-const inspect = process.env.GOAT2_DEV_INSPECT ?? "";
-if (inspect !== "" && inspect !== "1") {
-  console.error("GOAT2_DEV_INSPECT must be unset or 1");
-  process.exit(2);
-}
-const allowInspect = inspect === "1";
 
-await flipFuses(app, {
-  version: FuseVersion.V1,
-  resetAdHocDarwinSignature: false,
-  [FuseV1Options.EnableNodeCliInspectArguments]: allowInspect,
-});
+/** Flips the 6 security locks + Decision B1 RunAsNode and reads back the wire to prove every state. */
+export async function applyElectronFuses(
+  appPath: string,
+  options: ElectronFusePolicyOptions = {},
+): Promise<ApplyElectronFusesResult> {
+  const policy = resolveElectronFusePolicy(options);
+  const config = buildElectronFuseConfig(policy);
+  const sentinelsFlipped = await flipFuses(appPath, config);
 
-// Read the wire back: the build must not ship an inspector it did not ask for.
-const wire = await getCurrentFuseWire(app);
-const state = wire[FuseV1Options.EnableNodeCliInspectArguments];
-const want = allowInspect ? FuseState.ENABLE : FuseState.DISABLE;
-if (state !== want) {
-  console.error(`EnableNodeCliInspectArguments is ${String(state)}, expected ${String(want)}`);
-  process.exit(1);
+  const wire = await getCurrentFuseWire(appPath);
+  const wireRecord = wire as unknown as Readonly<Record<number, number>>;
+  const expected = expectedElectronFuseStates(policy);
+  const mismatches: string[] = [];
+  const states: Array<{ readonly name: string; readonly state: string }> = [];
+
+  for (const item of expected) {
+    const actual = wireRecord[item.spec.option];
+    states.push({ name: item.spec.name, state: formatFuseState(actual) });
+    if (actual !== item.expectedState) {
+      mismatches.push(
+        `${item.spec.name} is ${formatFuseState(actual)}, expected ${formatFuseState(item.expectedState)}`,
+      );
+    }
+  }
+
+  if (mismatches.length > 0) {
+    throw new Error(`Electron fuse read-back mismatch:\n  ${mismatches.join("\n  ")}`);
+  }
+
+  return { policy, sentinelsFlipped, states };
 }
-console.log(allowInspect ? "fuses: Node inspector allowed (GOAT2_DEV_INSPECT=1)" : "fuses: Node inspector off (--inspect and SIGUSR1 ignored)");
+
+function isMainModule(): boolean {
+  const entry = process.argv[1];
+  return entry !== undefined && resolve(entry) === fileURLToPath(import.meta.url);
+}
+
+if (isMainModule()) {
+  const app = process.argv[2];
+  if (app === undefined) {
+    console.error("usage: set-electron-fuses.ts <app>");
+    process.exit(2);
+  }
+  let policy: ResolvedElectronFusePolicy;
+  try {
+    policy = parseElectronFuseEnv(process.env);
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exit(2);
+  }
+  const result = await applyElectronFuses(app, policy);
+  const summary = result.states.map((s) => `${s.name}=${s.state}`).join(", ");
+  console.log(`fuses: verified (${result.sentinelsFlipped} slice(s)): ${summary}`);
+}

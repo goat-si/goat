@@ -571,20 +571,28 @@ done
 
 RES="$APP/Contents/Resources"
 rm -f "$RES/default_app.asar"
-mkdir -p "$RES/app" "$RES/bin"
+mkdir -p "$RES/bin"
 # App icon: the GOAT bot head (assets/goat2, owner 2026-11-30), not Electron's default.
 cp assets/goat2/goat2.icns "$RES/goat2.icns"
 rm -f "$RES/electron.icns"
 plist "Set :CFBundleIconFile goat2.icns" "$INFO"
-cp assets/goat2/goat2-512.png "$RES/app/icon.png"
-cp -R apps/desktop/dist "$RES/app/dist"
-cp -R apps/web/dist "$RES/app/web"
-cat > "$RES/app/package.json" <<EOF
+# Stage and pack the application into Resources/app.asar + stamp ElectronAsarIntegrity so
+# OnlyLoadAppFromAsar and EnableEmbeddedAsarIntegrityValidation verify the bundle at startup.
+APP_STAGE="$OUT/app-stage"
+rm -rf "$APP_STAGE"
+mkdir -p "$APP_STAGE"
+cp assets/goat2/goat2-512.png "$APP_STAGE/icon.png"
+cp -R apps/desktop/dist "$APP_STAGE/dist"
+cp -R apps/web/dist "$APP_STAGE/web"
+cat > "$APP_STAGE/package.json" <<EOF
 { "name": "goat2-dev", "productName": "$APP_NAME", "version": "0.0.$BUILD_NUMBER", "type": "module", "main": "dist/main.js" }
 EOF
-cat > "$RES/app/build-info.json" <<EOF
+cat > "$APP_STAGE/build-info.json" <<EOF
 { "commit": "$COMMIT", "sha": "$SHA", "branch": "$BRANCH", "dirty": $DIRTY, "builtAt": "$BUILT_AT", "inspect": $([[ "$GOAT2_DEV_INSPECT" == "1" ]] && echo true || echo false) }
 EOF
+echo "==> packing Resources/app.asar + ElectronAsarIntegrity"
+node apps/desktop/scripts/pack-app-asar.ts "$APP_STAGE" "$RES/app.asar" --info-plist "$INFO" --key Resources/app.asar
+rm -rf "$APP_STAGE"
 cp "$HOST_BIN" "$RES/bin/goat2-host"
 cp "$BRIDGE_BIN" "$RES/bin/goat2-acp-mcp-bridge"
 cp "$SCREEN_CELL_BIN" "$RES/bin/goat2-screen-cell"
@@ -598,15 +606,21 @@ cp "$HELPER_DEPLOY/package.json" "$RES/engine-helper/package.json"
 ditto "$HELPER_DEPLOY/dist" "$RES/engine-helper/dist"
 ditto "$HELPER_DEPLOY/node_modules" "$RES/engine-helper/node_modules"
 
-echo "==> Electron fuses (Node inspector off unless GOAT2_DEV_INSPECT=1)"
+echo "==> Electron fuses (6 security locks; Node inspector off unless GOAT2_DEV_INSPECT=1; B1 RunAsNode configurable)"
 node apps/desktop/scripts/set-electron-fuses.ts "$APP"
 
-echo "==> ad-hoc signing (@electron/osx-sign, v1 entitlements)"
+echo "==> ad-hoc signing (@electron/osx-sign, 4-plist minimal macOS entitlements)"
 node apps/desktop/scripts/sign-macos-ad-hoc.ts "$APP"
 codesign --verify --deep --strict "$APP"
 
+echo "==> verifying Electron fuses, ASAR integrity, and 4-plist minimal entitlements"
+VERIFY_FUSES_ARGS=(--app "$APP")
+[[ "$GOAT2_DEV_INSPECT" == "1" ]] && VERIFY_FUSES_ARGS+=(--allow-dev-inspect)
+[[ "${GOAT2_ELECTRON_RUN_AS_NODE:-}" == "0" ]] && VERIFY_FUSES_ARGS+=(--expect-run-as-node=disabled)
+node scripts/verify-electron-fuses.ts "${VERIFY_FUSES_ARGS[@]}"
+
 # The signed app's own Electron binary, run as Node (what the host does for each helper), must load
-# every engine and its SDK from the bundle: hardened runtime and ad-hoc signatures included.
+# every engine and its SDK from the bundle with the 6 security fuses and minimal entitlements active.
 echo "==> checks: engine helper loads its engines in the signed app"
 (cd "$RES/engine-helper" && env -i PATH=/usr/bin:/bin HOME="$HOME" ELECTRON_RUN_AS_NODE=1 \
   "$APP/Contents/MacOS/$APP_NAME" --input-type=module -e '
