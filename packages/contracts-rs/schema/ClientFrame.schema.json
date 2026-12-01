@@ -434,6 +434,21 @@
       ],
       "type": "object"
     },
+    "CursorNameLabel": {
+      "description": "When the bot name badge is shown beside the agent cursor.",
+      "oneOf": [
+        {
+          "const": "minimal",
+          "description": "Show the name badge only when multiple bots are active or waiting for user input.",
+          "type": "string"
+        },
+        {
+          "const": "always",
+          "description": "Always show the name badge beside the agent cursor.",
+          "type": "string"
+        }
+      ]
+    },
     "DiffScope": {
       "anyOf": [
         {
@@ -3099,6 +3114,14 @@
           "description": "Sets [crate::HostSettings::computer_use_enabled]. Absent leaves it; null is invalid.\nA person's setting: when false, computer use fails closed on the host.",
           "type": "boolean"
         },
+        "cursorNameLabel": {
+          "$ref": "#/$defs/CursorNameLabel",
+          "description": "Sets [crate::HostSettings::cursor_name_label]. Absent leaves it; null is invalid."
+        },
+        "cursorWindowBorder": {
+          "description": "Sets [crate::HostSettings::cursor_window_border]. Absent leaves it; null is invalid.",
+          "type": "boolean"
+        },
         "disabledBuiltInSkills": {
           "description": "Sets [crate::HostSettings::disabled_built_in_skills]. Absent leaves it as it is; null is invalid.",
           "items": {
@@ -3147,6 +3170,10 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "showAgentCursor": {
+          "description": "Sets [crate::HostSettings::show_agent_cursor]. Absent leaves it; null is invalid.",
+          "type": "boolean"
         },
         "snoozeLimitedThreads": {
           "description": "Sets [crate::HostSettings::snooze_limited_threads]. Absent leaves it; null is invalid.",

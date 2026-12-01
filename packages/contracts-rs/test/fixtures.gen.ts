@@ -5019,6 +5019,8 @@ export const host_frame__settings = {
     "agentToolListing": "core",
     "autoResumeLimitedThreads": false,
     "computerUseEnabled": true,
+    "cursorNameLabel": "minimal",
+    "cursorWindowBorder": true,
     "disabledBuiltInSkills": [],
     "disabledGlobalSkills": [],
     "enableAgentThemeWrites": false,
@@ -5028,6 +5030,7 @@ export const host_frame__settings = {
     "memoryEnabled": true,
     "memorySyncEnabled": false,
     "newWorktreesStartFromOrigin": true,
+    "showAgentCursor": true,
     "snoozeLimitedThreads": false,
     "snoozePresets": [
       {
@@ -5515,6 +5518,8 @@ export const host_settings_file__example = {
     "agentToolListing": "core",
     "autoResumeLimitedThreads": false,
     "computerUseEnabled": true,
+    "cursorNameLabel": "minimal",
+    "cursorWindowBorder": true,
     "disabledBuiltInSkills": [],
     "disabledGlobalSkills": [],
     "enableAgentThemeWrites": false,
@@ -5524,6 +5529,7 @@ export const host_settings_file__example = {
     "memoryEnabled": true,
     "memorySyncEnabled": false,
     "newWorktreesStartFromOrigin": false,
+    "showAgentCursor": true,
     "snoozeLimitedThreads": false,
     "snoozePresets": [
       {
@@ -5577,6 +5583,8 @@ export const host_settings_file__future_values = {
     "agentToolListing": "full",
     "autoResumeLimitedThreads": false,
     "computerUseEnabled": true,
+    "cursorNameLabel": "minimal",
+    "cursorWindowBorder": true,
     "disabledBuiltInSkills": [
       "goat-docs"
     ],
@@ -5602,6 +5610,7 @@ export const host_settings_file__future_values = {
     "memoryEnabled": true,
     "memorySyncEnabled": false,
     "newWorktreesStartFromOrigin": false,
+    "showAgentCursor": true,
     "snoozeLimitedThreads": false,
     "snoozePresets": [
       {

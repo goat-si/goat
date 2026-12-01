@@ -9,6 +9,21 @@
       ],
       "type": "string"
     },
+    "CursorNameLabel": {
+      "description": "When the bot name badge is shown beside the agent cursor.",
+      "oneOf": [
+        {
+          "const": "minimal",
+          "description": "Show the name badge only when multiple bots are active or waiting for user input.",
+          "type": "string"
+        },
+        {
+          "const": "always",
+          "description": "Always show the name badge beside the agent cursor.",
+          "type": "string"
+        }
+      ]
+    },
     "GoatBotAlerts": {
       "anyOf": [
         {
@@ -40,6 +55,16 @@
         "computerUseEnabled": {
           "default": true,
           "description": "Whether computer use is enabled on this host (default true; persisted in settings.json).\nWhen false, computer use requests fail closed without launching or touching desktop apps.\nOptional in TypeScript (`computerUseEnabled?: boolean`) so additive consumers stay\nsource-compatible; the host always serializes it and older files decode it as true.",
+          "type": "boolean"
+        },
+        "cursorNameLabel": {
+          "$ref": "#/$defs/CursorNameLabel",
+          "default": "minimal",
+          "description": "When the bot name badge is displayed beside the agent cursor (`minimal` or `always`)."
+        },
+        "cursorWindowBorder": {
+          "default": true,
+          "description": "Whether the native window border highlight is shown around controlled windows (default true).",
           "type": "boolean"
         },
         "disabledBuiltInSkills": {
@@ -94,6 +119,11 @@
         "newWorktreesStartFromOrigin": {
           "default": true,
           "description": "Default for new worktrees whose strategy leaves `startFromOrigin` out (v1\n`newWorktreesStartFromOrigin`, packages/contracts/src/settings.ts:1307-1309 @916b5ccc1b2):\ntrue creates them from the remote-tracking base ref. Default true, so a settings.json\nwritten before this field reads as true. An older build that rewrites the file drops it,\nand it then reads back as true. A per-project override is not in this contract yet.",
+          "type": "boolean"
+        },
+        "showAgentCursor": {
+          "default": true,
+          "description": "Whether the agent cursor overlay is shown during screen automation (default true).",
           "type": "boolean"
         },
         "snoozeLimitedThreads": {

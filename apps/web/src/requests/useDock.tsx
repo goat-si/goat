@@ -31,6 +31,12 @@ export function useComposerDock(input: {
   setDraft: (text: string) => void;
   /** The composer holds a queued message being edited: the dock leaves the text alone. */
   suspended?: boolean;
+  /** Display name of the bot requesting computer use (defaults to "GOAT"). */
+  botName?: string;
+  /** Opens Settings > Computer use from a permission-needed dock card. */
+  onOpenComputerUseSettings?: () => void;
+  /** Optional locale override ("en" | "ko") for Computer Use dock copy. */
+  locale?: "en" | "ko";
 }): ComposerDock {
   const client = useClient();
   const connection = useHostSelector((s) => s.connection, Object.is);
@@ -42,6 +48,11 @@ export function useComposerDock(input: {
     setDraft: input.setDraft,
     disabled: connection !== "open",
     suspended: input.suspended === true,
+    ...(input.botName !== undefined ? { botName: input.botName } : {}),
+    ...(input.onOpenComputerUseSettings !== undefined
+      ? { onOpenComputerUseSettings: input.onOpenComputerUseSettings }
+      : {}),
+    ...(input.locale !== undefined ? { locale: input.locale } : {}),
     resolve: async (body) => {
       if (!input.threadId) return "This thread has no host thread yet.";
       const r = await client.command({ type: "resolve_request", threadId: input.threadId, ...body });

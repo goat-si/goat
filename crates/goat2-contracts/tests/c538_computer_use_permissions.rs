@@ -170,3 +170,62 @@ fn helper_status_and_toggle_fields_are_additive_and_validated() {
         .is_err()
     );
 }
+
+#[test]
+fn helper_unreachable_readiness_and_cursor_settings_round_trip() {
+    let schema = jsonschema::validator_for(&goat2_contracts::codegen::schema_value::<
+        ComputerUsePermissions,
+    >())
+    .unwrap();
+    let mut v = ok();
+    v["state"] = json!("helper_unreachable");
+    v["accessibility"] = json!("unknown");
+    v["screenRecording"] = json!("unknown");
+    v["nextStep"] = json!("Helper did not answer. Quit and reopen GOAT 2, then check again.");
+    v["diagnosticReason"] = json!("helper exited before answering hello");
+    assert!(schema.is_valid(&v));
+    let parsed: ComputerUsePermissions = serde_json::from_value(v.clone()).unwrap();
+    assert_eq!(
+        parsed.state,
+        ComputerUseReadiness::from(ComputerUseReadinessKnown::HelperUnreachable)
+    );
+    assert_eq!(serde_json::to_value(&parsed).unwrap(), v);
+
+    // Older settings files default cursor fields cleanly.
+    let old_file: HostSettingsFile =
+        serde_json::from_value(json!({"version": 1, "settings": {}})).unwrap();
+    assert!(old_file.settings.show_agent_cursor);
+    assert_eq!(
+        old_file.settings.cursor_name_label,
+        CursorNameLabel::Minimal
+    );
+    assert!(old_file.settings.cursor_window_border);
+
+    // update_settings accepts cursor fields and rejects null.
+    let update: ClientFrame = serde_json::from_value(json!({
+        "type": "update_settings",
+        "reqId": "r2",
+        "clientRequestId": "c2",
+        "showAgentCursor": false,
+        "cursorNameLabel": "always",
+        "cursorWindowBorder": false
+    }))
+    .unwrap();
+    let serialized = serde_json::to_value(&update).unwrap();
+    assert_eq!(serialized["showAgentCursor"], json!(false));
+    assert_eq!(serialized["cursorNameLabel"], json!("always"));
+    assert_eq!(serialized["cursorWindowBorder"], json!(false));
+
+    for field in ["showAgentCursor", "cursorNameLabel", "cursorWindowBorder"] {
+        assert!(
+            serde_json::from_value::<ClientFrame>(json!({
+                "type": "update_settings",
+                "reqId": "r3",
+                "clientRequestId": "c3",
+                field: null
+            }))
+            .is_err(),
+            "{field} must reject null"
+        );
+    }
+}

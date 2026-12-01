@@ -591,7 +591,10 @@ final class WindowAXWatch: SettleWatch {
     // Destruction invalidates the callback's element. Compare retained identity before any query.
     if notification == "AXUIElementDestroyed" {
       if element.same(target) { deliver(.destroyed, terminal: true) }
-      else if otherWindows.contains(where: { $0.same(element) }) { return }
+      else if otherWindows.contains(where: { $0.same(element) }) {
+        otherWindows.removeAll { $0.same(element) }
+        return
+      }
       else { refuse("destroyed_element_ancestry_unknown") }
       return
     }

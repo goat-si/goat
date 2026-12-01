@@ -114,6 +114,7 @@
             "ready",
             "permission_missing",
             "identity_unverified",
+            "helper_unreachable",
             "driver_unavailable"
           ],
           "type": "string"

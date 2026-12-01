@@ -31,6 +31,7 @@ use goat2_contracts::{RunId, ThreadId};
 use serde_json::{Map, Value, json};
 
 use super::approvals::{AppAnswer, AppApprovals, AppVerdict};
+use super::cursor_sync::{HostCursorConfig, capture_with_hidden_cursor, sync_driver_cursor};
 use super::desktop::bound::BoundWindow;
 use super::desktop::driver_replies::{DispatchCategory, driver_error, driver_result, driver_value};
 use super::desktop::host::{ListKey, with_holders};
@@ -43,11 +44,15 @@ use super::desktop::observe::{ObserveCall, ObserveDeps, ObserveDriver, run_obser
 use super::desktop::target_points::apply_desktop_pointer_args;
 use super::desktop::windows::{listing_proves_absent, match_bind_window};
 use super::driver::{CuaDriver, DriverLaunch, EnvelopeReply};
-use super::leases::{APP_LEASE_IDLE_MS, AppLeases, AppNeed, Refusal, ScreenPause, admit, need_for};
+use super::leases::{
+    APP_LEASE_IDLE_MS, AppLeases, AppNeed, EMERGENCY_STOP_ESC_REASON, EmergencyStopState, Refusal,
+    ScreenPause, admit, need_for,
+};
 use super::manifest::{AdmittedApp, app_key, capability_manifest};
 use super::screen_error::{ScreenRunError, fail};
 use crate::screen::app_port::{
-    AppCallCtx, AppEngine, AppError, AppImage, AppMethod, AppReadiness, AppReply, Effect,
+    AppAvailabilityDiagnostic, AppAvailabilityReason, AppCallCtx, AppEngine, AppError, AppImage,
+    AppMethod, AppReadiness, AppReply, Effect,
 };
 
 /// Where a person answers an app approval: the host's needs-you requests.
@@ -170,11 +175,24 @@ impl Drop for ShownGuide {
 /// How long a readiness answer is reused (the probe starts a driver).
 const READY_FOR: Duration = Duration::from_secs(10);
 
+/// Outcome returned when host-wide emergency stop halts active computer-use sessions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmergencyStopReport {
+    pub stopped_at: i64,
+    pub reason: String,
+    pub halted_threads: Vec<ThreadId>,
+}
+
 struct Inner {
     driver: Option<CuaDriver>,
     generation: u64,
     /// Bundle ids the running driver's manifest admits.
     admitted: BTreeSet<String>,
+    /// Last cursor configuration pushed to the currently running driver.
+    cursor_synced: Option<HostCursorConfig>,
+    /// True after a driver shutdown failed to confirm exit; fences mutating follow-up actions
+    /// until recovery confirms a clean state.
+    unconfirmed_stop_fence: bool,
     approvals: AppApprovals,
     /// Whether a person started each run seen (asked once per run; fails closed).
     person_runs: HashMap<(ThreadId, RunId), bool>,
@@ -211,6 +229,8 @@ pub struct CuaAppEngine {
     grants_missing: std::sync::atomic::AtomicBool,
     /// The grants arrived: the running driver (started without them) is replaced.
     restart_driver: std::sync::atomic::AtomicBool,
+    /// Lock-free mirror of `Inner::unconfirmed_stop_fence` for readiness and diagnostics.
+    unconfirmed_stop_fenced: std::sync::atomic::AtomicBool,
     /// Runs whose helper already raised macOS's prompts (once per thread and run).
     prompted: std::sync::Mutex<HashSet<(ThreadId, RunId)>>,
     /// Runs whose person declined computer use: refused for the rest of the run, even if the
@@ -223,6 +243,8 @@ pub struct CuaAppEngine {
         std::sync::RwLock<Option<tokio::sync::watch::Receiver<goat2_contracts::HostSettings>>>,
     /// Fallback enabled flag for unit tests without a settings watch (default true).
     enabled_default: std::sync::atomic::AtomicBool,
+    /// Host-owned native cursor configuration synchronized to the driver.
+    cursor_config: std::sync::RwLock<HostCursorConfig>,
 }
 
 fn now_ms() -> i64 {
@@ -556,6 +578,8 @@ impl CuaAppEngine {
                 driver: None,
                 generation: 0,
                 admitted: BTreeSet::new(),
+                cursor_synced: None,
+                unconfirmed_stop_fence: false,
                 approvals: AppApprovals::default(),
                 person_runs: HashMap::new(),
                 leases: AppLeases::default(),
@@ -571,11 +595,13 @@ impl CuaAppEngine {
             active_until: Arc::default(),
             grants_missing: Default::default(),
             restart_driver: Default::default(),
+            unconfirmed_stop_fenced: Default::default(),
             prompted: Default::default(),
             declined: Default::default(),
             guide: std::sync::OnceLock::new(),
             settings: std::sync::RwLock::new(None),
             enabled_default: std::sync::atomic::AtomicBool::new(true),
+            cursor_config: std::sync::RwLock::new(HostCursorConfig::default()),
         }
     }
 
@@ -601,12 +627,20 @@ impl CuaAppEngine {
         }
     }
 
-    /// Attach the host's live settings watch so toggling `computerUseEnabled` takes effect
-    /// immediately and shuts down any running driver/monitor when turned off.
+    /// Attach the host's live settings watch so toggling `computerUseEnabled` or cursor settings
+    /// takes effect immediately, shutting down any running driver when disabled and pushing updated
+    /// cursor settings to an active driver.
     pub fn attach_settings(
         self: &Arc<Self>,
         rx: tokio::sync::watch::Receiver<goat2_contracts::HostSettings>,
     ) {
+        {
+            let initial = rx.borrow().clone();
+            self.cursor_config
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .apply_host_settings(&initial);
+        }
         *self.settings.write().unwrap_or_else(|e| e.into_inner()) = Some(rx.clone());
         let weak = Arc::downgrade(self);
         let mut watch_rx = rx;
@@ -616,23 +650,96 @@ impl CuaAppEngine {
                 engine.stop_for_disabled().await;
             }
             while watch_rx.changed().await.is_ok() {
-                let now_enabled = watch_rx.borrow_and_update().computer_use_enabled;
+                let next = watch_rx.borrow_and_update().clone();
+                let now_enabled = next.computer_use_enabled;
+                let Some(engine) = weak.upgrade() else {
+                    break;
+                };
+                let cursor_changed = {
+                    let mut cfg = engine
+                        .cursor_config
+                        .write()
+                        .unwrap_or_else(|e| e.into_inner());
+                    let before = cfg.clone();
+                    cfg.apply_host_settings(&next);
+                    *cfg != before
+                };
                 if was_enabled && !now_enabled {
-                    if let Some(engine) = weak.upgrade() {
-                        engine.stop_for_disabled().await;
-                    } else {
-                        break;
-                    }
+                    engine.stop_for_disabled().await;
                 } else if !was_enabled && now_enabled {
-                    if let Some(engine) = weak.upgrade() {
-                        *engine.ready.lock().expect("ready cache") = None;
-                    } else {
-                        break;
-                    }
+                    *engine.ready.lock().expect("ready cache") = None;
+                }
+                if now_enabled && cursor_changed {
+                    engine.sync_cursor_if_running().await;
                 }
                 was_enabled = now_enabled;
             }
         });
+    }
+
+    /// Current host-owned cursor configuration (with host-pinned theme and motion).
+    pub fn cursor_config(&self) -> HostCursorConfig {
+        let mut cfg = self
+            .cursor_config
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(rx) = self
+            .settings
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            cfg.apply_host_settings(&rx.borrow());
+        }
+        cfg
+    }
+
+    /// Updates the agent-requested cursor visibility within the host's `showAgentCursor` ceiling.
+    /// Agents can never override the host-pinned cursor theme or motion policy.
+    pub async fn set_agent_cursor_enabled(&self, enabled: bool) -> bool {
+        {
+            let mut cfg = self
+                .cursor_config
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            cfg.agent_cursor_enabled = enabled;
+        }
+        let effective = self.cursor_config().effective_enabled();
+        self.sync_cursor_if_running().await;
+        effective
+    }
+
+    /// Updates multi-bot and waiting-for-user badge inputs and syncs to an active driver.
+    pub async fn update_cursor_badge(&self, active_bots: usize, waiting_for_user: bool) {
+        {
+            let mut cfg = self
+                .cursor_config
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            cfg.active_bots = active_bots;
+            cfg.waiting_for_user = waiting_for_user;
+        }
+        self.sync_cursor_if_running().await;
+    }
+
+    /// Pushes the latest host cursor settings to a currently running driver, if one is active.
+    async fn sync_cursor_if_running(&self) {
+        let desired = self.cursor_config();
+        let Ok(mut inner) = tokio::time::timeout(Duration::from_secs(2), self.inner.lock()).await
+        else {
+            return;
+        };
+        if inner.cursor_synced.as_ref() == Some(&desired) {
+            return;
+        }
+        if let Some(driver) = inner.driver.as_ref() {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+            let outcome = sync_driver_cursor(driver, &desired, deadline).await;
+            if outcome.all_ok() {
+                inner.cursor_synced = Some(desired);
+            }
+        }
     }
 
     /// Stops any active driver and human-input monitor when Computer Use is disabled.
@@ -642,14 +749,172 @@ impl CuaAppEngine {
         Self::stop_driver_and_monitor(&mut inner).await;
     }
 
-    async fn stop_driver_and_monitor(inner: &mut Inner) {
+    /// Returns true if shutdown confirmed exit, false if shutdown timed out (unconfirmed stop).
+    async fn stop_driver_and_monitor(inner: &mut Inner) -> bool {
         inner.monitor = None;
-        if let Some(old) = inner.driver.take() {
-            let _ = tokio::time::timeout(Duration::from_secs(5), old.shutdown()).await;
+        inner.cursor_synced = None;
+        let mut confirmed = true;
+        if let Some(old) = inner.driver.take()
+            && tokio::time::timeout(Duration::from_secs(5), old.shutdown())
+                .await
+                .is_err()
+        {
+            confirmed = false;
         }
         for bound in inner.bound.values_mut() {
             retire_driver_reads(bound);
         }
+        confirmed
+    }
+
+    /// Immediately halts ALL active computer-use sessions and leases across every thread on this
+    /// host (triggered by physical Esc or Stop all), stops any running driver/monitor, and enters
+    /// an explicit emergency-stopped state requiring human resume (never auto-resuming).
+    pub async fn emergency_stop_all(&self, reason: &str) -> EmergencyStopReport {
+        let now = now_ms();
+        let normalized = if reason.trim().is_empty() {
+            EMERGENCY_STOP_ESC_REASON.to_owned()
+        } else {
+            reason.trim().to_owned()
+        };
+        self.pause().emergency_stop(now, normalized.clone());
+        *self.ready.lock().expect("ready cache") = None;
+        let mut inner = self.inner.lock().await;
+        let mut halted: BTreeSet<ThreadId> = inner.leases.release_all().into_iter().collect();
+        for (thread, _) in inner.bound.keys() {
+            halted.insert(thread.clone());
+        }
+        inner.resume_cards.clear();
+        let confirmed = Self::stop_driver_and_monitor(&mut inner).await;
+        if !confirmed {
+            inner.unconfirmed_stop_fence = true;
+            self.unconfirmed_stop_fenced
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        EmergencyStopReport {
+            stopped_at: now,
+            reason: normalized,
+            halted_threads: halted.into_iter().collect(),
+        }
+    }
+
+    /// Convenience wrapper for the physical `Esc` emergency stop trigger.
+    pub async fn emergency_stop_esc(&self) -> EmergencyStopReport {
+        self.emergency_stop_all(EMERGENCY_STOP_ESC_REASON).await
+    }
+
+    /// Explicitly resumes computer use after an emergency stop. Returns true when an active
+    /// emergency stop was cleared.
+    pub fn resume_from_emergency_stop(&self) -> bool {
+        let resumed = self.pause().resume_from_emergency_stop(now_ms());
+        if resumed {
+            *self.ready.lock().expect("ready cache") = None;
+        }
+        resumed
+    }
+
+    pub fn is_emergency_stopped(&self) -> bool {
+        self.pause().is_emergency_stopped()
+    }
+
+    pub fn emergency_stop_state(&self) -> Option<EmergencyStopState> {
+        self.pause().emergency_stop_state().cloned()
+    }
+
+    /// Records a driver readiness drop / unexpected transport loss: evicts the dead driver,
+    /// releases all active leases so nothing remains permanently stuck, retires driver reads,
+    /// and invalidates the readiness cache so the next call recovers cleanly.
+    pub async fn record_driver_drop(&self) {
+        let mut inner = self.inner.lock().await;
+        self.handle_driver_drop_locked(&mut inner).await;
+    }
+
+    async fn handle_driver_drop_locked(&self, inner: &mut Inner) {
+        *self.ready.lock().expect("ready cache") = None;
+        let released = inner.leases.release_all();
+        let now = now_ms();
+        {
+            let mut pause = self.pause();
+            for thread in &released {
+                pause.owner_ended(thread.as_str(), now);
+            }
+        }
+        let confirmed = Self::stop_driver_and_monitor(inner).await;
+        if !confirmed {
+            inner.unconfirmed_stop_fence = true;
+            self.unconfirmed_stop_fenced
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// Marks an unconfirmed driver stop: releases active leases, retires driver reads, clears
+    /// the readiness cache, and fences follow-up mutating actions until recovery confirms a clean
+    /// driver state.
+    pub async fn record_unconfirmed_stop(&self) {
+        let mut inner = self.inner.lock().await;
+        self.mark_unconfirmed_stop_locked(&mut inner);
+    }
+
+    fn mark_unconfirmed_stop_locked(&self, inner: &mut Inner) {
+        *self.ready.lock().expect("ready cache") = None;
+        let released = inner.leases.release_all();
+        let now = now_ms();
+        {
+            let mut pause = self.pause();
+            for thread in &released {
+                pause.owner_ended(thread.as_str(), now);
+            }
+        }
+        inner.monitor = None;
+        inner.cursor_synced = None;
+        inner.unconfirmed_stop_fence = true;
+        self.unconfirmed_stop_fenced
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        for bound in inner.bound.values_mut() {
+            retire_driver_reads(bound);
+        }
+    }
+
+    /// Clears the unconfirmed-stop follow-up fence after recovery verification succeeds.
+    pub async fn confirm_driver_recovery(&self) {
+        let mut inner = self.inner.lock().await;
+        self.clear_stop_fence_locked(&mut inner);
+    }
+
+    fn clear_stop_fence_locked(&self, inner: &mut Inner) {
+        inner.unconfirmed_stop_fence = false;
+        self.unconfirmed_stop_fenced
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        *self.ready.lock().expect("ready cache") = None;
+    }
+
+    pub fn is_stop_fenced(&self) -> bool {
+        self.unconfirmed_stop_fenced
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn emergency_stopped_error() -> AppError {
+        not_sent(
+            "computer_use_emergency_stopped",
+            "Stopped computer use (Esc).",
+            "Resume computer use explicitly before making a new request.",
+        )
+    }
+
+    fn helper_unreachable_error() -> AppError {
+        not_sent(
+            "computer_use_helper_unreachable",
+            "Helper did not answer.",
+            "Helper did not answer. Quit and reopen GOAT 2, then check again.",
+        )
+    }
+
+    fn driver_stop_unconfirmed_error() -> AppError {
+        not_sent(
+            "driver_stop_unconfirmed",
+            "The previous computer use driver stop was not confirmed; follow-up actions are fenced until recovery.",
+            "Observe the desktop or check readiness to confirm recovery before acting again.",
+        )
     }
 
     /// Override the fallback enabled state (used by unit tests without a SettingsStore).
@@ -685,8 +950,8 @@ impl CuaAppEngine {
         let _ = self.guide.set(guide);
     }
 
-    /// The running driver, restarted when the apps it must admit changed (v1 restarted its
-    /// driver with a new manifest too). A restart retires every bound window's driver-held reads.
+    /// The running driver, restarted when the apps it must admit changed. A restart retires every
+    /// bound window's driver-held reads and pushes the host's pinned cursor policy to the driver.
     async fn driver<'a>(
         &self,
         inner: &'a mut Inner,
@@ -697,14 +962,22 @@ impl CuaAppEngine {
         if let Some(app) = admit_app {
             wanted.insert(app.to_owned());
         }
-        // `if let Some(d) = inner.driver.as_ref() { return Ok(d) }` is refused by today's borrow
-        // checker (the driver is replaced below), hence the checked expect.
+        let desired_cursor = self.cursor_config();
         #[allow(clippy::unnecessary_unwrap)]
         if inner.driver.is_some() && wanted == inner.admitted {
+            if inner.cursor_synced.as_ref() != Some(&desired_cursor) {
+                let d = inner.driver.as_ref().expect("checked");
+                let sync_deadline =
+                    (tokio::time::Instant::now() + Duration::from_secs(3)).min(deadline);
+                if sync_driver_cursor(d, &desired_cursor, sync_deadline)
+                    .await
+                    .all_ok()
+                {
+                    inner.cursor_synced = Some(desired_cursor);
+                }
+            }
             return Ok(inner.driver.as_ref().expect("checked"));
         }
-        // Bounded by the call's deadline (5a review P2): a driver that hangs while stopping or
-        // starting refuses this call instead of holding every app call behind it.
         let late = || {
             not_sent(
                 "computer_use_unavailable",
@@ -713,9 +986,14 @@ impl CuaAppEngine {
             )
         };
         if let Some(old) = inner.driver.take() {
-            tokio::time::timeout_at(deadline, old.shutdown())
+            inner.cursor_synced = None;
+            if tokio::time::timeout_at(deadline, old.shutdown())
                 .await
-                .map_err(|_| late())?;
+                .is_err()
+            {
+                self.mark_unconfirmed_stop_locked(inner);
+                return Err(Self::driver_stop_unconfirmed_error());
+            }
         }
         // Re-resolve and cryptographically verify the helper immediately before spawning it.
         let launch = tokio::time::timeout_at(
@@ -738,14 +1016,24 @@ impl CuaAppEngine {
             .map_err(|_| late())?;
         let driver = started.map_err(|e| {
             tracing::warn!(target: "goat2_host::cua::engine", "driver start: {e}");
-            not_sent(
-                "computer_use_unavailable",
-                "The computer use driver did not start.",
-                "Quit and reopen GOAT 2, then make a new request.",
-            )
+            if launch.helper.is_some() {
+                Self::helper_unreachable_error()
+            } else {
+                not_sent(
+                    "computer_use_unavailable",
+                    "The computer use driver did not start.",
+                    "Quit and reopen GOAT 2, then make a new request.",
+                )
+            }
         })?;
+        // Push the host-pinned cursor theme ("goat.default"), motion policy, badge mode, and
+        // enabled flag immediately when a fresh driver comes online.
+        let sync_deadline = (tokio::time::Instant::now() + Duration::from_secs(3)).min(deadline);
+        let sync_out = sync_driver_cursor(&driver, &desired_cursor, sync_deadline).await;
+        inner.cursor_synced = sync_out.all_ok().then_some(desired_cursor);
         inner.generation += 1;
         inner.admitted = wanted;
+        self.clear_stop_fence_locked(inner);
         for bound in inner.bound.values_mut() {
             retire_driver_reads(bound);
             bound.connection_generation = inner.generation;
@@ -829,6 +1117,13 @@ impl CuaAppEngine {
         {
             return Box::pin(self.approved(inner, ctx, app)).await;
         }
+        if !self.desk.run_active(&ctx.thread).await {
+            return Err(not_sent(
+                "run_ended",
+                "This run has already ended; no new app approval request was opened.",
+                "Start a new run before requesting app access.",
+            ));
+        }
         if self.desk.ask(&ctx.thread, &ctx.run_id, app).await.is_err() {
             return Err(not_sent(
                 "app_needs_approval",
@@ -907,8 +1202,14 @@ impl CuaAppEngine {
         let reply = driver
             .call_envelope(tool, filter.clone(), ctx.deadline)
             .await;
+        if reply.envelope.get("status").and_then(Value::as_str) == Some("unknown_outcome") {
+            self.handle_driver_drop_locked(inner).await;
+        }
         if let Some(error) = driver_error(&reply.envelope, Some(tool), Some(&filter)) {
             return Err(app_error(&error));
+        }
+        if inner.unconfirmed_stop_fence {
+            self.clear_stop_fence_locked(inner);
         }
         let holders = inner.leases.app_holders(&ctx.thread, now_ms());
         let discovered = with_holders(
@@ -1138,6 +1439,7 @@ impl CuaAppEngine {
         if capture && secure_input_active() {
             return Err(secure_refusal());
         }
+        let restore_cursor = capture && self.cursor_config().effective_enabled();
         let watch = capture.then(|| SecureWatch::start(secure_input_active));
         let call = ObserveCall {
             capture,
@@ -1156,7 +1458,49 @@ impl CuaAppEngine {
             known_windows: None,
             epoch,
         };
-        match run_observe(&ObserveVia { driver }, &mut deps, bound, &call, args).await {
+        let observe_result = if capture {
+            // Confirm the native agent cursor is hidden BEFORE every screenshot (fail-closed if
+            // unconfirmed), and restore cursor visibility after capture when it was enabled.
+            let mut evict_bound = false;
+            let captured =
+                capture_with_hidden_cursor(driver, restore_cursor, ctx.deadline, || async {
+                    run_observe(&ObserveVia { driver }, &mut deps, bound, &call, args)
+                        .await
+                        .map_err(|error| {
+                            if error.evict_target {
+                                deps.observations.evict_target(&key.1);
+                                evict_bound = true;
+                            }
+                            app_error(&error.error)
+                        })
+                })
+                .await;
+            match captured {
+                Ok(outcome) => Ok(outcome),
+                Err(app_err) => {
+                    if evict_bound {
+                        inner.bound.remove(&key);
+                    }
+                    if app_err.code() == "unknown_outcome" {
+                        self.handle_driver_drop_locked(inner).await;
+                    }
+                    return Err(app_err);
+                }
+            }
+        } else {
+            run_observe(&ObserveVia { driver }, &mut deps, bound, &call, args)
+                .await
+                .inspect_err(|error| {
+                    if error.evict_target {
+                        observations
+                            .entry(ctx.thread.clone())
+                            .or_default()
+                            .evict_target(&key.1);
+                        inner.bound.remove(&key);
+                    }
+                })
+        };
+        match observe_result {
             Ok(outcome) => {
                 if !capture {
                     return Ok(AppReply {
@@ -1165,8 +1509,7 @@ impl CuaAppEngine {
                         image: None,
                     });
                 }
-                // The AppImage obligation (owner ruling): no picture while secure input is on,
-                // sampled every 5 ms for the whole capture so a moment of it drops the frame.
+                // No picture while secure input is on, sampled every 5 ms for the whole capture.
                 if watch.is_none_or(|w| w.finish(secure_input_active)) {
                     return Err(secure_refusal());
                 }
@@ -1198,12 +1541,8 @@ impl CuaAppEngine {
                 })
             }
             Err(error) => {
-                if error.evict_target {
-                    observations
-                        .entry(ctx.thread.clone())
-                        .or_default()
-                        .evict_target(&key.1);
-                    inner.bound.remove(&key);
+                if error.error.code == "unknown_outcome" {
+                    self.handle_driver_drop_locked(inner).await;
                 }
                 Err(app_error(&error.error))
             }
@@ -1434,6 +1773,9 @@ impl CuaAppEngine {
         if !self.is_enabled() {
             return Err(Self::disabled_error());
         }
+        if self.is_emergency_stopped() {
+            return Err(Self::emergency_stopped_error());
+        }
         let Some(helper) = self.helper().await else {
             return Ok(());
         };
@@ -1461,10 +1803,23 @@ impl CuaAppEngine {
         let until = ctx.deadline.checked_sub(reserve).unwrap_or(ctx.deadline);
         let read = |prompt: bool| {
             let at = (tokio::time::Instant::now() + Duration::from_secs(8)).min(until);
-            super::helper::grants(&helper, prompt, at)
+            super::helper::probe_grants(&helper, prompt, at)
         };
-        let first = read(false).await;
-        if first.is_some_and(|g| g.complete()) {
+        let first = match read(false).await {
+            Ok(g) => g,
+            Err(err) => {
+                // Helper did not answer: NEVER falsely tell the user to re-grant already-granted
+                // Accessibility or Screen Recording permissions.
+                tracing::warn!(
+                    target: "goat2_host::cua::engine",
+                    "helper grants probe failed: {err}"
+                );
+                self.grants_missing.store(false, Ordering::SeqCst);
+                *self.ready.lock().expect("ready cache") = None;
+                return Err(Self::helper_unreachable_error());
+            }
+        };
+        if first.complete() {
             granted().await;
             return Ok(());
         }
@@ -1475,16 +1830,13 @@ impl CuaAppEngine {
         {
             return Err(declined());
         }
-        let missing: Vec<&'static str> = match first {
-            Some(g) => [
-                (!g.accessibility).then_some("accessibility"),
-                (!g.screen_recording).then_some("screen_recording"),
-            ]
-            .into_iter()
-            .flatten()
-            .collect(),
-            None => vec!["accessibility", "screen_recording"],
-        };
+        let missing: Vec<&'static str> = [
+            (!first.accessibility).then_some("accessibility"),
+            (!first.screen_recording).then_some("screen_recording"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
         let _ = self
             .desk
             .ask_permissions(&ctx.thread, &ctx.run_id, helper.display_name(), &missing)
@@ -1494,18 +1846,17 @@ impl CuaAppEngine {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert((ctx.thread.clone(), ctx.run_id.clone()));
-        let mut last = first;
-        if first_prompt {
-            last = read(true).await.or(last);
-            if last.is_some_and(|g| g.complete()) {
+        let mut last = Some(first);
+        if first_prompt && let Ok(g) = read(true).await {
+            last = Some(g);
+            if g.complete() {
                 granted().await;
                 return Ok(());
             }
         }
-        // The guide beside System Settings (v1 MacPermissionHelper): one permission at a time,
-        // Accessibility first, then Screen Recording once Accessibility is on; closed however
-        // the wait ends, the call's future dropped included. A refused guide is not asked
-        // again during this wait (H3b review P3-1).
+        // The guide beside System Settings: one permission at a time, Accessibility first, then
+        // Screen Recording once Accessibility is on; closed however the wait ends, the call's
+        // future dropped included. A refused guide is not asked again during this wait.
         let mut shown = self.guide.get().map(|guide| ShownGuide {
             guide: guide.clone(),
             id: None,
@@ -1515,6 +1866,9 @@ impl CuaAppEngine {
         let outcome = loop {
             if !self.is_enabled() {
                 break Err(Self::disabled_error());
+            }
+            if self.is_emergency_stopped() {
+                break Err(Self::emergency_stopped_error());
             }
             let want = match last {
                 Some(g) if g.accessibility => "screen_recording",
@@ -1535,7 +1889,6 @@ impl CuaAppEngine {
                 .flatten();
                 if id.is_none() {
                     refused.insert(want);
-                    // The guide still shown is for a permission already on: close it (P3-2).
                     if showing.take().is_some() {
                         guide.replace(None);
                     }
@@ -1551,6 +1904,9 @@ impl CuaAppEngine {
             if !self.is_enabled() {
                 break Err(Self::disabled_error());
             }
+            if self.is_emergency_stopped() {
+                break Err(Self::emergency_stopped_error());
+            }
             if self
                 .desk
                 .permissions_declined(&ctx.thread, &ctx.run_id)
@@ -1558,7 +1914,7 @@ impl CuaAppEngine {
             {
                 break Err(declined());
             }
-            if let Some(g) = read(false).await {
+            if let Ok(g) = read(false).await {
                 last = Some(g);
                 if g.complete() {
                     granted().await;
@@ -1589,10 +1945,16 @@ impl CuaAppEngine {
         need: &AppNeed,
         now: i64,
     ) -> Result<(), AppError> {
+        if self.is_emergency_stopped() {
+            return Err(Self::emergency_stopped_error());
+        }
+        if inner.unconfirmed_stop_fence && *need != AppNeed::None {
+            return Err(Self::driver_stop_unconfirmed_error());
+        }
         let paused = || {
             not_sent(
                 "screen_paused",
-                "Paused: a person used the screen.",
+                "Paused, you used the screen.",
                 "Wait until the person resumes computer use, then observe and call again.",
             )
         };
@@ -1654,6 +2016,9 @@ impl CuaAppEngine {
         }
         match verdict {
             Ok(()) => {}
+            Err(Refusal::EmergencyStopped) => {
+                return Err(Self::emergency_stopped_error());
+            }
             Err(Refusal::Paused) => {
                 let paused_at = self.pause().paused_at();
                 if let Some(at) = paused_at {
@@ -1743,6 +2108,9 @@ impl CuaAppEngine {
             .call_envelope(tool, forwarded.clone(), ctx.deadline)
             .await;
         drop(span);
+        if reply.envelope.get("status").and_then(Value::as_str) == Some("unknown_outcome") {
+            self.handle_driver_drop_locked(inner).await;
+        }
         if let Some(bound) = inner.bound.get_mut(key) {
             bound.input_driven_at = Some(now_ms());
         }
@@ -1896,6 +2264,12 @@ impl AppEngine for CuaAppEngine {
                 next_step: "Computer use is turned off in Settings > Permissions. Turn it on to let agents use desktop apps.",
             };
         }
+        if self.is_emergency_stopped() {
+            return AppReadiness::NotReady {
+                code: "computer_use_emergency_stopped",
+                next_step: "Stopped computer use (Esc). Resume computer use explicitly before making a new request.",
+            };
+        }
         if !super::status::serves() {
             return AppReadiness::NotReady {
                 code: "computer_use_unavailable",
@@ -1920,10 +2294,13 @@ impl AppEngine for CuaAppEngine {
         if answer.state == R::Ready {
             self.grants_missing
                 .store(false, std::sync::atomic::Ordering::SeqCst);
+            if self.is_stop_fenced() {
+                self.confirm_driver_recovery().await;
+            }
         }
         let ready = match answer.state {
             R::Ready => AppReadiness::Ready,
-            // G36: through the helper a call asks the person and waits for the grants.
+            // Through the helper a call asks the person and waits for the grants (returning needs_human).
             R::PermissionMissing if has_helper => {
                 self.grants_missing
                     .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -1933,6 +2310,14 @@ impl AppEngine for CuaAppEngine {
                 code: "computer_use_permission_missing",
                 next_step: "Open System Settings > Privacy & Security, turn on Accessibility and Screen Recording for GOAT 2, quit and reopen it, then make a new request.",
             },
+            R::HelperUnreachable => {
+                self.grants_missing
+                    .store(false, std::sync::atomic::Ordering::SeqCst);
+                AppReadiness::NotReady {
+                    code: "computer_use_helper_unreachable",
+                    next_step: "Helper did not answer. Quit and reopen GOAT 2, then check again.",
+                }
+            }
             R::IdentityUnverified => AppReadiness::NotReady {
                 code: "computer_use_identity_unverified",
                 next_step: "Use computer use from the GOAT 2 app itself (not from a terminal), then make a new request.",
@@ -1955,6 +2340,9 @@ impl AppEngine for CuaAppEngine {
         if !self.is_enabled() {
             self.stop_for_disabled().await;
             return Err(Self::disabled_error());
+        }
+        if self.is_emergency_stopped() {
+            return Err(Self::emergency_stopped_error());
         }
         let run = (ctx.thread.clone(), ctx.run_id.clone());
         if self
@@ -1998,10 +2386,13 @@ impl AppEngine for CuaAppEngine {
         };
         let inner = &mut *inner;
         // Re-check after waiting for grants / acquiring inner lock so toggling Computer Use off
-        // mid-flight still fails closed and shuts down any running driver/monitor.
+        // or pressing Esc mid-flight still fails closed immediately.
         if !self.is_enabled() {
             Self::stop_driver_and_monitor(inner).await;
             return Err(Self::disabled_error());
+        }
+        if self.is_emergency_stopped() {
+            return Err(Self::emergency_stopped_error());
         }
         self.drain_revocations(inner);
         if self
@@ -2009,15 +2400,24 @@ impl AppEngine for CuaAppEngine {
             .swap(false, std::sync::atomic::Ordering::SeqCst)
             && let Some(old) = inner.driver.take()
         {
-            // Started before the grants: macOS caches them per process (v1 main.swift).
-            let _ = tokio::time::timeout_at(ctx.deadline, old.shutdown()).await;
+            inner.cursor_synced = None;
+            // Started before the grants: macOS caches them per process.
+            if tokio::time::timeout_at(ctx.deadline, old.shutdown())
+                .await
+                .is_err()
+            {
+                self.mark_unconfirmed_stop_locked(inner);
+                return Err(Self::driver_stop_unconfirmed_error());
+            }
+        }
+        if inner.unconfirmed_stop_fence && method.is_effecting() {
+            return Err(Self::driver_stop_unconfirmed_error());
         }
         match method {
             AppMethod::ListApps | AppMethod::ListWindows => {
                 self.list(inner, &ctx, method, &args).await
             }
             AppMethod::BindApp => self.bind(inner, &ctx, &args).await,
-            // v1 DesktopTargetHost.ts:635: verify_state is the same read as get_window_state.
             AppMethod::GetWindowState
             | AppMethod::GetAccessibilityTree
             | AppMethod::VerifyState => self.observe(inner, &ctx, &args, false).await,
@@ -2049,6 +2449,64 @@ impl AppEngine for CuaAppEngine {
                 )),
             },
         }
+    }
+
+    async fn emergency_stop_all(&self, reason: &str) -> Vec<ThreadId> {
+        CuaAppEngine::emergency_stop_all(self, reason)
+            .await
+            .halted_threads
+    }
+
+    async fn resume_emergency_stop(&self) -> bool {
+        self.resume_from_emergency_stop()
+    }
+
+    async fn availability_diagnostic(&self, thread: &ThreadId) -> AppAvailabilityDiagnostic {
+        if !self.is_enabled() {
+            return AppAvailabilityDiagnostic {
+                available: false,
+                reason: AppAvailabilityReason::DisabledInSettings,
+                code: "computer_use_disabled".to_owned(),
+                message: "Computer use is turned off in Settings > Computer use.".to_owned(),
+                next_step: Some(
+                    "Turn on Computer Use in Settings > Computer use, then try again.".to_owned(),
+                ),
+            };
+        }
+        if let Some(stopped) = self.emergency_stop_state() {
+            return AppAvailabilityDiagnostic {
+                available: false,
+                reason: AppAvailabilityReason::EmergencyStopped,
+                code: "computer_use_emergency_stopped".to_owned(),
+                message: stopped.reason,
+                next_step: Some(
+                    "Resume computer use explicitly before making a new request.".to_owned(),
+                ),
+            };
+        }
+        if self.pause().is_paused() {
+            return AppAvailabilityDiagnostic {
+                available: false,
+                reason: AppAvailabilityReason::PausedByHumanInput,
+                code: "screen_paused".to_owned(),
+                message: "Paused, you used the screen · Resume".to_owned(),
+                next_step: Some(
+                    "Resume computer use after finishing your screen interaction.".to_owned(),
+                ),
+            };
+        }
+        if self.is_stop_fenced() {
+            return AppAvailabilityDiagnostic {
+                available: false,
+                reason: AppAvailabilityReason::DriverStopUnconfirmed,
+                code: "driver_stop_unconfirmed".to_owned(),
+                message: "The previous computer use driver stop was not confirmed; follow-up actions are fenced until recovery.".to_owned(),
+                next_step: Some(
+                    "Observe the desktop or check readiness to confirm recovery before acting again.".to_owned(),
+                ),
+            };
+        }
+        AppAvailabilityDiagnostic::from_readiness(&self.readiness(thread).await)
     }
 }
 
@@ -2990,6 +3448,275 @@ read line
         assert_eq!(app_error(&started).effect(), Effect::Unknown);
         assert!(!app_error(&started).nothing_sent());
         assert!(app_error(&fail("invalid_argument", "x")).nothing_sent());
+    }
+
+    #[tokio::test]
+    async fn emergency_stop_halts_multiple_sessions_and_requires_explicit_human_resume() {
+        let desk = Arc::new(Desk::default());
+        let engine = CuaAppEngine::new(None, None, desk);
+        let t1 = ThreadId::new("thread-a");
+        let t2 = ThreadId::new("thread-b");
+        let now = now_ms();
+        {
+            let mut inner = engine.inner.lock().await;
+            inner.leases.record_use(
+                &t1,
+                &AppNeed::App {
+                    pid: 101,
+                    window_id: 1,
+                    app: Some("com.apple.TextEdit".into()),
+                },
+                now,
+            );
+            inner.leases.record_use(
+                &t2,
+                &AppNeed::App {
+                    pid: 202,
+                    window_id: 2,
+                    app: Some("com.apple.Notes".into()),
+                },
+                now,
+            );
+        }
+
+        let report = engine.emergency_stop_esc().await;
+        assert_eq!(report.reason, EMERGENCY_STOP_ESC_REASON);
+        assert_eq!(report.halted_threads, vec![t1.clone(), t2.clone()]);
+        assert!(engine.is_emergency_stopped());
+        assert!(
+            engine
+                .inner
+                .lock()
+                .await
+                .leases
+                .holders(&ThreadId::new("observer"), now)
+                .is_empty(),
+            "all active leases must be released on emergency stop"
+        );
+
+        // Readiness and availability diagnostics report EmergencyStopped.
+        assert_eq!(
+            engine.readiness(&t1).await,
+            AppReadiness::NotReady {
+                code: "computer_use_emergency_stopped",
+                next_step: "Stopped computer use (Esc). Resume computer use explicitly before making a new request.",
+            }
+        );
+        let diag = engine.availability_diagnostic(&t1).await;
+        assert!(!diag.available);
+        assert_eq!(diag.reason, AppAvailabilityReason::EmergencyStopped);
+        assert_eq!(diag.message, EMERGENCY_STOP_ESC_REASON);
+
+        // Subsequent calls across different threads and new runs are refused without auto-resuming.
+        let mut next_turn = ctx(None, None);
+        next_turn.thread = t2.clone();
+        next_turn.run_id = RunId::new("run-next");
+        let err = engine
+            .call(next_turn.clone(), AppMethod::ListApps, json!({}))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), "computer_use_emergency_stopped");
+        assert_eq!(err.effect(), Effect::NotSent);
+
+        // Normal human-pause resume NEVER clears an Esc emergency stop.
+        engine.pause().resume(now_ms());
+        assert!(engine.is_emergency_stopped());
+        let still_stopped = engine
+            .call(next_turn.clone(), AppMethod::ListApps, json!({}))
+            .await
+            .unwrap_err();
+        assert_eq!(still_stopped.code(), "computer_use_emergency_stopped");
+
+        // Explicit human resume clears emergency stop cleanly.
+        assert!(engine.resume_from_emergency_stop());
+        assert!(!engine.is_emergency_stopped());
+        let after_resume = engine
+            .call(next_turn, AppMethod::ListApps, json!({}))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            after_resume.code(),
+            "computer_use_driver_missing",
+            "after explicit resume, calls reach the normal driver path"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wait_for_grants_reports_helper_unreachable_without_false_permission_request() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("silent-helper");
+        std::fs::write(&exe, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let helper = super::super::driver::HelperApp {
+            app: dir.path().join("Silent.app"),
+            executable: exe,
+            bundle_id: "si.goat.goat2.dev.computer-use".into(),
+            source: super::super::helper::HelperSource::Bundled,
+        };
+        let desk = Arc::new(Desk::default());
+        let engine = helper_engine(desk.clone(), helper, dir.path());
+        let mut c = ctx(None, None);
+        c.deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+        let err = engine.wait_for_grants(&c).await.unwrap_err();
+        assert_eq!(err.code(), "computer_use_helper_unreachable");
+        assert_eq!(err.effect(), Effect::NotSent);
+        assert!(
+            desk.asked_permissions.lock().unwrap().is_empty(),
+            "helper unreachable must never open a permission grant request"
+        );
+    }
+
+    #[tokio::test]
+    async fn driver_drop_releases_leases_and_unconfirmed_stop_fences_followups_until_recovery() {
+        let desk = Arc::new(Desk::default());
+        let engine = engine_with_binding(desk.clone()).await;
+        let t1 = bound_ctx().thread;
+        let t2 = ThreadId::new("other-thread");
+        let now = now_ms();
+        {
+            let mut inner = engine.inner.lock().await;
+            inner.leases.record_use(
+                &t1,
+                &AppNeed::App {
+                    pid: 42,
+                    window_id: 1,
+                    app: Some("com.apple.TextEdit".into()),
+                },
+                now,
+            );
+            inner
+                .approvals
+                .answer(
+                    &t1,
+                    &bound_ctx().run_id,
+                    "com.apple.TextEdit",
+                    AppAnswer::AllowOnce,
+                )
+                .unwrap();
+        }
+
+        // Driver drop releases all leases cleanly so no app stays permanently stuck.
+        engine.record_driver_drop().await;
+        assert!(
+            engine
+                .inner
+                .lock()
+                .await
+                .leases
+                .holders(&t2, now)
+                .is_empty(),
+            "driver drop must release active leases"
+        );
+
+        // Unconfirmed driver stop fences effecting follow-up calls until recovery is confirmed.
+        engine.record_unconfirmed_stop().await;
+        assert!(engine.is_stop_fenced());
+        let diag = engine.availability_diagnostic(&t1).await;
+        assert!(!diag.available);
+        assert_eq!(diag.reason, AppAvailabilityReason::DriverStopUnconfirmed);
+
+        let fenced = engine
+            .call(bound_ctx(), AppMethod::Click, json!({"x": 10, "y": 10}))
+            .await
+            .unwrap_err();
+        assert_eq!(fenced.code(), "driver_stop_unconfirmed");
+        assert_eq!(fenced.effect(), Effect::NotSent);
+
+        // Confirming recovery lifts the fence so calls proceed normally.
+        engine.confirm_driver_recovery().await;
+        assert!(!engine.is_stop_fenced());
+        let recovered = engine
+            .call(bound_ctx(), AppMethod::Click, json!({"x": 10, "y": 10}))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            recovered.code(),
+            "computer_use_driver_missing",
+            "fence lifted after recovery confirmation"
+        );
+    }
+
+    #[tokio::test]
+    async fn no_new_approval_request_is_opened_after_run_ends() {
+        let desk = Arc::new(Desk::default());
+        let engine = engine_with_binding(desk.clone()).await;
+        let c = bound_ctx();
+        desk.stopped.lock().unwrap().insert(c.thread.to_string());
+        let err = engine
+            .call(c, AppMethod::Click, json!({"x": 5, "y": 5}))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), "run_ended");
+        assert_eq!(err.effect(), Effect::NotSent);
+        assert!(
+            desk.asked.lock().unwrap().is_empty(),
+            "must never open a new approval request after run ends"
+        );
+    }
+
+    #[tokio::test]
+    async fn availability_diagnostics_cover_disabled_paused_and_cursor_settings_sync() {
+        let desk = Arc::new(Desk::default());
+        let engine = Arc::new(CuaAppEngine::new(None, None, desk));
+        let (tx, rx) = tokio::sync::watch::channel(goat2_contracts::HostSettings::default());
+        engine.attach_settings(rx);
+        let t = ThreadId::new("diag-thread");
+
+        // Cursor settings synchronize while keeping theme and motion host-pinned.
+        tx.send_modify(|s| {
+            s.show_agent_cursor = true;
+            s.cursor_name_label = goat2_contracts::CursorNameLabel::Always;
+            s.cursor_window_border = false;
+        });
+        let cfg = engine.cursor_config();
+        assert!(cfg.show_agent_cursor);
+        assert_eq!(
+            cfg.cursor_name_label,
+            goat2_contracts::CursorNameLabel::Always
+        );
+        assert!(!cfg.cursor_window_border);
+        assert_eq!(
+            cfg.theme_id(),
+            super::super::cursor_sync::HOST_CURSOR_THEME_ID
+        );
+        assert_eq!(
+            cfg.motion_style(),
+            super::super::cursor_sync::HOST_CURSOR_MOTION_STYLE
+        );
+        assert_eq!(
+            cfg.motion_timing(),
+            super::super::cursor_sync::HOST_CURSOR_MOTION_TIMING
+        );
+        assert!(cfg.show_session_label());
+
+        // Agent toggle cannot exceed host show_agent_cursor=false.
+        tx.send_modify(|s| s.show_agent_cursor = false);
+        assert!(!engine.set_agent_cursor_enabled(true).await);
+
+        // Human screen input pause surfaces PausedByHumanInput diagnostic.
+        let now = now_ms();
+        engine.pause().human_input(
+            now,
+            &[(now - 10, Some(super::super::input_log::InputKind::Pointer))],
+        );
+        let paused_diag = engine.availability_diagnostic(&t).await;
+        assert!(!paused_diag.available);
+        assert_eq!(
+            paused_diag.reason,
+            AppAvailabilityReason::PausedByHumanInput
+        );
+        assert!(paused_diag.message.contains("Paused, you used the screen"));
+
+        // Disabled setting takes precedence.
+        tx.send_modify(|s| s.computer_use_enabled = false);
+        let disabled_diag = engine.availability_diagnostic(&t).await;
+        assert!(!disabled_diag.available);
+        assert_eq!(
+            disabled_diag.reason,
+            AppAvailabilityReason::DisabledInSettings
+        );
     }
 
     /// The real driver through the engine: TextEdit bound, observed and typed into. Needs

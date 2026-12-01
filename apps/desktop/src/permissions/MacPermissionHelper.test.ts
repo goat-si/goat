@@ -1,8 +1,8 @@
-// Adapted from GOAT 1 apps/desktop/src/permissions/MacPermissionHelper.test.ts @ 916b5ccc1b2.
+// Tests for MacPermissionHelper floating guide window, IPC routing, and grant read logging.
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { it } from "node:test";
-import { MacPermissionHelper } from "./MacPermissionHelper.ts";
+import { MacPermissionHelper, type GrantReadLogEntry } from "./MacPermissionHelper.ts";
 import { createGuideController } from "./guideController.ts";
 import { IPC_CHANNELS } from "../ipcChannels.ts";
 import type { SettingsWindow } from "./MacSettingsWindow.ts";
@@ -102,4 +102,60 @@ it("derives display name from bundle basename when target is omitted or target n
   const blankTargetHtml = decodeURIComponent(f.windows[1]!.url);
   assert.match(blankTargetHtml, /Drag GOAT Computer Use into the list, then turn it on/);
   f.helper.close();
+});
+
+it("emits structured, secret-free grant read logs and auto-closes cleanly on zero-restart recovery", async () => {
+  const f = fixture();
+  const logs: GrantReadLogEntry[] = [];
+  let mode: "missing" | "unanswered" | "granted" = "missing";
+  let focused = 0;
+  let shown = 0;
+  const owner = Object.assign(new EventEmitter(), {
+    isDestroyed: () => false,
+    show: () => { shown++; },
+    focus: () => { focused++; },
+  }) as unknown as import("electron").BrowserWindow;
+
+  const helperTarget = {
+    bundlePath: "/Applications/GOAT.app/Contents/Helpers/GOAT 2 Computer Use (Dev).app",
+    name: "GOAT 2 Computer Use (Dev)",
+  };
+  await f.helper.show(
+    "accessibility",
+    "/preload.cjs",
+    owner,
+    ["/icon.png"],
+    () => {
+      if (mode === "unanswered") throw new Error("helper pipe closed");
+      return mode === "granted";
+    },
+    helperTarget,
+    undefined,
+    (entry) => logs.push(entry),
+  );
+  const w = f.windows[0]!;
+  assert.equal(w.destroyed, false);
+  assert.equal(logs.length, 1);
+  assert.equal(logs[0]!.outcome, "missing");
+  assert.equal(logs[0]!.permission, "accessibility");
+  assert.equal(logs[0]!.targetName, "GOAT 2 Computer Use (Dev)");
+  assert.equal(logs[0]!.consecutiveFailures, 0);
+
+  mode = "unanswered";
+  await f.tick();
+  await f.tick();
+  assert.equal(logs[1]!.outcome, "unanswered");
+  assert.equal(logs[1]!.consecutiveFailures, 1);
+  assert.equal(logs[2]!.outcome, "unanswered");
+  assert.equal(logs[2]!.consecutiveFailures, 2);
+  assert.deepEqual(f.messages, [[IPC_CHANNELS.MAC_PERMISSION_HELPER, "unanswered"]]);
+
+  // Grant turns on without app restart: guide auto-closes and restores owner focus.
+  mode = "granted";
+  await f.tick();
+  assert.equal(logs[3]!.outcome, "granted");
+  assert.equal(logs[3]!.consecutiveFailures, 0);
+  assert.equal(w.destroyed, true);
+  assert.equal(shown, 1);
+  assert.equal(focused, 1);
 });

@@ -1,9 +1,10 @@
-// Adapted from GOAT 1 apps/desktop/src/permissions/MacPermissions.ts:24-50 @ 916b5ccc1b2.
+// Resolves trusted macOS permission guide targets and coordinates guide lifecycle across host
+// and local requests.
 import { lstatSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import type { BrowserWindow } from "electron";
-import type { MacPermissionTarget } from "./MacPermissionHelper.ts";
+import type { GrantReadLogger, MacPermissionTarget } from "./MacPermissionHelper.ts";
 
 const MANAGED_HELPER_APP_NAME = "GOAT Computer Use.app";
 const MAX_GUIDE_TARGET_PATH_LENGTH = 4096;
@@ -32,7 +33,7 @@ function trustedExternalHelperPaths(opts: TrustedGuideTargetOptions = {}): reado
   for (const dataDir of dataDirs) {
     paths.push(join(dataDir, "computer-use-helper", MANAGED_HELPER_APP_NAME));
   }
-  // Read-only adopted GOAT 1 helpers (nightly then stable).
+  // Shared read-only user-data helper locations (nightly then stable).
   paths.push(
     join(home, ".goat", "desktop-nightly", "userdata", "computer-use-helper", MANAGED_HELPER_APP_NAME),
     join(home, ".goat", "desktop", "userdata", "computer-use-helper", MANAGED_HELPER_APP_NAME),
@@ -41,9 +42,27 @@ function trustedExternalHelperPaths(opts: TrustedGuideTargetOptions = {}): reado
 }
 
 type Permission = "accessibility" | "screen-recording";
-type Options = { target?: MacPermissionTarget; isGranted?: () => Promise<boolean> | boolean; owner?: BrowserWindow | null; expired?: () => boolean };
+type Options = {
+  target?: MacPermissionTarget;
+  isGranted?: () => Promise<boolean> | boolean;
+  owner?: BrowserWindow | null;
+  expired?: () => boolean;
+  onGrantRead?: GrantReadLogger;
+};
 type Result = { shown: true } | { already_granted: true } | { refused: true; reason: "unsupported" | "not_authorized" | "unavailable" | "expired" };
-type Helper = { close(): void; show(permission: Permission, preload: string, owner: BrowserWindow | null, icons: readonly string[], granted: () => boolean | Promise<boolean>, target?: MacPermissionTarget, expired?: () => boolean): Promise<boolean> };
+type Helper = {
+  close(): void;
+  show(
+    permission: Permission,
+    preload: string,
+    owner: BrowserWindow | null,
+    icons: readonly string[],
+    granted: () => boolean | Promise<boolean>,
+    target?: MacPermissionTarget,
+    expired?: () => boolean,
+    onGrantRead?: GrantReadLogger,
+  ): Promise<boolean>;
+};
 export const ownGuideBundle = (executable: string): string | undefined => /^(.+\.app)\/Contents\/MacOS\/[^/]+$/.exec(executable)?.[1];
 export const packagedGuideAvailable = (platform: string, packaged: boolean): boolean => platform === "darwin" && packaged;
 
@@ -86,7 +105,7 @@ export function resolveTrustedGuideTarget(
     if ((source === "local" && realTarget === realOwn) || realTarget.startsWith(join(realOwn, "Contents", "Helpers") + sep)) {
       return realTarget;
     }
-    // Also allow the exact canonical managed GOAT 2 helper and adopted GOAT 1 helpers (never symlinks).
+    // Also allow the exact canonical managed and shared user-data helper paths (never symlinks).
     for (const candidate of trustedExternalHelperPaths(opts)) {
       try {
         if (!lstatSync(dirname(candidate)).isDirectory() || !lstatSync(candidate).isDirectory()) continue;
@@ -217,7 +236,7 @@ export function createGuideController(deps: { helper: Helper; platform: string; 
     const mine = ++generation;
     current = { id, source, generation: mine };
     const own = !opts.target || (source === "local" && resolved === resolve(bundle, "local"));
-    // Host-target grants are polled by the host, which closes the guide (v1 cua.ts:42-68).
+    // Host-target grants are polled by the host, which closes the guide automatically on grant.
     const granted = own ? (opts.isGranted ?? (() => deps.granted(permission))) : () => false;
     const isGranted = await granted();
     if (opts.expired?.()) return { refused: true, reason: "expired" };
@@ -230,7 +249,16 @@ export function createGuideController(deps: { helper: Helper; platform: string; 
     }
     let shown: boolean;
     try {
-      shown = await deps.helper.show(permission, deps.preload, opts.owner ?? null, deps.icons, granted, opts.target && { ...opts.target, bundlePath: resolved }, opts.expired);
+      shown = await deps.helper.show(
+        permission,
+        deps.preload,
+        opts.owner ?? null,
+        deps.icons,
+        granted,
+        opts.target && { ...opts.target, bundlePath: resolved },
+        opts.expired,
+        opts.onGrantRead,
+      );
     } catch (error) {
       console.error("Failed to show permission guide:", error);
       return { refused: true, reason: "unavailable" };

@@ -779,6 +779,12 @@ export declare function useV1RequestDock(input: {
   readonly disabled?: boolean;
   /** The composer holds something else for now (a queued message being edited): the dock leaves the text alone. */
   readonly suspended?: boolean;
+  /** Display name of the bot requesting computer use (defaults to "GOAT"). */
+  readonly botName?: string;
+  /** Opens Settings > Computer use directly from the permission-needed dock card. */
+  readonly onOpenComputerUseSettings?: () => void;
+  /** Optional locale override ("en" | "ko") for Computer Use dock copy. */
+  readonly locale?: "en" | "ko";
 }): {
   readonly active: "approval" | "question" | null;
   readonly drawer: import("react").ReactNode;
@@ -811,6 +817,7 @@ export declare const V1ThreadComposer: ComponentType<{
   readonly picker: ReactNode;
   readonly send: ReactNode;
   readonly banner?: ReactNode;
+  readonly statusStrip?: ReactNode;
   readonly drawer?: ReactNode;
   readonly stashBadge?: ReactNode;
   readonly stashMenu?: ReactNode;

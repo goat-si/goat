@@ -17,16 +17,39 @@ import { RuntimeRequestId, type ProviderApprovalOption, type ProviderRequestKind
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import type { ThreadPendingApproval, ThreadPendingUserInput, ThreadUserInputQuestion } from "@goat/client-runtime/state/thread-requests";
 import type { RequestOpened, TurnItem } from "../../../../host/wire.ts";
+import type { ComputerUseApprovalCategory } from "../cua/cuaCopy.ts";
 
 export type Goat2OpenRequest = RequestOpened & {
   readonly at?: string;
   readonly requiredProfile?: string | null;
 };
 
+export interface ComputerUseApprovalMeta {
+  readonly requestId: string;
+  readonly category: ComputerUseApprovalCategory;
+  readonly target: string;
+  readonly actionLabel: string | null;
+  readonly detail: string | null;
+  readonly allowAlways: boolean;
+  readonly acceptAlwaysDecision: "acceptAlways" | "acceptForSession";
+}
+
+export interface ComputerUsePermissionDockItem {
+  readonly requestId: RuntimeRequestId;
+  readonly createdAt: string;
+  readonly missingPermissions: string | null;
+  readonly helperUnreachable: boolean;
+  readonly detail: string | null;
+}
+
 export interface Goat2DockRequests {
   readonly approvals: ReadonlyArray<ThreadPendingApproval>;
   readonly userInputs: ReadonlyArray<ThreadPendingUserInput>;
-  /** Bot decisions: request id -> the option ids offered (each option's v1 value is its id). */
+  /** Computer Use approvals rendered with ComputerUseApprovalDock (requestId -> metadata). */
+  readonly computerUseApprovals: ReadonlyMap<string, ComputerUseApprovalMeta>;
+  /** Computer Use permission-needed prompts rendered with ComputerUsePermissionDock. */
+  readonly computerUsePermissions: ReadonlyArray<ComputerUsePermissionDockItem>;
+  /** Bot decisions: request id -> the option ids offered (each option's value is its id). */
   readonly decisionOptionIds: ReadonlyMap<string, ReadonlyMap<string, string>>;
   /** Bot decisions that declare a requiredProfile (e.g. "person", "owner"). */
   readonly decisionRequiredProfiles: ReadonlyMap<string, string>;
@@ -54,10 +77,33 @@ const DROP_LABEL = "Drop";
 export const SIGNIN_ACCEPT_LABEL = "Continue";
 export const SIGNIN_CANCEL_LABEL = "Cancel";
 
+const CUA_APPROVAL_KINDS: ReadonlySet<string> = new Set([
+  "computer_use",
+  "computer_use_app",
+  "computer_use_site",
+  "computer_use_sensitive",
+  "computer_use_bring_to_front",
+]);
+
+const CUA_PERMISSION_REQUEST_KINDS: ReadonlySet<string> = new Set([
+  "computer_use_permission",
+  "permission_needed",
+]);
+
+const HELPER_UNREACHABLE_PATTERN =
+  /helper\s+(?:did\s+not|didn't)\s+(?:answer|respond)|helper[_\s-]+unreachable|timed\s*out/i;
+const CUA_PERMISSION_TEXT_PATTERN =
+  /accessibility|screen\s*(?:&|and)?\s*(?:system\s+audio\s+)?recording|computer[\s-]use\s+permission|helper\s+(?:did\s+not|didn't)\s+(?:answer|respond)/i;
+const BRING_TO_FRONT_PATTERN = /bring\s+.*to\s+(?:the\s+)?front|bring[_\s-]+to[_\s-]+front|activate\s+window/i;
+const SENSITIVE_VERB_PATTERN = /\b(send|buy|purchase|pay|checkout|delete|remove|submit)\b/i;
+const SITE_TARGET_PATTERN = /^https?:\/\/|^[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d+)?(?:\/|$)/i;
+
 function knownOptions(
   options: ReadonlyArray<{ readonly decision: string; readonly label: string }>,
 ): ReadonlyArray<ProviderApprovalOption> {
-  const known = options.filter((o) => KNOWN_APPROVAL_DECISIONS.has(o.decision)) as unknown as ReadonlyArray<ProviderApprovalOption>;
+  const known = options.filter((o) =>
+    KNOWN_APPROVAL_DECISIONS.has(o.decision),
+  ) as unknown as ReadonlyArray<ProviderApprovalOption>;
   return known.length > 0 ? known : [{ decision: "cancel", label: "Dismiss" }];
 }
 
@@ -78,36 +124,197 @@ function question(q: {
   } as ThreadUserInputQuestion;
 }
 
+function extractMissingPermissions(text: string): string | null {
+  const missing: string[] = [];
+  if (/accessibility/i.test(text)) missing.push("Accessibility");
+  if (/screen\s*(?:&|and)?\s*(?:system\s+audio\s+)?recording|screen\s*capture/i.test(text)) {
+    missing.push("Screen Recording");
+  }
+  return missing.length > 0 ? missing.join(" and ") : null;
+}
+
+function classifyComputerUseCategory(input: {
+  readonly requestKind: string;
+  readonly hasAppField: boolean;
+  readonly target: string;
+  readonly prompt: string | undefined;
+  readonly reason: string | undefined;
+  readonly summary: string;
+}): ComputerUseApprovalCategory {
+  if (input.requestKind === "computer_use_site") return "site";
+  if (input.requestKind === "computer_use_sensitive") return "sensitive_action";
+  if (input.requestKind === "computer_use_bring_to_front") return "bring_to_front";
+  const combined = `${input.prompt ?? ""} ${input.reason ?? ""} ${input.summary}`;
+  if (BRING_TO_FRONT_PATTERN.test(combined)) return "bring_to_front";
+  if (!input.hasAppField && SITE_TARGET_PATTERN.test(input.target)) return "site";
+  return "app";
+}
+
+function extractSensitiveActionLabel(prompt: string | undefined, reason: string | undefined): string | null {
+  const source = (prompt ?? reason ?? "").trim();
+  if (!source) return null;
+  const match = SENSITIVE_VERB_PATTERN.exec(source);
+  if (!match) return null;
+  return source.length <= 64 ? source : match[1] ?? null;
+}
+
+function buildComputerUseApprovalMeta(
+  r: Goat2OpenRequest,
+  a: {
+    readonly requestKind: string;
+    readonly prompt?: string;
+    readonly reason?: string;
+    readonly options?: ReadonlyArray<{ readonly decision: string; readonly label: string }>;
+  },
+): ComputerUseApprovalMeta | null {
+  const appName = r.computerUseApp?.app?.trim() ?? "";
+  const isCuaKind = CUA_APPROVAL_KINDS.has(a.requestKind);
+  if (!appName && !isCuaKind) return null;
+
+  const target = appName || a.prompt?.trim() || r.summary.trim() || "Desktop";
+  const category = classifyComputerUseCategory({
+    requestKind: a.requestKind,
+    hasAppField: appName.length > 0,
+    target,
+    prompt: a.prompt,
+    reason: a.reason,
+    summary: r.summary,
+  });
+
+  const actionLabel =
+    category === "sensitive_action"
+      ? extractSensitiveActionLabel(a.prompt, a.reason)
+      : null;
+
+  const offered = a.options?.map((o) => o.decision) ?? null;
+  const isHostDeskRequest = r.requestId.startsWith("cua_") || r.computerUseApp !== undefined;
+  const hasAcceptAlways = offered ? offered.includes("acceptAlways") : !isHostDeskRequest;
+  const hasAcceptForSession = offered ? offered.includes("acceptForSession") : isHostDeskRequest;
+  const allowAlways =
+    offered !== null
+      ? hasAcceptAlways || hasAcceptForSession
+      : category !== "sensitive_action";
+  const acceptAlwaysDecision: "acceptAlways" | "acceptForSession" = hasAcceptAlways
+    ? "acceptAlways"
+    : "acceptForSession";
+
+  const detail =
+    a.reason && a.reason.trim().length > 0 && a.reason.trim() !== target
+      ? a.reason.trim()
+      : null;
+
+  return {
+    requestId: r.requestId,
+    category,
+    target,
+    actionLabel,
+    detail,
+    allowAlways,
+    acceptAlwaysDecision,
+  };
+}
+
 export function dockRequests(
   open: ReadonlyArray<Goat2OpenRequest>,
   items: Readonly<Record<string, TurnItem>>,
 ): Goat2DockRequests {
   const approvals: ThreadPendingApproval[] = [];
   const userInputs: ThreadPendingUserInput[] = [];
+  const computerUseApprovals = new Map<string, ComputerUseApprovalMeta>();
+  const computerUsePermissions: ComputerUsePermissionDockItem[] = [];
   const decisionOptionIds = new Map<string, ReadonlyMap<string, string>>();
   const decisionRequiredProfiles = new Map<string, string>();
   const resendRequests = new Set<string>();
   const signinRequests = new Set<string>();
   const unloaded = new Set<string>();
+
   const notLoaded = (requestId: RuntimeRequestId, createdAt: string, header: string, summary: string) => {
     unloaded.add(requestId);
     userInputs.push({
       requestId,
       createdAt,
-      questions: [question({ id: `unloaded:${requestId}`, header, question: summary, options: [], allowCustomAnswer: false })],
+      questions: [
+        question({
+          id: `unloaded:${requestId}`,
+          header,
+          question: summary,
+          options: [],
+          allowCustomAnswer: false,
+        }),
+      ],
       responseCapability: "not_resumable",
       dismissible: true,
     });
   };
+
   for (const r of open) {
     const requestId = RuntimeRequestId.make(r.requestId);
     const createdAt = r.at ?? "";
     const item = r.item ?? items[r.requestId];
+
+    if (CUA_PERMISSION_REQUEST_KINDS.has(r.kind)) {
+      const combined = `${r.summary} ${r.context ?? ""}`;
+      computerUsePermissions.push({
+        requestId,
+        createdAt,
+        missingPermissions: extractMissingPermissions(combined),
+        helperUnreachable: HELPER_UNREACHABLE_PATTERN.test(combined),
+        detail: r.context?.trim() || null,
+      });
+      continue;
+    }
+
     if (r.kind === "approval") {
       const a = item && isKnownTurnItem(item) && item.type === "approval_request" ? item : null;
       if (!a) {
+        const directText = `${r.summary} ${r.context ?? ""}`;
+        if (r.computerUseApp?.app?.trim()) {
+          const cuaMeta = buildComputerUseApprovalMeta(r, {
+            requestKind: "computer_use_app",
+            prompt: r.summary,
+            ...(r.context ? { reason: r.context } : {}),
+          });
+          if (cuaMeta) {
+            computerUseApprovals.set(r.requestId, cuaMeta);
+            approvals.push({
+              requestId,
+              requestKind: "command" as ProviderRequestKind,
+              createdAt,
+              detail: r.summary,
+              ...(r.context ? { reason: r.context } : {}),
+              responseCapability: "live",
+              supportsFeedback: false,
+            });
+            continue;
+          }
+        }
+        if (r.requestId.startsWith("cua_") && CUA_PERMISSION_TEXT_PATTERN.test(directText)) {
+          computerUsePermissions.push({
+            requestId,
+            createdAt,
+            missingPermissions: extractMissingPermissions(directText),
+            helperUnreachable: HELPER_UNREACHABLE_PATTERN.test(directText),
+            detail: r.context?.trim() || null,
+          });
+          continue;
+        }
         notLoaded(requestId, createdAt, "Approval", r.summary);
         continue;
+      }
+      const permCombined = `${r.summary} ${a.prompt ?? ""} ${a.reason ?? ""}`;
+      if (a.requestKind === "permission" && (r.computerUseApp !== undefined || CUA_PERMISSION_TEXT_PATTERN.test(permCombined))) {
+        computerUsePermissions.push({
+          requestId,
+          createdAt,
+          missingPermissions: extractMissingPermissions(permCombined),
+          helperUnreachable: HELPER_UNREACHABLE_PATTERN.test(permCombined),
+          detail: a.reason?.trim() || null,
+        });
+        continue;
+      }
+      const cuaMeta = buildComputerUseApprovalMeta(r, a);
+      if (cuaMeta) {
+        computerUseApprovals.set(r.requestId, cuaMeta);
       }
       approvals.push({
         requestId,
@@ -165,8 +372,6 @@ export function dockRequests(
         dismissible: true,
       });
     } else if (r.kind === "resend") {
-      // GOAT 2's own ask (no v1 counterpart): a message whose delivery is unknown after a restart. It docks as a
-      // choice-only question, Resend or Drop, answered with outcome resend / dropped.
       resendRequests.add(r.requestId);
       userInputs.push({
         requestId,
@@ -214,6 +419,8 @@ export function dockRequests(
   return {
     approvals,
     userInputs,
+    computerUseApprovals,
+    computerUsePermissions,
     decisionOptionIds,
     decisionRequiredProfiles,
     resendRequests,

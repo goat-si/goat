@@ -9,6 +9,7 @@ import type { ChatAttachmentInput } from "./ChatAttachmentInput.ts";
 import type { CleanupPreviewId } from "./CleanupPreviewId.ts";
 import type { CleanupPreviewResponse } from "./CleanupPreviewResponse.ts";
 import type { ClosedModelSelection } from "./ClosedModelSelection.ts";
+import type { CursorNameLabel } from "./CursorNameLabel.ts";
 import type { DiffScope } from "./DiffScope.ts";
 import type { FollowUpModeKnown } from "./FollowUpModeKnown.ts";
 import type { ForkWorktreeOptions } from "./ForkWorktreeOptions.ts";
@@ -145,6 +146,18 @@ keepAwakeWhileAgentsWork?: boolean,
  * A person's setting: when false, computer use fails closed on the host.
  */
 computerUseEnabled?: boolean,
+/**
+ * Sets [crate::HostSettings::show_agent_cursor]. Absent leaves it; null is invalid.
+ */
+showAgentCursor?: boolean,
+/**
+ * Sets [crate::HostSettings::cursor_name_label]. Absent leaves it; null is invalid.
+ */
+cursorNameLabel?: CursorNameLabel,
+/**
+ * Sets [crate::HostSettings::cursor_window_border]. Absent leaves it; null is invalid.
+ */
+cursorWindowBorder?: boolean,
 /**
  * Sets [crate::HostSettings::memory_enabled]. Absent leaves it; null is invalid.
  */

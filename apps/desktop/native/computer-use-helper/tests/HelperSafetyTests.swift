@@ -1,5 +1,5 @@
 // Pure checks of HelperSafety.swift, compiled and run by
-// apps/desktop/src/cua/ComputerUseHelperSafety.test.ts on macOS.
+// scripts/test-computer-use-helper.sh on macOS.
 
 import ApplicationServices
 import CoreGraphics
@@ -14,6 +14,8 @@ struct HelperSafetyTests {
       if !ok { failures += 1 }
     }
 
+    check("private mode protection is active by default", !HelperSafety.privateModeDisabled)
+
     check("a focus read refused for a missing or stale grant is unknown", HelperSafety.focusReadIsUnknown(.apiDisabled))
     check("a focus read the app could not complete is unknown", HelperSafety.focusReadIsUnknown(.cannotComplete))
     check("nothing focused is a readable answer", !HelperSafety.focusReadIsUnknown(.noValue))
@@ -24,7 +26,6 @@ struct HelperSafetyTests {
     check("a secure field in another app leaves the target capturable", !HelperSafety.isPrivate(.secure(pid: 8, windowId: 3), targetPid: 7))
     check("no secure field leaves the target capturable", !HelperSafety.isPrivate(.none, targetPid: 7))
 
-    // #1695: an unreadable focus that paused agents stalled the whole host on every tick.
     check("an unreadable focus pauses no agent", HelperSafety.pausingWindow(.unknown) == nil)
     check("nothing focused pauses no agent", HelperSafety.pausingWindow(.none) == nil)
     check("a focused secure field pauses agents for its own window",
@@ -87,6 +88,45 @@ struct HelperSafetyTests {
     check(
       "positive NSNumber secure input pid is reported",
       HelperSafety.sessionSecureInputPid([HelperSafety.sessionSecureInputPidKey: NSNumber(value: 88)]) == 88)
+
+    // Screen lock detection.
+    check("nil session dict is not screen locked", !HelperSafety.isScreenLocked(nil))
+    check("empty session dict is not screen locked", !HelperSafety.isScreenLocked([:]))
+    check(
+      "Bool true marks screen locked",
+      HelperSafety.isScreenLocked([HelperSafety.sessionScreenLockedKey: true]))
+    check(
+      "Bool false marks screen unlocked",
+      !HelperSafety.isScreenLocked([HelperSafety.sessionScreenLockedKey: false]))
+    check(
+      "NSNumber(1) marks screen locked",
+      HelperSafety.isScreenLocked([HelperSafety.sessionScreenLockedKey: NSNumber(value: 1)]))
+    check(
+      "NSNumber(0) marks screen unlocked",
+      !HelperSafety.isScreenLocked([HelperSafety.sessionScreenLockedKey: NSNumber(value: 0)]))
+
+    // Blocked / sensitive OS prompts and extra blocked apps.
+    check("SecurityAgent is always blocked", HelperSafety.isBlockedApp(bundleId: "com.apple.SecurityAgent"))
+    check("Keychain Access is always blocked", HelperSafety.isBlockedApp(bundleId: "com.apple.keychainaccess"))
+    check("LocalAuthentication UIAgent is always blocked", HelperSafety.isBlockedApp(bundleId: "com.apple.LocalAuthentication.UIAgent"))
+    check("ordinary app is not blocked by default", !HelperSafety.isBlockedApp(bundleId: "com.apple.Safari"))
+    check(
+      "extra blocked app list matches case-insensitively",
+      HelperSafety.isBlockedApp(bundleId: "com.example.Vault", extraBlocked: ["com.example.vault"]))
+    check("nil or empty bundleId is not blocked", !HelperSafety.isBlockedApp(bundleId: nil) && !HelperSafety.isBlockedApp(bundleId: "  "))
+
+    // Safety signal serialization.
+    let signal = HelperSafety.safetySignal(
+      type: "screenLocked", active: true, pid: -4, windowId: 12, reason: "session_locked")
+    let target = signal["target"] as? [String: Int]
+    check(
+      "safetySignal serializes structured fields and clamps negative target ids",
+      (signal["type"] as? String) == "screenLocked"
+        && (signal["active"] as? Bool) == true
+        && target?["pid"] == 0
+        && target?["windowId"] == 12
+        && (signal["reason"] as? String) == "session_locked"
+        && JSONSerialization.isValidJSONObject(signal))
 
     check(
       "AXSecureTextField role marks secure field even without subrole",

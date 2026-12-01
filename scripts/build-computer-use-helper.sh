@@ -1,34 +1,47 @@
 #!/usr/bin/env bash
 # Build and sign "GOAT 2 Computer Use", the macOS helper that owns computer use's TCC identity and
 # runs the pinned cua-driver as its direct child (apps/desktop/native/computer-use-helper/main.swift).
-# Port of GOAT v1 scripts/build-computer-use-helper.ts @ 916b5ccc1b2 (see docs/PROVENANCE.md):
-# the same layout (Contents/MacOS/<name>, Contents/Resources/cua-driver/{cua-driver,
-# cua-cursor-theme}, Contents/Resources/notices), universal swiftc build for macOS 13, signing inside
-# out (driver binaries, then the helper with its entitlements), then codesign --verify --strict --deep.
+# Produces Contents/MacOS/<name>, Contents/Resources/cua-driver/{cua-driver,cua-cursor-theme}, and
+# Contents/Resources/notices, supports universal or target-arch (arm64|x86_64) builds for macOS 13+,
+# signs inside-out (driver binaries, then the helper with entitlements), and verifies with
+# codesign --verify --strict --deep.
 #
-#   scripts/build-computer-use-helper.sh [--channel dev|nightly|stable] [--identity <id> | --ad-hoc]
+#   scripts/build-computer-use-helper.sh [--channel dev|nightly|stable]
+#       [--arch arm64|x86_64|universal] [--identity <id> | --ad-hoc]
 #
 # Prints the built helper's path. Automatically uses GOAT's Developer ID Application identity
 # (team U9ATA49N28) when available in the login keychain (or explicitly via --identity /
 # GOAT2_MAC_SIGN_IDENTITY), with designated requirement pinning bundle id + team so rebuilds keep
 # Accessibility and Screen Recording grants. On machines without the Developer ID cert (or when
 # --ad-hoc / GOAT2_MAC_SIGN_IDENTITY="-" is passed on dev), falls back cleanly to ad-hoc signing.
-# Cached by the hash of everything it is built from (including signing mode) in
+# Cached by the hash of everything it is built from (including arch and signing mode) in
 # ~/.cache/goat2/computer-use-helper/<channel>/<hash>/.
 set -euo pipefail
 
 GOAT_TEAM_ID="U9ATA49N28"
 CHANNEL=dev
+ARCH="${GOAT2_HELPER_ARCH:-universal}"
 SIGN_EXPLICIT="${GOAT2_MAC_SIGN_IDENTITY:-}"
 FORCE_AD_HOC=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --channel) CHANNEL="${2:-}"; shift 2 ;;
+    --arch) ARCH="${2:-}"; shift 2 ;;
     --identity) SIGN_EXPLICIT="${2:-}"; shift 2 ;;
     --ad-hoc) FORCE_AD_HOC=1; SIGN_EXPLICIT="-"; shift ;;
+    -h|--help)
+      echo "Usage: scripts/build-computer-use-helper.sh [--channel dev|nightly|stable] [--arch arm64|x86_64|universal] [--identity <id> | --ad-hoc]"
+      exit 0
+      ;;
     *) echo "build-computer-use-helper: unknown argument $1" >&2; exit 2 ;;
   esac
 done
+
+case "$ARCH" in
+  arm64|x86_64|universal) ;;
+  *) echo "build-computer-use-helper: unknown arch $ARCH (expected arm64, x86_64, or universal)" >&2; exit 2 ;;
+esac
+
 [[ "$(uname -s)" == Darwin ]] || { echo "build-computer-use-helper: the helper builds on macOS only" >&2; exit 1; }
 case "$CHANNEL" in
   dev) NAME="GOAT 2 Computer Use (Dev)"; BUNDLE_ID="si.goat.goat2.dev.computer-use" ;;
@@ -105,7 +118,7 @@ done
 compute_hash() {
   local sign_key="$1"
   {
-    echo "channel=$CHANNEL name=$NAME id=$BUNDLE_ID version=$VERSION sign=$sign_key"
+    echo "channel=$CHANNEL arch=$ARCH name=$NAME id=$BUNDLE_ID version=$VERSION sign=$sign_key"
     shasum -a 256 "${inputs[@]}" | awk '{print $1}'
   } | shasum -a 256 | cut -c1-24
 }
@@ -126,9 +139,37 @@ done
 [[ $locked == 1 ]] || { echo "build-computer-use-helper: another build holds $LOCK" >&2; exit 1; }
 trap 'rmdir "$LOCK" 2>/dev/null || true' EXIT
 
+verify_arch_slices() {
+  local bin="$1"
+  if [[ "$ARCH" == "universal" ]]; then
+    lipo "$bin" -verify_arch arm64 x86_64
+  else
+    lipo "$bin" -verify_arch "$ARCH"
+  fi
+}
+
+stage_driver_binary() {
+  local src="$1" dst="$2"
+  verify_arch_slices "$src"
+  if [[ "$ARCH" == "universal" ]]; then
+    install -m 755 "$src" "$dst"
+  else
+    local archs
+    archs="$(lipo -archs "$src" 2>/dev/null || true)"
+    if [[ "$archs" == "$ARCH" ]]; then
+      install -m 755 "$src" "$dst"
+    else
+      lipo "$src" -thin "$ARCH" -output "$dst"
+      chmod 755 "$dst"
+    fi
+  fi
+}
+
 verify() {
   local app="$1" want_team="$2"
   [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist" 2>/dev/null)" == "$BUNDLE_ID" ]] \
+    && verify_arch_slices "$app/Contents/MacOS/$NAME" 2>/dev/null \
+    && verify_arch_slices "$app/Contents/Resources/cua-driver/cua-driver" 2>/dev/null \
     && codesign --verify --strict --deep "$app" 2>/dev/null \
     && [[ "$(env -i "$app/Contents/Resources/cua-driver/cua-driver" --version 2>/dev/null)" == "cua-driver $VERSION" ]] \
     || return 1
@@ -144,25 +185,28 @@ if [[ -d "$FINAL" ]] && verify "$FINAL" "$SIGN_TEAM"; then
   exit 0
 fi
 
-echo "==> building $NAME ($BUNDLE_ID, input $HASH, signing ${SIGN_TEAM:-ad-hoc})" >&2
+echo "==> building $NAME ($BUNDLE_ID, arch $ARCH, input $HASH, signing ${SIGN_TEAM:-ad-hoc})" >&2
 STAGE="$CACHE/$HASH.part"
 rm -rf "$STAGE" "$CACHE/$HASH"
 APP="$STAGE/$NAME.app"
 C="$APP/Contents"
 mkdir -p "$C/MacOS" "$C/Resources/cua-driver" "$C/Resources/notices" "$STAGE/work"
 
-# Driver: the universal release binary, both slices checked (v1 stageComputerUseDriver).
-for slice in arm64 x86_64; do lipo "$DRIVER_DIR/cua-driver" -verify_arch "$slice"; done
-install -m 755 "$DRIVER_DIR/cua-driver" "$C/Resources/cua-driver/cua-driver"
-install -m 755 "$DRIVER_DIR/cua-cursor-theme" "$C/Resources/cua-driver/cua-cursor-theme"
+# Driver: stage universal or thinned target-arch binaries.
+stage_driver_binary "$DRIVER_DIR/cua-driver" "$C/Resources/cua-driver/cua-driver"
+stage_driver_binary "$DRIVER_DIR/cua-cursor-theme" "$C/Resources/cua-driver/cua-cursor-theme"
 cp "$DRIVER_DIR/LICENSE" "$C/Resources/notices/cua-driver-LICENSE"
 cp "$DRIVER_DIR/THIRD_PARTY_NOTICES.md" "$C/Resources/notices/cua-driver-THIRD_PARTY_NOTICES.md"
 
-# Launcher and service: one universal executable (v1 compileComputerUseLauncher).
-for slice in arm64 x86_64; do
-  xcrun swiftc -O -target "$slice-apple-macos13.0" -lbsm -o "$STAGE/work/helper-$slice" "${sources[@]}"
-done
-lipo -create -output "$C/MacOS/$NAME" "$STAGE/work/helper-arm64" "$STAGE/work/helper-x86_64"
+# Launcher and service: compile universal or target-arch executable.
+if [[ "$ARCH" == "universal" ]]; then
+  for slice in arm64 x86_64; do
+    xcrun swiftc -O -target "$slice-apple-macos13.0" -lbsm -o "$STAGE/work/helper-$slice" "${sources[@]}"
+  done
+  lipo -create -output "$C/MacOS/$NAME" "$STAGE/work/helper-arm64" "$STAGE/work/helper-x86_64"
+else
+  xcrun swiftc -O -target "$ARCH-apple-macos13.0" -lbsm -o "$C/MacOS/$NAME" "${sources[@]}"
+fi
 
 write_info_plist() {
   local allow_any="$1"
@@ -171,15 +215,15 @@ write_info_plist() {
   plutil -lint "$C/Info.plist" >/dev/null
 }
 
-# Info.plist (v1 renderHelperInfoPlist): dev or ad-hoc serves any parent of this user; release
-# Developer ID helpers enforce Team ID parent verification.
+# Info.plist: dev or ad-hoc serves any parent of this user; release Developer ID helpers enforce
+# Team ID parent verification.
 if [[ "$CHANNEL" == "dev" || -z "$SIGN_TEAM" ]]; then
   write_info_plist "<true/>"
 else
   write_info_plist "<false/>"
 fi
 
-# Icon (v1: sips into an iconset, then iconutil).
+# App icon: generate .icns via sips + iconutil.
 ICONSET="$STAGE/work/AppIcon.iconset"
 mkdir -p "$ICONSET"
 for size in 16 32 128 256 512; do
@@ -206,7 +250,7 @@ sign_developer_id() {
   codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" --entitlements "$SRC/entitlements.plist" --requirements "$req" "$APP"
 }
 
-# Inside out: driver binaries, then the helper with its entitlements (v1 signComputerUseHelper).
+# Sign inside-out: driver binaries first, then the helper app bundle with entitlements.
 if [[ -n "$SIGN_TEAM" ]]; then
   if ! sign_developer_id; then
     if [[ $SIGN_AUTO == 1 && "$CHANNEL" == "dev" ]]; then

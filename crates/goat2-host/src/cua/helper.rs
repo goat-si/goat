@@ -98,7 +98,7 @@ impl HelperGrants {
     }
 }
 
-/// Outcome of probing a helper's protocol 1 greeting.
+/// Outcome of probing a helper's protocol 1 greeting or permissions query.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HelperProbeError {
     Spawn(String),
@@ -106,18 +106,20 @@ pub enum HelperProbeError {
     Closed,
     Refused { reason: String, message: String },
     InvalidHello(String),
+    InvalidReply(String),
 }
 
 impl std::fmt::Display for HelperProbeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Spawn(e) => write!(f, "helper failed to start: {e}"),
-            Self::Timeout => write!(f, "helper did not answer hello in time"),
-            Self::Closed => write!(f, "helper exited before answering hello"),
+            Self::Timeout => write!(f, "helper did not answer in time"),
+            Self::Closed => write!(f, "helper exited before answering"),
             Self::Refused { reason, message } => {
                 write!(f, "helper refused parent ({reason}): {message}")
             }
             Self::InvalidHello(why) => write!(f, "invalid helper greeting: {why}"),
+            Self::InvalidReply(why) => write!(f, "invalid helper permissions reply: {why}"),
         }
     }
 }
@@ -238,34 +240,50 @@ pub async fn probe_hello(
 }
 
 /// Ask a fresh helper for its grants; with `prompt`, macOS shows its prompts for the missing
-/// ones first. None when the helper does not start, refuses, or answers nothing usable by
-/// `deadline`.
-pub async fn grants(
+/// ones first. Returns a typed [HelperProbeError] when the helper does not start, times out,
+/// closes early, refuses the host, or answers an unreadable payload, keeping helper failures
+/// strictly distinct from missing grants.
+pub async fn probe_grants(
     app: &HelperApp,
     prompt: bool,
     deadline: tokio::time::Instant,
-) -> Option<HelperGrants> {
-    let mut child = helper_command(&app.executable)
-        .spawn()
-        .map_err(|e| tracing::warn!(target: "goat2_host::cua::helper", "helper start: {e}"))
-        .ok()?;
-    // The whole group goes with this read while its leader is still ours (v1 kills -pid; review P2-3).
+) -> Result<HelperGrants, HelperProbeError> {
+    let mut child = helper_command(&app.executable).spawn().map_err(|e| {
+        tracing::warn!(target: "goat2_host::cua::helper", "helper start: {e}");
+        HelperProbeError::Spawn(e.to_string())
+    })?;
     let _group = child.id().map(super::driver::ProcessGroup);
-    let mut stdin = child.stdin.take()?;
-    let mut lines = BufReader::new(child.stdout.take()?).lines();
-    let answer = tokio::time::timeout_at(deadline, async {
-        let first = lines.next_line().await.ok()??;
-        if let Err(err) = parse_greeting_line(&first, &app.bundle_id) {
-            tracing::warn!(target: "goat2_host::cua::helper", "helper greeting failed for {}: {err}", app.bundle_id);
-            return None;
-        }
-        let request = json!({"id": "grants", "method": "permissions", "params": {"prompt": prompt}});
-        stdin.write_all(format!("{request}\n").as_bytes()).await.ok()?;
-        stdin.flush().await.ok()?;
+    let mut stdin = child.stdin.take().ok_or(HelperProbeError::Closed)?;
+    let stdout = child.stdout.take().ok_or(HelperProbeError::Closed)?;
+    let mut lines = BufReader::new(stdout).lines();
+    let answer = match tokio::time::timeout_at(deadline, async {
+        let first = match lines.next_line().await {
+            Ok(Some(line)) => line,
+            Ok(None) | Err(_) => return Err(HelperProbeError::Closed),
+        };
+        parse_greeting_line(&first, &app.bundle_id).inspect_err(|err| {
+            tracing::warn!(
+                target: "goat2_host::cua::helper",
+                "helper greeting failed for {}: {err}",
+                app.bundle_id
+            );
+        })?;
+        let request =
+            json!({"id": "grants", "method": "permissions", "params": {"prompt": prompt}});
+        stdin
+            .write_all(format!("{request}\n").as_bytes())
+            .await
+            .map_err(|_| HelperProbeError::Closed)?;
+        stdin.flush().await.map_err(|_| HelperProbeError::Closed)?;
         loop {
-            let line = lines.next_line().await.ok()??;
+            let line = match lines.next_line().await {
+                Ok(Some(line)) => line,
+                Ok(None) | Err(_) => return Err(HelperProbeError::Closed),
+            };
             if line.len() > MAX_LINE {
-                return None;
+                return Err(HelperProbeError::InvalidReply(
+                    "reply line exceeds limit".into(),
+                ));
             }
             let Ok(value) = serde_json::from_str::<Value>(&line) else {
                 continue;
@@ -273,20 +291,47 @@ pub async fn grants(
             if value.get("id").and_then(Value::as_str) != Some("grants") {
                 continue;
             }
-            let result = value.get("result")?;
-            return Some(HelperGrants {
-                accessibility: result.get("accessibility")?.as_bool()?,
-                screen_recording: result.get("screenRecording")?.as_bool()?,
+            let Some(result) = value.get("result") else {
+                return Err(HelperProbeError::InvalidReply(
+                    "missing result object".into(),
+                ));
+            };
+            let Some(accessibility) = result.get("accessibility").and_then(Value::as_bool) else {
+                return Err(HelperProbeError::InvalidReply(
+                    "missing accessibility flag".into(),
+                ));
+            };
+            let Some(screen_recording) = result.get("screenRecording").and_then(Value::as_bool)
+            else {
+                return Err(HelperProbeError::InvalidReply(
+                    "missing screenRecording flag".into(),
+                ));
+            };
+            return Ok(HelperGrants {
+                accessibility,
+                screen_recording,
             });
         }
     })
     .await
-    .ok()
-    .flatten();
-    // EOF ends the service (v1: "The host owns this process through stdin").
+    {
+        Ok(res) => res,
+        Err(_) => Err(HelperProbeError::Timeout),
+    };
     drop(stdin);
     let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
     answer
+}
+
+/// Ask a fresh helper for its grants; with `prompt`, macOS shows its prompts for the missing
+/// ones first. None when the helper does not start, refuses, or answers nothing usable by
+/// `deadline`.
+pub async fn grants(
+    app: &HelperApp,
+    prompt: bool,
+    deadline: tokio::time::Instant,
+) -> Option<HelperGrants> {
+    probe_grants(app, prompt, deadline).await.ok()
 }
 
 /// Path to the bundled `cua-driver` binary inside a macOS helper `.app`.

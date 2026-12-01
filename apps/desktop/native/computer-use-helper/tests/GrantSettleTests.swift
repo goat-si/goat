@@ -1,5 +1,5 @@
 // Pure checks of PermissionSettle.swift's GrantSettle, compiled and run by
-// apps/desktop/src/cua/ComputerUseHelperGrants.test.ts on macOS.
+// scripts/test-computer-use-helper.sh on macOS.
 
 import Foundation
 
@@ -79,6 +79,27 @@ struct GrantSettleTests {
     check(
       "a reading probe never prompts",
       silent.accessibility.prompts == 0 && silent.screen.prompts == 0)
+
+    // Structured diagnostics check.
+    do {
+      let acc = FakeGrant(onAt: 0.2)
+      let scr = FakeGrant(onAt: nil)
+      var now = 0.0
+      let obs = GrantSettle.readWithDiagnostics(
+        prompt: false,
+        accessibility: { acc.read(at: now, prompt: $0) },
+        screenRecording: { scr.read(at: now, prompt: $0) },
+        wait: { now += $0 })
+      check(
+        "readWithDiagnostics reports per-grant counts, elapsed ms, and settled state",
+        obs.accessibility == true
+          && obs.screenRecording == false
+          && obs.accessibilityReads == 3
+          && obs.screenRecordingReads == 1 + Int((GrantSettle.screenRecordingWindow / GrantSettle.step).rounded())
+          && obs.waitedMs == 2000
+          && obs.settled == false,
+        "\(obs)")
+    }
 
     exit(failures == 0 ? 0 : 1)
   }

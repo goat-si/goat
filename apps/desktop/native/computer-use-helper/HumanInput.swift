@@ -1,19 +1,16 @@
-// A person's own keyboard and pointer use while an agent connection runs (#1235).
+// Human keyboard, pointer, and physical Escape detection while an agent session runs.
 
 import CoreGraphics
 import Foundation
 
-/// Which tapped events are reported, kept free of the system so it can be tested
-/// (apps/desktop/src/cua/ComputerUseHelperInput.test.ts). It is given an event's type and the time
-/// it arrived, nothing else, and reports every pointer event with its own time: none is dropped,
-/// held back or merged here (#1488). The lease proxy sends whatever has piled up in one report
-/// (apps/server/src/cua/agentInputReports.ts), so a stream of moves cannot queue the safety
-/// reports behind each other.
+/// Pure pointer-event filter for the listen-only tap. Every non-driver pointer event is reported
+/// with its own arrival timestamp; driver-tagged events (userData == driverEventUserData) are
+/// ignored so agent clicks/moves never false-trigger human-input pause.
 enum PointerTap {
-  /// The eventSourceUserData tag ("GOATCUA1") the GOAT driver sets on pointer CGEvents it posts.
+  /// The eventSourceUserData tag ("GOATCUA1") the GOAT driver sets on CGEvents it posts.
   static let driverEventUserData: Int64 = 0x474F_4154_4355_4131
 
-  /// Pointer event types the tap reports as activity.
+  /// Pointer event types the tap reports as human activity.
   static let types: [CGEventType] = [
     .mouseMoved, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel,
     .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
@@ -30,16 +27,20 @@ enum PointerTap {
   }
 }
 
+/// Pure physical Escape emergency-stop detector: triggers only on non-driver keyDown events
+/// with virtual keyCode 53 while the session is active.
 enum EscapeTap {
+  static let escapeKeyCode: Int64 = 53
+
   static func shouldStop(type: CGEventType, keyCode: Int64, userData: Int64, active: Bool) -> Bool {
-    active && type == .keyDown && keyCode == 53 && !PointerTap.isDriverOwned(userData: userData)
+    active && type == .keyDown && keyCode == escapeKeyCode
+      && !PointerTap.isDriverOwned(userData: userData)
   }
 }
 
 /// One kind's poll of its newest event, kept free of the system so it can be tested. The system
 /// keeps only each kind's newest event, so a poll reports at most one; two events of a kind within
-/// one interval show as the later one. The interval is short so that hardly happens between a
-/// person's key and an agent's next one: the driver types about one key every 38 ms.
+/// one interval show as the later one.
 struct PolledKind {
   static let interval = 0.025
   private var latest: Double
@@ -56,15 +57,12 @@ struct PolledKind {
   }
 }
 
-/// Reports activity as kind and time, and reports physical Esc separately. The driver posts
-/// some of the agent's input through the same
-/// system, so this reports the agent's events too; the lease proxy and the server know when input
-/// calls ran and keep only the rest (apps/server/src/cua/agentInputLog.ts).
+/// Reports activity as kind and time, and emits an immediate high-priority signal on physical Esc.
 ///
 /// Pointer events come one by one from a listen-only event tap, which needs no grant. Keyboard
-/// events are polled every PolledKind.interval. With Input Monitoring, Esc is also read by the
-/// tap. If no tap can be made, the
-/// pointer is polled the same way. Nothing listens once the connection ends.
+/// events are polled every PolledKind.interval. With Input Monitoring, physical Esc is captured
+/// directly by the tap and dispatched immediately without waiting behind queued pointer events.
+/// If no tap can be made, the pointer is polled the same way. Nothing listens once stopped.
 final class InputActivity {
   private static let keyboard: [CGEventType] = [.keyDown, .flagsChanged]
   private let report: (String, Double) -> Void
@@ -72,6 +70,9 @@ final class InputActivity {
   private let isActive: () -> Bool
   private(set) var escapeAvailable = false
   private let queue = DispatchQueue(label: "si.goat.goat2.computer-use.input")
+  private let escapeQueue = DispatchQueue(
+    label: "si.goat.goat2.computer-use.escape", qos: .userInteractive)
+  private let stopLock = NSLock()
   private var tap: CFMachPort?
   private var timer: DispatchSourceTimer?
   private var polled: [(source: String, types: [CGEventType], kind: PolledKind)] = []
@@ -89,22 +90,35 @@ final class InputActivity {
     self.onEscape = onEscape
   }
 
+  private var isStopped: Bool {
+    stopLock.lock()
+    defer { stopLock.unlock() }
+    return stopped
+  }
+
   /// Seconds on a clock that never steps back with the wall clock.
   static func now() -> Double { Double(DispatchTime.now().uptimeNanoseconds) / 1e9 }
 
   /// Stops listening; nothing is reported after it returns, and it is safe to call again.
   func stop() {
-    let loop: CFRunLoop? = queue.sync {
-      stopped = true
+    stopLock.lock()
+    stopped = true
+    stopLock.unlock()
+    let (activeTap, loop): (CFMachPort?, CFRunLoop?) = queue.sync {
       timer?.cancel()
       timer = nil
-      return tapLoop
+      let currentTap = tap
+      tap = nil
+      return (currentTap, tapLoop)
     }
-    if let tap {
-      CGEvent.tapEnable(tap: tap, enable: false)
-      CFMachPortInvalidate(tap)
+    if let activeTap {
+      CGEvent.tapEnable(tap: activeTap, enable: false)
+      CFMachPortInvalidate(activeTap)
     }
-    if let loop { CFRunLoopStop(loop) }
+    if let loop {
+      CFRunLoopStop(loop)
+      CFRunLoopWakeUp(loop)
+    }
   }
 
   func start() {
@@ -113,7 +127,7 @@ final class InputActivity {
       [("keyboard", Self.keyboard)] + (tapped ? [] : [("pointer", PointerTap.types)]))
   }
 
-  // MARK: Pointer tap
+  // MARK: Pointer & Escape tap
 
   private func startTap() -> Bool {
     let pointerMask = PointerTap.types.reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << $1.rawValue) }
@@ -124,7 +138,7 @@ final class InputActivity {
         tap: .cgSessionEventTap, place: .tailAppendEventTap, options: .listenOnly,
         eventsOfInterest: mask,
         callback: { _, type, event, info in
-          // Read only the driver tag and, on keyDown, the key code used to detect Esc.
+          // Read only the driver tag and, on keyDown, the key code used to detect physical Esc.
           if let info {
             let userData = event.getIntegerValueField(.eventSourceUserData)
             let keyCode = type == .keyDown ? event.getIntegerValueField(.keyboardEventKeycode) : -1
@@ -135,18 +149,27 @@ final class InputActivity {
         },
         userInfo: Unmanaged.passUnretained(self).toOpaque())
     else { return false }
-    self.tap = tap
+    queue.sync { self.tap = tap }
     escapeAvailable = keyboardAllowed
     let thread = Thread {
       let source = CFMachPortCreateRunLoopSource(nil, tap, 0)
-      CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .commonModes)
-      CGEvent.tapEnable(tap: tap, enable: true)
       let loop = CFRunLoopGetCurrent()
-      let stopped: Bool = self.queue.sync {
-        self.tapLoop = loop
-        return self.stopped
+      if let source, let loop {
+        CFRunLoopAddSource(loop, source, .commonModes)
       }
-      if !stopped { CFRunLoopRun() }
+      CGEvent.tapEnable(tap: tap, enable: true)
+      let alreadyStopped: Bool = self.queue.sync {
+        self.tapLoop = loop
+        return self.isStopped
+      }
+      if !alreadyStopped { CFRunLoopRun() }
+      if let source, let loop {
+        CFRunLoopRemoveSource(loop, source, .commonModes)
+        CFRunLoopSourceInvalidate(source)
+      }
+      self.queue.sync {
+        if self.tapLoop === loop { self.tapLoop = nil }
+      }
     }
     thread.name = "si.goat.goat2.computer-use.pointer-tap"
     thread.start()
@@ -157,15 +180,22 @@ final class InputActivity {
   private func received(_ type: CGEventType, userData: Int64 = 0, keyCode: Int64 = -1) {
     // The system turns off a tap it judges slow or during secure input; listening goes on.
     if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-      if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
+      let currentTap: CFMachPort? = queue.sync { self.tap }
+      if !isStopped, let currentTap { CGEvent.tapEnable(tap: currentTap, enable: true) }
+      return
+    }
+    guard !isStopped else { return }
+    // Physical Esc bypasses pointer queueing so emergency stop fires immediately.
+    if EscapeTap.shouldStop(type: type, keyCode: keyCode, userData: userData, active: isActive()) {
+      escapeQueue.async { [self] in
+        guard !isStopped else { return }
+        onEscape()
+      }
       return
     }
     let at = Self.now()
     queue.async { [self] in
-      guard !stopped else { return }
-      if EscapeTap.shouldStop(type: type, keyCode: keyCode, userData: userData, active: isActive()) {
-        onEscape()
-      }
+      guard !isStopped else { return }
       if let at = PointerTap.report(type, userData: userData, at: at) { report("pointer", at) }
     }
   }
@@ -181,7 +211,7 @@ final class InputActivity {
 
   private func startPolling(_ kinds: [(source: String, types: [CGEventType])]) {
     queue.async { [self] in
-      guard !stopped else { return }
+      guard !isStopped else { return }
       let now = Self.now()
       polled = kinds.map {
         ($0.source, $0.types, PolledKind(newestAtStart: Self.newest($0.types, now: now)))
@@ -197,7 +227,7 @@ final class InputActivity {
   }
 
   private func poll() {
-    guard !stopped else { return }
+    guard !isStopped else { return }
     let now = Self.now()
     for index in polled.indices {
       let at = Self.newest(polled[index].types, now: now)

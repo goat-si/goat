@@ -3955,6 +3955,9 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             auto_resume_limited_threads,
             keep_awake_while_agents_work,
             computer_use_enabled,
+            show_agent_cursor,
+            cursor_name_label,
+            cursor_window_border,
             memory_enabled,
             memory_sync_enabled,
             ..
@@ -4024,6 +4027,15 @@ async fn execute_9(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                     // Computer Use master toggle (default true; persisted in settings.json).
                     if let Some(on) = computer_use_enabled {
                         s.computer_use_enabled = on;
+                    }
+                    if let Some(on) = show_agent_cursor {
+                        s.show_agent_cursor = on;
+                    }
+                    if let Some(label) = cursor_name_label {
+                        s.cursor_name_label = label;
+                    }
+                    if let Some(on) = cursor_window_border {
+                        s.cursor_window_border = on;
                     }
                     if let Some(on) = memory_enabled {
                         s.memory_enabled = on;
@@ -5725,10 +5737,11 @@ async fn list_desktop_apps(host: &Host, thread_id: Option<ThreadId>) -> CommandR
     let desk = host.cua_desk().cloned();
     let provider = host.desktop_apps_provider().cloned();
     let settings = host.inner.settings.get();
-    let computer_use_disabled_by_setting = settings
-        .disabled_built_in_skills
-        .iter()
-        .any(|s| s == "computer-use");
+    let computer_use_disabled_by_setting = !settings.computer_use_enabled
+        || settings
+            .disabled_built_in_skills
+            .iter()
+            .any(|s| s == "computer-use");
     let has_app_engine = host.inner.opts.app_engine.is_some();
     let computer_use_enabled = has_app_engine && !computer_use_disabled_by_setting;
     let home_dir = host.inner.opts.skills_home_dir.clone();
@@ -5787,6 +5800,56 @@ fn handoff_take_over(
         Reason::NotAvailable,
         "taking over an agent's screen is not available in this host build yet",
     ))
+}
+
+impl Host {
+    /// Immediately halts all active computer-use sessions and leases on this host (e.g., on
+    /// physical Esc or Stop all) and requires explicit human resume before automation continues.
+    pub async fn emergency_stop_computer_use(&self, reason: &str) -> Vec<ThreadId> {
+        let Some(engine) = self.inner.opts.app_engine.as_ref() else {
+            return Vec::new();
+        };
+        engine.emergency_stop_all(reason).await
+    }
+
+    /// Explicitly resumes computer use on this host after an emergency stop.
+    pub async fn resume_computer_use_emergency_stop(&self) -> bool {
+        let Some(engine) = self.inner.opts.app_engine.as_ref() else {
+            return false;
+        };
+        engine.resume_emergency_stop().await
+    }
+
+    /// Structured diagnostic explaining why `screen.app()` is or is not available on this host.
+    pub async fn screen_app_diagnostic(
+        &self,
+        thread: &ThreadId,
+    ) -> crate::screen::app_port::AppAvailabilityDiagnostic {
+        let settings = self.inner.settings.get();
+        if !settings.computer_use_enabled {
+            return crate::screen::app_port::AppAvailabilityDiagnostic {
+                available: false,
+                reason: crate::screen::app_port::AppAvailabilityReason::DisabledInSettings,
+                code: "computer_use_disabled".to_owned(),
+                message: "Computer use is turned off in Settings > Computer use.".to_owned(),
+                next_step: Some(
+                    "Turn on Computer Use in Settings > Computer use, then try again.".to_owned(),
+                ),
+            };
+        }
+        let Some(engine) = self.inner.opts.app_engine.as_ref() else {
+            return crate::screen::app_port::AppAvailabilityDiagnostic {
+                available: false,
+                reason: crate::screen::app_port::AppAvailabilityReason::DriverUnavailable,
+                code: "computer_use_driver_missing".to_owned(),
+                message: "No desktop app engine is configured on this host.".to_owned(),
+                next_step: Some(
+                    "Install a GOAT 2 build that includes computer use, then try again.".to_owned(),
+                ),
+            };
+        };
+        engine.availability_diagnostic(thread).await
+    }
 }
 
 #[cfg(test)]

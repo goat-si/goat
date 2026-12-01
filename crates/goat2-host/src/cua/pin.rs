@@ -84,7 +84,8 @@ mod tests {
                 .map(|(platform, _)| platform)
                 .unwrap();
             assert!(
-                script.contains(&format!("PLATFORM={platform};")),
+                script.contains(&format!("PLATFORM={platform};"))
+                    || script.contains(&format!("{platform})")),
                 "{platform}"
             );
         }

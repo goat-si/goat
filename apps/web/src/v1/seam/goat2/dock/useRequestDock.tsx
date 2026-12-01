@@ -38,6 +38,12 @@ import { scopeThreadRef } from "@goat/client-runtime/environment";
 import { ThreadId } from "@goat/contracts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import {
+  ComputerUseApprovalDock,
+  ComputerUsePermissionDock,
+  type ComputerUseApprovalDecision,
+} from "../cua/ComputerUseApprovalDock.tsx";
+import type { CuaLocale } from "../cua/cuaCopy.ts";
+import {
   dockRequests,
   KNOWN_APPROVAL_DECISIONS,
   resolveBody,
@@ -85,6 +91,12 @@ export interface V1RequestDockInput {
   readonly onInterrupt?: () => void;
   /** Optional handler to implement a proposed plan in a new thread. */
   readonly onImplementPlanInNewThread?: () => void;
+  /** Active bot display name shown in Computer Use approval headlines and "Requested by" metadata. */
+  readonly botName?: string | null;
+  /** Opens Computer Use permissions settings / macOS guide when a Permission needed dock card is clicked. */
+  readonly onOpenComputerUseSettings?: () => void;
+  /** Optional locale override for Computer Use dock copy. */
+  readonly locale?: CuaLocale;
 }
 
 export interface V1RequestDock {
@@ -92,17 +104,17 @@ export interface V1RequestDock {
   readonly active: "approval" | "question" | null;
   /** The top drawer (render it inside the composer frame, above the input), or null. */
   readonly drawer: ReactNode;
-  /** The composer placeholder while a request is open (v1 composerPlaceholder), else null. */
+  /** The composer placeholder while a request is open, else null. */
   readonly placeholder: string | null;
   /** A choice-only question or masked sign-in prompt disables the normal composer input. */
   readonly inputDisabled: boolean;
-  /** v1's primary actions (Previous / Next question / Submit) replacing Send while a question is open, else null. */
+  /** Primary actions (Previous / Next question / Submit) replacing Send while a question is open, else null. */
   readonly primary: ReactNode;
   /** The composer input changed: while a question is active this is its typed answer. */
   readonly onInput: (text: string) => void;
   /**
    * The person sends. Resolves true when GOAT 2 should still send the draft as a message (an approval was declined).
-   * text: the message going out when it is not this composer's draft (the side chat's Send to main thread).
+   * text: the message going out when it is not this composer's draft.
    */
   readonly submit: (text?: string) => Promise<boolean>;
   /** Some open request's item is not loaded (it is in an older page). */
@@ -111,6 +123,17 @@ export interface V1RequestDock {
 }
 
 type Drafts = Record<string, Record<string, PendingUserInputDraftAnswer>>;
+
+function openDefaultComputerUseSettings(): void {
+  const desktop = typeof window !== "undefined" ? window.goat2Desktop : undefined;
+  if (typeof desktop?.openPermissionGuide === "function") {
+    void desktop.openPermissionGuide("accessibility");
+    return;
+  }
+  if (typeof desktop?.openSystemSettings === "function") {
+    void desktop.openSystemSettings("accessibility");
+  }
+}
 
 export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
   const { threadId, resolve, draft, setDraft } = input;
@@ -125,8 +148,10 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
   const [error, setError] = useState<string | null>(null);
   const inFlight = useRef(new Set<string>());
 
-  const approval = dock.approvals[0] ?? null;
-  const userInput = approval ? null : (dock.userInputs[0] ?? null);
+  const permissionRequest = dock.computerUsePermissions[0] ?? null;
+  const approval = permissionRequest ? null : (dock.approvals[0] ?? null);
+  const cuaApprovalMeta = approval ? (dock.computerUseApprovals.get(approval.requestId) ?? null) : null;
+  const userInput = permissionRequest || approval ? null : (dock.userInputs[0] ?? null);
   const isSignin = userInput !== null && dock.signinRequests.has(userInput.requestId);
   const requestKey = userInput?.requestId ?? null;
   const answersOf = (d: Drafts, key: string, questions: NonNullable<typeof userInput>["questions"]) =>
@@ -135,7 +160,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
   const currentQuestionIndex = requestKey ? (indexes[requestKey] ?? 0) : 0;
   const progress = userInput ? derivePendingUserInputProgress(userInput.questions, answers, currentQuestionIndex) : null;
   const activeQuestion = progress?.activeQuestion ?? null;
-  const activeRequestId = approval?.requestId ?? requestKey;
+  const activeRequestId = permissionRequest?.requestId ?? approval?.requestId ?? requestKey;
 
   // Who owns the composer text: the person's message (null), the active question's answer (its key), or something else
   // for now (suspended or sign-in confirmation). Entering a question keeps the message aside; leaving brings it back.
@@ -173,7 +198,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
     setError(null);
     const failure = await resolve(body);
     if (failure !== null) {
-      // An accepted answer keeps the request locked until the host closes it (v1: no second answer).
+      // An accepted answer keeps the request locked until the host closes it.
       inFlight.current.delete(body.requestId);
       setResponding((r) => r.filter((id) => id !== body.requestId));
       setError(failure);
@@ -200,10 +225,23 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
     draftsRef.current = apply(draftsRef.current);
     setDrafts(apply);
   };
+
   const onRespondToApproval = async (requestId: RuntimeRequestId, decision: ProviderApprovalDecision) => {
-    if (!KNOWN_APPROVAL_DECISIONS.has(decision)) return; // never send a decision this client does not know
+    if (!KNOWN_APPROVAL_DECISIONS.has(decision)) return;
     await send({ requestId, outcome: decision });
   };
+
+  const onRespondToCuaApproval = (requestId: string, decision: ComputerUseApprovalDecision) => {
+    if (!cuaApprovalMeta || cuaApprovalMeta.requestId !== requestId) return;
+    const outcome: ProviderApprovalDecision =
+      decision === "allow_once"
+        ? "accept"
+        : decision === "always_allow"
+          ? cuaApprovalMeta.acceptAlwaysDecision
+          : "decline";
+    void send({ requestId, outcome });
+  };
+
   const onToggleOption = (questionId: string, optionValue: string) => {
     if (!userInput) return;
     const question = userInput.questions.find((q) => q.id === questionId);
@@ -221,9 +259,9 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
     };
     draftsRef.current = apply(draftsRef.current);
     setDrafts(apply);
-    // v1: choosing an option replaces the typed answer.
     if (!suspended && questionId === activeQuestion?.id) setDraft("");
   };
+
   const onAdvance = () => {
     if (!userInput || !progress) return;
     const latestAnswers = answersOf(draftsRef.current, userInput.requestId, userInput.questions);
@@ -241,10 +279,12 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
     if (!latestProgress.canAdvance) return;
     setIndexes((i) => ({ ...i, [userInput.requestId]: latestProgress.questionIndex + 1 }));
   };
+
   const onPrevious = () => {
     if (!userInput || !progress) return;
     setIndexes((i) => ({ ...i, [userInput.requestId]: Math.max(progress.questionIndex - 1, 0) }));
   };
+
   const onDismiss = (requestId: RuntimeRequestId) => {
     void send({ requestId, outcome: "cancel" });
   };
@@ -275,7 +315,64 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
   const threadRef = threadId ? scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId)) : null;
   const signinPrompt = activeQuestion?.question ?? "Sign in to continue";
   const signinUrl = isSignin ? extractSafeHttpsUrl(signinPrompt) : null;
-  const drawer = approval ? (
+  const resolvedBotName = input.botName && input.botName.trim().length > 0 ? input.botName.trim() : "GOAT";
+
+  const drawer = permissionRequest ? (
+    <ComposerBanner.Attachment>
+      <ComposerBanner.Root
+        data-chat-composer-top-drawer="true"
+        data-goat2-cua-dock="permission"
+        variant="default"
+        density="spacious"
+      >
+        <ComputerUsePermissionDock
+          request={{
+            requestId: permissionRequest.requestId,
+            missingPermissions: permissionRequest.missingPermissions,
+            helperUnreachable: permissionRequest.helperUnreachable,
+            detail: permissionRequest.detail,
+          }}
+          disabled={disabled}
+          responding={responding.includes(permissionRequest.requestId)}
+          onOpenSettings={() => {
+            if (input.onOpenComputerUseSettings) {
+              input.onOpenComputerUseSettings();
+            } else {
+              openDefaultComputerUseSettings();
+            }
+          }}
+          onNotNow={() => onDismiss(permissionRequest.requestId)}
+          {...(input.locale ? { locale: input.locale } : {})}
+        />
+      </ComposerBanner.Root>
+    </ComposerBanner.Attachment>
+  ) : approval && cuaApprovalMeta ? (
+    <ComposerBanner.Attachment>
+      <ComposerBanner.Root
+        data-chat-composer-top-drawer="true"
+        data-goat2-cua-dock="approval"
+        variant="default"
+        density="spacious"
+      >
+        <ComputerUseApprovalDock
+          request={{
+            requestId: cuaApprovalMeta.requestId,
+            category: cuaApprovalMeta.category,
+            botName: resolvedBotName,
+            target: cuaApprovalMeta.target,
+            actionLabel: cuaApprovalMeta.actionLabel,
+            detail: cuaApprovalMeta.detail,
+            allowAlways: cuaApprovalMeta.allowAlways,
+            pendingCount: dock.approvals.length,
+          }}
+          disabled={disabled}
+          responding={responding.includes(approval.requestId)}
+          onDecision={onRespondToCuaApproval}
+          {...(input.locale ? { locale: input.locale } : {})}
+        />
+      </ComposerBanner.Root>
+    </ComposerBanner.Attachment>
+  ) : approval ? (
     <ComposerBanner.Attachment>
       <ComposerBanner.Root data-chat-composer-top-drawer="true" variant="warning" density="spacious">
         <ComposerBanner.Row layout="approval" data-chat-composer-collapsed-controls="true">
@@ -431,8 +528,12 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
     ) : null;
 
   const submit = async (text: string = draft) => {
+    if (permissionRequest) {
+      if (text.trim().length === 0 || disabled) return false;
+      return send({ requestId: permissionRequest.requestId, outcome: "cancel" });
+    }
     if (approval) {
-      // v1: typing while an approval is open declines it and redirects the agent with the typed text.
+      // Typing while an approval is open declines it and redirects the agent with the typed text.
       if (text.trim().length === 0 || disabled) return false;
       return send({ requestId: approval.requestId, outcome: "decline" });
     }
@@ -448,7 +549,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
   };
 
   return {
-    active: approval ? "approval" : userInput ? "question" : null,
+    active: permissionRequest || approval ? "approval" : userInput ? "question" : null,
     drawer,
     placeholder,
     inputDisabled: isSignin || (activeQuestion !== null && activeQuestion.allowCustomAnswer === false),

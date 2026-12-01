@@ -188,6 +188,7 @@ fn excluded(app: &ListedApp, id: &str, host: &HashSet<String>, protected: bool) 
         "si.goat.desktop.nightly",
         "si.goat.desktop.dev",
         "si.goat.goat2",
+        "si.goat.goat2.nightly",
         "si.goat.goat2.dev",
     ];
     let basename = lower.rsplit(['/', '\\']).next().unwrap_or("");
@@ -202,6 +203,9 @@ fn excluded(app: &ListedApp, id: &str, host: &HashSet<String>, protected: bool) 
     if protected {
         return false;
     }
+    if basename == "sudo" {
+        return true;
+    }
     let ids = [
         "com.apple.keychainaccess",
         "com.apple.systempreferences",
@@ -209,6 +213,11 @@ fn excluded(app: &ListedApp, id: &str, host: &HashSet<String>, protected: bool) 
         "com.apple.securityagent",
         "com.apple.coreauthd",
         "com.apple.localauthentication.uiagent",
+        "com.apple.authorizationhost",
+        "com.apple.security.authorizationhost",
+        "com.apple.tccd",
+        "com.apple.ctkahp",
+        "com.apple.usernotificationcenter",
         "com.apple.screentimeagent",
         "com.apple.screentimesettingsagent",
         "com.apple.screentimewidgetapplication",
@@ -494,8 +503,15 @@ mod tests {
             "Bitwarden",
             "org.foo_1password_app",
             "si.goat.goat2.dev",
+            "si.goat.goat2.nightly",
+            "si.goat.goat2.nightly.computer-use",
             "/usr/bin/cua-driver",
+            "/usr/bin/sudo",
             "com.apple.screentimeagent",
+            "com.apple.authorizationhost",
+            "com.apple.security.authorizationhost",
+            "com.apple.tccd",
+            "com.apple.usernotificationcenter",
         ] {
             assert!(is_excluded_application(s), "{s}");
         }

@@ -18,11 +18,13 @@ crate::open_enum! {
 
 crate::open_enum! {
     /// Whether computer use can run now: `ready`, a grant is missing, the helper's signing
-    /// identity could not be verified, or the driver is not available.
+    /// identity could not be verified, the configured helper did not answer, or the driver
+    /// is not available.
     pub enum ComputerUseReadiness => ComputerUseReadinessKnown {
     Ready => "ready",
     PermissionMissing => "permission_missing",
     IdentityUnverified => "identity_unverified",
+    HelperUnreachable => "helper_unreachable",
     DriverUnavailable => "driver_unavailable",
     }
 }

@@ -23,17 +23,21 @@ private final class WindowAXRunLoop: WindowAXExecutor {
       let keepAlive = CFRunLoopSourceCreate(nil, 0, &context)!
       CFRunLoopAddSource(current, keepAlive, .defaultMode)
       lock.lock()
-      loop = current
-      let work = pending
+      let alreadyFinished = finished
+      if !alreadyFinished { loop = current }
+      let work = alreadyFinished ? [] : pending
       pending = []
       lock.unlock()
-      body()
-      for item in work { item() }
+      if !alreadyFinished {
+        body()
+        for item in work { item() }
+      }
       lock.lock()
       let shouldRun = !finished
       lock.unlock()
       if shouldRun { CFRunLoopRun() }
       CFRunLoopRemoveSource(current, keepAlive, .defaultMode)
+      CFRunLoopSourceInvalidate(keepAlive)
       lock.lock()
       loop = nil
       pending = []
@@ -54,8 +58,13 @@ private final class WindowAXRunLoop: WindowAXExecutor {
   func finish() {
     lock.lock()
     finished = true
-    if let loop { CFRunLoopStop(loop) }
+    pending = []
+    let activeLoop = loop
     lock.unlock()
+    if let activeLoop {
+      CFRunLoopStop(activeLoop)
+      CFRunLoopWakeUp(activeLoop)
+    }
   }
 }
 
@@ -160,6 +169,7 @@ private final class SystemWindowAXSubscription: WindowAXSubscription {
   private let fenceLock = NSLock()
   private var source: CFRunLoopSource?
   private var invalidated = false
+  private var detached = false
   private var observer: AXObserver?
   private let context: UnsafeMutableRawPointer
   private var registrations: [(WindowAXElement, String)] = []
@@ -180,8 +190,20 @@ private final class SystemWindowAXSubscription: WindowAXSubscription {
     source = AXObserverGetRunLoopSource(observer)
   }
 
+  deinit {
+    detach()
+  }
+
+  private var isInvalidated: Bool {
+    fenceLock.lock()
+    defer { fenceLock.unlock() }
+    return invalidated
+  }
+
   func add(_ element: WindowAXElement, notification: String) -> Bool {
-    guard let observer, CFGetTypeID(element.reference) == AXUIElementGetTypeID() else { return false }
+    guard !isInvalidated, let observer, CFGetTypeID(element.reference) == AXUIElementGetTypeID() else {
+      return false
+    }
     let ax = unsafeBitCast(element.reference, to: AXUIElement.self)
     guard AXObserverAddNotification(observer, ax, notification as CFString, context) == .success else {
       return false
@@ -191,7 +213,7 @@ private final class SystemWindowAXSubscription: WindowAXSubscription {
   }
 
   func addOptional(_ element: WindowAXElement, notification: String) -> WindowAXAddResult {
-    guard let observer, CFGetTypeID(element.reference) == AXUIElementGetTypeID() else {
+    guard !isInvalidated, let observer, CFGetTypeID(element.reference) == AXUIElementGetTypeID() else {
       return .failed(AXError.illegalArgument.rawValue)
     }
     let ax = unsafeBitCast(element.reference, to: AXUIElement.self)
@@ -211,7 +233,7 @@ private final class SystemWindowAXSubscription: WindowAXSubscription {
   func attach() {
     fenceLock.lock()
     defer { fenceLock.unlock() }
-    guard !invalidated, let source else { return }
+    guard !invalidated, !detached, let source else { return }
     loop = CFRunLoopGetCurrent()
     CFRunLoopAddSource(loop, source, .defaultMode)
   }
@@ -226,23 +248,31 @@ private final class SystemWindowAXSubscription: WindowAXSubscription {
   }
 
   func detach() {
-    guard let observer else { return }
-    invalidate()
-    // Callbacks and teardown share one runloop. Retire delivery before removing its source/refcon.
-    Unmanaged<WindowAXCallbackBox>.fromOpaque(context).takeUnretainedValue().receive = nil
     fenceLock.lock()
+    guard !detached else {
+      fenceLock.unlock()
+      return
+    }
+    detached = true
+    invalidated = true
     let source = self.source
     let attachedLoop = loop
     self.source = nil
     loop = nil
     fenceLock.unlock()
+
+    if let source { CFRunLoopSourceInvalidate(source) }
+    // Callbacks and teardown share one runloop. Retire delivery before removing its source/refcon.
+    Unmanaged<WindowAXCallbackBox>.fromOpaque(context).takeUnretainedValue().receive = nil
     if let source, let attachedLoop { CFRunLoopRemoveSource(attachedLoop, source, .defaultMode) }
-    for (element, notification) in registrations {
-      let ax = unsafeBitCast(element.reference, to: AXUIElement.self)
-      AXObserverRemoveNotification(observer, ax, notification as CFString)
+    if let observer {
+      for (element, notification) in registrations {
+        let ax = unsafeBitCast(element.reference, to: AXUIElement.self)
+        AXObserverRemoveNotification(observer, ax, notification as CFString)
+      }
+      self.observer = nil
     }
     registrations = []
-    self.observer = nil
     // The callback owns a temporary retain while unwinding; invalidating the source fences new ones.
     Unmanaged<WindowAXCallbackBox>.fromOpaque(context).release()
   }

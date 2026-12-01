@@ -1,5 +1,5 @@
-// Pure checks of OverlayOrder.swift, compiled and run by
-// apps/desktop/src/cua/ComputerUseHelperOverlay.test.ts on macOS.
+// Pure checks of OverlayOrder.swift (z-ordering, border tokens, hide sync, line framing),
+// compiled and run by scripts/test-computer-use-helper.sh on macOS.
 
 import CoreGraphics
 import Darwin
@@ -71,6 +71,75 @@ struct OverlayOrderTests {
     check(
       "an overlay missing from the list (ordered out) is reordered",
       !stacked([window(1, pid: 10)]))
+
+    // Native window border tokens (goat.default).
+    let activeStyle = OverlayBorderStyle.resolve(phase: "acting", needsYou: false, showBorder: true)
+    check(
+      "active border uses #0D0D0D 2px at 0.35 opacity",
+      activeStyle.visible
+        && activeStyle.widthPx == 2
+        && abs(activeStyle.red - (13.0 / 255.0)) < 1e-6
+        && abs(activeStyle.green - (13.0 / 255.0)) < 1e-6
+        && abs(activeStyle.blue - (13.0 / 255.0)) < 1e-6
+        && abs(activeStyle.opacity - 0.35) < 1e-6
+        && !activeStyle.needsYou)
+
+    let idleStyle = OverlayBorderStyle.resolve(phase: "resting", needsYou: false, showBorder: true)
+    check(
+      "idle border uses #0D0D0D 2px at 0.15 opacity",
+      idleStyle.visible
+        && idleStyle.widthPx == 2
+        && abs(idleStyle.red - (13.0 / 255.0)) < 1e-6
+        && abs(idleStyle.opacity - 0.15) < 1e-6
+        && !idleStyle.needsYou)
+
+    let waitingStyle = OverlayBorderStyle.resolve(phase: "resting", needsYou: true, showBorder: true)
+    check(
+      "needsYou border switches to #0169CC 2px at active opacity",
+      waitingStyle.visible
+        && waitingStyle.widthPx == 2
+        && abs(waitingStyle.red - (1.0 / 255.0)) < 1e-6
+        && abs(waitingStyle.green - (105.0 / 255.0)) < 1e-6
+        && abs(waitingStyle.blue - (204.0 / 255.0)) < 1e-6
+        && abs(waitingStyle.opacity - 0.35) < 1e-6
+        && waitingStyle.needsYou)
+
+    let disabledStyle = OverlayBorderStyle.resolve(phase: "acting", needsYou: false, showBorder: false)
+    check("showBorder=false hides the border", !disabledStyle.visible && disabledStyle.opacity == 0)
+
+    let hiddenPhase = OverlayBorderStyle.resolve(phase: "hidden", needsYou: false, showBorder: true)
+    let yieldedPhase = OverlayBorderStyle.resolve(phase: "yielded", needsYou: false, showBorder: true)
+    check("hidden and yielded phases suppress the border", !hiddenPhase.visible && !yieldedPhase.visible)
+
+    // Hide sync confirmation checks.
+    do {
+      var sleeps = 0
+      let immediate = OverlayHideSync.waitUntilHidden(
+        isStillVisible: { false },
+        maxPolls: 5,
+        sleep: { _ in sleeps += 1 })
+      check("hide sync returns immediately when window is already hidden", immediate && sleeps == 0)
+    }
+    do {
+      var checks = 0
+      var sleeps = 0
+      let delayed = OverlayHideSync.waitUntilHidden(
+        isStillVisible: {
+          checks += 1
+          return checks < 3
+        },
+        maxPolls: 5,
+        sleep: { _ in sleeps += 1 })
+      check("hide sync polls until window server removes the panel", delayed && sleeps == 2)
+    }
+    do {
+      var sleeps = 0
+      let timedOut = OverlayHideSync.waitUntilHidden(
+        isStillVisible: { true },
+        maxPolls: 4,
+        sleep: { _ in sleeps += 1 })
+      check("hide sync stops after bounded polls if panel stays visible", !timedOut && sleeps == 4)
+    }
 
     check("overlay line buffer default cap is 1 MiB", OverlayLineBuffer.maxBytes == 1_048_576)
 

@@ -76,11 +76,9 @@ describe("dockRequests", () => {
       responseCapability: "live",
       supportsFeedback: false,
     });
-    expect(dock.approvals[0]!.options!.map((o) => o.decision)).toEqual([
-      "accept",
-      "acceptForSession",
-      "decline",
-    ]);
+    expect(dock.approvals[0]!.options!.map((o) => o.decision)).toEqual(["accept", "acceptForSession", "decline"]);
+    expect(dock.computerUseApprovals.size).toBe(0);
+    expect(dock.computerUsePermissions).toHaveLength(0);
   });
 
   it("maps questions and a bot decision as dismissible user inputs, oldest first", () => {
@@ -132,7 +130,7 @@ describe("dockRequests", () => {
     expect(resolveBody("ask_prof", { [DECISION_QUESTION_ID]: "freeform" }, d)).toBeNull();
   });
 
-  it("answers a question through v1's helpers: an option label and free text", () => {
+  it("answers a question with an option label and free text", () => {
     const [release, notes] = dock.userInputs[0]!.questions;
     const drafts = {
       release: togglePendingUserInputOptionSelection(release!, undefined, "Hold"),
@@ -305,5 +303,192 @@ describe("dockRequests", () => {
     expect(resolveBody("signin:codex", { [SIGNIN_QUESTION_ID]: "Cancel" }, d)).toEqual({ outcome: "cancel" });
     // Arbitrary credential strings must never be echoed into resolve_request answers.
     expect(resolveBody("signin:codex", { [SIGNIN_QUESTION_ID]: "sk-test-token" }, d)).toBeNull();
+  });
+
+  it("classifies all 4 Computer Use approval categories and permission-needed dock cards", () => {
+    const appItem = item("t", "r1", "it-cua-app", T, {
+      type: "approval_request",
+      requestId: "req-cua-app",
+      requestKind: "computer_use_app",
+      prompt: "Notes",
+      options: [
+        { decision: "accept", label: "Allow once" },
+        { decision: "acceptAlways", label: "Always allow" },
+        { decision: "decline", label: "Deny" },
+      ],
+    });
+    const siteItem = item("t", "r1", "it-cua-site", T, {
+      type: "approval_request",
+      requestId: "req-cua-site",
+      requestKind: "computer_use_site",
+      prompt: "github.com",
+      options: [
+        { decision: "accept", label: "Allow once" },
+        { decision: "acceptAlways", label: "Always allow" },
+        { decision: "decline", label: "Deny" },
+      ],
+    });
+    const sensitiveItem = item("t", "r1", "it-cua-sens", T, {
+      type: "approval_request",
+      requestId: "req-cua-sens",
+      requestKind: "computer_use_sensitive",
+      prompt: "send email to team",
+      reason: "Outbox message ready",
+      options: [
+        { decision: "accept", label: "Allow once" },
+        { decision: "decline", label: "Deny" },
+      ],
+    });
+    const frontItem = item("t", "r1", "it-cua-front", T, {
+      type: "approval_request",
+      requestId: "req-cua-front",
+      requestKind: "computer_use_bring_to_front",
+      prompt: "Safari",
+      options: [
+        { decision: "accept", label: "Allow once" },
+        { decision: "acceptForSession", label: "Always allow" },
+        { decision: "decline", label: "Deny" },
+      ],
+    });
+
+    const d = dockRequests(
+      [
+        {
+          requestId: "req-cua-app",
+          runId: "r1",
+          itemId: "it-cua-app",
+          kind: "approval",
+          summary: "Use Notes",
+          computerUseApp: { app: "Notes" },
+          at: T,
+        },
+        {
+          requestId: "req-cua-site",
+          runId: "r1",
+          itemId: "it-cua-site",
+          kind: "approval",
+          summary: "Use github.com",
+          at: T,
+        },
+        {
+          requestId: "req-cua-sens",
+          runId: "r1",
+          itemId: "it-cua-sens",
+          kind: "approval",
+          summary: "Send email",
+          computerUseApp: { app: "Mail" },
+          at: T,
+        },
+        {
+          requestId: "req-cua-front",
+          runId: "r1",
+          itemId: "it-cua-front",
+          kind: "approval",
+          summary: "Bring Safari to front",
+          computerUseApp: { app: "Safari" },
+          at: T,
+        },
+        {
+          requestId: "req-cua-perm",
+          runId: "r1",
+          itemId: null,
+          kind: "computer_use_permission",
+          summary: "Permission needed: Accessibility and Screen Recording",
+          at: T,
+        },
+        {
+          requestId: "req-cua-unreachable",
+          runId: "r1",
+          itemId: null,
+          kind: "permission_needed",
+          summary: "Helper did not answer",
+          at: T,
+        },
+      ],
+      {
+        "req-cua-app": appItem,
+        "req-cua-site": siteItem,
+        "req-cua-sens": sensitiveItem,
+        "req-cua-front": frontItem,
+      },
+    );
+
+    expect(d.computerUseApprovals.get("req-cua-app")).toMatchObject({
+      category: "app",
+      target: "Notes",
+      allowAlways: true,
+      acceptAlwaysDecision: "acceptAlways",
+    });
+    expect(d.computerUseApprovals.get("req-cua-site")).toMatchObject({
+      category: "site",
+      target: "github.com",
+      allowAlways: true,
+    });
+    expect(d.computerUseApprovals.get("req-cua-sens")).toMatchObject({
+      category: "sensitive_action",
+      target: "Mail",
+      actionLabel: "send email to team",
+      allowAlways: false,
+    });
+    expect(d.computerUseApprovals.get("req-cua-front")).toMatchObject({
+      category: "bring_to_front",
+      target: "Safari",
+      allowAlways: true,
+      acceptAlwaysDecision: "acceptForSession",
+    });
+
+    expect(d.computerUsePermissions).toHaveLength(2);
+    expect(d.computerUsePermissions[0]).toMatchObject({
+      requestId: "req-cua-perm",
+      missingPermissions: "Accessibility and Screen Recording",
+      helperUnreachable: false,
+    });
+    expect(d.computerUsePermissions[1]).toMatchObject({
+      requestId: "req-cua-unreachable",
+      helperUnreachable: true,
+    });
+  });
+
+  it("docks host-emitted item-less cua_ app approvals and permission requests directly without marking them unloaded", () => {
+    const d = dockRequests(
+      [
+        {
+          requestId: "cua_app_1234",
+          runId: "r1",
+          itemId: null,
+          kind: "approval",
+          summary: "Allow GOAT to use Finder?",
+          context: "GOAT's computer use wants to read and control Finder for this conversation.",
+          computerUseApp: { app: "Finder" },
+          at: T,
+        },
+        {
+          requestId: "cua_perm_5678",
+          runId: "r1",
+          itemId: null,
+          kind: "approval",
+          summary: "Allow GOAT 2 Computer Use to control apps",
+          context: "GOAT's computer use needs Accessibility and Screen & System Audio Recording.",
+          at: T,
+        },
+      ],
+      {},
+    );
+
+    expect(d.unloaded.size).toBe(0);
+    expect(d.approvals).toHaveLength(1);
+    expect(d.approvals[0]?.requestId).toBe("cua_app_1234");
+    expect(d.computerUseApprovals.get("cua_app_1234")).toMatchObject({
+      category: "app",
+      target: "Finder",
+      allowAlways: true,
+      acceptAlwaysDecision: "acceptForSession",
+    });
+    expect(d.computerUsePermissions).toHaveLength(1);
+    expect(d.computerUsePermissions[0]).toMatchObject({
+      requestId: "cua_perm_5678",
+      missingPermissions: "Accessibility and Screen Recording",
+      helperUnreachable: false,
+    });
   });
 });

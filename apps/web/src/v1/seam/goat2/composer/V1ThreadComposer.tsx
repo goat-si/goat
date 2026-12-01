@@ -107,6 +107,8 @@ export function V1ThreadComposer(props: {
   readonly picker: ReactNode;
   readonly send: ReactNode;
   readonly banner?: ReactNode;
+  /** Optional status strip rendered above the composer surface (e.g. Computer Use live status pill or Esc stop notice). */
+  readonly statusStrip?: ReactNode;
   readonly drawer?: ReactNode;
   readonly stashBadge?: ReactNode;
   readonly stashMenu?: ReactNode;
@@ -364,6 +366,14 @@ export function V1ThreadComposer(props: {
               >
                 {props.triggerMenu}
                 <ComposerStatusSheet scopeKey={statusScopeKey} />
+                {props.statusStrip ? (
+                  <div
+                    data-cua-status-strip="true"
+                    className="mb-1.5 flex flex-col gap-1.5"
+                  >
+                    {props.statusStrip}
+                  </div>
+                ) : null}
                 {props.banner}
                 {props.stashMenu}
                 <div className="relative">

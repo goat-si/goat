@@ -1,5 +1,5 @@
-// Pure checks of HumanInput.swift's PointerTap and PolledKind, compiled and run by
-// apps/desktop/src/cua/ComputerUseHelperInput.test.ts on macOS.
+// Pure checks of HumanInput.swift's PointerTap, EscapeTap, and PolledKind, compiled and run by
+// scripts/test-computer-use-helper.sh on macOS.
 
 import CoreGraphics
 import Foundation
@@ -33,7 +33,6 @@ struct HumanInputTests {
       if !ok { failures += 1 }
     }
 
-    // #1488: a person's input right before an agent's of the same kind.
     let moves = tapped([(.mouseMoved, 0.105)] + (0..<30).map { (.mouseMoved, 0.13 + Double($0) * 0.008) })
     check(
       "a person's pointer move just before an agent's moves is reported with its own time",
@@ -44,7 +43,6 @@ struct HumanInputTests {
       (.scrollWheel, 0.3), (.leftMouseDown, 0.4), (.rightMouseDown, 0.5), (.otherMouseDown, 0.6),
     ])
     check("drags, scrolls and presses are each reported", others.count == 7, "\(others)")
-    // The driver types about one key every 38 ms.
     let keys = polled([0.105, 0.143, 0.181, 0.219], until: 0.5)
     check(
       "a person's key just before an agent's typing is reported with its own time",
@@ -70,6 +68,7 @@ struct HumanInputTests {
         && PointerTap.report(.mouseMoved, userData: 0, at: 0.25) == 0.25
         && PointerTap.report(.leftMouseDown, userData: 42, at: 0.30) == 0.30)
 
+    check("EscapeTap.escapeKeyCode matches macOS kVK_Escape (53)", EscapeTap.escapeKeyCode == 53)
     check("physical Esc stops an active session", EscapeTap.shouldStop(type: .keyDown, keyCode: 53, userData: 0, active: true))
     check("driver Esc does not stop", !EscapeTap.shouldStop(type: .keyDown, keyCode: 53, userData: PointerTap.driverEventUserData, active: true))
     check("other keys do not stop", !EscapeTap.shouldStop(type: .keyDown, keyCode: 0, userData: 0, active: true))

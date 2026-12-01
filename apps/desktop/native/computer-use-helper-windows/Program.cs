@@ -1,0 +1,138 @@
+using System.Text;
+
+namespace Goat.ComputerUseHelper;
+
+internal static class Program
+{
+    public static async Task<int> Main(string[] args)
+    {
+        bool mcpMode = args.Contains("--mcp", StringComparer.Ordinal);
+        string driverPath = ResolveDriverPath(args);
+        string version = typeof(Program).Assembly.GetName().Version?.ToString() ?? "0.1.0";
+        int parentPid = ParseIntFlag(args, "--parent-pid") ?? 0;
+
+        if (mcpMode)
+        {
+            string? manifestPath = ParseStringFlag(args, "--capability-manifest");
+            if (string.IsNullOrWhiteSpace(manifestPath) || !Path.IsPathRooted(manifestPath))
+            {
+                Console.Error.WriteLine("GOAT 2 Computer Use: --mcp requires --capability-manifest with an absolute path.");
+                return 64;
+            }
+
+            string greeting = System.Text.Json.JsonSerializer.Serialize(new
+            {
+                type = "hello",
+                protocol = DriverService.ProtocolVersion,
+                pid = Environment.ProcessId,
+                platform = "windows",
+            });
+            Console.Error.WriteLine(greeting);
+
+            var relay = new McpRelay();
+            using var stdin = Console.OpenStandardInput();
+            using var stdout = Console.OpenStandardOutput();
+            try
+            {
+                return await relay.RunDriverRelayAsync(
+                    driverPath,
+                    manifestPath,
+                    parentPid,
+                    stdin,
+                    stdout).ConfigureAwait(false);
+            }
+            catch (FileNotFoundException ex)
+            {
+                Console.Error.WriteLine($"GOAT 2 Computer Use: {ex.Message}");
+                return 79;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"GOAT 2 Computer Use: {ex.Message}");
+                return 78;
+            }
+        }
+
+        var writeLock = new object();
+        void Emit(string line)
+        {
+            lock (writeLock)
+            {
+                Console.Out.Write(line);
+                Console.Out.Flush();
+            }
+        }
+
+        var service = new DriverService(version, driverPath, Emit);
+        service.EmitHello();
+
+        using var cts = new CancellationTokenSource();
+        using var watchTimer = new PeriodicTimer(TimeSpan.FromMilliseconds(250));
+        Task watchLoop = Task.Run(async () =>
+        {
+            try
+            {
+                while (await watchTimer.WaitForNextTickAsync(cts.Token).ConfigureAwait(false))
+                {
+                    service.PollSafetyWatch();
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // Normal exit.
+            }
+        });
+
+        using var reader = new StreamReader(Console.OpenStandardInput(), Encoding.UTF8, detectEncodingFromByteOrderMarks: false);
+        while (true)
+        {
+            string? line = await reader.ReadLineAsync().ConfigureAwait(false);
+            if (line is null)
+            {
+                break;
+            }
+
+            if (Encoding.UTF8.GetByteCount(line) > McpLineFramer.DefaultMaxLineBytes)
+            {
+                Emit("{\"type\":\"error\",\"code\":\"line_too_long\",\"message\":\"Request line exceeds 1 MiB.\"}\n");
+                break;
+            }
+
+            service.HandleRequestLine(line);
+        }
+
+        cts.Cancel();
+        await watchLoop.ConfigureAwait(false);
+        return 0;
+    }
+
+    private static string ResolveDriverPath(string[] args)
+    {
+        string? explicitPath = ParseStringFlag(args, "--driver");
+        if (!string.IsNullOrWhiteSpace(explicitPath))
+        {
+            return explicitPath;
+        }
+
+        return Path.Combine(AppContext.BaseDirectory, "cua-driver", "cua-driver.exe");
+    }
+
+    private static string? ParseStringFlag(string[] args, string flag)
+    {
+        for (int i = 0; i < args.Length - 1; i++)
+        {
+            if (string.Equals(args[i], flag, StringComparison.Ordinal))
+            {
+                return args[i + 1];
+            }
+        }
+
+        return null;
+    }
+
+    private static int? ParseIntFlag(string[] args, string flag)
+    {
+        string? raw = ParseStringFlag(args, flag);
+        return int.TryParse(raw, out int value) ? value : null;
+    }
+}

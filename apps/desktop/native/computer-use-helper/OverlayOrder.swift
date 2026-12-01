@@ -1,9 +1,10 @@
-// Where the agent overlay sits in the window server's list (#1214 follow-up). Pure, so
-// tests/OverlayOrderTests.swift can check it; Overlay.swift reads the live window list.
+// Window-server ordering, border styling, hide synchronization, and follow-controller logic
+// for GOAT 2's native window border overlay. Kept pure so tests/OverlayOrderTests.swift and
+// tests/OverlayFollowTests.swift can verify every rule without AppKit or a live window server.
 //
-// The overlay is a normal-level window ordered directly above the agent's target window, so a
-// window that covers the target also covers its border and cursor. Pattern from Cua Driver's own
-// cursor overlay (trycua/cua, MIT: platform-macos/src/cursor/overlay.rs, dispatch_pin_above).
+// The overlay is a normal-level window ordered directly above the agent's target window, so any
+// window covering the target also covers its border. Cursor rendering is owned exclusively by
+// cua-driver's native overlay (theme goat.default); this helper draws only the window border.
 
 import CoreGraphics
 import Darwin
@@ -18,9 +19,91 @@ struct OverlayListedWindow: Equatable {
   let height: CGFloat
 }
 
+/// Exact visual tokens for the native window border (matching goat.default cursorSpec.json):
+/// - Neutral border: #0D0D0D, 2px, opacity 0.35 active / 0.15 idle
+/// - Waiting for user (needsYou): #0169CC, 2px, opacity 0.35
+enum OverlayBorderStyle {
+  static let widthPx: CGFloat = 2
+  static let activeOpacity: Double = 0.35
+  static let idleOpacity: Double = 0.15
+  static let neutralRed: Double = 13.0 / 255.0
+  static let neutralGreen: Double = 13.0 / 255.0
+  static let neutralBlue: Double = 13.0 / 255.0
+  static let needsYouRed: Double = 1.0 / 255.0
+  static let needsYouGreen: Double = 105.0 / 255.0
+  static let needsYouBlue: Double = 204.0 / 255.0
+
+  struct Resolved: Equatable {
+    let visible: Bool
+    let widthPx: CGFloat
+    let red: Double
+    let green: Double
+    let blue: Double
+    let opacity: Double
+    let needsYou: Bool
+  }
+
+  static func isHiddenPhase(_ phase: String) -> Bool {
+    phase == "hidden" || phase == "yielded"
+  }
+
+  static func isWaitingPhase(_ phase: String) -> Bool {
+    phase == "waiting" || phase == "needs_you"
+  }
+
+  static func isActivePhase(_ phase: String) -> Bool {
+    phase == "moving" || phase == "acting" || phase == "thinking" || isWaitingPhase(phase)
+  }
+
+  static func resolve(phase: String, needsYou: Bool, showBorder: Bool) -> Resolved {
+    if !showBorder || isHiddenPhase(phase) {
+      return Resolved(
+        visible: false,
+        widthPx: widthPx,
+        red: neutralRed,
+        green: neutralGreen,
+        blue: neutralBlue,
+        opacity: 0,
+        needsYou: false)
+    }
+    let waiting = needsYou || isWaitingPhase(phase)
+    let active = waiting || isActivePhase(phase)
+    return Resolved(
+      visible: true,
+      widthPx: widthPx,
+      red: waiting ? needsYouRed : neutralRed,
+      green: waiting ? needsYouGreen : neutralGreen,
+      blue: waiting ? needsYouBlue : neutralBlue,
+      opacity: active ? activeOpacity : idleOpacity,
+      needsYou: waiting)
+  }
+}
+
+/// Bounded confirmation that a hidden overlay has left the window server before a screenshot
+/// capture proceeds.
+enum OverlayHideSync {
+  static let defaultMaxPolls = 10
+  static let defaultPollInterval: TimeInterval = 0.005
+
+  static func waitUntilHidden(
+    isStillVisible: () -> Bool,
+    maxPolls: Int = defaultMaxPolls,
+    pollInterval: TimeInterval = defaultPollInterval,
+    sleep: (TimeInterval) -> Void
+  ) -> Bool {
+    if !isStillVisible() { return true }
+    let limit = max(0, maxPolls)
+    for _ in 0..<limit {
+      sleep(pollInterval)
+      if !isStillVisible() { return true }
+    }
+    return !isStillVisible()
+  }
+}
+
 enum OverlayOrder {
   /// Whether the overlay must also be raised with orderFrontRegardless after ordering it above
-  /// the target. macOS 26 can leave a normal-level window from another process behind a target
+  /// the target. macOS can leave a normal-level window from another process behind a target
   /// that is already frontmost even after `order(.above, relativeTo:)`. Raising is safe only
   /// then: for a target in the background it would put the overlay over the person's own app.
   ///
@@ -104,7 +187,7 @@ final class OverlayFollowController {
   private let onFrame: (CGRect?) -> Void
   private let onSteady: () -> Void
   private let onBorder: (Bool) -> Void
-  private let onHideCursor: () -> Void
+  private let onIdle: () -> Void
   private var generation = 0
   private var idleGeneration = 0
   private var target: CGWindowID?
@@ -123,14 +206,14 @@ final class OverlayFollowController {
     onFrame: @escaping (CGRect?) -> Void,
     onSteady: @escaping () -> Void = {},
     onBorder: @escaping (Bool) -> Void,
-    onHideCursor: @escaping () -> Void = {}
+    onIdle: @escaping () -> Void = {}
   ) {
     self.scheduler = scheduler
     self.frame = frame
     self.onFrame = onFrame
     self.onSteady = onSteady
     self.onBorder = onBorder
-    self.onHideCursor = onHideCursor
+    self.onIdle = onIdle
   }
 
   /// A show for the window already followed keeps its follow timer and frame, so a phase change
@@ -162,7 +245,7 @@ final class OverlayFollowController {
         else { return }
         self.target = nil
         self.setBorder(false)
-        self.onHideCursor()
+        self.onIdle()
         self.cancelSchedules()
       }
     }

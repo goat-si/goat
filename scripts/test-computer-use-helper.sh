@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
-# Compile and run the computer use helper's Swift checks: port of GOAT v1's runSwiftChecks
-# (apps/desktop/src/cua/ComputerUseHelperSwift.testkit.ts) and the test files that call it
-# (ComputerUseHelper{Environment,Frames,Grants,Host,Input,Overlay,Safety}.test.ts) @ 916b5ccc1b2:
-# each check compiles with only the helper sources it tests (swiftc -parse-as-library) and exits 0.
-# macOS only. Builds in ~/.cache/goat2/scratch/computer_use/helper-checks (overwritten each run).
+# Compile and run the computer use helper's pure Swift unit checks on macOS.
+# Each check compiles with only the helper source it tests (swiftc -parse-as-library) and exits 0.
+# Builds in ~/.cache/goat2/scratch/computer_use/helper-checks (overwritten each run).
 set -euo pipefail
 [[ "$(uname -s)" == Darwin ]] || { echo "test-computer-use-helper: macOS only" >&2; exit 1; }
 SRC="$(cd "$(dirname "$0")/.." && pwd)/apps/desktop/native/computer-use-helper"

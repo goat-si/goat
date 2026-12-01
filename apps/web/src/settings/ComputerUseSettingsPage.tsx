@@ -1,10 +1,8 @@
 // Dedicated Settings > Computer use page:
-// Reuses GOAT 1's proven Computer Use connection/onboarding UX (ComputerUseSettings.tsx,
-// ComputerUsePanel.tsx, CuaGrantSteps.tsx, CuaSetupDialog.logic.ts @ 916b5ccc1b2) wired 1:1 to
-// GOAT 2's landed HostSettings.computerUseEnabled, ComputerUsePermissions helper metadata
-// (562d6fb8fc6), and C5-47 Allowed Apps.
+// Wires HostSettings computer-use & cursor options, ComputerUsePermissions helper readiness,
+// macOS permission setup guidance, and per-thread Allowed Apps management.
 import { useEffect, useRef, useState, type CSSProperties } from "react";
-import type { HostSettings, ThreadId } from "@goat2/contracts-rs";
+import type { ThreadId } from "@goat2/contracts-rs";
 import { readComputerUsePermissions, type ComputerUsePermissions } from "../host/computerUsePermissions.ts";
 import {
   cuaTroubleshootingTips,
@@ -16,10 +14,12 @@ import {
   resolveComputerUsePlatform,
   resolvePermissionGuideTarget,
   type ComputerUseHealthTone,
+  type HostSettingsWithCursor,
 } from "../host/computerUseViewModel.ts";
 import { useClient } from "../host/HostProvider.tsx";
 import { Chevron, FAINT, INK, LINE, MUTED, Toggle, text } from "../providers/ui.tsx";
 import { ComputerUseAllowedAppsCard } from "./ComputerUseAllowedAppsCard.tsx";
+import { ComputerUseCursorSettingsCard } from "./ComputerUseCursorSettingsCard.tsx";
 import {
   closeActiveGuideIfGranted,
   isActiveGuideWatching,
@@ -145,7 +145,7 @@ export function ComputerUseSettingsMain({
   onOpenThread,
 }: ComputerUseSettingsMainProps = {}) {
   const client = useClient();
-  const [hostSettings, setHostSettings] = useState<HostSettings | null>(null);
+  const [hostSettings, setHostSettings] = useState<HostSettingsWithCursor | null>(null);
   const [settingsStatus, setSettingsStatus] = useState<SettingsFeedStatus>(() => initialSettingsStatus(client));
   const [pendingEnabled, setPendingEnabled] = useState<boolean | null>(null);
   const [toggleSaving, setToggleSaving] = useState(false);
@@ -184,7 +184,7 @@ export function ComputerUseSettingsMain({
 
     let active = true;
     let refused = false;
-    let latest: HostSettings | null = null;
+    let latest: HostSettingsWithCursor | null = null;
     let inWatchInit = true;
 
     const syncStatus = () => {
@@ -531,6 +531,13 @@ export function ComputerUseSettingsMain({
           ) : null}
         </section>
 
+        {/* Cursor settings card (Show agent cursor, Name label, Window border, Reduce motion) */}
+        <ComputerUseCursorSettingsCard
+          hostSettings={hostSettings}
+          settingsStatus={settingsStatus}
+          onSettingsUpdated={setHostSettings}
+        />
+
         {/* Helper App Status Card */}
         <section aria-label="Helper app status" data-cua-helper-card="" style={CARD_STYLE}>
           <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
@@ -540,7 +547,7 @@ export function ComputerUseSettingsMain({
                 <span
                   data-cua-helper-source={helper.source}
                   style={{
-                    backgroundColor: helper.isSharedGoat1
+                    backgroundColor: helper.isSharedHelper
                       ? "var(--goat2-banner-info-bg, #F4F7FE)"
                       : "var(--goat2-surface-muted, #F3F3F3)",
                     border: "1px solid var(--goat2-border, #ECECEC)",
@@ -548,14 +555,14 @@ export function ComputerUseSettingsMain({
                     padding: "2px 9px",
                     ...text(
                       11,
-                      helper.isSharedGoat1 ? "var(--goat2-accent-blue, #0169CC)" : INK,
+                      helper.isSharedHelper ? "var(--goat2-accent-blue, #0169CC)" : INK,
                       600,
                     ),
                   }}
                 >
                   {helper.sourceBadge}
                 </span>
-                {helper.isSharedGoat1 ? (
+                {helper.isSharedHelper ? (
                   <span
                     data-cua-zero-regrant=""
                     style={{
@@ -574,8 +581,8 @@ export function ComputerUseSettingsMain({
               </div>
               <p style={{ ...text(12, MUTED), margin: 0 }}>
                 {helper.name
-                  ? helper.isSharedGoat1
-                    ? `Active helper: ${helper.name} — reusing signed GOAT 1 helper grants without re-granting.`
+                  ? helper.isSharedHelper
+                    ? `Active helper: ${helper.name}. Reusing signed helper grants without re-granting.`
                     : `Active helper: ${helper.name}`
                   : "Waiting for host helper diagnostics."}
               </p>
@@ -714,12 +721,57 @@ export function ComputerUseSettingsMain({
           <section aria-label="macOS permissions" data-cua-permissions-card="" style={CARD_STYLE}>
             <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
               <h2 style={{ ...text(15, INK, 600), margin: 0 }}>macOS permissions</h2>
-              <p style={{ ...text(12, MUTED), margin: 0 }}>
-                Allow both permissions for {granteeLabel} in System Settings → Privacy &amp; Security.
-              </p>
+              {helper.helperUnreachable ? (
+                <p style={{ ...text(12, MUTED), margin: 0 }}>
+                  Could not verify macOS permission grants because the helper did not answer.
+                </p>
+              ) : (
+                <p style={{ ...text(12, MUTED), margin: 0 }}>
+                  Allow both permissions for {granteeLabel} in System Settings → Privacy &amp; Security.
+                </p>
+              )}
             </div>
 
-            {helper.needsRestart ? (
+            {helper.helperUnreachable ? (
+              <div
+                role="status"
+                data-cua-helper-unreachable-banner=""
+                style={{
+                  backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
+                  border: "1px solid var(--goat2-border-strong, #DADADA)",
+                  borderRadius: 8,
+                  padding: "10px 12px",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 12,
+                  flexWrap: "wrap",
+                }}
+              >
+                <div style={{ display: "flex", flexDirection: "column", gap: 3, flex: "1 1 220px", minWidth: 0 }}>
+                  <span style={text(12, "var(--goat2-status-warn, #C27A0E)", 600)}>
+                    Helper did not answer
+                  </span>
+                  <span style={text(12, INK)}>
+                    The computer use helper did not respond. Existing Accessibility and Screen Recording permissions do
+                    not need to be re-granted; retry the check below.
+                  </span>
+                </div>
+                {permissionsCapability === true ? (
+                  <button
+                    type="button"
+                    data-cua-unreachable-retry=""
+                    disabled={checkingNow}
+                    onClick={() => setReloadNonce((n) => n + 1)}
+                    style={{ ...SECONDARY_BUTTON, opacity: checkingNow ? 0.6 : 1, flexShrink: 0 }}
+                  >
+                    {checkingNow ? "Checking…" : "Check again"}
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+
+            {helper.needsRestart && !helper.helperUnreachable ? (
               <div
                 role="status"
                 data-cua-restart-banner=""
@@ -754,7 +806,7 @@ export function ComputerUseSettingsMain({
                 {actionError}
               </p>
             ) : null}
-            {permissions?.nextStep?.trim() ? (
+            {!helper.helperUnreachable && permissions?.nextStep?.trim() ? (
               <div
                 role="status"
                 style={{
@@ -769,143 +821,147 @@ export function ComputerUseSettingsMain({
               </div>
             ) : null}
 
-            <div style={{ display: "flex", flexDirection: "column" }}>
-              {PERMISSION_ROWS.map((row) => {
-                const rawGrant = permissions?.[row.field];
-                const badge = grantDisplay(rawGrant);
-                const waiting = openedGuidePane === row.pane && rawGrant !== "granted";
-                return (
-                  <div
-                    key={row.pane}
+            {!helper.helperUnreachable ? (
+              <>
+                <div style={{ display: "flex", flexDirection: "column" }}>
+                  {PERMISSION_ROWS.map((row) => {
+                    const rawGrant = permissions?.[row.field];
+                    const badge = grantDisplay(rawGrant);
+                    const waiting = openedGuidePane === row.pane && rawGrant !== "granted";
+                    return (
+                      <div
+                        key={row.pane}
+                        style={{
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: 8,
+                          padding: "12px 0",
+                          borderTop: `1px solid ${LINE}`,
+                        }}
+                      >
+                        <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+                          <div style={{ flex: "1 1 220px", minWidth: 0, display: "flex", flexDirection: "column", gap: 2 }}>
+                            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                              <span style={text(13, INK, 500)}>{row.title}</span>
+                              <StatusPill label={badge.label} tone={badge.tone} />
+                            </div>
+                            <span style={text(12, MUTED)}>{row.description}</span>
+                          </div>
+                          <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
+                            <button
+                              type="button"
+                              aria-label={`Open guide for ${row.title}`}
+                              disabled={!canOpenGuide}
+                              onClick={() => handleOpenGuide(row.pane)}
+                              style={{
+                                ...SECONDARY_BUTTON,
+                                opacity: canOpenGuide ? 1 : 0.5,
+                                cursor: canOpenGuide ? "pointer" : "default",
+                              }}
+                            >
+                              Open guide
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Open System Settings for ${row.title}`}
+                              disabled={!canOpenSettings}
+                              onClick={() => handleOpenSystemSettings(row.pane)}
+                              style={{
+                                ...SECONDARY_BUTTON,
+                                opacity: canOpenSettings ? 1 : 0.5,
+                                cursor: canOpenSettings ? "pointer" : "default",
+                              }}
+                            >
+                              Open System Settings
+                            </button>
+                          </div>
+                        </div>
+                        {waiting ? (
+                          <p role="status" style={{ ...text(12, MUTED), margin: 0 }}>
+                            {cuaWaitingHint({ name: granteeLabel, isHelperApp: helper.isHelperApp })}
+                          </p>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {!canOpenGuide && !canOpenSettings ? (
+                  <p style={{ ...text(11, FAINT), margin: 0 }}>
+                    Open GOAT 2 desktop on this Mac to launch the drag-to-System-Settings guide directly.
+                  </p>
+                ) : null}
+
+                {/* Recovery disclosure */}
+                <div style={{ borderTop: `1px solid ${LINE}`, paddingTop: 10 }}>
+                  <button
+                    type="button"
+                    data-cua-troubleshooting-toggle=""
+                    aria-expanded={troubleshootingOpen}
+                    onClick={() => setTroubleshootingOpen((open) => !open)}
                     style={{
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: 8,
-                      padding: "12px 0",
-                      borderTop: `1px solid ${LINE}`,
+                      all: "unset",
+                      cursor: "pointer",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 6,
+                      ...text(12, MUTED, 500),
                     }}
                   >
-                    <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-                      <div style={{ flex: "1 1 220px", minWidth: 0, display: "flex", flexDirection: "column", gap: 2 }}>
-                        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                          <span style={text(13, INK, 500)}>{row.title}</span>
-                          <StatusPill label={badge.label} tone={badge.tone} />
+                    <Chevron open={troubleshootingOpen} />
+                    <span>Still not allowed?</span>
+                  </button>
+                  {troubleshootingOpen ? (
+                    <div
+                      data-cua-troubleshooting-panel=""
+                      style={{
+                        marginTop: 10,
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 10,
+                        backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
+                        border: "1px solid var(--goat2-border, #ECECEC)",
+                        borderRadius: 8,
+                        padding: "12px 14px",
+                      }}
+                    >
+                      <ul style={{ margin: 0, paddingLeft: 18, display: "flex", flexDirection: "column", gap: 6 }}>
+                        {tips.map((tip) => (
+                          <li key={tip} style={text(12, MUTED)}>
+                            {tip}
+                          </li>
+                        ))}
+                      </ul>
+                      <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+                        {helper.showInFinderPath ? (
+                          <p style={{ ...text(12, MUTED), margin: 0 }}>
+                            GOAT 2 is checking the copy at{" "}
+                            <code style={{ overflowWrap: "anywhere" }}>{helper.showInFinderPath}</code>.
+                          </p>
+                        ) : null}
+                        {helper.bundleId ? (
+                          <p style={{ ...text(12, MUTED), margin: 0 }}>
+                            {helper.showInFinderPath ? "Its bundle ID is" : "GOAT 2 is checking the app with bundle ID"}{" "}
+                            <code>{helper.bundleId}</code>.
+                          </p>
+                        ) : null}
+                      </div>
+                      {canRevealInFinder ? (
+                        <div>
+                          <button
+                            type="button"
+                            onClick={handleRevealHelper}
+                            style={SECONDARY_BUTTON}
+                          >
+                            Show {granteeLabel} in Finder
+                          </button>
                         </div>
-                        <span style={text(12, MUTED)}>{row.description}</span>
-                      </div>
-                      <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
-                        <button
-                          type="button"
-                          aria-label={`Open guide for ${row.title}`}
-                          disabled={!canOpenGuide}
-                          onClick={() => handleOpenGuide(row.pane)}
-                          style={{
-                            ...SECONDARY_BUTTON,
-                            opacity: canOpenGuide ? 1 : 0.5,
-                            cursor: canOpenGuide ? "pointer" : "default",
-                          }}
-                        >
-                          Open guide
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={`Open System Settings for ${row.title}`}
-                          disabled={!canOpenSettings}
-                          onClick={() => handleOpenSystemSettings(row.pane)}
-                          style={{
-                            ...SECONDARY_BUTTON,
-                            opacity: canOpenSettings ? 1 : 0.5,
-                            cursor: canOpenSettings ? "pointer" : "default",
-                          }}
-                        >
-                          Open System Settings
-                        </button>
-                      </div>
-                    </div>
-                    {waiting ? (
-                      <p role="status" style={{ ...text(12, MUTED), margin: 0 }}>
-                        {cuaWaitingHint({ name: granteeLabel, isHelperApp: helper.isHelperApp })}
-                      </p>
-                    ) : null}
-                  </div>
-                );
-              })}
-            </div>
-
-            {!canOpenGuide && !canOpenSettings ? (
-              <p style={{ ...text(11, FAINT), margin: 0 }}>
-                Open GOAT 2 desktop on this Mac to launch the drag-to-System-Settings guide directly.
-              </p>
-            ) : null}
-
-            {/* GOAT 1 "Still not allowed?" recovery disclosure */}
-            <div style={{ borderTop: `1px solid ${LINE}`, paddingTop: 10 }}>
-              <button
-                type="button"
-                data-cua-troubleshooting-toggle=""
-                aria-expanded={troubleshootingOpen}
-                onClick={() => setTroubleshootingOpen((open) => !open)}
-                style={{
-                  all: "unset",
-                  cursor: "pointer",
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: 6,
-                  ...text(12, MUTED, 500),
-                }}
-              >
-                <Chevron open={troubleshootingOpen} />
-                <span>Still not allowed?</span>
-              </button>
-              {troubleshootingOpen ? (
-                <div
-                  data-cua-troubleshooting-panel=""
-                  style={{
-                    marginTop: 10,
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: 10,
-                    backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
-                    border: "1px solid var(--goat2-border, #ECECEC)",
-                    borderRadius: 8,
-                    padding: "12px 14px",
-                  }}
-                >
-                  <ul style={{ margin: 0, paddingLeft: 18, display: "flex", flexDirection: "column", gap: 6 }}>
-                    {tips.map((tip) => (
-                      <li key={tip} style={text(12, MUTED)}>
-                        {tip}
-                      </li>
-                    ))}
-                  </ul>
-                  <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
-                    {helper.showInFinderPath ? (
-                      <p style={{ ...text(12, MUTED), margin: 0 }}>
-                        GOAT 2 is checking the copy at{" "}
-                        <code style={{ overflowWrap: "anywhere" }}>{helper.showInFinderPath}</code>.
-                      </p>
-                    ) : null}
-                    {helper.bundleId ? (
-                      <p style={{ ...text(12, MUTED), margin: 0 }}>
-                        {helper.showInFinderPath ? "Its bundle ID is" : "GOAT 2 is checking the app with bundle ID"}{" "}
-                        <code>{helper.bundleId}</code>.
-                      </p>
-                    ) : null}
-                  </div>
-                  {canRevealInFinder ? (
-                    <div>
-                      <button
-                        type="button"
-                        onClick={handleRevealHelper}
-                        style={SECONDARY_BUTTON}
-                      >
-                        Show {granteeLabel} in Finder
-                      </button>
+                      ) : null}
                     </div>
                   ) : null}
                 </div>
-              ) : null}
-            </div>
+              </>
+            ) : null}
           </section>
         ) : (
           <section aria-label="Platform permissions" data-cua-non-mac="" style={CARD_STYLE}>

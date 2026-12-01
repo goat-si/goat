@@ -414,6 +414,9 @@ async fn cleanup_then_status_and_restore_from_snapshot() {
             auto_resume_limited_threads: None,
             keep_awake_while_agents_work: None,
             computer_use_enabled: None,
+            show_agent_cursor: None,
+            cursor_name_label: None,
+            cursor_window_border: None,
             memory_enabled: None,
             memory_sync_enabled: None,
         })
@@ -669,6 +672,9 @@ async fn snapshot_conflict_and_passing_retry_and_fresh_mode_idempotency() {
             auto_resume_limited_threads: None,
             keep_awake_while_agents_work: None,
             computer_use_enabled: None,
+            show_agent_cursor: None,
+            cursor_name_label: None,
+            cursor_window_border: None,
             memory_enabled: None,
             memory_sync_enabled: None,
         })

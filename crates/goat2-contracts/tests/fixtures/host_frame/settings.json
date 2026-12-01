@@ -49,6 +49,9 @@
     "autoResumeLimitedThreads": false,
     "keepAwakeWhileAgentsWork": true,
     "computerUseEnabled": true,
+    "showAgentCursor": true,
+    "cursorNameLabel": "minimal",
+    "cursorWindowBorder": true,
     "memoryEnabled": true,
     "memorySyncEnabled": false,
     "storageCleanup": {

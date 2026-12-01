@@ -1,4 +1,4 @@
-// GOAT 1 apps/desktop/src/permissions/MacPermission.ts:1-10 @ 916b5ccc1b2.
+// Allowlisted macOS System Settings deep links and IPC handlers for permission setup.
 import type { MacPermissionTarget } from "./MacPermissionHelper.ts";
 
 export const SYSTEM_SETTINGS_URLS = Object.freeze({
@@ -52,7 +52,7 @@ export async function openSystemSettings<E>(
   return true;
 }
 
-// GOAT 1 apps/desktop/src/ipc/methods/cua.ts:42-64 @ 916b5ccc1b2.
+// Opens the macOS System Settings pane and accompanying floating permission guide.
 export function openPermissionGuide<E>(
   event: E,
   pane: unknown,

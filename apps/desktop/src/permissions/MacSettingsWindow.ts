@@ -1,4 +1,5 @@
-// Adapted from GOAT 1 apps/desktop/src/permissions/MacSettingsWindow.ts:1-143 @ 916b5ccc1b2.
+// Tracks the macOS System Settings window bounds so the floating permission guide stays docked
+// beside it without obscuring the + / - permission controls.
 // @effect-diagnostics nodeBuiltinImport:off -- This native boundary keeps one JXA process open while the permission helper tracks System Settings.
 import * as NodeChildProcess from "node:child_process";
 import type * as Electron from "electron";

@@ -1,13 +1,12 @@
-// Typed view models for Settings > Computer use, wired 1:1 to `@goat2/contracts-rs`
-// `ComputerUsePermissions` and `ComputerUseHelperSource` (562d6fb8fc6).
-// Troubleshooting and platform guidance lifted/adapted from GOAT 1:
-//   - apps/web/src/components/settings/CuaSetupDialog.logic.ts:144-194 @ 916b5ccc1b2
-//   - apps/web/src/components/settings/CuaGrantSteps.tsx:249-299 @ 916b5ccc1b2
+// Typed view models for Settings > Computer use, wired directly to `@goat2/contracts-rs`
+// `ComputerUsePermissions`, `ComputerUseHelperSource`, and `HostSettings`.
 import type {
   ComputerUseHelperSource as ContractComputerUseHelperSource,
   ComputerUsePermissions,
+  HostSettings,
 } from "@goat2/contracts-rs";
 import type { DesktopPermissionGuideTarget } from "../env.d.ts";
+import type { CommandBody, CommandResult } from "./wire.ts";
 
 export type ComputerUsePlatformKind = "macos" | "linux" | "windows" | "unknown";
 
@@ -21,10 +20,85 @@ export type ComputerUseHelperSource =
 
 export type ComputerUseHealthTone = "ready" | "warn" | "danger" | "muted";
 
+export type ComputerUseReadinessKind =
+  | "ready"
+  | "permission_missing"
+  | "helper_unreachable"
+  | "identity_unverified"
+  | "driver_unavailable"
+  | "disabled"
+  | "unavailable"
+  | "unknown";
+
+export type CursorNameLabelMode = "minimal" | "always";
+
+export interface ComputerUseCursorSettings {
+  readonly showAgentCursor: boolean;
+  readonly cursorNameLabel: CursorNameLabelMode;
+  readonly cursorWindowBorder: boolean;
+}
+
+export interface HostSettingsWithCursor extends HostSettings {
+  readonly showAgentCursor?: boolean;
+  readonly cursorNameLabel?: CursorNameLabelMode;
+  readonly cursorWindowBorder?: boolean;
+}
+
+export interface CursorSettingsPatch {
+  readonly showAgentCursor?: boolean;
+  readonly cursorNameLabel?: CursorNameLabelMode;
+  readonly cursorWindowBorder?: boolean;
+}
+
+export const DEFAULT_COMPUTER_USE_CURSOR_SETTINGS: ComputerUseCursorSettings = {
+  showAgentCursor: true,
+  cursorNameLabel: "minimal",
+  cursorWindowBorder: true,
+};
+
+export function resolveComputerUseCursorSettings(
+  settings: HostSettingsWithCursor | null | undefined,
+): ComputerUseCursorSettings {
+  const showAgentCursor =
+    typeof settings?.showAgentCursor === "boolean"
+      ? settings.showAgentCursor
+      : DEFAULT_COMPUTER_USE_CURSOR_SETTINGS.showAgentCursor;
+  const cursorNameLabel: CursorNameLabelMode =
+    settings?.cursorNameLabel === "always" || settings?.cursorNameLabel === "minimal"
+      ? settings.cursorNameLabel
+      : DEFAULT_COMPUTER_USE_CURSOR_SETTINGS.cursorNameLabel;
+  const cursorWindowBorder =
+    typeof settings?.cursorWindowBorder === "boolean"
+      ? settings.cursorWindowBorder
+      : DEFAULT_COMPUTER_USE_CURSOR_SETTINGS.cursorWindowBorder;
+  return {
+    showAgentCursor,
+    cursorNameLabel,
+    cursorWindowBorder,
+  };
+}
+
+type UpdateSettingsPatch = Omit<CommandBody<"update_settings">, "type">;
+
+/**
+ * Forward-compatible typed bridge for sending additive cursor settings patches over `update_settings`.
+ */
+export function sendCursorSettingsPatch(
+  updateSettings: (patch: UpdateSettingsPatch) => Promise<CommandResult>,
+  patch: CursorSettingsPatch,
+): Promise<CommandResult> {
+  const wirePatch = patch as unknown as UpdateSettingsPatch;
+  return updateSettings(wirePatch);
+}
+
 export interface ComputerUseHelperStatusView {
   readonly source: ComputerUseHelperSource;
   readonly sourceBadge: string;
   readonly isSharedGoat1: boolean;
+  readonly isSharedHelper: boolean;
+  readonly readinessKind: ComputerUseReadinessKind;
+  readonly helperUnreachable: boolean;
+  readonly permissionMissing: boolean;
   readonly name: string | null;
   readonly bundleId: string | null;
   readonly helperPath: string | null;
@@ -40,12 +114,29 @@ export interface ComputerUseHelperStatusView {
 }
 
 const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/u;
+const HELPER_UNREACHABLE_HINT =
+  /helper\s+(?:did\s+not|didn't)\s+(?:answer|respond)|helper[_\s-]+unreachable|helper\s+timed\s*out|no\s+response\s+from\s+(?:the\s+)?helper/i;
 
 function readTrimmedString(value: string | null | undefined): string | null {
   if (typeof value !== "string") return null;
   const trimmed = value.trim();
   if (trimmed.length === 0 || CONTROL_CHAR_PATTERN.test(trimmed)) return null;
   return trimmed;
+}
+
+/**
+ * Returns true when the host reports that the computer-use helper did not answer the readiness check.
+ * Kept strictly distinct from `permission_missing` so users are never told to re-grant existing permissions.
+ */
+export function isHelperUnreachable(permissions: ComputerUsePermissions | null): boolean {
+  if (permissions === null) return false;
+  if (permissions.state === "helper_unreachable") return true;
+  if (permissions.state === "ready" || permissions.state === "permission_missing") {
+    return false;
+  }
+  const diagnostic = readTrimmedString(permissions.diagnosticReason) ?? "";
+  const nextStep = readTrimmedString(permissions.nextStep) ?? "";
+  return HELPER_UNREACHABLE_HINT.test(diagnostic) || HELPER_UNREACHABLE_HINT.test(nextStep);
 }
 
 /**
@@ -96,35 +187,35 @@ export function resolveComputerUsePlatform(
 
 function classifySourceFromContract(
   rawSource: ContractComputerUseHelperSource | undefined,
-): { source: ComputerUseHelperSource; badge: string; isHelperApp: boolean; isSharedGoat1: boolean } | null {
+): { source: ComputerUseHelperSource; badge: string; isHelperApp: boolean; isSharedHelper: boolean } | null {
   switch (rawSource) {
     case "shared_goat1_nightly":
       return {
         source: "shared_goat1_nightly",
-        badge: "Shared with GOAT 1 (Nightly)",
+        badge: "Shared helper (Nightly)",
         isHelperApp: true,
-        isSharedGoat1: true,
+        isSharedHelper: true,
       };
     case "shared_goat1":
       return {
         source: "shared_goat1",
-        badge: "Shared with GOAT 1",
+        badge: "Shared helper",
         isHelperApp: true,
-        isSharedGoat1: true,
+        isSharedHelper: true,
       };
     case "installed":
       return {
         source: "installed",
         badge: "Installed helper",
         isHelperApp: true,
-        isSharedGoat1: false,
+        isSharedHelper: false,
       };
     case "bundled":
       return {
         source: "bundled",
         badge: "Bundled helper",
         isHelperApp: true,
-        isSharedGoat1: false,
+        isSharedHelper: false,
       };
     default:
       return null;
@@ -134,7 +225,7 @@ function classifySourceFromContract(
 function classifySourceFromGrantee(
   name: string | null,
   bundleId: string | null,
-): { source: ComputerUseHelperSource; badge: string; isHelperApp: boolean; isSharedGoat1: boolean } {
+): { source: ComputerUseHelperSource; badge: string; isHelperApp: boolean; isSharedHelper: boolean } {
   const lowerId = bundleId?.toLowerCase() ?? "";
   const lowerName = name?.toLowerCase() ?? "";
   const isHelperApp =
@@ -144,85 +235,109 @@ function classifySourceFromGrantee(
     lowerName.includes("helper");
 
   if (!bundleId && !name) {
-    return { source: "unknown", badge: "Helper not detected", isHelperApp: false, isSharedGoat1: false };
+    return { source: "unknown", badge: "Helper not detected", isHelperApp: false, isSharedHelper: false };
   }
   if (lowerId === "si.goat.desktop.nightly.computer-use") {
     return {
       source: "shared_goat1_nightly",
-      badge: "Shared with GOAT 1 (Nightly)",
+      badge: "Shared helper (Nightly)",
       isHelperApp: true,
-      isSharedGoat1: true,
+      isSharedHelper: true,
     };
   }
   if (lowerId === "si.goat.desktop.computer-use") {
     return {
       source: "shared_goat1",
-      badge: "Shared with GOAT 1",
+      badge: "Shared helper",
       isHelperApp: true,
-      isSharedGoat1: true,
+      isSharedHelper: true,
     };
   }
   if (isHelperApp && lowerId.includes(".dev.")) {
-    return { source: "bundled", badge: "Bundled helper", isHelperApp: true, isSharedGoat1: false };
+    return { source: "bundled", badge: "Bundled helper", isHelperApp: true, isSharedHelper: false };
   }
   if (isHelperApp) {
-    return { source: "installed", badge: "Installed helper", isHelperApp: true, isSharedGoat1: false };
+    return { source: "installed", badge: "Installed helper", isHelperApp: true, isSharedHelper: false };
   }
-  return { source: "app", badge: "Host app", isHelperApp: false, isSharedGoat1: false };
+  return { source: "app", badge: "Host app", isHelperApp: false, isSharedHelper: false };
 }
 
-function deriveHealth(
+function deriveReadinessKind(
   permissions: ComputerUsePermissions | null,
   capability: boolean | null | undefined,
   effectiveEnabled: boolean | null,
-): { label: string; tone: ComputerUseHealthTone } {
-  if (effectiveEnabled === false) {
-    return { label: "Disabled", tone: "muted" };
-  }
-  if (capability === false) {
-    return { label: "Not reported by host", tone: "muted" };
-  }
-  if (permissions === null) {
-    return { label: capability === true ? "Checking…" : "Not checked yet", tone: "muted" };
-  }
+): ComputerUseReadinessKind {
+  if (effectiveEnabled === false) return "disabled";
+  if (capability === false) return "unavailable";
+  if (permissions === null) return "unknown";
+  if (isHelperUnreachable(permissions)) return "helper_unreachable";
   switch (permissions.state) {
     case "ready":
-      return { label: "Ready", tone: "ready" };
+      return "ready";
     case "permission_missing":
-      return { label: "Permissions needed", tone: "warn" };
+      return "permission_missing";
+    case "identity_unverified":
+      return "identity_unverified";
+    case "driver_unavailable":
+      return "driver_unavailable";
+    default:
+      return "unknown";
+  }
+}
+
+function deriveHealth(
+  readinessKind: ComputerUseReadinessKind,
+  permissions: ComputerUsePermissions | null,
+  capability: boolean | null | undefined,
+): { label: string; tone: ComputerUseHealthTone } {
+  switch (readinessKind) {
+    case "disabled":
+      return { label: "Disabled", tone: "muted" };
+    case "unavailable":
+      return { label: "Not reported by host", tone: "muted" };
+    case "ready":
+      return { label: "Ready", tone: "ready" };
+    case "helper_unreachable":
+      return { label: "Helper did not answer", tone: "warn" };
+    case "permission_missing":
+      return { label: "Permission needed", tone: "warn" };
     case "identity_unverified":
       return { label: "Identity unverified", tone: "warn" };
     case "driver_unavailable":
       return { label: "Driver unavailable", tone: "danger" };
     default:
-      return { label: "Status unknown", tone: "muted" };
+      return permissions === null
+        ? { label: capability === true ? "Checking…" : "Not checked yet", tone: "muted" }
+        : { label: "Status unknown", tone: "muted" };
   }
 }
 
 function deriveStatusSummary(input: {
-  readonly permissions: ComputerUsePermissions | null;
-  readonly effectiveEnabled: boolean | null;
-  readonly isSharedGoat1: boolean;
+  readonly readinessKind: ComputerUseReadinessKind;
+  readonly isSharedHelper: boolean;
   readonly needsRestart: boolean;
 }): string {
-  if (input.effectiveEnabled === false) {
+  if (input.readinessKind === "disabled") {
     return "Computer use is turned off on this host";
+  }
+  if (input.readinessKind === "helper_unreachable") {
+    return "Helper did not answer. Existing macOS permissions do not need to be re-granted.";
   }
   if (input.needsRestart) {
     return "Restart required after granting Screen Recording";
   }
-  if (input.permissions?.state === "ready") {
-    return input.isSharedGoat1
-      ? "Permissions verified via shared GOAT 1 helper (no re-grant needed)"
+  if (input.readinessKind === "ready") {
+    return input.isSharedHelper
+      ? "Permissions verified via shared helper (no re-grant needed)"
       : "Permissions verified; ready for agent turns";
   }
-  if (input.permissions?.state === "permission_missing") {
+  if (input.readinessKind === "permission_missing") {
     return "Waiting for macOS permission grants";
   }
-  if (input.permissions?.state === "identity_unverified") {
+  if (input.readinessKind === "identity_unverified") {
     return "App identity could not be verified";
   }
-  if (input.permissions?.state === "driver_unavailable") {
+  if (input.readinessKind === "driver_unavailable") {
     return "Computer use driver unavailable";
   }
   return "Waiting for host permissions check";
@@ -264,21 +379,27 @@ export function deriveComputerUseHelperStatus(
     : permissions === null && options?.capability !== false
       ? "Checking helper…"
       : fromGrantee.badge;
-  const isSharedGoat1 = fromContract ? fromContract.isSharedGoat1 : fromGrantee.isSharedGoat1;
+  const isSharedHelper = fromContract ? fromContract.isSharedHelper : fromGrantee.isSharedHelper;
   const isHelperApp = fromContract ? fromContract.isHelperApp : helperPath !== null || fromGrantee.isHelperApp;
 
-  const health = deriveHealth(permissions, options?.capability, effectiveEnabled);
+  const readinessKind = deriveReadinessKind(permissions, options?.capability, effectiveEnabled);
+  const helperUnreachable = readinessKind === "helper_unreachable";
+  const permissionMissing = readinessKind === "permission_missing";
+  const health = deriveHealth(readinessKind, permissions, options?.capability);
   const statusSummary = deriveStatusSummary({
-    permissions,
-    effectiveEnabled,
-    isSharedGoat1,
+    readinessKind,
+    isSharedHelper,
     needsRestart,
   });
 
   return {
     source,
     sourceBadge,
-    isSharedGoat1,
+    isSharedGoat1: isSharedHelper,
+    isSharedHelper,
+    readinessKind,
+    helperUnreachable,
+    permissionMissing,
     name,
     bundleId,
     helperPath,
@@ -295,7 +416,7 @@ export function deriveComputerUseHelperStatus(
 }
 
 /**
- * GOAT 1 "Still not allowed?" remedies (CuaSetupDialog.logic.ts:144-164 @ 916b5ccc1b2).
+ * Recovery steps shown inside the "Still not allowed?" disclosure.
  * Never executes tccutil automatically; shows the exact bundle ID commands for manual copy.
  */
 export function cuaTroubleshootingTips(input: {
@@ -307,9 +428,9 @@ export function cuaTroubleshootingTips(input: {
   const { name, bundleId, isHelperApp, source } = input;
   const sharedHint =
     source === "shared_goat1_nightly"
-      ? ` GOAT 2 is sharing ${name} with GOAT 1 (Nightly); make sure that exact copy is toggled on.`
+      ? ` GOAT 2 is sharing ${name} with GOAT (Nightly); make sure that exact copy is toggled on.`
       : source === "shared_goat1"
-        ? ` GOAT 2 is sharing ${name} with GOAT 1; make sure that exact copy is toggled on.`
+        ? ` GOAT 2 is sharing ${name} with another GOAT install; make sure that exact copy is toggled on.`
         : isHelperApp
           ? ` GOAT, GOAT Nightly, and GOAT 2 (Dev) can each list their own ${name}, and only the copy checked below counts.`
           : "";
@@ -324,7 +445,7 @@ export function cuaTroubleshootingTips(input: {
   }
   tips.push(
     `If you cannot tell which row is for this copy, or ${name} is missing from the list, click "Open guide" and drag it from the panel into System Settings, or show it in Finder and drag it in, then turn its switch on.`,
-    `After an update or a new development build, macOS can treat ${name} as a new app and list it twice. You can remove a stale row with the − button, but removing another GOAT app's row revokes that app's permission until allowed again.`,
+    `After an update or a new development build, macOS can treat ${name} as a new app and list it twice. You can remove a stale row with the minus button, but removing another GOAT app's row revokes that app's permission until allowed again.`,
   );
   if (bundleId) {
     tips.push(
@@ -334,7 +455,7 @@ export function cuaTroubleshootingTips(input: {
   return tips;
 }
 
-/** GOAT 1 waiting hint shown after clicking Open guide (CuaGrantSteps.tsx:289-299 @ 916b5ccc1b2). */
+/** Waiting hint shown after clicking Open guide while macOS permission grant is pending. */
 export function cuaWaitingHint(input: { readonly name: string; readonly isHelperApp: boolean }): string {
   const copyNote = input.isHelperApp
     ? `: GOAT, GOAT Nightly, and GOAT 2 (Dev) can each list their own ${input.name}, and only the copy for the app you are using counts.`
@@ -342,7 +463,7 @@ export function cuaWaitingHint(input: { readonly name: string; readonly isHelper
   return `Drag ${input.name} from the panel into the list, then turn on its switch. Already on but still waiting? The row that is on may be for another copy${copyNote} "Still not allowed?" below shows which copy GOAT 2 is checking.`;
 }
 
-/** GOAT 1 non-macOS platform guidance (CuaSetupDialog.logic.ts:183-194 @ 916b5ccc1b2). */
+/** Non-macOS platform guidance for Linux, Windows, and browser sessions. */
 export function nonMacPlatformGuidance(platform: Exclude<ComputerUsePlatformKind, "macos">): {
   readonly title: string;
   readonly detail: string;

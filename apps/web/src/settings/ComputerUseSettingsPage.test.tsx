@@ -125,7 +125,7 @@ describe("Settings > Computer use", () => {
     expect(onOpenComputerUse).toHaveBeenCalledTimes(1);
   });
 
-  it("renders shared GOAT 1 helperSource with zero-regrant badge, helperPath, showInFinderPath, Copy path, and Show in Finder", async () => {
+  it("renders shared helperSource with zero-regrant badge, helperPath, showInFinderPath, Copy path, and Show in Finder", async () => {
     const revealInFinder = vi.fn().mockResolvedValue(undefined);
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", {
@@ -156,7 +156,7 @@ describe("Settings > Computer use", () => {
     const { container } = await renderWithHost(client, <ComputerUseSettingsMain />);
 
     expect(container.querySelector('[data-cua-helper-source="shared_goat1_nightly"]')?.textContent).toBe(
-      "Shared with GOAT 1 (Nightly)",
+      "Shared helper (Nightly)",
     );
     expect(container.querySelector('[data-cua-zero-regrant=""]')?.textContent).toBe("Zero re-grant");
     expect(container.textContent).toContain("GOAT Computer Use");
@@ -205,7 +205,7 @@ describe("Settings > Computer use", () => {
     });
     const appPath = "/Applications/GOAT 2 (Dev).app";
     const diagnostic =
-      "Shared GOAT 1 helper signature mismatch; fell back to direct app mode after installer rollback.";
+      "Shared helper signature mismatch; fell back to direct app mode after installer rollback.";
     const { client } = makeFakeClient((f) =>
       f.updateComputerUsePermissionsScene({
         state: "permission_missing",
@@ -252,8 +252,9 @@ describe("Settings > Computer use", () => {
       helperPath: "/Users/test/.goat/desktop/userdata/computer-use-helper/GOAT Computer Use.app",
     });
     expect(sharedStable.source).toBe("shared_goat1");
-    expect(sharedStable.sourceBadge).toBe("Shared with GOAT 1");
+    expect(sharedStable.sourceBadge).toBe("Shared helper");
     expect(sharedStable.isSharedGoat1).toBe(true);
+    expect(sharedStable.isSharedHelper).toBe(true);
     expect(sharedStable.showInFinderPath).toBe(
       "/Users/test/.goat/desktop/userdata/computer-use-helper/GOAT Computer Use.app",
     );
@@ -278,7 +279,7 @@ describe("Settings > Computer use", () => {
     expect(bundledView.sourceBadge).toBe("Bundled helper");
     expect(bundledView.isSharedGoat1).toBe(false);
 
-    // Fallback when helperSource is absent must not misclassify GOAT 2 Nightly helper as GOAT 1 shared.
+    // Fallback when helperSource is absent must not misclassify GOAT 2 Nightly helper as a shared helper.
     const goat2NightlyFallback = deriveComputerUseHelperStatus({
       ...BASE_PERMISSIONS,
       grantee: { name: "GOAT 2 Computer Use (Nightly)", bundleId: "si.goat.goat2.nightly.computer-use" },
@@ -349,7 +350,7 @@ describe("Settings > Computer use", () => {
       guideBtn!.click();
     });
     expect(openPermissionGuide).toHaveBeenCalledWith("accessibility");
-    // Waiting hint appears after opening the guide (GOAT 1 parity).
+    // Waiting hint appears after opening the guide.
     expect(container.textContent).toContain("Drag GOAT Computer Use from the panel into the list");
 
     await act(async () => {
@@ -357,7 +358,7 @@ describe("Settings > Computer use", () => {
     });
     expect(openSystemSettings).toHaveBeenCalledWith("screen-recording");
 
-    // GOAT 1 "Still not allowed?" disclosure starts collapsed and reveals recovery guidance + tccutil commands on click.
+    // "Still not allowed?" disclosure starts collapsed and reveals recovery guidance + tccutil commands on click.
     const disclosureBtn = container.querySelector<HTMLButtonElement>('button[data-cua-troubleshooting-toggle=""]');
     expect(disclosureBtn).not.toBeNull();
     expect(disclosureBtn?.getAttribute("aria-expanded")).toBe("false");
@@ -882,11 +883,64 @@ describe("Settings > Computer use", () => {
     expect(revealInFinder).not.toHaveBeenCalled();
   });
 
+  it("distinguishes Helper did not answer from Permission needed without asking the user to re-grant permissions", async () => {
+    Object.defineProperty(window, "goat2Desktop", {
+      configurable: true,
+      value: {
+        platform: "darwin",
+        openSystemSettings: vi.fn().mockResolvedValue(true),
+        openPermissionGuide: vi.fn().mockResolvedValue(true),
+      },
+    });
+    const unreachablePerms: ComputerUsePermissions = {
+      ...BASE_PERMISSIONS,
+      state: "helper_unreachable",
+      accessibility: "unknown",
+      screenRecording: "unknown",
+      diagnosticReason: "Helper IPC timed out after 3000ms.",
+      nextStep: "Open Accessibility and turn on GOAT Computer Use.",
+    };
+    const { client, fake } = makeFakeClient((f) =>
+      f.enableComputerUsePermissionsScene(unreachablePerms),
+    );
+    const { container } = await renderWithHost(client, <ComputerUseSettingsMain />);
+
+    const view = deriveComputerUseHelperStatus(unreachablePerms, { capability: true, enabled: true });
+    expect(view.readinessKind).toBe("helper_unreachable");
+    expect(view.helperUnreachable).toBe(true);
+    expect(view.permissionMissing).toBe(false);
+    expect(view.healthLabel).toBe("Helper did not answer");
+
+    expect(container.querySelector('[data-cua-helper-card=""]')?.textContent).toContain(
+      "Helper did not answer",
+    );
+    const unreachableBanner = container.querySelector('[data-cua-helper-unreachable-banner=""]');
+    expect(unreachableBanner).not.toBeNull();
+    expect(unreachableBanner?.textContent).toContain("do not need to be re-granted");
+
+    // Never prompt to re-grant already-allowed permissions while helper is unreachable.
+    expect(container.textContent).not.toContain("Allow both permissions");
+    expect(container.querySelector('button[aria-label^="Open guide"]')).toBeNull();
+    expect(container.querySelector('button[aria-label^="Open System Settings"]')).toBeNull();
+
+    // Retry button triggers a fresh computer_use_permissions check.
+    const beforeChecks = fake.received.filter((f) => f.type === "computer_use_permissions").length;
+    const retryBtn = container.querySelector<HTMLButtonElement>('button[data-cua-unreachable-retry=""]');
+    expect(retryBtn).not.toBeNull();
+    await act(async () => {
+      retryBtn!.click();
+    });
+    await flush(30);
+    const afterChecks = fake.received.filter((f) => f.type === "computer_use_permissions").length;
+    expect(afterChecks).toBeGreaterThan(beforeChecks);
+  });
+
   it("uses dark/light CSS theme tokens with zero un-tokenized light hex literals", () => {
     const forbiddenNeutralLightHex =
       /#(?:ffffff|fafafa|f7f7f7|f3f3f3|f2f2f3|f0f0f0|ededed|ececec|e8e8e8|e2e2e2|dfdfdf|dadada|d9d9d9|bdbdbd|8f8f8f|5d5d5d|0d0d0d)\b/gi;
     const files = [
       path.resolve(import.meta.dirname, "ComputerUseSettingsPage.tsx"),
+      path.resolve(import.meta.dirname, "ComputerUseCursorSettingsCard.tsx"),
       path.resolve(import.meta.dirname, "ComputerUseAllowedAppsCard.tsx"),
       path.resolve(import.meta.dirname, "PermissionsPage.tsx"),
     ];

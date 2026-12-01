@@ -1,20 +1,38 @@
-// Adapted from GOAT 1 apps/desktop/src/permissions/MacPermissionHelper.ts:1-276 @ 916b5ccc1b2.
+// Native macOS permission guide window that floats beside System Settings while the user
+// enables Accessibility or Screen Recording for the active GOAT helper app.
 // @effect-diagnostics globalTimers:off -- Poll TCC only while the native permission helper is open.
-// GOAT 1 packages/contracts/src/cua.ts:551 @ 916b5ccc1b2.
-const CUA_UNANSWERED_AFTER = 2;
 import { basename } from "node:path";
 import type * as Electron from "electron";
 import { IPC_CHANNELS } from "../ipcChannels.ts";
-const MAC_PERMISSION_HELPER_CHANNEL = IPC_CHANNELS.MAC_PERMISSION_HELPER;
-
 import {
   settingsHelperBounds,
   watchMacSettingsWindow,
   type SettingsWindow,
 } from "./MacSettingsWindow.ts";
 
-type MacPermission = "accessibility" | "screen-recording";
-const MAC_PERMISSION_TITLES: Record<MacPermission, string> = { accessibility: "Accessibility", "screen-recording": "Screen Recording" };
+const CUA_UNANSWERED_AFTER = 2;
+const MAC_PERMISSION_HELPER_CHANNEL = IPC_CHANNELS.MAC_PERMISSION_HELPER;
+
+export type MacPermission = "accessibility" | "screen-recording";
+const MAC_PERMISSION_TITLES: Record<MacPermission, string> = {
+  accessibility: "Accessibility",
+  "screen-recording": "Screen Recording",
+};
+
+/**
+ * Structured, secret-free telemetry entry emitted for every permission grant read.
+ * Distinguishes an unanswered helper from an explicit missing grant without logging
+ * command lines, tokens, or environment variables.
+ */
+export interface GrantReadLogEntry {
+  readonly permission: MacPermission;
+  readonly targetName: string;
+  readonly outcome: "granted" | "missing" | "unanswered";
+  readonly consecutiveFailures: number;
+  readonly durationMs: number;
+}
+
+export type GrantReadLogger = (entry: GrantReadLogEntry) => void;
 
 function macAppBundlePath(executable: string): string | undefined {
   return /^(.+\.app)\/Contents\/MacOS\/[^/]+$/.exec(executable)?.[1];
@@ -86,14 +104,31 @@ async function bundleIcon(electron: typeof Electron, bundlePath: string): Promis
   }
 }
 
+function resolveDisplayName(bundle: string, target?: MacPermissionTarget): string {
+  const explicit = target?.name.trim();
+  if (explicit) return explicit;
+  const fallback = basename(bundle, ".app").trim();
+  return fallback && fallback !== ".app" ? fallback : "GOAT";
+}
+
 export class MacPermissionHelper {
   private readonly electron: typeof Electron;
   private readonly watch: typeof watchMacSettingsWindow;
   private readonly timers: { setInterval: typeof setInterval; clearInterval: typeof clearInterval };
-  constructor(electron: typeof Electron, watch: typeof watchMacSettingsWindow = watchMacSettingsWindow,
-    timers: { setInterval: typeof setInterval; clearInterval: typeof clearInterval } = { setInterval, clearInterval }) {
-    this.electron = electron; this.watch = watch; this.timers = timers;
+  private readonly onGrantRead: GrantReadLogger | undefined;
+
+  constructor(
+    electron: typeof Electron,
+    watch: typeof watchMacSettingsWindow = watchMacSettingsWindow,
+    timers: { setInterval: typeof setInterval; clearInterval: typeof clearInterval } = { setInterval, clearInterval },
+    onGrantRead?: GrantReadLogger,
+  ) {
+    this.electron = electron;
+    this.watch = watch;
+    this.timers = timers;
+    this.onGrantRead = onGrantRead;
   }
+
   private generation = 0;
   private window: Electron.BrowserWindow | undefined;
 
@@ -111,20 +146,43 @@ export class MacPermissionHelper {
     isGranted: () => boolean | Promise<boolean>,
     target?: MacPermissionTarget,
     expired?: () => boolean,
+    onGrantRead: GrantReadLogger | undefined = this.onGrantRead,
   ) {
     this.close();
     const generation = this.generation;
+    const bundle = target?.bundlePath ?? macAppBundlePath(this.electron.app.getPath("exe"));
+    const targetName = bundle ? resolveDisplayName(bundle, target) : (target?.name.trim() || "GOAT");
+
+    const recordRead = (
+      outcome: GrantReadLogEntry["outcome"],
+      consecutiveFailures: number,
+      startedAt: number,
+    ) => {
+      onGrantRead?.({
+        permission,
+        targetName,
+        outcome,
+        consecutiveFailures,
+        durationMs: Math.max(0, Date.now() - startedAt),
+      });
+    };
+
     // A read that fails is not a grant that is off: the panel opens and counts it.
     let failures = 0;
+    const initialStartedAt = Date.now();
     const alreadyGranted = await Promise.resolve()
       .then(isGranted)
+      .then((granted) => {
+        recordRead(granted ? "granted" : "missing", 0, initialStartedAt);
+        return granted;
+      })
       .catch(() => {
         failures = 1;
+        recordRead("unanswered", failures, initialStartedAt);
         return false;
       });
     if (alreadyGranted) return false;
     if (generation !== this.generation || expired?.()) return false;
-    const bundle = target?.bundlePath ?? macAppBundlePath(this.electron.app.getPath("exe"));
     if (!bundle) return false;
     if (owner?.isDestroyed()) return false;
     // For GOAT itself, Finder's bundle-icon lookup can return the generic app icon for mounted
@@ -175,14 +233,17 @@ export class MacPermissionHelper {
     const check = async () => {
       if (checking || window.isDestroyed()) return;
       checking = true;
+      const startedAt = Date.now();
       try {
         const granted = await isGranted();
         failures = 0;
+        recordRead(granted ? "granted" : "missing", 0, startedAt);
         if (window.isDestroyed()) return;
         if (granted) finish();
         else if (unanswered) say("waiting");
       } catch {
         failures += 1;
+        recordRead("unanswered", failures, startedAt);
         if (failures >= CUA_UNANSWERED_AFTER && !unanswered) say("unanswered");
       } finally {
         checking = false;
@@ -252,12 +313,13 @@ export class MacPermissionHelper {
     window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     window.webContents.on("will-navigate", (event) => event.preventDefault());
     try {
-      const fallbackName = basename(bundle, ".app").trim();
-      const displayName = target?.name.trim() || (fallbackName && fallbackName !== ".app" ? fallbackName : "GOAT");
       await window.loadURL(
-        `data:text/html;charset=utf-8,${encodeURIComponent(helperHtml(permission, icon.toDataURL(), displayName))}`,
+        `data:text/html;charset=utf-8,${encodeURIComponent(helperHtml(permission, icon.toDataURL(), targetName))}`,
       );
-      if (expired?.()) { if (!window.isDestroyed()) window.destroy(); return false; }
+      if (expired?.()) {
+        if (!window.isDestroyed()) window.destroy();
+        return false;
+      }
       if (!window.isDestroyed()) {
         loaded = true;
         if (unanswered) say("unanswered");

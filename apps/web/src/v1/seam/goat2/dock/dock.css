@@ -1,8 +1,14 @@
-/* GOAT 2 seam (lane F, needs-you dock, structure/70): the drawer sits inside the composer frame (board 2TLS-3), while v1
-   draws it as an attachment above the composer surface (ComposerBanner.tsx:106: inset by --chat-composer-drawer-inset,
-   tucked under the surface with -mb-[calc(1rem+1px)]). The inset is 0 on the dock boundary (requests/useDock.tsx); this
-   removes the tuck. The selector starts at the boundary itself ([data-v1][data-goat2-dock]), which the v1 scoper keeps
-   as written; one more attribute than v1's :where([data-v1]) utility, so it wins. */
+/* Composer dock attachment layout and Computer Use dock focus styling.
+   The drawer sits inside the composer frame, so the attachment removes its bottom tuck. */
 [data-v1][data-goat2-dock] [data-slot="composer-banner-attachment"] {
   margin-bottom: 0;
+}
+
+[data-v1][data-goat2-dock] [data-goat2-cua-dock] button:focus-visible {
+  outline: 2px solid var(--goat2-accent-blue, #0169CC);
+  outline-offset: 2px;
+}
+
+[data-v1][data-goat2-dock] [data-goat2-cua-dock] button:not(:disabled):active {
+  transform: translateY(1px);
 }

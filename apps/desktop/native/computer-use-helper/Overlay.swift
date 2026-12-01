@@ -1,45 +1,68 @@
-// The agent cursor overlay (#1214): a click-through panel over the window an agent acts on,
-// drawn from commands the lease proxy sends on fd 3 (apps/server/src/cua/overlayChannel.ts).
-// The proxy decides what shows (apps/server/src/cua/ComputerUseOverlay.ts); this file only
-// draws it and answers once a change has reached the window server, so a capture the proxy
-// forwards after a hide cannot contain it (#1321).
+// Native window border overlay for GOAT 2 computer use: a click-through panel ordered directly
+// above the window an agent acts on. Cursor rendering is owned exclusively by cua-driver's
+// native overlay (theme goat.default); this helper draws only the native window border and
+// optional concise status badge, and confirms window-server removal before acking a hide.
+
 import AppKit
 import QuartzCore
 
-/// GOAT's own cursor and window glow. The artwork is drawn here and copies no other product's.
+/// Draws only the native window border and optional concise status badge.
+/// Never draws a cursor arrow or thinking indicator (single-cursor invariant).
 final class AgentOverlayView: NSView {
   // Redraw only on a change: a follow tick that finds nothing new must not repaint the border.
   var windowRect = NSRect.zero {
     didSet { if windowRect != oldValue { needsDisplay = true } }
   }
-  var acting = false {
-    didSet { if acting != oldValue { needsDisplay = true } }
+  var borderStyle = OverlayBorderStyle.resolve(phase: "resting", needsYou: false, showBorder: true) {
+    didSet { if borderStyle != oldValue { needsDisplay = true } }
   }
   var showsBorder = true {
     didSet { if showsBorder != oldValue { needsDisplay = true } }
   }
-
-  var statusText = "" { didSet { if statusText != oldValue { needsDisplay = true } } }
-
-  private let accent = NSColor(srgbRed: 0.27, green: 0.52, blue: 1.0, alpha: 1)
+  var statusText = "" {
+    didSet { if statusText != oldValue { needsDisplay = true } }
+  }
 
   override func draw(_ dirtyRect: NSRect) {
-    guard showsBorder else { return }
-    let glow = NSBezierPath(roundedRect: windowRect.insetBy(dx: -3, dy: -3), xRadius: 12, yRadius: 12)
-    glow.lineWidth = acting ? 4 : 2
-    accent.withAlphaComponent(acting ? 0.9 : 0.45).setStroke()
-    glow.stroke()
-    if !statusText.isEmpty {
+    let strokeVisible = showsBorder && borderStyle.visible
+    if strokeVisible {
+      let borderColor = NSColor(
+        srgbRed: CGFloat(borderStyle.red),
+        green: CGFloat(borderStyle.green),
+        blue: CGFloat(borderStyle.blue),
+        alpha: CGFloat(borderStyle.opacity))
+      let borderPath = NSBezierPath(
+        roundedRect: windowRect.insetBy(dx: -1, dy: -1), xRadius: 10, yRadius: 10)
+      borderPath.lineWidth = borderStyle.widthPx
+      borderColor.setStroke()
+      borderPath.stroke()
+    }
+    if !statusText.isEmpty && (strokeVisible || showsBorder) {
       let attributes: [NSAttributedString.Key: Any] = [
-        .font: NSFont.systemFont(ofSize: 12, weight: .semibold),
+        .font: NSFont.systemFont(ofSize: 11.5, weight: .medium),
         .foregroundColor: NSColor.white,
       ]
       let label = NSAttributedString(string: statusText, attributes: attributes)
       let size = label.size()
-      let box = NSRect(x: windowRect.minX + 8, y: windowRect.maxY - size.height - 14,
-        width: size.width + 16, height: size.height + 8)
-      NSColor.black.withAlphaComponent(0.8).setFill()
-      NSBezierPath(roundedRect: box, xRadius: 6, yRadius: 6).fill()
+      let box = NSRect(
+        x: windowRect.minX + 8,
+        y: windowRect.maxY - size.height - 14,
+        width: size.width + 16,
+        height: size.height + 8)
+      let badgeColor =
+        borderStyle.needsYou
+        ? NSColor(
+          srgbRed: CGFloat(OverlayBorderStyle.needsYouRed),
+          green: CGFloat(OverlayBorderStyle.needsYouGreen),
+          blue: CGFloat(OverlayBorderStyle.needsYouBlue),
+          alpha: 0.92)
+        : NSColor(
+          srgbRed: CGFloat(OverlayBorderStyle.neutralRed),
+          green: CGFloat(OverlayBorderStyle.neutralGreen),
+          blue: CGFloat(OverlayBorderStyle.neutralBlue),
+          alpha: 0.85)
+      badgeColor.setFill()
+      NSBezierPath(roundedRect: box, xRadius: 8, yRadius: 8).fill()
       label.draw(at: NSPoint(x: box.minX + 8, y: box.minY + 4))
     }
   }
@@ -81,33 +104,29 @@ func overlayListedWindows() -> [OverlayListedWindow] {
 }
 
 final class AgentOverlay {
-  /// Room around the window for the glow and a cursor at its edge.
-  private let margin: CGFloat = 24
+  /// Padding around the target window for the 2px native border.
+  private let margin: CGFloat = 12
   private let panel: NSPanel
   private let view = AgentOverlayView(frame: .zero)
-  private let cursorLayer = CAShapeLayer()
-  private let thinkLayer = CAShapeLayer()
-  private var target: (windowId: CGWindowID, point: CGPoint?)?
+  private var targetWindowId: CGWindowID?
+  private var borderRequested = true
   private lazy var follow = OverlayFollowController(
     scheduler: OverlayTimerScheduler(),
     frame: { overlayWindowFrame($0) },
     onFrame: { [weak self] frame in
-      self?.place(animate: false, frame: frame)
+      self?.place(frame: frame)
     },
     onSteady: { [weak self] in
       self?.keepStacked()
     },
     onBorder: { [weak self] visible in
-      self?.view.showsBorder = visible
+      guard let self else { return }
+      self.view.showsBorder = visible && self.borderRequested
     },
-    onHideCursor: { [weak self] in
-      self?.hideCursorOnIdle()
+    onIdle: { [weak self] in
+      self?.hideOnIdle()
     })
-  private var settledPoint: CGPoint?
-  private var reducedMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
   var escapeAvailable = false
-  private var currentPhase = "resting"
-  private var motionObserver: NSObjectProtocol?
 
   init() {
     panel = NSPanel(
@@ -120,129 +139,113 @@ final class AgentOverlay {
     panel.ignoresMouseEvents = true
     panel.hidesOnDeactivate = false
     panel.isReleasedWhenClosed = false
-    // No fade: a hide must be off screen before its ack, and a fading panel still showed in
-    // captures taken right after it (measured on macOS 26 with screencapture).
+    // No fade: a hide must be off screen before its ack so captures taken immediately after
+    // never contain the border.
     panel.animationBehavior = .none
     // Normal level, ordered just above the target window in place(): a window that covers the
-    // target also covers its border and cursor, instead of the overlay showing over it.
+    // target also covers its border, instead of the overlay floating above unrelated apps.
     panel.level = .normal
     panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
     panel.contentView = view
     view.wantsLayer = true
-    let arrow = CGMutablePath()
-    arrow.move(to: .zero)
-    arrow.addLine(to: CGPoint(x: 0, y: -22))
-    arrow.addLine(to: CGPoint(x: 6, y: -16))
-    arrow.addLine(to: CGPoint(x: 15, y: -17))
-    arrow.closeSubpath()
-    cursorLayer.path = arrow
-    cursorLayer.fillColor = NSColor(srgbRed: 0.27, green: 0.52, blue: 1, alpha: 1).cgColor
-    cursorLayer.strokeColor = NSColor.white.cgColor
-    cursorLayer.lineWidth = 2
-    cursorLayer.shadowColor = NSColor.black.cgColor
-    cursorLayer.shadowOpacity = 0.3
-    cursorLayer.shadowRadius = 2
-    cursorLayer.shadowPath = arrow
-    cursorLayer.isHidden = true
-    view.layer?.addSublayer(cursorLayer)
-    thinkLayer.path = CGPath(ellipseIn: CGRect(x: -12, y: -12, width: 24, height: 24), transform: nil)
-    thinkLayer.fillColor = NSColor.clear.cgColor
-    thinkLayer.strokeColor = NSColor(srgbRed: 0.27, green: 0.52, blue: 1, alpha: 0.55).cgColor
-    thinkLayer.lineWidth = 2
-    thinkLayer.opacity = 0.15
-    thinkLayer.isHidden = true
-    view.layer?.addSublayer(thinkLayer)
-    motionObserver = NSWorkspace.shared.notificationCenter.addObserver(
-      forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
-      object: nil,
-      queue: .main
-    ) { [weak self] _ in
-      guard let self else { return }
-      self.reducedMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-      self.cursorLayer.removeAllAnimations()
-      self.thinkLayer.removeAllAnimations()
-      self.thinkLayer.isHidden = self.reducedMotion || self.currentPhase != "thinking" || self.target?.point == nil
-      self.place(animate: false)
-    }
   }
 
-  deinit {
-    if let motionObserver { NSWorkspace.shared.notificationCenter.removeObserver(motionObserver) }
-  }
-
-  /// One command from the proxy: {op:"show", windowId, point?:{fx,fy}, phase} or {op:"hide"}.
-  func apply(_ command: [String: Any]) {
-    if command["op"] as? String == "status", command["message"] as? String == "screen locked" {
-      if panel.isVisible { view.statusText = "screen locked" }
-      return
+  /// One command from the host:
+  /// - {op:"show", windowId, phase, showBorder?, showsBorder?, needsYou?, pid?, escEnabled?}
+  /// - {op:"status", message}
+  /// - {op:"hide"}
+  /// Returns true when the command hid the overlay (requiring window-server sync before ack).
+  @discardableResult
+  func apply(_ command: [String: Any]) -> Bool {
+    if command["op"] as? String == "status", let message = command["message"] as? String {
+      if panel.isVisible { view.statusText = message }
+      return false
     }
     guard command["op"] as? String == "show", let windowId = command["windowId"] as? Int else {
-      return hide()
+      hide()
+      return true
     }
-    var point: CGPoint?
-    if let fraction = command["point"] as? [String: Any], let fx = fraction["fx"] as? Double,
-      let fy = fraction["fy"] as? Double
-    {
-      point = CGPoint(x: fx, y: fy)
-    }
-    let pid = command["pid"] as? Int
-    let app = pid.flatMap { NSRunningApplication(processIdentifier: pid_t($0))?.localizedName } ?? "an app"
-    let stopHint = escapeAvailable && command["escEnabled"] as? Bool == true
-      ? "press Esc to stop" : "use Stop in GOAT"
-    view.statusText = "GOAT is using \(app) — \(stopHint)"
     let phase = command["phase"] as? String ?? "resting"
-    currentPhase = phase
-    view.acting = phase == "acting" || phase == "moving"
-    let previous = target?.windowId
-    target = (CGWindowID(windowId), point)
-    follow.show(windowId: CGWindowID(windowId), phase: phase == "resting" ? .resting : .active)
-    if let frame = overlayWindowFrame(CGWindowID(windowId)) {
-      place(animate: phase == "moving" || phase == "acting", frame: frame)
-    } else if previous != CGWindowID(windowId) {
+    if OverlayBorderStyle.isHiddenPhase(phase) {
+      hide()
+      return true
+    }
+    let showBorder =
+      (command["showBorder"] as? Bool) ?? (command["showsBorder"] as? Bool) ?? true
+    let needsYou =
+      (command["needsYou"] as? Bool == true) || OverlayBorderStyle.isWaitingPhase(phase)
+    borderRequested = showBorder
+    let resolved = OverlayBorderStyle.resolve(
+      phase: phase, needsYou: needsYou, showBorder: showBorder)
+    view.borderStyle = resolved
+    view.showsBorder = resolved.visible
+
+    let pid = command["pid"] as? Int
+    let app =
+      pid.flatMap { NSRunningApplication(processIdentifier: pid_t($0))?.localizedName } ?? "app"
+    let stopHint =
+      escapeAvailable && command["escEnabled"] as? Bool == true
+      ? "Esc to stop" : "Stop in GOAT"
+    if needsYou {
+      view.statusText = "Waiting for you · \(app)"
+    } else if showBorder {
+      view.statusText = "Agent controlling \(app) · \(stopHint)"
+    } else {
+      view.statusText = ""
+    }
+
+    let previous = targetWindowId
+    let targetId = CGWindowID(windowId)
+    targetWindowId = targetId
+    let followPhase: OverlayFollowPhase =
+      (phase == "resting" && !needsYou) ? .resting : .active
+    follow.show(windowId: targetId, phase: followPhase)
+    if !showBorder {
+      panel.orderOut(nil)
+      return true
+    }
+    if let frame = overlayWindowFrame(targetId) {
+      place(frame: frame)
+    } else if previous != targetId {
       // Nothing of the new window shows; the old one's border must not stay. For the same
       // window, one empty read is left to the follow controller's miss count.
       panel.orderOut(nil)
     }
-    thinkLayer.removeAllAnimations()
-    thinkLayer.isHidden = phase != "thinking" || reducedMotion || point == nil
-    if !thinkLayer.isHidden {
-      let pulse = CABasicAnimation(keyPath: "opacity")
-      pulse.fromValue = 0.15
-      pulse.toValue = 0.55
-      pulse.duration = 0.6
-      pulse.autoreverses = true
-      pulse.repeatCount = 4
-      thinkLayer.opacity = 0.15
-      thinkLayer.add(pulse, forKey: "boundedThink")
-    }
+    return false
   }
 
   func hide() {
-    currentPhase = "resting"
     follow.hide()
-    target = nil
-    hideCursorOnIdle()
-  }
-
-  private func hideCursorOnIdle() {
-    cursorLayer.removeAllAnimations()
-    thinkLayer.removeAllAnimations()
-    cursorLayer.isHidden = true
-    thinkLayer.isHidden = true
-    settledPoint = nil
+    targetWindowId = nil
+    view.showsBorder = false
+    view.statusText = ""
     panel.orderOut(nil)
   }
 
-  private func place(animate: Bool) {
-    guard let target else {
-      panel.orderOut(nil)
-      return
-    }
-    if let frame = overlayWindowFrame(target.windowId) { place(animate: animate, frame: frame) }
+  /// Confirms the overlay panel has left the window server before acknowledging a hide command,
+  /// preventing the border from appearing in a screenshot captured immediately after.
+  @discardableResult
+  func confirmHidden() -> Bool {
+    CATransaction.flush()
+    NSApplication.shared.updateWindows()
+    let panelWindowId = panel.windowNumber > 0 ? CGWindowID(panel.windowNumber) : kCGNullWindowID
+    return OverlayHideSync.waitUntilHidden(
+      isStillVisible: { [panel] in
+        if panel.isVisible { return true }
+        guard panelWindowId != kCGNullWindowID else { return false }
+        return overlayWindowFrame(panelWindowId) != nil
+      },
+      sleep: { Thread.sleep(forTimeInterval: $0) })
   }
 
-  private func place(animate: Bool, frame: NSRect?) {
-    guard let target, let frame else {
+  private func hideOnIdle() {
+    targetWindowId = nil
+    view.showsBorder = false
+    panel.orderOut(nil)
+  }
+
+  private func place(frame: NSRect?) {
+    guard targetWindowId != nil, borderRequested, let frame else {
       panel.orderOut(nil)
       return
     }
@@ -252,86 +255,27 @@ final class AgentOverlay {
       view.frame = NSRect(origin: .zero, size: panel.frame.size)
     }
     view.windowRect = NSRect(x: margin, y: margin, width: frame.width, height: frame.height)
-    // fy counts down from the top of the screenshot; the view's y counts up from the bottom.
-    let nextPoint = target.point.map {
-      CGPoint(x: margin + $0.x * frame.width, y: margin + (1 - $0.y) * frame.height)
-    }
-    if let nextPoint {
-      if !animate, !cursorLayer.isHidden, settledPoint == nextPoint {
-        // Frame follow leaves the current position animation and opacity untouched.
-      } else {
-        let wasVisible = !cursorLayer.isHidden
-        let oldPoint = wasVisible ? (cursorLayer.presentation()?.position ?? settledPoint) : nil
-        let retargeting = cursorLayer.animation(forKey: "position") != nil
-        cursorLayer.removeAnimation(forKey: "position")
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        cursorLayer.position = nextPoint
-        thinkLayer.position = nextPoint
-        cursorLayer.isHidden = false
-        CATransaction.commit()
-        if animate && !reducedMotion, let oldPoint {
-          let distance = hypot(nextPoint.x - oldPoint.x, nextPoint.y - oldPoint.y)
-          if distance >= 4 {
-            if retargeting {
-              let spring = CASpringAnimation(keyPath: "position")
-              spring.fromValue = NSValue(point: oldPoint)
-              spring.toValue = NSValue(point: nextPoint)
-              spring.mass = 1
-              spring.stiffness = 324
-              spring.damping = 36
-              spring.duration = 0.6
-              cursorLayer.add(spring, forKey: "position")
-            } else {
-              let duration = min(0.45, max(0.15, 0.15 + 0.075 * log2(1 + distance / 16)))
-              let path = CAKeyframeAnimation(keyPath: "position")
-              path.values = (0...20).map { index -> NSValue in
-                let t = Double(index) / 20
-                let progress = 10 * pow(t, 3) - 15 * pow(t, 4) + 6 * pow(t, 5)
-                return NSValue(point: NSPoint(
-                  x: oldPoint.x + (nextPoint.x - oldPoint.x) * progress,
-                  y: oldPoint.y + (nextPoint.y - oldPoint.y) * progress))
-              }
-              path.duration = duration
-              path.calculationMode = .linear
-              cursorLayer.add(path, forKey: "position")
-            }
-          }
-        } else if reducedMotion && (!wasVisible || settledPoint != nextPoint) {
-          let fade = CABasicAnimation(keyPath: "opacity")
-          fade.fromValue = 0.3
-          fade.toValue = 1
-          fade.duration = 0.1
-          cursorLayer.add(fade, forKey: "reducedFade")
-        }
-        settledPoint = nextPoint
-      }
-    } else {
-      cursorLayer.isHidden = true
-      thinkLayer.isHidden = true
-      settledPoint = nil
-    }
     keepStacked()
   }
 
   /// Orders the panel above the target only when it is not there already, so a steady window
   /// costs one window list read per tick and no reordering.
   private func keepStacked() {
-    guard let target else { return }
+    guard let targetId = targetWindowId, borderRequested else { return }
     let windows = overlayListedWindows()
     let ownPid = Int(getpid())
     if panel.isVisible,
       OverlayOrder.isStacked(
-        overlay: CGWindowID(panel.windowNumber), target: target.windowId, ownPid: ownPid,
+        overlay: CGWindowID(panel.windowNumber), target: targetId, ownPid: ownPid,
         windows: windows)
     {
       return
     }
     // Ordered relative to another app's window number: the window server accepts any window
     // number here, whatever process owns it.
-    panel.order(.above, relativeTo: Int(target.windowId))
+    panel.order(.above, relativeTo: Int(targetId))
     if OverlayOrder.raisesToFront(
-      target: target.windowId,
+      target: targetId,
       frontmostPid: NSWorkspace.shared.frontmostApplication.map { Int($0.processIdentifier) },
       ownPid: ownPid,
       windows: windows)
@@ -362,7 +306,7 @@ final class OverlayChannel: SessionOverlay {
     self.channel = channel
     self.closesChannel = closesChannel
     overlay = AgentOverlay()
-    // A write to a proxy that is gone must not kill this process.
+    // A write to a peer that is gone must not kill this process.
     var on: Int32 = 1
     setsockopt(channel, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
     // A person's input is dated as it is written: time spent queued must not make it look newer.
@@ -396,8 +340,11 @@ final class OverlayChannel: SessionOverlay {
           if isEnded { continue }
           DispatchQueue.main.async {
             guard !self.isEnded else { return }
-            overlay.apply(command)
+            let didHide = overlay.apply(command)
             CATransaction.flush()
+            if didHide {
+              _ = overlay.confirmHidden()
+            }
             DispatchQueue.main.async { self.write { "{\"ack\":\(seq)}\n" } }
           }
         }
@@ -435,7 +382,7 @@ final class OverlayChannel: SessionOverlay {
   }
 }
 
-/// Runs the overlay when the proxy opened fd 3 for it, and never returns then: AppKit needs the
+/// Runs the overlay when the host opened fd 3 for it, and never returns then: AppKit needs the
 /// main run loop, which also serves the main dispatch queue. Returns when there is no channel,
 /// so the caller keeps its plain dispatchMain().
 func runOverlayIfConnected(native: McpNativeSession) {

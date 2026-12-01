@@ -18,6 +18,19 @@ pub const THREAD_TITLE_INSTRUCTIONS_MAX_UTF16: usize = 4096;
 /// (no-downgrade rule).
 pub const HOST_SETTINGS_FILE_VERSION: u32 = 1;
 
+/// When the bot name badge is shown beside the agent cursor.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum CursorNameLabel {
+    /// Show the name badge only when multiple bots are active or waiting for user input.
+    #[default]
+    Minimal,
+    /// Always show the name badge beside the agent cursor.
+    Always,
+}
+
 /// Settings the host applies. Each field has a default, so a file written by an older build reads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -119,6 +132,18 @@ pub struct HostSettings {
     #[serde(default = "default_true")]
     #[ts(as = "Option<bool>", optional)]
     pub computer_use_enabled: bool,
+    /// Whether the agent cursor overlay is shown during screen automation (default true).
+    #[serde(default = "default_true")]
+    #[ts(as = "Option<bool>", optional)]
+    pub show_agent_cursor: bool,
+    /// When the bot name badge is displayed beside the agent cursor (`minimal` or `always`).
+    #[serde(default)]
+    #[ts(as = "Option<CursorNameLabel>", optional)]
+    pub cursor_name_label: CursorNameLabel,
+    /// Whether the native window border highlight is shown around controlled windows (default true).
+    #[serde(default = "default_true")]
+    #[ts(as = "Option<bool>", optional)]
+    pub cursor_window_border: bool,
     /// Whether the local memory layer is enabled on this host (default true).
     #[serde(default = "default_true")]
     #[ts(as = "Option<bool>", optional)]
@@ -193,6 +218,9 @@ impl Default for HostSettings {
             auto_resume_limited_threads: false,
             keep_awake_while_agents_work: true,
             computer_use_enabled: true,
+            show_agent_cursor: true,
+            cursor_name_label: CursorNameLabel::Minimal,
+            cursor_window_border: true,
             memory_enabled: true,
             memory_sync_enabled: false,
         }
@@ -255,6 +283,12 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         #[serde(default = "default_true")]
         computer_use_enabled: bool,
         #[serde(default = "default_true")]
+        show_agent_cursor: bool,
+        #[serde(default)]
+        cursor_name_label: CursorNameLabel,
+        #[serde(default = "default_true")]
+        cursor_window_border: bool,
+        #[serde(default = "default_true")]
         memory_enabled: bool,
         #[serde(default)]
         memory_sync_enabled: bool,
@@ -277,6 +311,9 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         auto_resume_limited_threads: f.auto_resume_limited_threads,
         keep_awake_while_agents_work: f.keep_awake_while_agents_work,
         computer_use_enabled: f.computer_use_enabled,
+        show_agent_cursor: f.show_agent_cursor,
+        cursor_name_label: f.cursor_name_label,
+        cursor_window_border: f.cursor_window_border,
         memory_enabled: f.memory_enabled,
         memory_sync_enabled: f.memory_sync_enabled,
     })

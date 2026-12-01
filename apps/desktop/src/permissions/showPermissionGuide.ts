@@ -1,4 +1,4 @@
-// Adapted from GOAT 1 apps/desktop/src/permissions/MacPermissions.ts:24-50 @ 916b5ccc1b2.
+// Desktop entrypoint wiring MacPermissionHelper to Electron for macOS TCC permission setup.
 import * as Electron from "electron";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";

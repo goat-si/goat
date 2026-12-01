@@ -26,7 +26,7 @@ it("only opens an allowed pane for a trusted main frame on macOS", async () => {
   assert.deepEqual(opened, [SYSTEM_SETTINGS_URLS.accessibility]);
 });
 
-// Adapted from GOAT 1 apps/desktop/src/ipc/methods/window.ts:330-346 @ 916b5ccc1b2.
+// Shows the floating permission guide only after opening Accessibility or Screen Recording.
 it("shows the guide only after opening either supported pane", async () => {
   const calls: string[] = [];
   const deps = { trustedInvoke: () => true, platform: "darwin", openExternal: async () => {}, showGuide: async (pane: "accessibility" | "screen-recording") => { calls.push(pane); } };

@@ -45,7 +45,11 @@ pub fn serves() -> bool {
 pub enum Probe {
     /// No driver is configured on this host ([super::driver::DRIVER_ENV] unset).
     NoDriver,
-    /// The driver did not start, did not answer in time, or answered something unreadable.
+    /// A configured helper failed to start, timed out, closed early, or failed its greeting/probe.
+    /// Kept strictly distinct from missing OS permissions so users are never asked to re-grant
+    /// already-granted permissions when the helper itself did not answer.
+    HelperUnreachable(String),
+    /// The direct driver did not start, did not answer in time, or answered something unreadable.
     Failed,
     /// The driver's `check_permissions` answer.
     Answered(PermissionStatus),
@@ -123,15 +127,26 @@ async fn host_tcc() -> HostTcc {
 async fn probe(launch: &DriverLaunch) -> Probe {
     let text = manifest::capability_manifest(&[], Some(PROBE_TOOLS));
     let deadline = tokio::time::Instant::now() + PROBE_TIMEOUT;
+    let has_helper = launch.helper.is_some();
+    let fail_probe = |reason: String| {
+        if has_helper {
+            Probe::HelperUnreachable(reason)
+        } else {
+            Probe::Failed
+        }
+    };
     let late = || {
         tracing::warn!(target: "goat2_host::cua::status", "permissions check: no answer within {}s", PROBE_TIMEOUT.as_secs());
-        Probe::Failed
+        fail_probe(format!(
+            "helper did not answer within {}s",
+            PROBE_TIMEOUT.as_secs()
+        ))
     };
     let driver = match tokio::time::timeout_at(deadline, CuaDriver::start(launch, &text)).await {
         Ok(Ok(driver)) => driver,
         Ok(Err(error)) => {
             tracing::warn!(target: "goat2_host::cua::status", "permissions check: {error}");
-            return Probe::Failed;
+            return fail_probe(error.to_string());
         }
         Err(_) => return late(),
     };
@@ -152,16 +167,16 @@ async fn probe(launch: &DriverLaunch) -> Probe {
             }
             Err(error) => {
                 tracing::warn!(target: "goat2_host::cua::status", "permissions check: unreadable answer: {error}");
-                Probe::Failed
+                fail_probe(format!("unreadable permissions answer: {error}"))
             }
         },
         Ok(None) => {
             tracing::warn!(target: "goat2_host::cua::status", "permissions check: no structured answer");
-            Probe::Failed
+            fail_probe("helper returned no structured permissions answer".into())
         }
         Err(error) => {
             tracing::warn!(target: "goat2_host::cua::status", "permissions check: {error}");
-            Probe::Failed
+            fail_probe(error.to_string())
         }
     }
 }
@@ -230,6 +245,14 @@ pub fn answer_with_meta(
             Undetermined,
             Some(format!(
                 "This build of {app} has no computer use driver. Install a build of {app} that includes computer use, then check again."
+            )),
+        ),
+        Probe::HelperUnreachable(_) => (
+            ComputerUseReadiness::HelperUnreachable,
+            Undetermined,
+            Undetermined,
+            Some(format!(
+                "Helper did not answer. Quit and reopen {app}, then check again."
             )),
         ),
         Probe::Failed => (
@@ -308,8 +331,17 @@ pub fn answer_with_meta(
     } else {
         None
     };
-    let diagnostic_reason = meta
-        .diagnostic_reason
+    let probe_diagnostic = match probe {
+        Probe::HelperUnreachable(reason) => Some(reason.as_str()),
+        _ => None,
+    };
+    let combined_diagnostic = match (meta.diagnostic_reason.as_deref(), probe_diagnostic) {
+        (Some(meta_note), Some(probe_note)) => Some(format!("{meta_note}; {probe_note}")),
+        (Some(meta_note), None) => Some(meta_note.to_owned()),
+        (None, Some(probe_note)) => Some(probe_note.to_owned()),
+        (None, None) => None,
+    };
+    let diagnostic_reason = combined_diagnostic
         .as_deref()
         .and_then(|s| clean_wire_line(s, 1024));
 
@@ -590,6 +622,78 @@ mod tests {
             assert_eq!(v["screenRecording"], "unknown");
             assert!(v["nextStep"].as_str().unwrap().contains("GOAT 2"));
         }
+    }
+
+    #[test]
+    fn helper_unreachable_is_distinct_from_missing_permissions() {
+        let helper_app = HelperApp {
+            app: PathBuf::from("/Applications/GOAT 2.app/Contents/Helpers/GOAT Computer Use.app"),
+            executable: PathBuf::from(
+                "/Applications/GOAT 2.app/Contents/Helpers/GOAT Computer Use.app/Contents/MacOS/GOAT Computer Use",
+            ),
+            bundle_id: "si.goat.goat2.computer-use".into(),
+            source: super::super::helper::HelperSource::Bundled,
+        };
+        let meta = StatusMeta {
+            enabled: Some(true),
+            helper: Some(helper_app),
+            host_app_path: Some(PathBuf::from("/Applications/GOAT 2.app")),
+            diagnostic_reason: None,
+        };
+        let p = answer_with_meta(
+            &Probe::HelperUnreachable("helper exited before answering hello".into()),
+            &goat("si.goat.goat2"),
+            99,
+            &meta,
+        );
+        let v = wire(&p);
+        assert_eq!(v["state"], "helper_unreachable");
+        assert_eq!(v["accessibility"], "unknown");
+        assert_eq!(v["screenRecording"], "unknown");
+        assert_eq!(v["needsRestart"], false);
+        let next = v["nextStep"].as_str().unwrap();
+        assert!(next.starts_with("Helper did not answer."), "{next}");
+        assert!(
+            !next.contains("Accessibility")
+                && !next.contains("Screen Recording")
+                && !next.contains("System Settings"),
+            "helper unreachable must never tell the user to re-grant permissions: {next}"
+        );
+        assert_eq!(
+            v["diagnosticReason"],
+            "helper exited before answering hello"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn broken_helper_process_reports_helper_unreachable_not_missing_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("broken-helper");
+        std::fs::write(&exe, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let helper_app = HelperApp {
+            app: dir.path().join("Broken.app"),
+            executable: exe,
+            bundle_id: "si.goat.goat2.dev.computer-use".into(),
+            source: super::super::helper::HelperSource::Bundled,
+        };
+        let launch = DriverLaunch::through(helper_app, dir.path().join("probe"));
+        let perms = read_with_meta(Some(launch), true, None).await;
+        assert_eq!(perms.state, ComputerUseReadiness::HelperUnreachable);
+        assert_eq!(perms.accessibility, ComputerUseGrant::Undetermined);
+        assert_eq!(perms.screen_recording, ComputerUseGrant::Undetermined);
+        assert!(
+            perms
+                .next_step
+                .as_deref()
+                .is_some_and(|s| s.starts_with("Helper did not answer.")),
+            "{:?}",
+            perms.next_step
+        );
+        assert!(perms.diagnostic_reason.is_some());
+        wire(&perms);
     }
 
     #[test]

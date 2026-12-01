@@ -1,4 +1,4 @@
-// GOAT 2 Computer Use helper (macOS). Lifted from GOAT v1 @ 916b5ccc1b2 (see PROVENANCE).
+// GOAT 2 Computer Use helper (macOS).
 //
 // GOAT's desktop host launches this bundle's executable with stdio pipes. Its launcher
 // verifies the parent and re-execs with TCC responsibility disclaimed. The service answers
@@ -449,18 +449,32 @@ final class DriverService {
 
   /// Read without prompting unless asked. Both answers are this bundle's own grants; macOS
   /// caches them per process, so the host starts a fresh helper to see a change, and a "no"
-  /// is read again for a moment before it counts (GrantSettle).
+  /// is read again for a moment before it counts (GrantSettle). Emits structured grant-read
+  /// metadata so the host always distinguishes an unanswered helper from missing permissions.
   func permissions(prompt: Bool) -> [String: Any] {
     let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
-    let granted = GrantSettle.read(
+    let observation = GrantSettle.readWithDiagnostics(
       prompt: prompt,
       accessibility: { AXIsProcessTrustedWithOptions([key: $0] as CFDictionary) },
       screenRecording: { $0 ? CGRequestScreenCaptureAccess() : CGPreflightScreenCaptureAccess() },
       wait: { Thread.sleep(forTimeInterval: $0) })
+    let inputMonitoring = CGPreflightListenEventAccess()
+    let logLine =
+      "grant-read bundleId=\(bundleId) pid=\(getpid()) prompt=\(prompt) "
+      + "accessibility=\(observation.accessibility) screenRecording=\(observation.screenRecording) "
+      + "inputMonitoring=\(inputMonitoring) settled=\(observation.settled) "
+      + "waitedMs=\(observation.waitedMs) reads=\(observation.accessibilityReads)/\(observation.screenRecordingReads)\n"
+    try? FileHandle.standardError.write(contentsOf: Data(logLine.utf8))
     return [
-      "accessibility": granted.accessibility,
-      "screenRecording": granted.screenRecording,
-      "inputMonitoring": CGPreflightListenEventAccess(),
+      "accessibility": observation.accessibility,
+      "screenRecording": observation.screenRecording,
+      "inputMonitoring": inputMonitoring,
+      "settled": observation.settled,
+      "waitedMs": observation.waitedMs,
+      "accessibilityReads": observation.accessibilityReads,
+      "screenRecordingReads": observation.screenRecordingReads,
+      "bundleId": bundleId,
+      "pid": Int(getpid()),
     ]
   }
 
@@ -733,11 +747,17 @@ final class PrivateModeWatch {
   /// The secure field's window last reported active under watchId. An unreadable focus is not
   /// reported (HelperSafety.pausingWindow).
   var active: (pid: Int, windowId: Int)?
+  /// Last reported console screen-lock state under watchId.
+  var screenLocked = false
 
   /// The window a focus answer holds private, or nil when nothing does.
   private func privateTarget(_ focus: FocusedSecureField) -> (pid: Int, windowId: Int)? {
     if HelperSafety.privateModeDisabled { return nil }
     return HelperSafety.pausingWindow(focus)
+  }
+
+  private func currentScreenLocked() -> Bool {
+    HelperSafety.isScreenLocked(CGSessionCopyCurrentDictionary() as? [String: Any])
   }
 
   func watch(_ params: [String: Any]) throws -> [String: Any] {
@@ -747,6 +767,7 @@ final class PrivateModeWatch {
     queue.sync {
       // The old watch clears what it reported before its replacement answers.
       clear()
+      clearScreenLocked()
       self.watchId = watchId
       if timer == nil {
         let source = DispatchSource.makeTimerSource(queue: queue)
@@ -778,6 +799,11 @@ final class PrivateModeWatch {
       let now = self.privateTarget(focusedSecureField())
       self.active = now
       self.send(active: now != nil, target: now ?? (pid: 0, windowId: 0))
+      let locked = self.currentScreenLocked()
+      self.screenLocked = locked
+      if locked {
+        self.sendScreenLocked(active: true)
+      }
     }
   }
 
@@ -786,8 +812,14 @@ final class PrivateModeWatch {
     active = nil
   }
 
+  private func clearScreenLocked() {
+    if screenLocked { sendScreenLocked(active: false) }
+    screenLocked = false
+  }
+
   private func stopOnQueue() {
     clear()
+    clearScreenLocked()
     timer?.cancel()
     timer = nil
     watchId = nil
@@ -795,6 +827,11 @@ final class PrivateModeWatch {
 
   private func tick() {
     guard watchId != nil else { return }
+    let locked = currentScreenLocked()
+    if locked != screenLocked {
+      screenLocked = locked
+      sendScreenLocked(active: locked)
+    }
     let now = privateTarget(focusedSecureField())
     if now?.pid == active?.pid && now?.windowId == active?.windowId { return }
     clear()
@@ -807,11 +844,20 @@ final class PrivateModeWatch {
   private func send(active: Bool, target: (pid: Int, windowId: Int)) {
     guard let watchId else { return }
     emit([
-      "type": "event", "watchId": watchId,
-      "event": [
-        "type": "privateMode", "active": active,
-        "target": ["pid": target.pid, "windowId": target.windowId],
-      ],
+      "type": "event",
+      "watchId": watchId,
+      "event": HelperSafety.safetySignal(
+        type: "privateMode", active: active, pid: target.pid, windowId: target.windowId),
+    ])
+  }
+
+  private func sendScreenLocked(active: Bool) {
+    guard let watchId else { return }
+    emit([
+      "type": "event",
+      "watchId": watchId,
+      "event": HelperSafety.safetySignal(
+        type: "screenLocked", active: active, reason: active ? "session_locked" : nil),
     ])
   }
 }

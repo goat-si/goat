@@ -1,5 +1,6 @@
-// Pure decisions behind the helper's privacy and capture answers, so
-// tests/HelperSafetyTests.swift can check them without a window server or grants.
+// Pure decisions behind the helper's privacy, screen-lock, blocked-app, capture, and safety
+// signal serialization rules, so tests/HelperSafetyTests.swift can verify them without a
+// window server or grants.
 
 import ApplicationServices
 import CoreGraphics
@@ -12,14 +13,14 @@ enum FocusedSecureField: Equatable {
   /// Focus is readable and is not a secure field (or nothing has focus).
   case none
   /// Focus could not be read (Accessibility not effective, or the app did not answer), so a
-  /// secure field may have focus unseen. Private mode treats this as private.
+  /// secure field may have focus unseen. Private mode treats this as private for frame captures.
   case unknown
 }
 
 enum HelperSafety {
-  /// Private mode is off for now (#1695): a focus read that failed on every tick paused
-  /// all agent work. While true, secret fields neither pause agents nor block preview frames.
-  static let privateModeDisabled = true
+  /// Password/secure-field protection is enabled: confirmed secure fields pause their window
+  /// and block screenshots, while unreadable focus keeps frames private without stalling agents.
+  static let privateModeDisabled = false
 
   /// Reading the system-wide focused element: kAXErrorNoValue means nothing has focus, which is
   /// a readable answer. Any other error (APIDisabled when the grant is missing or stale,
@@ -39,8 +40,8 @@ enum HelperSafety {
   }
 
   /// The window a focus answer pauses agents for. Only a secure field known to have focus
-  /// pauses: an unreadable focus kept every agent on the host paused (#1695), so it only keeps
-  /// windows out of frames (isPrivate).
+  /// pauses: an unreadable focus only keeps windows out of frames (isPrivate) so it never
+  /// falsely stalls every agent on the machine.
   static func pausingWindow(_ focus: FocusedSecureField) -> (pid: Int, windowId: Int)? {
     switch focus {
     case .secure(let pid, let windowId): return (pid: pid, windowId: windowId)
@@ -66,6 +67,7 @@ enum HelperSafety {
   }
 
   static let sessionSecureInputPidKey = "kCGSSessionSecureInputPID"
+  static let sessionScreenLockedKey = "CGSSessionScreenIsLocked"
 
   static func sessionSecureInputPid(_ sessionInfo: [String: Any]?) -> Int? {
     guard let sessionInfo,
@@ -76,8 +78,57 @@ enum HelperSafety {
     return pid
   }
 
+  /// True when the active macOS console session reports the screen is locked.
+  static func isScreenLocked(_ sessionInfo: [String: Any]?) -> Bool {
+    guard let sessionInfo else { return false }
+    if let locked = sessionInfo[sessionScreenLockedKey] as? Bool { return locked }
+    if let number = sessionInfo[sessionScreenLockedKey] as? NSNumber { return number.boolValue }
+    return false
+  }
+
   static func isSecureTextField(role: String?, subrole: String?) -> Bool {
     role == "AXSecureTextField" || subrole == (kAXSecureTextFieldSubrole as String)
+  }
+
+  /// OS security/authentication prompts and credential vaults that are always denied to computer
+  /// use regardless of user allowlists.
+  static let alwaysBlockedBundleIds: Set<String> = [
+    "com.apple.securityagent",
+    "com.apple.localauthentication.uiagent",
+    "com.apple.coreauthentication",
+    "com.apple.authorizationhost",
+    "com.apple.authkitui",
+    "com.apple.keychainaccess",
+    "com.apple.loginwindow",
+    "com.apple.screensaver.engine",
+  ]
+
+  static func isBlockedApp(bundleId: String?, extraBlocked: Set<String> = []) -> Bool {
+    guard let raw = bundleId?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+      return false
+    }
+    let normalized = raw.lowercased()
+    if alwaysBlockedBundleIds.contains(normalized) { return true }
+    return extraBlocked.contains { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == normalized }
+  }
+
+  /// Builds a structured, secret-free safety signal payload for watch event emission.
+  static func safetySignal(
+    type: String,
+    active: Bool,
+    pid: Int = 0,
+    windowId: Int = 0,
+    reason: String? = nil
+  ) -> [String: Any] {
+    var payload: [String: Any] = [
+      "type": type,
+      "active": active,
+      "target": ["pid": max(0, pid), "windowId": max(0, windowId)],
+    ]
+    if let reason, !reason.isEmpty {
+      payload["reason"] = reason
+    }
+    return payload
   }
 
   static func postCaptureWindowRefusal(

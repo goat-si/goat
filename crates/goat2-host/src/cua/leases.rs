@@ -24,10 +24,12 @@ use serde_json::Value;
 use super::input_log::{AgentInputLog, InputKind};
 use super::manifest::app_key;
 
-/// How long an app stays leased after its holder's last mutating call on it (v1).
+/// How long an app stays leased after its holder's last mutating call on it.
 pub const APP_LEASE_IDLE_MS: i64 = 60_000;
-/// Events dated further than this from the host's clock are not judged (v1 REPORT_SKEW_MS).
+/// Events dated further than this from the host's clock are not judged.
 pub const REPORT_SKEW_MS: i64 = 60_000;
+/// Canonical reason recorded when physical Esc triggers host-wide emergency stop.
+pub const EMERGENCY_STOP_ESC_REASON: &str = "Stopped computer use (Esc)";
 
 /// What a call needs free: nothing (reads), one app window (its process and window, and its
 /// key when known), or every app (a desktop or foreground call may reach any of them).
@@ -169,15 +171,24 @@ pub struct AppBusy {
     pub app: String,
 }
 
-/// Why an app input may not start; nothing was sent in either case.
+/// Why an app call may not start; nothing was sent in any case.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
     /// `app_busy`: another thread uses the app.
     Busy(AppBusy),
     /// `screen_paused`: a person used the screen; a person resumes.
     Paused,
-    /// `invalid_target`: the call's target is malformed (v1 callResource "invalid").
+    /// `computer_use_emergency_stopped`: physical Esc or Stop all halted automation until explicit human resume.
+    EmergencyStopped,
+    /// `invalid_target`: the call's target is malformed.
     Invalid,
+}
+
+/// Active emergency-stop state held on the host until an explicit human resume.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmergencyStopState {
+    pub stopped_at: i64,
+    pub reason: String,
 }
 
 #[derive(Debug, Clone)]
@@ -358,6 +369,9 @@ pub struct ScreenPause {
     paused_at: Option<i64>,
     /// When a person last resumed: events up to then never pause again.
     resumed_at: Option<i64>,
+    /// Host-wide emergency stop (physical Esc / Stop all): requires explicit human resume and
+    /// never auto-resumes on timer, new tool call, or next turn.
+    emergency_stop: Option<EmergencyStopState>,
 }
 
 impl ScreenPause {
@@ -456,9 +470,52 @@ impl ScreenPause {
     }
 
     /// A person pressed Resume at `now`; input from before then cannot pause again.
+    /// Does NOT lift an active emergency stop; use [ScreenPause::resume_from_emergency_stop].
     pub fn resume(&mut self, now: i64) {
         self.paused_at = None;
         self.resumed_at = Some(self.resumed_at.map_or(now, |r| r.max(now)));
+    }
+
+    /// Triggers host-wide emergency stop (physical Esc / Stop all), closing all open agent spans
+    /// and refusing subsequent calls until an explicit human resume.
+    pub fn emergency_stop(&mut self, now: i64, reason: impl Into<String>) {
+        let reason = reason.into();
+        let reason = if reason.trim().is_empty() {
+            EMERGENCY_STOP_ESC_REASON.to_owned()
+        } else {
+            reason
+        };
+        let ended: Vec<(String, String)> = self.open_calls.keys().cloned().collect();
+        for key in ended {
+            if let Some((start, kinds)) = self.open_calls.remove(&key) {
+                self.closed_calls.push((start, now.max(start), kinds));
+                self.log.ended(&Self::log_key(&key.0, &key.1), now);
+            }
+        }
+        self.live_owners.clear();
+        self.emergency_stop = Some(EmergencyStopState {
+            stopped_at: now,
+            reason,
+        });
+    }
+
+    /// Explicitly resumes computer use after an emergency stop. Returns true when an active
+    /// emergency stop was cleared.
+    pub fn resume_from_emergency_stop(&mut self, now: i64) -> bool {
+        let was_stopped = self.emergency_stop.take().is_some();
+        if was_stopped {
+            self.paused_at = None;
+            self.resumed_at = Some(self.resumed_at.map_or(now, |r| r.max(now)));
+        }
+        was_stopped
+    }
+
+    pub fn is_emergency_stopped(&self) -> bool {
+        self.emergency_stop.is_some()
+    }
+
+    pub fn emergency_stop_state(&self) -> Option<&EmergencyStopState> {
+        self.emergency_stop.as_ref()
     }
 
     pub fn is_paused(&self) -> bool {
@@ -471,7 +528,7 @@ impl ScreenPause {
     }
 }
 
-/// The gate before any app input: paused first (a person outranks every lease), then leases.
+/// The gate before any app input: emergency stop first, then human pause, then leases.
 pub fn admit(
     pause: &ScreenPause,
     leases: &AppLeases,
@@ -481,6 +538,9 @@ pub fn admit(
 ) -> Result<(), Refusal> {
     if *need == AppNeed::Invalid {
         return Err(Refusal::Invalid);
+    }
+    if pause.is_emergency_stopped() {
+        return Err(Refusal::EmergencyStopped);
     }
     if *need != AppNeed::None && pause.is_paused() {
         return Err(Refusal::Paused);
@@ -924,5 +984,49 @@ mod tests {
         );
         assert_eq!(fresh.human_input(100_000, &[]), HumanInput::Refused);
         assert!(!fresh.is_paused());
+    }
+
+    #[test]
+    fn emergency_stop_blocks_all_calls_until_explicit_human_resume() {
+        let mut pause = ScreenPause::default();
+        let leases = AppLeases::default();
+        pause.agent_input_started("t1", "c1", 1_000, &[InputKind::Pointer]);
+
+        pause.emergency_stop(2_000, EMERGENCY_STOP_ESC_REASON);
+        assert!(pause.is_emergency_stopped());
+        assert_eq!(
+            pause.emergency_stop_state(),
+            Some(&EmergencyStopState {
+                stopped_at: 2_000,
+                reason: EMERGENCY_STOP_ESC_REASON.to_owned(),
+            })
+        );
+
+        // Refuses both mutating calls and reads until explicit resume.
+        assert_eq!(
+            admit(&pause, &leases, &t("a"), &app(7, "x"), 3_000),
+            Err(Refusal::EmergencyStopped)
+        );
+        assert_eq!(
+            admit(&pause, &leases, &t("a"), &AppNeed::None, 3_000),
+            Err(Refusal::EmergencyStopped)
+        );
+
+        // Normal human-input pause resume or timer passage NEVER lifts an emergency stop.
+        pause.resume(10_000);
+        assert!(pause.is_emergency_stopped());
+        assert_eq!(
+            admit(&pause, &leases, &t("a"), &app(7, "x"), 999_000),
+            Err(Refusal::EmergencyStopped)
+        );
+
+        // Explicit human resume clears emergency stop.
+        assert!(pause.resume_from_emergency_stop(1_000_000));
+        assert!(!pause.is_emergency_stopped());
+        assert!(!pause.resume_from_emergency_stop(1_000_001));
+        assert_eq!(
+            admit(&pause, &leases, &t("a"), &app(7, "x"), 1_000_002),
+            Ok(())
+        );
     }
 }

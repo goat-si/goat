@@ -1,4 +1,4 @@
-// Adapted from GOAT 1 apps/desktop/src/permissions/MacSettingsWindow.test.ts @ 916b5ccc1b2.
+// Tests for MacSettingsWindow placement and JXA watcher framing.
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import { EventEmitter } from "node:events";

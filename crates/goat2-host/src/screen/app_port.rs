@@ -319,6 +319,68 @@ pub enum AppReadiness {
     },
 }
 
+/// Structured reason explaining why `screen.app()` is or is not available on this host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppAvailabilityReason {
+    Ready,
+    DisabledInSettings,
+    EmergencyStopped,
+    PausedByHumanInput,
+    HelperUnreachable,
+    PermissionMissing,
+    IdentityUnverified,
+    DriverUnavailable,
+    DriverStopUnconfirmed,
+}
+
+/// Structured diagnostic snapshot for `screen.app()` availability.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppAvailabilityDiagnostic {
+    pub available: bool,
+    pub reason: AppAvailabilityReason,
+    pub code: String,
+    pub message: String,
+    pub next_step: Option<String>,
+}
+
+impl AppAvailabilityDiagnostic {
+    /// Maps a coarse [AppReadiness] value into a structured availability diagnostic.
+    pub fn from_readiness(readiness: &AppReadiness) -> Self {
+        match readiness {
+            AppReadiness::Ready => Self {
+                available: true,
+                reason: AppAvailabilityReason::Ready,
+                code: "ready".to_owned(),
+                message: "Desktop app automation is ready.".to_owned(),
+                next_step: None,
+            },
+            AppReadiness::NotReady { code, next_step } => {
+                let reason = match *code {
+                    "computer_use_disabled" => AppAvailabilityReason::DisabledInSettings,
+                    "computer_use_emergency_stopped" => AppAvailabilityReason::EmergencyStopped,
+                    "screen_paused" => AppAvailabilityReason::PausedByHumanInput,
+                    "computer_use_helper_unreachable" => AppAvailabilityReason::HelperUnreachable,
+                    "computer_use_permission_missing" | "computer_use_permission_pending" => {
+                        AppAvailabilityReason::PermissionMissing
+                    }
+                    "computer_use_identity_unverified" => AppAvailabilityReason::IdentityUnverified,
+                    "driver_stop_unconfirmed" => AppAvailabilityReason::DriverStopUnconfirmed,
+                    _ => AppAvailabilityReason::DriverUnavailable,
+                };
+                Self {
+                    available: false,
+                    reason,
+                    code: (*code).to_owned(),
+                    message: (*next_step).to_owned(),
+                    next_step: Some((*next_step).to_owned()),
+                }
+            }
+        }
+    }
+}
+
 #[async_trait]
 pub trait AppEngine: Send + Sync {
     /// Cheap and side-effect free. Asked before a cell's first app call and for screen_run's
@@ -339,6 +401,22 @@ pub trait AppEngine: Send + Sync {
         method: AppMethod,
         args: Value,
     ) -> Result<AppReply, AppError>;
+
+    /// Immediately halts all active computer-use sessions and leases across all threads on this
+    /// machine (physical Esc / Stop all) and requires explicit human resume. Returns affected threads.
+    async fn emergency_stop_all(&self, _reason: &str) -> Vec<ThreadId> {
+        Vec::new()
+    }
+
+    /// Explicitly resumes computer use after an emergency stop.
+    async fn resume_emergency_stop(&self) -> bool {
+        false
+    }
+
+    /// Returns a structured diagnostic describing why `screen.app()` is or is not available.
+    async fn availability_diagnostic(&self, thread: &ThreadId) -> AppAvailabilityDiagnostic {
+        AppAvailabilityDiagnostic::from_readiness(&self.readiness(thread).await)
+    }
 }
 
 /// Scripted app engine for P3-S dispatcher tests. Not used by production code.

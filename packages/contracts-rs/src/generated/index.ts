@@ -85,6 +85,7 @@ export type * from "./ContextHandoffId.ts";
 export type * from "./CoveredRunOrdinals.ts";
 export type * from "./CreationSource.ts";
 export type * from "./CredentialOwner.ts";
+export type * from "./CursorNameLabel.ts";
 export type * from "./DecisionAnswerInput.ts";
 export type * from "./DecisionApprovalAnswer.ts";
 export type * from "./DecisionDock.ts";

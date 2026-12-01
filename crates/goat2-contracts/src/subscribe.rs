@@ -899,6 +899,33 @@ pub enum ClientFrame {
         #[ts(optional)]
         #[schemars(with = "bool")]
         computer_use_enabled: Option<bool>,
+        /// Sets [crate::HostSettings::show_agent_cursor]. Absent leaves it; null is invalid.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        show_agent_cursor: Option<bool>,
+        /// Sets [crate::HostSettings::cursor_name_label]. Absent leaves it; null is invalid.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::settings::CursorNameLabel")]
+        cursor_name_label: Option<crate::settings::CursorNameLabel>,
+        /// Sets [crate::HostSettings::cursor_window_border]. Absent leaves it; null is invalid.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        cursor_window_border: Option<bool>,
         /// Sets [crate::HostSettings::memory_enabled]. Absent leaves it; null is invalid.
         #[serde(
             default,

@@ -1,5 +1,5 @@
-// Pure checks of OverlayFollow.swift, compiled and run by
-// apps/desktop/src/cua/ComputerUseHelperOverlay.test.ts on macOS.
+// Pure checks of OverlayFollowController in OverlayOrder.swift, compiled and run by
+// scripts/test-computer-use-helper.sh on macOS.
 
 import CoreGraphics
 import Foundation
@@ -55,7 +55,7 @@ struct OverlayFollowTests {
     var frames: [String] = []
     var steadyTicks = 0
     var borders: [Bool] = []
-    var cursorHides = 0
+    var idleHides = 0
   }
 
   static func main() {
@@ -78,7 +78,7 @@ struct OverlayFollowTests {
         onFrame: { state.frames.append($0.map(NSStringFromRect) ?? "nil") },
         onSteady: { state.steadyTicks += 1 },
         onBorder: { state.borders.append($0) },
-        onHideCursor: { state.cursorHides += 1 })
+        onIdle: { state.idleHides += 1 })
       body(controller, scheduler, state)
     }
 
@@ -103,8 +103,8 @@ struct OverlayFollowTests {
       controller.show(windowId: 1, phase: .resting)
       let idleFired = scheduler.fire(1)
       check(
-        "resting idle retires the border and cursor and leaves no scheduled work",
-        idleFired && state.borders == [true, false] && state.cursorHides == 1
+        "resting idle retires the window border and leaves no scheduled work",
+        idleFired && state.borders == [true, false] && state.idleHides == 1
           && scheduler.activeCount == 0
           && state.frames.isEmpty && scheduler.hasJob(0, every: 0.25, repeats: true)
           && scheduler.hasJob(1, every: 2, repeats: false))
@@ -130,8 +130,8 @@ struct OverlayFollowTests {
       controller.show(windowId: 2, phase: .resting)
       scheduler.fire(1, evenIfCancelled: true)
       check(
-        "an old idle timer cannot hide a new target's border or cursor",
-        state.borders == [true] && state.cursorHides == 0 && scheduler.activeCount == 2)
+        "an old idle timer cannot hide a new target's border",
+        state.borders == [true] && state.idleHides == 0 && scheduler.activeCount == 2)
     }
 
     harness { controller, scheduler, state in
@@ -146,7 +146,7 @@ struct OverlayFollowTests {
       check(
         "a phase change on the same window keeps its follow timer, frame and visible border",
         state.frames == [NSStringFromRect(rect(10, 20))] && state.steadyTicks == 1
-          && state.borders == [true] && state.cursorHides == 0
+          && state.borders == [true] && state.idleHides == 0
           && scheduler.jobs.count == 2 && scheduler.activeCount == 1)
     }
 
