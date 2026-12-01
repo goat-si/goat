@@ -741,6 +741,7 @@ async fn start_session(
             0..0,
             ["--add-dir".to_string(), dir.to_string_lossy().into_owned()],
         );
+        launch.read_only_dirs.push(dir);
     }
     let identity = match &spec.resume {
         Some(reference) if reference.driver == EngineDriver::ClaudeAgent => {

@@ -132,6 +132,10 @@ pub struct LaunchOptions {
     pub env: Vec<(String, String)>,
     pub nice: i32,
     pub kill_grace: Duration,
+    /// Folders Claude may read but never edit: `Edit` and `Write` deny rules in the launch's
+    /// `--settings` (the thread's attachments folder, which also holds the host's stored tool
+    /// outputs).
+    pub read_only_dirs: Vec<PathBuf>,
 }
 
 impl Default for LaunchOptions {
@@ -142,6 +146,7 @@ impl Default for LaunchOptions {
             env: Vec::new(),
             nice: 10,
             kill_grace: Duration::from_secs(5),
+            read_only_dirs: Vec::new(),
         }
     }
 }
@@ -419,6 +424,28 @@ pub fn build_launch(
         };
         env_obj.insert("ENABLE_TOOL_SEARCH".into(), json!("true"));
         settings.insert("env".into(), Value::Object(env_obj));
+    }
+    // GOAT 2 keeps attachments beside the host's stored tool outputs, so the folder is added for
+    // reading only: deny rules win over allow rules and every permission mode (Claude Code
+    // permission rules; an absolute path is written `//path`).
+    if !options.read_only_dirs.is_empty() {
+        let mut permissions = match settings.remove("permissions") {
+            Some(Value::Object(map)) => map,
+            _ => Map::new(),
+        };
+        let mut deny = match permissions.remove("deny") {
+            Some(Value::Array(rules)) => rules,
+            _ => Vec::new(),
+        };
+        for dir in &options.read_only_dirs {
+            let path = dir.to_string_lossy();
+            let rooted = format!("/{}", path.trim_end_matches('/'));
+            for tool in ["Edit", "Write"] {
+                deny.push(json!(format!("{tool}({rooted}/**)")));
+            }
+        }
+        permissions.insert("deny".into(), Value::Array(deny));
+        settings.insert("permissions".into(), Value::Object(permissions));
     }
     // v1: thinking summaries unless thinking is off or the launch args omit them.
     let summaries = model.thinking_enabled() && thinking_display.as_deref() != Some("omitted");

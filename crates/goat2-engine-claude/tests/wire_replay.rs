@@ -2526,4 +2526,15 @@ async fn the_attachments_folder_is_an_added_directory_after_the_cwd() {
         vec![cwd.as_str(), blobs.to_str().unwrap()],
         "{args:?}"
     );
+    // Readable, never editable: it also holds the host's stored tool outputs (review P2).
+    let settings: Value = args
+        .windows(2)
+        .find(|w| w[0] == "--settings")
+        .map(|w| serde_json::from_str(w[1]).unwrap())
+        .expect("--settings");
+    let rooted = format!("/{}", blobs.to_str().unwrap());
+    assert_eq!(
+        settings["permissions"]["deny"],
+        json!([format!("Edit({rooted}/**)"), format!("Write({rooted}/**)")])
+    );
 }

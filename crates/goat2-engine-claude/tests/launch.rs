@@ -643,3 +643,46 @@ fn tool_search_override_reads_launch_settings_then_files_then_env() {
     assert_eq!(settings_env(&launch_auto), Some(serde_json::json!("true")));
     let _ = std::fs::remove_dir_all(&home);
 }
+
+/// A read-only folder adds Edit and Write deny rules after the person's own (`--settings`
+/// permissions), so the thread's attachments and stored tool outputs cannot be rewritten.
+#[test]
+fn read_only_dirs_deny_edits_and_keep_the_persons_rules() {
+    let model = model(None);
+    let identity = SessionIdentity::New("s-readonly".into());
+    let options = LaunchOptions {
+        launch_args: vec![
+            "--settings".into(),
+            r#"{"permissions":{"deny":["Bash(rm:*)"],"allow":["Read"]}}"#.into(),
+        ],
+        read_only_dirs: vec![std::path::PathBuf::from("/data/threads/t1/blobs/")],
+        ..LaunchOptions::default()
+    };
+    let (launch, _, _) = build_launch(
+        &options,
+        &LaunchRequest {
+            cwd: "/tmp",
+            model: &model,
+            permission_mode: PermissionMode::AcceptEdits,
+            identity: &identity,
+            mcp_url: None,
+            subagents: SubagentPolicy::Default,
+        },
+    )
+    .unwrap();
+    let argv = args(&launch);
+    let at = argv.iter().position(|a| a == "--settings").unwrap();
+    let settings: serde_json::Value = serde_json::from_str(&argv[at + 1]).unwrap();
+    assert_eq!(
+        settings["permissions"]["deny"],
+        serde_json::json!([
+            "Bash(rm:*)",
+            "Edit(//data/threads/t1/blobs/**)",
+            "Write(//data/threads/t1/blobs/**)"
+        ])
+    );
+    assert_eq!(
+        settings["permissions"]["allow"],
+        serde_json::json!(["Read"])
+    );
+}
