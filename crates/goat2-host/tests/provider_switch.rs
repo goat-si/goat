@@ -165,17 +165,21 @@ async fn an_idle_started_thread_switches_and_the_handoff_waits() {
             .any(|c| matches!(c, FakeCall::Shutdown { thread_id } if *thread_id == id)),
         "the old instance's session ended"
     );
-    // A second switch while the first is pending is refused.
-    let refused = host
-        .command(change(&id, "again", "codex"))
-        .await
-        .unwrap_err();
-    assert_eq!(refused.reason, "handoff_pending");
-    assert_eq!(switches(&host, &id).len(), 1);
+    // Switching back while the first handoff is still pending supersedes it cleanly (A -> B -> A).
+    host.command(change(&id, "again", "codex")).await.unwrap();
+    let card = host.store().card(&id).unwrap();
+    assert_eq!(card.engine.provider_instance_id.to_string(), "codex");
+    assert!(card.engine_ref.is_none());
+    let second_pending = card.handoff_pending.expect("superseded handoff pending");
+    assert_ne!(
+        second_pending.context_handoff_id,
+        pending.context_handoff_id
+    );
+    assert_eq!(switches(&host, &id).len(), 2);
 }
 
 #[tokio::test]
-async fn a_switch_during_a_run_is_refused_and_changes_nothing() {
+async fn a_switch_during_a_run_stops_cleanly_and_delivers_handoff_without_wedging() {
     let script = FakeScript {
         auto_finish: false,
         ..FakeScript::default()
@@ -191,22 +195,51 @@ async fn a_switch_during_a_run_is_refused_and_changes_nothing() {
     };
     let mut frame = change(&id, "switch", "codex-2");
     if let ClientFrame::ChangeThread { runtime_mode, .. } = &mut frame {
-        *runtime_mode = Some(wanted);
+        *runtime_mode = Some(wanted.clone());
     }
-    let refused = host.command(frame).await.unwrap_err();
-    assert_eq!(refused.reason, "thread_running");
-    // Nothing moved and the other settings in the same command were not applied either.
+    host.command(frame).await.unwrap();
+
+    // The active run was cleanly interrupted, the provider switched immediately, and accompanying
+    // settings applied without wedging `handoff_pending` or leaving running items dangling.
     let card = host.store().card(&id).unwrap();
-    assert_eq!(card.engine.provider_instance_id.to_string(), "codex");
-    assert_eq!(card.engine.runtime_mode, before);
-    fake.finish_turn(&id, "done");
-    eventually("first run done", || idle(&host, &id)).await;
-    assert!(switches(&host, &id).is_empty());
-    // Once idle the same move goes through.
-    host.command(change(&id, "switch-2", "codex-2"))
-        .await
-        .unwrap();
+    assert_eq!(card.engine.provider_instance_id.to_string(), "codex-2");
+    assert_eq!(card.engine.runtime_mode, wanted);
+    assert!(card.engine_ref.is_none());
+    assert!(card.handoff_pending.is_some());
+    assert!(host.running_items(&id).is_empty());
     assert_eq!(switches(&host, &id).len(), 1);
+    assert!(idle(&host, &id));
+
+    // Next turn runs on codex-2, delivers the handoff context, and clears `handoff_pending`.
+    host.command(send_text(
+        &id,
+        "after-mid-run-switch",
+        "continue on codex-2",
+    ))
+    .await
+    .unwrap();
+    eventually("run 2 active on codex-2", || {
+        fake.active_turn(&id).is_some()
+    })
+    .await;
+    fake.finish_turn(&id, "codex-2 reply");
+    eventually("run 2 done", || idle_after(&host, &id, 2)).await;
+
+    assert!(host.store().card(&id).unwrap().handoff_pending.is_none());
+    assert!(host.running_items(&id).is_empty());
+    let items = handoff_items(&host, &id);
+    assert_eq!(items.len(), 1);
+    assert!(matches!(
+        &items[0].body,
+        TurnItemBody::Handoff {
+            handoff_status: HandoffStatus::Ready,
+            ..
+        }
+    ));
+    let last_prompt = fake.turn_texts(&id).pop().unwrap();
+    assert!(last_prompt.contains("Context handoff (full_thread_summary):"));
+    assert!(last_prompt.contains("hello"));
+    assert!(last_prompt.ends_with("\n\nUser message:\ncontinue on codex-2"));
 }
 
 /// A native fork has an engine ref before its first input; the store counts that as started
@@ -985,4 +1018,264 @@ async fn ws_providers_frame_advertises_provider_handoff_matching_host_options() 
         server.abort();
         host.shutdown().await;
     }
+}
+
+/// Consecutive switches A -> B -> C before sending a turn supersede cleanly without
+/// `handoff_pending` conflict errors, preserve context from A, and settle to Ready on C.
+#[tokio::test]
+async fn consecutive_switches_a_to_b_to_c_and_back_to_a_preserve_context() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    let opts = HostOptions {
+        memory_sample: Duration::from_secs(3600),
+        ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
+    };
+    let (store, _) = LaneAStore::open(&path).unwrap();
+    let stall = StallRecorder::open(&path).unwrap();
+    let codex = FakeEngine::new(FakeScript::default());
+    let claude = FakeEngine::new(FakeScript::default());
+    claude.set_driver(EngineDriver::ClaudeAgent);
+    claude.set_capabilities(goat2_host::engine::codex::codex_capabilities());
+    let grok = FakeEngine::new(FakeScript::default());
+    grok.set_driver(EngineDriver::Grok);
+    grok.set_capabilities(goat2_host::engine::codex::codex_capabilities());
+    let factories: BTreeMap<String, Arc<dyn goat2_host::engine::EngineFactory>> = [
+        (
+            "codex".to_owned(),
+            Arc::new(codex.clone()) as Arc<dyn goat2_host::engine::EngineFactory>,
+        ),
+        (
+            "claudeAgent".to_owned(),
+            Arc::new(claude.clone()) as Arc<dyn goat2_host::engine::EngineFactory>,
+        ),
+        (
+            "grok".to_owned(),
+            Arc::new(grok.clone()) as Arc<dyn goat2_host::engine::EngineFactory>,
+        ),
+    ]
+    .into();
+    let host = Host::open_with_factories(opts, Arc::new(store), factories, stall).unwrap();
+    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.start(&[]).await.unwrap();
+
+    // Run 1 on A (codex).
+    let id = started_thread(&host).await;
+    eventually("run 1 done on codex", || idle_after(&host, &id, 1)).await;
+
+    // Switch A -> B -> C before sending a turn.
+    host.command(change_model(
+        &id,
+        "sw-b",
+        "claudeAgent",
+        "claude-sonnet-5-5",
+    ))
+    .await
+    .unwrap();
+    host.command(change_model(&id, "sw-c", "grok", "grok-4.6"))
+        .await
+        .unwrap();
+
+    let card = host.store().card(&id).unwrap();
+    assert_eq!(card.engine.provider_instance_id.as_str(), "grok");
+    assert!(card.handoff_pending.is_some());
+    assert!(claude.turn_texts(&id).is_empty());
+
+    // Send turn on C (grok) -> receives context from A, Handoff transitions to Ready.
+    host.command(send_text(&id, "m2", "continue on grok"))
+        .await
+        .unwrap();
+    eventually("run 2 done on grok", || idle_after(&host, &id, 2)).await;
+
+    let grok_prompt = grok.turn_texts(&id).pop().unwrap();
+    assert!(grok_prompt.contains("Context handoff (full_thread_summary):"));
+    assert!(grok_prompt.contains("hello"));
+    assert!(grok_prompt.ends_with("\n\nUser message:\ncontinue on grok"));
+    assert!(host.store().card(&id).unwrap().handoff_pending.is_none());
+    let items = handoff_items(&host, &id);
+    assert_eq!(items.len(), 1);
+    match &items[0].body {
+        TurnItemBody::Handoff {
+            from_provider_instance_ids,
+            to_provider_instance_id,
+            handoff_status,
+            ..
+        } => {
+            assert_eq!(from_provider_instance_ids[0].as_str(), "codex");
+            assert_eq!(to_provider_instance_id.as_str(), "grok");
+            assert_eq!(*handoff_status, HandoffStatus::Ready);
+        }
+        other => panic!("expected Handoff item, got {other:?}"),
+    }
+
+    // Switch C -> B -> C (back to C before sending a turn) -> works cleanly and preserves context.
+    host.command(change_model(
+        &id,
+        "sw-b2",
+        "claudeAgent",
+        "claude-sonnet-5-5",
+    ))
+    .await
+    .unwrap();
+    host.command(change_model(&id, "sw-c2", "grok", "grok-4.6"))
+        .await
+        .unwrap();
+    host.command(send_text(&id, "m3", "back on grok"))
+        .await
+        .unwrap();
+    eventually("run 3 done on grok", || idle_after(&host, &id, 3)).await;
+
+    let back_prompt = grok.turn_texts(&id).pop().unwrap();
+    assert!(back_prompt.contains("Context handoff (full_thread_summary):"));
+    assert!(back_prompt.contains("continue on grok"));
+    assert!(back_prompt.ends_with("\n\nUser message:\nback on grok"));
+    assert!(host.store().card(&id).unwrap().handoff_pending.is_none());
+    assert_eq!(handoff_items(&host, &id).len(), 2);
+
+    host.shutdown().await;
+}
+
+/// Target engine fails to open during a pending handoff -> no dangling live `Pending` item,
+/// `handoff_pending` stays intact so conversation context is preserved (GOAT 1
+/// ProviderHandoffPending.ts:17-27), and switching/retrying delivers the original context cleanly.
+#[tokio::test]
+async fn target_engine_open_failure_preserves_pending_handoff_and_keeps_thread_recoverable() {
+    let failing_claude = FakeScript {
+        fail_start: Some("claude binary unavailable".into()),
+        ..FakeScript::default()
+    };
+    let (host, codex, _claude, _dir) =
+        setup_two_drivers(FakeScript::default(), failing_claude).await;
+    let id = started_thread(&host).await;
+    eventually("run 1 done on codex", || idle_after(&host, &id, 1)).await;
+
+    host.command(change_model(
+        &id,
+        "to-broken-claude",
+        "claudeAgent",
+        "claude-sonnet-5-5",
+    ))
+    .await
+    .unwrap();
+    assert!(host.store().card(&id).unwrap().handoff_pending.is_some());
+
+    host.command(send_text(&id, "m2", "try broken target"))
+        .await
+        .unwrap();
+    eventually("run 2 failed with resend request", || {
+        host.store().fold(&id).is_some_and(|f| {
+            f.active_run_id.is_none()
+                && f.counters.runs >= 2
+                && f.open_requests
+                    .iter()
+                    .any(|r| r.kind == goat2_contracts::RequestKind::Resend)
+        })
+    })
+    .await;
+
+    // No dangling live Pending item, and pending_handoff remains intact so context is never lost.
+    assert!(host.running_items(&id).is_empty());
+    assert!(host.store().card(&id).unwrap().handoff_pending.is_some());
+    assert!(handoff_items(&host, &id).is_empty());
+
+    // Thread stays fully recoverable: drop the held input, switch back to codex, and run a turn
+    // which delivers the preserved conversation context from run 1.
+    let req_id = host
+        .store()
+        .fold(&id)
+        .unwrap()
+        .open_requests
+        .into_iter()
+        .find(|r| r.kind == goat2_contracts::RequestKind::Resend)
+        .unwrap()
+        .request_id;
+    host.command(ClientFrame::ResolveRequest {
+        req_id: "r".into(),
+        client_request_id: "drop-failed".into(),
+        thread_id: id.clone(),
+        request_id: req_id,
+        outcome: RequestOutcome::Dropped,
+        option_id: None,
+        text: None,
+        answers: None,
+    })
+    .await
+    .unwrap();
+
+    host.command(change_model(&id, "recover-codex", "codex", "gpt-6.1-terra"))
+        .await
+        .unwrap();
+    host.command(send_text(&id, "m3", "recovered on codex"))
+        .await
+        .unwrap();
+    eventually("run 3 done on codex", || idle_after(&host, &id, 3)).await;
+    assert!(host.store().card(&id).unwrap().handoff_pending.is_none());
+    let prompt = codex.turn_texts(&id).pop().unwrap();
+    assert!(
+        prompt.contains("fake reply: hello"),
+        "expected preserved run 1 context, got: {prompt}"
+    );
+    assert!(prompt.ends_with("\n\nUser message:\nrecovered on codex"));
+    let items = handoff_items(&host, &id);
+    assert_eq!(items.len(), 1);
+    assert!(matches!(
+        &items[0].body,
+        TurnItemBody::Handoff {
+            handoff_status: HandoffStatus::Ready,
+            ..
+        }
+    ));
+
+    host.shutdown().await;
+}
+
+/// `RefusedUnowned` during handoff delivery clears the live `Pending` item (never dangling) while
+/// preserving `handoff_pending` so the next turn still receives the earlier conversation context.
+#[tokio::test]
+async fn refused_unowned_during_handoff_clears_live_pending_and_delivers_context_on_next_turn() {
+    let (host, fake, _dir) = setup(FakeScript::default()).await;
+    let id = started_thread(&host).await;
+    eventually("run 1 done", || idle_after(&host, &id, 1)).await;
+
+    host.command(change(&id, "switch", "codex-2"))
+        .await
+        .unwrap();
+    fake.push_turn_result(
+        &id,
+        TurnStartResult::RefusedUnowned {
+            reason: "unowned native turn active".into(),
+        },
+    );
+    host.command(send_text(&id, "m2", "refused start"))
+        .await
+        .unwrap();
+    eventually("run 2 done", || idle_after(&host, &id, 2)).await;
+
+    // Live Pending item cleared; pending_handoff preserved so run 1's context is not lost.
+    assert!(host.running_items(&id).is_empty());
+    assert!(host.store().card(&id).unwrap().handoff_pending.is_some());
+    assert!(handoff_items(&host, &id).is_empty());
+
+    // Next turn on codex-2 delivers the preserved handoff context and settles Ready.
+    host.command(send_text(&id, "m3", "follow-up works"))
+        .await
+        .unwrap();
+    eventually("run 3 done", || idle_after(&host, &id, 3)).await;
+    assert!(host.store().card(&id).unwrap().handoff_pending.is_none());
+    let prompt = fake.turn_texts(&id).pop().unwrap();
+    assert!(
+        prompt.contains("fake reply: hello"),
+        "expected preserved run 1 context on retry, got: {prompt}"
+    );
+    assert!(prompt.ends_with("\n\nUser message:\nfollow-up works"));
+    let items = handoff_items(&host, &id);
+    assert_eq!(items.len(), 1);
+    assert!(matches!(
+        &items[0].body,
+        TurnItemBody::Handoff {
+            handoff_status: HandoffStatus::Ready,
+            ..
+        }
+    ));
+
+    host.shutdown().await;
 }

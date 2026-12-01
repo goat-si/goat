@@ -18,6 +18,9 @@ use serde_json::Value;
 
 struct MockFlavor {
     env: Vec<(String, String)>,
+    /// Optional env used only on the first `launch()` call so one shared `AcpEngineFactory`
+    /// can test a wedged initial session followed by a clean respawned session.
+    first_launch_env: std::sync::Mutex<Option<Vec<(String, String)>>>,
     steers: bool,
     restart_after_interrupt: bool,
     prefers_http_mcp: bool,
@@ -34,6 +37,7 @@ impl MockFlavor {
                 .iter()
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect(),
+            first_launch_env: std::sync::Mutex::new(None),
             steers: false,
             restart_after_interrupt: false,
             prefers_http_mcp: false,
@@ -58,6 +62,9 @@ impl AcpFlavor for MockFlavor {
             Vec::<String>::new(),
         );
         command.env = self.env.clone();
+        if let Some(extra) = self.first_launch_env.lock().unwrap().take() {
+            command.env.extend(extra);
+        }
         Ok(command)
     }
     fn steers_with_prompt(&self, _init: &goat2_engine_acp::wire::InitializeInfo) -> bool {
@@ -728,11 +735,18 @@ async fn interrupt_cancels_the_prompt() {
 #[tokio::test]
 async fn wedged_cancel_ends_turn_and_replaces_process() {
     let dir = tempfile::tempdir().unwrap();
-    let flavor = MockFlavor::new(&[
-        ("GOAT_ACP_HANG_PROMPT_FOREVER", "1"),
-        ("GOAT_ACP_IGNORE_CANCEL", "1"),
+    // Uses default AcpTimeouts (<= 2.5 s cancel grace, NOT 15 s) and reuses ONE shared
+    // AcpEngineFactory for both the wedged session and the respawned session.
+    let flavor = MockFlavor::new(&[]);
+    *flavor.first_launch_env.lock().unwrap() = Some(vec![
+        ("GOAT_ACP_HANG_PROMPT_FOREVER".into(), "1".into()),
+        ("GOAT_ACP_IGNORE_CANCEL".into(), "1".into()),
     ]);
-    let mut handle = start(flavor, spec(dir.path(), RuntimeMode::FullAccess)).await;
+    let eng = factory(flavor);
+    let mut handle = eng
+        .start(spec(dir.path(), RuntimeMode::FullAccess))
+        .await
+        .expect("start");
     let TurnStartResult::Accepted { turn_id } = handle
         .session
         .start_turn(input("long"), &settings(RuntimeMode::FullAccess))
@@ -740,7 +754,19 @@ async fn wedged_cancel_ends_turn_and_replaces_process() {
     else {
         panic!()
     };
+    // Wait for child startup proof (TextDelta from prompt) before arming the cancel deadline.
+    loop {
+        if matches!(next(&mut handle).await, EngineEvent::TextDelta { .. }) {
+            break;
+        }
+    }
+    let started_cancel = std::time::Instant::now();
     handle.session.interrupt(&turn_id).await.unwrap();
+    let elapsed = started_cancel.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(4),
+        "default ACP wedged cancel took {elapsed:?} (must use <= 2.5 s grace, not 15 s)"
+    );
     let (_events, outcome) = until_finished(&mut handle).await;
     assert_eq!(outcome, TurnOutcome::Interrupted);
     loop {
@@ -748,6 +774,61 @@ async fn wedged_cancel_ends_turn_and_replaces_process() {
             break;
         }
     }
+    // Respawning a fresh session on the SAME factory succeeds cleanly.
+    let mut fresh = eng
+        .start(spec(dir.path(), RuntimeMode::FullAccess))
+        .await
+        .expect("respawn on same factory");
+    let res = fresh
+        .session
+        .start_turn(input("next"), &settings(RuntimeMode::FullAccess))
+        .await;
+    assert!(matches!(res, TurnStartResult::Accepted { .. }), "{res:?}");
+    let (_events, outcome) = until_finished(&mut fresh).await;
+    assert_eq!(outcome, TurnOutcome::Done);
+    fresh.session.shutdown().await;
+}
+
+/// P0 regression test: `session/load` replay chunks (`user_message_chunk`, `agent_thought_chunk`,
+/// `agent_message_chunk`, `tool_call`, `tool_call_update`) and explicit `_meta.isReplay: true`
+/// notifications are 100% dropped and NEVER leak into the resumed turn.
+#[tokio::test]
+async fn session_load_replay_and_tagged_replay_never_leak_into_resumed_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let flavor = MockFlavor::new(&[
+        ("GOAT_ACP_EMIT_LOAD_REPLAY", "1"),
+        ("GOAT_ACP_EMIT_PROMPT_REPLAY_TAG", "1"),
+        ("GOAT_ACP_PROMPT_RESPONSE_TEXT", "fresh resumed answer"),
+    ]);
+    let mut resume_spec = spec(dir.path(), RuntimeMode::FullAccess);
+    resume_spec.resume = Some(EngineRef {
+        driver: EngineDriver::AcpRegistry {
+            agent_id: "mock".into(),
+        },
+        id: "mock-session-1".into(),
+    });
+    let mut handle = start(flavor, resume_spec).await;
+    let TurnStartResult::Accepted { .. } = handle
+        .session
+        .start_turn(input("continue"), &settings(RuntimeMode::FullAccess))
+        .await
+    else {
+        panic!("expected accepted turn")
+    };
+    let (events, outcome) = until_finished(&mut handle).await;
+    assert_eq!(outcome, TurnOutcome::Done);
+    assert_eq!(answer_text(&events), "fresh resumed answer");
+    for ev in &events {
+        let debug = format!("{ev:?}");
+        assert!(
+            !debug.contains("earlier question")
+                && !debug.contains("replay thought")
+                && !debug.contains("replay-tool-1")
+                && !debug.contains("LATE_TAGGED_REPLAY_SHOULD_DROP"),
+            "replay leaked into resumed turn event: {debug}"
+        );
+    }
+    handle.session.shutdown().await;
 }
 
 #[tokio::test]

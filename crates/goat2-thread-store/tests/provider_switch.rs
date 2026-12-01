@@ -82,13 +82,6 @@ fn a_move_follows_the_card_clears_the_engine_ref_and_waits_for_its_handoff() {
         1,
         "queued inputs stay for the new engine"
     );
-    // A second move while one is pending is refused.
-    refused(
-        &store,
-        &t,
-        vec![switched("h2", "grok")],
-        "another handoff is pending",
-    );
     // The first run on the new instance: a handoff item with another id settles nothing; the
     // matching one does, and a failed handoff keeps the move.
     store
@@ -615,4 +608,111 @@ fn bot_threads_allow_consecutive_unused_switches_preserving_origin_handoff() {
         rfold.pending_handoff.unwrap().context_handoff_id.as_str(),
         "h3"
     );
+}
+
+fn switched_from(id: &str, from: &str, from_model: &str, to: &str, to_model: &str) -> LogEvent {
+    serde_json::from_value(json!({"type": "provider.switched",
+        "contextHandoffId": id, "providerInstanceId": to,
+        "modelSelection": {"instanceId": to, "model": to_model},
+        "fromProviderInstanceId": from, "fromModelSelection": {"instanceId": from, "model": from_model},
+        "strategy": "full_thread_summary"}))
+    .unwrap()
+}
+
+/// Consecutive switches (A -> B -> C and A -> B -> A) before a turn runs supersede the pending
+/// handoff cleanly while preserving the original source provider from A.
+#[test]
+fn consecutive_switches_supersede_pending_handoff_and_preserve_origin() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = open(dir.path());
+    let t = started_thread(&store);
+
+    // A (codex) -> B (claude) -> C (grok) before sending a turn.
+    store.append(&t, vec![switched("h1", "claude")]).unwrap();
+    let card = store
+        .append(
+            &t,
+            vec![switched_from(
+                "h2",
+                "claude",
+                "claude-opus",
+                "grok",
+                "grok-4",
+            )],
+        )
+        .unwrap()
+        .card;
+    assert_eq!(
+        card.engine.provider_instance_id,
+        ProviderInstanceId::new("grok")
+    );
+    assert_eq!(card.engine.model_selection.model, "grok-4");
+    assert!(card.engine_ref.is_none());
+    assert_eq!(
+        card.handoff_pending
+            .as_ref()
+            .map(|h| h.context_handoff_id.as_str()),
+        Some("h2")
+    );
+    let fold = store.fold(&t).unwrap().unwrap();
+    let pending = fold.pending_handoff.as_ref().unwrap();
+    assert_eq!(
+        pending.from_provider_instance_id,
+        ProviderInstanceId::new("codex")
+    );
+    assert_eq!(pending.from_model_selection.model, "gpt-test");
+    assert_eq!(
+        pending.to_provider_instance_id,
+        ProviderInstanceId::new("grok")
+    );
+
+    // Switch back C (grok) -> A (codex) before sending a turn.
+    let card = store
+        .append(
+            &t,
+            vec![switched_from("h3", "grok", "grok-4", "codex", "gpt-test")],
+        )
+        .unwrap()
+        .card;
+    assert_eq!(
+        card.engine.provider_instance_id,
+        ProviderInstanceId::new("codex")
+    );
+    assert!(card.engine_ref.is_none());
+    assert_eq!(
+        card.handoff_pending
+            .as_ref()
+            .map(|h| h.context_handoff_id.as_str()),
+        Some("h3")
+    );
+    let fold = store.fold(&t).unwrap().unwrap();
+    let pending = fold.pending_handoff.as_ref().unwrap();
+    assert_eq!(
+        pending.from_provider_instance_id,
+        ProviderInstanceId::new("codex")
+    );
+    assert_eq!(
+        pending.to_provider_instance_id,
+        ProviderInstanceId::new("codex")
+    );
+
+    // An outdated h1/h2 handoff item does not settle h3; h3 settles it cleanly.
+    store
+        .append(
+            &t,
+            vec![input("i2", "go"), started("r2", &["i2"]), accepted("r2")],
+        )
+        .unwrap();
+    store
+        .append(&t, vec![handoff("r2", "old-item", "h1", "ready")])
+        .unwrap();
+    assert!(store.fold(&t).unwrap().unwrap().pending_handoff.is_some());
+    store
+        .append(&t, vec![handoff("r2", "cur-item", "h3", "ready")])
+        .unwrap();
+    assert!(store.fold(&t).unwrap().unwrap().pending_handoff.is_none());
+
+    let (rcard, rfold) = replay(dir.path(), "t");
+    assert!(same_card(&rcard, &store.card(&t).unwrap().unwrap()));
+    assert_eq!(rfold, store.fold(&t).unwrap().unwrap());
 }

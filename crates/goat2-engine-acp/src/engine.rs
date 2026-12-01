@@ -89,14 +89,18 @@ pub type UrlAuthHandler = Arc<
         + Sync,
 >;
 
-/// Timeouts (v1 `AcpSessionRuntime.ts:117-120`).
+/// Default grace to wait for `session/prompt` to settle after `session/cancel` before
+/// aborting the local prompt future and hard-terminating the wedged process group.
+pub const DEFAULT_CANCEL_TIMEOUT: Duration = Duration::from_millis(2_500);
+
+/// Timeouts (request/session_load from v1; cancel tightly bounded for instant Stop).
 #[derive(Debug, Clone)]
 pub struct AcpTimeouts {
     /// `initialize`, `authenticate`, `session/new`, mode and model writes.
     pub request: Duration,
     /// `session/load` (replays history; v1 90 s).
     pub session_load: Duration,
-    /// How long `interrupt` waits for the prompt to settle after `session/cancel` (v1 15 s).
+    /// How long `interrupt` waits for the prompt to settle after `session/cancel` (default 2.5 s).
     pub cancel: Duration,
 }
 
@@ -105,7 +109,7 @@ impl Default for AcpTimeouts {
         Self {
             request: Duration::from_secs(60),
             session_load: Duration::from_secs(90),
-            cancel: Duration::from_secs(15),
+            cancel: DEFAULT_CANCEL_TIMEOUT,
         }
     }
 }
@@ -396,6 +400,8 @@ struct ActiveTurn {
     idle_generation: u64,
     /// Active idle settlement timer task (aborted when superseded or when the turn ends).
     idle_timer: Option<tokio::task::AbortHandle>,
+    /// Local task waiting on `session/prompt`; aborted immediately on hard cancel/finalize.
+    prompt_abort: Option<tokio::task::AbortHandle>,
 }
 
 impl Drop for ActiveTurn {
@@ -523,6 +529,17 @@ struct Shared {
     /// the next turn (and by `terminate`), so `AcpSession::is_exited()` flips immediately without
     /// waiting for async child shutdown.
     closing: AtomicBool,
+    /// True once `stop`, `force_stop`, or the connection exit task owns teardown (single-owner
+    /// gate so `Exited` is never emitted before the child process is reaped).
+    stopping: AtomicBool,
+    /// Signalled once the single teardown owner finishes reaping the child and calling `on_exit`.
+    teardown_done: watch::Sender<bool>,
+    /// True while `session/load` is in flight; all non-metadata `session/update` replay frames
+    /// are dropped before touching projector, call records, or subagents.
+    loading_session: AtomicBool,
+    /// True once the first `session/prompt` turn has been installed on this session; suppresses
+    /// pre-turn `session/load` replay chunks from polluting session state.
+    any_turn_started: AtomicBool,
     exited: AtomicBool,
     timeouts: AcpTimeouts,
     resolver: Option<AttachmentResolver>,
@@ -757,6 +774,20 @@ impl Shared {
         match method {
             "session/update" => {
                 let params = normalize_v1_session_update(params);
+                // P0 replay suppression: unconditionally drop explicit replay notifications
+                // (`_meta.isReplay`, `update._meta.isReplay`, `update.isReplay`) even mid-turn,
+                // and drop all non-metadata updates during `session/load` / startup / before the
+                // first live `session/prompt` turn starts so historical replay chunks can NEVER
+                // leak into live turns, `call_records`, `unread_tool_calls`, or `subagents`.
+                if session_update_is_replay(&params) {
+                    return;
+                }
+                let pre_turn = self.loading_session.load(Ordering::SeqCst)
+                    || self.session_id.get().is_none()
+                    || !self.any_turn_started.load(Ordering::SeqCst);
+                if pre_turn && !is_startup_metadata_update(&params) {
+                    return;
+                }
                 // Record what the agent sent before the flavor can relabel it (P2-B).
                 if let (Some(session), Some(update)) =
                     (text_field(&params, "sessionId"), params.get("update"))
@@ -2272,6 +2303,9 @@ impl Shared {
                 &mut out,
             );
             let turn = state.turn.as_mut().expect("turn");
+            if let Some(abort) = turn.prompt_abort.take() {
+                abort.abort();
+            }
             let ordinal = turn.projector.next_ordinal();
             let _ = turn.settled_tx.send(true);
             state.ordinal = ordinal;
@@ -2291,7 +2325,10 @@ impl Shared {
         }
         if restart {
             // v1 `restartRuntimeAfterInterrupt`: the next turn starts a fresh process.
-            self.terminate("restart after interrupt".into());
+            let shared = Arc::clone(self);
+            tokio::spawn(async move {
+                shared.force_stop("restart after interrupt".into()).await;
+            });
         }
         true
     }
@@ -2427,7 +2464,8 @@ impl Shared {
             .watch_prompt_outcome(&self.session_id(), &self.agent_env);
         let sent = conn.send_request(message);
         let shared = Arc::clone(self);
-        tokio::spawn(async move {
+        let task_turn_id = turn_id.clone();
+        let handle = tokio::spawn(async move {
             match sent.block_task().await {
                 Ok(response) => {
                     let failure = match watch {
@@ -2443,28 +2481,41 @@ impl Shared {
                     match failure {
                         // A failure the stop reason hid restarts the agent before the next turn.
                         Some(message) => {
-                            if shared.settle(&turn_id, prompt_seq, Err(message)) {
+                            if shared.settle(&task_turn_id, prompt_seq, Err(message)) {
                                 shared.terminate("restart after a failed prompt outcome".into());
                             }
                         }
                         None => {
-                            shared.settle(&turn_id, prompt_seq, Ok(response));
+                            shared.settle(&task_turn_id, prompt_seq, Ok(response));
                         }
                     }
                 }
                 Err(error) => {
-                    // v1 `restartRuntimeAfterPromptError` (adapter.ts:6982-6989).
-                    let restart = shared.flavor.restart_after_prompt_error(&PromptError {
+                    let prompt_error = PromptError {
                         code: error.code.into(),
                         message: error.message.clone(),
                         data: error.data.clone(),
-                    });
-                    if shared.settle(&turn_id, prompt_seq, Err(error.to_string())) && restart {
+                    };
+                    if let Some(sign_in_message) = shared.flavor.is_prompt_auth_error(&prompt_error)
+                    {
+                        shared.auth_required(None, Some(sign_in_message));
+                    }
+                    // v1 `restartRuntimeAfterPromptError` (adapter.ts:6982-6989).
+                    let restart = shared.flavor.restart_after_prompt_error(&prompt_error);
+                    if shared.settle(&task_turn_id, prompt_seq, Err(error.to_string())) && restart {
                         shared.terminate("restart after a prompt error".into());
                     }
                 }
             }
         });
+        let mut state = self.state.lock().expect("state");
+        if let Some(turn) = state.turn.as_mut()
+            && turn.turn_id == turn_id
+            && turn.prompt_seq == prompt_seq
+            && let Some(prev) = turn.prompt_abort.replace(handle.abort_handle())
+        {
+            prev.abort();
+        }
         Ok(())
     }
 
@@ -2755,7 +2806,23 @@ impl Shared {
         });
     }
 
+    async fn wait_teardown(&self) {
+        let mut rx = self.teardown_done.subscribe();
+        while !*rx.borrow() {
+            if rx.changed().await.is_err() {
+                break;
+            }
+        }
+    }
+
     async fn stop(&self, reason: String) {
+        if self.stopping.swap(true, Ordering::SeqCst) {
+            self.wait_teardown().await;
+            return;
+        }
+        // Take the child BEFORE signalling shutdown_tx so the connection exit task cannot grab
+        // the `child` mutex and wait 2 s on `wait_stderr_closed` during an explicit stop.
+        let child = self.child.lock().await.take();
         if let Some(bridge) = self.mcp_over_acp.get() {
             bridge.dispose().await;
         }
@@ -2766,10 +2833,38 @@ impl Shared {
         if let Some(terminals) = &self.terminals {
             terminals.dispose_all().await;
         }
-        if let Some(mut child) = self.child.lock().await.take() {
+        if let Some(mut child) = child {
             child.shutdown().await;
         }
         self.on_exit(reason);
+        self.teardown_done.send_replace(true);
+    }
+
+    /// Hard process-group teardown for wedged cancels and restart-after-interrupt: skips the
+    /// stdin-close grace, sends TERM then KILL within 300 ms, reaps the leader, and emits
+    /// `EngineEvent::Exited` before returning so the next turn immediately respawns cleanly.
+    async fn force_stop(&self, reason: String) {
+        if self.stopping.swap(true, Ordering::SeqCst) {
+            self.wait_teardown().await;
+            return;
+        }
+        let child = self.child.lock().await.take();
+        if let Some(bridge) = self.mcp_over_acp.get() {
+            bridge.dispose().await;
+        }
+        if let Some(tx) = self.shutdown_tx.lock().expect("shutdown").take() {
+            let _ = tx.send(());
+        }
+        if let Some(terminals) = &self.terminals {
+            terminals.dispose_all().await;
+        }
+        if let Some(mut child) = child {
+            child
+                .terminate_group_within(Duration::from_millis(300))
+                .await;
+        }
+        self.on_exit(reason);
+        self.teardown_done.send_replace(true);
     }
 
     /// The process or connection ended: fail an open turn, then `Exited` once.
@@ -2790,6 +2885,9 @@ impl Shared {
             let state = &mut *guard;
             state.subagents.exited(&mut out);
             if let Some(mut turn) = state.turn.take() {
+                if let Some(abort) = turn.prompt_abort.take() {
+                    abort.abort();
+                }
                 let status = if turn.interrupted {
                     TurnItemStatus::Interrupted
                 } else {
@@ -3140,7 +3238,9 @@ impl EngineSession for AcpSession {
                 processed_task_kills: HashSet::new(),
                 idle_generation: 0,
                 idle_timer: None,
+                prompt_abort: None,
             });
+            shared.any_turn_started.store(true, Ordering::SeqCst);
             if sent_preamble {
                 state.preamble = None;
             }
@@ -3295,7 +3395,9 @@ impl EngineSession for AcpSession {
         if let Some(meta) = meta_of(shared.flavor.cancel_meta()) {
             cancel = cancel.meta(meta);
         }
-        let _ = shared.notify("session/cancel", json_or_null(&cancel));
+        let notify_ok = shared
+            .notify("session/cancel", json_or_null(&cancel))
+            .is_ok();
         if shared.flavor.settles_prompt_on_cancel() {
             let prompt_seq = shared
                 .state
@@ -3309,27 +3411,47 @@ impl EngineSession for AcpSession {
                 shared.settle(turn_id, seq, Ok(json!({"stopReason": "cancelled"})));
             }
         }
-        let waited = tokio::time::timeout(shared.timeouts.cancel, async {
-            while !*settled_rx.borrow() {
-                if settled_rx.changed().await.is_err() {
-                    break;
+        let cancel_timeout = match shared.flavor.cancel_grace() {
+            Some(grace) => shared.timeouts.cancel.min(grace),
+            None => shared.timeouts.cancel,
+        };
+        let settled_within_grace = if notify_ok {
+            tokio::time::timeout(cancel_timeout, async {
+                while !*settled_rx.borrow() {
+                    if settled_rx.changed().await.is_err() {
+                        break;
+                    }
                 }
-            }
-        })
-        .await;
-        if waited.is_err() {
-            // The agent did not settle its prompt: end the turn here and replace the process.
-            let prompt_seq = shared
-                .state
-                .lock()
-                .expect("state")
-                .turn
-                .as_ref()
-                .map(|t| t.prompt_seq);
+            })
+            .await
+            .is_ok()
+        } else {
+            false
+        };
+        if !settled_within_grace {
+            // The agent did not settle its prompt within the bounded cancel grace (or its
+            // transport is already broken): abort the local prompt task immediately, finalize
+            // the turn deterministically as Interrupted, and hard-terminate + reap the wedged
+            // process group before returning so the next turn respawns a clean session.
+            let prompt_seq = {
+                let mut state = shared.state.lock().expect("state");
+                if let Some(turn) = state.turn.as_mut().filter(|t| t.turn_id == turn_id) {
+                    if let Some(abort) = turn.prompt_abort.take() {
+                        abort.abort();
+                    }
+                    Some(turn.prompt_seq)
+                } else {
+                    None
+                }
+            };
             if let Some(seq) = prompt_seq {
                 shared.settle(turn_id, seq, Err("cancel timed out".into()));
             }
-            shared.terminate("the agent did not stop after session/cancel".into());
+            shared
+                .force_stop("the agent did not stop after session/cancel".into())
+                .await;
+        } else if shared.flavor.restart_after_interrupt() && !shared.exited.load(Ordering::SeqCst) {
+            shared.force_stop("restart after interrupt".into()).await;
         }
         Ok(())
     }
@@ -3647,13 +3769,16 @@ fn handshake_error(
     EngineError::StartFailed(crate::stderr::redact_extra_secrets(&raw, extra_secrets))
 }
 
-/// A started session with its concrete controller (probes read the negotiated state from it).
 /// A failed start, with the initialize result when the agent got that far.
 pub(crate) struct StartFailure {
     pub error: EngineError,
     pub init: Option<InitializeInfo>,
     /// What the agent emitted before failing (sign-in URLs); None when it never started.
     pub events: Option<mpsc::UnboundedReceiver<EngineEvent>>,
+    /// True when the failure was a transient transport/process/stale-lock error eligible for a
+    /// bounded retry on flavors that opt in (e.g. Antigravity). Never true for auth-required,
+    /// invalid configuration, unsupported protocol, or version refusals.
+    pub retryable: bool,
 }
 
 impl StartFailure {
@@ -3666,7 +3791,13 @@ impl StartFailure {
             error,
             init,
             events: Some(events),
+            retryable: false,
         }
+    }
+
+    fn retryable(mut self, retryable: bool) -> Self {
+        self.retryable = retryable;
+        self
     }
 }
 
@@ -3676,8 +3807,101 @@ impl From<EngineError> for StartFailure {
             error,
             init: None,
             events: None,
+            retryable: false,
         }
     }
+}
+
+struct HandshakeFailure {
+    error: EngineError,
+    retryable: bool,
+}
+
+impl HandshakeFailure {
+    fn permanent(error: EngineError) -> Self {
+        Self {
+            error,
+            retryable: false,
+        }
+    }
+
+    fn transient(error: EngineError) -> Self {
+        Self {
+            error,
+            retryable: true,
+        }
+    }
+}
+
+impl From<EngineError> for HandshakeFailure {
+    fn from(error: EngineError) -> Self {
+        Self::permanent(error)
+    }
+}
+
+/// True when a `session/update` notification explicitly marks itself as historical replay
+/// (`_meta.isReplay: true`, `update._meta.isReplay: true`, or `update.isReplay: true`).
+fn session_update_is_replay(params: &Value) -> bool {
+    let is_true = |v: Option<&Value>| v == Some(&Value::Bool(true));
+    if is_true(params.get("_meta").and_then(|m| m.get("isReplay"))) {
+        return true;
+    }
+    if let Some(update) = params.get("update")
+        && (is_true(update.get("isReplay"))
+            || is_true(update.get("_meta").and_then(|m| m.get("isReplay"))))
+    {
+        return true;
+    }
+    false
+}
+
+/// Startup metadata updates that legitimately arrive before the first `session/prompt` turn
+/// (v1 `AcpSessionRuntime.ts` `isStartupMetadataUpdate`). Everything else before the first turn
+/// or while `session/load` is in flight is historical replay and must be dropped.
+fn is_startup_metadata_update(params: &Value) -> bool {
+    matches!(
+        params
+            .get("update")
+            .and_then(|u| u.get("sessionUpdate"))
+            .and_then(Value::as_str),
+        Some("current_mode_update" | "config_option_update" | "available_commands_update")
+    )
+}
+
+struct LoadingSessionGuard<'a> {
+    flag: &'a AtomicBool,
+}
+
+impl<'a> LoadingSessionGuard<'a> {
+    fn enter(flag: &'a AtomicBool) -> Self {
+        flag.store(true, Ordering::SeqCst);
+        Self { flag }
+    }
+}
+
+impl Drop for LoadingSessionGuard<'_> {
+    fn drop(&mut self) {
+        self.flag.store(false, Ordering::SeqCst);
+    }
+}
+
+/// True when a `session/resume` or `session/load` error indicates the persisted session id is
+/// stale or missing (e.g. after a hard process kill or account re-login), so opening a fresh
+/// session can recover cleanly instead of trapping the thread. Requires session-specific wording
+/// so missing models, files, or credentials are never misclassified as a stale session.
+fn is_stale_session_error(error: &agent_client_protocol::Error) -> bool {
+    if is_auth_required(error) || error.code == agent_client_protocol::ErrorCode::METHOD_NOT_FOUND {
+        return false;
+    }
+    let msg = error.message.to_ascii_lowercase();
+    msg.contains("session not found")
+        || msg.contains("no such session")
+        || msg.contains("unknown session")
+        || msg.contains("invalid session")
+        || msg.contains("session expired")
+        || msg.contains("session does not exist")
+        || (msg.contains("session")
+            && (msg.contains("not found") || msg.contains("does not exist")))
 }
 
 /// How a probe's start failure names an agent that wants a sign-in.
@@ -3894,23 +4118,38 @@ pub struct StartedAcp {
 impl EngineFactory for AcpEngineFactory {
     async fn start(&self, spec: SessionSpec) -> Result<EngineHandle, EngineError> {
         let factory = self.for_target(spec.instance.as_ref())?;
-        match factory.start_inner(spec.clone()).await {
-            Ok(started) => Ok(EngineHandle {
-                session: Box::new(started.session),
-                events: started.events,
-                engine_ref: started.engine_ref,
-            }),
-            Err(failure) => {
-                let links = signin_links(failure.events);
-                if links.is_empty() || factory.probe {
+        let max_retries = if factory.probe || factory.sign_in.is_some() {
+            0
+        } else {
+            factory.flavor.transient_open_retries()
+        };
+        let mut attempt = 0;
+        loop {
+            match factory.start_inner(spec.clone()).await {
+                Ok(started) => {
+                    return Ok(EngineHandle {
+                        session: Box::new(started.session),
+                        events: started.events,
+                        engine_ref: started.engine_ref,
+                    });
+                }
+                Err(failure) => {
+                    let links = signin_links(failure.events);
+                    if !links.is_empty() && !factory.probe {
+                        return Ok(SigninPending::handle(
+                            factory.into_owned(),
+                            spec,
+                            failure.error,
+                            links,
+                        ));
+                    }
+                    if failure.retryable && attempt < max_retries {
+                        attempt += 1;
+                        tokio::time::sleep(Duration::from_millis(150)).await;
+                        continue;
+                    }
                     return Err(failure.error);
                 }
-                Ok(SigninPending::handle(
-                    factory.into_owned(),
-                    spec,
-                    failure.error,
-                    links,
-                ))
             }
         }
     }
@@ -4174,6 +4413,10 @@ impl AcpEngineFactory {
             killer: OnceLock::new(),
             transport_failure: Mutex::new(None),
             closing: AtomicBool::new(false),
+            stopping: AtomicBool::new(false),
+            teardown_done: watch::channel(false).0,
+            loading_session: AtomicBool::new(false),
+            any_turn_started: AtomicBool::new(false),
             exited: AtomicBool::new(false),
             timeouts: self.timeouts.clone(),
             resolver: self.resolver.clone(),
@@ -4387,6 +4630,9 @@ impl AcpEngineFactory {
                 })
                 .await;
             if let Some(shared) = exit_shared.upgrade() {
+                if shared.stopping.swap(true, Ordering::SeqCst) {
+                    return;
+                }
                 let stderr = match shared.child.lock().await.as_ref() {
                     Some(child) => {
                         child.wait_stderr_closed(Duration::from_secs(2)).await;
@@ -4409,11 +4655,21 @@ impl AcpEngineFactory {
                 } else {
                     format!("{reason} ({tail})")
                 });
+                shared.teardown_done.send_replace(true);
             }
         });
-        let conn = conn_rx
-            .await
-            .map_err(|_| EngineError::StartFailed("ACP connection did not open".into()))?;
+        let conn = match conn_rx.await {
+            Ok(conn) => conn,
+            Err(_) => {
+                shared.stop("start failed".into()).await;
+                return Err(StartFailure::new(
+                    EngineError::StartFailed("ACP connection did not open".into()),
+                    None,
+                    events_rx,
+                )
+                .retryable(true));
+            }
+        };
         let _ = shared.conn.set(conn);
 
         match self.handshake(&shared, &spec).await {
@@ -4424,13 +4680,12 @@ impl AcpEngineFactory {
                 events: events_rx,
                 engine_ref,
             }),
-            Err(error) => {
+            Err(failure) => {
                 shared.stop("start failed".into()).await;
-                Err(StartFailure::new(
-                    error,
-                    shared.init.get().cloned(),
-                    events_rx,
-                ))
+                Err(
+                    StartFailure::new(failure.error, shared.init.get().cloned(), events_rx)
+                        .retryable(failure.retryable),
+                )
             }
         }
     }
@@ -4439,7 +4694,7 @@ impl AcpEngineFactory {
         &self,
         shared: &Arc<Shared>,
         spec: &SessionSpec,
-    ) -> Result<EngineRef, EngineError> {
+    ) -> Result<EngineRef, HandshakeFailure> {
         let flavor = &self.flavor;
         // A failed handshake usually means the agent exited: its stderr is read to the end first
         // (bounded) so the error carries its last words, sanitized (v1 AcpProcessExitedError).
@@ -4515,27 +4770,34 @@ impl AcpEngineFactory {
             Ok(value) => value,
             Err(error) => {
                 if let Some(run) = &self.sign_in {
-                    return Err(run.agent_failure(
+                    return Err(HandshakeFailure::permanent(run.agent_failure(
                         run.initialize_failure(),
                         &error.message,
                         error.data.as_ref(),
-                    ));
+                    )));
                 }
-                return Err(handshake_error(
-                    "initialize",
-                    error,
-                    &stderr().await,
-                    &shared.extra_secrets,
-                ));
+                let tail = stderr().await;
+                let has_protocol_failure =
+                    shared.transport_failure.lock().expect("failure").is_some();
+                let err = handshake_error("initialize", error, &tail, &shared.extra_secrets);
+                return Err(if has_protocol_failure {
+                    HandshakeFailure::permanent(err)
+                } else {
+                    HandshakeFailure::transient(err)
+                });
             }
         };
         let init = InitializeInfo::from_value(&init_value);
         let _ = shared.init.set(init.clone());
         if let Some(message) = unsupported_protocol_version(&init) {
-            return Err(EngineError::StartFailed(message));
+            return Err(HandshakeFailure::permanent(EngineError::StartFailed(
+                message,
+            )));
         }
         if let Some(message) = flavor.initialize_refusal(&init) {
-            return Err(EngineError::StartFailed(message));
+            return Err(HandshakeFailure::permanent(EngineError::StartFailed(
+                message,
+            )));
         }
         if let Some(run) = &self.sign_in {
             self.sign_in_step(shared, &init, run).await?;
@@ -4560,24 +4822,30 @@ impl AcpEngineFactory {
                             &shared.extra_secrets,
                         );
                         shared.auth_required(None, Some(detail));
-                        return Err(EngineError::StartFailed(
+                        return Err(HandshakeFailure::permanent(EngineError::StartFailed(
                             crate::stderr::redact_extra_secrets(
                                 &format!("authenticate: {error}"),
                                 &shared.extra_secrets,
                             ),
-                        ));
+                        )));
                     }
                     AuthFailure::SignIn(message) => {
                         shared.auth_required(None, Some(message.clone()));
-                        return Err(EngineError::StartFailed(message));
+                        return Err(HandshakeFailure::permanent(EngineError::StartFailed(
+                            message,
+                        )));
                     }
                     AuthFailure::Plain => {
-                        return Err(handshake_error(
-                            "authenticate",
-                            error,
-                            &stderr().await,
-                            &shared.extra_secrets,
-                        ));
+                        let tail = stderr().await;
+                        let has_protocol_failure =
+                            shared.transport_failure.lock().expect("failure").is_some();
+                        let err =
+                            handshake_error("authenticate", error, &tail, &shared.extra_secrets);
+                        return Err(if has_protocol_failure {
+                            HandshakeFailure::permanent(err)
+                        } else {
+                            HandshakeFailure::transient(err)
+                        });
                     }
                 }
             }
@@ -4634,90 +4902,99 @@ impl AcpEngineFactory {
                 )));
         }
 
-        let resume_id = spec
+        let mut resume_id = spec
             .resume
             .as_ref()
             // An empty id is no session (a start that never opened one, [SigninPending]).
             .filter(|r| r.driver == flavor.engine_driver() && !r.id.is_empty())
             .map(|r| r.id.clone());
-        let setup_once = || async {
-            if let Some(session_id) = &resume_id {
-                let method = match flavor.resume_method() {
-                    Some(ResumeMethod::Resume) if init.session_resume => "session/resume",
-                    Some(ResumeMethod::Load) if init.load_session => "session/load",
-                    _ if init.load_session => "session/load",
-                    _ if init.session_resume => "session/resume",
-                    _ => {
-                        return Err(agent_client_protocol::Error::new(
-                            agent_client_protocol::ErrorCode::METHOD_NOT_FOUND,
-                            "ACP agent does not advertise session/load or session/resume support",
-                        ));
-                    }
-                };
-                let params = if method == "session/load" {
-                    let mut request =
-                        LoadSessionRequest::new(session_id.clone(), spec.engine.cwd.clone())
-                            .mcp_servers(mcp_servers.clone());
-                    if let Some(prompt) = system_prompt.clone() {
+        let setup_once = |resume_target: Option<String>| {
+            let mcp_servers = mcp_servers.clone();
+            let system_prompt = system_prompt.clone();
+            let meta = meta.clone();
+            let cwd = spec.engine.cwd.clone();
+            let init = init.clone();
+            let timeouts = self.timeouts.clone();
+            let shared = Arc::clone(shared);
+            let flavor = Arc::clone(flavor);
+            async move {
+                if let Some(session_id) = resume_target {
+                    let method = match flavor.resume_method() {
+                        Some(ResumeMethod::Resume) if init.session_resume => "session/resume",
+                        Some(ResumeMethod::Load) if init.load_session => "session/load",
+                        _ if init.load_session => "session/load",
+                        _ if init.session_resume => "session/resume",
+                        _ => {
+                            return Err(agent_client_protocol::Error::new(
+                                agent_client_protocol::ErrorCode::METHOD_NOT_FOUND,
+                                "ACP agent does not advertise session/load or session/resume support",
+                            ));
+                        }
+                    };
+                    let params = if method == "session/load" {
+                        let mut request = LoadSessionRequest::new(session_id.clone(), cwd)
+                            .mcp_servers(mcp_servers);
+                        if let Some(prompt) = system_prompt {
+                            request = request.system_prompt(prompt);
+                        }
+                        if let Some(meta) = meta {
+                            request = request.meta(meta);
+                        }
+                        json_or_null(&request)
+                    } else {
+                        let mut request = ResumeSessionRequest::new(session_id.clone(), cwd)
+                            .mcp_servers(mcp_servers);
+                        if let Some(prompt) = system_prompt {
+                            request = request.system_prompt(prompt);
+                        }
+                        if let Some(meta) = meta {
+                            request = request.meta(meta);
+                        }
+                        json_or_null(&request)
+                    };
+                    let timeout = if method == "session/load" {
+                        timeouts.session_load
+                    } else {
+                        timeouts.request
+                    };
+                    let _load_guard = (method == "session/load")
+                        .then(|| LoadingSessionGuard::enter(&shared.loading_session));
+                    let value = shared.request(method, params, timeout).await?;
+                    Ok(SessionSetup::from_value(&value, Some(&session_id)).unwrap_or_default())
+                } else {
+                    let mut request = NewSessionRequest::new(cwd).mcp_servers(mcp_servers);
+                    if let Some(prompt) = system_prompt {
                         request = request.system_prompt(prompt);
                     }
-                    if let Some(meta) = meta.clone() {
+                    if let Some(meta) = meta {
                         request = request.meta(meta);
                     }
-                    json_or_null(&request)
-                } else {
-                    let mut request =
-                        ResumeSessionRequest::new(session_id.clone(), spec.engine.cwd.clone())
-                            .mcp_servers(mcp_servers.clone());
-                    if let Some(prompt) = system_prompt.clone() {
-                        request = request.system_prompt(prompt);
-                    }
-                    if let Some(meta) = meta.clone() {
-                        request = request.meta(meta);
-                    }
-                    json_or_null(&request)
-                };
-                let timeout = if method == "session/load" {
-                    self.timeouts.session_load
-                } else {
-                    self.timeouts.request
-                };
-                let value = shared.request(method, params, timeout).await?;
-                Ok(SessionSetup::from_value(&value, Some(session_id)).unwrap_or_default())
-            } else {
-                let mut request = NewSessionRequest::new(spec.engine.cwd.clone())
-                    .mcp_servers(mcp_servers.clone());
-                if let Some(prompt) = system_prompt.clone() {
-                    request = request.system_prompt(prompt);
+                    let value = shared
+                        .request("session/new", json_or_null(&request), timeouts.request)
+                        .await?;
+                    SessionSetup::from_value(&value, None).ok_or_else(|| {
+                        agent_client_protocol::Error::new(
+                            agent_client_protocol::ErrorCode::INTERNAL_ERROR,
+                            "session/new returned no sessionId",
+                        )
+                    })
                 }
-                if let Some(meta) = meta.clone() {
-                    request = request.meta(meta);
-                }
-                let value = shared
-                    .request("session/new", json_or_null(&request), self.timeouts.request)
-                    .await?;
-                SessionSetup::from_value(&value, None).ok_or_else(|| {
-                    agent_client_protocol::Error::new(
-                        agent_client_protocol::ErrorCode::INTERNAL_ERROR,
-                        "session/new returned no sessionId",
-                    )
-                })
             }
         };
-        let setup = match setup_once().await {
+        let setup = match setup_once(resume_id.clone()).await {
             Ok(setup) => setup,
             // v1 auth.ts:294-304,320-326: the session check after sign-in.
             Err(error) if self.sign_in.is_some() => {
                 let run = self.sign_in.as_ref().expect("checked");
-                return Err(run.agent_failure(
+                return Err(HandshakeFailure::permanent(run.agent_failure(
                     run.verify_failure(),
                     &error.message,
                     error.data.as_ref(),
-                ));
+                )));
             }
             Err(error) if is_auth_required(&error) && self.probe => {
-                return Err(EngineError::StartFailed(format!(
-                    "{AUTH_REQUIRED_PREFIX}: {error}"
+                return Err(HandshakeFailure::permanent(EngineError::StartFailed(
+                    format!("{AUTH_REQUIRED_PREFIX}: {error}"),
                 )));
             }
             Err(error) if is_auth_required(&error) => {
@@ -4742,8 +5019,10 @@ impl AcpEngineFactory {
                     && method.is_none()
                     && init.raw.get("authMethods").is_some_and(Value::is_array)
                 {
-                    return Err(EngineError::StartFailed(format!(
-                        "authenticate {id}: ACP agent did not advertise configured authentication method \"{id}\""
+                    return Err(HandshakeFailure::permanent(EngineError::StartFailed(
+                        format!(
+                            "authenticate {id}: ACP agent did not advertise configured authentication method \"{id}\""
+                        ),
                     )));
                 }
                 let method_id = method.as_ref().map(|m| m.id.clone()).or(configured);
@@ -4752,8 +5031,8 @@ impl AcpEngineFactory {
                         None,
                         Some(format!("{} needs you to sign in: {error}", flavor.driver())),
                     );
-                    return Err(EngineError::StartFailed(format!(
-                        "authentication required: {error}"
+                    return Err(HandshakeFailure::permanent(EngineError::StartFailed(
+                        format!("authentication required: {error}"),
                     )));
                 };
                 if let Some(kind) = method.as_ref().and_then(|m| m.kind.clone())
@@ -4762,8 +5041,8 @@ impl AcpEngineFactory {
                     shared.auth_required(None, Some(format!(
                         "ACP authentication method \"{method_id}\" requires {kind} authentication, which cannot run inside a headless provider session"
                     )));
-                    return Err(EngineError::StartFailed(format!(
-                        "authentication method {method_id} needs {kind}"
+                    return Err(HandshakeFailure::permanent(EngineError::StartFailed(
+                        format!("authentication method {method_id} needs {kind}"),
                     )));
                 }
                 let request = AuthenticateRequest::new(method_id.clone());
@@ -4779,17 +5058,19 @@ impl AcpEngineFactory {
                         flavor.auth_failure(i32::from(auth_error.code), &auth_error.message)
                     {
                         shared.auth_required(None, Some(message.clone()));
-                        return Err(EngineError::StartFailed(message));
+                        return Err(HandshakeFailure::permanent(EngineError::StartFailed(
+                            message,
+                        )));
                     }
                     shared.auth_required(
                         None,
                         Some(format!("Sign in to {}: {auth_error}", flavor.driver())),
                     );
-                    return Err(EngineError::StartFailed(format!(
-                        "authenticate {method_id}: {auth_error}"
+                    return Err(HandshakeFailure::permanent(EngineError::StartFailed(
+                        format!("authenticate {method_id}: {auth_error}"),
                     )));
                 }
-                match setup_once().await {
+                match setup_once(resume_id.clone()).await {
                     Ok(setup) => setup,
                     Err(e) => {
                         // v1 `requiresSignIn` (adapter.ts:8419): still unsigned after sign-in.
@@ -4797,25 +5078,54 @@ impl AcpEngineFactory {
                             flavor.auth_failure(i32::from(e.code), &e.message)
                         {
                             shared.auth_required(None, Some(message.clone()));
-                            return Err(EngineError::StartFailed(message));
+                            return Err(HandshakeFailure::permanent(EngineError::StartFailed(
+                                message,
+                            )));
                         }
-                        return Err(EngineError::StartFailed(
+                        return Err(HandshakeFailure::permanent(EngineError::StartFailed(
                             crate::stderr::redact_extra_secrets(
                                 &format!("session setup after sign-in: {e}"),
                                 &shared.extra_secrets,
                             ),
-                        ));
+                        )));
+                    }
+                }
+            }
+            Err(error)
+                if !self.probe
+                    && resume_id.is_some()
+                    && flavor.transient_open_retries() > 0
+                    && is_stale_session_error(&error) =>
+            {
+                // Stale/missing resumed session (e.g. after hard process kill or account
+                // re-login): fall back cleanly to a fresh session so the thread is never trapped.
+                resume_id = None;
+                match setup_once(None).await {
+                    Ok(setup) => setup,
+                    Err(e) => {
+                        let tail = stderr().await;
+                        return Err(HandshakeFailure::transient(handshake_error(
+                            "session setup",
+                            e,
+                            &tail,
+                            &shared.extra_secrets,
+                        )));
                     }
                 }
             }
             Err(error) => {
+                let is_unsupported_resume = error.code
+                    == agent_client_protocol::ErrorCode::METHOD_NOT_FOUND
+                    && resume_id.is_some();
+                let has_protocol_failure =
+                    shared.transport_failure.lock().expect("failure").is_some();
                 let tail = stderr().await;
-                return Err(handshake_error(
-                    "session setup",
-                    error,
-                    &tail,
-                    &shared.extra_secrets,
-                ));
+                let err = handshake_error("session setup", error, &tail, &shared.extra_secrets);
+                return Err(if is_unsupported_resume || has_protocol_failure {
+                    HandshakeFailure::permanent(err)
+                } else {
+                    HandshakeFailure::transient(err)
+                });
             }
         };
         let session_id = setup.session_id.clone();
@@ -4851,7 +5161,7 @@ impl AcpEngineFactory {
         shared
             .apply_settings(&settings)
             .await
-            .map_err(EngineError::StartFailed)?;
+            .map_err(|reason| HandshakeFailure::permanent(EngineError::StartFailed(reason)))?;
         Ok(EngineRef {
             driver: flavor.engine_driver(),
             id: session_id,
@@ -5094,6 +5404,7 @@ mod protocol_v2_tests {
             processed_task_kills: HashSet::new(),
             idle_generation: 0,
             idle_timer: None,
+            prompt_abort: None,
         }
     }
 

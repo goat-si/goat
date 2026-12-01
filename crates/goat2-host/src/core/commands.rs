@@ -3509,8 +3509,9 @@ async fn execute_5(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                 return Ok(thread_value(&thread_id));
             }
             // G16: on a started thread, another instance's model is a provider move through a
-            // context handoff, when both drivers support it; the thread's actor writes it while
-            // the thread is idle. The other settings are written only after it succeeds.
+            // context handoff, when both drivers support it; the thread's actor handles idle,
+            // consecutive, and active-run switches and applies any accompanying runtime/follow-up
+            // mode atomically before starting queued work.
             if let Some(selection) = &model_selection
                 && provider_switch(host, &thread_id, selection)?
             {
@@ -3518,20 +3519,11 @@ async fn execute_5(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                 ask(host, &thread_id, |reply| Msg::SwitchProvider {
                     selection: selection.clone(),
                     defer_if_busy: false,
+                    runtime_mode,
+                    follow_up_mode,
                     reply,
                 })
                 .await?;
-                if runtime_mode.is_some() || follow_up_mode.is_some() {
-                    change(
-                        host,
-                        &thread_id,
-                        ThreadChanged {
-                            runtime_mode,
-                            follow_up_mode,
-                            ..Default::default()
-                        },
-                    )?;
-                }
                 return Ok(thread_value(&thread_id));
             }
             let provider_instance_id = match &model_selection {

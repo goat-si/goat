@@ -672,8 +672,14 @@ impl ChildProcess {
     /// Stop-timer path: TERM the group, wait `kill_grace`, KILL; no stdin grace, so it returns
     /// within about one `kill_grace`.
     pub async fn terminate_group(&mut self) -> ExitSummary {
+        self.terminate_group_within(self.kill_grace).await
+    }
+
+    /// Immediate process-group teardown with a bounded TERM-to-KILL `grace` (used on wedged
+    /// cancel/interrupt teardown so a stuck child never delays Stop past the cancel budget).
+    pub async fn terminate_group_within(&mut self, grace: Duration) -> ExitSummary {
         self.stdin.take();
-        let term_until = tokio::time::Instant::now() + self.kill_grace;
+        let term_until = tokio::time::Instant::now() + grace.max(TERM_MIN);
         self.end_group(term_until).await
     }
 

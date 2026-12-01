@@ -123,6 +123,8 @@ pub(crate) async fn apply_bot_model_selection(
         crate::core::actor::Msg::SwitchProvider {
             selection: send_selection,
             defer_if_busy: true,
+            runtime_mode: None,
+            follow_up_mode: None,
             reply,
         }
     })

@@ -284,10 +284,9 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
         LogEvent::ThreadCreated(_) | LogEvent::Checkpoint(_) => {}
         // G16 (C5-24): the engine follows the move, the old native session never resumes (the
         // next run.started records the new engine ref), and the move waits in pendingHandoff
-        // until the handoff item with its id settles. A failed handoff does not undo the move.
-        // Bot threads may supersede an unused pending handoff (A -> B -> C before any turn ran
-        // on B), keeping the original pre-switch `from` provider/model while updating the target
-        // and handoff id.
+        // until the handoff item with its id settles. Consecutive moves before a turn runs
+        // (A -> B -> C or A -> B -> A) supersede the pending handoff id while preserving the
+        // original source provider/model from A. A failed handoff does not undo the move.
         LogEvent::ProviderSwitched(e) => {
             let origin = fold.pending_handoff.take();
             card.engine.provider_instance_id = e.provider_instance_id.clone();

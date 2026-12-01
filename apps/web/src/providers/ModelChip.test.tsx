@@ -730,3 +730,158 @@ describe("ModelPicker single-tab UX & Favorites (GOAT 1 parity)", () => {
     ).toEqual(["favorites"]);
   });
 });
+
+describe("ModelChip cross-provider handoff (G16)", () => {
+  const withHandoff = (list: ServerProviderEntry[], disabledIds: ReadonlySet<string> = new Set()): ServerProviderEntry[] =>
+    list.map((entry) => {
+      const { message: _drop, ...probeRest } = entry.probe;
+      return {
+        ...entry,
+        capabilities: {
+          ...entry.capabilities,
+          sessions: {
+            ...entry.capabilities.sessions,
+            supportsProviderSwitchingViaHandoff: !disabledIds.has(entry.instanceId),
+          },
+        },
+        ...(entry.instanceId === "claudeAgent"
+          ? {
+              probe: {
+                ...probeRest,
+                status: "ready" as const,
+                auth: { status: "authenticated" as const },
+              },
+            }
+          : {}),
+      };
+    });
+
+  it("unlocks eligible enabled providers on a started thread when handoff is enabled, shows crisp neutral hint, and calls onPick", () => {
+    const entries = withHandoff(demoProviderEntries("2026-11-30T11:55:00.000Z"), new Set(["pi"]));
+    const onPick = vi.fn();
+
+    render(
+      <ProvidersProvider port={makePort(entries)}>
+        <ModelPicker
+          entries={entries}
+          selection={{ instanceId: "codex", model: "gpt-6.1-sol" }}
+          width={406}
+          onPick={onPick}
+          onClose={vi.fn()}
+          locked={{ driver: "codex", acpAgentId: null, handoff: true }}
+        />
+      </ProvidersProvider>,
+    );
+
+    // Current provider tab does not show handoff hint.
+    expect(document.querySelector("[data-handoff-hint]")).toBeNull();
+
+    // Eligible other provider (Claude) is unlocked on the rail and its models are clickable.
+    const claudeRail = document.querySelector<HTMLButtonElement>('button[aria-label="Claude"]');
+    expect(claudeRail).not.toBeNull();
+    expect(claudeRail?.hasAttribute("data-locked-out")).toBe(false);
+    act(() => {
+      claudeRail?.click();
+    });
+
+    const hint = document.querySelector<HTMLElement>("[data-handoff-hint]");
+    expect(hint?.textContent).toBe("Context carries on next message");
+
+    const claudeRows = [...document.querySelectorAll<HTMLButtonElement>("button[data-model-row]")];
+    expect(claudeRows.length).toBeGreaterThanOrEqual(1);
+    expect(claudeRows[0]?.disabled).toBe(false);
+    act(() => {
+      claudeRows[0]?.click();
+    });
+    expect(onPick).toHaveBeenCalledWith({ instanceId: "claudeAgent", model: "claude-opus-5-5" });
+
+    // A provider that does not support handoff (Pi) stays disabled on the rail with a clear mid-thread reason.
+    const piRail = document.querySelector<HTMLButtonElement>('button[data-locked-out][aria-label*="Pi"]');
+    expect(piRail).not.toBeNull();
+    expect(piRail?.getAttribute("aria-label")).toContain("does not support switching mid-thread");
+  });
+
+  it("keeps other providers disabled on a started thread when providerHandoff is false", () => {
+    const entries = withHandoff(demoProviderEntries("2026-11-30T11:55:00.000Z"));
+    const onPick = vi.fn();
+
+    render(
+      <ProvidersProvider port={makePort(entries)}>
+        <ModelPicker
+          entries={entries}
+          selection={{ instanceId: "codex", model: "gpt-6.1-sol" }}
+          width={406}
+          onPick={onPick}
+          onClose={vi.fn()}
+          locked={{ driver: "codex", acpAgentId: null }}
+        />
+      </ProvidersProvider>,
+    );
+
+    const claudeRail = document.querySelector<HTMLButtonElement>('button[data-locked-out][aria-label*="Claude"]');
+    expect(claudeRail).not.toBeNull();
+    expect(claudeRail?.getAttribute("aria-label")).toContain("Start a new thread to switch providers.");
+    expect(document.querySelector("[data-handoff-hint]")).toBeNull();
+  });
+
+  it("shows restrained neutral handoffReady status when staged and never while applying or errored", () => {
+    const entries = withHandoff(demoProviderEntries("2026-11-30T11:55:00.000Z"));
+
+    render(
+      <ProvidersProvider port={makePort(entries)}>
+        <ModelChip
+          selection={{ instanceId: "claudeAgent", model: "claude-opus-5-5" }}
+          onChange={vi.fn()}
+          label="Thread"
+          handoffReady
+        />
+      </ProvidersProvider>,
+    );
+
+    const ready = document.querySelector<HTMLElement>("[data-handoff-ready]");
+    expect(ready?.textContent).toBe("Context carries on next message");
+    expect(document.body.textContent).not.toContain("Applying model");
+
+    cleanup?.();
+    cleanup = null;
+
+    render(
+      <ProvidersProvider port={makePort(entries)}>
+        <ModelChip
+          selection={{ instanceId: "claudeAgent", model: "claude-opus-5-5" }}
+          onChange={vi.fn()}
+          label="Thread"
+          applying
+          handoffReady
+        />
+      </ProvidersProvider>,
+    );
+
+    expect(document.querySelector("[data-handoff-ready]")).toBeNull();
+    expect(document.body.textContent).toContain("Applying model…");
+  });
+
+  it("warns in the picker hint that switching stops the current turn when switchingStopsTurn is true", () => {
+    const entries = withHandoff(demoProviderEntries("2026-11-30T11:55:00.000Z"));
+    render(
+      <ProvidersProvider port={makePort(entries)}>
+        <ModelPicker
+          entries={entries}
+          selection={{ instanceId: "codex", model: "gpt-6.1-sol" }}
+          width={406}
+          onPick={vi.fn()}
+          onClose={vi.fn()}
+          locked={{ driver: "codex", acpAgentId: null, handoff: true }}
+          switchingStopsTurn
+        />
+      </ProvidersProvider>,
+    );
+
+    const claudeRail = document.querySelector<HTMLButtonElement>('button[aria-label="Claude"]');
+    act(() => {
+      claudeRail?.click();
+    });
+    const hint = document.querySelector<HTMLElement>("[data-handoff-hint]");
+    expect(hint?.textContent).toBe("Switching stops the current turn · Context carries on next message");
+  });
+});

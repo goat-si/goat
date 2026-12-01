@@ -1411,7 +1411,13 @@ export class HostClient {
     if (this.providerSubscribers() > 0) return;
     if (this.providersSubId && this.snapshot.connection === "open") this.send({ type: "unsubscribe", subId: this.providersSubId });
     this.providersSubId = null;
-    this.providerFeed = { generation: this.providerFeed.generation + 1, status: "idle", providers: this.providerFeed.providers, refusal: null, providerHandoff: this.providerFeed.providerHandoff };
+    this.providerFeed = {
+      generation: this.providerFeed.generation + 1,
+      status: "idle",
+      providers: this.providerFeed.providers,
+      refusal: null,
+      providerHandoff: this.providerFeed.providerHandoff ?? false,
+    };
   }
   private publishProviderFeed(patch: Partial<ProviderFeedState>) {
     this.providerFeed = Object.freeze({ ...this.providerFeed, ...patch });

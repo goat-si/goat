@@ -2216,3 +2216,350 @@ async fn idle_settlement_is_cancelled_when_steered_mid_window() {
     assert!(!run.handle.session.is_exited());
     run.handle.session.shutdown().await;
 }
+
+/// T3+ instant stop: a wedged Antigravity `session/prompt` that ignores `session/cancel` stops
+/// within `< 3 s` under default `AcpTimeouts`, cleanly terminates and reaps the process group,
+/// reports `TurnOutcome::Interrupted`, emits `Exited`, and a freshly respawned session on the
+/// SAME `AcpEngineFactory` succeeds.
+#[tokio::test]
+async fn wedged_antigravity_prompt_stops_fast_and_respawned_session_succeeds() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().join("w");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let log = dir.path().join("log.jsonl");
+    let eng = AcpEngineFactory::new(Arc::new(Antigravity::default())).with_mcp_bridge(
+        goat2_engine_acp::McpBridgeCommand::new(TEST_BRIDGE, Vec::<String>::new()),
+    );
+    let wedged_spec = spec(
+        &cwd,
+        &log,
+        RuntimeMode::FullAccess,
+        &low(),
+        &[
+            ("GOAT_ACP_ANTIGRAVITY", "1"),
+            ("GOAT_ACP_HANG_PROMPT_FOREVER", "1"),
+            ("GOAT_ACP_IGNORE_CANCEL", "1"),
+        ],
+        None,
+    );
+    let mut handle = eng.start(wedged_spec).await.expect("start wedged");
+    let started = handle
+        .session
+        .start_turn(
+            input("wedged turn"),
+            &TurnSettings {
+                run_id: None,
+                model_selection: low(),
+                runtime_mode: RuntimeMode::FullAccess,
+            },
+        )
+        .await;
+    let TurnStartResult::Accepted { turn_id } = started else {
+        panic!("expected accepted turn: {started:?}");
+    };
+    // Bounded wait for proof the child received `session/prompt` and started streaming BEFORE
+    // arming the Stop deadline (AGENTS.md fake-child deadline rule).
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if matches!(
+                handle.events.recv().await.expect("event"),
+                EngineEvent::TextDelta { .. }
+            ) {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("child proved prompt started");
+
+    let stop_started = std::time::Instant::now();
+    handle.session.interrupt(&turn_id).await.unwrap();
+    let stop_elapsed = stop_started.elapsed();
+    assert!(
+        stop_elapsed < Duration::from_secs(3),
+        "wedged Antigravity stop took {stop_elapsed:?} (must be < 3s)"
+    );
+
+    let mut saw_interrupted = false;
+    let mut saw_exited = false;
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !(saw_interrupted && saw_exited) {
+            match handle.events.recv().await.expect("event") {
+                EngineEvent::TurnFinished { outcome, .. } => {
+                    assert_eq!(outcome, TurnOutcome::Interrupted);
+                    saw_interrupted = true;
+                }
+                EngineEvent::Exited { .. } => {
+                    saw_exited = true;
+                }
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("TurnFinished(Interrupted) and Exited emitted promptly");
+
+    // Next turn on a fresh respawned Antigravity session from the SAME factory succeeds cleanly.
+    let fresh_spec = spec(
+        &cwd,
+        &log,
+        RuntimeMode::FullAccess,
+        &low(),
+        &[("GOAT_ACP_ANTIGRAVITY", "1")],
+        None,
+    );
+    let mut fresh = eng
+        .start(fresh_spec)
+        .await
+        .expect("respawn on same factory");
+    let TurnStartResult::Accepted { .. } = fresh
+        .session
+        .start_turn(
+            input("after stop"),
+            &TurnSettings {
+                run_id: None,
+                model_selection: low(),
+                runtime_mode: RuntimeMode::FullAccess,
+            },
+        )
+        .await
+    else {
+        panic!("expected respawned turn accepted");
+    };
+    let mut events = Vec::new();
+    let outcome = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let ev = fresh.events.recv().await.expect("event");
+            if let EngineEvent::TurnFinished { outcome, .. } = &ev {
+                let out = outcome.clone();
+                events.push(ev);
+                break out;
+            }
+            events.push(ev);
+        }
+    })
+    .await
+    .expect("respawned turn finished");
+    assert_eq!(outcome, TurnOutcome::Done);
+    assert!(!answer_text(&events).is_empty());
+    fresh.session.shutdown().await;
+}
+
+/// Responsive Antigravity `session/cancel` settles cleanly without killing the session, and the
+/// same session handles a follow-up turn.
+#[tokio::test]
+async fn responsive_antigravity_cancel_keeps_session_reusable() {
+    let mut run = start(
+        &[("GOAT_ACP_HANG_PROMPT_FOREVER", "1")],
+        RuntimeMode::FullAccess,
+    )
+    .await;
+    let started = run
+        .handle
+        .session
+        .start_turn(
+            input("cancel me"),
+            &TurnSettings {
+                run_id: None,
+                model_selection: low(),
+                runtime_mode: RuntimeMode::FullAccess,
+            },
+        )
+        .await;
+    let TurnStartResult::Accepted { turn_id } = started else {
+        panic!("expected accepted turn: {started:?}");
+    };
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if matches!(
+                run.handle.events.recv().await.expect("event"),
+                EngineEvent::TextDelta { .. }
+            ) {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("child proved prompt started");
+
+    run.handle.session.interrupt(&turn_id).await.unwrap();
+    let outcome = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match run.handle.events.recv().await.expect("event") {
+                EngineEvent::TurnFinished { outcome, .. } => break outcome,
+                EngineEvent::Exited { reason } => {
+                    panic!("responsive soft-cancel must not kill the session: {reason}")
+                }
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("interrupted promptly");
+    assert_eq!(outcome, TurnOutcome::Interrupted);
+
+    // Same session stays alive and accepts a follow-up turn.
+    let next_turn = run
+        .handle
+        .session
+        .start_turn(
+            input("follow-up"),
+            &TurnSettings {
+                run_id: None,
+                model_selection: low(),
+                runtime_mode: RuntimeMode::FullAccess,
+            },
+        )
+        .await;
+    assert!(
+        matches!(next_turn, TurnStartResult::Accepted { .. }),
+        "{next_turn:?}"
+    );
+    run.handle.session.shutdown().await;
+}
+
+/// Antigravity session open recovers automatically from a transient startup/stale-process failure
+/// (bounded 1-retry budget) and from a stale resumed session id without trapping the thread.
+#[tokio::test]
+async fn antigravity_recovers_from_transient_open_failure_and_stale_resume() {
+    // 1. Transient initialize error on first spawn -> bounded retry opens cleanly and runs a turn.
+    let marker_dir = tempfile::tempdir().unwrap();
+    let marker = marker_dir.path().join("init-failed-once");
+    let mut run = start(
+        &[(
+            "GOAT_ACP_TRANSIENT_INIT_FAIL_ONCE_PATH",
+            marker.to_str().unwrap(),
+        )],
+        RuntimeMode::FullAccess,
+    )
+    .await;
+    assert!(marker.exists(), "first attempt must have run and failed");
+    let (_events, outcome) = simple_turn(&mut run, RuntimeMode::FullAccess).await;
+    assert_eq!(outcome, TurnOutcome::Done);
+    run.handle.session.shutdown().await;
+
+    // 2. Stale resumed session id -> falls back cleanly to `session/new` instead of locking out.
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().join("w");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let log = dir.path().join("log.jsonl");
+    let mut resume_spec = spec(
+        &cwd,
+        &log,
+        RuntimeMode::FullAccess,
+        &low(),
+        &[
+            ("GOAT_ACP_ANTIGRAVITY", "1"),
+            ("GOAT_ACP_ANTIGRAVITY_STALE_RESUME", "1"),
+        ],
+        None,
+    );
+    resume_spec.resume = Some(goat2_contracts::EngineRef {
+        driver: goat2_contracts::EngineDriver::Antigravity,
+        id: "stale-dead-session".into(),
+    });
+    let handle = AcpEngineFactory::new(Arc::new(Antigravity::default()))
+        .with_mcp_bridge(goat2_engine_acp::McpBridgeCommand::new(
+            TEST_BRIDGE,
+            Vec::<String>::new(),
+        ))
+        .start(resume_spec)
+        .await
+        .expect("stale resume must fall back to a fresh session");
+    assert_eq!(handle.engine_ref.id, "mock-session-1");
+    let log = read_log(&log);
+    assert_eq!(logged(&log, "session/resume").len(), 1);
+    assert_eq!(logged(&log, "session/new").len(), 1);
+    handle.session.shutdown().await;
+}
+
+/// P0 regression test: when Antigravity falls back to `session/load` and streams historical
+/// replay notifications (`user_message_chunk`, `agent_thought_chunk`, `agent_message_chunk`,
+/// `tool_call`, `tool_call_update`) — plus any late `_meta.isReplay: true` chunk during the next
+/// `session/prompt` — ZERO replay text, thoughts, or tools may leak into the live turn.
+#[tokio::test]
+async fn antigravity_session_load_replay_never_leaks_into_live_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().join("w");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let log = dir.path().join("log.jsonl");
+    let mut resume_spec = spec(
+        &cwd,
+        &log,
+        RuntimeMode::FullAccess,
+        &low(),
+        &[
+            ("GOAT_ACP_ANTIGRAVITY", "1"),
+            ("GOAT_ACP_RESUME_SESSION", "0"),
+            ("GOAT_ACP_EMIT_LOAD_REPLAY", "1"),
+            ("GOAT_ACP_EMIT_PROMPT_REPLAY_TAG", "1"),
+            ("GOAT_ACP_PROMPT_RESPONSE_TEXT", "LIVE_TURN_223_ANSWER"),
+        ],
+        None,
+    );
+    resume_spec.resume = Some(goat2_contracts::EngineRef {
+        driver: goat2_contracts::EngineDriver::Antigravity,
+        id: "mock-session-222".into(),
+    });
+    let mut handle = AcpEngineFactory::new(Arc::new(Antigravity::default()))
+        .with_mcp_bridge(goat2_engine_acp::McpBridgeCommand::new(
+            TEST_BRIDGE,
+            Vec::<String>::new(),
+        ))
+        .start(resume_spec)
+        .await
+        .expect("session/load start");
+
+    let TurnStartResult::Accepted { .. } = handle
+        .session
+        .start_turn(
+            input("live turn 223"),
+            &TurnSettings {
+                run_id: None,
+                model_selection: low(),
+                runtime_mode: RuntimeMode::FullAccess,
+            },
+        )
+        .await
+    else {
+        panic!("expected live turn accepted");
+    };
+
+    let mut events = Vec::new();
+    let outcome = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let ev = handle.events.recv().await.expect("event");
+            if let EngineEvent::TurnFinished { outcome, .. } = &ev {
+                let out = outcome.clone();
+                events.push(ev);
+                break out;
+            }
+            events.push(ev);
+        }
+    })
+    .await
+    .expect("live turn finished");
+    assert_eq!(outcome, TurnOutcome::Done);
+
+    // Confirm `session/load` fallback was used.
+    let log = read_log(&log);
+    assert_eq!(logged(&log, "session/load").len(), 1);
+    assert_eq!(logged(&log, "session/resume").len(), 0);
+
+    // Assert ONLY the live turn's text appeared and ZERO replay text/thoughts/tools leaked.
+    let text = answer_text(&events);
+    assert_eq!(text, "LIVE_TURN_223_ANSWER");
+    for ev in &events {
+        let debug = format!("{ev:?}");
+        assert!(
+            !debug.contains("REPLAY_USER_TURN_1")
+                && !debug.contains("REPLAY_THOUGHT_TURN_1")
+                && !debug.contains("REPLAY_ASSISTANT_111411_CHARS")
+                && !debug.contains("replay-tool-1")
+                && !debug.contains("Replay old tool")
+                && !debug.contains("LATE_TAGGED_REPLAY_SHOULD_DROP"),
+            "replay leaked into live turn event: {debug}"
+        );
+    }
+    handle.session.shutdown().await;
+}

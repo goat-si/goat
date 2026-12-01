@@ -310,12 +310,16 @@ pub enum Msg {
     /// A terminal of this host may have finished, or the hold's fallback re-check is due: queued
     /// work waiting for the session's terminal UI tries again.
     TuiReleased,
-    /// G16: write `provider.switched` (with the old engine session stopped first) while the thread is
-    /// idle; refused while a run is going unless `defer_if_busy` is set (bot threads defer the
-    /// switch until the active run finishes, see [Actor::switch_provider]).
+    /// G16: move this started thread to another provider instance through a context handoff
+    /// (the caller checked [super::commands::provider_switch]). Regular threads support idle,
+    /// consecutive and active-run switches (an active run is interrupted first) and apply any
+    /// accompanying runtime/follow-up mode atomically; bot threads (`defer_if_busy`) defer a
+    /// switch made while busy until the active run finishes (see [Actor::switch_provider]).
     SwitchProvider {
         selection: goat2_contracts::ModelSelection,
         defer_if_busy: bool,
+        runtime_mode: Option<goat2_contracts::RuntimeMode>,
+        follow_up_mode: Option<goat2_contracts::FollowUpMode>,
         reply: Reply<()>,
     },
     /// P5-W A4: stop a warm idle engine session before restoring or rebinding a worktree so the
@@ -1416,9 +1420,17 @@ impl Actor {
             Msg::SwitchProvider {
                 selection,
                 defer_if_busy,
+                runtime_mode,
+                follow_up_mode,
                 reply,
             } => {
-                let result = self.switch_provider(selection, defer_if_busy).await;
+                let result = Box::pin(self.switch_provider(
+                    selection,
+                    defer_if_busy,
+                    runtime_mode,
+                    follow_up_mode,
+                ))
+                .await;
                 let _ = reply.send(result);
             }
             Msg::OpenTui(size, reply) => {
@@ -2784,23 +2796,28 @@ impl Actor {
         self.append(events);
     }
 
-    /// G16 [Msg::SwitchProvider]: for regular threads, refused while an earlier handoff is pending
-    /// or while a run is going. For bot threads (`defer_if_busy: true`), allows consecutive unused
-    /// switches (`A -> B -> C`) and defers a switch made while a run is active so running work
-    /// finishes on its original model and the next turn starts on the new provider.
+    /// G16 [Msg::SwitchProvider]: moves a started thread to another provider instance through a
+    /// context handoff. Consecutive switches before a turn runs (A -> B -> C or A -> B -> A)
+    /// supersede the pending handoff. For regular threads a switch during an active run cleanly
+    /// interrupts/stops the run first so `handoff_pending` and `TurnItemBody::Handoff` never
+    /// wedge. Bot threads (`defer_if_busy: true`) instead defer a switch made while a run is
+    /// active, so running work finishes on its original model and the next turn starts on the
+    /// new provider.
     async fn switch_provider(
         &mut self,
         selection: goat2_contracts::ModelSelection,
         defer_if_busy: bool,
+        runtime_mode: Option<goat2_contracts::RuntimeMode>,
+        follow_up_mode: Option<goat2_contracts::FollowUpMode>,
     ) -> Result<(), Refusal> {
         let store = self.host.inner.store.clone();
         let card = store
             .card(&self.id)
             .ok_or_else(|| Refusal::new(Reason::ThreadNotFound, "thread not found"))?;
-        let fold = store
-            .fold(&self.id)
-            .ok_or_else(|| Refusal::new(Reason::ThreadNotFound, "thread not found"))?;
         if defer_if_busy {
+            let fold = store
+                .fold(&self.id)
+                .ok_or_else(|| Refusal::new(Reason::ThreadNotFound, "thread not found"))?;
             if card.engine.provider_instance_id == selection.instance_id {
                 self.deferred_bot_switch = None;
                 if card.engine.model_selection != selection {
@@ -2834,20 +2851,23 @@ impl Actor {
                 return Ok(());
             }
             self.deferred_bot_switch = None;
-            return self.write_switch(selection).await;
+            return self.write_switch(selection, None, None).await;
         }
-        if fold.pending_handoff.is_some() {
-            return Err(Refusal::new(
-                Reason::HandoffPending,
-                "The last provider switch is still being handed off; try again once it finishes.",
-            ));
+        if card.engine.provider_instance_id == selection.instance_id {
+            if runtime_mode.is_some() || follow_up_mode.is_some() {
+                self.write_durable(vec![LogEvent::ThreadChanged(Box::new(
+                    goat2_contracts::ThreadChanged {
+                        runtime_mode,
+                        follow_up_mode,
+                        ..Default::default()
+                    },
+                ))])?;
+            }
+            return Ok(());
         }
-        if !matches!(self.phase, Phase::Idle) {
-            return Err(Refusal::new(
-                Reason::ThreadRunning,
-                "The thread is running; switch providers once it is idle.",
-            ));
-        }
+        let fold = store
+            .fold(&self.id)
+            .ok_or_else(|| Refusal::new(Reason::ThreadNotFound, "thread not found"))?;
         if !self.fork_holds.is_empty() {
             // A fork is copying the head; the source keeps its provider until the copy is done.
             return Err(Refusal::new(
@@ -2855,7 +2875,82 @@ impl Actor {
                 "The thread is being forked; switch providers once the fork is made.",
             ));
         }
-        self.write_switch(selection).await
+        // Check non-running blockers BEFORE stopping an active run so a resend hold never causes
+        // a gratuitous interrupt.
+        if !fold.held_inputs.is_empty()
+            || fold
+                .open_requests
+                .iter()
+                .any(|r| r.kind == RequestKind::Resend)
+        {
+            return Err(Refusal::new(
+                Reason::InvalidRequest,
+                "Resend or drop the unconfirmed message before switching providers.",
+            ));
+        }
+        if !fold.pending_steers.is_empty() {
+            return Err(Refusal::new(
+                Reason::ThreadRunning,
+                "A steer is currently in flight; switch providers once it settles.",
+            ));
+        }
+        // Cleanly stop any in-flight start or active run before writing `provider.switched`,
+        // deferring `maybe_start()` until after the switch is durable so queued work starts on
+        // the new provider with the handoff context.
+        match &mut self.phase {
+            Phase::Idle => {}
+            Phase::WaitingPermit | Phase::Starting(_) => {
+                self.start_only = None;
+                if let Some(wait) = self.permit_wait.take() {
+                    wait.abort();
+                }
+                self.host.inner.sched.withdraw(&self.id);
+                if matches!(self.phase, Phase::Starting(_)) {
+                    self.pgen += 1;
+                    self.host.revoke_tokens(&self.id);
+                }
+                self.phase = Phase::Idle;
+                self.withdraw_starts();
+            }
+            Phase::Running(_) => {
+                self.stop_screen().await;
+                let turn_id = {
+                    let Phase::Running(run) = &mut self.phase else {
+                        unreachable!("matched a running run");
+                    };
+                    run.stopping = true;
+                    if run.interrupted_by.is_none() {
+                        run.interrupted_by = Some(Box::new(InterruptedBy {
+                            reason: Some("provider switched".to_owned()),
+                            stopped_by: Some(goat2_contracts::StoppedBy::Person),
+                        }));
+                    }
+                    run.turn_id.clone()
+                };
+                self.host.runtime_update(&self.id, |rt| rt.stopping = true);
+                self.host.running_items_clear(&self.id);
+                if !turn_id.is_empty()
+                    && let Some(s) = &self.session
+                {
+                    let _ = s.session.interrupt(&turn_id).await;
+                }
+                if self.session.is_some() {
+                    self.stop_session("provider switched").await;
+                }
+                self.finish_run_inner(
+                    RunOutcome::Interrupted,
+                    Some("provider switched".to_owned()),
+                    false,
+                )
+                .await;
+            }
+        }
+        let result = self
+            .write_switch(selection, runtime_mode, follow_up_mode)
+            .await;
+        self.maybe_start();
+        self.try_settle_after().await;
+        result
     }
 
     /// Apply a bot provider switch deferred while the thread was busy. Returns `true` when a
@@ -2923,7 +3018,7 @@ impl Actor {
             self.deferred_bot_switch = None;
             return false;
         }
-        match self.write_switch(selection.clone()).await {
+        match self.write_switch(selection.clone(), None, None).await {
             Ok(()) => {
                 self.deferred_bot_switch = None;
                 true
@@ -2943,26 +3038,28 @@ impl Actor {
 
     /// Write `provider.switched` (C5-24): the old instance's session ends first, so the next run
     /// starts on the new instance; the handoff stays pending until that run delivers it (H2).
+    /// Consecutive switches before delivery supersede the pending handoff cleanly.
     async fn write_switch(
         &mut self,
         selection: goat2_contracts::ModelSelection,
+        runtime_mode: Option<goat2_contracts::RuntimeMode>,
+        follow_up_mode: Option<goat2_contracts::FollowUpMode>,
     ) -> Result<(), Refusal> {
         let store = self.host.inner.store.clone();
         let card = store
             .card(&self.id)
             .ok_or_else(|| Refusal::new(Reason::ThreadNotFound, "thread not found"))?;
         if card.engine.provider_instance_id == selection.instance_id {
+            if runtime_mode.is_some() || follow_up_mode.is_some() {
+                self.write_durable(vec![LogEvent::ThreadChanged(Box::new(
+                    goat2_contracts::ThreadChanged {
+                        runtime_mode,
+                        follow_up_mode,
+                        ..Default::default()
+                    },
+                ))])?;
+            }
             return Ok(());
-        }
-        if card.kind != ThreadKind::Bot
-            && store
-                .fold(&self.id)
-                .is_some_and(|f| f.pending_handoff.is_some())
-        {
-            return Err(Refusal::new(
-                Reason::HandoffPending,
-                "The last provider switch is still being handed off; try again once it finishes.",
-            ));
         }
         // The store refuses a move with something in flight (C5-24, lane A); a refused append
         // would fence the thread, so the same conditions are answered here first: what ending
@@ -2989,7 +3086,17 @@ impl Actor {
             from_model_selection: card.engine.model_selection.clone(),
             strategy: goat2_contracts::HandoffStrategy::FullThreadSummary,
         };
-        self.write_durable(vec![LogEvent::ProviderSwitched(Box::new(switched))])?;
+        let mut events = vec![LogEvent::ProviderSwitched(Box::new(switched))];
+        if runtime_mode.is_some() || follow_up_mode.is_some() {
+            events.push(LogEvent::ThreadChanged(Box::new(
+                goat2_contracts::ThreadChanged {
+                    runtime_mode,
+                    follow_up_mode,
+                    ..Default::default()
+                },
+            )));
+        }
+        self.write_durable(events)?;
         Ok(())
     }
 
@@ -3500,6 +3607,10 @@ impl Actor {
         let input_ids: Vec<InputId> = batch.iter().map(|q| q.input_id.clone()).collect();
         // Held behind a resend request the person answers: no guard line for them.
         crate::bot::inputs_dropped(&self.host, &run_id, &input_ids);
+        // Clear any live running items so no pending handoff card ever dangles, while preserving
+        // `fold.pending_handoff` so Resend (or a follow-up switch) still delivers the conversation
+        // context on a fresh session (GOAT 1 ProviderHandoffPending.ts:17-27).
+        self.host.running_items_clear(&self.id);
         let written = self.append(vec![
             LogEvent::RunStarted(RunStarted {
                 run_id: run_id.clone(),
@@ -4003,6 +4114,8 @@ impl Actor {
                 }
                 if self.append(events).is_some() {
                     self.portable_delivered = true;
+                } else {
+                    self.host.running_items_clear(&self.id);
                 }
                 self.forget_settled_turn();
                 self.turn_runs.push_back((turn_id.clone(), run_id.clone()));
@@ -4029,7 +4142,9 @@ impl Actor {
                     self.brief_due = Some(engine_ref);
                 }
                 // A start onto a native turn GOAT never owned fails closed: the inputs leave the
-                // queue and are never retried (v1 CodexTurnStartGuard.ts:113-172).
+                // queue and are never retried (v1 CodexTurnStartGuard.ts:113-172). `end_unstarted_run`
+                // clears live running items so no live `Pending` handoff dangles, while `pending_handoff`
+                // remains intact so the next turn still receives the conversation context.
                 let run_id_for_report = run_id.clone();
                 let mut events = delivered(DeliveryOutcome::Refused);
                 events.push(LogEvent::RunFinished(RunFinished {
@@ -4906,6 +5021,7 @@ impl Actor {
             }
         }
         combined.extend(events(self));
+        self.host.running_items_clear(&self.id);
         self.append(combined);
         drop(fenced);
         self.stop_wait_children(run_id);
@@ -4914,6 +5030,15 @@ impl Actor {
 
     /// End the active run: `run.finished`, engine requests closed, checkpoint, child report.
     async fn finish_run(&mut self, outcome: RunOutcome, reason: Option<String>) {
+        self.finish_run_inner(outcome, reason, true).await;
+    }
+
+    async fn finish_run_inner(
+        &mut self,
+        outcome: RunOutcome,
+        reason: Option<String>,
+        start_next: bool,
+    ) {
         if !matches!(self.phase, Phase::Running(_)) {
             return;
         }
@@ -5158,8 +5283,10 @@ impl Actor {
             .await;
         self.apply_deferred_bot_switch().await;
         self.arm_idle();
-        self.maybe_start();
-        self.try_settle_after().await;
+        if start_next {
+            self.maybe_start();
+            self.try_settle_after().await;
+        }
     }
 
     /// A run ended while an end-of-turn settle is armed (v1 ThreadSettlementAfterRun.ts

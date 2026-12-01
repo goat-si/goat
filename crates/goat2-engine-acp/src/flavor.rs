@@ -708,6 +708,20 @@ pub trait AcpFlavor: Send + Sync + 'static {
     fn restart_after_interrupt(&self) -> bool {
         false
     }
+    /// Optional tighter cancel grace window before aborting the local prompt task and terminating
+    /// a wedged process group. Combined with `AcpTimeouts::cancel` via `min`.
+    fn cancel_grace(&self) -> Option<std::time::Duration> {
+        None
+    }
+    /// Bounded retries on transient session-open / stale-process failures (0 by default).
+    fn transient_open_retries(&self) -> usize {
+        0
+    }
+    /// When a `session/prompt` error indicates the user was signed out, return the sign-in
+    /// prompt message so the driver emits `AuthRequired` instead of silently failing.
+    fn is_prompt_auth_error(&self, _error: &PromptError) -> Option<String> {
+        None
+    }
     /// A notification that is not `session/update` (vendor extensions).
     fn ext_notification(&self, _method: &str, _params: &Value) -> Vec<FlavorEvent> {
         Vec::new()
