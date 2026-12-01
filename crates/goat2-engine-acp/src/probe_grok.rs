@@ -352,10 +352,11 @@ pub async fn acp_initialize_only(
     Err("the agent closed stdout before answering initialize".into())
 }
 
-/// v1 `makeGrokAcpRuntime` initialize request: `clientType: extension` (acpSupport.ts:194).
+/// v1 `makeGrokAcpRuntime` initialize request: `clientType: extension` (acpSupport.ts:194), with
+/// the version v1's runtime offered (AcpSessionRuntime.ts:1427).
 fn grok_initialize_params() -> Value {
     json!({
-        "protocolVersion": 1,
+        "protocolVersion": crate::engine::OFFERED_PROTOCOL_VERSION,
         "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false},
         "clientInfo": {"name": "t3-code-provider-probe", "version": "0.0.0"},
         "_meta": {"clientType": "extension"}

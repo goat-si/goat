@@ -3373,3 +3373,14 @@ The palette create-and-add path follows v1 `apps/web/src/components/CommandPalet
 | apps/desktop/src/permissions/MacPermissionHelper.test.ts; MacSettingsWindow.test.ts | apps/desktop/src/permissions/MacPermissionHelper.test.ts; MacSettingsWindow.test.ts | adapted to node:test and injected native boundaries |
 | apps/desktop/src/permissions/systemSettings.ts | apps/desktop/src/ipc/methods/window.ts:330-346 | adapted |
 | apps/web/src/settings/PermissionsPage.tsx; apps/desktop/src/preload.cts | apps/web/src/components/settings/CuaGrantSteps.tsx:119-139, 192-224; apps/desktop/src/ipc/methods/cua.ts:42-64 | adapted (guide actions and trusted IPC) |
+## P2-B: ACP initialize offers protocol v2 (owner decision 2905f881, 2026-12-01)
+
+Sources read from GOAT v1 (`goat-si/goat` `@916b5ccc1b2`, MIT).
+
+| GOAT 2 | GOAT 1 source | Treatment |
+|---|---|---|
+| `crates/goat2-engine-acp/src/engine.rs` (`OFFERED_PROTOCOL_VERSION`, the `initialize` params, the connection builder) | `packages/provider-acp/src/server/AcpSessionRuntime.ts:1427` (`protocolVersion: 2`), `packages/provider-acp/src/server/adapter.ts:499-502,7203` (v2 only when the agent answers 2) | ported: `initialize` offers version 2 again, and the agent's answer (1 or 2, kept in `InitializeInfo::protocol_version`) decides the v2 branches already ported: claude-acp child sessions (`follows_agent_work_state`) and Grok's `thought_level` effort (`grok_model.rs`). Why it was 1: GOAT 2's clean start (3971402e59) built the connection with `Client.v1()` of `agent-client-protocol` 5.6.1, whose v1 guard rewrites an outgoing `initialize` to version 1 (`jsonrpc/protocol_compat.rs:1220-1225`) and refuses a mismatched answer (:1250-1262), and `ProtocolVersion::V2` needs the preview `unstable_protocol_v2` feature. Now the engine uses the crate's raw, version-neutral `Builder::new(Client)` (no guard, no new feature or dependency); all inbound traffic was already taken as untyped JSON. The messages GOAT sends keep v1's shapes, as v1 did after offering 2. Antigravity has no v2 branch (v1 AntigravityInstallationValidate.ts:88-89: it may answer 2 with legacy ACP) |
+| `crates/goat2-engine-acp/src/probe_grok.rs` (`grok_initialize_params`) | `packages/provider-grok/src/server/acpSupport.ts:194` through `AcpSessionRuntime.ts:1427` | ported: the Grok probe's own `initialize` offers 2 as well |
+| `src/bin/acp_mock_agent.rs` (`GOAT_ACP_PROTOCOL_VERSION`) | - | test seam: the mock answers the lower of the offer and the version it speaks (default 1) |
+
+Tests: `tests/grok.rs` `on_acp_v2_effort_is_the_thought_level_option` and `tests/registry_agents.rs` `claude_acp_v2_follows_child_sessions` (both failed before: GOAT offered 1, so the agent answered 1); `claude_acp_v1_keeps_agent_calls_as_tools` and the Grok v1 effort tests keep the agent-answers-1 path.

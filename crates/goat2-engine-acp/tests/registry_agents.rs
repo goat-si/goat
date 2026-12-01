@@ -444,10 +444,9 @@ fn claude_script(dir: &Path) -> PathBuf {
     )
 }
 
-/// v1 adapter.ts:465-468: v1 follows Claude's child sessions only on negotiated ACP v2. GOAT 2's
-/// driver speaks ACP v1 (the `agent-client-protocol` crate refuses a v2 peer), so Claude's Agent
-/// call is an ordinary tool and the claude-agent-acp v2 switch is still set at launch (v1
-/// sessionEnvironmentKey.ts:13-22). The v2 child-session path is covered in `subagents.rs` tests.
+/// v1 adapter.ts:465-468: v1 follows Claude's child sessions only on negotiated ACP v2. An agent
+/// that answers v1 keeps Claude's Agent call an ordinary tool; the claude-agent-acp v2 switch is
+/// still set at launch (v1 sessionEnvironmentKey.ts:13-22).
 #[tokio::test]
 async fn claude_acp_v1_keeps_agent_calls_as_tools() {
     let dir = tempfile::tempdir().unwrap();
@@ -1030,4 +1029,34 @@ async fn leaving_full_access_moves_to_the_widest_allowed_mode() {
             "{second:?}"
         );
     }
+}
+/// v1 adapter.ts:499-502 (followsAgentWorkState): on negotiated ACP v2, Claude's child sessions are
+/// subagents. GOAT offers v2 (AcpSessionRuntime.ts:1427) and claude-agent-acp answers 2 when its
+/// v2 switch is set (sessionEnvironmentKey.ts:13-22).
+#[tokio::test]
+async fn claude_acp_v2_follows_child_sessions() {
+    let dir = tempfile::tempdir().unwrap();
+    let steps = claude_script(dir.path());
+    let log = dir.path().join("log.jsonl");
+    let flavor = RegistryAgentFlavor::new(
+        "claude-acp",
+        command(&[
+            ("GOAT_ACP_SCRIPT", steps.to_str().unwrap()),
+            ("GOAT_ACP_PROTOCOL_VERSION", "2"),
+            ("GOAT_ACP_REQUEST_LOG_PATH", log.to_str().unwrap()),
+        ]),
+        false,
+    );
+    let mut handle = start(flavor, dir.path(), RuntimeMode::FullAccess).await;
+    let (events, outcome) = turn(&mut handle, RuntimeMode::FullAccess).await;
+    assert_eq!(outcome, TurnOutcome::Done);
+    assert!(!subagent_updates(&events).is_empty(), "{events:?}");
+    handle.session.shutdown().await;
+    let init = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .find(|m| m["method"] == "initialize")
+        .unwrap();
+    assert_eq!(init["params"]["protocolVersion"], 2);
 }

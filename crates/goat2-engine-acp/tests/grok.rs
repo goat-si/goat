@@ -895,3 +895,60 @@ async fn a_prompt_completion_for_another_session_does_not_settle_the_turn() {
         }
     );
 }
+/// v1 applyGrokSessionModelSelection (adapter.ts:267-345) on negotiated ACP v2: initialize offers v2
+/// (AcpSessionRuntime.ts:1427), the agent answers 2, and the effort is the session's thought_level
+/// option instead of set_model metadata.
+#[tokio::test]
+async fn on_acp_v2_effort_is_the_thought_level_option() {
+    let session = start_with(
+        &[
+            ("GOAT_ACP_GROK_MODELS", "1"),
+            ("GOAT_ACP_THOUGHT_LEVEL", "1"),
+            ("GOAT_ACP_PROTOCOL_VERSION", "2"),
+        ],
+        RuntimeMode::ApprovalRequired,
+        selection(Some("high")),
+        Duration::ZERO,
+    )
+    .await;
+    session.handle.session.shutdown().await;
+    let log = read_log(&session.log);
+    assert_eq!(
+        logged(&log, "initialize")[0]["params"]["protocolVersion"],
+        2
+    );
+    let writes = logged(&log, "session/set_config_option");
+    assert!(
+        writes
+            .iter()
+            .any(|w| w["params"]["configId"] == "effort" && w["params"]["value"] == "high"),
+        "{writes:?}"
+    );
+    assert!(
+        logged(&log, "session/set_model")
+            .iter()
+            .all(|w| w["params"].get("_meta").is_none())
+    );
+
+    // An agent that answers 1 keeps the v1 path: the effort rides on set_model.
+    let session = start_with(
+        &[
+            ("GOAT_ACP_GROK_MODELS", "1"),
+            ("GOAT_ACP_THOUGHT_LEVEL", "1"),
+        ],
+        RuntimeMode::ApprovalRequired,
+        selection(Some("high")),
+        Duration::ZERO,
+    )
+    .await;
+    session.handle.session.shutdown().await;
+    let log = read_log(&session.log);
+    assert_eq!(
+        logged(&log, "initialize")[0]["params"]["protocolVersion"],
+        2
+    );
+    assert_eq!(
+        logged(&log, "session/set_model")[0]["params"]["_meta"],
+        json!({"reasoningEffort": "high"})
+    );
+}

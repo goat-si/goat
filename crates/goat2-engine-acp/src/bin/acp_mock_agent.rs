@@ -104,6 +104,8 @@
 //! - `GOAT_ACP_SET_CONFIG_BARE=1` (GOAT 2): `session/set_config_option` applies the value and
 //!   answers `{}` without the options, as a switch that landed without the client seeing it.
 //! - `GOAT_ACP_THOUGHT_LEVEL=1`: a `thought_level` option whose levels depend on the current model.
+//! - `GOAT_ACP_PROTOCOL_VERSION=<n>` (GOAT 2): the ACP version the mock speaks (default 1);
+//!   `initialize` answers the lower of it and the client's offer.
 //! - `GOAT_ACP_LATE_MODELS=1`: answer `session/new` without config options, then send them in a
 //!   `config_option_update`.
 //! - `GOAT_ACP_MODES=<json>` (GOAT 2): the reported `availableModes` (`[{"id","name"}]`), the first
@@ -416,8 +418,17 @@ fn handle_request(agent: Arc<Agent>, id: Value, method: String, params: Value) {
             if flag("GOAT_ACP_SESSION_DELETE") {
                 caps["sessionCapabilities"]["delete"] = json!({});
             }
+            // The lower of the client's offer and the version this mock speaks
+            // (`GOAT_ACP_PROTOCOL_VERSION`, default 1), as an ACP agent answers.
+            let offered = params
+                .get("protocolVersion")
+                .and_then(Value::as_u64)
+                .unwrap_or(1);
+            let supported = env("GOAT_ACP_PROTOCOL_VERSION")
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(1);
             let mut result = json!({
-                "protocolVersion": 1,
+                "protocolVersion": offered.min(supported),
                 "agentCapabilities": caps,
                 "agentInfo": {"name": "t3-acp-mock-agent", "version": env("GOAT_ACP_AGENT_VERSION").unwrap_or_else(|| "0.0.0".into())},
                 "authMethods": []

@@ -72,8 +72,8 @@ use crate::wire::{
     str_field, text_field,
 };
 
-type Conn = agent_client_protocol::v1::ConnectionTo<Agent>;
-type ValueResponder = Responder<Value, agent_client_protocol::V1>;
+type Conn = agent_client_protocol::ConnectionTo<Agent>;
+type ValueResponder = Responder<Value>;
 
 /// Finds the saved file of an attachment (the host knows the thread folder; v1
 /// `resolveAttachmentPath`).
@@ -113,6 +113,9 @@ impl Default for AcpTimeouts {
 /// v1 `ACP_DEFERRED_FINALIZE_DEBOUNCE` (deferredBackground.ts:45-47): Grok summaries can trail
 /// hydrated tools by over two seconds.
 pub const DEFERRED_FINALIZE_DEBOUNCE: Duration = Duration::from_millis(3000);
+
+/// The ACP version `initialize` offers (v1 AcpSessionRuntime.ts:1427).
+pub const OFFERED_PROTOCOL_VERSION: u16 = 2;
 
 /// Starts ACP agent processes for one flavor.
 #[derive(Clone)]
@@ -3674,8 +3677,9 @@ impl AcpEngineFactory {
         *shared.shutdown_tx.lock().expect("shutdown") = Some(shutdown_tx);
         let notif_shared = Arc::downgrade(&shared);
         let req_shared = Arc::downgrade(&shared);
-        let builder = Client
-            .v1()
+        // Raw builder (no version guard): GOAT offers ACP v2 as GOAT 1 did and speaks whichever
+        // version the agent answers; a `.v1()` connection rewrites `initialize` to version 1.
+        let builder = agent_client_protocol::Builder::new(Client)
             .name("goat")
             .on_receive_notification(
                 async move |message: UntypedMessage, _cx| {
@@ -3804,7 +3808,12 @@ impl AcpEngineFactory {
                 request = request.meta(meta);
             }
             request = request.client_capabilities(client_caps);
-            json_or_null(&request)
+            let mut params = json_or_null(&request);
+            // v1 AcpSessionRuntime.ts:1427 offers ACP v2; the agent answers the version it speaks
+            // (1 or 2) and [InitializeInfo::protocol_version] keeps that answer. The crate's
+            // `ProtocolVersion::V2` needs its preview feature, so the number is written here.
+            params["protocolVersion"] = json!(OFFERED_PROTOCOL_VERSION);
+            params
         };
         // v1 clientCapabilitiesMeta (adapter.ts:1018): agent-specific opt-ins (Devin, Copilot).
         if let Some(meta) = flavor.client_capabilities_meta()
