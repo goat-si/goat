@@ -17,6 +17,7 @@ import { addedProviders, providerState, title, titleParts, iconOf } from "./view
 import type { ServerProviderEntry, ServerProviderModel } from "./wire.ts";
 import { FAINT, FONT, INK, LINE, Logo, MUTED, text } from "./ui.tsx";
 import { lockedProviderReason, matchesProviderLock, type ProviderLock } from "./lock.ts";
+import { isImeComposingEvent } from "../ui-state/ime.ts";
 
 export interface Selection { instanceId: string; model: string; options?: Array<{ id: string; value: string | boolean }> | null }
 
@@ -135,7 +136,7 @@ const needsYou = (e: ServerProviderEntry | undefined) => {
 
 /** v1 ProviderInstanceIcon statusDot: 8px, top-left, ringed in the surface colour behind it; red as Needs repair (#D83A3A). */
 function StatusDot({ ring }: { ring: string }) {
-  return <span data-status-dot="" aria-hidden="true" style={{ backgroundColor: "#D83A3A", borderRadius: 99, boxShadow: `${ring} 0px 0px 0px 2px`, height: 8, left: -2, position: "absolute", top: -2, width: 8 }} />;
+  return <span data-status-dot="" aria-hidden="true" style={{ backgroundColor: "var(--goat2-danger, #D83A3A)", borderRadius: 99, boxShadow: `${ring} 0px 0px 0px 2px`, height: 8, left: -2, position: "absolute", top: -2, width: 8 }} />;
 }
 
 /** Speed glyphs (proposal image): a bolt for Fast, a bolt with speed lines for Ultrafast. */
@@ -181,7 +182,7 @@ export function ModelChip({ selection, onChange, label, disabled, error, applyin
   useEffect(() => {
     if (!open) return;
     const close = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) setOpen(false); };
-    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
+    const esc = (e: KeyboardEvent) => { if (isImeComposingEvent(e)) return; if (e.key === "Escape") setOpen(false); };
     document.addEventListener("mousedown", close);
     document.addEventListener("keydown", esc);
     return () => { document.removeEventListener("mousedown", close); document.removeEventListener("keydown", esc); };
@@ -227,7 +228,7 @@ export function ModelChip({ selection, onChange, label, disabled, error, applyin
         </span>
       </button>
       {applying ? <span role="status" style={{ ...text(12, FAINT), whiteSpace: "nowrap" }}>Applying model…</span> : null}
-      {error ? <span role="alert" title={error} style={{ ...text(12, "#D83A3A"), maxWidth: 224, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{error}</span> : null}
+      {error ? <span role="alert" title={error} style={{ ...text(12, "var(--goat2-danger, #D83A3A)"), maxWidth: 224, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{error}</span> : null}
       {open && onChange ? (
         <div style={{ position: "absolute", zIndex: 30, ...place }}>
           <ModelPicker entries={entries} selection={selection} width={406} onPick={onChange} onClose={() => setOpen(false)} locked={locked} />
@@ -269,7 +270,7 @@ function EffortColumn({ selection, model, onPick }: { selection: Selection; mode
                 left: "50%", position: "absolute", transform: "translate(-50%, 50%)", width: 4 }} />
             ))}
             <SliderPrimitive.Thumb getAriaLabel={() => "Effort"} getAriaValueText={(_f, value) => steps[value]?.label ?? ""}
-              style={{ backgroundColor: "var(--goat2-effort-thumb, #FFFFFF)", borderRadius: 99, boxShadow: "#0000001A 0px 4px 6px -1px, #0000001A 0px 2px 4px -2px, #00000014 0px 0px 0px 1px", height: EFFORT, width: EFFORT }} />
+              style={{ backgroundColor: "var(--goat2-effort-thumb, #FFFFFF)", borderRadius: 99, boxShadow: "var(--goat2-shadow-effort-thumb)", height: EFFORT, width: EFFORT }} />
           </SliderPrimitive.Track>
         </SliderPrimitive.Control>
       </SliderPrimitive.Root>
@@ -357,7 +358,7 @@ function TraitSwitch({ on, label, onChange }: { on: boolean; label: string; onCh
     <button type="button" role="switch" aria-checked={on} aria-label={label} onClick={() => onChange(!on)}
       style={{ all: "unset", alignItems: "center", backgroundColor: on ? INK : "var(--goat2-toggle-off, #DFDFDF)", borderRadius: 99, boxSizing: "border-box", cursor: "pointer",
         display: "inline-flex", flexShrink: 0, height: 16, padding: 2, transition: "background-color 200ms", width: 26 }}>
-      <span aria-hidden="true" style={{ backgroundColor: "var(--goat2-primary-ink, #FFFFFF)", borderRadius: 99, boxShadow: "#0000000D 0px 1px 2px", display: "block", height: 12,
+      <span aria-hidden="true" style={{ backgroundColor: "var(--goat2-primary-ink, #FFFFFF)", borderRadius: 99, boxShadow: "var(--goat2-shadow-switch-thumb)", display: "block", height: 12,
         transform: on ? "translateX(10px)" : "none", transition: "transform 150ms", width: 12 }} />
     </button>
   );
@@ -430,6 +431,7 @@ export function ModelPicker({ entries, selection, width, onPick, onClose, locked
   };
   // Arrow keys move through every pickable row of the whole list (from the search field too).
   const onKeyDown = (e: React.KeyboardEvent) => {
+    if (isImeComposingEvent(e)) return;
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
     const buttons = [...(scroller.current?.querySelectorAll<HTMLButtonElement>("button[data-model-row]:not(:disabled)") ?? [])];
     if (buttons.length === 0) return;
@@ -566,7 +568,7 @@ function NeedsYouPanel({ entry, need, onDone }: { entry: ServerProviderEntry; ne
             <span style={text(12, INK, 500)}>Open Providers</span>
           </button>
         </div>
-        {failure ? <div role="alert" style={text(12, "#D83A3A")}>{failure}</div> : null}
+        {failure ? <div role="alert" style={text(12, "var(--goat2-danger, #D83A3A)")}>{failure}</div> : null}
       </div>
       <div style={{ backgroundColor: LINE, flexShrink: 0, height: 1, marginBottom: 4, marginInline: 10, marginTop: 2 }} />
     </>

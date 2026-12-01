@@ -49,11 +49,14 @@
   --goat2-effort-dot-idle: #5D5D5D80;
   --goat2-effort-thumb: #FFFFFF;
   --goat2-banner-info-bg: #F4F7FE;
+  --goat2-danger: #D83A3A;
   --goat2-danger-border: #F2C9C9;
   --goat2-ring-track: #DCDCE0;
   --goat2-shadow-popover: #0000001A 0px 12px 32px;
   --goat2-shadow-dialog: #00000029 0px 24px 64px, #0000000A 0px 0px 0px 1px;
   --goat2-shadow-pill: #0000001F 0px 1px 2px;
+  --goat2-shadow-effort-thumb: #0000001A 0px 4px 6px -1px, #0000001A 0px 2px 4px -2px, #00000014 0px 0px 0px 1px;
+  --goat2-shadow-switch-thumb: #0000000D 0px 1px 2px;
   --goat2-analysis-header: #FAFBFCF2;
   --goat2-analysis-rule: #E6EBEF;
   --goat2-analysis-dotted: #C9D3DA;
