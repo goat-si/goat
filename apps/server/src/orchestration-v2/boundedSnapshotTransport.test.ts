@@ -89,9 +89,23 @@ const management = Layer.unwrap(
       getThreadSnapshot: (id) => projections.getThreadSnapshot(id).pipe(Effect.orDie),
       getThreadSnapshotWindow: (id, options) =>
         projections.getThreadSnapshotWindow(id, options).pipe(Effect.orDie),
-      getThreadHistoryPage: (id, cursor, throughEntryId, conversationOnly, workMode) =>
+      getThreadHistoryPage: (
+        id,
+        cursor,
+        throughEntryId,
+        conversationOnly,
+        workMode,
+        compactWindow,
+      ) =>
         projections
-          .getThreadHistoryPage(id, cursor, throughEntryId, conversationOnly, workMode)
+          .getThreadHistoryPage(
+            id,
+            cursor,
+            throughEntryId,
+            conversationOnly,
+            workMode,
+            compactWindow,
+          )
           .pipe(Effect.orDie),
       streamStoredEventsFrom: (input) =>
         input?.threadId === BODIES ? Stream.fromIterable(bodiesLiveTail()) : Stream.empty,
@@ -771,6 +785,58 @@ it.layer(TestLayer)("compact bounded snapshot transport", (it) => {
               { ...progress, prompt: "", promptOmitted: true, result: null, resultOmitted: true },
             ]);
           }
+        }),
+    );
+
+    it.effect(
+      "HTTP + WS: compactWindow bounds mobile tail snapshots to fewer turns while preserving older cursor paging",
+      () =>
+        Effect.gen(function* () {
+          const base = `/api/orchestration/threads/${encodeURIComponent(LONG)}/bounded`;
+          let compactCount = 0;
+          yield* withHttp(async (get) => {
+            const fullBounded = decodeBounded(
+              await (await get(`${base}?compactTurnItems=1&dedupeBodies=1`)).text(),
+            );
+            const compactBounded = decodeBounded(
+              await (await get(`${base}?compactTurnItems=1&dedupeBodies=1&compactWindow=1`)).text(),
+            );
+            assert.isTrue(compactBounded.hasMoreHistory);
+            assert.isNotNull(compactBounded.historyCursor);
+            assert.isBelow(
+              compactBounded.projection.visibleTurnItems.length,
+              fullBounded.projection.visibleTurnItems.length,
+            );
+            compactCount = compactBounded.projection.visibleTurnItems.length;
+
+            const historyPage = decodeHistoryPage(
+              await (
+                await get(
+                  `/api/orchestration/threads/${encodeURIComponent(LONG)}/history?cursor=${encodeURIComponent(compactBounded.historyCursor!)}&compactWindow=1`,
+                )
+              ).text(),
+            );
+            assert.isAbove(historyPage.items.length, 0);
+          });
+
+          const wsItems = yield* subscribeOrchestrationV2Thread({
+            threadId: LONG,
+            acceptBoundedSnapshot: true,
+            acceptCompactWindow: true,
+            acceptCompactTurnItems: true,
+            acceptDedupedBodies: true,
+          }).pipe(
+            Effect.flatMap(Stream.runCollect),
+            Effect.map((items) =>
+              Array.from(items, (item) =>
+                decodeStreamItem(JSON.parse(JSON.stringify(encodeStreamItem(item)))),
+              ),
+            ),
+          );
+          const wsCompact = wsItems[0];
+          if (wsCompact?.kind !== "snapshot") throw new Error("No WS snapshot");
+          assert.isTrue(wsCompact.hasMoreHistory);
+          assert.strictEqual(wsCompact.projection.visibleTurnItems.length, compactCount);
         }),
     );
   });

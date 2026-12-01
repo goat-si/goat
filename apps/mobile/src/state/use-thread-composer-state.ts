@@ -27,7 +27,7 @@ import {
   deriveLatestThreadRun,
   deriveRunlessWorkStartedAt,
   deriveThreadActivityRun,
-  deriveThreadRuntime,
+  deriveThreadStructureRuntime,
   threadRuntimeHasInterruptibleRun,
 } from "@goat/client-runtime/state/thread-execution";
 import {
@@ -224,7 +224,7 @@ export function useThreadComposerState() {
   const selectedThreadAttempts = selectedThreadProjection?.projection.attempts;
   const selectedThreadNodes = selectedThreadProjection?.projection.nodes;
   const selectedThreadSequence = useAtomValue(
-    selectedThreadDetailRef === null
+    selectedThreadDetailRef === null || acknowledgedMessages.length === 0
       ? EMPTY_THREAD_SEQUENCE_ATOM
       : environmentThreadDetails.sequenceAtom(selectedThreadDetailRef),
   );
@@ -329,7 +329,7 @@ export function useThreadComposerState() {
     projection: selectedThreadProjection?.projection,
   });
   const selectedThreadRuntime = selectedThreadProjection
-    ? deriveThreadRuntime(selectedThreadProjection.projection, serverConfig?.providers)
+    ? deriveThreadStructureRuntime(selectedThreadProjection.projection, serverConfig?.providers)
     : (selectedThreadShell?.runtime ?? null);
   const selectedThreadActivityRun = selectedThreadProjection
     ? deriveThreadActivityRun(selectedThreadProjection.projection, serverConfig?.providers)

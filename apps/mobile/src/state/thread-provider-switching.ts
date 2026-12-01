@@ -1,4 +1,4 @@
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
+import type { EnvironmentThreadShell, ThreadStructure } from "@goat/client-runtime/state/shell";
 import { threadSupportsProviderHandoff } from "@goat/client-runtime/state/thread-workflows";
 import type { OrchestrationV2ThreadProjection } from "@goat/contracts";
 
@@ -16,7 +16,7 @@ function threadShellHasStarted(thread: ThreadStartMarkers | null | undefined): b
 
 export function threadAllowsProviderSwitch(input: {
   readonly thread: ThreadStartMarkers | null | undefined;
-  readonly projection: OrchestrationV2ThreadProjection | null | undefined;
+  readonly projection: OrchestrationV2ThreadProjection | ThreadStructure | null | undefined;
 }): boolean {
   return input.projection != null
     ? threadSupportsProviderHandoff(input.projection)

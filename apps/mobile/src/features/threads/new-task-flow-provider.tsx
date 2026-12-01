@@ -21,7 +21,7 @@ import { threadContextsOutsideEnvironment } from "@goat/shared/composerContextRe
 import { useThreadContextHosts } from "../../lib/useThreadContextHosts";
 import * as Arr from "effect/Array";
 import { pipe } from "effect/Function";
-import { useProjects, useServerConfigs, useThreadShells } from "../../state/entities";
+import { useProjects, useQuietThreadShells, useServerConfigs } from "../../state/entities";
 import type { TurnCommandMetadata } from "../../lib/commandMetadata";
 import type { DraftComposerAttachment } from "../../lib/composerImages";
 import {
@@ -121,7 +121,7 @@ export function NewTaskFlowProvider(
   }>,
 ) {
   const projects = useProjects();
-  const threads = useThreadShells();
+  const threads = useQuietThreadShells();
   const { savedConnectionsById } = useSavedRemoteConnections();
   const groupingSettings = useMobileProjectGroupingSettings();
   const { enabled: legacyPlanModeEnabled, loaded: planModePreferenceLoaded } =

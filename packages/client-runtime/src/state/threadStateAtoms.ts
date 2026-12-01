@@ -22,18 +22,35 @@ const environmentRemovals = (environmentId: EnvironmentIdType) =>
     ),
   );
 
+export interface ThreadStateOptions {
+  readonly compactWindow?: boolean;
+}
+
+export function boundedSubscribeOptions(acceptBoundedSnapshot: boolean, compactWindow: boolean) {
+  return acceptBoundedSnapshot
+    ? {
+        acceptBoundedSnapshot: true as const,
+        ...(compactWindow ? { acceptCompactWindow: true as const } : {}),
+        acceptDeferredWork: true as const,
+        acceptCompactTurnItems: true as const,
+        acceptCompactIds: true as const,
+      }
+    : {};
+}
+
 export function threadStateChanges(
   makeEnvironmentThreadState: typeof import("./threads.ts").makeEnvironmentThreadState,
   environmentId: EnvironmentIdType,
   threadId: ThreadIdType,
   resumeCache?: ThreadResumeCache,
   onThreadDeleted?: (environmentId: EnvironmentIdType, threadId: ThreadIdType) => void,
+  options?: ThreadStateOptions,
 ) {
   return Stream.merge(
     followStreamInEnvironment(
       environmentId,
       Stream.unwrap(
-        makeEnvironmentThreadState(threadId, resumeCache, onThreadDeleted).pipe(
+        makeEnvironmentThreadState(threadId, resumeCache, onThreadDeleted, options).pipe(
           Effect.map(SubscriptionRef.changes),
         ),
       ),

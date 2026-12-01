@@ -1,6 +1,7 @@
 import { useWorkspaceSidebarHeaderItem } from "../layout/useWorkspaceSidebarHeaderItem";
 import { StackActions, useNavigation } from "@react-navigation/native";
 import { useMemo } from "react";
+import { Platform } from "react-native";
 import { threadHeaderAppearance } from "./thread-header-appearance";
 import { isDuoDevice } from "../../lib/device-type";
 import type { AppNativeStackNavigationOptions } from "../../native/StackHeader";
@@ -113,7 +114,7 @@ export function useThreadHeaderOptions(props: {
     unstable_headerRightItems: () =>
       usesDuoHeader || layout.usesSplitView ? threadCenterHeaderItems : compactRightHeaderItems,
     unstable_headerToolbarItems: () => [],
-    unstable_headerSubtitle: props.usesNativeHeaderGlass ? props.subtitle : undefined,
+    unstable_headerSubtitle: Platform.OS === "ios" ? props.subtitle || undefined : undefined,
     contentStyle: undefined,
   };
   const { environmentId, threadId, gitStatus } = props.gitControls;

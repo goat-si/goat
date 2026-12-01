@@ -260,6 +260,7 @@ import {
   isThreadReplayRawPayloadSafe,
   THREAD_RESUME_MAX_REPLAY_EVENTS,
   threadReplayEncodedBytes,
+  threadSnapshotWindowOptions,
 } from "./orchestration-v2/ThreadStream.ts";
 import { userFacingDispatchErrorMessage } from "./orchestration-v2/UserFacingErrors.ts";
 import { withLegacyThreadVisits } from "./orchestration-v2/ThreadVisitWire.ts";
@@ -271,7 +272,6 @@ import {
 } from "./orchestration-v2/WireProjection.ts";
 import {
   buildBoundedThreadProjection,
-  THREAD_HISTORY_PAGE_POLICY,
   THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
 } from "./orchestration-v2/threadHistoryPaging.ts";
 import { readWorkflowScript } from "./orchestration-v2/workflowScriptQuery.ts";
@@ -466,6 +466,7 @@ const subscribeThreadDurable = Effect.fn("ws.orchestrationV2.subscribeThreadDura
     readonly afterSequence?: number;
     readonly requestCompletionMarker?: boolean;
     readonly acceptBoundedSnapshot?: boolean;
+    readonly acceptCompactWindow?: boolean;
     readonly acceptDeferredWork?: boolean;
     readonly acceptCompactTurnItems?: boolean;
     readonly acceptDedupedBodies?: boolean;
@@ -530,11 +531,10 @@ const subscribeThreadDurable = Effect.fn("ws.orchestrationV2.subscribeThreadDura
       const useBoundedSnapshot = shouldUseBoundedThreadSnapshot(input);
       const snapshot = yield* (
         useBoundedSnapshot
-          ? threadManagement.getThreadSnapshotWindow(input.threadId, {
-              rowLimit: THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
-              deferWork: input.acceptDeferredWork === true,
-              userTurnLimit: THREAD_HISTORY_PAGE_POLICY.maxUserTurns,
-            })
+          ? threadManagement.getThreadSnapshotWindow(
+              input.threadId,
+              threadSnapshotWindowOptions(input),
+            )
           : threadManagement.getThreadSnapshot(input.threadId)
       ).pipe(
         Effect.mapError(
@@ -553,6 +553,7 @@ const subscribeThreadDurable = Effect.fn("ws.orchestrationV2.subscribeThreadDura
             compactTurnItems: input.acceptCompactTurnItems === true,
             dedupeBodies,
             compactIds: input.acceptCompactIds === true,
+            compactWindow: input.acceptCompactWindow === true,
           })
         : (() => {
             const projection = projectThreadProjectionForWire(snapshot.projection);
