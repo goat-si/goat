@@ -244,6 +244,65 @@ export function createThreadOutboxManager(options: ThreadOutboxManagerOptions) {
       return true;
     });
 
+  /** Atomically moves queued messages for a temporary local threadId onto a host-assigned threadId. */
+  const rekeyThread = (input: {
+    readonly environmentId: EnvironmentId;
+    readonly fromThreadId: ThreadId;
+    readonly toThreadId: ThreadId;
+    readonly excludeMessageId?: MessageId;
+  }): Promise<number> => {
+    if (input.fromThreadId === input.toThreadId) return Promise.resolve(0);
+    return serialize(async () => {
+      const targets = currentMessages().filter(
+        (candidate) =>
+          candidate.environmentId === input.environmentId &&
+          candidate.threadId === input.fromThreadId &&
+          candidate.messageId !== input.excludeMessageId,
+      );
+      if (targets.length === 0) return 0;
+      const replacements = new Map<QueuedThreadMessage, QueuedThreadMessage>();
+      for (const candidate of targets) {
+        const updated: QueuedThreadMessage = { ...candidate, threadId: input.toThreadId };
+        const revision = revisions.get(candidate.messageId) ?? 0;
+        try {
+          await options.storage.write(updated);
+        } catch (cause) {
+          warn(
+            "[thread-outbox] failed to rekey queued message",
+            new ThreadOutboxManagerError({
+              operation: "update",
+              environmentId: updated.environmentId,
+              threadId: updated.threadId,
+              messageId: updated.messageId,
+              cause,
+            }),
+          );
+          continue;
+        }
+        if (
+          (revisions.get(candidate.messageId) ?? 0) !== revision ||
+          !currentMessages().includes(candidate)
+        ) {
+          const winner = currentMessages().find(
+            (existing) => existing.messageId === candidate.messageId,
+          );
+          if (winner !== undefined) {
+            try {
+              await options.storage.write(winner);
+            } catch {}
+          }
+          continue;
+        }
+        bumpRevision(candidate.messageId);
+        replacements.set(candidate, updated);
+      }
+      if (replacements.size > 0) {
+        setMessages(currentMessages().map((candidate) => replacements.get(candidate) ?? candidate));
+      }
+      return replacements.size;
+    });
+  };
+
   // Check live ownership too; editor locks can change without message revision updates.
   const remove = (
     message: QueuedThreadMessage,
@@ -436,6 +495,7 @@ export function createThreadOutboxManager(options: ThreadOutboxManagerOptions) {
     revisionOf: (messageId: MessageId): number => revisions.get(messageId) ?? 0,
     update,
     modify,
+    rekeyThread,
     remove,
     clearEnvironment,
   };

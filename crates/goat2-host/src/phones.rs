@@ -216,8 +216,13 @@ fn rfc3339_ms(ms: u64) -> String {
 pub struct Phones {
     store: Store,
     list: Mutex<Vec<StoredPhone>>,
+    /// Active phone router WebSocket connection count per phone id (always locked after `list`).
+    connected: Mutex<BTreeMap<String, usize>>,
     last_gen: Mutex<u64>,
     feed: watch::Sender<Vec<PhoneRow>>,
+    /// Incremented whenever the listed `(id, noise_pub)` set changes (removal or replacement),
+    /// so open phone streams immediately notice revocation without waking on connect/disconnect.
+    list_rev: watch::Sender<u64>,
     registration: Mutex<Option<Arc<Registration>>>,
     /// One list change (memory, node, disk) at a time.
     change: tokio::sync::Mutex<()>,
@@ -231,7 +236,20 @@ pub struct Phones {
     rejoin: tokio::sync::Notify,
 }
 
-fn rows(list: &[StoredPhone]) -> Vec<PhoneRow> {
+/// RAII guard for one open phone WebSocket stream: marks the phone connected and updates
+/// `last_seen_at` on creation, and decrements the count and refreshes `last_seen_at` on drop.
+pub struct PhoneConnectionGuard {
+    phones: Arc<Phones>,
+    phone_id: String,
+}
+
+impl Drop for PhoneConnectionGuard {
+    fn drop(&mut self) {
+        self.phones.disconnect(&self.phone_id);
+    }
+}
+
+fn rows(list: &[StoredPhone], connected: &BTreeMap<String, usize>) -> Vec<PhoneRow> {
     let mut rows: Vec<PhoneRow> = list
         .iter()
         .map(|p| PhoneRow {
@@ -240,8 +258,7 @@ fn rows(list: &[StoredPhone]) -> Vec<PhoneRow> {
             platform: p.platform.clone(),
             paired_at: p.paired_at.clone(),
             last_seen_at: p.last_seen_at.clone(),
-            // slice 4 (the phone router) knows which phones have a stream open
-            connected: false,
+            connected: connected.get(&p.id).copied().unwrap_or(0) > 0,
         })
         .collect();
     rows.sort_by(|a, b| a.id.cmp(&b.id));
@@ -326,12 +343,16 @@ impl Phones {
     }
 
     fn with(store: Store, list: Vec<StoredPhone>, last_gen: u64) -> Self {
-        let (feed, _) = watch::channel(rows(&list));
+        let connected = BTreeMap::new();
+        let (feed, _) = watch::channel(rows(&list, &connected));
+        let (list_rev, _) = watch::channel(0u64);
         Self {
             store,
             list: Mutex::new(list),
+            connected: Mutex::new(connected),
             last_gen: Mutex::new(last_gen),
             feed,
+            list_rev,
             registration: Mutex::new(None),
             change: tokio::sync::Mutex::new(()),
             node: Mutex::new(None),
@@ -352,8 +373,60 @@ impl Phones {
         self.feed.subscribe()
     }
 
+    /// Fires whenever the listed `(id, noise_pub)` set changes (removal or replacement), so open
+    /// phone router streams can terminate immediately when their phone is revoked.
+    pub fn watch_membership(&self) -> watch::Receiver<u64> {
+        self.list_rev.subscribe()
+    }
+
+    /// Marks one open stream for a listed `(id, noise_pub)` phone, recording `last_seen_at` and
+    /// returning a RAII guard that updates `connected` and `last_seen_at` on drop. Returns `None`
+    /// if the phone is not currently listed.
+    pub fn connect(self: &Arc<Self>, id: &str, noise_pub: &str) -> Option<PhoneConnectionGuard> {
+        let snapshot = {
+            let mut list = self.list.lock().unwrap_or_else(|p| p.into_inner());
+            let phone = list
+                .iter_mut()
+                .find(|p| p.id == id && p.noise_pub == noise_pub)?;
+            phone.last_seen_at = Some(rfc3339_ms(now_ms()));
+            let mut connected = self.connected.lock().unwrap_or_else(|p| p.into_inner());
+            *connected.entry(id.to_owned()).or_insert(0) += 1;
+            rows(&list, &connected)
+        };
+        self.feed.send_replace(snapshot);
+        Some(PhoneConnectionGuard {
+            phones: self.clone(),
+            phone_id: id.to_owned(),
+        })
+    }
+
+    fn disconnect(&self, id: &str) {
+        let snapshot = {
+            let mut list = self.list.lock().unwrap_or_else(|p| p.into_inner());
+            let mut connected = self.connected.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(count) = connected.get_mut(id) {
+                if *count <= 1 {
+                    connected.remove(id);
+                } else {
+                    *count -= 1;
+                }
+            }
+            if let Some(phone) = list.iter_mut().find(|p| p.id == id) {
+                phone.last_seen_at = Some(rfc3339_ms(now_ms()));
+                Some(rows(&list, &connected))
+            } else {
+                None
+            }
+        };
+        if let Some(snapshot) = snapshot {
+            self.feed.send_replace(snapshot);
+        }
+    }
+
     pub fn rows(&self) -> Vec<PhoneRow> {
-        rows(&self.list.lock().unwrap_or_else(|p| p.into_inner()))
+        let list = self.list.lock().unwrap_or_else(|p| p.into_inner());
+        let connected = self.connected.lock().unwrap_or_else(|p| p.into_inner());
+        rows(&list, &connected)
     }
 
     /// The next gen: above every gen sent before and never below the time in milliseconds; kept on disk.
@@ -494,6 +567,7 @@ impl Phones {
                 Ok(())
             };
         }
+        self.list_rev.send_modify(|n| *n = n.wrapping_add(1));
         self.feed.send_replace(self.rows());
         let at_node = self.send().await;
         let saved = self.save().map_err(|e| {
@@ -815,6 +889,7 @@ impl Phones {
             }
             return Err(AnswerError::NotSaved);
         }
+        self.list_rev.send_modify(|n| *n = n.wrapping_add(1));
         self.feed.send_replace(self.rows());
         if !self.send().await {
             self.resend_later();

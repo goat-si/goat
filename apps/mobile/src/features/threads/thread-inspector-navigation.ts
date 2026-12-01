@@ -3,7 +3,7 @@ import { scopedThreadKey } from "../../lib/scopedEntities";
 import { StackActions, useNavigation } from "@react-navigation/native";
 import { createContext, use } from "react";
 
-import { useAdaptiveWorkspaceLayout } from "../layout/AdaptiveWorkspaceLayout";
+import { useAdaptiveWorkspaceLayout } from "../layout/adaptive-workspace-context";
 
 export type ThreadInspectorTarget = {
   readonly type: "thread" | "device";

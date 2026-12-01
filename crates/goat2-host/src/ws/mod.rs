@@ -1,6 +1,7 @@
 //! Authenticated WebSocket subscriptions for the UI.
 
 pub mod peer;
+pub mod phone;
 #[cfg(test)]
 pub(crate) mod test_ping;
 use std::{
@@ -198,6 +199,15 @@ fn router_paused(
         pause,
     })
 }
+fn phone_app(host: Arc<dyn WsHost>, options: WsOptions, inbox_wires: Arc<InboxWires>) -> App {
+    App {
+        host,
+        options,
+        inbox_wires,
+        pause: None,
+    }
+}
+
 async fn upgrade(
     State(app): State<App>,
     Query(auth): Query<Auth>,
@@ -219,7 +229,7 @@ async fn upgrade(
     }
     ws.max_message_size(goat2_contracts::limits::WS_MAX_CLIENT_MESSAGE_BYTES)
         .max_frame_size(goat2_contracts::limits::WS_MAX_CLIENT_MESSAGE_BYTES)
-        .on_upgrade(move |socket| connection(socket, app))
+        .on_upgrade(move |socket| connection(socket, app, None))
 }
 /// A connection's outgoing queue, counted in bytes. The connection's own sender (command
 /// results, errors, pings) never drops a frame; a subscription's sender ([Tx::for_subscription])
@@ -657,7 +667,7 @@ impl Drop for UiConnGuard {
     }
 }
 
-async fn connection(socket: WebSocket, app: App) {
+async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneSession>) {
     let conn_id = NEXT_UI_CONN_ID.fetch_add(1, Ordering::Relaxed);
     let conn_alive = Arc::new(AtomicBool::new(true));
     let _ui_conn_guard = UiConnGuard {
@@ -710,7 +720,14 @@ async fn connection(socket: WebSocket, app: App) {
                         let value: Value = match serde_json::from_str(&text) { Ok(v) => v, Err(e) => { error(&tx,None,None,"bad_frame",bad_frame_message(None,Some(&e))); continue; } };
                         // The relay attach carries a secret: answered here from the raw frame (credential
                         // first, then version), never through the command path or its cache.
-                        if value.get("type").and_then(Value::as_str) == Some("desktop_screen_attach") { relay_attach(&app, &tx, &value, &mut relay_seq); continue; }
+                        if value.get("type").and_then(Value::as_str) == Some("desktop_screen_attach") {
+                            if phone.is_some() {
+                                phone::deny_raw_frame(&tx, &value);
+                            } else {
+                                relay_attach(&app, &tx, &value, &mut relay_seq);
+                            }
+                            continue;
+                        }
                         let req_id = value.get("reqId").and_then(Value::as_str).map(str::to_owned);
                         let frame: ClientFrame = match serde_json::from_value(value.clone()) { Ok(f) => f, Err(_) => {
                             if let Some(req_id) = overlong_worktree_path(&value) {
@@ -720,6 +737,11 @@ async fn connection(socket: WebSocket, app: App) {
                             }
                             continue;
                         } };
+                        if phone.is_some() && !phone::phone_frame_allowed(&frame) {
+                            let sub_id = value.get("subId").and_then(Value::as_str).map(str::to_owned);
+                            phone::deny_frame(&tx, &frame, req_id, sub_id);
+                            continue;
+                        }
                         // Terminal frames (lane P3-T) and workspace frames (lane P3-F) are served by their
                         // modules, outside the command lock.
                         let frame = { let mut spawn_sub = |sub_id: String, handle: JoinHandle<()>, live: Option<Arc<AtomicBool>>| { subs.insert(sub_id,Sub::new(handle,None,live)); };
@@ -1054,6 +1076,13 @@ async fn connection(socket: WebSocket, app: App) {
             // An ended subscription's terminal output or workspace frame is not written ([Sub]).
             Some((value, live)) = terminal_rx.recv(), if !held => { if !retired(&live) && sink.send(Message::Text(within_frame_cap(value.to_string()).into())).await.is_err() { break; } }
             Some((value, live)) = terminal_ctrl_rx.recv(), if !held => { if !retired(&live) && sink.send(Message::Text(within_frame_cap(value.to_string()).into())).await.is_err() { break; } }
+            () = async {
+                if let Some(p) = phone.as_mut() {
+                    p.wait_closed().await;
+                }
+            }, if phone.is_some() => {
+                break;
+            }
             _ = timer.tick() => {
                 let silence=last_seen.elapsed().saturating_sub(Duration::from_millis(app.host.stalled_ms_since(last_seen)));
                 if silence >= app.options.ping_interval.saturating_mul(3) { break; }
@@ -1065,6 +1094,9 @@ async fn connection(socket: WebSocket, app: App) {
     drop(subs);
     if let (Some(seq), Some(relay)) = (relay_seq, app.host.screen_relay()) {
         relay.detach(seq);
+    }
+    if phone.is_some() {
+        let _ = tokio::time::timeout(Duration::from_secs(1), sink.close()).await;
     }
 }
 

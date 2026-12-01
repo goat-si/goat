@@ -484,3 +484,55 @@ async fn the_phone_store_is_owner_only() {
     assert!(!tmp.exists());
     assert_eq!(Phones::load(dir.path()).rows().len(), 1, "saved");
 }
+
+#[tokio::test]
+async fn connect_guard_tracks_connected_count_and_last_seen_at_and_membership_fires_on_remove() {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path(), &[phone(A, KEY_A), phone(B, KEY_B)]);
+    let phones = Arc::new(Phones::load(dir.path()));
+    let mut feed = phones.subscribe();
+    let mut membership = phones.watch_membership();
+
+    assert!(phones.connect(A, KEY_B).is_none(), "mismatched noise_pub");
+    assert!(
+        phones
+            .connect("cccccccccccccccccccccccccc", KEY_A)
+            .is_none(),
+        "unknown id"
+    );
+
+    let g1 = phones.connect(A, KEY_A).expect("listed phone connects");
+    feed.changed().await.unwrap();
+    let row_a = phones
+        .rows()
+        .into_iter()
+        .find(|r| r.id == A)
+        .expect("row A");
+    assert!(row_a.connected);
+    assert!(row_a.last_seen_at.is_some());
+
+    // A second concurrent connection keeps connected=true when the first drops.
+    let g2 = phones.connect(A, KEY_A).expect("second stream");
+    drop(g1);
+    assert!(
+        phones
+            .rows()
+            .into_iter()
+            .find(|r| r.id == A)
+            .unwrap()
+            .connected
+    );
+    drop(g2);
+    let row_a_after = phones
+        .rows()
+        .into_iter()
+        .find(|r| r.id == A)
+        .expect("row A after disconnect");
+    assert!(!row_a_after.connected);
+    assert!(row_a_after.last_seen_at.is_some());
+
+    // Removing fires watch_membership immediately.
+    phones.remove(&[A.into()]).await.unwrap();
+    membership.changed().await.unwrap();
+    assert!(!phones.lists(A, KEY_A));
+}

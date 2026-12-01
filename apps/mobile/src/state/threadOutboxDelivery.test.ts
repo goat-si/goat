@@ -27,6 +27,12 @@ const harness = vi.hoisted(() => ({
   >,
   removePersistedFile: vi.fn(async () => undefined),
   removeOutboxMessage: vi.fn(async (_message: QueuedThreadMessage) => undefined),
+  startTurn: vi.fn(),
+  serverConfig: {
+    shellThreadFamilies: false,
+    providers: [{ instanceId: "codex", driver: "codex", models: [] }],
+    environment: { capabilities: {} },
+  } as unknown,
   prepareTurnAttachments: vi.fn<typeof import("../lib/attachmentUpload").prepareTurnAttachments>(),
   draftFile: (() => {
     let document = "";
@@ -85,35 +91,68 @@ vi.mock("../lib/attachmentUpload", () => ({
   prepareTurnAttachments: harness.prepareTurnAttachments,
 }));
 
-vi.mock("./projects", () => ({ environmentProjects: {} }));
+vi.mock("../lib/modelOptions", () => ({
+  isModelSelectionUnavailable: () => false,
+  describeUnavailableModelSelection: () => ({ title: "Unavailable", detail: "" }),
+}));
 
-vi.mock("./workspace", () => ({ workspaceConnections: {} }));
+vi.mock("@goat/client-runtime/state/runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@goat/client-runtime/state/runtime")>()),
+  runAtomCommand: (_registry: unknown, command: (input: unknown) => unknown, input: unknown) =>
+    command(input),
+}));
+
+vi.mock("./projects", async () => {
+  const { Atom } = await import("effect/reactivity");
+  return { environmentProjects: { projectsAtom: Atom.make([]) } };
+});
+
+vi.mock("./workspace", async () => {
+  const { Atom } = await import("effect/reactivity");
+  return {
+    workspaceConnections: {
+      environmentsAtom: Atom.make([{ environmentId: "environment-1", connectionState: "connected" }]),
+    },
+  };
+});
 
 vi.mock("./server", async () => {
   const { Atom } = await import("effect/reactivity");
-  return { serverEnvironment: { configValueAtom: Atom.family(() => Atom.make(null)) } };
+  return {
+    serverEnvironment: { configValueAtom: Atom.family(() => Atom.make(harness.serverConfig)) },
+    environmentServerConfigsAtom: Atom.make(new Map([["environment-1", harness.serverConfig]])),
+  };
 });
 
 vi.mock("./git", () => ({ gitEnvironment: {} }));
 
 vi.mock("./threads", async () => {
-  const { Atom } = await import("effect/reactivity");
+  const { Atom, AsyncResult } = await import("effect/reactivity");
   const Option = await import("effect/Option");
   harness.threadState = Atom.make({
     data: Option.none<{ readonly messages: ReadonlyArray<{ readonly id: string }> }>(),
     sequence: 0,
   }).pipe(Atom.keepAlive);
   return {
-    threadEnvironment: {},
+    threadEnvironment: { startTurn: harness.startTurn },
+    environmentThreadShells: { threadShellsAtom: Atom.make([]) },
+    threadFamilies: {
+      mount: () => () => {},
+      familyAtom: () => Atom.make(AsyncResult.success({})),
+      refresh: vi.fn(),
+    },
     environmentThreadDetails: { stateAtom: () => harness.threadState },
   };
 });
 
-vi.mock("./session", () => ({
-  environmentSession: {},
-  readEnvironmentScope: () => harness.canOperate,
-  sessionHasScope: () => harness.canOperate,
-}));
+vi.mock("./session", async () => {
+  const { Atom } = await import("effect/reactivity");
+  return {
+    environmentSession: { sessionStateAtom: Atom.family(() => Atom.make(true)) },
+    readEnvironmentScope: () => harness.canOperate,
+    sessionHasScope: () => harness.canOperate,
+  };
+});
 
 vi.mock("./use-thread-outbox", async () => {
   const { Atom } = await import("effect/reactivity");
@@ -121,7 +160,7 @@ vi.mock("./use-thread-outbox", async () => {
     editingQueuedMessageIdsAtom: Atom.make<Record<string, boolean>>({}).pipe(Atom.keepAlive),
     dispatchingQueuedMessageIdAtom: Atom.make(null).pipe(Atom.keepAlive),
     retryingQueuedMessageIdsAtom: Atom.make({}).pipe(Atom.keepAlive),
-    threadOutboxShellStatusesAtom: Atom.make(new Map()),
+    threadOutboxShellStatusesAtom: Atom.make(new Map([["environment-1", "live"]])),
   };
 });
 
@@ -147,12 +186,14 @@ vi.mock("./thread-outbox", async () => {
   };
 });
 
+import { AsyncResult } from "effect/reactivity";
 import * as Option from "effect/Option";
 import { scopedThreadKey } from "../lib/scopedEntities";
 import { appAtomRegistry } from "./atom-registry";
 import { pendingThreadCreationOutcomesAtom } from "./pending-thread-creation";
 import { clearThreadComposerError, threadComposerErrorsAtom } from "./thread-composer-error";
 import type { QueuedThreadMessage } from "./thread-outbox-model";
+import { createThreadOutboxDelivery } from "./threadOutboxDelivery";
 import * as composerDrafts from "./use-composer-drafts";
 import { recoverFailedThreadDraft } from "./recover-failed-thread-draft";
 import { editingQueuedMessageIdsAtom } from "./use-thread-outbox";
@@ -231,6 +272,7 @@ afterEach(() => {
   harness.removePersistedFile.mockClear();
   harness.removeOutboxMessage.mockClear();
   harness.prepareTurnAttachments.mockReset();
+  harness.startTurn.mockReset();
 });
 
 describe("thread outbox attachment preparation", () => {
@@ -826,5 +868,68 @@ describe("thread outbox recovery rollback", () => {
     );
     expect(remainingMessages()).toEqual([]);
     expect(appAtomRegistry.get(threadComposerErrorsAtom)[draftKey]?.message).toBe("too large");
+  });
+});
+
+describe("host-assigned threadId on creation delivery", () => {
+  it("records resolvedThreadId under both keys and rekeys queued follow-ups to the host threadId", async () => {
+    const localThreadId = ThreadId.make("local-uuid-1");
+    const hostThreadId = ThreadId.make("host-assigned-99");
+    const creationMessage: QueuedThreadMessage = {
+      ...queuedMessage({ messageId: "msg-create-host-id", text: "Initial task" }),
+      threadId: localThreadId,
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+      creation: {
+        projectId: ProjectId.make("project-1"),
+        projectCwd: "/repo",
+        workspaceMode: "local",
+        branch: null,
+        worktreePath: null,
+      },
+    };
+    const followUpMessage: QueuedThreadMessage = {
+      ...queuedMessage({ messageId: "msg-followup-host-id", text: "Queued follow-up" }),
+      threadId: localThreadId,
+      createdAt: "2026-08-24T12:00:05.000Z",
+    };
+
+    harness.prepareTurnAttachments.mockResolvedValue({
+      status: "ready",
+      attachments: [],
+      draftAttachments: [],
+      pendingAttachmentIds: [],
+    });
+    harness.startTurn.mockResolvedValueOnce(
+      AsyncResult.success({ threadId: hostThreadId, sequence: 7 }),
+    );
+
+    await harness.manager.enqueue(creationMessage);
+    await harness.manager.enqueue(followUpMessage);
+
+    const delivery = createThreadOutboxDelivery();
+    try {
+      await vi.waitFor(() => {
+        expect(remainingMessages().map((m) => m.messageId)).toEqual([followUpMessage.messageId]);
+      });
+    } finally {
+      delivery.dispose();
+    }
+
+    const localKey = scopedThreadKey(creationMessage.environmentId, localThreadId);
+    const hostKey = scopedThreadKey(creationMessage.environmentId, hostThreadId);
+    const outcomes = appAtomRegistry.get(pendingThreadCreationOutcomesAtom);
+    expect(outcomes[localKey]).toEqual({
+      kind: "delivered",
+      message: creationMessage,
+      resolvedThreadId: hostThreadId,
+    });
+    expect(outcomes[hostKey]).toEqual({
+      kind: "delivered",
+      message: { ...creationMessage, threadId: hostThreadId },
+      resolvedThreadId: hostThreadId,
+    });
+    const byKey = appAtomRegistry.get(harness.manager.queuedMessagesByThreadKeyAtom);
+    expect(byKey[localKey]).toBeUndefined();
+    expect(byKey[hostKey]).toEqual([{ ...followUpMessage, threadId: hostThreadId }]);
   });
 });

@@ -38,6 +38,15 @@ export function modifyThreadOutboxMessage(
   return threadOutboxManager.modify(messageId, change);
 }
 
+export function rekeyThreadOutboxMessages(input: {
+  readonly environmentId: QueuedThreadMessage["environmentId"];
+  readonly fromThreadId: QueuedThreadMessage["threadId"];
+  readonly toThreadId: QueuedThreadMessage["threadId"];
+  readonly excludeMessageId?: QueuedThreadMessage["messageId"];
+}): Promise<number> {
+  return threadOutboxManager.rekeyThread(input);
+}
+
 export function threadOutboxRevision(messageId: QueuedThreadMessage["messageId"]): number {
   return threadOutboxManager.revisionOf(messageId);
 }

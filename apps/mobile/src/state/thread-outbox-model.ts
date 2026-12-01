@@ -191,6 +191,8 @@ export function resolveThreadOutboxDeliveryAction(input: {
    * only a settled family read without the row is.
    */
   readonly familyRead?: ThreadFamilyRead;
+  /** True when a newly delivered thread creation has not yet appeared in the live shell list. */
+  readonly creationPendingShell?: boolean;
 }): ThreadOutboxDeliveryAction {
   if (input.isCreation) {
     if (input.threadExists) {
@@ -200,6 +202,9 @@ export function resolveThreadOutboxDeliveryAction(input: {
     return input.environmentConnected && input.shellStatus === "live" ? "send" : "wait";
   }
   if (!input.threadExists) {
+    if (input.creationPendingShell) {
+      return "wait";
+    }
     return input.shellStatus === "live" &&
       (input.familyRead === undefined || input.familyRead === "settled")
       ? "remove"

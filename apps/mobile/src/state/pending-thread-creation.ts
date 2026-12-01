@@ -1,6 +1,10 @@
 import { presentThreadShell, type EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
 import type { LocalThreadMessage } from "../lib/threadActivity";
-import { DEFAULT_PROVIDER_INTERACTION_MODE, DEFAULT_RUNTIME_MODE } from "@goat/contracts";
+import {
+  DEFAULT_PROVIDER_INTERACTION_MODE,
+  DEFAULT_RUNTIME_MODE,
+  type ThreadId,
+} from "@goat/contracts";
 import { asLaunchingThread } from "@goat/client-runtime/state/thread-inbox";
 import { Atom } from "effect/reactivity";
 import * as DateTime from "effect/DateTime";
@@ -11,7 +15,11 @@ import { appAtomRegistry } from "./atom-registry";
 import type { QueuedThreadMessage } from "./thread-outbox-model";
 
 export type PendingThreadCreationOutcome =
-  | { readonly kind: "delivered"; readonly message: QueuedThreadMessage }
+  | {
+      readonly kind: "delivered";
+      readonly message: QueuedThreadMessage;
+      readonly resolvedThreadId?: ThreadId;
+    }
   | { readonly kind: "failed"; readonly message: QueuedThreadMessage; readonly reason: string };
 
 export type PendingThreadCreation = {
@@ -19,7 +27,7 @@ export type PendingThreadCreation = {
   readonly outcome: PendingThreadCreationOutcome | null;
 };
 
-export function selectThreadCreationDetail<Ref>(input: {
+export function selectThreadCreationDetail<Ref extends { readonly threadId: ThreadId }>(input: {
   readonly threadRef: Ref | null;
   readonly threadKey: string | null;
   readonly queuedMessagesByThreadKey: Readonly<
@@ -41,9 +49,17 @@ export function selectThreadCreationDetail<Ref>(input: {
   // The shell can arrive before creation is acknowledged. Wait for delivery
   // before subscribing: an early not-found is cached as a deleted thread.
   // Every detail reader must use this ref, not the route id.
+  const resolvedThreadId =
+    pendingCreation?.outcome?.kind === "delivered"
+      ? pendingCreation.outcome.resolvedThreadId
+      : undefined;
   const detailRef =
     pendingCreation === null || pendingCreation.outcome?.kind === "delivered"
-      ? input.threadRef
+      ? input.threadRef !== null &&
+        resolvedThreadId !== undefined &&
+        resolvedThreadId !== input.threadRef.threadId
+        ? ({ ...input.threadRef, threadId: resolvedThreadId } as Ref)
+        : input.threadRef
       : null;
   return { pendingCreation, detailRef };
 }
@@ -67,6 +83,13 @@ export function resolvePendingThreadCreation(input: {
     return null;
   }
   if (creation.outcome?.kind === "failed") return creation;
+  if (
+    creation.outcome?.kind === "delivered" &&
+    creation.outcome.resolvedThreadId !== undefined &&
+    creation.outcome.resolvedThreadId !== creation.message.threadId
+  ) {
+    return creation;
+  }
   const detail = input.detail;
   const latestRun = detail?.runs?.at(-1);
   const terminalStatus = latestRun?.status ?? detail?.session?.status;
@@ -97,11 +120,25 @@ export const pendingThreadCreationOutcomesAtom = Atom.make<
 >({}).pipe(Atom.keepAlive, Atom.withLabel("mobile:pending-thread-creation:outcomes"));
 
 export function recordPendingThreadCreationOutcome(outcome: PendingThreadCreationOutcome): void {
+  const current = appAtomRegistry.get(pendingThreadCreationOutcomesAtom);
   const key = scopedThreadKey(outcome.message.environmentId, outcome.message.threadId);
-  appAtomRegistry.set(pendingThreadCreationOutcomesAtom, {
-    ...appAtomRegistry.get(pendingThreadCreationOutcomesAtom),
+  const next: Record<string, PendingThreadCreationOutcome> = {
+    ...current,
     [key]: outcome,
-  });
+  };
+  if (
+    outcome.kind === "delivered" &&
+    outcome.resolvedThreadId !== undefined &&
+    outcome.resolvedThreadId !== outcome.message.threadId
+  ) {
+    const resolvedKey = scopedThreadKey(outcome.message.environmentId, outcome.resolvedThreadId);
+    next[resolvedKey] = {
+      kind: "delivered",
+      message: { ...outcome.message, threadId: outcome.resolvedThreadId },
+      resolvedThreadId: outcome.resolvedThreadId,
+    };
+  }
+  appAtomRegistry.set(pendingThreadCreationOutcomesAtom, next);
 }
 
 export function clearPendingThreadCreationOutcome(threadKey: string): void {

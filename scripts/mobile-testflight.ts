@@ -29,6 +29,8 @@ import { loadRepoEnv } from "./lib/public-config.ts";
 
 const REPO_ROOT = NodePath.resolve(NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)), "..");
 const MOBILE_ROOT = NodePath.join(REPO_ROOT, "apps/mobile");
+const GOAT_PEN_BUILD_IOS_COMMAND =
+  "PEN_CHANNEL=release apps/mobile/modules/goat-pen/scripts/build-pen-mobile.sh ios";
 
 export interface Options {
   readonly variant: Exclude<MobileAppVariant, "development">;
@@ -93,6 +95,45 @@ export function apiKeyArgs(environment: NodeJS.ProcessEnv): ReadonlyArray<string
     "-authenticationKeyIssuerID",
     issuer,
   ];
+}
+
+/** Enforces PEN_CHANNEL=release for TestFlight builds (production and preview). */
+export function resolvePenChannel(environment: NodeJS.ProcessEnv): "release" {
+  const raw = environment.PEN_CHANNEL?.trim();
+  if (raw && raw !== "release") {
+    throw new Error(
+      `PEN_CHANNEL must be "release" for TestFlight builds (got "${raw}"). Build GoatPen.xcframework with: ${GOAT_PEN_BUILD_IOS_COMMAND}`,
+    );
+  }
+  return "release";
+}
+
+/** Verifies that the vendored GoatPen.xcframework exists and was built for the release channel before running expo prebuild. */
+export function assertGoatPenXcframework(
+  mobileRoot: string,
+  exists: (filePath: string) => boolean = NodeFS.existsSync,
+  readText: (filePath: string) => string = (filePath) => NodeFS.readFileSync(filePath, "utf8"),
+): string {
+  const vendorDir = NodePath.join(mobileRoot, "modules/goat-pen/ios/Vendor");
+  const xcframeworkPath = NodePath.join(vendorDir, "GoatPen.xcframework");
+  if (!exists(xcframeworkPath)) {
+    throw new Error(
+      `Missing GoatPen.xcframework at ${xcframeworkPath}. Build it first with: ${GOAT_PEN_BUILD_IOS_COMMAND}`,
+    );
+  }
+  const channelPath = NodePath.join(vendorDir, "GoatPen.channel");
+  if (!exists(channelPath)) {
+    throw new Error(
+      `Missing GoatPen.channel marker at ${channelPath}; cannot verify GoatPen.xcframework was built for release. Rebuild it with: ${GOAT_PEN_BUILD_IOS_COMMAND}`,
+    );
+  }
+  const channel = readText(channelPath).trim();
+  if (channel !== "release") {
+    throw new Error(
+      `GoatPen.xcframework was built for channel "${channel || "unknown"}" (expected "release"). Rebuild it with: ${GOAT_PEN_BUILD_IOS_COMMAND}`,
+    );
+  }
+  return xcframeworkPath;
 }
 
 function escapeXml(value: string): string {
@@ -270,9 +311,14 @@ function main(): void {
   const repoEnv: NodeJS.ProcessEnv = loadRepoEnv();
   let options: Options;
   let keyArgs: ReadonlyArray<string> | null;
+  let penChannel: "release";
   try {
     options = parseOptions(NodeProcess.argv.slice(2));
     keyArgs = apiKeyArgs(repoEnv);
+    penChannel = resolvePenChannel(repoEnv);
+    if (!options.dryRun) {
+      assertGoatPenXcframework(MOBILE_ROOT);
+    }
   } catch (error) {
     fail(error instanceof Error ? error.message : String(error));
   }
@@ -292,6 +338,7 @@ function main(): void {
     ...repoEnv,
     APP_VARIANT: options.variant,
     GOAT_MOBILE_BUILD_NUMBER: options.buildNumber,
+    PEN_CHANNEL: penChannel,
     EXPO_NO_GIT_STATUS: "1",
   };
   const output = NodePath.join(

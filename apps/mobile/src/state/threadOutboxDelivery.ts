@@ -8,6 +8,7 @@ import {
   beginDispatchingQueuedMessage,
   completeQueuedMessageDelivery,
   deliveryInputsAtom,
+  finalizeCreationDelivery,
   findCreationProject,
   findThread,
   finishDispatchingQueuedMessage,
@@ -50,10 +51,7 @@ import {
   isModelSelectionUnavailable,
 } from "../lib/modelOptions";
 import { appAtomRegistry } from "./atom-registry";
-import {
-  clearPendingThreadCreationOutcome,
-  recordPendingThreadCreationOutcome,
-} from "./pending-thread-creation";
+import { clearPendingThreadCreationOutcome } from "./pending-thread-creation";
 import { serverEnvironment } from "./server";
 import { gitEnvironment } from "./git";
 import { readEnvironmentScope } from "./session";
@@ -598,17 +596,27 @@ export function createThreadOutboxDelivery(): {
     if (failure?.action === "restore") {
       return restoreQueuedMessage(persistedMessage, failure.message);
     }
-    recordPendingThreadCreationOutcome({ kind: "delivered", message: persistedMessage });
+    const resolvedThreadId =
+      AsyncResult.isSuccess(deliveryResult) &&
+      "threadId" in deliveryResult.value &&
+      deliveryResult.value.threadId
+        ? deliveryResult.value.threadId
+        : undefined;
+    await finalizeCreationDelivery({
+      persistedMessage,
+      ...(resolvedThreadId !== undefined ? { resolvedThreadId } : {}),
+    });
     const outcome = await completeQueuedMessageDelivery(
       persistedMessage,
       deliveryRevision,
       AsyncResult.isSuccess(deliveryResult) ? deliveryResult.value.sequence : undefined,
+      resolvedThreadId,
     );
     if (outcome === "edited") {
       if (appAtomRegistry.get(editingQueuedMessageIdsAtom)[queuedMessage.messageId]) {
         return true;
       }
-      return recoverEditedCreationAfterDelivery(persistedMessage);
+      return recoverEditedCreationAfterDelivery(persistedMessage, resolvedThreadId);
     }
     return outcome === "removed";
   };
@@ -641,6 +649,7 @@ export function createThreadOutboxDelivery(): {
     const {
       editingQueuedMessageIds,
       queuedMessagesByThreadKey,
+      creationOutcomes,
       shellStatuses,
       threads,
       projects,
@@ -810,6 +819,7 @@ export function createThreadOutboxDelivery(): {
       const resendLaunch =
         creation !== undefined &&
         launchedCreations.get(messageId)?.revision === threadOutboxRevision(messageId);
+      const creationPendingShell = creationOutcomes[threadKey]?.kind === "delivered";
       const deliveryAction = resolveThreadOutboxDeliveryAction({
         isCreation: creation !== undefined,
         threadExists: thread !== undefined && !resendLaunch,
@@ -817,6 +827,7 @@ export function createThreadOutboxDelivery(): {
         environmentConnected: environment?.connectionState === "connected",
         threadBusy: threadRuntimeIsActive(thread?.runtime),
         ...(familyRead === undefined ? {} : { familyRead }),
+        creationPendingShell,
       });
       if (
         deliveryAction === "wait" &&

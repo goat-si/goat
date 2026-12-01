@@ -1,10 +1,11 @@
-import { WorkspaceNoTabs } from "./WorkspaceNoTabs";
-import { useEnabledNavigationTabs } from "./navigation-tabs";
+import { useState, type ReactNode } from "react";
+import { AccountMenuPopover } from "./AccountMenuPopover";
 import { NAVIGATION_TAB_ORDER } from "./navigation-tab-order";
-import { type ReactNode } from "react";
-import { View } from "react-native";
-import { useWorkspaceTabs } from "./WorkspaceTabsContext";
+import { useEnabledNavigationTabs } from "./navigation-tabs";
+import { WorkspaceExtraTab } from "./WorkspaceExtraTab";
+import { WorkspaceNoTabs } from "./WorkspaceNoTabs";
 import { WorkspaceTabPanes } from "./WorkspaceTabPanes";
+import { useWorkspaceTabs } from "./WorkspaceTabsContext";
 
 export function AndroidWorkspaceSidebar(props: {
   readonly bots?: ReactNode;
@@ -14,20 +15,26 @@ export function AndroidWorkspaceSidebar(props: {
 }) {
   const workspace = useWorkspaceTabs()!;
   const enabled = useEnabledNavigationTabs();
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const openAccountMenu = () => setAccountMenuOpen(true);
+  const closeAccountMenu = () => setAccountMenuOpen(false);
   if (enabled.length === 0) return <WorkspaceNoTabs />;
   return (
-    <WorkspaceTabPanes
-      tabs={NAVIGATION_TAB_ORDER}
-      selected={workspace.state.selectedTab}
-      renderTab={(tab) =>
-        tab === "bots" ? (
-          (props.bots ?? props.children)
-        ) : tab === "threads" ? (
-          props.children
-        ) : (
-          <View className="flex-1 bg-screen" />
-        )
-      }
-    />
+    <>
+      <WorkspaceTabPanes
+        tabs={NAVIGATION_TAB_ORDER}
+        selected={workspace.state.selectedTab}
+        renderTab={(tab) =>
+          tab === "bots" ? (
+            (props.bots ?? props.children)
+          ) : tab === "threads" ? (
+            props.children
+          ) : (
+            <WorkspaceExtraTab tab={tab} onOpenAccountMenu={openAccountMenu} />
+          )
+        }
+      />
+      <AccountMenuPopover open={accountMenuOpen} onClose={closeAccountMenu} />
+    </>
   );
 }

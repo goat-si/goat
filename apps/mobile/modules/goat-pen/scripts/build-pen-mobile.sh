@@ -16,12 +16,16 @@ case "${1:-}" in
   [ "$(uname -s)" = Darwin ] || { echo 'iOS builds require macOS' >&2; exit 1; }
   mkdir -p "$root/ios/Vendor"
   gomobile bind -ldflags "$ldflags" -target=ios,iossimulator -o "$root/ios/Vendor/GoatPen.xcframework" github.com/goat-si/goat/apps/pen/mobile .
+  printf '%s\n' "${channel:-release}" > "$root/ios/Vendor/GoatPen.channel"
   ;;
  android)
-  case "$(hostname -s)" in lidge|lidgeai*|lidge-*) ;; *) echo 'Android builds are restricted to lidge' >&2; exit 1;; esac
-  JAVA_HOME=${JAVA_HOME:-$HOME/opt/jdk-17}
-  PATH="$JAVA_HOME/bin:$PATH"
-  export JAVA_HOME PATH
+  if [ -z "${JAVA_HOME:-}" ] && [ -d "$HOME/opt/jdk-17" ]; then
+   JAVA_HOME="$HOME/opt/jdk-17"
+  fi
+  if [ -n "${JAVA_HOME:-}" ]; then
+   PATH="$JAVA_HOME/bin:$PATH"
+   export JAVA_HOME PATH
+  fi
   mkdir -p "$root/android/libs"
   TMPDIR="$root/android/.gomobile-tmp"
   mkdir "$TMPDIR"

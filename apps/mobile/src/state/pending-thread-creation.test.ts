@@ -10,8 +10,12 @@ import {
 import { isThreadWorking } from "@goat/client-runtime/state/thread-inbox";
 import { describe, expect, it } from "vite-plus/test";
 
+import { appAtomRegistry } from "./atom-registry";
 import {
+  clearPendingThreadCreationOutcome,
+  pendingThreadCreationOutcomesAtom,
   pendingThreadCreationShell,
+  recordPendingThreadCreationOutcome,
   resolvePendingThreadCreation,
   selectThreadCreationDetail,
   withLaunchingThreads,
@@ -189,6 +193,69 @@ describe("selectThreadCreationDetail", () => {
         outcomes: {},
       }),
     ).toEqual({ pendingCreation: null, detailRef: threadRef });
+  });
+
+  it("maps host-assigned resolvedThreadId to detailRef and stores outcomes under both local and resolved keys", () => {
+    const hostThreadId = ThreadId.make("host-thread-42");
+    const hostThreadKey = `${creation.environmentId}:${hostThreadId}`;
+    appAtomRegistry.set(pendingThreadCreationOutcomesAtom, {});
+    try {
+      recordPendingThreadCreationOutcome({
+        kind: "delivered",
+        message: creation,
+        resolvedThreadId: hostThreadId,
+      });
+
+      const outcomes = appAtomRegistry.get(pendingThreadCreationOutcomesAtom);
+      expect(outcomes[threadKey]).toEqual({
+        kind: "delivered",
+        message: creation,
+        resolvedThreadId: hostThreadId,
+      });
+      expect(outcomes[hostThreadKey]).toEqual({
+        kind: "delivered",
+        message: { ...creation, threadId: hostThreadId },
+        resolvedThreadId: hostThreadId,
+      });
+
+      const localSelection = selectThreadCreationDetail({
+        threadRef,
+        threadKey,
+        queuedMessagesByThreadKey: {},
+        outcomes,
+      });
+      expect(localSelection.detailRef).toEqual({
+        environmentId: creation.environmentId,
+        threadId: hostThreadId,
+      });
+      expect(
+        resolvePendingThreadCreation({
+          threadKey,
+          pending: localSelection.pendingCreation,
+          previous: null,
+          detail: {
+            messages: [{ id: creation.messageId }],
+            latestTurn: { turnId: "turn-1" },
+            session: { status: "running" },
+          },
+        }),
+      ).toEqual(localSelection.pendingCreation);
+
+      const hostSelection = selectThreadCreationDetail({
+        threadRef: { environmentId: creation.environmentId, threadId: hostThreadId },
+        threadKey: hostThreadKey,
+        queuedMessagesByThreadKey: {},
+        outcomes,
+      });
+      expect(hostSelection.detailRef).toEqual({
+        environmentId: creation.environmentId,
+        threadId: hostThreadId,
+      });
+      expect(hostSelection.pendingCreation?.message.threadId).toBe(hostThreadId);
+    } finally {
+      clearPendingThreadCreationOutcome(threadKey);
+      clearPendingThreadCreationOutcome(hostThreadKey);
+    }
   });
 });
 

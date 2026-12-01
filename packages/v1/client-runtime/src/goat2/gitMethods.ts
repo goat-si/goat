@@ -1,0 +1,626 @@
+import {
+  GitCommandError,
+  GitManagerError,
+  ORCHESTRATION_V2_WS_METHODS,
+  OrchestrationGetFullThreadDiffError,
+  OrchestrationGetTurnDiffError,
+  WS_METHODS,
+  type GitActionProgressEvent,
+  type GitActionProgressPhase,
+  type GitRunStackedActionInput,
+  type GitRunStackedActionResult,
+  type OrchestrationGetFullThreadDiffInput,
+  type OrchestrationGetFullThreadDiffResult,
+  type OrchestrationGetTurnDiffInput,
+  type OrchestrationGetTurnDiffResult,
+  type VcsBranchStatus,
+  type VcsListRefsInput,
+  type VcsListRefsResult,
+  type VcsRefreshStatusResult,
+  type VcsStatusInput,
+  type VcsStatusLocalResult,
+  type VcsStatusRemoteResult,
+  type VcsStatusStreamEvent,
+  type VcsStatusSubscriptionInput,
+} from "@goat/contracts";
+import type {
+  GitActionResult,
+  GitStatusResult,
+  PullRequestSummary,
+} from "@goat2/contracts-rs";
+import * as Cause from "effect/Cause";
+import * as Effect from "effect/Effect";
+import * as Queue from "effect/Queue";
+import * as Stream from "effect/Stream";
+import {
+  Goat2CommandError,
+  Goat2ReadError,
+  Goat2ResultUnknownError,
+  Goat2WireClosedError,
+  Goat2WireError,
+  type makeGoat2Wire,
+} from "./wire.ts";
+
+type Wire = Effect.Success<ReturnType<typeof makeGoat2Wire>>;
+type GitStatusListener = (status: GitStatusResult) => void;
+
+const gitStatusListeners = new WeakMap<Wire, Map<string, Set<GitStatusListener>>>();
+
+function addGitStatusListener(wire: Wire, cwd: string, listener: GitStatusListener): () => void {
+  let byCwd = gitStatusListeners.get(wire);
+  if (!byCwd) {
+    byCwd = new Map();
+    gitStatusListeners.set(wire, byCwd);
+  }
+  let listeners = byCwd.get(cwd);
+  if (!listeners) {
+    listeners = new Set();
+    byCwd.set(cwd, listeners);
+  }
+  listeners.add(listener);
+  return () => {
+    const currentByCwd = gitStatusListeners.get(wire);
+    const currentListeners = currentByCwd?.get(cwd);
+    if (!currentListeners) return;
+    currentListeners.delete(listener);
+    if (currentListeners.size === 0) currentByCwd?.delete(cwd);
+  };
+}
+
+function publishGitStatus(wire: Wire, cwd: string, status: GitStatusResult): void {
+  const listeners = gitStatusListeners.get(wire)?.get(cwd);
+  if (!listeners || listeners.size === 0) return;
+  for (const listener of [...listeners]) {
+    listener(status);
+  }
+}
+
+function toStatusSnapshot(status: GitStatusResult, includeRemote: boolean): VcsStatusStreamEvent {
+  const { local, remote } = splitGitStatus(status);
+  return {
+    _tag: "snapshot",
+    local,
+    remote: includeRemote ? remote : null,
+  };
+}
+
+function wireDetail(error: unknown, fallback: string): string {
+  if (error instanceof Goat2CommandError || error instanceof Goat2ReadError || error instanceof Goat2WireError) {
+    return error.message || fallback;
+  }
+  if (error instanceof Goat2WireClosedError || error instanceof Goat2ResultUnknownError) {
+    return error.reason || fallback;
+  }
+  if (error instanceof Error && error.message.trim().length > 0) return error.message;
+  return fallback;
+}
+
+function mapPullRequestState(state: PullRequestSummary["state"]): "open" | "closed" | "merged" {
+  if (state === "closed") return "closed";
+  if (state === "merged") return "merged";
+  return "open";
+}
+
+function mapBranchStepStatus(
+  status: GitActionResult["branch"]["status"],
+): GitRunStackedActionResult["branch"]["status"] {
+  return status === "created" ? "created" : "skipped_not_requested";
+}
+
+function mapCommitStepStatus(
+  status: GitActionResult["commit"]["status"],
+): GitRunStackedActionResult["commit"]["status"] {
+  if (status === "created") return "created";
+  if (status === "skipped_no_changes") return "skipped_no_changes";
+  return "skipped_not_requested";
+}
+
+function mapPushStepStatus(
+  status: GitActionResult["push"]["status"],
+): GitRunStackedActionResult["push"]["status"] {
+  if (status === "pushed") return "pushed";
+  if (status === "skipped_up_to_date") return "skipped_up_to_date";
+  return "skipped_not_requested";
+}
+
+function mapPrStepStatus(
+  status: GitActionResult["pr"]["status"],
+): GitRunStackedActionResult["pr"]["status"] {
+  if (status === "created") return "created";
+  if (status === "opened_existing") return "opened_existing";
+  return "skipped_not_requested";
+}
+
+function splitGitStatus(status: GitStatusResult): {
+  readonly local: VcsStatusLocalResult;
+  readonly remote: VcsStatusRemoteResult;
+} {
+  const local: VcsStatusLocalResult = {
+    isRepo: status.isRepo,
+    hasPrimaryRemote: status.hasPrimaryRemote,
+    isDefaultRef: status.isDefaultRef,
+    refName: status.refName,
+    hasWorkingTreeChanges: status.hasWorkingTreeChanges,
+    workingTree: {
+      ...(status.workingTree.rootPath !== undefined ? { rootPath: status.workingTree.rootPath } : {}),
+      files: status.workingTree.files.map((file) => ({
+        path: file.path,
+        insertions: file.insertions,
+        deletions: file.deletions,
+      })),
+      insertions: status.workingTree.insertions,
+      deletions: status.workingTree.deletions,
+    },
+  };
+  const remote: VcsStatusRemoteResult = {
+    hasUpstream: status.hasUpstream,
+    aheadCount: status.aheadCount,
+    behindCount: status.behindCount,
+    aheadOfDefaultCount: status.aheadOfDefaultCount,
+    pr: status.pr
+      ? {
+          number: status.pr.number,
+          title: status.pr.title,
+          url: status.pr.url,
+          baseRef: status.pr.baseBranch,
+          headRef: status.pr.headBranch,
+          state: mapPullRequestState(status.pr.state),
+          isDraft: status.pr.isDraft,
+          updatedAt: status.pr.updatedAt,
+        }
+      : null,
+  };
+  return { local, remote };
+}
+
+function phasesForAction(input: GitRunStackedActionInput): Array<GitActionProgressPhase> {
+  const phases: Array<GitActionProgressPhase> = [];
+  if (input.featureBranch) phases.push("branch");
+  if (input.action === "commit" || input.action === "commit_push" || input.action === "commit_push_pr") {
+    phases.push("commit");
+  }
+  if (input.action === "push" || input.action === "commit_push" || input.action === "commit_push_pr") {
+    phases.push("push");
+  }
+  if (input.action === "create_pr" || input.action === "commit_push_pr") {
+    phases.push("pr");
+  }
+  return phases;
+}
+
+function toStackedActionResult(result: GitActionResult): GitRunStackedActionResult {
+  const prUrl = result.pr.url ?? result.pr.summary?.url;
+  const prTitle = result.pr.title ?? result.pr.summary?.title;
+  const title =
+    result.pr.status === "created"
+      ? "Pull request created"
+      : result.pr.status === "opened_existing"
+        ? "Pull request updated"
+        : result.push.status === "pushed"
+          ? "Changes pushed"
+          : result.commit.status === "created"
+            ? "Changes committed"
+            : "Git action completed";
+  return {
+    action: result.action,
+    branch: {
+      status: mapBranchStepStatus(result.branch.status),
+      ...(result.branch.name !== undefined ? { name: result.branch.name } : {}),
+    },
+    commit: {
+      status: mapCommitStepStatus(result.commit.status),
+      ...(result.commit.commitSha !== undefined ? { commitSha: result.commit.commitSha } : {}),
+      ...(result.commit.subject !== undefined ? { subject: result.commit.subject } : {}),
+    },
+    push: {
+      status: mapPushStepStatus(result.push.status),
+      ...(result.push.branch !== undefined ? { branch: result.push.branch } : {}),
+      ...(result.push.upstreamBranch !== undefined ? { upstreamBranch: result.push.upstreamBranch } : {}),
+      ...(result.push.setUpstream !== undefined ? { setUpstream: result.push.setUpstream } : {}),
+    },
+    pr: {
+      status: mapPrStepStatus(result.pr.status),
+      ...(prUrl !== undefined ? { url: prUrl } : {}),
+      ...(result.pr.number !== undefined ? { number: result.pr.number } : {}),
+      ...(result.pr.baseBranch !== undefined ? { baseBranch: result.pr.baseBranch } : {}),
+      ...(result.pr.headBranch !== undefined ? { headBranch: result.pr.headBranch } : {}),
+      ...(prTitle !== undefined ? { title: prTitle } : {}),
+    },
+    toast: {
+      title,
+      ...(result.commit.subject ? { description: result.commit.subject } : {}),
+      cta: prUrl ? { kind: "open_pr", label: "Open PR", url: prUrl } : { kind: "none" },
+    },
+  };
+}
+
+export function listGoat2VcsRefs(
+  wire: Wire,
+  input: VcsListRefsInput,
+): Effect.Effect<VcsListRefsResult, GitCommandError> {
+  return wire
+    .command({
+      type: "list_refs",
+      cwd: input.cwd,
+      ...(input.query !== undefined ? { query: input.query } : {}),
+      ...(input.cursor !== undefined ? { cursor: input.cursor } : {}),
+      ...(input.includeMatchingRemoteRefs !== undefined
+        ? { includeMatchingRemoteRefs: input.includeMatchingRemoteRefs }
+        : {}),
+      ...(input.refKind !== undefined ? { refKind: input.refKind } : {}),
+      ...(input.refresh !== undefined ? { refresh: input.refresh } : {}),
+      ...(input.limit !== undefined ? { limit: input.limit } : {}),
+    })
+    .pipe(
+      Effect.flatMap((value) => {
+        const refs = value?.listRefs;
+        if (!refs) {
+          return Effect.fail(
+            new GitCommandError({
+              operation: "list_refs",
+              command: "git for-each-ref",
+              cwd: input.cwd,
+              detail: "Host did not return refs",
+            }),
+          );
+        }
+        return Effect.succeed<VcsListRefsResult>({
+          ...(refs.isAtRepositoryRoot !== undefined ? { isAtRepositoryRoot: refs.isAtRepositoryRoot } : {}),
+          refs: refs.refs.map((ref) => ({
+            name: ref.name,
+            ...(ref.isRemote !== undefined ? { isRemote: ref.isRemote } : {}),
+            ...(ref.remoteName !== undefined ? { remoteName: ref.remoteName } : {}),
+            ...(ref.upstreamRef !== undefined ? { upstreamRef: ref.upstreamRef } : {}),
+            current: ref.current,
+            isDefault: ref.isDefault,
+            worktreePath: ref.worktreePath,
+          })),
+          isRepo: refs.isRepo,
+          hasPrimaryRemote: refs.hasPrimaryRemote,
+          nextCursor: refs.nextCursor,
+          totalCount: refs.totalCount,
+        });
+      }),
+      Effect.mapError((error) =>
+        error instanceof GitCommandError
+          ? error
+          : new GitCommandError({
+              operation: "list_refs",
+              command: "git for-each-ref",
+              cwd: input.cwd,
+              detail: wireDetail(error, "Failed to list git refs"),
+              cause: error,
+            }),
+      ),
+    );
+}
+
+function readGitStatus(
+  wire: Wire,
+  cwd: string,
+  includePr: boolean,
+): Effect.Effect<GitStatusResult, GitManagerError> {
+  return wire
+    .command({ type: "git_status", cwd, includePr })
+    .pipe(
+      Effect.flatMap((value) =>
+        value?.gitStatus
+          ? Effect.succeed(value.gitStatus)
+          : Effect.fail(
+              new GitManagerError({
+                operation: "git_status",
+                cwd,
+                detail: "Host did not return git status",
+              }),
+            ),
+      ),
+      Effect.mapError((error) =>
+        error instanceof GitManagerError
+          ? error
+          : new GitManagerError({
+              operation: "git_status",
+              cwd,
+              detail: wireDetail(error, "Failed to read git status"),
+              cause: error,
+            }),
+      ),
+    );
+}
+
+export function refreshGoat2VcsStatus(
+  wire: Wire,
+  input: VcsStatusInput & { readonly localOnly?: boolean },
+): Effect.Effect<VcsRefreshStatusResult, GitManagerError> {
+  return readGitStatus(wire, input.cwd, input.localOnly !== true).pipe(
+    Effect.tap((status) => Effect.sync(() => publishGitStatus(wire, input.cwd, status))),
+    Effect.map((status) => {
+      const { local, remote } = splitGitStatus(status);
+      return { ...local, ...remote };
+    }),
+  );
+}
+
+export function subscribeGoat2VcsStatus(
+  wire: Wire,
+  input: VcsStatusSubscriptionInput,
+): Stream.Stream<VcsStatusStreamEvent, GitManagerError> {
+  const includeRemote = input.includeRemote !== false;
+  return Stream.callback<VcsStatusStreamEvent, GitManagerError>(
+    (queue) =>
+      Effect.gen(function* () {
+        const initial = yield* readGitStatus(wire, input.cwd, includeRemote);
+        Queue.offerUnsafe(queue, toStatusSnapshot(initial, includeRemote));
+        const unregister = yield* Effect.acquireRelease(
+          Effect.sync(() =>
+            addGitStatusListener(wire, input.cwd, (nextStatus) => {
+              Queue.offerUnsafe(queue, toStatusSnapshot(nextStatus, includeRemote));
+            }),
+          ),
+          (release) => Effect.sync(release),
+        );
+        yield* Effect.forkScoped(
+          wire.closed.pipe(
+            Effect.catch((error) =>
+              Effect.sync(() => {
+                unregister();
+                Queue.failCauseUnsafe(
+                  queue,
+                  Cause.fail(
+                    new GitManagerError({
+                      operation: "subscribe_vcs_status",
+                      cwd: input.cwd,
+                      detail: wireDetail(error, "GOAT 2 wire closed"),
+                      cause: error,
+                    }),
+                  ),
+                );
+              }),
+            ),
+          ),
+        );
+      }),
+    { bufferSize: Infinity },
+  );
+}
+
+export function subscribeGoat2VcsBranch(
+  wire: Wire,
+  input: VcsStatusInput,
+): Stream.Stream<VcsBranchStatus, GitManagerError> {
+  return Stream.callback<VcsBranchStatus, GitManagerError>(
+    (queue) =>
+      Effect.gen(function* () {
+        const initial = yield* readGitStatus(wire, input.cwd, false);
+        let lastRefName = initial.refName;
+        let lastIsRepo = initial.isRepo;
+        Queue.offerUnsafe(queue, { refName: lastRefName, isRepo: lastIsRepo });
+        const unregister = yield* Effect.acquireRelease(
+          Effect.sync(() =>
+            addGitStatusListener(wire, input.cwd, (nextStatus) => {
+              if (nextStatus.refName === lastRefName && nextStatus.isRepo === lastIsRepo) {
+                return;
+              }
+              lastRefName = nextStatus.refName;
+              lastIsRepo = nextStatus.isRepo;
+              Queue.offerUnsafe(queue, { refName: lastRefName, isRepo: lastIsRepo });
+            }),
+          ),
+          (release) => Effect.sync(release),
+        );
+        yield* Effect.forkScoped(
+          wire.closed.pipe(
+            Effect.catch((error) =>
+              Effect.sync(() => {
+                unregister();
+                Queue.failCauseUnsafe(
+                  queue,
+                  Cause.fail(
+                    new GitManagerError({
+                      operation: "subscribe_vcs_branch",
+                      cwd: input.cwd,
+                      detail: wireDetail(error, "GOAT 2 wire closed"),
+                      cause: error,
+                    }),
+                  ),
+                );
+              }),
+            ),
+          ),
+        );
+      }),
+    { bufferSize: Infinity },
+  );
+}
+
+export function refreshGoat2VcsBranch(
+  wire: Wire,
+  input: VcsStatusInput,
+): Effect.Effect<void, GitManagerError> {
+  return readGitStatus(wire, input.cwd, false).pipe(
+    Effect.tap((status) => Effect.sync(() => publishGitStatus(wire, input.cwd, status))),
+    Effect.asVoid,
+  );
+}
+
+export function runGoat2GitStackedAction(
+  wire: Wire,
+  input: GitRunStackedActionInput,
+): Stream.Stream<GitActionProgressEvent, GitManagerError> {
+  const started: GitActionProgressEvent = {
+    actionId: input.actionId,
+    cwd: input.cwd,
+    action: input.action,
+    kind: "action_started",
+    phases: phasesForAction(input),
+  };
+  const execute = wire
+    .command(
+      {
+        type: "git_run_action",
+        cwd: input.cwd,
+        action: input.action,
+        ...(input.commitMessage !== undefined ? { commitMessage: input.commitMessage } : {}),
+        ...(input.featureBranch !== undefined ? { featureBranch: input.featureBranch } : {}),
+        ...(input.filePaths !== undefined ? { filePaths: [...input.filePaths] } : {}),
+        ...(input.threadId !== undefined ? { threadId: input.threadId } : {}),
+      },
+      { clientRequestId: input.actionId },
+    )
+    .pipe(
+      Effect.flatMap((value) => {
+        const result = value?.gitAction;
+        if (!result) {
+          return Effect.fail(
+            new GitManagerError({
+              operation: input.action,
+              cwd: input.cwd,
+              detail: "Host did not return a git action result",
+            }),
+          );
+        }
+        return readGitStatus(wire, input.cwd, true).pipe(
+          Effect.tap((status) => Effect.sync(() => publishGitStatus(wire, input.cwd, status))),
+          Effect.ignore,
+          Effect.as<GitActionProgressEvent>({
+            actionId: input.actionId,
+            cwd: input.cwd,
+            action: input.action,
+            kind: "action_finished",
+            result: toStackedActionResult(result),
+          }),
+        );
+      }),
+      Effect.mapError((error) =>
+        error instanceof GitManagerError
+          ? error
+          : new GitManagerError({
+              operation: input.action,
+              cwd: input.cwd,
+              detail: wireDetail(error, "Git action failed"),
+              cause: error,
+            }),
+      ),
+    );
+  return Stream.concat(Stream.succeed(started), Stream.fromEffect(execute));
+}
+
+function readThreadPatch(
+  wire: Wire,
+  input: {
+    readonly threadId: string;
+    readonly scope: "thread" | "turn";
+    readonly runId?: string;
+    readonly ignoreWhitespace?: boolean;
+  },
+) {
+  return Effect.gen(function* () {
+    const diffFrame = yield* wire.read({
+      type: "vcs_diff",
+      threadId: input.threadId,
+      scope: input.scope,
+      ...(input.runId !== undefined ? { runId: input.runId } : {}),
+      ...(input.ignoreWhitespace !== undefined ? { ignoreWhitespace: input.ignoreWhitespace } : {}),
+    });
+    if (diffFrame.type !== "vcs_diff") return "";
+    const { diff } = diffFrame;
+    if (diff.files.length === 0 || !diff.from || !diff.to) return "";
+    const patchFrame = yield* wire.read({
+      type: "vcs_patch",
+      threadId: input.threadId,
+      from: diff.from,
+      to: diff.to,
+      paths: diff.files.map((file) => file.path),
+      ...(input.ignoreWhitespace !== undefined ? { ignoreWhitespace: input.ignoreWhitespace } : {}),
+    });
+    return patchFrame.type === "vcs_patch" ? patchFrame.patch.patch : "";
+  });
+}
+
+export function getGoat2FullThreadDiff(
+  wire: Wire,
+  input: OrchestrationGetFullThreadDiffInput,
+): Effect.Effect<OrchestrationGetFullThreadDiffResult, OrchestrationGetFullThreadDiffError> {
+  return readThreadPatch(wire, {
+    threadId: input.threadId,
+    scope: "thread",
+    ...(input.ignoreWhitespace !== undefined ? { ignoreWhitespace: input.ignoreWhitespace } : {}),
+  }).pipe(
+    Effect.map((diff): OrchestrationGetFullThreadDiffResult => ({
+      threadId: input.threadId,
+      fromTurnCount: 0,
+      toTurnCount: input.toTurnCount,
+      diff,
+    })),
+    Effect.mapError(
+      (error) =>
+        new OrchestrationGetFullThreadDiffError({
+          message: wireDetail(error, "Failed to read thread diff"),
+          cause: error,
+        }),
+    ),
+  );
+}
+
+export function getGoat2TurnDiff(
+  wire: Wire,
+  input: OrchestrationGetTurnDiffInput,
+): Effect.Effect<OrchestrationGetTurnDiffResult, OrchestrationGetTurnDiffError> {
+  return Effect.gen(function* () {
+    const threadDiff = yield* wire.read({
+      type: "vcs_diff",
+      threadId: input.threadId,
+      scope: "thread",
+      ...(input.ignoreWhitespace !== undefined ? { ignoreWhitespace: input.ignoreWhitespace } : {}),
+    });
+    if (threadDiff.type !== "vcs_diff") {
+      return {
+        threadId: input.threadId,
+        fromTurnCount: input.fromTurnCount,
+        toTurnCount: input.toTurnCount,
+        diff: "",
+      };
+    }
+    const targetTurn = threadDiff.diff.turns.find((t) => t.turn === input.toTurnCount);
+    const runId = targetTurn?.runId ?? undefined;
+    const scope = input.fromTurnCount === 0 ? "thread" : "turn";
+    const diff = yield* readThreadPatch(wire, {
+      threadId: input.threadId,
+      scope,
+      ...(scope === "turn" && runId !== undefined ? { runId } : {}),
+      ...(input.ignoreWhitespace !== undefined ? { ignoreWhitespace: input.ignoreWhitespace } : {}),
+    });
+    return {
+      threadId: input.threadId,
+      fromTurnCount: input.fromTurnCount,
+      toTurnCount: input.toTurnCount,
+      diff,
+    };
+  }).pipe(
+    Effect.mapError(
+      (error) =>
+        new OrchestrationGetTurnDiffError({
+          message: wireDetail(error, "Failed to read turn diff"),
+          cause: error,
+        }),
+    ),
+  );
+}
+
+export const registerGoat2GitMethods = () => ({
+  [WS_METHODS.vcsListRefs]: (wire: Wire, input: unknown) =>
+    listGoat2VcsRefs(wire, input as VcsListRefsInput),
+  [WS_METHODS.vcsRefreshStatus]: (wire: Wire, input: unknown) =>
+    refreshGoat2VcsStatus(wire, input as VcsStatusInput & { readonly localOnly?: boolean }),
+  [WS_METHODS.subscribeVcsStatus]: (wire: Wire, input: unknown) =>
+    subscribeGoat2VcsStatus(wire, input as VcsStatusSubscriptionInput),
+  [WS_METHODS.subscribeVcsBranch]: (wire: Wire, input: unknown) =>
+    subscribeGoat2VcsBranch(wire, input as VcsStatusInput),
+  [WS_METHODS.vcsRefreshBranch]: (wire: Wire, input: unknown) =>
+    refreshGoat2VcsBranch(wire, input as VcsStatusInput),
+  [WS_METHODS.gitRunStackedAction]: (wire: Wire, input: unknown) =>
+    runGoat2GitStackedAction(wire, input as GitRunStackedActionInput),
+  [ORCHESTRATION_V2_WS_METHODS.getFullThreadDiff]: (wire: Wire, input: unknown) =>
+    getGoat2FullThreadDiff(wire, input as OrchestrationGetFullThreadDiffInput),
+  [ORCHESTRATION_V2_WS_METHODS.getTurnDiff]: (wire: Wire, input: unknown) =>
+    getGoat2TurnDiff(wire, input as OrchestrationGetTurnDiffInput),
+});

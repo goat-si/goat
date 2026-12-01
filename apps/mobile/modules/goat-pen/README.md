@@ -1,6 +1,6 @@
 # GOAT Pen native bridge
 
-Build the vendored artifacts from this source with `PATH="$HOME/go/bin:$PATH" scripts/build-pen-mobile.sh ios` on macOS or `scripts/build-pen-mobile.sh android` on lidge. EAS builders need Go and gomobile to build the appropriate artifact, or must receive the prebuilt artifact. Neither artifact is committed. Pairing streams stay open until closed and support sequential HTTP requests via `pairRequest`.
+Build the vendored artifacts from this source with `PATH="$HOME/go/bin:$PATH" scripts/build-pen-mobile.sh ios` on macOS or `scripts/build-pen-mobile.sh android` on any host with Go, gomobile, JDK, and Android NDK. EAS builders need Go and gomobile to build the appropriate artifact, or must receive the prebuilt artifact. Neither artifact is committed. Pairing streams stay open until closed and support sequential HTTP requests via `pairRequest`.
 
 `PEN_CHANNEL` selects the compiled relay allowlist: `release` (the default) or `dev`. Proposed for owner decision: development app builds pair with GOAT 2 (Dev) nodes and use `PEN_CHANNEL=dev`; release builds use `release`. `allowedRelays()` returns the list in the bound artifact. Before binding, the script runs `pen/mobile`'s `TestNodeAndIdentityInputs` with the same ldflags and `PEN_TEST_CHANNEL`, so a wrong `-X` path fails the build. A phone and a machine of different channels cannot pair: Pen 2 derives the invite PSK from the channel's protocol name, so the machine refuses the dial with 4401, which the pairing adapter reports as a used or expired invite or a channel mismatch.
 

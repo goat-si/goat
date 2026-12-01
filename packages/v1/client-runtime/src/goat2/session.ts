@@ -14,9 +14,13 @@ import {
   ConnectionTransientError,
   type PreparedConnection,
 } from "../connection/model.ts";
+import { registerGoat2GitMethods } from "./gitMethods.ts";
 import { registerGoat2Methods } from "./shellMethod.ts";
 import { subscribeGoat2ProviderStatuses } from "./providersConfig.ts";
+import { registerGoat2SearchMethods } from "./searchMethods.ts";
+import { registerGoat2TerminalMethods } from "./terminalMethods.ts";
 import { registerGoat2UsageMethods } from "./usageMethods.ts";
+import { registerGoat2WorkspaceMethods } from "./workspaceMethods.ts";
 import { Goat2MachineIdentity } from "./machineIdentity.ts";
 import { makeGoat2Wire, Goat2WireError } from "./wire.ts";
 
@@ -24,7 +28,15 @@ type Wire = Effect.Success<ReturnType<typeof makeGoat2Wire>>;
 export const goat2Methods: Record<
   string,
   (wire: Wire, input: unknown) => Effect.Effect<unknown, unknown> | Stream.Stream<unknown, unknown>
-> = Object.assign(Object.create(null), registerGoat2Methods(), registerGoat2UsageMethods());
+> = Object.assign(
+  Object.create(null),
+  registerGoat2Methods(),
+  registerGoat2UsageMethods(),
+  registerGoat2WorkspaceMethods(),
+  registerGoat2TerminalMethods(),
+  registerGoat2GitMethods(),
+  registerGoat2SearchMethods(),
+);
 
 export const makeGoat2RpcSession = (
   connection: PreparedConnection,
@@ -114,6 +126,7 @@ export const makeGoat2RpcSession = (
               serverResolvedCommandContext: true,
               threadStop: true,
               threadForkWorkspace: true,
+              vcsBranchStatus: true,
             },
           },
           auth: {

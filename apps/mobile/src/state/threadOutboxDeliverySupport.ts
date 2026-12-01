@@ -17,6 +17,7 @@ import {
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   type EnvironmentId,
   type MessageId,
+  type ThreadId,
 } from "@goat/contracts";
 import * as Cause from "effect/Cause";
 import { AsyncResult, Atom } from "effect/reactivity";
@@ -265,15 +266,40 @@ export function isQueuedMessagePayloadCurrent(
   );
 }
 
+export async function finalizeCreationDelivery(input: {
+  readonly persistedMessage: QueuedThreadMessage;
+  readonly resolvedThreadId?: ThreadId;
+}): Promise<void> {
+  const { persistedMessage, resolvedThreadId } = input;
+  recordPendingThreadCreationOutcome({
+    kind: "delivered",
+    message: persistedMessage,
+    ...(resolvedThreadId !== undefined ? { resolvedThreadId } : {}),
+  });
+  if (resolvedThreadId !== undefined && resolvedThreadId !== persistedMessage.threadId) {
+    await threadOutboxManager.rekeyThread({
+      environmentId: persistedMessage.environmentId,
+      fromThreadId: persistedMessage.threadId,
+      toThreadId: resolvedThreadId,
+      excludeMessageId: persistedMessage.messageId,
+    });
+  }
+}
+
 export async function completeQueuedMessageDelivery(
   queuedMessage: QueuedThreadMessage,
   deliveryRevision: number,
   sequence: number | undefined,
+  resolvedThreadId?: ThreadId,
 ): Promise<"removed" | "edited" | "failed"> {
   clearThreadComposerError(
     scopedThreadKey(queuedMessage.environmentId, queuedMessage.threadId),
     queuedMessage.messageId,
   );
+  const acknowledgedMessage =
+    resolvedThreadId !== undefined && resolvedThreadId !== queuedMessage.threadId
+      ? { ...queuedMessage, threadId: resolvedThreadId }
+      : queuedMessage;
   try {
     await removeDeliveredCloudQueuedMessage(queuedMessage).catch((error) => {
       console.warn("[thread-outbox] could not update sign-out snapshot after delivery", {
@@ -286,7 +312,7 @@ export async function completeQueuedMessageDelivery(
       return "edited";
     }
     retainAcknowledgedThreadMessage(
-      sequence === undefined ? queuedMessage : { ...queuedMessage, sequence },
+      sequence === undefined ? acknowledgedMessage : { ...acknowledgedMessage, sequence },
     );
     const removed = await removeThreadOutboxMessage(
       queuedMessage,
@@ -294,7 +320,7 @@ export async function completeQueuedMessageDelivery(
       () => !appAtomRegistry.get(editingQueuedMessageIdsAtom)[queuedMessage.messageId],
     );
     if (!removed) {
-      forgetAcknowledgedThreadMessage(queuedMessage);
+      forgetAcknowledgedThreadMessage(acknowledgedMessage);
       threadOutboxDebug.log("delivered message was edited before cleanup", {
         environmentId: queuedMessage.environmentId,
         threadId: queuedMessage.threadId,
@@ -304,7 +330,7 @@ export async function completeQueuedMessageDelivery(
     }
     return "removed";
   } catch (error) {
-    forgetAcknowledgedThreadMessage(queuedMessage);
+    forgetAcknowledgedThreadMessage(acknowledgedMessage);
     console.warn("[thread-outbox] failed to remove delivered queued message", {
       environmentId: queuedMessage.environmentId,
       threadId: queuedMessage.threadId,
@@ -344,6 +370,7 @@ export async function removeAcknowledgedExistingThreadMessage(
 
 export async function recoverEditedCreationAfterDelivery(
   queuedMessage: QueuedThreadMessage,
+  resolvedThreadId?: ThreadId,
 ): Promise<boolean> {
   const kept = Object.values(appAtomRegistry.get(threadOutboxManager.queuedMessagesByThreadKeyAtom))
     .flat()
@@ -355,7 +382,7 @@ export async function recoverEditedCreationAfterDelivery(
   if (appAtomRegistry.get(editingQueuedMessageIdsAtom)[kept.messageId]) {
     return true;
   }
-  const draftKey = scopedThreadKey(kept.environmentId, kept.threadId);
+  const draftKey = scopedThreadKey(kept.environmentId, resolvedThreadId ?? kept.threadId);
   try {
     // Merge before removal to retain file ownership; allow overflow and let send guards require trimming.
     await mergeComposerDraftContent(draftKey, {
@@ -613,6 +640,7 @@ export const deliveryInputsAtom = Atom.make((get) => {
     dispatchingQueuedMessageId: get(dispatchingQueuedMessageIdAtom),
     editingQueuedMessageIds: get(editingQueuedMessageIdsAtom),
     queuedMessagesByThreadKey: get(threadOutboxManager.queuedMessagesByThreadKeyAtom),
+    creationOutcomes: get(pendingThreadCreationOutcomesAtom),
     shellStatuses: get(threadOutboxShellStatusesAtom),
     threads: get(environmentThreadShells.threadShellsAtom),
     projects: get(environmentProjects.projectsAtom),
@@ -628,19 +656,23 @@ export const deliveryInputsAtom = Atom.make((get) => {
 export const settledCreationOutcomeKeysAtom = Atom.make((get): ReadonlyArray<string> => {
   const outcomes = get(pendingThreadCreationOutcomesAtom);
   const threads = get(environmentThreadShells.threadShellsAtom);
-  return Object.entries(outcomes).flatMap(([threadKey, outcome]) =>
-    outcome.kind === "delivered" &&
-    threads.some(
+  return Object.entries(outcomes).flatMap(([threadKey, outcome]) => {
+    if (outcome.kind !== "delivered") return [];
+    const targetKey =
+      outcome.resolvedThreadId !== undefined
+        ? scopedThreadKey(outcome.message.environmentId, outcome.resolvedThreadId)
+        : threadKey;
+    return threads.some(
       (thread) =>
-        scopedThreadKey(thread.environmentId, thread.id) === threadKey &&
+        scopedThreadKey(thread.environmentId, thread.id) === targetKey &&
         (thread.latestRun !== null ||
           thread.runtime?.status === "failed" ||
           thread.runtime?.status === "cancelled" ||
           thread.runtime?.status === "interrupted"),
     )
       ? [threadKey]
-      : [],
-  );
+      : [];
+  });
 }).pipe(Atom.withLabel("mobile:thread-outbox:settled-creation-outcomes"));
 
 export const runDeliveryCommand = <W, A, E>(

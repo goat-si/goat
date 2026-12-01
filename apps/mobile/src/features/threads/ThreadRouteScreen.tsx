@@ -140,7 +140,7 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
   useAndroidWorkspaceBack();
   const connectionsReady = useConnectionsReady();
   const { connectionState } = useRemoteConnectionStatus();
-  const { selectedThread } = useThreadSelection();
+  const { selectedThread, selectedThreadRef, selectedThreadCreation } = useThreadSelection();
   const params = props.route.params ?? {};
   const environmentIdRaw = firstRouteParam(params.environmentId);
   const threadIdRaw = firstRouteParam(params.threadId);
@@ -150,6 +150,41 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
   const { onReconnectEnvironment } = useRemoteConnections();
   const navigation = useNavigation();
   const routeName = useRoute().name;
+  const resolvedCreationThreadId =
+    selectedThreadRef !== null &&
+    selectedThreadCreation?.outcome?.kind === "delivered" &&
+    selectedThreadCreation.outcome.resolvedThreadId !== undefined &&
+    selectedThreadCreation.outcome.resolvedThreadId !== selectedThreadRef.threadId
+      ? selectedThreadCreation.outcome.resolvedThreadId
+      : null;
+  const redirectedCreationRef = useRef<string | null>(null);
+  const replaceWithResolvedThread = useEffectEvent(
+    (targetEnvironmentId: EnvironmentId, targetThreadId: ThreadId) => {
+      navigation.dispatch(
+        StackActions.replace("Thread", {
+          environmentId: String(targetEnvironmentId),
+          threadId: String(targetThreadId),
+        }),
+      );
+    },
+  );
+  // oxlint-disable-next-line goat/react-effect-budget -- Replaces the local-UUID route with the host-assigned threadId after creation succeeds.
+  useEffect(() => {
+    if (
+      selectedThreadRef === null ||
+      resolvedCreationThreadId === null ||
+      routeName !== "Thread" ||
+      props.inspectorPresentation !== undefined
+    ) {
+      return;
+    }
+    const transitionKey = `${selectedThreadRef.environmentId}:${selectedThreadRef.threadId}->${resolvedCreationThreadId}`;
+    if (redirectedCreationRef.current === transitionKey) {
+      return;
+    }
+    redirectedCreationRef.current = transitionKey;
+    replaceWithResolvedThread(selectedThreadRef.environmentId, resolvedCreationThreadId);
+  }, [props.inspectorPresentation, resolvedCreationThreadId, routeName, selectedThreadRef]);
   const routeConnectionState =
     routeEnvironmentRuntime?.connectionState ?? (environmentId ? "available" : connectionState);
   const routeThreadKey = routeThreadIdentity(environmentId, threadIdRaw);
@@ -183,7 +218,14 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
     return withInspectorHeader(<OpeningThreadLoadingScreen />);
   }
 
-  if (selectedThread !== null && selectedThreadKey === routeThreadKey) {
+  if (
+    selectedThread !== null &&
+    (selectedThreadKey === routeThreadKey ||
+      (resolvedCreationThreadId !== null &&
+        selectedThreadRef !== null &&
+        selectedThreadKey ===
+          scopedThreadKey(selectedThreadRef.environmentId, resolvedCreationThreadId)))
+  ) {
     return <ThreadRouteContent {...props} selectedThreadDetailState={selectedThreadDetailState} />;
   }
 
@@ -900,10 +942,14 @@ function ThreadRouteContent(
     });
     localResendBusy.current = false;
     if (launched._tag !== "Success") return;
+    const createdThreadId =
+      "threadId" in launched.value && launched.value.threadId
+        ? launched.value.threadId
+        : metadata.threadId;
     navigation.dispatch(
       StackActions.replace("Thread", {
         environmentId: String(selectedThread.environmentId),
-        threadId: metadata.threadId,
+        threadId: String(createdThreadId),
       }),
     );
   };

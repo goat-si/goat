@@ -23,6 +23,8 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -111,6 +113,9 @@ class GoatWorkspaceNavigationModule : Module() {
       Prop("actionContentColor") { view: GoatWorkspaceNavigationView, value: Int ->
         view.actionContentColor = value
       }
+      Prop("inboxBadgeCount") { view: GoatWorkspaceNavigationView, value: Int ->
+        view.inboxBadgeCount = value
+      }
       Events("onTabSelected", "onNewThread", "onOverlayChange")
     }
   }
@@ -142,6 +147,7 @@ class GoatWorkspaceNavigationView(
   var unselectedColor by mutableStateOf(0)
   var actionColor by mutableStateOf(0)
   var actionContentColor by mutableStateOf(0)
+  var inboxBadgeCount by mutableStateOf(0)
 
   override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
     // Fabric measures the replacement bar before attaching it on a fold.
@@ -186,7 +192,7 @@ class GoatWorkspaceNavigationView(
                   NavigationBarItem(
                     selected = selectedTab == tab,
                     onClick = { onTabSelected(mapOf("tab" to tab)) },
-                    icon = { Icon(tabIconPainter(tab), contentDescription = null) },
+                    icon = { tabIcon(tab) },
                     label = {
                       // autoSize isn't in Text's element equality; re-key so new bounds apply.
                       key(textScale) {
@@ -342,6 +348,8 @@ class GoatWorkspaceNavigationView(
   private fun railItem(tab: String, fraction: Float, onClick: () -> Unit) {
     val selected = selectedTab == tab
     val title = expandedTabTitle(tab)
+    val badgeCount = if (tab == "inbox" && inboxBadgeCount > 0) inboxBadgeCount else 0
+    val accessibilityLabel = if (badgeCount > 0) "$title, $badgeCount pending" else title
     val tint = Color(if (selected) selectedColor else unselectedColor)
     Box(
       Modifier
@@ -351,15 +359,45 @@ class GoatWorkspaceNavigationView(
         .clip(CircleShape)
         .background(if (selected) Color(indicatorColor) else Color.Transparent)
         .selectable(selected = selected, role = Role.Tab, onClick = onClick)
-        .semantics { contentDescription = title },
+        .semantics { contentDescription = accessibilityLabel },
     ) {
       Row(
         Modifier.fillMaxHeight().padding(start = (ITEM_HEIGHT - ICON_SIZE) / 2).clipToBounds(),
         verticalAlignment = Alignment.CenterVertically,
       ) {
-        Icon(tabIconPainter(tab), contentDescription = null, tint = tint)
+        tabIcon(tab, tint = tint)
         railLabel(title, fraction, tint)
       }
+    }
+  }
+
+  @Composable
+  private fun tabIcon(tab: String, tint: Color? = null) {
+    val badgeCount = if (tab == "inbox" && inboxBadgeCount > 0) inboxBadgeCount else 0
+    val iconContent: @Composable () -> Unit = {
+      if (tint != null) {
+        Icon(tabIconPainter(tab), contentDescription = null, tint = tint)
+      } else {
+        Icon(tabIconPainter(tab), contentDescription = null)
+      }
+    }
+    if (badgeCount > 0) {
+      val badgeText = if (badgeCount > 99) "99+" else badgeCount.toString()
+      BadgedBox(
+        badge = {
+          Badge(
+            modifier = Modifier.semantics {
+              contentDescription = "$badgeCount pending"
+            },
+          ) {
+            Text(badgeText, maxLines = 1, softWrap = false)
+          }
+        },
+      ) {
+        iconContent()
+      }
+    } else {
+      iconContent()
     }
   }
 
@@ -406,10 +444,10 @@ class GoatWorkspaceNavigationView(
   @Composable
   private fun tabIconPainter(tab: String) = painterResource(
     when (tab) {
-      "bots" -> R.drawable.goat_chats
+      "bots" -> R.drawable.goat_bots
       "threads" -> R.drawable.goat_chats
-      "inbox" -> R.drawable.goat_usage
-      "library" -> R.drawable.goat_pull_requests
+      "inbox" -> R.drawable.goat_inbox
+      "library" -> R.drawable.goat_library
       "pullRequests" -> R.drawable.goat_pull_requests
       "usage" -> R.drawable.goat_usage
       else -> R.drawable.goat_settings

@@ -217,7 +217,9 @@ export function startOpeningEnvironmentThread(environmentId: EnvironmentId, thre
     outcomes: appAtomRegistry.get(pendingThreadCreationOutcomesAtom),
   });
   if (detailRef === null) return;
-  const release = appAtomRegistry.mount(environmentThreads.stateAtom(environmentId, threadId));
+  const release = appAtomRegistry.mount(
+    environmentThreads.stateAtom(detailRef.environmentId, detailRef.threadId),
+  );
   setTimeout(release, OPENING_THREAD_HOLD_MS);
 }
 

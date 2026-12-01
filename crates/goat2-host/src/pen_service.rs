@@ -20,7 +20,8 @@ use tokio::sync::{mpsc, watch};
 
 use crate::api::WsHost;
 use crate::ws::WsOptions;
-use crate::ws::peer::{PeerAccess, accept_delivery, peer_router, serve_peers};
+use crate::ws::peer::{Peer, PeerAccess, PeerIo, accept_delivery, peer_router, serve_peers};
+use crate::ws::phone::{PhoneGate, accept_phone_delivery, phone_router, serve_phones};
 
 /// The service name other hosts dial.
 pub const SERVICE: &str = "goat2";
@@ -180,10 +181,12 @@ async fn session(
     });
     let access = PeerAccess::new(first.self_id.clone());
     access.set_members(member_ids(&first));
+    let phone_gate = PhoneGate::new();
     // axum runs each accepted stream in its own task, so aborting the server does not end them: when this run ends
-    // (returned or aborted on shutdown), every stream it admitted closes through its access (review of 680b7738955,
-    // P1)
+    // (returned or aborted on shutdown), every stream it admitted closes through its access / gate (review of
+    // 680b7738955, P1)
     let _close = CloseOnDrop(access.clone());
+    let _close_phones = ClosePhonesOnDrop(phone_gate.clone());
     let mut listener: DeliveryListener = listen_deliveries(pin).await.map_err(|e| e.to_string())?;
     let mut registration: Registration = register(node, SERVICE, listener.port, &key)
         .await
@@ -201,6 +204,13 @@ async fn session(
         peer_router(host.clone(), access.clone(), options),
     ));
     let _server = AbortOnDrop(server);
+    // a paired phone's streams (ServiceFrom::Client): the dedicated phone router, never the peer router
+    let (phone_streams, phone_rx) = mpsc::channel(128);
+    let phone_server = tokio::spawn(serve_phones(
+        phone_rx,
+        phone_router(host.clone(), mesh.phones.clone(), phone_gate, options),
+    ));
+    let _phone_server = AbortOnDrop(phone_server);
     // a phone's pairing streams (service-pair on this machine's invite): the pairing handler, never the peer router
     let (pairings, pairing_rx) = mpsc::channel(16);
     let machine_host = host.clone();
@@ -234,17 +244,7 @@ async fn session(
         tokio::select! {
             delivery = listener.deliveries.recv() => {
                 let Some(delivery) = delivery else { return Ok("the delivery listener closed".into()) };
-                if let goat2_mesh::pen::ServiceFrom::Pairing(pairing) = &delivery.identity.from {
-                    let pairing = pairing.clone();
-                    tracing::info!("phone pairing stream accepted");
-                    // a full queue closes the stream (the phone sees the stream break and tries again)
-                    let _ = pairings.try_send((crate::ws::peer::peer_io(delivery.rest, delivery.stream), pairing));
-                    continue;
-                }
-                if let Some(peer) = accept_delivery(&access, delivery) {
-                    // the router's queue is as deep as the listener's live places: a full one closes the stream
-                    let _ = peers.try_send(peer);
-                }
+                dispatch_delivery(delivery, &access, &mesh.phones, &pairings, &phone_streams, &peers);
             }
             snapshot = snapshots.snapshots.recv() => {
                 let Some(snapshot) = snapshot else {
@@ -285,6 +285,45 @@ async fn session(
             },
             // the node did not take the phone list: a broken registration stays broken, so register again
             () = mesh.phones.rejoin_wanted() => return Ok("the node did not take the phone list".into()),
+        }
+    }
+}
+
+/// Routes one proved Pen delivery strictly by its `ServiceFrom` variant:
+/// - `Pairing` -> pairing router only,
+/// - `Client` -> listed-phone check -> dedicated phone router only (never `peer_router`),
+/// - `Member` -> member check (`accept_delivery`) -> peer router only.
+pub fn dispatch_delivery(
+    delivery: goat2_mesh::pen::Delivery,
+    access: &PeerAccess,
+    phones: &crate::phones::Phones,
+    pairings: &mpsc::Sender<(PeerIo, goat2_mesh::pen::ServicePairing)>,
+    phone_streams: &mpsc::Sender<(PeerIo, goat2_mesh::pen::ServiceClient)>,
+    peers: &mpsc::Sender<(PeerIo, Peer)>,
+) {
+    match &delivery.identity.from {
+        goat2_mesh::pen::ServiceFrom::Pairing(pairing) => {
+            let pairing = pairing.clone();
+            tracing::info!("phone pairing stream accepted");
+            // a full queue closes the stream (the phone sees the stream break and tries again)
+            let _ = pairings.try_send((
+                crate::ws::peer::peer_io(delivery.rest, delivery.stream),
+                pairing,
+            ));
+        }
+        goat2_mesh::pen::ServiceFrom::Client(client) => {
+            let client = client.clone();
+            if let Some(phone) =
+                accept_phone_delivery(phones, client, delivery.rest, delivery.stream)
+            {
+                let _ = phone_streams.try_send(phone);
+            }
+        }
+        goat2_mesh::pen::ServiceFrom::Member(_) => {
+            if let Some(peer) = accept_delivery(access, delivery) {
+                // the router's queue is as deep as the listener's live places: a full one closes the stream
+                let _ = peers.try_send(peer);
+            }
         }
     }
 }
@@ -331,6 +370,14 @@ impl Drop for DetachOnDrop {
 struct CloseOnDrop(Arc<PeerAccess>);
 
 impl Drop for CloseOnDrop {
+    fn drop(&mut self) {
+        self.0.close_all();
+    }
+}
+
+struct ClosePhonesOnDrop(PhoneGate);
+
+impl Drop for ClosePhonesOnDrop {
     fn drop(&mut self) {
         self.0.close_all();
     }
@@ -589,5 +636,168 @@ mod tests {
         )
         .await;
         assert_eq!(watches, 2);
+    }
+
+    /// Perform the real 3-line Pen delivery proof over loopback TCP for the given canonical identity JSON `j`.
+    async fn prove_loopback(
+        port: u16,
+        channel: PenChannel,
+        key: &ServiceKey,
+        service: &str,
+        j: &str,
+    ) -> tokio::net::TcpStream {
+        use hmac::{Hmac, Mac as _};
+        use sha2::Sha256;
+        use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        let nd = [0x11u8; 32];
+        let line1 = format!("PENSVC/1 {}\n", goat2_mesh::pen::encode_key32(&nd));
+        stream.write_all(line1.as_bytes()).await.unwrap();
+
+        let mut reader = BufReader::new(stream);
+        let mut line2 = String::new();
+        reader.read_line(&mut line2).await.unwrap();
+        let mut parts = line2.trim_end_matches('\n').split(' ');
+        let ng_str = parts.next().unwrap();
+        let ng = goat2_mesh::pen::decode_key32(ng_str).unwrap();
+
+        let mut mac = <Hmac<Sha256>>::new_from_slice(key.bytes()).unwrap();
+        let label = format!("{}-svc/1 pen", channel.proto());
+        mac.update(label.as_bytes());
+        mac.update(&nd);
+        mac.update(&ng);
+        mac.update(j.as_bytes());
+        let b: [u8; 32] = mac.finalize().into_bytes().into();
+        let line3 = format!("{j} {}\n", goat2_mesh::pen::encode_key32(&b));
+        let mut stream = reader.into_inner();
+        let _ = service;
+        stream.write_all(line3.as_bytes()).await.unwrap();
+        stream
+    }
+
+    #[tokio::test]
+    async fn dispatch_delivery_routes_client_only_to_phones_and_drops_unlisted() {
+        let dir = tempfile::tempdir().unwrap();
+        let phone_id = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let phone_key = "ZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmY";
+        let other_key = "iIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIg";
+        std::fs::create_dir_all(dir.path().join("mesh")).unwrap();
+        std::fs::write(
+            dir.path().join("mesh/phones.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "phones": [{
+                    "id": phone_id,
+                    "noisePub": phone_key,
+                    "name": "Pixel",
+                    "platform": "android",
+                    "pairedAt": "2026-12-01T00:00:00Z"
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let phones = Arc::new(crate::phones::Phones::load(dir.path()));
+
+        let key = ServiceKey::random();
+        let mesh = "mmmmmmmmmmmmmmmmmmmmmmmmmm";
+        let self_id = "bbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let member_id = "cccccccccccccccccccccccccc";
+        let (_pin_tx, pin) = watch::channel(goat2_mesh::pen::DeliveryPin {
+            channel: PenChannel::Release,
+            key: key.clone(),
+            name: SERVICE.into(),
+            mesh: mesh.into(),
+            self_id: self_id.into(),
+        });
+        let mut listener = listen_deliveries(pin).await.unwrap();
+        let access = PeerAccess::new(self_id);
+        access.set_members(
+            [self_id.to_owned(), member_id.to_owned()]
+                .into_iter()
+                .collect(),
+        );
+
+        let (pairings, mut pairing_rx) = mpsc::channel(4);
+        let (phone_streams, mut phone_rx) = mpsc::channel(4);
+        let (peers, mut peer_rx) = mpsc::channel(4);
+
+        // 1. Listed phone -> routed to phone_streams only (never peers or pairings)
+        let listed_j = format!(
+            r#"{{"v":1,"mesh":"{mesh}","self":"{self_id}","client":{{"id":"{phone_id}","noisePub":"{phone_key}"}},"stream":"{SERVICE}"}}"#
+        );
+        let _s1 =
+            prove_loopback(listener.port, PenChannel::Release, &key, SERVICE, &listed_j).await;
+        let delivery = listener.deliveries.recv().await.unwrap();
+        dispatch_delivery(
+            delivery,
+            &access,
+            &phones,
+            &pairings,
+            &phone_streams,
+            &peers,
+        );
+        let (_, client) = phone_rx
+            .try_recv()
+            .expect("listed client routed to phone_streams");
+        assert_eq!(client.id, phone_id);
+        assert!(peer_rx.try_recv().is_err(), "client must never enter peers");
+        assert!(pairing_rx.try_recv().is_err());
+
+        // 2. Unlisted phone (mismatched noisePub) -> dropped, enters neither phone_streams nor peers
+        let bad_key_j = format!(
+            r#"{{"v":1,"mesh":"{mesh}","self":"{self_id}","client":{{"id":"{phone_id}","noisePub":"{other_key}"}},"stream":"{SERVICE}"}}"#
+        );
+        let _s2 = prove_loopback(
+            listener.port,
+            PenChannel::Release,
+            &key,
+            SERVICE,
+            &bad_key_j,
+        )
+        .await;
+        let delivery = listener.deliveries.recv().await.unwrap();
+        dispatch_delivery(
+            delivery,
+            &access,
+            &phones,
+            &pairings,
+            &phone_streams,
+            &peers,
+        );
+        assert!(phone_rx.try_recv().is_err(), "mismatched key refused");
+        assert!(peer_rx.try_recv().is_err());
+
+        // 3. Member delivery -> routed to peers only
+        let member_j = format!(
+            r#"{{"v":1,"mesh":"{mesh}","self":"{self_id}","caller":{{"nodeId":"{member_id}","signPub":"{phone_key}","noisePub":"{other_key}","name":"peer-1"}},"stream":"{SERVICE}"}}"#
+        );
+        let _s3 =
+            prove_loopback(listener.port, PenChannel::Release, &key, SERVICE, &member_j).await;
+        let delivery = listener.deliveries.recv().await.unwrap();
+        dispatch_delivery(
+            delivery,
+            &access,
+            &phones,
+            &pairings,
+            &phone_streams,
+            &peers,
+        );
+        let (_, peer) = peer_rx.try_recv().expect("member routed to peers");
+        assert_eq!(peer.node_id, member_id);
+        assert!(phone_rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn close_phones_on_drop_closes_phone_gate() {
+        let gate = PhoneGate::new();
+        assert!(!gate.is_closed());
+        {
+            let _guard = ClosePhonesOnDrop(gate.clone());
+            assert!(!gate.is_closed());
+        }
+        assert!(gate.is_closed());
     }
 }

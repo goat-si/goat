@@ -2,7 +2,11 @@ import {
   OrchestrationV2DispatchCommandError,
   OrchestrationV2GetThreadProjectionError,
   OrchestrationV2ThreadForkError,
+  OrchestrationV2ThreadLaunchError,
+  OrchestrationV2ThreadProjection,
   ThreadId,
+  type ChatAttachment,
+  type ModelSelection as V1ModelSelection,
   type OrchestrationV2Command,
   type OrchestrationV2DispatchCommandResult,
   type OrchestrationV2GetTurnItemInput,
@@ -10,6 +14,8 @@ import {
   type OrchestrationV2ThreadForkInput,
   type OrchestrationV2ThreadForkRefusal,
   type OrchestrationV2ThreadForkResult,
+  type OrchestrationV2ThreadLaunchInput,
+  type OrchestrationV2ThreadLaunchResult,
   type OrchestrationV2ThreadLaunchWorkspaceStrategy,
 } from "@goat/contracts";
 import type {
@@ -17,10 +23,12 @@ import type {
   ForkWorktreeOptions,
   InputModeKnown,
   JsonValue,
+  ModelSelection as Goat2ModelSelection,
   WorkspaceStrategy,
 } from "@goat2/contracts-rs";
-import { Effect } from "effect";
+import { DateTime, Effect, Schema } from "effect";
 import type { CommandBody } from "./frames.ts";
+import { isGoat2FolderProjectId } from "./shellProjection.ts";
 import {
   decodeScopedTurnItemId,
   GOAT2_DECISION_QUESTION_ID,
@@ -33,6 +41,8 @@ import {
   Goat2WireError,
   type makeGoat2Wire,
 } from "./wire.ts";
+
+const FOLDER_PROJECT_PREFIX = "goat2-folder:";
 
 type Wire = Effect.Success<ReturnType<typeof makeGoat2Wire>>;
 type DispatchMessageCommand = Extract<OrchestrationV2Command, { type: "message.dispatch" }>;
@@ -63,14 +73,15 @@ function mapSendInputMode(input: DispatchMessageCommand): InputModeKnown {
   return "followup";
 }
 
-function mapAttachments(
-  input: DispatchMessageCommand,
-): Effect.Effect<Array<ChatAttachmentInput> | undefined, OrchestrationV2DispatchCommandError> {
-  if (input.attachments.length === 0) return Effect.succeed(undefined);
+function mapChatAttachments<E>(
+  attachments: ReadonlyArray<ChatAttachment>,
+  onUnsupported: (attachmentType: string) => E,
+): Effect.Effect<Array<ChatAttachmentInput> | undefined, E> {
+  if (attachments.length === 0) return Effect.succeed(undefined);
   const mapped: Array<ChatAttachmentInput> = [];
-  for (const attachment of input.attachments) {
+  for (const attachment of attachments) {
     if (attachment.type !== "image" && attachment.type !== "file") {
-      return Effect.fail(dispatchError(input, `Attachment type "${attachment.type}" is not supported on GOAT 2`));
+      return Effect.fail(onUnsupported(attachment.type));
     }
     mapped.push({
       type: attachment.type,
@@ -81,6 +92,40 @@ function mapAttachments(
     });
   }
   return Effect.succeed(mapped);
+}
+
+function mapAttachments(
+  input: DispatchMessageCommand,
+): Effect.Effect<Array<ChatAttachmentInput> | undefined, OrchestrationV2DispatchCommandError> {
+  return mapChatAttachments(input.attachments, (attachmentType) =>
+    dispatchError(input, `Attachment type "${attachmentType}" is not supported on GOAT 2`),
+  );
+}
+
+function mapModelSelection(selection: V1ModelSelection): Goat2ModelSelection {
+  return {
+    instanceId: selection.instanceId,
+    model: selection.model,
+    ...(selection.options !== undefined
+      ? { options: selection.options.map((opt) => ({ id: opt.id, value: opt.value })) }
+      : {}),
+  };
+}
+
+function resolveProjectTarget(
+  projectId: string,
+  explicitCwd?: string | null,
+): { readonly projectId?: string; readonly cwd?: string } {
+  const trimmedCwd = explicitCwd?.trim();
+  if (isGoat2FolderProjectId(projectId)) {
+    const folderCwd = projectId.slice(FOLDER_PROJECT_PREFIX.length).trim();
+    const cwd = trimmedCwd || folderCwd || undefined;
+    return cwd !== undefined ? { cwd } : {};
+  }
+  return {
+    projectId,
+    ...(trimmedCwd ? { cwd: trimmedCwd } : {}),
+  };
 }
 
 function mapWorkspaceStrategy(strategy: OrchestrationV2ThreadLaunchWorkspaceStrategy): WorkspaceStrategy {
@@ -193,6 +238,49 @@ function buildCommandBody(
         requestId: input.requestId,
         outcome: "cancel",
       });
+    case "thread.create": {
+      if (input.interactionMode !== "default") {
+        return Effect.fail(
+          dispatchError(
+            input,
+            `Interaction mode "${input.interactionMode}" is not supported on GOAT 2 yet`,
+          ),
+        );
+      }
+      const initialAttachments = input.initialMessage?.attachments ?? [];
+      return mapChatAttachments(initialAttachments, (attachmentType) =>
+        dispatchError(input, `Attachment type "${attachmentType}" is not supported on GOAT 2`),
+      ).pipe(
+        Effect.map((attachments): CommandBody => {
+          const target = resolveProjectTarget(input.projectId, input.worktreePath);
+          const workspaceStrategy: WorkspaceStrategy | undefined =
+            input.initialMessage?.workspaceStrategy !== undefined
+              ? mapWorkspaceStrategy(input.initialMessage.workspaceStrategy)
+              : input.worktreePath
+                ? {
+                    type: "existing_worktree",
+                    worktreePath: input.worktreePath,
+                    ...(input.branch ? { branch: input.branch } : {}),
+                  }
+                : input.branch
+                  ? { type: "root", branch: input.branch }
+                  : undefined;
+          return {
+            type: "start_thread",
+            kind: "user",
+            ...(input.title ? { title: input.title } : {}),
+            modelSelection: mapModelSelection(input.modelSelection),
+            runtimeMode: input.runtimeMode,
+            ...(target.projectId !== undefined ? { projectId: target.projectId } : {}),
+            ...(target.cwd !== undefined ? { cwd: target.cwd } : {}),
+            ...(input.sideChatOf !== undefined ? { sideChatOf: input.sideChatOf } : {}),
+            ...(input.initialMessage !== undefined ? { text: input.initialMessage.text } : {}),
+            ...(attachments !== undefined ? { attachments } : {}),
+            ...(workspaceStrategy !== undefined ? { workspaceStrategy } : {}),
+          };
+        }),
+      );
+    }
     case "thread.fork": {
       if (input.sideChat === true) {
         return Effect.fail(dispatchError(input, "sideChat fork is not on GOAT 2 yet"));
@@ -350,6 +438,156 @@ export function forkGoat2Thread(
       });
     }),
     Effect.mapError((error) => mapForkError(input, error)),
+  );
+}
+
+function mapLaunchError(input: OrchestrationV2ThreadLaunchInput, error: unknown): unknown {
+  if (error instanceof Goat2ResultUnknownError) return error;
+  if (error instanceof Goat2CommandError && error.code === "unknown_outcome") {
+    return new Goat2ResultUnknownError({ code: 0, reason: error.reason });
+  }
+  if (error instanceof OrchestrationV2ThreadLaunchError) return error;
+  return new OrchestrationV2ThreadLaunchError({
+    commandId: input.commandId,
+    projectId: input.projectId,
+    message: wireErrorMessage(error, "Thread launch outcome unknown", "GOAT 2 wire closed during thread launch"),
+    cause: error,
+  });
+}
+
+function buildLaunchThreadProjection(
+  threadId: ThreadId,
+  input: OrchestrationV2ThreadLaunchInput,
+): OrchestrationV2ThreadProjection {
+  const now = DateTime.nowUnsafe();
+  const branch = input.workspaceStrategy.branch ?? null;
+  const worktreePath =
+    input.workspaceStrategy.type === "existing_worktree" ? input.workspaceStrategy.worktreePath : null;
+  return Schema.decodeUnknownSync(OrchestrationV2ThreadProjection)({
+    thread: {
+      createdBy: "user",
+      creationSource: input.creationSource ?? "mobile",
+      id: threadId,
+      projectId: input.projectId,
+      title: input.title,
+      providerInstanceId: input.modelSelection.instanceId,
+      modelSelection: input.modelSelection,
+      runtimeMode: input.runtimeMode,
+      interactionMode: input.interactionMode,
+      branch,
+      worktreePath,
+      activeProviderThreadId: null,
+      lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+      latestAnswerExcerpt: "",
+      sideChatOf: null,
+      forkedFrom: null,
+      createdAt: now,
+      updatedAt: now,
+      archivedAt: null,
+      settledOverride: null,
+      settledAt: null,
+      unsettledAt: null,
+      snoozedUntil: null,
+      snoozedAt: null,
+      lastSnoozeWakeAt: null,
+      pinnedAt: null,
+      pinOrderKey: null,
+      autoSettleDisabledAt: null,
+      lastVisitedAt: null,
+      deletedAt: null,
+    },
+    runs: [],
+    attempts: [],
+    nodes: [],
+    subagents: [],
+    providerSessions: [],
+    providerThreads: [],
+    providerTurns: [],
+    runtimeRequests: [],
+    messages: [],
+    plans: [],
+    turnItems: [],
+    checkpointScopes: [],
+    checkpoints: [],
+    contextHandoffs: [],
+    contextTransfers: [],
+    visibleTurnItems: [],
+    updatedAt: now,
+  });
+}
+
+export function launchGoat2Thread(
+  wire: Wire,
+  input: OrchestrationV2ThreadLaunchInput,
+): Effect.Effect<OrchestrationV2ThreadLaunchResult, unknown> {
+  if (input.reuseExistingThread === true) {
+    return Effect.fail(
+      new OrchestrationV2ThreadLaunchError({
+        commandId: input.commandId,
+        projectId: input.projectId,
+        message: "Reusing an existing thread during launch is not supported on GOAT 2 yet",
+      }),
+    );
+  }
+  if (input.interactionMode !== "default") {
+    return Effect.fail(
+      new OrchestrationV2ThreadLaunchError({
+        commandId: input.commandId,
+        projectId: input.projectId,
+        message: `Interaction mode "${input.interactionMode}" is not supported on GOAT 2 yet`,
+      }),
+    );
+  }
+  const rawAttachments = input.initialMessage?.attachments ?? [];
+  return mapChatAttachments(
+    rawAttachments,
+    (attachmentType) =>
+      new OrchestrationV2ThreadLaunchError({
+        commandId: input.commandId,
+        projectId: input.projectId,
+        message: `Attachment type "${attachmentType}" is not supported on GOAT 2`,
+      }),
+  ).pipe(
+    Effect.flatMap((attachments) => {
+      const explicitCwd =
+        input.workspaceStrategy.type === "existing_worktree"
+          ? input.workspaceStrategy.worktreePath
+          : undefined;
+      const target = resolveProjectTarget(input.projectId, explicitCwd);
+      const body: CommandBody = {
+        type: "start_thread",
+        kind: "user",
+        ...(input.title ? { title: input.title } : {}),
+        modelSelection: mapModelSelection(input.modelSelection),
+        runtimeMode: input.runtimeMode,
+        ...(target.projectId !== undefined ? { projectId: target.projectId } : {}),
+        ...(target.cwd !== undefined ? { cwd: target.cwd } : {}),
+        workspaceStrategy: mapWorkspaceStrategy(input.workspaceStrategy),
+        ...(input.initialMessage !== undefined ? { text: input.initialMessage.text } : {}),
+        ...(attachments !== undefined ? { attachments } : {}),
+      };
+      return wire.command(body, { clientRequestId: input.commandId }).pipe(
+        Effect.flatMap((value) => {
+          if (!value?.threadId) {
+            return Effect.fail(
+              new OrchestrationV2ThreadLaunchError({
+                commandId: input.commandId,
+                projectId: input.projectId,
+                message: "Host did not return a created threadId",
+              }),
+            );
+          }
+          const threadId = ThreadId.make(value.threadId);
+          return Effect.succeed<OrchestrationV2ThreadLaunchResult>({
+            threadId,
+            projection: buildLaunchThreadProjection(threadId, input),
+            resumed: Boolean(value.deduped),
+            sequence: nextSequence(),
+          });
+        }),
+        Effect.mapError((error) => mapLaunchError(input, error)),
+      );
+    }),
   );
 }
 

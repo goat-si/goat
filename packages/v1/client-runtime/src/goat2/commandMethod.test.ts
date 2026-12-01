@@ -7,12 +7,16 @@ import {
   OrchestrationV2DispatchCommandError,
   OrchestrationV2GetThreadProjectionError,
   OrchestrationV2ThreadForkError,
+  OrchestrationV2ThreadLaunchError,
+  ProjectId,
+  ProviderInstanceId,
   RunId,
   RuntimeRequestId,
   ThreadId,
   TurnItemId,
   type OrchestrationV2Command,
   type OrchestrationV2ThreadForkInput,
+  type OrchestrationV2ThreadLaunchInput,
 } from "@goat/contracts";
 import type { TurnItem } from "@goat2/contracts-rs";
 import { Effect, Fiber } from "effect";
@@ -23,6 +27,7 @@ import {
   forkGoat2Thread,
   getGoat2TurnItem,
   isGoat2SendOutcomeUnknown,
+  launchGoat2Thread,
 } from "./commandMethod.ts";
 import { makeHostDouble } from "./testing/hostDouble.ts";
 import { Goat2ResultUnknownError, makeGoat2Wire } from "./wire.ts";
@@ -644,5 +649,238 @@ describe("GOAT 2 command methods", () => {
       type: "command_execution",
       output: "run2\n",
     });
+  });
+
+  it("maps thread.create to start_thread for real and synthetic folder projects", async () => {
+    const { sent } = await run(
+      scoped((host, wire) =>
+        Effect.gen(function* () {
+          yield* dispatchGoat2Command(wire, {
+            ...created,
+            type: "thread.create",
+            commandId: cid("c-create-real"),
+            threadId: tid("t-client"),
+            projectId: ProjectId.make("proj-1"),
+            title: "Ship Wave B1",
+            modelSelection: {
+              instanceId: ProviderInstanceId.make("codex"),
+              model: "gpt-5",
+              options: [{ id: "reasoningEffort", value: "high" }],
+            },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: "main",
+            worktreePath: null,
+            initialMessage: {
+              messageId: MessageId.make("m-1"),
+              text: "Hello host",
+              attachments: [
+                {
+                  type: "image",
+                  id: ChatAttachmentId.make("att-1"),
+                  name: "shot.png",
+                  mimeType: "image/png",
+                  sizeBytes: 512,
+                },
+              ],
+              workspaceStrategy: { type: "worktree", baseRef: "origin/main", branch: "feat/b1", startFromOrigin: true },
+            },
+          });
+          yield* dispatchGoat2Command(wire, {
+            ...created,
+            type: "thread.create",
+            commandId: cid("c-create-folder"),
+            threadId: tid("t-folder"),
+            projectId: ProjectId.make("goat2-folder:/Users/jun/repo"),
+            title: "Folder Thread",
+            modelSelection: {
+              instanceId: ProviderInstanceId.make("claude"),
+              model: "claude-sonnet-4-5",
+            },
+            runtimeMode: "approval-required",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+          });
+          return { sent: host.sent };
+        }),
+      ),
+    );
+    expect(sent).toEqual([
+      expect.objectContaining({
+        type: "start_thread",
+        clientRequestId: "c-create-real",
+        kind: "user",
+        title: "Ship Wave B1",
+        projectId: "proj-1",
+        modelSelection: {
+          instanceId: "codex",
+          model: "gpt-5",
+          options: [{ id: "reasoningEffort", value: "high" }],
+        },
+        runtimeMode: "full-access",
+        text: "Hello host",
+        attachments: [
+          { type: "image", id: "att-1", name: "shot.png", mimeType: "image/png", sizeBytes: 512 },
+        ],
+        workspaceStrategy: { type: "worktree", baseRef: "origin/main", branch: "feat/b1", startFromOrigin: true },
+      }),
+      expect.objectContaining({
+        type: "start_thread",
+        clientRequestId: "c-create-folder",
+        kind: "user",
+        title: "Folder Thread",
+        cwd: "/Users/jun/repo",
+        runtimeMode: "approval-required",
+      }),
+    ]);
+    expect(sent[1]).not.toHaveProperty("projectId");
+  });
+
+  it("launches a thread via start_thread and returns host threadId and initial projection", async () => {
+    const host = makeHostDouble({
+      command: (frame) => {
+        if (frame.type !== "start_thread") return { type: "command_result", ok: true };
+        return {
+          type: "command_result",
+          ok: true,
+          value: { threadId: "t-host-42", deduped: false },
+        };
+      },
+    });
+    const input: OrchestrationV2ThreadLaunchInput = {
+      commandId: cid("c-launch-1"),
+      creationSource: "mobile",
+      projectId: ProjectId.make("proj-1"),
+      title: "Launch From Phone",
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      workspaceStrategy: { type: "existing_worktree", worktreePath: "/repo/wt-1", branch: "feat/x" },
+      initialMessage: {
+        messageId: MessageId.make("m-init"),
+        text: "Start working",
+        attachments: [],
+      },
+    };
+    const { res, sent } = await run(
+      scoped(
+        (h, wire) =>
+          Effect.map(launchGoat2Thread(wire, input), (res) => ({ res, sent: h.sent })),
+        host,
+      ),
+    );
+    expect(sent).toEqual([
+      expect.objectContaining({
+        type: "start_thread",
+        clientRequestId: "c-launch-1",
+        kind: "user",
+        projectId: "proj-1",
+        cwd: "/repo/wt-1",
+        title: "Launch From Phone",
+        text: "Start working",
+        workspaceStrategy: { type: "existing_worktree", worktreePath: "/repo/wt-1", branch: "feat/x" },
+      }),
+    ]);
+    expect(res.threadId).toBe("t-host-42");
+    expect(res.resumed).toBe(false);
+    expect(res.projection.thread.id).toBe("t-host-42");
+    expect(res.projection.thread.projectId).toBe("proj-1");
+    expect(res.projection.thread.title).toBe("Launch From Phone");
+    expect(res.projection.thread.branch).toBe("feat/x");
+    expect(res.projection.thread.worktreePath).toBe("/repo/wt-1");
+  });
+
+  it("maps launchGoat2Thread refusals to OrchestrationV2ThreadLaunchError and preserves unknown outcome", async () => {
+    const refusedHost = makeHostDouble({
+      command: () => ({
+        type: "command_result",
+        ok: false,
+        error: { code: "not_found", reason: "project_not_found", message: "Project missing", retryable: false },
+      }),
+    });
+    const baseInput: OrchestrationV2ThreadLaunchInput = {
+      commandId: cid("c-launch-err"),
+      projectId: ProjectId.make("proj-missing"),
+      title: "Broken",
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      workspaceStrategy: { type: "root" },
+    };
+    const refused = await run(scoped((_h, wire) => Effect.flip(launchGoat2Thread(wire, baseInput)), refusedHost));
+    expect(refused).toBeInstanceOf(OrchestrationV2ThreadLaunchError);
+    expect((refused as OrchestrationV2ThreadLaunchError).message).toBe("Project missing");
+
+    const dropHost = makeHostDouble({
+      command: () => undefined,
+      onSend: (frame, { drop }) => {
+        if (frame.type === "start_thread") drop(1006, "dropped mid-launch");
+      },
+    });
+    const unknown = await run(scoped((_h, wire) => Effect.flip(launchGoat2Thread(wire, baseInput)), dropHost));
+    expect(isGoat2SendOutcomeUnknown(unknown)).toBe(true);
+    expect(unknown).toBeInstanceOf(Goat2ResultUnknownError);
+  });
+
+  it("refuses reuseExistingThread and non-default interactionMode without sending frames", async () => {
+    const result = await run(
+      scoped((host, wire) =>
+        Effect.gen(function* () {
+          const reuseErr = yield* Effect.flip(
+            launchGoat2Thread(wire, {
+              commandId: cid("c-launch-reuse"),
+              projectId: ProjectId.make("proj-1"),
+              title: "Reuse Attempt",
+              reuseExistingThread: true,
+              modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              workspaceStrategy: { type: "root" },
+            }),
+          );
+          const launchPlanErr = yield* Effect.flip(
+            launchGoat2Thread(wire, {
+              commandId: cid("c-launch-plan"),
+              projectId: ProjectId.make("proj-1"),
+              title: "Plan Launch",
+              modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+              runtimeMode: "full-access",
+              interactionMode: "plan",
+              workspaceStrategy: { type: "root" },
+            }),
+          );
+          const createPlanErr = yield* Effect.flip(
+            dispatchGoat2Command(wire, {
+              ...created,
+              type: "thread.create",
+              commandId: cid("c-create-plan"),
+              threadId: tid("t-plan"),
+              projectId: ProjectId.make("proj-1"),
+              title: "Plan Create",
+              modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+              runtimeMode: "full-access",
+              interactionMode: "plan",
+              branch: null,
+              worktreePath: null,
+            }),
+          );
+          return { reuseErr, launchPlanErr, createPlanErr, sent: host.sent };
+        }),
+      ),
+    );
+    expect(result.sent).toHaveLength(0);
+    expect(result.reuseErr).toBeInstanceOf(OrchestrationV2ThreadLaunchError);
+    expect((result.reuseErr as OrchestrationV2ThreadLaunchError).message).toContain(
+      "Reusing an existing thread during launch is not supported on GOAT 2 yet",
+    );
+    expect(result.launchPlanErr).toBeInstanceOf(OrchestrationV2ThreadLaunchError);
+    expect((result.launchPlanErr as OrchestrationV2ThreadLaunchError).message).toContain(
+      'Interaction mode "plan" is not supported on GOAT 2 yet',
+    );
+    expect(result.createPlanErr).toBeInstanceOf(OrchestrationV2DispatchCommandError);
+    expect((result.createPlanErr as OrchestrationV2DispatchCommandError).message).toContain(
+      'Interaction mode "plan" is not supported on GOAT 2 yet',
+    );
   });
 });

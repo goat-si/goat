@@ -3,7 +3,13 @@ import type { ClientFrame, HostFrame, PhoneHello } from "../frames.ts";
 
 type Result = Extract<HostFrame, { type: "command_result" }>;
 type WithoutSubId<T> = T extends { subId: string } ? Omit<T, "subId"> : T extends { type: "error" } ? Omit<T, "subId" | "reqId"> : never;
-type SubType = "subscribe_cards" | "subscribe_thread" | "subscribe_projects" | "subscribe_inbox";
+type SubType =
+  | "subscribe_cards"
+  | "subscribe_thread"
+  | "subscribe_projects"
+  | "subscribe_inbox"
+  | "subscribe_terminal"
+  | "subscribe_providers";
 type SubHandler<K extends SubType> =
   | Array<WithoutSubId<HostFrame>>
   | ((frame: Extract<ClientFrame, { type: K }>) => Array<WithoutSubId<HostFrame>>);
@@ -33,6 +39,14 @@ const resolveSubscription = (
     }
     case "subscribe_inbox": {
       const entry = subs?.subscribe_inbox;
+      return typeof entry === "function" ? entry(frame) : (entry ?? []);
+    }
+    case "subscribe_terminal": {
+      const entry = subs?.subscribe_terminal;
+      return typeof entry === "function" ? entry(frame) : (entry ?? []);
+    }
+    case "subscribe_providers": {
+      const entry = subs?.subscribe_providers;
       return typeof entry === "function" ? entry(frame) : (entry ?? []);
     }
   }
@@ -66,7 +80,14 @@ export function makeHostDouble(options: Options = {}) {
         const prior = cache.get(clientRequestId);
         const result: Omit<Result, "reqId"> | undefined = prior ? prior.body === key ? prior.result : { type: "command_result", ok: false, error: { code: "conflict", reason: "idempotency_conflict", message: "Different arguments", retryable: false } } : options.command ? options.command(frame) : { type: "command_result", ok: true };
         if (result) { if (!prior) cache.set(clientRequestId, { body: key, result }); push({ ...result, reqId }); }
-      } else if (frame.type === "subscribe_cards" || frame.type === "subscribe_thread" || frame.type === "subscribe_projects" || frame.type === "subscribe_inbox") {
+      } else if (
+        frame.type === "subscribe_cards" ||
+        frame.type === "subscribe_thread" ||
+        frame.type === "subscribe_projects" ||
+        frame.type === "subscribe_inbox" ||
+        frame.type === "subscribe_terminal" ||
+        frame.type === "subscribe_providers"
+      ) {
         for (const item of resolveSubscription(options.subscriptions, frame)) push({ ...item, subId: frame.subId });
       } else if (frame.type === "read_page" || frame.type === "vcs_diff" || frame.type === "vcs_patch") {
         const answer = options.read

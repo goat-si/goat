@@ -186,6 +186,8 @@ const reactTests = [
   "src/features/settings/ProjectActionsSettings.test.tsx",
   "src/features/files/thread-file-navigator-pane.test.tsx",
   "src/features/workspace/WorkspaceRootScreen.android.test.tsx",
+  "src/features/workspace/AndroidWorkspaceSidebar.android.test.tsx",
+  "src/features/workspace/AndroidWorkspaceNavigation.android.test.tsx",
   "src/features/projects/AddProjectScreen.test.ts",
   "src/lib/useMediaVideoPlayback.test.tsx",
   "src/features/pull-requests/usePullRequestEnvironmentFallback.test.tsx",

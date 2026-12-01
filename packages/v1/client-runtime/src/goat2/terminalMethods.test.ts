@@ -1,0 +1,334 @@
+import { describe, expect, it } from "@effect/vitest";
+import { TerminalCwdNotFoundError, TerminalSessionLookupError, WS_METHODS } from "@goat/contracts";
+import * as Effect from "effect/Effect";
+import * as Stream from "effect/Stream";
+import { makeHostDouble } from "./testing/hostDouble.ts";
+import {
+  attachGoat2Terminal,
+  clearGoat2Terminal,
+  closeGoat2Terminal,
+  observeGoat2Terminal,
+  openGoat2Terminal,
+  registerGoat2TerminalMethods,
+  resizeGoat2Terminal,
+  restartGoat2Terminal,
+  writeGoat2Terminal,
+} from "./terminalMethods.ts";
+import { makeGoat2Wire } from "./wire.ts";
+
+type Wire = Effect.Success<ReturnType<typeof makeGoat2Wire>>;
+const run = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromise(effect);
+const scoped = <A, E>(
+  fn: (host: ReturnType<typeof makeHostDouble>, wire: Wire) => Effect.Effect<A, E>,
+  host = makeHostDouble(),
+) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const wire = yield* makeGoat2Wire(host.socket);
+      return yield* fn(host, wire);
+    }),
+  );
+
+describe("GOAT 2 terminal methods", () => {
+  it("opens, writes, resizes, clears, restarts, and closes using host-assigned terminalIds", async () => {
+    const host = makeHostDouble({
+      command: (frame) => {
+        if (frame.type === "terminal_open") {
+          return {
+            type: "command_result",
+            ok: true,
+            value: {
+              terminal: {
+                terminalId: "host-t1",
+                threadId: frame.threadId,
+                cwd: frame.cwd ?? "/repo",
+                argv: ["/bin/zsh"],
+                title: "zsh",
+                cols: frame.cols,
+                rows: frame.rows,
+                live: true,
+              },
+            },
+          };
+        }
+        if (frame.type === "terminal_restart") {
+          return {
+            type: "command_result",
+            ok: true,
+            value: {
+              terminal: {
+                terminalId: "host-t2",
+                threadId: "thread-1",
+                cwd: "/repo",
+                argv: ["/bin/zsh"],
+                title: "zsh",
+                cols: frame.cols,
+                rows: frame.rows,
+                live: true,
+              },
+            },
+          };
+        }
+        return { type: "command_result", ok: true };
+      },
+    });
+    const { opened, restarted, sent } = await run(
+      scoped(
+        (h, wire) =>
+          Effect.gen(function* () {
+            const opened = yield* openGoat2Terminal(wire, {
+              threadId: "thread-1",
+              terminalId: "term-1",
+              cwd: "/repo",
+              cols: 100,
+              rows: 30,
+            });
+            yield* writeGoat2Terminal(wire, { threadId: "thread-1", terminalId: "term-1", data: "ls\n" });
+            yield* resizeGoat2Terminal(wire, { threadId: "thread-1", terminalId: "term-1", cols: 120, rows: 40 });
+            yield* clearGoat2Terminal(wire, { threadId: "thread-1", terminalId: "term-1" });
+            const restarted = yield* restartGoat2Terminal(wire, {
+              threadId: "thread-1",
+              terminalId: "term-1",
+              cwd: "/repo",
+              cols: 90,
+              rows: 25,
+            });
+            yield* closeGoat2Terminal(wire, { threadId: "thread-1", terminalId: "term-1" });
+            return { opened, restarted, sent: h.sent };
+          }),
+        host,
+      ),
+    );
+    expect(opened).toMatchObject({ threadId: "thread-1", terminalId: "term-1", status: "running", cols: 100, rows: 30 });
+    expect(restarted).toMatchObject({ threadId: "thread-1", terminalId: "term-1", status: "running", cols: 90, rows: 25 });
+    expect(sent).toEqual([
+      expect.objectContaining({ type: "terminal_open", threadId: "thread-1", cwd: "/repo", cols: 100, rows: 30 }),
+      { type: "terminal_input", terminalId: "host-t1", data: "ls\n" },
+      { type: "terminal_resize", terminalId: "host-t1", cols: 120, rows: 40 },
+      expect.objectContaining({ type: "terminal_clear", terminalId: "host-t1" }),
+      expect.objectContaining({ type: "terminal_restart", terminalId: "host-t1", cols: 90, rows: 25 }),
+      expect.objectContaining({ type: "terminal_close", terminalId: "host-t2" }),
+    ]);
+  });
+
+  it("attaches and streams snapshot, cleared, output, and exited events", async () => {
+    const host = makeHostDouble({
+      command: (frame) => {
+        if (frame.type === "terminal_list") {
+          return { type: "command_result", ok: true, value: { terminals: [] } };
+        }
+        if (frame.type === "terminal_open") {
+          return {
+            type: "command_result",
+            ok: true,
+            value: {
+              terminal: {
+                terminalId: "host-t9",
+                threadId: frame.threadId,
+                cwd: frame.cwd ?? "/repo",
+                argv: ["/bin/sh"],
+                title: "sh",
+                cols: frame.cols,
+                rows: frame.rows,
+                live: true,
+              },
+            },
+          };
+        }
+        return { type: "command_result", ok: true };
+      },
+      subscriptions: {
+        subscribe_terminal: [
+          { type: "terminal_output", terminalId: "host-t9", cursor: { epoch: 1, position: 6 }, data: "hello\n", reset: true },
+          { type: "terminal_exited", terminalId: "host-t9", reason: "exited", exitCode: 0 },
+        ],
+      },
+    });
+    const events = await run(
+      scoped(
+        (_h, wire) =>
+          attachGoat2Terminal(wire, {
+            threadId: "thread-1",
+            terminalId: "term-1",
+            cwd: "/repo",
+            cols: 80,
+            rows: 24,
+          }).pipe(Stream.take(4), Stream.runCollect),
+        host,
+      ),
+    );
+    expect(events[0]).toMatchObject({ type: "snapshot", snapshot: { terminalId: "term-1", status: "running" } });
+    expect(events[1]).toEqual({ type: "cleared", threadId: "thread-1", terminalId: "term-1", sequence: 6 });
+    expect(events[2]).toEqual({ type: "output", threadId: "thread-1", terminalId: "term-1", data: "hello\n", sequence: 6 });
+    expect(events[3]).toEqual({ type: "exited", threadId: "thread-1", terminalId: "term-1", exitCode: 0, exitSignal: null });
+  });
+
+  it("maps cwd_not_found and missing observed terminal to typed TerminalError", async () => {
+    const methods = registerGoat2TerminalMethods();
+    expect(Object.keys(methods)).toEqual(
+      expect.arrayContaining([
+        WS_METHODS.terminalOpen,
+        WS_METHODS.terminalAttach,
+        WS_METHODS.terminalObserve,
+        WS_METHODS.terminalWrite,
+        WS_METHODS.terminalResize,
+        WS_METHODS.terminalClear,
+        WS_METHODS.terminalRestart,
+        WS_METHODS.terminalClose,
+      ]),
+    );
+    const host = makeHostDouble({
+      command: (frame) => {
+        if (frame.type === "terminal_open") {
+          return {
+            type: "command_result",
+            ok: false,
+            error: { code: "not_found", reason: "cwd_not_found", message: "Missing cwd", retryable: false },
+          };
+        }
+        return { type: "command_result", ok: true, value: { terminals: [] } };
+      },
+    });
+    const [openErr, obsErr] = await run(
+      scoped(
+        (_h, wire) =>
+          Effect.all([
+            Effect.flip(openGoat2Terminal(wire, { threadId: "t-1", terminalId: "term-1", cwd: "/missing" })),
+            Effect.flip(Stream.runCollect(observeGoat2Terminal(wire, { threadId: "t-1", terminalId: "missing" }))),
+          ]),
+        host,
+      ),
+    );
+    expect(openErr).toBeInstanceOf(TerminalCwdNotFoundError);
+    expect(obsErr).toBeInstanceOf(TerminalSessionLookupError);
+  });
+
+  it("preserves distinct tab-to-host terminal mappings across wire reconnects and avoids stealing claimed shells", async () => {
+    const envHello = {
+      type: "phone_hello",
+      hello: { protocolVersion: 1, minProtocolVersion: 1, capabilities: [], hostVersion: "test" },
+      environmentId: "machine-reconnect-tabs",
+      label: "Machine",
+      phoneId: "abcdefghijklmnopqrstuvwxyz",
+    };
+    let nextHostId = 1;
+    const hostTerminals = new Map<
+      string,
+      {
+        terminalId: string;
+        threadId: string;
+        cwd: string;
+        argv: string[];
+        title: string;
+        cols: number;
+        rows: number;
+        live: boolean;
+      }
+    >();
+    const makeReconnectingHost = () =>
+      makeHostDouble({
+        hello: envHello,
+        command: (frame) => {
+          if (frame.type === "terminal_list") {
+            return {
+              type: "command_result",
+              ok: true,
+              value: {
+                terminals: [...hostTerminals.values()].filter((t) => t.threadId === frame.threadId),
+              },
+            };
+          }
+          if (frame.type === "terminal_open") {
+            const terminalId = `host-shell-${nextHostId++}`;
+            const summary = {
+              terminalId,
+              threadId: frame.threadId,
+              cwd: frame.cwd ?? "/repo",
+              argv: ["/bin/zsh"],
+              title: "zsh",
+              cols: frame.cols,
+              rows: frame.rows,
+              live: true,
+            };
+            hostTerminals.set(terminalId, summary);
+            return { type: "command_result", ok: true, value: { terminal: summary } };
+          }
+          if (frame.type === "terminal_close") {
+            hostTerminals.delete(frame.terminalId);
+            return { type: "command_result", ok: true };
+          }
+          return { type: "command_result", ok: true };
+        },
+        subscriptions: {
+          subscribe_terminal: (frame) => [
+            {
+              type: "terminal_output",
+              terminalId: frame.terminalId,
+              cursor: { epoch: 1, position: 1 },
+              data: `from:${frame.terminalId}`,
+              reset: false,
+            },
+          ],
+        },
+      });
+
+    // Connection 1: open two distinct tabs on the same thread.
+    const host1 = makeReconnectingHost();
+    await run(
+      scoped(
+        (_h, wire) =>
+          Effect.gen(function* () {
+            yield* openGoat2Terminal(wire, { threadId: "t-multi", terminalId: "term-1", cwd: "/repo" });
+            yield* openGoat2Terminal(wire, { threadId: "t-multi", terminalId: "term-2", cwd: "/repo" });
+          }),
+        host1,
+      ),
+    );
+    expect([...hostTerminals.keys()]).toEqual(["host-shell-1", "host-shell-2"]);
+
+    // Connection 2 (simulated reconnect with a fresh Wire): both tabs reattach to their own host shells
+    // and an unmapped third tab with resume: true opens a new shell instead of stealing host-shell-1/2.
+    const host2 = makeReconnectingHost();
+    const { tab1Events, tab2Events, tab3Events, sent } = await run(
+      scoped(
+        (h, wire) =>
+          Effect.gen(function* () {
+            const tab1Events = yield* attachGoat2Terminal(wire, {
+              threadId: "t-multi",
+              terminalId: "term-1",
+              cwd: "/repo",
+              resume: true,
+            }).pipe(Stream.take(2), Stream.runCollect);
+            const tab2Events = yield* attachGoat2Terminal(wire, {
+              threadId: "t-multi",
+              terminalId: "term-2",
+              cwd: "/repo",
+              resume: true,
+            }).pipe(Stream.take(2), Stream.runCollect);
+            const tab3Events = yield* attachGoat2Terminal(wire, {
+              threadId: "t-multi",
+              terminalId: "term-3",
+              cwd: "/repo",
+              resume: true,
+            }).pipe(Stream.take(2), Stream.runCollect);
+            yield* writeGoat2Terminal(wire, { threadId: "t-multi", terminalId: "term-2", data: "pwd\n" });
+            yield* closeGoat2Terminal(wire, { threadId: "t-multi" });
+            return { tab1Events, tab2Events, tab3Events, sent: h.sent };
+          }),
+        host2,
+      ),
+    );
+
+    expect(tab1Events[1]).toMatchObject({ type: "output", terminalId: "term-1", data: "from:host-shell-1" });
+    expect(tab2Events[1]).toMatchObject({ type: "output", terminalId: "term-2", data: "from:host-shell-2" });
+    expect(tab3Events[1]).toMatchObject({ type: "output", terminalId: "term-3", data: "from:host-shell-3" });
+    expect(sent).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: "subscribe_terminal", terminalId: "host-shell-1" }),
+        expect.objectContaining({ type: "subscribe_terminal", terminalId: "host-shell-2" }),
+        expect.objectContaining({ type: "subscribe_terminal", terminalId: "host-shell-3" }),
+        { type: "terminal_input", terminalId: "host-shell-2", data: "pwd\n" },
+      ]),
+    );
+  });
+});

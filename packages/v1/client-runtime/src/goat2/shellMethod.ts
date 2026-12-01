@@ -7,11 +7,12 @@ import {
   type OrchestrationV2SubscribeShellInput,
   type OrchestrationV2SubscribeThreadInput,
   type OrchestrationV2ThreadForkInput,
+  type OrchestrationV2ThreadLaunchInput,
   type OrchestrationV2ThreadShell,
 } from "@goat/contracts";
 import type { CardCursor, DecisionItem, Project, ThreadCard } from "@goat2/contracts-rs";
 import { Cause, Effect, Exit, Queue, Stream } from "effect";
-import { dispatchGoat2Command, forkGoat2Thread, getGoat2TurnItem } from "./commandMethod.ts";
+import { dispatchGoat2Command, forkGoat2Thread, getGoat2TurnItem, launchGoat2Thread } from "./commandMethod.ts";
 import { registerGoat2DecisionMethods } from "./decisionMethod.ts";
 import type { HostFrame } from "./frames.ts";
 import { folderProjectIdOf, folderProjectShell, projectThreadShell, realProjectShells } from "./shellProjection.ts";
@@ -507,6 +508,8 @@ export const registerGoat2Methods = () => ({
     loadEarlierGoat2ThreadHistory(wire, input as LoadEarlierGoat2ThreadHistoryInput),
   [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (wire: Wire, input: unknown) =>
     dispatchGoat2Command(wire, input as OrchestrationV2Command),
+  [ORCHESTRATION_V2_WS_METHODS.launchThread]: (wire: Wire, input: unknown) =>
+    launchGoat2Thread(wire, input as OrchestrationV2ThreadLaunchInput),
   [ORCHESTRATION_V2_WS_METHODS.forkThread]: (wire: Wire, input: unknown) =>
     forkGoat2Thread(wire, input as OrchestrationV2ThreadForkInput),
   [ORCHESTRATION_V2_WS_METHODS.getTurnItem]: (wire: Wire, input: unknown) =>

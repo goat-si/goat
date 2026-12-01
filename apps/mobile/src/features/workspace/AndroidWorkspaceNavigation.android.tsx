@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import { selectedNavigationTab, visibleNavigationTabs } from "./navigation-tab-order";
 import { requireNativeView } from "expo";
 import { CommonActions, useNavigation } from "@react-navigation/native";
@@ -13,7 +14,10 @@ import { useKeyboardState } from "react-native-keyboard-controller";
 
 import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
 import { useToolbarLayout } from "../../components/ui/useToolbarLayout";
+import { decisionInbox } from "../../state/threads";
 import { useWorkspaceConnectionState } from "../../state/workspace";
+import { liveInboxBadgeCount } from "../decisions/inboxBadge";
+import { useMobilePreviewDemoState } from "../showcase/mobilePreviewDemo";
 import { androidWorkspaceNavigationColors } from "./android-workspace-navigation-colors";
 import {
   androidWorkspaceTabNavigationState,
@@ -34,6 +38,7 @@ interface NativeNavigationProps extends ViewProps {
   readonly dark: boolean;
   readonly textScale: number;
   readonly newEnabled: boolean;
+  readonly inboxBadgeCount?: number;
   readonly safeAreaTop: number;
   readonly safeAreaBottom: number;
   readonly headerHeight: number;
@@ -72,6 +77,13 @@ export function AndroidWorkspaceNavigation(props: {
   const insets = useSafeAreaInsets();
   const toolbar = useToolbarLayout();
   const connectionState = useWorkspaceConnectionState();
+  const summary = useAtomValue(decisionInbox.summaryAtom);
+  const demo = useMobilePreviewDemoState();
+  const inboxBadgeCount = liveInboxBadgeCount({
+    demoEnabled: demo.enabled,
+    demoCount: demo.inbox.length,
+    summaryCount: summary.count,
+  });
   const keyboardVisible = useKeyboardState((state) => state.isVisible);
   const { themeAppearance, themeVariables: colors } = useAppearancePreferences();
   const { scale } = useAndroidControlSizing();
@@ -102,6 +114,7 @@ export function AndroidWorkspaceNavigation(props: {
         dark={themeAppearance === "dark"}
         textScale={scale}
         newEnabled={connectionState.hasConnections}
+        inboxBadgeCount={inboxBadgeCount}
         safeAreaTop={toolbar.paddingTop}
         safeAreaBottom={insets.bottom}
         headerHeight={toolbar.height}

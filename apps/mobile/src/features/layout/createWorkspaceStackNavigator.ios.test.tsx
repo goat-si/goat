@@ -108,6 +108,14 @@ vi.mock("./AdaptiveWorkspaceLayout", () => ({
     openWorkspaceTab: harness.selectTab,
   }),
 }));
+vi.mock("./adaptive-workspace-context", () => ({
+  useAdaptiveWorkspaceLayout: () => ({
+    layout: { usesSplitView: true, listPaneWidth: 300 },
+    panes: { primarySidebarVisible: true },
+    toggleAuxiliaryPane: harness.dismissInspector,
+    openWorkspaceTab: harness.selectTab,
+  }),
+}));
 vi.mock("./workspace-pane-divider", () => ({ WorkspacePaneDivider: () => null }));
 vi.mock("./WorkspaceEmptyDetail", () => ({ WorkspaceEmptyDetail: () => null }));
 vi.mock("../../native/NativeWorkspaceColumns", () => ({

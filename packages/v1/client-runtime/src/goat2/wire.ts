@@ -16,7 +16,7 @@ export class Goat2SubscriptionError extends Data.TaggedError("Goat2SubscriptionE
 export class Goat2ReadError extends Data.TaggedError("Goat2ReadError")<{ code: string; message: string }> {}
 
 // Recognized host variants; unknown types are counted but never dispatched.
-const HOST_TYPES: ReadonlySet<string> = new Set(["agent_cursor", "attention", "bot_changed", "bot_removed", "card_changed", "card_removed", "cards_caught_up", "cards_reset", "command_result", "error", "fleet", "host_status", "inbox", "item_started", "mesh_hello", "page", "phone_pairing", "phone_pairing_ended", "phones", "ping", "projects", "providers", "screen_tab_request", "settings", "terminal_exited", "terminal_output", "text_append", "thread_caught_up", "thread_event", "thread_reset", "thread_usage", "vcs_diff", "vcs_patch", "workspace_changed", "workspace_watching"] satisfies HostFrame["type"][]);
+const HOST_TYPES: ReadonlySet<string> = new Set(["agent_cursor", "attention", "bot_changed", "bot_removed", "card_changed", "card_removed", "cards_caught_up", "cards_reset", "command_result", "error", "fleet", "host_status", "inbox", "item_started", "mesh_hello", "page", "phone_pairing", "phone_pairing_ended", "phones", "ping", "projects", "providers", "pull_request_changed", "screen_tab_request", "settings", "terminal_exited", "terminal_output", "text_append", "thread_caught_up", "thread_event", "thread_reset", "thread_usage", "vcs_diff", "vcs_patch", "workspace_changed", "workspace_watching"] satisfies HostFrame["type"][]);
 type Failure = Goat2WireError | Goat2WireClosedError;
 type Request = { receive: (frame: HostFrame) => void; close: (error: Goat2WireClosedError) => void };
 type Subscriber = { receive: (frame: HostFrame) => void; close: (error: Goat2WireClosedError) => void };
