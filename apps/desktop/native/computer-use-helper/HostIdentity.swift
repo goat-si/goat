@@ -11,9 +11,11 @@ enum HostIdentity {
   static let hostPidVariable = "GOAT_COMPUTER_USE_HOST_PID"
 
   /// GOAT's bundle ids on every channel: si.goat.desktop and everything under it (nightly, dev,
-  /// and each channel's .computer-use helper). A dev helper must not picture a stable GOAT either.
+  /// and each channel's .computer-use helper), plus GOAT 2's si.goat.goat2 family. A dev helper
+  /// must not picture a stable GOAT, or GOAT 2, either.
   static func isGoatBundleId(_ bundleId: String) -> Bool {
     bundleId == "si.goat.desktop" || bundleId.hasPrefix("si.goat.desktop.")
+      || bundleId == "si.goat.goat2" || bundleId.hasPrefix("si.goat.goat2.")
   }
 
   /// Whether a window's owner is GOAT itself: the app that launched the helper, the helper's own
