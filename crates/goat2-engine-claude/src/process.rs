@@ -212,29 +212,10 @@ impl std::fmt::Display for ExitSummary {
     }
 }
 
-const STDERR_TAIL_BYTES: usize = 64 * 1024;
+pub use goat2_engine_api::StderrTail;
+
 /// The shortest time a group gets between TERM and KILL on an ordinary stop.
 const TERM_MIN: Duration = Duration::from_millis(100);
-
-/// The last 64 KB of the child's stderr, for diagnostics.
-#[derive(Debug, Default)]
-pub struct StderrTail {
-    bytes: Vec<u8>,
-}
-
-impl StderrTail {
-    fn push(&mut self, chunk: &[u8]) {
-        self.bytes.extend_from_slice(chunk);
-        if self.bytes.len() > STDERR_TAIL_BYTES {
-            let cut = self.bytes.len() - STDERR_TAIL_BYTES;
-            self.bytes.drain(..cut);
-        }
-    }
-
-    pub fn text(&self) -> String {
-        String::from_utf8_lossy(&self.bytes).into_owned()
-    }
-}
 
 /// A running child that owns its process group.
 pub struct ChildProcess {

@@ -26,29 +26,7 @@ pub fn item_status(status: Option<&str>) -> TurnItemStatus {
     }
 }
 
-// UTC civil-date conversion; milliseconds are split using Euclidean division for pre-epoch times.
-pub fn rfc3339_ms(ms: i64) -> String {
-    let seconds = ms.div_euclid(1000);
-    let days = seconds.div_euclid(86400);
-    let time = seconds.rem_euclid(86400);
-    let z = days + 719468;
-    let era = z.div_euclid(146097);
-    let doe = z - era * 146097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let mut year = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = mp + if mp < 10 { 3 } else { -9 };
-    year += i64::from(month <= 2);
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
-        time / 3600,
-        time % 3600 / 60,
-        time % 60,
-        ms.rem_euclid(1000)
-    )
-}
+pub use goat2_engine_api::rfc3339_ms;
 
 // v1: apps/server/src/orchestration-v2/Adapters/CodexWebSearch.ts:13-43
 pub fn web_search_patterns(query: &str, action: Option<&Value>) -> Vec<String> {

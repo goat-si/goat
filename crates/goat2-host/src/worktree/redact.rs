@@ -525,7 +525,13 @@ pub fn mask_unfinished(cut: &str) -> String {
     })
 }
 
-/// v1 `REDACTIONS` (`:381-412`); the JOSE pass runs between the first and second entry.
+/// v1 `REDACTIONS` (`:381-412`) narrowed to patterns not already covered as broadly by
+/// `goat2-secret-redaction::redact_text_with_replacement`: folded HTTP headers, URL userinfo,
+/// case-insensitive/multiline `Bearer|Basic|token <12+>`, and narrow v1-only token prefixes
+/// (`gh[pousr]_` 16–19 chars, `rk-`, `[sr]k_(live|test)_`, `xoxe.`/`xapp-`, `AIza`). Shared rules
+/// (`github_pat_`, `gh[pousr]_` 20+, `sk-`, `xox[abprs]-`, `AKIA`, JWTs, CLI flags, Luhn cards,
+/// query params, JSON pairs) run via `goat2_secret_redaction::redact_text_with_replacement`.
+/// The JOSE pass runs between the first and second entry.
 static REDACTIONS: LazyLock<Vec<(Regex, String)>> = LazyLock::new(|| {
     vec![
         (
@@ -537,24 +543,20 @@ static REDACTIONS: LazyLock<Vec<(Regex, String)>> = LazyLock::new(|| {
             format!("${{1}}{MASK}@"),
         ),
         (
-            re(r"\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,})"),
-            MASK.into(),
+            re(r"(?i)\b(authorization\s*:\s*)[^\r\n]+(?:(?:\r?\n|\r)[ \t][^\r\n]*)*"),
+            format!("${{1}}{MASK}"),
         ),
-        (re(r"\b(?:sk|rk)-[A-Za-z0-9_-]{16,}"), MASK.into()),
+        (re(r"\bgh[pousr]_[A-Za-z0-9]{16,19}\b"), MASK.into()),
+        (re(r"\brk-[A-Za-z0-9_-]{16,}"), MASK.into()),
         (re(r"\b[sr]k_(?:live|test)_[A-Za-z0-9]{10,}"), MASK.into()),
         (
-            re(r"\b(?:xoxe\.)?(?:xox[a-z]|xapp)-[A-Za-z0-9-]{10,}"),
+            re(r"\b(?:xoxe\.(?:xox[a-z]|xapp)|xox[c-oqtu-z]|xapp)-[A-Za-z0-9-]{10,}"),
             MASK.into(),
         ),
         (re(r"\bAIza[0-9A-Za-z_-]{35,}"), MASK.into()),
-        (re(r"\bAKIA[0-9A-Z]{16}\b"), MASK.into()),
         (
             re(r"(?i)\b(Bearer|Basic|token)\s+[A-Za-z0-9._~+/=-]{12,}"),
             format!("${{1}} {MASK}"),
-        ),
-        (
-            re(r"(?i)\b(authorization\s*:\s*)[^\r\n]+(?:(?:\r?\n|\r)[ \t][^\r\n]*)*"),
-            format!("${{1}}{MASK}"),
         ),
     ]
 });
@@ -862,6 +864,7 @@ fn v1_pass(text: &str, open_keys: &mut Vec<String>) -> String {
             .replace_all(&current, replacement.as_str())
             .into_owned();
     }
+    current = goat2_secret_redaction::redact_text_with_replacement(&current, MASK);
     let assigned = mask_assignments(&current);
     if assigned.len() <= MAX_STRING && !cut {
         assigned
@@ -871,5 +874,50 @@ fn v1_pass(text: &str, open_keys: &mut Vec<String>) -> String {
             &assigned[..floor_boundary(&assigned, MAX_STRING.min(assigned.len()))],
             text.chars().count()
         )
+    }
+}
+
+#[cfg(test)]
+mod shared_ruleset_tests {
+    use super::*;
+
+    #[test]
+    fn shared_ruleset_patterns_redact_with_mask_and_are_idempotent() {
+        let cases = [
+            (
+                "daemon --auth-token=secret123456 --pty-auth-token supersecret ok",
+                "daemon --auth-token=*** --pty-auth-token *** ok",
+            ),
+            ("aws AKIAIOSFODNN7EXAMPLE ok", "aws *** ok"),
+            ("key sk-abcdefghijklmnop ok", "key *** ok"),
+            ("gh ghp_0123456789abcdefghij ok", "gh *** ok"),
+            ("pat github_pat_0123456789abcdefghij ok", "pat *** ok"),
+            ("card 4111-1111-1111-1111 ok", "card *** ok"),
+            (
+                "using Bearer abcdefgh12345678 and Basic dXNlcjpwYXNz now",
+                "using Bearer *** and Basic *** now",
+            ),
+            (
+                "invalid bearer abcdefghijklmnop1234 and BEARER abcdefghijklmnop1234",
+                "invalid bearer *** and BEARER ***",
+            ),
+            ("Bearer\nabcdefghijklmnop1234 ok", "Bearer *** ok"),
+        ];
+        for (input, expected) in cases {
+            let once = redact_log_text(input);
+            assert_eq!(once, expected, "input: {input}");
+            let twice = redact_log_text(&once);
+            assert_eq!(twice, once, "idempotent redact_log_text: {input}");
+        }
+
+        for line in [
+            "aws AKIAIOSFODNN7EXAMPLE ok",
+            "key sk-abcdefghijklmnop ok",
+            "card 4111-1111-1111-1111 ok",
+        ] {
+            let once = redact_log_line(line, &mut LineState::default());
+            let twice = redact_log_line(&once, &mut LineState::default());
+            assert_eq!(once, twice, "idempotent redact_log_line: {line}");
+        }
     }
 }

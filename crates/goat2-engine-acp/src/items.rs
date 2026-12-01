@@ -18,7 +18,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use goat2_contracts::{
     ContentStreamKind, FileChangeDetail, ItemId, MessageId, NativeItemRef, NativeRefStrength,
@@ -32,151 +31,7 @@ use crate::flavor::{AcpFlavor, BackgroundMutation, BackgroundStatus};
 use crate::policy::{ChangedPaths, changed_paths_of_tool_call, merge_changed_paths};
 use crate::wire::text_field;
 
-pub(crate) fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
-
-/// RFC 3339 UTC with milliseconds (same civil-date conversion as lane B's `items.rs`).
-pub(crate) fn rfc3339_ms(ms: i64) -> String {
-    let seconds = ms.div_euclid(1000);
-    let days = seconds.div_euclid(86400);
-    let time = seconds.rem_euclid(86400);
-    let z = days + 719468;
-    let era = z.div_euclid(146097);
-    let doe = z - era * 146097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let mut year = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = mp + if mp < 10 { 3 } else { -9 };
-    year += i64::from(month <= 2);
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
-        time / 3600,
-        time % 3600 / 60,
-        time % 60,
-        ms.rem_euclid(1000)
-    )
-}
-
-fn is_leap_year(year: i64) -> bool {
-    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
-}
-
-fn days_in_month(year: i64, month: i64) -> i64 {
-    match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 => {
-            if is_leap_year(year) {
-                29
-            } else {
-                28
-            }
-        }
-        _ => 0,
-    }
-}
-
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let y = if month <= 2 { year - 1 } else { year };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let mp = month + if month > 2 { -3 } else { 9 };
-    let doy = (153 * mp + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146097 + doe - 719468
-}
-
-/// Parse a strict RFC 3339 / ISO-8601 timestamp with timezone (`Z` or `±HH:MM`) into UTC
-/// milliseconds since the Unix epoch. Rejects surrounding whitespace and impossible calendar dates
-/// (matching v1 `parsePeriodBoundary` in `packages/provider-grok/src/server/usageLimits.ts:39-57`).
-pub(crate) fn parse_rfc3339_ms(value: &str) -> Option<i64> {
-    if value.is_empty() || value != value.trim() || !value.is_ascii() {
-        return None;
-    }
-    let bytes = value.as_bytes();
-    if bytes.len() < 17 || bytes[4] != b'-' || bytes[7] != b'-' || !matches!(bytes[10], b'T' | b't')
-    {
-        return None;
-    }
-    let year: i64 = value[0..4].parse().ok()?;
-    let month: i64 = value[5..7].parse().ok()?;
-    let day: i64 = value[8..10].parse().ok()?;
-    if !(1..=12).contains(&month) || !(1..=days_in_month(year, month)).contains(&day) {
-        return None;
-    }
-    let rest = &value[11..];
-    if rest.len() < 6 || rest.as_bytes()[2] != b':' {
-        return None;
-    }
-    let hour: i64 = rest[0..2].parse().ok()?;
-    let minute: i64 = rest[3..5].parse().ok()?;
-    let mut pos = 5usize;
-    let second: i64 = if rest.as_bytes().get(pos) == Some(&b':') {
-        if rest.len() < pos + 3 {
-            return None;
-        }
-        let sec: i64 = rest[pos + 1..pos + 3].parse().ok()?;
-        pos += 3;
-        sec
-    } else {
-        0
-    };
-    let mut frac_ms: i64 = 0;
-    if rest.as_bytes().get(pos) == Some(&b'.') {
-        pos += 1;
-        let start = pos;
-        while pos < rest.len() && rest.as_bytes()[pos].is_ascii_digit() {
-            pos += 1;
-        }
-        if pos == start {
-            return None;
-        }
-        let frac = &rest[start..pos];
-        let mut digits = [b'0'; 3];
-        for (i, b) in frac.bytes().take(3).enumerate() {
-            digits[i] = b;
-        }
-        frac_ms = std::str::from_utf8(&digits).ok()?.parse().ok()?;
-    }
-    let tz = &rest[pos..];
-    let tz_offset_secs: i64 = if tz == "Z" || tz == "z" {
-        0
-    } else if tz.len() == 6 && matches!(tz.as_bytes()[0], b'+' | b'-') && tz.as_bytes()[3] == b':' {
-        let tz_h: i64 = tz[1..3].parse().ok()?;
-        let tz_m: i64 = tz[4..6].parse().ok()?;
-        if !(0..=23).contains(&tz_h) || !(0..=59).contains(&tz_m) {
-            return None;
-        }
-        let sign = if tz.as_bytes()[0] == b'-' { -1 } else { 1 };
-        sign * (tz_h * 3600 + tz_m * 60)
-    } else {
-        return None;
-    };
-    let (hour_secs, extra_day) = if hour == 24 && minute == 0 && second == 0 && frac_ms == 0 {
-        (0, 1)
-    } else if (0..=23).contains(&hour) && (0..=59).contains(&minute) && (0..=60).contains(&second) {
-        (hour * 3600 + minute * 60 + second.min(59), 0)
-    } else {
-        return None;
-    };
-    let days = days_from_civil(year, month, day) + extra_day;
-    let total_secs = days
-        .checked_mul(86_400)?
-        .checked_add(hour_secs)?
-        .checked_sub(tz_offset_secs)?;
-    total_secs.checked_mul(1000)?.checked_add(frac_ms)
-}
-
-/// Normalize a valid RFC 3339 timestamp to canonical UTC (`YYYY-MM-DDTHH:MM:SS.sssZ`).
-pub(crate) fn normalize_rfc3339(value: &str) -> Option<String> {
-    parse_rfc3339_ms(value).map(rfc3339_ms)
-}
+pub(crate) use goat2_engine_api::{normalize_rfc3339, now_ms, parse_rfc3339_ms, rfc3339_ms};
 
 /// v1 `ToolLifecycleItemType` from `canonicalItemTypeFromAcpToolKind` (runtimeModel.ts:800-818).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -526,6 +381,348 @@ fn line_counts(old: &str, new: &str) -> Option<(u32, u32)> {
     Some(((new.len() - common) as u32, (old.len() - common) as u32))
 }
 
+/// Maximum UTF-8 byte length of a unified `patch` carried inline on a `FileChange` item.
+pub const FILE_CHANGE_PATCH_MAX_BYTES: usize = 64 * 1024;
+
+/// Maximum DP table size for computing an ordered LCS edit script in unified diff hunks.
+/// Larger changed middles fall back to a single replacement hunk so huge files never stall CPU.
+const UNIFIED_DIFF_LCS_MAX_CELLS: usize = 1_000_000;
+
+/// Number of unchanged context lines kept around each change in unified diff hunks.
+const UNIFIED_DIFF_CONTEXT_LINES: usize = 3;
+
+fn quote_diff_path(path: &str) -> String {
+    let mut quoted = String::with_capacity(path.len());
+    let mut needs = false;
+    for c in path.chars() {
+        let code = c as u32;
+        let escaped = match c {
+            '"' | '\\' => format!("\\{c}"),
+            '\t' => "\\t".into(),
+            '\n' => "\\n".into(),
+            '\r' => "\\r".into(),
+            _ if code < 0x20 || code == 0x7f => format!("\\{code:03o}"),
+            _ => c.to_string(),
+        };
+        needs |= escaped.len() != c.len_utf8() || !escaped.starts_with(c);
+        quoted.push_str(&escaped);
+    }
+    if needs {
+        format!("\"{quoted}\"")
+    } else {
+        path.to_owned()
+    }
+}
+
+fn diff_header_path(prefix: &str, path: &str) -> String {
+    let normalized = path.trim_start_matches('/');
+    let normalized = if normalized.is_empty() {
+        "file"
+    } else {
+        normalized
+    };
+    quote_diff_path(&format!("{prefix}{normalized}"))
+}
+
+/// Split `text` into `(line, has_trailing_newline)` pairs, preserving whether the final line
+/// ended with `\n`.
+fn split_diff_lines(text: &str) -> Vec<(&str, bool)> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let trailing_nl = text.ends_with('\n');
+    let body = text.strip_suffix('\n').unwrap_or(text);
+    let mut lines: Vec<(&str, bool)> = body.split('\n').map(|line| (line, true)).collect();
+    if !trailing_nl && let Some(last) = lines.last_mut() {
+        last.1 = false;
+    }
+    lines
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DiffOp<'a> {
+    Equal(&'a str, bool),
+    Delete(&'a str, bool),
+    Insert(&'a str, bool),
+}
+
+/// Build unified diff hunks (`@@ -<old> +<new> @@\n...`) between `old` and `new`, applying a
+/// 1-based `old_start_offset` / `new_start_offset` for snippet edits (`1, 1` for full-file diffs).
+fn build_unified_hunks(
+    old: &str,
+    new: &str,
+    old_start_offset: usize,
+    new_start_offset: usize,
+) -> Option<String> {
+    if old == new {
+        return None;
+    }
+    let old_lines = split_diff_lines(old);
+    let new_lines = split_diff_lines(new);
+    let prefix = old_lines
+        .iter()
+        .zip(&new_lines)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let rem_old = &old_lines[prefix..];
+    let rem_new = &new_lines[prefix..];
+    let suffix = rem_old
+        .iter()
+        .rev()
+        .zip(rem_new.iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let mid_old = &rem_old[..rem_old.len() - suffix];
+    let mid_new = &rem_new[..rem_new.len() - suffix];
+    if mid_old.is_empty() && mid_new.is_empty() {
+        return None;
+    }
+
+    let mut ops: Vec<DiffOp<'_>> =
+        Vec::with_capacity(old_lines.len().saturating_add(new_lines.len()));
+    for &(line, has_nl) in &old_lines[..prefix] {
+        ops.push(DiffOp::Equal(line, has_nl));
+    }
+
+    if mid_old.len().saturating_mul(mid_new.len()) <= UNIFIED_DIFF_LCS_MAX_CELLS {
+        let m = mid_old.len();
+        let n = mid_new.len();
+        let cols = n + 1;
+        let mut dp = vec![0u32; (m + 1) * cols];
+        for i in (0..m).rev() {
+            for j in (0..n).rev() {
+                dp[i * cols + j] = if mid_old[i] == mid_new[j] {
+                    dp[(i + 1) * cols + (j + 1)] + 1
+                } else {
+                    dp[(i + 1) * cols + j].max(dp[i * cols + (j + 1)])
+                };
+            }
+        }
+        let (mut i, mut j) = (0usize, 0usize);
+        while i < m && j < n {
+            if mid_old[i] == mid_new[j] {
+                ops.push(DiffOp::Equal(mid_old[i].0, mid_old[i].1));
+                i += 1;
+                j += 1;
+            } else if dp[(i + 1) * cols + j] >= dp[i * cols + (j + 1)] {
+                ops.push(DiffOp::Delete(mid_old[i].0, mid_old[i].1));
+                i += 1;
+            } else {
+                ops.push(DiffOp::Insert(mid_new[j].0, mid_new[j].1));
+                j += 1;
+            }
+        }
+        while i < m {
+            ops.push(DiffOp::Delete(mid_old[i].0, mid_old[i].1));
+            i += 1;
+        }
+        while j < n {
+            ops.push(DiffOp::Insert(mid_new[j].0, mid_new[j].1));
+            j += 1;
+        }
+    } else {
+        for &(line, has_nl) in mid_old {
+            ops.push(DiffOp::Delete(line, has_nl));
+        }
+        for &(line, has_nl) in mid_new {
+            ops.push(DiffOp::Insert(line, has_nl));
+        }
+    }
+
+    for &(line, has_nl) in &old_lines[old_lines.len() - suffix..] {
+        ops.push(DiffOp::Equal(line, has_nl));
+    }
+
+    let mut old_pos = Vec::with_capacity(ops.len() + 1);
+    let mut new_pos = Vec::with_capacity(ops.len() + 1);
+    let (mut oi, mut ni) = (0usize, 0usize);
+    for op in &ops {
+        old_pos.push(oi);
+        new_pos.push(ni);
+        match op {
+            DiffOp::Equal(_, _) => {
+                oi += 1;
+                ni += 1;
+            }
+            DiffOp::Delete(_, _) => oi += 1,
+            DiffOp::Insert(_, _) => ni += 1,
+        }
+    }
+    old_pos.push(oi);
+    new_pos.push(ni);
+
+    let mut hunk_ranges: Vec<(usize, usize)> = Vec::new();
+    let mut k = 0usize;
+    while k < ops.len() {
+        if matches!(ops[k], DiffOp::Equal(_, _)) {
+            k += 1;
+            continue;
+        }
+        let change_start = k;
+        while k < ops.len() && !matches!(ops[k], DiffOp::Equal(_, _)) {
+            k += 1;
+        }
+        let change_end = k;
+        let hunk_start = change_start.saturating_sub(UNIFIED_DIFF_CONTEXT_LINES);
+        let hunk_end = (change_end + UNIFIED_DIFF_CONTEXT_LINES).min(ops.len());
+        if let Some(last) = hunk_ranges.last_mut()
+            && hunk_start <= last.1
+        {
+            last.1 = hunk_end;
+        } else {
+            hunk_ranges.push((hunk_start, hunk_end));
+        }
+    }
+    if hunk_ranges.is_empty() {
+        return None;
+    }
+
+    let old_base = old_start_offset.max(1);
+    let new_base = new_start_offset.max(1);
+    let mut out_lines: Vec<String> = Vec::new();
+    for (hunk_start, hunk_end) in hunk_ranges {
+        let old_count = old_pos[hunk_end] - old_pos[hunk_start];
+        let new_count = new_pos[hunk_end] - new_pos[hunk_start];
+        let old_start = if old_count == 0 {
+            old_pos[hunk_start] + old_base - 1
+        } else {
+            old_pos[hunk_start] + old_base
+        };
+        let new_start = if new_count == 0 {
+            new_pos[hunk_start] + new_base - 1
+        } else {
+            new_pos[hunk_start] + new_base
+        };
+        out_lines.push(format!(
+            "@@ -{old_start},{old_count} +{new_start},{new_count} @@"
+        ));
+        for &op in &ops[hunk_start..hunk_end] {
+            match op {
+                DiffOp::Equal(line, has_nl) => {
+                    out_lines.push(format!(" {line}"));
+                    if !has_nl {
+                        out_lines.push("\\ No newline at end of file".to_owned());
+                    }
+                }
+                DiffOp::Delete(line, has_nl) => {
+                    out_lines.push(format!("-{line}"));
+                    if !has_nl {
+                        out_lines.push("\\ No newline at end of file".to_owned());
+                    }
+                }
+                DiffOp::Insert(line, has_nl) => {
+                    out_lines.push(format!("+{line}"));
+                    if !has_nl {
+                        out_lines.push("\\ No newline at end of file".to_owned());
+                    }
+                }
+            }
+        }
+    }
+    Some(out_lines.join("\n"))
+}
+
+/// Redacts a unified diff patch through `redaction` (session needles first, then shared
+/// `goat2-secret-redaction` text rules). Strips the 1-byte `+`/`-`/` ` diff prefix on body lines
+/// first so rules whose boundary excludes `-` (such as `sk-...` and `eyJ...`) still match secrets
+/// at column 0 of deleted lines, then runs a whole-patch pass for multi-line patterns.
+fn scrub_unified_patch(redaction: &crate::tool_redaction::ToolRedaction, patch: &str) -> String {
+    let mut lines = Vec::new();
+    for line in patch.split('\n') {
+        let is_header = line.starts_with("--- ")
+            || line.starts_with("+++ ")
+            || line.starts_with("diff --git ")
+            || line.starts_with("@@ ");
+        if !is_header
+            && let Some(first) = line.as_bytes().first().copied()
+            && matches!(first, b'+' | b'-' | b' ')
+        {
+            let scrubbed = redaction.scrub_output_text(&line[1..]);
+            let mut rebuilt = String::with_capacity(1 + scrubbed.len());
+            rebuilt.push(first as char);
+            rebuilt.push_str(&scrubbed);
+            lines.push(rebuilt);
+        } else {
+            lines.push(redaction.scrub_output_text(line));
+        }
+    }
+    redaction.scrub_output_text(&lines.join("\n"))
+}
+
+/// Build a single git-style unified diff section (`diff --git a/<p> b/<p>\n...`).
+fn build_unified_diff_section(
+    path: &str,
+    operation: &str,
+    old: Option<&str>,
+    new: &str,
+    start_line_offset: usize,
+) -> Option<String> {
+    let a_path = diff_header_path("a/", path);
+    let b_path = diff_header_path("b/", path);
+    if operation == "add" || old.is_none() {
+        let new_lines = split_diff_lines(new);
+        let mut lines = vec![
+            format!("diff --git {a_path} {b_path}"),
+            "new file mode 100644".to_owned(),
+            "--- /dev/null".to_owned(),
+            format!("+++ {b_path}"),
+        ];
+        if !new_lines.is_empty() {
+            lines.push(format!("@@ -0,0 +1,{} @@", new_lines.len()));
+            for (line, has_nl) in new_lines {
+                lines.push(format!("+{line}"));
+                if !has_nl {
+                    lines.push("\\ No newline at end of file".to_owned());
+                }
+            }
+        }
+        return Some(lines.join("\n"));
+    }
+    let old_text = old.unwrap_or("");
+    if operation == "delete" && new.is_empty() {
+        let old_lines = split_diff_lines(old_text);
+        let mut lines = vec![
+            format!("diff --git {a_path} {b_path}"),
+            "deleted file mode 100644".to_owned(),
+            format!("--- {a_path}"),
+            "+++ /dev/null".to_owned(),
+        ];
+        if !old_lines.is_empty() {
+            lines.push(format!("@@ -1,{} +0,0 @@", old_lines.len()));
+            for (line, has_nl) in old_lines {
+                lines.push(format!("-{line}"));
+                if !has_nl {
+                    lines.push("\\ No newline at end of file".to_owned());
+                }
+            }
+        }
+        return Some(lines.join("\n"));
+    }
+    let hunks = build_unified_hunks(old_text, new, start_line_offset, start_line_offset)?;
+    Some(format!(
+        "diff --git {a_path} {b_path}\n--- {a_path}\n+++ {b_path}\n{hunks}"
+    ))
+}
+
+fn raw_input_str<'a>(input: &'a Value, keys: &[&str]) -> Option<&'a str> {
+    let map = input.as_object()?;
+    for key in keys {
+        if let Some(s) = map.get(*key).and_then(Value::as_str) {
+            return Some(s);
+        }
+    }
+    None
+}
+
+fn raw_input_start_line(value: &Value) -> usize {
+    ["StartLine", "start_line", "startLine"]
+        .iter()
+        .find_map(|key| value.get(*key).and_then(Value::as_u64))
+        .and_then(|n| usize::try_from(n).ok())
+        .filter(|&n| n >= 1)
+        .unwrap_or(1)
+}
+
 /// The finished body for a tool call. It carries the tool's final output as reported (owner
 /// 2026-12-01: the store keeps it in a blob); [TurnProjector] redacts it and keeps it whole or omits it
 /// ([TOOL_OUTPUT_READ_MAX_BYTES]) before it leaves the driver.
@@ -584,11 +781,14 @@ pub fn tool_body(state: &ToolState) -> TurnItemBody {
             let mut deletions = 0;
             let mut counted = true;
             let mut changes = Vec::new();
+            let mut sections: Vec<String> = Vec::new();
+            let mut has_content_diff = false;
             if let Some(Value::Array(content)) = &state.content {
                 for entry in content {
                     if entry.get("type").and_then(Value::as_str) != Some("diff") {
                         continue;
                     }
+                    has_content_diff = true;
                     let path = text_field(entry, "path").unwrap_or_default();
                     let old = entry.get("oldText").and_then(Value::as_str);
                     let new = entry.get("newText").and_then(Value::as_str).unwrap_or("");
@@ -605,6 +805,16 @@ pub fn tool_body(state: &ToolState) -> TurnItemBody {
                         (_, None) => "add",
                         _ => "modify",
                     };
+                    let section_path = if path.is_empty() {
+                        tool_path(state).unwrap_or_else(|| "file".to_owned())
+                    } else {
+                        path.clone()
+                    };
+                    if let Some(section) =
+                        build_unified_diff_section(&section_path, operation, old, new, 1)
+                    {
+                        sections.push(section);
+                    }
                     if !path.is_empty() {
                         changes.push(FileChangeDetail {
                             operation: operation.to_owned(),
@@ -616,6 +826,202 @@ pub fn tool_body(state: &ToolState) -> TurnItemBody {
                     }
                 }
             }
+            if !has_content_diff && let Some(input) = state.raw_input.as_ref() {
+                let raw_path = [
+                    "Path",
+                    "path",
+                    "TargetFile",
+                    "file_path",
+                    "filePath",
+                    "filename",
+                ]
+                .iter()
+                .find_map(|key| text_field(input, key))
+                .or_else(|| tool_path(state));
+                let display_path = raw_path.as_deref().unwrap_or("file");
+
+                if let Some(chunks) = input
+                    .get("ReplacementChunks")
+                    .or_else(|| input.get("replacement_chunks"))
+                    .and_then(Value::as_array)
+                    && !chunks.is_empty()
+                {
+                    let mut parsed_chunks: Vec<(usize, &str, &str)> = Vec::new();
+                    for chunk in chunks {
+                        let old = raw_input_str(
+                            chunk,
+                            &[
+                                "TargetContent",
+                                "Target",
+                                "old_string",
+                                "oldString",
+                                "old_text",
+                                "oldText",
+                            ],
+                        );
+                        let new = raw_input_str(
+                            chunk,
+                            &[
+                                "ReplacementContent",
+                                "Replacement",
+                                "new_string",
+                                "newString",
+                                "new_text",
+                                "newText",
+                            ],
+                        );
+                        if old.is_none() && new.is_none() {
+                            continue;
+                        }
+                        let old_text = old.unwrap_or("");
+                        let new_text = new.unwrap_or("");
+                        if old_text == new_text {
+                            continue;
+                        }
+                        parsed_chunks.push((raw_input_start_line(chunk), old_text, new_text));
+                    }
+                    // Sort chunks by old-file start line (stable for equal/missing lines) and
+                    // accumulate the running line delta so subsequent hunks number their new side
+                    // accurately.
+                    parsed_chunks.sort_by_key(|(start, _, _)| *start);
+                    let mut file_hunks = Vec::new();
+                    let mut line_delta: isize = 0;
+                    for (old_start, old_text, new_text) in parsed_chunks {
+                        match line_counts(old_text, new_text) {
+                            Some((a, d)) => {
+                                additions += a;
+                                deletions += d;
+                            }
+                            None => counted = false,
+                        }
+                        let new_start =
+                            usize::try_from((old_start as isize).saturating_add(line_delta))
+                                .unwrap_or(1)
+                                .max(1);
+                        if let Some(hunks) =
+                            build_unified_hunks(old_text, new_text, old_start, new_start)
+                        {
+                            file_hunks.push(hunks);
+                        }
+                        let old_len = split_diff_lines(old_text).len() as isize;
+                        let new_len = split_diff_lines(new_text).len() as isize;
+                        line_delta = line_delta.saturating_add(new_len - old_len);
+                    }
+                    if !file_hunks.is_empty() {
+                        let a_path = diff_header_path("a/", display_path);
+                        let b_path = diff_header_path("b/", display_path);
+                        sections.push(format!(
+                            "diff --git {a_path} {b_path}\n--- {a_path}\n+++ {b_path}\n{}",
+                            file_hunks.join("\n")
+                        ));
+                        if let Some(path) = raw_path {
+                            changes.push(FileChangeDetail {
+                                operation: "modify".to_owned(),
+                                path,
+                                old_path: None,
+                                file_type: None,
+                                mime_type: None,
+                            });
+                        }
+                    }
+                } else {
+                    let old = raw_input_str(
+                        input,
+                        &[
+                            "Target",
+                            "TargetContent",
+                            "old_string",
+                            "oldString",
+                            "old_text",
+                            "oldText",
+                        ],
+                    );
+                    let new = raw_input_str(
+                        input,
+                        &[
+                            "Replacement",
+                            "ReplacementContent",
+                            "new_string",
+                            "newString",
+                            "new_text",
+                            "newText",
+                        ],
+                    );
+                    if old.is_some() || new.is_some() {
+                        let old_text = old.unwrap_or("");
+                        let new_text = new.unwrap_or("");
+                        if old_text != new_text {
+                            match line_counts(old_text, new_text) {
+                                Some((a, d)) => {
+                                    additions += a;
+                                    deletions += d;
+                                }
+                                None => counted = false,
+                            }
+                            let operation = match state.kind.as_deref() {
+                                Some("delete") if new_text.is_empty() => "delete",
+                                Some("move") => "move",
+                                _ => "modify",
+                            };
+                            if let Some(section) = build_unified_diff_section(
+                                display_path,
+                                operation,
+                                Some(old_text),
+                                new_text,
+                                raw_input_start_line(input),
+                            ) {
+                                sections.push(section);
+                            }
+                            if let Some(path) = raw_path {
+                                changes.push(FileChangeDetail {
+                                    operation: operation.to_owned(),
+                                    path,
+                                    old_path: None,
+                                    file_type: None,
+                                    mime_type: None,
+                                });
+                            }
+                        }
+                    } else if let Some(content) = raw_input_str(
+                        input,
+                        &["Content", "CodeContent", "content", "new_content", "text"],
+                    ) {
+                        match line_counts("", content) {
+                            Some((a, d)) => {
+                                additions += a;
+                                deletions += d;
+                            }
+                            None => counted = false,
+                        }
+                        if let Some(section) =
+                            build_unified_diff_section(display_path, "add", None, content, 1)
+                        {
+                            sections.push(section);
+                        }
+                        if let Some(path) = raw_path {
+                            changes.push(FileChangeDetail {
+                                operation: "add".to_owned(),
+                                path,
+                                old_path: None,
+                                file_type: None,
+                                mime_type: None,
+                            });
+                        }
+                    }
+                }
+            }
+            let (patch, patch_omitted) = if sections.is_empty() {
+                (None, None)
+            } else {
+                let raw_patch = sections.join("\n");
+                // Fast-path cap here; `TurnProjector::scrubbed_body` runs session exact needles
+                // before the shared credential ruleset and re-checks `FILE_CHANGE_PATCH_MAX_BYTES`.
+                if raw_patch.len() <= FILE_CHANGE_PATCH_MAX_BYTES * 2 {
+                    (Some(raw_patch), None)
+                } else {
+                    (None, Some(true))
+                }
+            };
             TurnItemBody::FileChange {
                 file_name: tool_path(state)
                     .or_else(|| changes.first().map(|c| c.path.clone()))
@@ -624,8 +1030,8 @@ pub fn tool_body(state: &ToolState) -> TurnItemBody {
                 additions: (counted && !changes.is_empty()).then_some(additions),
                 deletions: (counted && !changes.is_empty()).then_some(deletions),
                 diff_str: None,
-                patch: None,
-                patch_omitted: None,
+                patch,
+                patch_omitted,
                 changes: (!changes.is_empty()).then_some(changes),
             }
         }
@@ -1104,6 +1510,27 @@ impl TurnProjector {
                         *output = Some(value);
                     } else {
                         *output_omitted = Some(true);
+                    }
+                }
+            }
+            TurnItemBody::FileChange {
+                patch,
+                patch_omitted,
+                ..
+            } => {
+                if let Some(text) = patch.take() {
+                    if text.contains("[Earlier output truncated]") {
+                        // Source text was front-truncated before diff synthesis (e.g. Antigravity
+                        // bound_text); fail closed rather than emit broken line numbers or a
+                        // partial credential tail.
+                        *patch_omitted = Some(true);
+                    } else {
+                        let text = scrub_unified_patch(&self.redaction, &text);
+                        if text.len() <= FILE_CHANGE_PATCH_MAX_BYTES {
+                            *patch = Some(text);
+                        } else {
+                            *patch_omitted = Some(true);
+                        }
                     }
                 }
             }
@@ -2896,5 +3323,377 @@ mod tests {
         );
         put_tool_output(&mut tool, "HYDRATED", false);
         assert_eq!(final_output_text(&tool).as_deref(), Some("HYDRATED"));
+    }
+
+    #[test]
+    fn in_progress_content_diff_emits_inline_patch_mid_turn() {
+        let mut p = projector();
+        let mut out = Vec::new();
+        p.apply(
+            &json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "ag-diff-1",
+                "title": "Edit src/lib.rs",
+                "kind": "edit",
+                "status": "in_progress",
+                "content": [{
+                    "type": "diff",
+                    "path": "/repo/src/lib.rs",
+                    "oldText": "fn main() {\n    old();\n}\n",
+                    "newText": "fn main() {\n    new_call();\n}\n"
+                }]
+            }),
+            &mut out,
+        );
+        let (started, completed) = started_and_completed(&out);
+        assert_eq!(started.len(), 1);
+        assert!(completed.is_empty());
+        assert_eq!(started[0].status, TurnItemStatus::Running);
+        match &started[0].body {
+            TurnItemBody::FileChange {
+                file_name,
+                additions,
+                deletions,
+                patch,
+                patch_omitted,
+                ..
+            } => {
+                assert_eq!(file_name, "/repo/src/lib.rs");
+                assert_eq!((*additions, *deletions), (Some(1), Some(1)));
+                assert_eq!(*patch_omitted, None);
+                let patch = patch.as_deref().expect("inline patch on ItemStarted");
+                assert!(
+                    patch.contains("diff --git a/repo/src/lib.rs b/repo/src/lib.rs"),
+                    "{patch}"
+                );
+                assert!(patch.contains("--- a/repo/src/lib.rs"), "{patch}");
+                assert!(patch.contains("+++ b/repo/src/lib.rs"), "{patch}");
+                assert!(patch.contains("@@ -1,3 +1,3 @@"), "{patch}");
+                assert!(
+                    patch.contains("\n-    old();\n+    new_call();\n"),
+                    "{patch}"
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn in_progress_raw_input_edit_synthesizes_inline_patch_mid_turn() {
+        let mut p = projector();
+        let mut out = Vec::new();
+        p.apply(
+            &json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "ag-edit-1",
+                "title": "edit_file",
+                "kind": "edit",
+                "status": "in_progress",
+                "rawInput": {
+                    "Path": "/repo/src/app.rs",
+                    "StartLine": 12,
+                    "Target": "let x = 1;\n",
+                    "Replacement": "let x = 2;\nlet y = 3;\n"
+                }
+            }),
+            &mut out,
+        );
+        let (started, completed) = started_and_completed(&out);
+        assert_eq!(started.len(), 1);
+        assert!(completed.is_empty());
+        match &started[0].body {
+            TurnItemBody::FileChange {
+                file_name,
+                additions,
+                deletions,
+                patch,
+                patch_omitted,
+                ..
+            } => {
+                assert_eq!(file_name, "/repo/src/app.rs");
+                assert_eq!((*additions, *deletions), (Some(2), Some(1)));
+                assert_eq!(*patch_omitted, None);
+                let patch = patch.as_deref().expect("synthesized rawInput patch");
+                assert!(
+                    patch.contains("diff --git a/repo/src/app.rs b/repo/src/app.rs"),
+                    "{patch}"
+                );
+                assert!(patch.contains("--- a/repo/src/app.rs"), "{patch}");
+                assert!(patch.contains("+++ b/repo/src/app.rs"), "{patch}");
+                assert!(patch.contains("@@ -12,1 +12,2 @@"), "{patch}");
+                assert!(
+                    patch.contains("-let x = 1;\n+let x = 2;\n+let y = 3;"),
+                    "{patch}"
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+
+        // Also verify out-of-order multi_replace_file_content ReplacementChunks synthesis sorts
+        // by StartLine and accumulates the running new-side line delta.
+        let mut p2 = projector();
+        let mut out2 = Vec::new();
+        p2.apply(
+            &json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "ag-multi-1",
+                "title": "multi_replace_file_content",
+                "kind": "edit",
+                "status": "in_progress",
+                "rawInput": {
+                    "TargetFile": "/repo/src/multi.rs",
+                    "ReplacementChunks": [
+                        {
+                            "StartLine": 30,
+                            "TargetContent": "let b = 2;\n",
+                            "ReplacementContent": "let b = 20;\n"
+                        },
+                        {
+                            "StartLine": 5,
+                            "TargetContent": "let a = 1;\n",
+                            "ReplacementContent": "let a = 10;\nlet a2 = 11;\nlet a3 = 12;\n"
+                        }
+                    ]
+                }
+            }),
+            &mut out2,
+        );
+        let (started2, _) = started_and_completed(&out2);
+        assert_eq!(started2.len(), 1);
+        match &started2[0].body {
+            TurnItemBody::FileChange {
+                file_name,
+                additions,
+                deletions,
+                patch,
+                patch_omitted,
+                ..
+            } => {
+                assert_eq!(file_name, "/repo/src/multi.rs");
+                assert_eq!((*additions, *deletions), (Some(4), Some(2)));
+                assert_eq!(*patch_omitted, None);
+                let patch = patch.as_deref().expect("synthesized chunks patch");
+                let h1 = patch.find("@@ -5,1 +5,3 @@").expect("first hunk sorted");
+                let h2 = patch
+                    .find("@@ -30,1 +32,1 @@")
+                    .expect("second hunk shifted by +2 delta");
+                assert!(h1 < h2, "hunks must be sorted by start line:\n{patch}");
+                assert!(
+                    patch.contains("-let a = 1;\n+let a = 10;\n+let a2 = 11;\n+let a3 = 12;"),
+                    "{patch}"
+                );
+                assert!(patch.contains("-let b = 2;\n+let b = 20;"), "{patch}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn in_progress_write_file_synthesizes_new_file_patch_mid_turn() {
+        let mut p = projector();
+        let mut out = Vec::new();
+        p.apply(
+            &json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "ag-write-1",
+                "title": "write_file",
+                "kind": "edit",
+                "status": "in_progress",
+                "rawInput": {
+                    "Path": "/repo/src/new.rs",
+                    "Content": "pub fn hi() {}\n"
+                }
+            }),
+            &mut out,
+        );
+        let (started, completed) = started_and_completed(&out);
+        assert_eq!(started.len(), 1);
+        assert!(completed.is_empty());
+        match &started[0].body {
+            TurnItemBody::FileChange {
+                file_name,
+                additions,
+                deletions,
+                patch,
+                patch_omitted,
+                changes,
+                ..
+            } => {
+                assert_eq!(file_name, "/repo/src/new.rs");
+                assert_eq!((*additions, *deletions), (Some(1), Some(0)));
+                assert_eq!(*patch_omitted, None);
+                assert_eq!(
+                    changes
+                        .as_ref()
+                        .and_then(|c| c.first())
+                        .map(|c| c.operation.as_str()),
+                    Some("add")
+                );
+                let patch = patch.as_deref().expect("synthesized new file patch");
+                assert!(
+                    patch.contains("diff --git a/repo/src/new.rs b/repo/src/new.rs"),
+                    "{patch}"
+                );
+                assert!(patch.contains("new file mode 100644"), "{patch}");
+                assert!(patch.contains("--- /dev/null"), "{patch}");
+                assert!(patch.contains("+++ b/repo/src/new.rs"), "{patch}");
+                assert!(patch.contains("@@ -0,0 +1,1 @@"), "{patch}");
+                assert!(patch.contains("+pub fn hi() {}"), "{patch}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn file_change_patch_over_64_kib_is_omitted() {
+        // Just over 64 KiB (goes through redaction then size cap).
+        let medium = format!("{}\n", "x".repeat(FILE_CHANGE_PATCH_MAX_BYTES + 1024));
+        let mut p = projector();
+        let mut out = Vec::new();
+        p.apply(
+            &json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "big-1",
+                "kind": "edit",
+                "status": "in_progress",
+                "content": [{"type": "diff", "path": "/repo/big.txt", "newText": medium}]
+            }),
+            &mut out,
+        );
+        let (started, _) = started_and_completed(&out);
+        assert!(
+            matches!(
+                &started[0].body,
+                TurnItemBody::FileChange {
+                    patch: None,
+                    patch_omitted: Some(true),
+                    ..
+                }
+            ),
+            "{:?}",
+            started[0].body
+        );
+
+        // Over 128 KiB (fast-path reject before regex scanning).
+        let huge = format!("{}\n", "y".repeat(FILE_CHANGE_PATCH_MAX_BYTES * 2 + 1024));
+        let mut p2 = projector();
+        let mut out2 = Vec::new();
+        p2.apply(
+            &json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "big-2",
+                "kind": "edit",
+                "status": "in_progress",
+                "rawInput": {"Path": "/repo/huge.txt", "Content": huge}
+            }),
+            &mut out2,
+        );
+        let (started2, _) = started_and_completed(&out2);
+        assert!(
+            matches!(
+                &started2[0].body,
+                TurnItemBody::FileChange {
+                    patch: None,
+                    patch_omitted: Some(true),
+                    ..
+                }
+            ),
+            "{:?}",
+            started2[0].body
+        );
+    }
+
+    #[test]
+    fn file_change_patch_redacts_ruleset_and_session_secrets() {
+        let redaction = crate::tool_redaction::ToolRedaction::new(
+            "goat-mcp-TOKEN-1234",
+            Some(std::path::Path::new("/nonexistent/instance-home")),
+        )
+        .with_extra_secrets(["sk-session-overlap-0123456789.SECRET_TAIL"]);
+        let mut p = projector().with_redaction(Arc::new(redaction));
+        let mut out = Vec::new();
+        let gh_token = format!("ghp_{}", "A".repeat(36));
+        let sk_token = format!("sk-{}", "B".repeat(24));
+        let new_text = format!(
+            "const gh = \"{gh_token}\";\nconst oa = \"{sk_token}\";\nconst mcp = \"goat-mcp-TOKEN-1234\";\nconst extra = \"sk-session-overlap-0123456789.SECRET_TAIL\";\nconst dir = \"/nonexistent/instance-home/.config\";\n"
+        );
+        let deleted_sk = format!("sk-{}", "C".repeat(24));
+        let deleted_jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl".to_owned();
+        let old_text = format!("{deleted_sk}\n{deleted_jwt}\nconst a = 1;\n");
+        p.apply(
+            &json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "sec-1",
+                "kind": "edit",
+                "status": "in_progress",
+                "content": [{
+                    "type": "diff",
+                    "path": "/repo/cfg.ts",
+                    "oldText": old_text,
+                    "newText": new_text
+                }]
+            }),
+            &mut out,
+        );
+        let (started, _) = started_and_completed(&out);
+        assert_eq!(started.len(), 1);
+        match &started[0].body {
+            TurnItemBody::FileChange {
+                patch: Some(patch),
+                patch_omitted: None,
+                ..
+            } => {
+                for leak in [
+                    gh_token.as_str(),
+                    sk_token.as_str(),
+                    deleted_sk.as_str(),
+                    deleted_jwt.as_str(),
+                    "goat-mcp-TOKEN-1234",
+                    "sk-session-overlap-0123456789",
+                    "SECRET_TAIL",
+                    "/nonexistent/instance-home",
+                ] {
+                    assert!(!patch.contains(leak), "{leak} leaked in {patch}");
+                }
+                assert!(patch.contains("-[REDACTED]\n-[REDACTED]\n"), "{patch}");
+                assert!(patch.contains("[REDACTED]"), "{patch}");
+                assert!(patch.contains("[redacted]"), "{patch}");
+                assert!(patch.contains("const extra = \"[redacted]\";"), "{patch}");
+                assert!(patch.contains("<instance home>/.config"), "{patch}");
+            }
+            other => panic!("{other:?}"),
+        }
+
+        // Front-truncated Antigravity source text fails closed (patch omitted).
+        let mut p2 = projector();
+        let mut out2 = Vec::new();
+        p2.apply(
+            &json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "sec-trunc",
+                "kind": "edit",
+                "status": "in_progress",
+                "content": [{
+                    "type": "diff",
+                    "path": "/repo/trunc.ts",
+                    "oldText": "[Earlier output truncated]\nold line\n",
+                    "newText": "[Earlier output truncated]\nnew line\n"
+                }]
+            }),
+            &mut out2,
+        );
+        let (started2, _) = started_and_completed(&out2);
+        assert!(
+            matches!(
+                &started2[0].body,
+                TurnItemBody::FileChange {
+                    patch: None,
+                    patch_omitted: Some(true),
+                    ..
+                }
+            ),
+            "{:?}",
+            started2[0].body
+        );
     }
 }

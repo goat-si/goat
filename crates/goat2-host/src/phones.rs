@@ -209,9 +209,7 @@ fn random_id() -> String {
 }
 
 fn rfc3339_ms(ms: u64) -> String {
-    chrono::DateTime::<chrono::Utc>::from_timestamp_millis(ms as i64)
-        .unwrap_or_default()
-        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    goat2_engine_api::rfc3339_ms(i64::try_from(ms).unwrap_or(i64::MAX))
 }
 
 /// This machine's phones: the store, the feed the local UI subscribes to, and the current Pen registration.

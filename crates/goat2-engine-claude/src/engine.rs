@@ -46,7 +46,7 @@ use goat2_engine_api::{
     EngineError, EngineEvent, EngineFactory, EngineHandle, EngineInput, EngineSession,
     ExternalMcpTransport, ProbeOptions, ProbeOutcome, ProbeUsageUpdate, ProviderTarget,
     RequestAnswer, ResolvedExternalMcpServer, SessionSpec, SteerResult, SteerStatus,
-    TerminalLaunch, TurnOutcome, TurnSettings, TurnStartResult,
+    TerminalLaunch, ToolRedaction, TurnOutcome, TurnSettings, TurnStartResult,
 };
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -691,6 +691,7 @@ struct Inner {
     subagent_limit: Option<u32>,
     external_mcp_servers: Vec<ResolvedExternalMcpServer>,
     extra_secret_needles: Vec<String>,
+    tool_redaction: ToolRedaction,
     append_system_prompt: Option<String>,
     /// `CLAUDE_CONFIG_DIR` came from the provider instance: its path stays out of messages.
     home_from_instance: bool,
@@ -807,6 +808,8 @@ async fn start_session(
         .collect();
     extra_secret_needles.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
     extra_secret_needles.dedup();
+    let tool_redaction = ToolRedaction::new(&spec.mcp.bearer_token, None)
+        .with_extra_secrets(extra_secret_needles.iter().map(String::as_str));
     let inner = Arc::new(Inner {
         options,
         launch,
@@ -818,6 +821,7 @@ async fn start_session(
         subagent_limit: spec.native_subagent_limit,
         external_mcp_servers: spec.external_mcp_servers.clone(),
         extra_secret_needles,
+        tool_redaction,
         home_from_instance,
         usage_cache,
         model_routes,
@@ -924,20 +928,11 @@ impl Inner {
         util::redact_secrets_with_extra(text, &self.mcp_token, &self.extra_secret_needles)
     }
 
-    /// [Self::redact_secrets] over every string and object key of a JSON value.
-    fn redact_value(&self, value: Value) -> Value {
-        match value {
-            Value::String(text) => Value::String(self.redact_secrets(&text)),
-            Value::Array(items) => {
-                Value::Array(items.into_iter().map(|v| self.redact_value(v)).collect())
-            }
-            Value::Object(map) => Value::Object(
-                map.into_iter()
-                    .map(|(key, v)| (self.redact_secrets(&key), self.redact_value(v)))
-                    .collect(),
-            ),
-            other => other,
-        }
+    /// Scrubs session secrets and shared credential rules over every string and object key of a
+    /// JSON value (including credential-named JSON keys).
+    fn redact_value(&self, mut value: Value) -> Value {
+        self.tool_redaction.scrub_output_value(&mut value);
+        value
     }
 
     /// Every reason that leaves the driver is redacted: Claude's errors can echo request headers.
@@ -2691,7 +2686,7 @@ impl Inner {
         match &mut body {
             TurnItemBody::CommandExecution { output, .. } => {
                 *output = items::command_output_text(content, structured)
-                    .map(|text| self.redact_secrets(&text));
+                    .map(|text| self.tool_redaction.scrub_output_text(&text));
             }
             TurnItemBody::DynamicTool {
                 output,
@@ -2716,22 +2711,19 @@ impl Inner {
 
     /// The compact metadata of a finished tool's output (v1 WireProjection: compactDynamicToolOutput
     /// of the stored output of every `dynamic_tool` item), so html-render and McpApp rows survive.
-    /// Metadata that the secret rules would change is dropped whole (the GOAT bearer or any
-    /// `Bearer` credential in a key or value).
+    /// Metadata that the session or shared credential rules would change is dropped whole.
     fn output_meta(
         &self,
         value: Option<&Value>,
     ) -> Option<Box<goat2_contracts::CompactToolOutput>> {
         let compact = goat2_contracts::tool_output::compact_dynamic_tool_output(value)?;
-        let text = compact.to_string();
-        if self.redact_secrets(&text) != text {
-            return None;
-        }
-        serde_json::from_value(compact).ok().map(Box::new)
+        self.tool_redaction
+            .scrub_output_meta_drop_if_changed(compact)
     }
 
-    /// A goat_call target the secret rules would change is dropped (the Codex driver's
-    /// `scrub_tool_call` rule), on the running row and the finished one alike.
+    /// A goat_call target the session or shared credential rules would change is scrubbed (the
+    /// Codex driver's `scrub_tool_call` rule), on the running row and the finished one alike:
+    /// a changed `"path"` drops the whole target, and any other changed key is removed alone.
     fn scrub_goat_target(&self, body: &mut TurnItemBody) {
         if let TurnItemBody::DynamicTool {
             tool_name: Some(name),
@@ -2739,10 +2731,8 @@ impl Inner {
             ..
         } = body
             && name == items::GOAT_CALL_TOOL
-            && let Some(path) = input.get("path").and_then(Value::as_str)
-            && self.redact_secrets(path) != path
         {
-            *input = Value::Null;
+            self.tool_redaction.scrub_target(input);
         }
     }
 
@@ -4110,7 +4100,7 @@ fn build_mcp_set_servers_payload(
     let mut servers = Map::new();
     let mut requested = Vec::new();
     for server in external_mcp_servers {
-        if server.provider_name.eq_ignore_ascii_case("goat") {
+        if server.is_reserved_goat_name() {
             continue;
         }
         let entry = match &server.transport {
@@ -5244,5 +5234,182 @@ for line in sys.stdin:
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod tool_redaction_tests {
+    use super::*;
+
+    fn test_inner(mcp_token: &str, extra_secrets: &[&str]) -> Inner {
+        let extra_secret_needles: Vec<String> =
+            extra_secrets.iter().map(|s| (*s).to_owned()).collect();
+        let tool_redaction = ToolRedaction::new(mcp_token, None)
+            .with_extra_secrets(extra_secret_needles.iter().map(String::as_str));
+        let (events, _events_rx) = mpsc::unbounded_channel();
+        Inner {
+            options: ClaudeEngineOptions::default(),
+            launch: LaunchOptions::default(),
+            thread_id: ThreadId::from("thr-redaction-test"),
+            provider_instance_id: "claudeAgent".into(),
+            cwd: "/tmp".into(),
+            mcp_url: "http://127.0.0.1:4242/mcp".into(),
+            mcp_token: mcp_token.to_owned(),
+            subagent_limit: None,
+            external_mcp_servers: Vec::new(),
+            extra_secret_needles,
+            tool_redaction,
+            append_system_prompt: None,
+            home_from_instance: false,
+            usage_cache: ClaudeUsageCache::default(),
+            model_routes: ClaudeModelRoutes::default(),
+            state: Mutex::new(State {
+                session_id: "sess-redaction-test".into(),
+                model: CompiledModel::compile(&goat2_contracts::ModelSelection {
+                    instance_id: ProviderInstanceId::new("claudeAgent"),
+                    model: "claude-sonnet-4-5".into(),
+                    options: None,
+                }),
+                permission_mode: PermissionMode::Default,
+                pinned_mode: None,
+                turn: None,
+                pending: HashMap::new(),
+                steer_waiters: HashMap::new(),
+                lifecycle: Lifecycle::Unknown,
+                tasks: HashMap::new(),
+                async_subagents: HashMap::new(),
+                background_commands: std::collections::BTreeSet::new(),
+                live_subagent_tasks: std::collections::BTreeSet::new(),
+                finished_subagent_tasks: std::collections::BTreeSet::new(),
+                ordinal: 0,
+                exited: false,
+                shutting_down: false,
+                stopping: false,
+                last_finished: None,
+                interrupt_request: None,
+                exit_hint: None,
+                wake: None,
+                replaying: false,
+                launch_settings: Map::new(),
+                prompt_effort: None,
+                reported_windows: HashMap::new(),
+            }),
+            events,
+            controls: Mutex::new(HashMap::new()),
+            writer: Mutex::new(None),
+            process: tokio::sync::Mutex::new(None),
+            stderr: Mutex::new(None),
+            settled: Notify::new(),
+            lifecycle_known: Notify::new(),
+            frame_gate: Mutex::new(()),
+            stop_gate: tokio::sync::Mutex::new(()),
+            generation: AtomicU64::new(0),
+            next_request: AtomicU64::new(0),
+            pgid: AtomicU32::new(0),
+        }
+    }
+
+    fn goat_call_body(input: Value) -> TurnItemBody {
+        TurnItemBody::DynamicTool {
+            tool_name: Some(items::GOAT_CALL_TOOL.to_owned()),
+            input,
+            output: None,
+            output_omitted: None,
+            tool_summary: None,
+            output_meta: None,
+        }
+    }
+
+    #[test]
+    fn scrub_goat_target_drops_session_and_shared_ruleset_secrets() {
+        let inner = test_inner("goat-session-tok-123", &["extra-mcp-secret-99"]);
+
+        for secret_path in [
+            "html.render goat-session-tok-123",
+            "html.render extra-mcp-secret-99",
+            "html.render Bearer secret-token-1234",
+            "html.render sk-proj-ABCDEFGHIJKLMNOP1234",
+            "html.render ghp_1234567890abcdefghij1234",
+        ] {
+            let mut body = goat_call_body(json!({"path": secret_path, "title": "ok"}));
+            inner.scrub_goat_target(&mut body);
+            let TurnItemBody::DynamicTool { input, .. } = body else {
+                panic!("expected DynamicTool");
+            };
+            assert_eq!(input, Value::Null, "expected Null for path {secret_path}");
+        }
+
+        // Safe path stays while a credential-named auxiliary key is stripped.
+        let mut aux_body = goat_call_body(json!({
+            "path": "html.render",
+            "apiKey": "secret-val",
+            "title": "ok"
+        }));
+        inner.scrub_goat_target(&mut aux_body);
+        let TurnItemBody::DynamicTool { input, .. } = aux_body else {
+            panic!("expected DynamicTool");
+        };
+        assert_eq!(input, json!({"path": "html.render", "title": "ok"}));
+    }
+
+    #[test]
+    fn output_meta_drops_metadata_containing_shared_ruleset_or_session_secrets() {
+        let inner = test_inner("goat-session-tok-123", &["extra-mcp-secret-99"]);
+
+        let safe = json!({
+            "status": "ok",
+            "value": {"htmlRender": {"attachmentId": "att-1", "title": "Sales", "height": 320}}
+        });
+        assert!(inner.output_meta(Some(&safe)).is_some());
+
+        let with_session_token = json!({
+            "status": "ok",
+            "value": {"htmlRender": {"attachmentId": "att-2", "title": "goat-session-tok-123", "height": 100}}
+        });
+        assert!(inner.output_meta(Some(&with_session_token)).is_none());
+
+        let with_sk_secret = json!({
+            "status": "ok",
+            "value": {"htmlRender": {"attachmentId": "att-3", "title": "sk-proj-ABCDEFGHIJKLMNOP1234", "height": 100}}
+        });
+        assert!(inner.output_meta(Some(&with_sk_secret)).is_none());
+
+        // Credential-named JSON keys in compact metadata are also dropped by ToolRedaction.
+        assert!(
+            inner
+                .tool_redaction
+                .scrub_output_meta_drop_if_changed(json!({"threadId": "thr-1", "token": "x"}))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn redact_value_scrubs_credential_keys_rules_json_patterns_and_session_tokens() {
+        let inner = test_inner("goat-session-tok-123", &["extra-mcp-secret-99"]);
+
+        let scrubbed = inner.redact_value(json!({
+            "apiKey": "plain-api-key-value",
+            "nested": {
+                "token": "another-secret",
+                "note": "session goat-session-tok-123 extra extra-mcp-secret-99 key sk-proj-ABCDEFGHIJKLMNOP1234",
+                "safe": "unchanged"
+            }
+        }));
+        assert_eq!(scrubbed["apiKey"], json!("[REDACTED]"));
+        assert_eq!(scrubbed["nested"]["token"], json!("[REDACTED]"));
+        assert_eq!(
+            scrubbed["nested"]["note"],
+            json!("session [redacted] extra [redacted] key [REDACTED]")
+        );
+        assert_eq!(scrubbed["nested"]["safe"], json!("unchanged"));
+
+        // Command output uses scrub_output_text, preserving git SHAs while scrubbing secrets.
+        let cmd_out = inner.tool_redaction.scrub_output_text(
+            "commit 0123456789abcdef0123456789abcdef01234567 with goat-session-tok-123 and sk-proj-ABCDEFGHIJKLMNOP1234",
+        );
+        assert_eq!(
+            cmd_out,
+            "commit 0123456789abcdef0123456789abcdef01234567 with [redacted] and [REDACTED]"
+        );
     }
 }

@@ -9,10 +9,14 @@ publish = false
 
 [dependencies]
 goat2-contracts = { path = "../goat2-contracts" }
+goat2-secret-redaction = { path = "../goat2-secret-redaction" }
 async-trait = "0.1"
 serde_json.workspace = true
 thiserror.workspace = true
 tokio = { version = "1", features = ["sync"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt"] }

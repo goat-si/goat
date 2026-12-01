@@ -54,6 +54,8 @@ struct Pattern {
 )]
 enum TextRule {
     Regex {
+        #[serde(default)]
+        id: String,
         pattern: String,
         flags: String,
         keep: Vec<usize>,
@@ -347,6 +349,7 @@ fn apply_rule(
     compiled: &CompiledRule,
     replacement: &[u8],
     secret_name: &Regex,
+    preserve_auth_scheme: bool,
 ) -> Vec<u8> {
     compiled
         .regex
@@ -363,11 +366,41 @@ fn apply_rule(
             }
             match &compiled.rule {
                 TextRule::Regex {
+                    id,
                     keep,
                     separator,
                     wrap,
                     ..
                 } => {
+                    if preserve_auth_scheme
+                        && id == "header-line"
+                        && let (Some(whole), Some(header)) = (caps.get(0), caps.get(2))
+                        && is_authorization_header(header.as_bytes())
+                    {
+                        let raw_val = &whole.as_bytes()[header.end() - whole.start()..];
+                        let trimmed = trim_ascii_spaces(raw_val);
+                        if trimmed.is_empty() {
+                            out.extend_from_slice(whole.as_bytes());
+                            return out;
+                        }
+                        if let Some((scheme, rest)) = split_auth_scheme(trimmed) {
+                            if rest.is_empty() {
+                                // Bare `Authorization: Bearer` / `Basic` with no value on this
+                                // line: leave intact so multi-line boundary handling can redact
+                                // the value on the following line.
+                                out.extend_from_slice(whole.as_bytes());
+                                return out;
+                            }
+                            kept(caps, keep, &mut out);
+                            out.extend_from_slice(separator.as_bytes());
+                            out.extend_from_slice(scheme);
+                            out.push(b' ');
+                            out.extend_from_slice(wrap.as_bytes());
+                            out.extend_from_slice(replacement);
+                            out.extend_from_slice(wrap.as_bytes());
+                            return out;
+                        }
+                    }
                     kept(caps, keep, &mut out);
                     out.extend_from_slice(separator.as_bytes());
                     out.extend_from_slice(wrap.as_bytes());
@@ -429,9 +462,53 @@ fn apply_rule(
         .into_owned()
 }
 
+fn is_authorization_header(header: &[u8]) -> bool {
+    const AUTH: &[u8] = b"authorization";
+    header
+        .windows(AUTH.len())
+        .any(|w| w.eq_ignore_ascii_case(AUTH))
+}
+
+fn trim_ascii_spaces(bytes: &[u8]) -> &[u8] {
+    let start = bytes
+        .iter()
+        .position(|b| !matches!(b, b' ' | b'\t'))
+        .unwrap_or(bytes.len());
+    let end = bytes
+        .iter()
+        .rposition(|b| !matches!(b, b' ' | b'\t'))
+        .map_or(start, |i| i + 1);
+    &bytes[start..end]
+}
+
+fn split_auth_scheme(trimmed: &[u8]) -> Option<(&[u8], &[u8])> {
+    for scheme_len in [6usize, 5usize] {
+        let Some(prefix) = trimmed.get(..scheme_len) else {
+            continue;
+        };
+        if (scheme_len == 6 && prefix.eq_ignore_ascii_case(b"bearer"))
+            || (scheme_len == 5 && prefix.eq_ignore_ascii_case(b"basic"))
+        {
+            let rest = &trimmed[scheme_len..];
+            if rest.is_empty() {
+                return Some((prefix, rest));
+            }
+            if matches!(rest[0], b' ' | b'\t') {
+                return Some((prefix, trim_ascii_spaces(rest)));
+            }
+        }
+    }
+    None
+}
+
 /// Replaces every secret the ruleset recognises in `text` with the replacement marker.
 pub fn redact_text(text: &str) -> String {
-    redact_with(text, &[])
+    redact_with(text, &[], RULES.replacement.as_bytes(), false)
+}
+
+/// Like [redact_text], writing `replacement` instead of the default marker.
+pub fn redact_text_with_replacement(text: &str, replacement: &str) -> String {
+    redact_with(text, &[], replacement.as_bytes(), false)
 }
 
 /// The `diagnostic` profile, then [redact_text]'s rules, for diagnostic text a driver hands on (failed-turn
@@ -440,19 +517,142 @@ pub fn redact_text(text: &str) -> String {
 pub fn redact_diagnostic(text: &str) -> String {
     // The profile first: its matches are wider (an `sk-` key with a `.` part), so a base rule
     // never cuts a credential short and leaves its tail behind (review r1).
-    redact_with(text, &RULES.diagnostic)
+    redact_with(text, &RULES.diagnostic, RULES.replacement.as_bytes(), false)
 }
 
-fn redact_with(text: &str, first: &[CompiledRule]) -> String {
+/// Like [redact_diagnostic], writing `replacement` instead of the default marker.
+pub fn redact_diagnostic_with_replacement(text: &str, replacement: &str) -> String {
+    redact_with(text, &RULES.diagnostic, replacement.as_bytes(), false)
+}
+
+/// Like [redact_diagnostic_with_replacement], preserving a `Bearer` / `Basic` scheme word on
+/// `Authorization:` header lines (`Authorization: Bearer <replacement>`) and keeping bare
+/// `Authorization:` / `Authorization: Bearer` headers intact for multi-line boundary scrubbers.
+pub fn redact_diagnostic_preserving_auth_scheme(text: &str, replacement: &str) -> String {
+    redact_with(text, &RULES.diagnostic, replacement.as_bytes(), true)
+}
+
+fn redact_with(
+    text: &str,
+    first: &[CompiledRule],
+    replacement: &[u8],
+    preserve_auth_scheme: bool,
+) -> String {
     let rules = &*RULES;
-    let replacement = rules.replacement.as_bytes();
     let mut out = text.as_bytes().to_vec();
     for compiled in first.iter().chain(&rules.text) {
-        out = apply_rule(&out, compiled, replacement, &rules.secret_name);
+        out = apply_rule(
+            &out,
+            compiled,
+            replacement,
+            &rules.secret_name,
+            preserve_auth_scheme,
+        );
     }
     // Only ASCII spans are replaced and kept spans are copied whole, so the text stays UTF-8.
     String::from_utf8(out)
         .unwrap_or_else(|bad| String::from_utf8_lossy(bad.as_bytes()).into_owned())
+}
+
+/// Single-pass exact-match replacement for `(needle, replacement)` pairs that are already sorted
+/// longest-first and deduplicated. Replacement text is never re-scanned.
+pub fn redact_exact_pairs_sorted(text: &str, pairs: &[(String, &str)]) -> String {
+    if pairs.is_empty() || text.is_empty() {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    'scan: while !rest.is_empty() {
+        for (needle, replacement) in pairs {
+            if !needle.is_empty() && rest.starts_with(needle.as_str()) {
+                out.push_str(replacement);
+                rest = &rest[needle.len()..];
+                continue 'scan;
+            }
+        }
+        let c = rest.chars().next().expect("non-empty");
+        out.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    out
+}
+
+/// Single-pass longest-first exact-match replacement of opaque `needles` with `replacement`.
+/// Empty needles are ignored and replacement text is never re-scanned.
+pub fn redact_exact_needles<S: AsRef<str>>(text: &str, needles: &[S], replacement: &str) -> String {
+    if needles.is_empty() || text.is_empty() {
+        return text.to_owned();
+    }
+    let mut sorted: Vec<&str> = needles
+        .iter()
+        .map(AsRef::as_ref)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if sorted.is_empty() {
+        return text.to_owned();
+    }
+    sorted.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    sorted.dedup();
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    'scan: while !rest.is_empty() {
+        for needle in &sorted {
+            if rest.starts_with(needle) {
+                out.push_str(replacement);
+                rest = &rest[needle.len()..];
+                continue 'scan;
+            }
+        }
+        let c = rest.chars().next().expect("non-empty");
+        out.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    out
+}
+
+/// Applies the shared credential ruleset recursively to a JSON value: every string and object key
+/// passes [redact_text], and any non-null value under a key matching [is_secret_name] becomes
+/// [replacement]. Colliding redacted keys are kept apart via [insert_apart].
+pub fn redact_json_credentials(value: &mut serde_json::Value) {
+    use serde_json::Value;
+    match value {
+        Value::String(s) => {
+            let redacted = redact_text(s);
+            if redacted != *s {
+                *s = redacted;
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(redact_json_credentials),
+        Value::Object(map) => {
+            for (key, mut v) in std::mem::take(map) {
+                if is_secret_name(&key) && !v.is_null() {
+                    v = Value::from(replacement());
+                } else {
+                    redact_json_credentials(&mut v);
+                }
+                insert_apart(map, redact_text(&key), v);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Inserts under `key`, or under the first free `"<key> 2"`, `"<key> 3"`, ... when a key redacted
+/// alike is already present, so redaction never merges two entries and drops a value.
+pub fn insert_apart(
+    map: &mut serde_json::Map<String, serde_json::Value>,
+    key: String,
+    value: serde_json::Value,
+) {
+    let key = if map.contains_key(&key) {
+        (2..)
+            .map(|n| format!("{key} {n}"))
+            .find(|k| !map.contains_key(k))
+            .expect("a free key")
+    } else {
+        key
+    };
+    map.insert(key, value);
 }
 
 /// The marker every redaction writes.
@@ -543,5 +743,72 @@ mod tests {
         // Every rule compiles, and the ruleset points maintainers to the fixtures.
         assert!(!RULES.text.is_empty());
         assert!(RULES_JSON.contains("fixtures.json"));
+    }
+
+    #[test]
+    fn custom_replacement_and_auth_scheme_preservation_work() {
+        assert_eq!(
+            redact_text_with_replacement("key=sk-proj-ABCDEFGHIJKLMNOP1234", "***"),
+            "key=***"
+        );
+        assert_eq!(
+            redact_diagnostic_with_replacement(
+                "auth failed: bearer abcdefgh12345678",
+                "[redacted]"
+            ),
+            "auth failed: bearer [redacted]"
+        );
+        assert_eq!(
+            redact_diagnostic_preserving_auth_scheme(
+                "Invalid config\nAuthorization: Bearer secret-token-value\nCookie: a=1",
+                "[redacted]"
+            ),
+            "Invalid config\nAuthorization: Bearer [redacted]\nCookie: [redacted]"
+        );
+        assert_eq!(
+            redact_diagnostic_preserving_auth_scheme(
+                "Authorization: Basic dXNlcjpwYXNz",
+                "[redacted]"
+            ),
+            "Authorization: Basic [redacted]"
+        );
+        // Bare `Authorization: Bearer` with no value stays intact for multi-line boundary logic,
+        // whereas `Cookie: Bearer` is not an Authorization header and is redacted.
+        assert_eq!(
+            redact_diagnostic_preserving_auth_scheme("Authorization: Bearer", "[redacted]"),
+            "Authorization: Bearer"
+        );
+        assert_eq!(
+            redact_diagnostic_preserving_auth_scheme("Cookie: Bearer", "[redacted]"),
+            "Cookie: [redacted]"
+        );
+        // Idempotent on already-redacted header lines.
+        assert_eq!(
+            redact_diagnostic_preserving_auth_scheme(
+                "Authorization: Bearer [redacted]",
+                "[redacted]"
+            ),
+            "Authorization: Bearer [redacted]"
+        );
+    }
+
+    #[test]
+    fn exact_needles_and_json_credentials_helpers_work() {
+        let scrubbed = redact_exact_needles(
+            "prefix secret-longer and secret end",
+            &["secret", "secret-longer"],
+            "[redacted]",
+        );
+        assert_eq!(scrubbed, "prefix [redacted] and [redacted] end");
+
+        let mut value = serde_json::json!({
+            "apiKey": "my-value",
+            "token": null,
+            "note": "Authorization: Bearer abcdefgh12345678",
+        });
+        redact_json_credentials(&mut value);
+        assert_eq!(value["apiKey"], replacement());
+        assert!(value["token"].is_null());
+        assert_eq!(value["note"], "Authorization: [REDACTED]");
     }
 }

@@ -93,6 +93,7 @@ pub enum ListRefsError {
     },
 }
 
+#[derive(Debug)]
 struct GitOutput {
     code: Option<i32>,
     stdout: String,
@@ -161,16 +162,37 @@ fn git<S: AsRef<OsStr>>(
         command.env_remove(name);
     }
     goat2_engine_api::node_inspector::remove_inspector_node_options(&mut command, true);
-    let mut child = command.spawn().map_err(ListRefsError::Spawn)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    let child = command.spawn().map_err(ListRefsError::Spawn)?;
+    wait_child_in_group(child, timeout, operation)
+}
+
+/// Waits for a child spawned in its own process group, bounded by `timeout`, killing the whole
+/// process group on timeout or early return.
+fn wait_child_in_group(
+    mut child: std::process::Child,
+    timeout: Duration,
+    operation: &'static str,
+) -> Result<GitOutput, ListRefsError> {
+    let mut guard = goat2_engine_api::GroupGuard::new(Some(child.id()));
     let stdout = read_capped(child.stdout.take().expect("piped stdout"));
     let stderr = read_capped(child.stderr.take().expect("piped stderr"));
     let deadline = Instant::now() + timeout;
     let status = loop {
         match child.try_wait().map_err(ListRefsError::Spawn)? {
-            Some(status) => break status,
+            Some(status) => {
+                guard.disarm();
+                break status;
+            }
             None if Instant::now() >= deadline => {
+                guard.kill();
                 let _ = child.kill();
                 let _ = child.wait();
+                guard.disarm();
                 return Err(ListRefsError::Timeout {
                     operation,
                     seconds: timeout.as_secs(),
@@ -768,4 +790,94 @@ fn error_reply(error: &ListRefsError) -> CommandError {
         _ => Reason::Internal,
     };
     command_error(reason, error.to_string())
+}
+
+#[cfg(all(test, unix))]
+mod process_group_tests {
+    use super::*;
+    use std::os::unix::process::CommandExt;
+
+    #[test]
+    fn git_runs_in_its_own_process_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let host_pgid = unsafe { libc::getpgrp() };
+        let out = git(
+            dir.path(),
+            &["-c", "alias.pgid=!ps -o pgid= -p $$", "pgid"],
+            SHORT_TIMEOUT,
+            "pgid",
+        )
+        .expect("git alias pgid runs");
+        assert!(out.ok(), "stderr: {}", out.stderr);
+        let child_pgid: libc::pid_t = out.stdout.trim().parse().expect("ps prints numeric pgid");
+        assert!(child_pgid > 0);
+        assert_ne!(child_pgid, host_pgid);
+    }
+
+    #[test]
+    fn timeout_kills_child_and_grandchild_in_process_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("grandchild.pid");
+        let ready_file = dir.path().join("ready");
+        let mut command = Command::new("/bin/sh");
+        command
+            .arg("-c")
+            .arg(r#"sleep 60 & echo $! > "$1"; touch "$2"; wait"#)
+            .arg("_")
+            .arg(&pid_file)
+            .arg(&ready_file)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0);
+        let mut child = command.spawn().expect("spawn sh");
+        let mut pre_guard = goat2_engine_api::GroupGuard::new(Some(child.id()));
+
+        // Wait bounded for the child and grandchild to start before arming the timeout under test.
+        let start_deadline = Instant::now() + Duration::from_secs(10);
+        while !ready_file.exists() {
+            if Instant::now() >= start_deadline {
+                pre_guard.kill();
+                let _ = child.kill();
+                let _ = child.wait();
+                pre_guard.disarm();
+                panic!("fake child did not write ready marker within 10s");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let grandchild_pid: libc::pid_t = std::fs::read_to_string(&pid_file)
+            .expect("read grandchild pid")
+            .trim()
+            .parse()
+            .expect("numeric grandchild pid");
+        assert!(grandchild_pid > 0);
+
+        pre_guard.disarm();
+        let err = wait_child_in_group(child, Duration::from_millis(50), "test-timeout")
+            .expect_err("must time out");
+        assert!(
+            matches!(
+                err,
+                ListRefsError::Timeout {
+                    operation: "test-timeout",
+                    ..
+                }
+            ),
+            "unexpected error: {err:?}"
+        );
+
+        let reap_deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let alive = unsafe { libc::kill(grandchild_pid, 0) } == 0
+                || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH);
+            if !alive {
+                break;
+            }
+            assert!(
+                Instant::now() < reap_deadline,
+                "grandchild {grandchild_pid} still alive after process-group kill"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
 }

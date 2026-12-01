@@ -8,6 +8,16 @@
 //! `Accepted | Declined | RefusedUnowned | Unknown`, which the host records as `input.delivered`.
 
 pub mod node_inspector;
+pub mod process;
+pub mod time;
+pub mod tool_redaction;
+
+pub use goat2_contracts::{RESERVED_MCP_SERVER_NAME, is_reserved_mcp_server_name};
+pub use process::{DEFAULT_STDERR_TAIL_BYTES, GroupGuard, StderrTail, append_char_tail};
+pub use time::{
+    normalize_rfc3339, now_ms, now_rfc3339, parse_rfc3339_ms, rfc3339_after, rfc3339_ms,
+};
+pub use tool_redaction::{REDACTED_CREDENTIAL, REDACTED_HOME, ToolRedaction};
 
 use async_trait::async_trait;
 use std::collections::BTreeMap;
@@ -51,32 +61,9 @@ pub enum ExternalMcpTransport {
 /// output/tool redactors, preventing short strings (`"1"`, `"true"`, `"/"`) from poisoning output.
 const MIN_REDACTABLE_SECRET_LEN: usize = 8;
 
-/// Matches the `secretName` pattern from `packages/secret-redaction/rules.json`
-/// (`token|secret|passw|session|cookie|credential|authoriz|^auth$|api[-_]?key|csrf|xsrf|otp|cvc|cvv`,
-/// ASCII case-insensitive) without pulling `regex` into `goat2-engine-api`.
+/// Delegates to the single shared `secretName` pattern in `packages/secret-redaction/rules.json`.
 fn is_secret_env_key(key: &str) -> bool {
-    let lower = key.to_ascii_lowercase();
-    if lower == "auth" {
-        return true;
-    }
-    const NEEDLES: &[&str] = &[
-        "token",
-        "secret",
-        "passw",
-        "session",
-        "cookie",
-        "credential",
-        "authoriz",
-        "api_key",
-        "api-key",
-        "apikey",
-        "csrf",
-        "xsrf",
-        "otp",
-        "cvc",
-        "cvv",
-    ];
-    NEEDLES.iter().any(|needle| lower.contains(needle))
+    goat2_secret_redaction::is_secret_name(key)
 }
 
 impl ExternalMcpTransport {
@@ -158,6 +145,12 @@ impl ResolvedExternalMcpServer {
     /// [ExternalMcpTransport::redactable_secret_values]).
     pub fn redactable_secret_values(&self) -> impl Iterator<Item = &str> {
         self.transport.redactable_secret_values()
+    }
+
+    /// True when this external server's provider name collides with the reserved built-in `"goat"`
+    /// MCP server name (ASCII case-insensitive).
+    pub fn is_reserved_goat_name(&self) -> bool {
+        is_reserved_mcp_server_name(&self.provider_name)
     }
 }
 

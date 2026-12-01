@@ -236,42 +236,12 @@ impl std::fmt::Display for ExitSummary {
     }
 }
 
-const STDERR_TAIL_BYTES: usize = 64 * 1024;
+#[cfg(test)]
+const STDERR_TAIL_BYTES: usize = goat2_engine_api::DEFAULT_STDERR_TAIL_BYTES;
 /// The shortest time a group gets between TERM and KILL on an ordinary stop.
 const TERM_MIN: Duration = Duration::from_millis(100);
 
-/// The last 64 KB of the child's stderr, for diagnostics.
-#[derive(Debug, Default)]
-pub struct StderrTail {
-    bytes: Vec<u8>,
-    /// The front was cut: the first line is partial.
-    truncated: bool,
-}
-
-impl StderrTail {
-    fn push(&mut self, chunk: &[u8]) {
-        self.bytes.extend_from_slice(chunk);
-        if self.bytes.len() > STDERR_TAIL_BYTES {
-            let cut = self.bytes.len() - STDERR_TAIL_BYTES;
-            self.bytes.drain(..cut);
-            self.truncated = true;
-        }
-    }
-
-    /// The kept stderr; once the front was cut, from the first whole line (a cut through a
-    /// credential could leave a part no scrub recognises).
-    pub fn text(&self) -> String {
-        let bytes = if self.truncated {
-            self.bytes
-                .iter()
-                .position(|b| *b == b'\n')
-                .map_or(&[][..], |i| &self.bytes[i + 1..])
-        } else {
-            &self.bytes[..]
-        };
-        String::from_utf8_lossy(bytes).into_owned()
-    }
-}
+pub use goat2_engine_api::StderrTail;
 
 /// A running child that owns its process group.
 pub struct ChildProcess {

@@ -195,31 +195,7 @@ impl Default for Git {
 
 /// Kills a process group when dropped while armed, so a cancelled run leaves no git or hook
 /// behind.
-pub(crate) struct GroupGuard(Option<u32>);
-
-impl GroupGuard {
-    pub(crate) fn new(pid: Option<u32>) -> Self {
-        Self(pid)
-    }
-    pub(crate) fn kill(&self) {
-        #[cfg(unix)]
-        if let Some(pid) = self.0 {
-            // SAFETY: signals the process group the child was started in (process_group(0)).
-            unsafe {
-                libc::killpg(pid as libc::pid_t, libc::SIGKILL);
-            }
-        }
-    }
-    pub(crate) fn disarm(&mut self) {
-        self.0 = None;
-    }
-}
-
-impl Drop for GroupGuard {
-    fn drop(&mut self) {
-        self.kill();
-    }
-}
+pub(crate) use goat2_engine_api::GroupGuard;
 
 /// Owns the git child; dropped before git exited (a cancelled run), it kills git and keeps
 /// [`GitOptions::hold_until_exit`] until git is gone.

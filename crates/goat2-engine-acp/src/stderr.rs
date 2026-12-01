@@ -23,9 +23,18 @@ fn patterns() -> &'static [(Regex, &'static str)] {
             (r"(?i)https?://\S*/pair#\S*", "[pairing-url]"),
             (r"(?i)https?://accounts\.google\.com\S*", "[sign-in-url]"),
             // GOAT 2: device-code sign-in links (Cline 3.0.76 prints one while it signs in).
-            (r"(?i)https?://\S*(?:[?&]user_code=|/device\b)\S*", "[sign-in-url]"),
+            (
+                r"(?i)https?://\S*(?:[?&]user_code=|/device\b)\S*",
+                "[sign-in-url]",
+            ),
+            // v1 stderr.ts patterns retained alongside the shared `goat2-secret-redaction` pass
+            // so short tokens, non-space whitespace (tabs/newlines), and mid-line `Basic` headers
+            // are never weaker than GOAT 1.
             (r"(?i)\bBearer\s+[A-Za-z0-9._\-+=/]+", "Bearer [redacted]"),
-            (r"(?i)\bAuthorization:\s*Basic\s+\S+", "Authorization: Basic [redacted]"),
+            (
+                r"(?i)\bAuthorization:\s*Basic\s+\S+",
+                "Authorization: Basic [redacted]",
+            ),
             (r"(?i)\bx-api-key:\s*\S+", "x-api-key: [redacted]"),
             (
                 r"\b(?:sk-[A-Za-z0-9][A-Za-z0-9_-]{7,}|ghp_[A-Za-z0-9]+|xox[a-zA-Z]-[A-Za-z0-9-]+)\b",
@@ -41,51 +50,23 @@ fn patterns() -> &'static [(Regex, &'static str)] {
 /// Single-pass longest-first exact replacement of opaque session secrets (e.g. redactable external
 /// MCP server secrets) with `"[redacted]"`.
 pub fn redact_extra_secrets(text: &str, extra_secrets: &[String]) -> String {
-    if extra_secrets.is_empty() || text.is_empty() {
-        return text.to_owned();
-    }
-    let mut needles: Vec<&str> = extra_secrets
-        .iter()
-        .map(String::as_str)
-        .filter(|s| !s.is_empty())
-        .collect();
-    if needles.is_empty() {
-        return text.to_owned();
-    }
-    needles.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
-    needles.dedup();
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    'scan: while !rest.is_empty() {
-        for needle in &needles {
-            if rest.starts_with(needle) {
-                out.push_str("[redacted]");
-                rest = &rest[needle.len()..];
-                continue 'scan;
-            }
-        }
-        let c = rest.chars().next().expect("non-empty");
-        out.push(c);
-        rest = &rest[c.len_utf8()..];
-    }
-    out
+    goat2_secret_redaction::redact_exact_needles(text, extra_secrets, "[redacted]")
 }
 
 /// [sanitize_stderr_excerpt] without the final trim (pieces of a stream keep their newlines).
 fn clean_text(text: &str, homes: &[String], extra_secrets: &[String]) -> String {
     let mut result = text.replace('\0', "");
     result = redact_extra_secrets(&result, extra_secrets);
-    let mut seen = Vec::new();
-    for home in homes.iter().filter(|h| h.len() > 1) {
-        if !seen.contains(home) {
-            result = result.replace(home.as_str(), "~");
-            seen.push(home.clone());
-        }
-    }
+    let homes: Vec<&str> = homes
+        .iter()
+        .map(String::as_str)
+        .filter(|h| h.len() > 1)
+        .collect();
+    result = goat2_secret_redaction::redact_exact_needles(&result, &homes, "~");
     for (pattern, replacement) in patterns() {
         result = pattern.replace_all(&result, *replacement).into_owned();
     }
-    result
+    goat2_secret_redaction::redact_diagnostic_preserving_auth_scheme(&result, "[redacted]")
 }
 
 /// v1 `sanitizeAcpStderrExcerpt`: drop NULs, home directories become `~`, sign-in and pairing
@@ -280,16 +261,7 @@ pub fn account_home() -> Option<String> {
 
 /// v1 `appendAcpStderrTail`: the last [STDERR_TAIL_MAX_CHARS] characters.
 pub fn append_tail(current: &mut String, chunk: &str) {
-    current.push_str(chunk);
-    let chars = current.chars().count();
-    if chars > STDERR_TAIL_MAX_CHARS {
-        let cut = current
-            .char_indices()
-            .nth(chars - STDERR_TAIL_MAX_CHARS)
-            .map(|(i, _)| i)
-            .unwrap_or(0);
-        current.drain(..cut);
-    }
+    goat2_engine_api::append_char_tail(current, chunk, STDERR_TAIL_MAX_CHARS);
 }
 
 /// Read `reader` to its end in bounded chunks and hand on each line (newline included) or each
@@ -343,6 +315,28 @@ mod tests {
         assert_eq!(
             sanitize_stderr_excerpt(text, &["/home/me".into(), "/".into()]),
             "at ~/proj x-api-key: [redacted] Authorization: Basic [redacted] [redacted] [redacted] [redacted] [sign-in-url] [pairing-url]"
+        );
+        let shared = "exec --auth-token=super-secret-value-123 aws AKIAIOSFODNN7EXAMPLE";
+        assert_eq!(
+            sanitize_stderr_excerpt(shared, &[]),
+            "exec --auth-token=[redacted] aws [redacted]"
+        );
+        // P1-1 regressions: multiline Bearer, tab/multi-space lowercase bearer, and punctuation in x-api-key.
+        assert_eq!(
+            sanitize_stderr_excerpt("Authorization: Bearer\nopaque-token-value-123", &[]),
+            "Authorization: Bearer [redacted]"
+        );
+        assert_eq!(
+            sanitize_stderr_excerpt("request failed: bearer\tabcdefghijkl12345", &[]),
+            "request failed: Bearer [redacted]"
+        );
+        assert_eq!(
+            sanitize_stderr_excerpt("retry with  bearer  abcdefghijkl1234", &[]),
+            "retry with  Bearer [redacted]"
+        );
+        assert_eq!(
+            sanitize_stderr_excerpt("x-api-key: abc!defghijk", &[]),
+            "x-api-key: [redacted]"
         );
     }
 

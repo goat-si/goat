@@ -275,7 +275,7 @@ impl HelperFactory {
         let external_mcp_servers: Vec<Value> = spec
             .external_mcp_servers
             .iter()
-            .filter(|server| !server.provider_name.eq_ignore_ascii_case("goat"))
+            .filter(|server| !server.is_reserved_goat_name())
             .map(|server| match &server.transport {
                 goat2_engine_api::ExternalMcpTransport::Stdio { command, args, env } => json!({
                     "name": server.name,

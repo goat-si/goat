@@ -1,162 +1,8 @@
 //! Small helpers: timestamps, ids, base64.
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
-/// Milliseconds since the epoch.
-pub fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
-
-/// RFC 3339 UTC with milliseconds (same conversion as the Codex driver's `rfc3339_ms`).
-pub fn rfc3339_ms(ms: i64) -> String {
-    let seconds = ms.div_euclid(1000);
-    let days = seconds.div_euclid(86400);
-    let time = seconds.rem_euclid(86400);
-    let z = days + 719468;
-    let era = z.div_euclid(146097);
-    let doe = z - era * 146097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let mut year = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = mp + if mp < 10 { 3 } else { -9 };
-    year += i64::from(month <= 2);
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
-        time / 3600,
-        time % 3600 / 60,
-        time % 60,
-        ms.rem_euclid(1000)
-    )
-}
-
-/// Current time as RFC 3339.
-pub fn now_rfc3339() -> String {
-    rfc3339_ms(now_ms())
-}
-
-/// RFC 3339 UTC time `after` from now.
-pub fn rfc3339_after(after: std::time::Duration) -> String {
-    rfc3339_ms(now_ms().saturating_add(after.as_millis() as i64))
-}
-
-fn is_leap_year(year: i64) -> bool {
-    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
-}
-
-fn days_in_month(year: i64, month: i64) -> i64 {
-    match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 => {
-            if is_leap_year(year) {
-                29
-            } else {
-                28
-            }
-        }
-        _ => 0,
-    }
-}
-
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let y = if month <= 2 { year - 1 } else { year };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let mp = month + if month > 2 { -3 } else { 9 };
-    let doy = (153 * mp + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146097 + doe - 719468
-}
-
-/// Parse a strict RFC 3339 / ISO-8601 timestamp with timezone (`Z` or `±HH:MM`) into UTC
-/// milliseconds since the Unix epoch. Rejects surrounding whitespace and impossible calendar dates.
-pub fn parse_rfc3339_ms(value: &str) -> Option<i64> {
-    if value.is_empty() || value != value.trim() || !value.is_ascii() {
-        return None;
-    }
-    let bytes = value.as_bytes();
-    if bytes.len() < 17 || bytes[4] != b'-' || bytes[7] != b'-' || !matches!(bytes[10], b'T' | b't')
-    {
-        return None;
-    }
-    let year: i64 = value[0..4].parse().ok()?;
-    let month: i64 = value[5..7].parse().ok()?;
-    let day: i64 = value[8..10].parse().ok()?;
-    if !(1..=12).contains(&month) || !(1..=days_in_month(year, month)).contains(&day) {
-        return None;
-    }
-    let rest = &value[11..];
-    if rest.len() < 6 || rest.as_bytes()[2] != b':' {
-        return None;
-    }
-    let hour: i64 = rest[0..2].parse().ok()?;
-    let minute: i64 = rest[3..5].parse().ok()?;
-    let mut pos = 5usize;
-    let second: i64 = if rest.as_bytes().get(pos) == Some(&b':') {
-        if rest.len() < pos + 3 {
-            return None;
-        }
-        let sec: i64 = rest[pos + 1..pos + 3].parse().ok()?;
-        pos += 3;
-        sec
-    } else {
-        0
-    };
-    let mut frac_ms: i64 = 0;
-    if rest.as_bytes().get(pos) == Some(&b'.') {
-        pos += 1;
-        let start = pos;
-        while pos < rest.len() && rest.as_bytes()[pos].is_ascii_digit() {
-            pos += 1;
-        }
-        if pos == start {
-            return None;
-        }
-        let frac = &rest[start..pos];
-        let mut digits = [b'0'; 3];
-        for (i, b) in frac.bytes().take(3).enumerate() {
-            digits[i] = b;
-        }
-        frac_ms = std::str::from_utf8(&digits).ok()?.parse().ok()?;
-    }
-    let tz = &rest[pos..];
-    let tz_offset_secs: i64 = if tz == "Z" || tz == "z" {
-        0
-    } else if tz.len() == 6 && matches!(tz.as_bytes()[0], b'+' | b'-') && tz.as_bytes()[3] == b':' {
-        let tz_h: i64 = tz[1..3].parse().ok()?;
-        let tz_m: i64 = tz[4..6].parse().ok()?;
-        if !(0..=23).contains(&tz_h) || !(0..=59).contains(&tz_m) {
-            return None;
-        }
-        let sign = if tz.as_bytes()[0] == b'-' { -1 } else { 1 };
-        sign * (tz_h * 3600 + tz_m * 60)
-    } else {
-        return None;
-    };
-    let (hour_secs, extra_day) = if hour == 24 && minute == 0 && second == 0 && frac_ms == 0 {
-        (0, 1)
-    } else if (0..=23).contains(&hour) && (0..=59).contains(&minute) && (0..=60).contains(&second) {
-        (hour * 3600 + minute * 60 + second.min(59), 0)
-    } else {
-        return None;
-    };
-    let days = days_from_civil(year, month, day) + extra_day;
-    let total_secs = days
-        .checked_mul(86_400)?
-        .checked_add(hour_secs)?
-        .checked_sub(tz_offset_secs)?;
-    total_secs.checked_mul(1000)?.checked_add(frac_ms)
-}
-
-/// Normalize a valid RFC 3339 timestamp to canonical UTC (`YYYY-MM-DDTHH:MM:SS.sssZ`).
-pub fn normalize_rfc3339(value: &str) -> Option<String> {
-    parse_rfc3339_ms(value).map(rfc3339_ms)
-}
+pub use goat2_engine_api::{
+    normalize_rfc3339, now_ms, now_rfc3339, parse_rfc3339_ms, rfc3339_after, rfc3339_ms,
+};
 
 /// A random UUID v4 string.
 pub fn uuid() -> String {
@@ -190,14 +36,16 @@ pub fn base64(bytes: &[u8]) -> String {
     out
 }
 
-/// Diagnostic text without credentials: the GOAT MCP bearer token and any `Bearer <value>` are
-/// replaced, as Claude's errors can echo request headers.
+/// Diagnostic text without credentials: the GOAT MCP bearer token and any credential recognized
+/// by the shared `goat2-secret-redaction` diagnostic ruleset are replaced, as Claude's errors can
+/// echo request headers.
 pub fn redact_secrets(text: &str, token: &str) -> String {
     redact_secrets_with_extra(text, token, &[])
 }
 
 /// Like [redact_secrets], also scrubbing `extra` exact-match secret needles (longest-first,
-/// single-pass so replacement text is never re-scanned).
+/// single-pass so replacement text is never re-scanned) before applying the shared diagnostic
+/// redaction ruleset.
 pub fn redact_secrets_with_extra(text: &str, token: &str, extra: &[String]) -> String {
     let mut needles: Vec<&str> = Vec::with_capacity(extra.len() + usize::from(!token.is_empty()));
     if !token.is_empty() {
@@ -208,38 +56,58 @@ pub fn redact_secrets_with_extra(text: &str, token: &str, extra: &[String]) -> S
             needles.push(secret.as_str());
         }
     }
-    needles.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
-    needles.dedup();
+    let out = goat2_secret_redaction::redact_exact_needles(text, &needles, "[redacted]");
+    let out = goat2_secret_redaction::redact_diagnostic(&out);
+    redact_bearer_runs_case_insensitive(&out)
+}
 
-    let mut out = if needles.is_empty() {
-        text.to_string()
-    } else {
-        let mut scrubbed = String::with_capacity(text.len());
-        let mut rest = text;
-        'scan: while !rest.is_empty() {
-            for needle in &needles {
-                if rest.starts_with(needle) {
-                    scrubbed.push_str("[redacted]");
-                    rest = &rest[needle.len()..];
-                    continue 'scan;
-                }
+/// Scrubs any remaining ASCII case-insensitive `Bearer <run>` (including short or colon-bearing
+/// tokens that the general `rules.json` `{8,}` pattern leaves untouched) so Claude error/tool
+/// diagnostics never regress vs the previous whole-run Bearer scrubber while fixing its
+/// case-sensitivity bug.
+fn redact_bearer_runs_case_insensitive(text: &str) -> String {
+    let mut out = text.to_string();
+    let mut from = 0usize;
+    while from < out.len() {
+        let bytes = out.as_bytes();
+        let Some(rel) = bytes[from..]
+            .windows(6)
+            .position(|w| w.eq_ignore_ascii_case(b"bearer"))
+        else {
+            break;
+        };
+        let word_start = from + rel;
+        if word_start > 0 {
+            let prev = bytes[word_start - 1];
+            if prev.is_ascii_alphanumeric() || prev == b'_' {
+                from = word_start + 6;
+                continue;
             }
-            let c = rest.chars().next().expect("non-empty");
-            scrubbed.push(c);
-            rest = &rest[c.len_utf8()..];
         }
-        scrubbed
-    };
-    let mut from = 0;
-    while let Some(found) = out[from..].find("Bearer ") {
-        let start = from + found + "Bearer ".len();
+        let after_word = word_start + 6;
+        let ws_len = out[after_word..]
+            .bytes()
+            .take_while(|b| matches!(b, b' ' | b'\t'))
+            .count();
+        if ws_len == 0 {
+            from = after_word;
+            continue;
+        }
+        let start = after_word + ws_len;
         let end = out[start..]
             .find(|c: char| c.is_whitespace() || matches!(c, ')' | '"' | '\'' | ',' | ';'))
             .map_or(out.len(), |n| start + n);
-        if &out[start..end] != "[redacted]" {
-            out.replace_range(start..end, "[redacted]");
+        if start == end {
+            from = start;
+            continue;
         }
-        from = start + "[redacted]".len();
+        let token = &out[start..end];
+        if token != "[redacted]" && token != "[REDACTED]" {
+            out.replace_range(start..end, "[redacted]");
+            from = start + "[redacted]".len();
+        } else {
+            from = end;
+        }
     }
     out
 }
@@ -312,6 +180,50 @@ mod tests {
         assert_eq!(
             scrubbed,
             "step 1 in production failed with [redacted] and [redacted] and [redacted]"
+        );
+    }
+
+    #[test]
+    fn redact_secrets_applies_shared_diagnostic_rules_case_insensitively() {
+        assert_eq!(
+            redact_secrets("failed with bearer secret-token-123", ""),
+            "failed with bearer [REDACTED]"
+        );
+        assert_eq!(
+            redact_secrets("failed with bearer xyz", ""),
+            "failed with bearer [redacted]"
+        );
+        assert_eq!(
+            redact_secrets("failed: Bearer abc123", ""),
+            "failed: Bearer [redacted]"
+        );
+        assert_eq!(
+            redact_secrets("header Bearer abcdefgh:ijklmnop end", ""),
+            "header Bearer [redacted] end"
+        );
+        assert_eq!(
+            redact_secrets("Authorization: bearer xyz", ""),
+            "Authorization: [REDACTED]"
+        );
+        assert_eq!(
+            redact_secrets("error with sk-abcdefgh123", ""),
+            "error with [REDACTED]"
+        );
+        assert_eq!(
+            redact_secrets("token ghp_1234567890abcdefghij1234", ""),
+            "token [REDACTED]"
+        );
+        assert_eq!(
+            redact_secrets("api_key=abcdefgh123", ""),
+            "api_key=[REDACTED]"
+        );
+        assert_eq!(
+            redact_secrets_with_extra(
+                "failed with session-tok-1 and extra-secret-xyz and bearer another-token-99",
+                "session-tok-1",
+                &["extra-secret-xyz".to_string()],
+            ),
+            "failed with [redacted] and [redacted] and bearer [REDACTED]"
         );
     }
 }

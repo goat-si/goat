@@ -263,12 +263,16 @@ pub fn redact_remote_url(remote_url: &str) -> String {
 /// 2. in what is left, everything between the first `://` and the last `@` goes, so no userinfo of any URL in the
 ///    token survives, also when several URLs are glued together.
 ///
+/// Then the shared `goat2-secret-redaction` ruleset runs over the result so non-URL secrets in git stderr
+/// (headers, tokens, CLI flags, etc.) are redacted too.
+///
 /// Rare tokens lose some harmless text that way (an `@` in a path); none keeps a credential.
 pub fn redact_url_credentials(text: &str) -> String {
     static TOKEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\S+").expect("valid pattern"));
-    TOKEN
+    let stripped = TOKEN
         .replace_all(text, |c: &regex::Captures| redact_token(&c[0]))
-        .into_owned()
+        .into_owned();
+    goat2_secret_redaction::redact_text(&stripped)
 }
 
 fn redact_token(token: &str) -> String {
@@ -945,4 +949,44 @@ pub async fn clone_repository(
     options: CloneOptions,
 ) -> Result<ProjectCloneResult, CloneError> {
     execute_admitted_clone(admit_clone(input, home)?, options).await
+}
+
+#[cfg(test)]
+mod redaction_tests {
+    use super::{redact_remote_url, redact_url_credentials};
+
+    #[test]
+    fn redact_url_credentials_applies_shared_ruleset_alongside_url_stripping() {
+        assert_eq!(
+            redact_url_credentials("Authorization: Bearer secret-token-12345"),
+            "Authorization: [REDACTED]"
+        );
+        assert_eq!(
+            redact_url_credentials("remote: Authorization: Bearer secret-token-12345"),
+            "remote: Authorization: Bearer [REDACTED]"
+        );
+        assert_eq!(
+            redact_url_credentials(
+                "fatal: token ghp_0123456789abcdefghij on 'https://u:p@h.com/o/r?t=1'"
+            ),
+            "fatal: token [REDACTED] on 'https://h.com/o/r"
+        );
+        assert_eq!(
+            redact_url_credentials("helper --auth-token=secret123456 failed"),
+            "helper --auth-token=[REDACTED] failed"
+        );
+        // Benign repository names (e.g. `sk-learn-...`) are never mangled by `redact_remote_url`.
+        assert_eq!(
+            redact_remote_url("https://u:p@github.com/o/sk-learn-something-long.git?token=secret"),
+            "https://github.com/o/sk-learn-something-long.git"
+        );
+        assert_eq!(
+            redact_remote_url("https://github.com/o/r.git"),
+            "https://github.com/o/r.git"
+        );
+        assert_eq!(
+            redact_remote_url("git@github.com:o/r.git"),
+            "git@github.com:o/r.git"
+        );
+    }
 }

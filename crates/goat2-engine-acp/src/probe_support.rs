@@ -210,36 +210,7 @@ pub async fn spawn_and_collect(
     }
 }
 
-/// Kills the probe's process group when dropped before the child was reaped (a timeout drops the
-/// collecting future; `kill_on_drop` alone would leave the child's own children running).
-pub(crate) struct GroupGuard {
-    pub(crate) pgid: Option<u32>,
-}
-
-impl GroupGuard {
-    fn kill(&self) {
-        #[cfg(unix)]
-        if let Some(pgid) = self.pgid {
-            // SAFETY: plain syscall on the group of a child this guard started and has not reaped.
-            unsafe {
-                libc::kill(-(pgid as libc::pid_t), libc::SIGKILL);
-            }
-        }
-    }
-
-    /// Kill the group now and disarm: for a caller that kills before it reaps the leader, so
-    /// nothing signals the pgid once the system may hand it to another group.
-    pub(crate) fn kill_now(&mut self) {
-        self.kill();
-        self.pgid = None;
-    }
-}
-
-impl Drop for GroupGuard {
-    fn drop(&mut self) {
-        self.kill();
-    }
-}
+pub(crate) use goat2_engine_api::GroupGuard;
 
 /// Spawn `command` with piped stdout and stderr in its own process group and collect both, at
 /// most [MAX_PROBE_OUTPUT_BYTES] each (v1 `spawnAndCollect`, snapshotProbe.ts:182-205, with
