@@ -643,6 +643,113 @@ async fn call(url: &str, token: &str, name: &str, args: Value) -> Value {
     value
 }
 #[tokio::test]
+async fn meta_discovery_and_direct_calls() {
+    let (url, host) = serve().await;
+    let list = rpc(&url, "good", "tools/list", json!({})).await;
+    let tools = list["result"]["tools"].as_array().unwrap();
+    for tool in &tools[..2] {
+        assert_eq!(tool["_meta"]["anthropic/alwaysLoad"], true);
+    }
+    assert!(tools[2].get("_meta").is_none());
+    let description = tools[1]["description"].as_str().unwrap();
+    for sig in super::core_signatures(super::registry()) {
+        assert!(description.contains(&sig));
+        let path = sig
+            .trim_start_matches('(')
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .trim_end_matches(')');
+        assert!(super::entry(path).is_some());
+    }
+    let full = call(
+        &url,
+        "good",
+        "goat_describe",
+        json!({"path":"project.create", "detail":"full"}),
+    )
+    .await;
+    assert_eq!(
+        full["value"]["entry"],
+        *super::entry("project.create").unwrap()
+    );
+    assert!(full["value"]["entry"].to_string().len() > 10000);
+    let search = call(
+        &url,
+        "good",
+        "goat_describe",
+        json!({"query":"expectedSignature"}),
+    )
+    .await;
+    assert!(
+        search["value"]["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["path"] == "surface.call")
+    );
+    let missing = call(
+        &url,
+        "good",
+        "goat_describe",
+        json!({"path":"no.such.path"}),
+    )
+    .await;
+    assert_eq!(missing["error"]["reason"], "unknown_path");
+    assert!(
+        missing["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("no.such.path")
+    );
+    let args = json!({"threadId":"child"});
+    assert_eq!(
+        call(&url, "good", "goat_thread_read", args.clone()).await,
+        call(
+            &url,
+            "good",
+            "goat_call",
+            json!({"path":"thread.read","args":args})
+        )
+        .await
+    );
+    let legacy_args = json!({"kind":"ack", "text":"Working"});
+    let legacy = call(&url, "good", "goat_send_to_user", legacy_args.clone()).await;
+    assert_eq!(
+        legacy,
+        call(&url, "good", "goat_user_send", legacy_args.clone()).await
+    );
+    assert_eq!(
+        legacy,
+        call(
+            &url,
+            "good",
+            "goat_call",
+            json!({"path":"user.send", "args":legacy_args})
+        )
+        .await
+    );
+    host.deny_organize.store(true, Ordering::SeqCst);
+    let args = json!({"action":"pin","threadId":"child","clientRequestId":"meta"});
+    let direct = call(&url, "good", "goat_thread_organize", args.clone()).await;
+    assert_eq!(
+        direct,
+        call(
+            &url,
+            "good",
+            "goat_call",
+            json!({"path":"thread.organize","args":args})
+        )
+        .await
+    );
+    assert_eq!(direct["error"]["reason"], "not_your_child");
+    for path in ["surface.call", "goat_surface_call", "surface.describe"] {
+        let answer = call(&url, "good", "goat_call", json!({"path":path, "args":{}})).await;
+        assert_eq!(answer["error"]["reason"], "invalid_params");
+    }
+    assert!(host.screen_calls.lock().unwrap().is_empty());
+}
+#[tokio::test]
 async fn http_surface_auth_and_dispatch() {
     let (url, host) = serve().await;
     let res = reqwest::Client::new()
@@ -749,13 +856,7 @@ async fn untrusted_engine_cannot_discover_or_call_screen_run() {
             .iter()
             .all(|e| e["path"] != "screen.run")
     );
-    for (name, args) in [
-        ("goat_describe", json!({"paths":["screen.run"]})),
-        (
-            "goat_call",
-            json!({"path":"surface.describe", "args":{"query":"screen.run"}}),
-        ),
-    ] {
+    for (name, args) in [("goat_describe", json!({"paths":["screen.run"]}))] {
         let result = call(&url, "untrusted", name, args).await;
         assert!(
             result["value"]["entries"]
@@ -780,8 +881,18 @@ async fn untrusted_engine_cannot_discover_or_call_screen_run() {
             json!({"path":"surface.call", "args":{"path":"screen.run", "args":{"code":"return 1"}}}),
         ),
     ] {
+        // A second hop (goat_call -> surface.call -> screen.run) is refused before any screen
+        // check; every other spelling meets the grant's screen binding.
+        let nested = args["path"] == "surface.call";
         let result = call(&url, "untrusted", name, args).await;
-        assert_eq!(result["error"]["reason"], "screen_engine_not_ready");
+        assert_eq!(
+            result["error"]["reason"],
+            if nested {
+                "invalid_params"
+            } else {
+                "screen_engine_not_ready"
+            }
+        );
     }
     assert!(host.screen_calls.lock().unwrap().is_empty());
 }
@@ -1277,13 +1388,24 @@ async fn every_canonical_example_reaches_a_handler() {
             } else {
                 "parent"
             };
-            let result = call(
-                &url,
-                token,
-                "goat_call",
-                json!({"path": path, "args": example["args"]}),
-            )
-            .await;
+            // goat_call refuses the meta tools as its path (no meta hops): call them directly.
+            let result = if matches!(path, "surface.describe" | "surface.call") {
+                call(
+                    &url,
+                    token,
+                    e["name"].as_str().unwrap(),
+                    example["args"].clone(),
+                )
+                .await
+            } else {
+                call(
+                    &url,
+                    token,
+                    "goat_call",
+                    json!({"path": path, "args": example["args"]}),
+                )
+                .await
+            };
             let recorded = host.routes.lock().unwrap();
             match path {
                 "screen.run" => {
@@ -1903,8 +2025,8 @@ async fn organize_authorizes_before_completed_replay_and_conflict() {
     host.deny_organize.store(false, Ordering::SeqCst);
     assert_eq!(invoke(args).await, first);
     let nested = call(&url, "good", "goat_call", json!({"path":"surface.call","args":{"path":"thread.organize","args":{"action":"pin","clientRequestId":"nested"}}})).await;
-    assert_eq!(nested["status"], "ok");
-    assert_eq!(host.routes.lock().unwrap().len(), 2);
+    assert_eq!(nested["error"]["reason"], "invalid_params");
+    assert_eq!(host.routes.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]

@@ -45,10 +45,35 @@ fn entry(name: &str) -> Option<&'static Value> {
     registry().iter().find(|e| {
         e["path"] == name
             || e["name"] == name
+            || e["path"]
+                .as_str()
+                .is_some_and(|p| format!("goat_{}", p.replace('.', "_")) == name)
             || e["aliases"]
                 .as_array()
                 .is_some_and(|a| a.iter().any(|v| v == name))
     })
+}
+fn described(e: &Value, detail: &str, path: bool) -> Value {
+    if detail == "full" && path {
+        return e.clone();
+    }
+    let mut result = json!({"path":e["path"], "name":e["name"], "summary":e["summary"]});
+    if detail != "names" {
+        for key in ["effect", "requires", "description"] {
+            if let Some(value) = e.get(key) {
+                result[key] = value.clone();
+            }
+        }
+        result["signature"] = json!(signature(e));
+        if path {
+            for key in ["guide", "examples"] {
+                if let Some(value) = e.get(key) {
+                    result[key] = value.clone();
+                }
+            }
+        }
+    }
+    result
 }
 fn version() -> String {
     catalog::fingerprint(catalog::SOURCES)
@@ -65,14 +90,21 @@ fn nearest(name: &str, screen_capable: bool) -> Vec<&'static str> {
 }
 fn describe(args: &Value, screen_capable: bool) -> SurfaceResult {
     let entries = registry();
+    let detail = args
+        .get("detail")
+        .and_then(Value::as_str)
+        .unwrap_or("summary");
+    if !["names", "summary", "full"].contains(&detail) {
+        return invalid(entry("surface.describe").unwrap(), "Invalid detail".into());
+    }
     if let Some(paths) = args.get("paths").and_then(Value::as_array) {
         let mut found = Vec::new();
         let mut missing = Vec::new();
         for p in paths {
             if let Some(s) = p.as_str() {
                 if let Some(e) = entry(s).filter(|e| screen_capable || e["path"] != "screen.run") {
-                    if !found.contains(e) {
-                        found.push(e.clone());
+                    if !found.iter().any(|found: &Value| found["path"] == e["path"]) {
+                        found.push(described(e, detail, true));
                     }
                 } else {
                     missing.push(json!({"path":s,"nearest":nearest(s, screen_capable)}));
@@ -80,6 +112,9 @@ fn describe(args: &Value, screen_capable: bool) -> SurfaceResult {
             }
         }
         return SurfaceResult::ok(json!({"depth":"paths","entries":found,"missing":missing}));
+    }
+    if detail == "full" && (args.get("query").is_some() || args.get("path").is_none()) {
+        return invalid(entry("surface.describe").unwrap(), "detail \"full\" describes paths: pass one as path, such as \"thread.send\", or up to 10 as paths, without query.".into());
     }
     if let Some(q) = args.get("query").and_then(Value::as_str) {
         let words: Vec<_> = q.split_whitespace().map(str::to_lowercase).collect();
@@ -105,8 +140,8 @@ fn describe(args: &Value, screen_capable: bool) -> SurfaceResult {
                 })
                 .unwrap_or_default();
             let text = format!(
-                "{} {} {} {} {}",
-                e["path"], e["name"], aliases, e["summary"], e["description"]
+                "{} {} {} {} {} {}",
+                e["path"], e["name"], aliases, e["summary"], e["description"], e["guide"]
             )
             .to_lowercase();
             let matched: Vec<_> = words
@@ -126,7 +161,7 @@ fn describe(args: &Value, screen_capable: bool) -> SurfaceResult {
                         .any(|p| p.eq_ignore_ascii_case(q))
                 });
             if exact || !matched.is_empty() {
-                let mut x = e.clone();
+                let mut x = described(e, detail, false);
                 x["match"] = json!(if exact {
                     "exact"
                 } else if matched.len() == words.len() {
@@ -195,7 +230,7 @@ fn describe(args: &Value, screen_capable: bool) -> SurfaceResult {
     }
     if let Some(path) = args.get("path").and_then(Value::as_str) {
         if let Some(e) = entry(path).filter(|e| screen_capable || e["path"] != "screen.run") {
-            return SurfaceResult::ok(json!({"depth":"path","entry":e}));
+            return SurfaceResult::ok(json!({"depth":"path","entry":described(e, detail, true)}));
         }
         let selected: Vec<_> = entries
             .iter()
@@ -207,6 +242,20 @@ fn describe(args: &Value, screen_capable: bool) -> SurfaceResult {
                     .as_str()
                     .is_some_and(|p| p.split('.').next() == Some(path))
             })
+            .collect();
+        if selected.is_empty() {
+            return SurfaceResult::err(
+                ErrorCode::NotFound,
+                "unknown_path",
+                format!(
+                    "No GOAT path or tool is named {path}. Search with goat_describe {{ query }}."
+                ),
+                false,
+            );
+        }
+        let selected: Vec<_> = selected
+            .into_iter()
+            .map(|e| described(e, detail, false))
             .collect();
         return SurfaceResult::ok(json!({"depth":"resource","resource":path,"entries":selected}));
     }
@@ -1366,12 +1415,34 @@ fn listed_tools(entries: &[Value]) -> Vec<Tool> {
         .iter()
         .filter(|e| e["listing"] == "core")
         .map(|e| {
-            Tool::new(
+            let mut tool = Tool::new(
                 e["name"].as_str().unwrap_or("").to_owned(),
-                e["description"].as_str().unwrap_or("").to_owned(),
+                if e["path"] == "surface.call" {
+                    format!(
+                        "{}\nCommon paths: {}",
+                        e["description"].as_str().unwrap_or(""),
+                        core_signatures(entries).join(" ")
+                    )
+                } else {
+                    e["description"].as_str().unwrap_or("").to_owned()
+                },
                 e["inputSchema"].as_object().cloned().unwrap_or_default(),
-            )
+            );
+            tool.meta = Some(rmcp::model::MetaObject(
+                json!({"anthropic/alwaysLoad": true})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            ));
+            tool
         })
+        .collect()
+}
+fn core_signatures(entries: &[Value]) -> Vec<String> {
+    entries
+        .iter()
+        .filter(|e| e.get("listing").is_none())
+        .map(signature)
         .collect()
 }
 impl ServerHandler for Service {
@@ -1422,20 +1493,36 @@ impl ServerHandler for Service {
             .cloned()
             .ok_or_else(|| ErrorData::internal_error("Missing authenticated grant", None))?;
         let args = Value::Object(req.arguments.unwrap_or_default());
-        let result = match req.name.as_ref() {
-            "goat_screen_run" => self.call(grant, "screen.run", args).await,
-            "goat_describe" => match self.host.caller(&grant).await {
+        let result = match entry(req.name.as_ref()).and_then(|e| e["path"].as_str()) {
+            Some("screen.run") => self.call(grant, "screen.run", args).await,
+            Some("surface.describe") => match self.host.caller(&grant).await {
                 Ok(_) => describe(&args, grant.screen_capable),
                 Err(e) => e.into(),
             },
-            "goat_call" => {
+            Some("surface.call") => {
                 if let Some(path) = args.get("path").and_then(Value::as_str) {
-                    self.call(
-                        grant,
-                        path,
-                        args.get("args").cloned().unwrap_or_else(|| json!({})),
-                    )
-                    .await
+                    if entry(path).is_some_and(|e| {
+                        matches!(
+                            e["path"].as_str(),
+                            Some("surface.call" | "surface.describe")
+                        )
+                    }) {
+                        // goat_call into goat_call or goat_describe is refused (no meta hops).
+                        // screen.run stays reachable by path: Service::call applies the grant's
+                        // screen binding (screen_engine_not_ready) and shares the direct call's
+                        // admission, so a second hop cannot bypass it.
+                        invalid(
+                            entry("surface.call").unwrap(),
+                            "This tool cannot run inside goat_call. Call it directly.".into(),
+                        )
+                    } else {
+                        self.call(
+                            grant,
+                            path,
+                            args.get("args").cloned().unwrap_or_else(|| json!({})),
+                        )
+                        .await
+                    }
                 } else {
                     invalid(
                         entry("surface.call").expect("registry has surface.call"),
@@ -1443,7 +1530,8 @@ impl ServerHandler for Service {
                     )
                 }
             }
-            _ => return Err(ErrorData::invalid_params("Unknown tool", None)),
+            Some(path) => self.call(grant, path, args).await,
+            None => return Err(ErrorData::invalid_params("Unknown tool", None)),
         };
         Ok(tool_result(result)?.into())
     }
