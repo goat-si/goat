@@ -1,0 +1,72 @@
+{
+  "type": "command_result",
+  "reqId": "r",
+  "ok": true,
+  "value": {
+    "turnItem": {
+      "childThreadId": null,
+      "completedAt": null,
+      "driver": "example",
+      "id": "example",
+      "nativeItemRef": null,
+      "ordinal": 1,
+      "origin": "provider_native",
+      "parentItemId": null,
+      "prompt": "example",
+      "providerInstanceId": "example",
+      "providerThreadId": null,
+      "providerTurnId": null,
+      "result": null,
+      "runId": null,
+      "startedAt": null,
+      "status": "completed",
+      "subagentId": "example",
+      "threadId": "example",
+      "title": null,
+      "type": "subagent",
+      "updatedAt": "2026-11-28T10:00:00Z",
+      "childSessionId": "child-123",
+      "model": "gemini-example",
+      "durationMs": 1234
+    },
+    "subagentActivity": {
+      "steps": [
+        {
+          "kind": "input",
+          "at": "2026-11-28T10:00:00Z",
+          "text": "Hello"
+        },
+        {
+          "kind": "model",
+          "model": "gemini-example",
+          "text": "Looking up"
+        },
+        {
+          "kind": "tool_output",
+          "text": "output\n… output truncated",
+          "tools": [
+            "tool",
+            "tool",
+            "tool",
+            "tool",
+            "tool",
+            "tool",
+            "tool",
+            "tool",
+            "tool",
+            "tool",
+            "tool",
+            "tool",
+            "tool",
+            "tool",
+            "tool",
+            "tool",
+            "tool"
+          ],
+          "error": true
+        }
+      ],
+      "truncated": true
+    }
+  }
+}

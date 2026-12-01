@@ -995,6 +995,44 @@ pub enum TurnItemBody {
         driver: String,
         provider_instance_id: String,
         child_thread_id: Option<ThreadId>,
+        /// Engine child session, when available.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            with = "crate::subagent_activity::child_id"
+        )]
+        #[ts(optional, as = "Option<String>")]
+        #[schemars(
+            with = "String",
+            length(min = 1, max = 256),
+            regex(
+                pattern = r"^[^\x00-\x1f\x7f-\x9f\u2028\u2029]*\S[^\x00-\x1f\x7f-\x9f\u2028\u2029]*$"
+            )
+        )]
+        child_session_id: Option<String>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            with = "crate::subagent_activity::model"
+        )]
+        #[ts(optional, as = "Option<String>")]
+        #[schemars(
+            with = "String",
+            length(min = 1, max = 200),
+            regex(
+                pattern = r"^[^\x00-\x1f\x7f-\x9f\u2028\u2029]*\S[^\x00-\x1f\x7f-\x9f\u2028\u2029]*$"
+            )
+        )]
+        model: Option<String>,
+        /// Elapsed time from the first to the last transcript step.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            with = "crate::subagent_activity::duration"
+        )]
+        #[ts(optional, as = "Option<u64>")]
+        #[schemars(with = "u64")]
+        duration_ms: Option<u64>,
         prompt: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]

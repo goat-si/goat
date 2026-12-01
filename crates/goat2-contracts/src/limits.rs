@@ -258,3 +258,10 @@ pub const ENGINE_MEMORY_WARN_PERCENT: u8 = 80;
 pub const DEFAULT_WORKTREE_KEEP_RECENT: u32 = 15;
 pub const DEFAULT_WORKTREE_AFTER_DAYS: u32 = 7;
 pub const DEFAULT_WORKTREE_SNAPSHOT_DAYS: u32 = 30;
+
+/// Maximum steps retained, newest kept, in a subagent activity reply.
+pub const SUBAGENT_ACTIVITY_MAX_STEPS: usize = 200;
+/// Maximum UTF-16 units of redacted step text, including the truncation marker.
+pub const SUBAGENT_STEP_TEXT_MAX_UTF16: usize = 4096;
+/// Maximum serialized bytes of a subagent activity reply.
+pub const SUBAGENT_ACTIVITY_MAX_BYTES: usize = 256 * 1024;

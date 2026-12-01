@@ -3225,6 +3225,63 @@ export const host_frame__command_result_stop_agents = {
   }
 } satisfies HostFrame;
 
+export const host_frame__command_result_subagent_activity = {
+  "ok": true,
+  "reqId": "r",
+  "type": "command_result",
+  "value": {
+    "subagentActivity": {
+      "steps": [
+        {
+          "at": "2026-11-28T10:00:00Z",
+          "kind": "input",
+          "text": "Hello"
+        },
+        {
+          "kind": "model",
+          "model": "gemini-example",
+          "text": "Looking up"
+        },
+        {
+          "error": true,
+          "kind": "tool_output",
+          "text": "output\n… output truncated",
+          "tools": [
+            "search"
+          ]
+        }
+      ],
+      "truncated": true
+    },
+    "turnItem": {
+      "childSessionId": "child-123",
+      "childThreadId": null,
+      "completedAt": null,
+      "driver": "example",
+      "durationMs": 1234,
+      "id": "example",
+      "model": "gemini-example",
+      "nativeItemRef": null,
+      "ordinal": 1,
+      "origin": "provider_native",
+      "parentItemId": null,
+      "prompt": "example",
+      "providerInstanceId": "example",
+      "providerThreadId": null,
+      "providerTurnId": null,
+      "result": null,
+      "runId": null,
+      "startedAt": null,
+      "status": "completed",
+      "subagentId": "example",
+      "threadId": "example",
+      "title": null,
+      "type": "subagent",
+      "updatedAt": "2026-11-28T10:00:00Z"
+    }
+  }
+} satisfies HostFrame;
+
 export const host_frame__command_result_terminal = {
   "ok": true,
   "reqId": "example",
@@ -5619,6 +5676,38 @@ export const log_event__item_subagent = {
   "type": "item.completed"
 } satisfies LogEvent;
 
+export const log_event__item_subagent_detail = {
+  "engineLocator": null,
+  "item": {
+    "childSessionId": "child-123",
+    "childThreadId": null,
+    "completedAt": null,
+    "driver": "example",
+    "durationMs": 1234,
+    "id": "example",
+    "model": "gemini-example",
+    "nativeItemRef": null,
+    "ordinal": 1,
+    "origin": "provider_native",
+    "parentItemId": null,
+    "prompt": "example",
+    "providerInstanceId": "example",
+    "providerThreadId": null,
+    "providerTurnId": null,
+    "result": null,
+    "runId": null,
+    "startedAt": null,
+    "status": "completed",
+    "subagentId": "example",
+    "threadId": "example",
+    "title": null,
+    "type": "subagent",
+    "updatedAt": "2026-11-28T10:00:00Z"
+  },
+  "runId": "example",
+  "type": "item.completed"
+} satisfies LogEvent;
+
 export const log_event__item_system_notice = {
   "engineLocator": null,
   "item": {
@@ -7144,6 +7233,41 @@ export const log_line__item_subagent = {
     "completedAt": null,
     "driver": "example",
     "id": "example",
+    "nativeItemRef": null,
+    "ordinal": 1,
+    "origin": "provider_native",
+    "parentItemId": null,
+    "prompt": "example",
+    "providerInstanceId": "example",
+    "providerThreadId": null,
+    "providerTurnId": null,
+    "result": null,
+    "runId": null,
+    "startedAt": null,
+    "status": "completed",
+    "subagentId": "example",
+    "threadId": "example",
+    "title": null,
+    "type": "subagent",
+    "updatedAt": "2026-11-28T10:00:00Z"
+  },
+  "runId": "example",
+  "seq": 1,
+  "type": "item.completed",
+  "v": 1
+} satisfies LogLine;
+
+export const log_line__item_subagent_detail = {
+  "at": "2026-11-28T10:00:00Z",
+  "engineLocator": null,
+  "item": {
+    "childSessionId": "child-123",
+    "childThreadId": null,
+    "completedAt": null,
+    "driver": "example",
+    "durationMs": 1234,
+    "id": "example",
+    "model": "gemini-example",
     "nativeItemRef": null,
     "ordinal": 1,
     "origin": "provider_native",
@@ -11222,6 +11346,33 @@ export const turn_item__item_subagent = {
   "updatedAt": "2026-11-28T10:00:00Z"
 } satisfies TurnItem;
 
+export const turn_item__item_subagent_detail = {
+  "childSessionId": "child-123",
+  "childThreadId": null,
+  "completedAt": null,
+  "driver": "example",
+  "durationMs": 1234,
+  "id": "example",
+  "model": "gemini-example",
+  "nativeItemRef": null,
+  "ordinal": 1,
+  "origin": "provider_native",
+  "parentItemId": null,
+  "prompt": "example",
+  "providerInstanceId": "example",
+  "providerThreadId": null,
+  "providerTurnId": null,
+  "result": null,
+  "runId": null,
+  "startedAt": null,
+  "status": "completed",
+  "subagentId": "example",
+  "threadId": "example",
+  "title": null,
+  "type": "subagent",
+  "updatedAt": "2026-11-28T10:00:00Z"
+} satisfies TurnItem;
+
 export const turn_item__item_system_notice = {
   "completedAt": null,
   "id": "example",
@@ -11606,6 +11757,20 @@ export const turn_item_body__item_screen_cell = {
 export const turn_item_body__item_subagent = {
   "childThreadId": null,
   "driver": "example",
+  "origin": "provider_native",
+  "prompt": "example",
+  "providerInstanceId": "example",
+  "result": null,
+  "subagentId": "example",
+  "type": "subagent"
+} satisfies TurnItemBody;
+
+export const turn_item_body__item_subagent_detail = {
+  "childSessionId": "child-123",
+  "childThreadId": null,
+  "driver": "example",
+  "durationMs": 1234,
+  "model": "gemini-example",
   "origin": "provider_native",
   "prompt": "example",
   "providerInstanceId": "example",

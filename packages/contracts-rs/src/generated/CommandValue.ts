@@ -24,6 +24,7 @@ import type { RequestId } from "./RequestId.ts";
 import type { RunId } from "./RunId.ts";
 import type { StopAgentResult } from "./StopAgentResult.ts";
 import type { StorageCleanupReport } from "./StorageCleanupReport.ts";
+import type { SubagentActivity } from "./SubagentActivity.ts";
 import type { TerminalSummary } from "./TerminalSummary.ts";
 import type { ThreadId } from "./ThreadId.ts";
 import type { ThreadSearchResults } from "./ThreadSearchResults.ts";
@@ -46,7 +47,11 @@ export type CommandValue = { worktreeInventory?: WorktreeInventory, worktreeRemo
 /**
  * Result of handoff_worktree.
  */
-worktreeHandoff?: WorktreeMcpHandoffResult, installState?: ProviderInstallState, authState?: ProviderAuthState, accepted?: boolean, registrySearch?: AcpRegistrySearchResult, registryPrepare?: AcpRegistryPrepareResult, notes?: ChannelListBotNotesResult, turnItem?: TurnItem, bot?: BotProfile,
+worktreeHandoff?: WorktreeMcpHandoffResult, installState?: ProviderInstallState, authState?: ProviderAuthState, accepted?: boolean, registrySearch?: AcpRegistrySearchResult, registryPrepare?: AcpRegistryPrepareResult, notes?: ChannelListBotNotesResult, turnItem?: TurnItem,
+/**
+ * Reply-only get_turn_item detail; absent unless a subagent transcript can be read. Never logged or live.
+ */
+subagentActivity?: SubagentActivity, bot?: BotProfile,
 /**
  * Result of create_phone_invite (R-D). Holds the invite secret: local UI socket only, never logged. Absent-only.
  */

@@ -1048,6 +1048,7 @@ pub enum ClientFrame {
         #[schemars(with = "u64")]
         seq: u64,
     },
+    /// Rereads detail every time, never cached; a readable subagent transcript may add reply-only subagentActivity.
     GetTurnItem {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
@@ -3091,6 +3092,15 @@ pub struct CommandValue {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub turn_item: Option<TurnItem>,
+    /// Reply-only get_turn_item detail; absent unless a subagent transcript can be read. Never logged or live.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::SubagentActivity")]
+    pub subagent_activity: Option<crate::SubagentActivity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub bot: Option<BotProfile>,

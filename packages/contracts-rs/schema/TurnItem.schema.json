@@ -1980,6 +1980,13 @@
     {
       "description": "An engine-native subagent (Codex collab agent). GOAT worker threads use `child.*` events.",
       "properties": {
+        "childSessionId": {
+          "description": "Engine child session, when available.",
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*\\S[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*$",
+          "type": "string"
+        },
         "childThreadId": {
           "anyOf": [
             {
@@ -1991,6 +1998,19 @@
           ]
         },
         "driver": {
+          "type": "string"
+        },
+        "durationMs": {
+          "description": "Elapsed time from the first to the last transcript step.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "model": {
+          "maxLength": 200,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*\\S[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*$",
           "type": "string"
         },
         "origin": {

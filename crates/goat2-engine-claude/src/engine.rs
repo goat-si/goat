@@ -2225,6 +2225,9 @@ impl Inner {
             driver: DRIVER.to_string(),
             provider_instance_id: self.provider_instance_id.clone(),
             child_thread_id: None,
+            child_session_id: None,
+            model: None,
+            duration_ms: None,
             prompt,
             progress: call
                 .input

@@ -1458,6 +1458,10 @@
         "storageCleanupReport": {
           "$ref": "#/$defs/StorageCleanupReport"
         },
+        "subagentActivity": {
+          "$ref": "#/$defs/SubagentActivity",
+          "description": "Reply-only get_turn_item detail; absent unless a subagent transcript can be read. Never logged or live."
+        },
         "terminal": {
           "anyOf": [
             {
@@ -8723,6 +8727,26 @@
       ],
       "type": "object"
     },
+    "SubagentActivity": {
+      "description": "Reply-only activity, oldest first. Unknown fields are ignored for version skew.",
+      "properties": {
+        "steps": {
+          "items": {
+            "$ref": "#/$defs/SubagentStep"
+          },
+          "maxItems": 200,
+          "type": "array"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "steps",
+        "truncated"
+      ],
+      "type": "object"
+    },
     "SubagentCapabilities": {
       "description": "v1 `OrchestrationV2SubagentCapabilities`.",
       "properties": {
@@ -8761,6 +8785,62 @@
           "enum": [
             "provider_native",
             "app_owned"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "SubagentStep": {
+      "description": "One redacted step; unknown properties are ignored for version skew.",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/IsoDateTime"
+        },
+        "error": {
+          "const": true,
+          "description": "Only true is written; absence means false."
+        },
+        "kind": {
+          "$ref": "#/$defs/SubagentStepKind"
+        },
+        "model": {
+          "maxLength": 200,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*\\S[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*$",
+          "type": "string"
+        },
+        "text": {
+          "description": "Producer-redacted text; the shared truncation marker counts toward the limit.",
+          "maxLength": 4096,
+          "type": "string"
+        },
+        "tools": {
+          "description": "Tool names only, never arguments.",
+          "items": {
+            "maxLength": 200,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*\\S[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*$",
+            "type": "string"
+          },
+          "maxItems": 16,
+          "type": "array"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
+    "SubagentStepKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "input",
+            "model",
+            "tool_output"
           ],
           "type": "string"
         },
@@ -10970,6 +11050,13 @@
         {
           "description": "An engine-native subagent (Codex collab agent). GOAT worker threads use `child.*` events.",
           "properties": {
+            "childSessionId": {
+              "description": "Engine child session, when available.",
+              "maxLength": 256,
+              "minLength": 1,
+              "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*\\S[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*$",
+              "type": "string"
+            },
             "childThreadId": {
               "anyOf": [
                 {
@@ -10981,6 +11068,19 @@
               ]
             },
             "driver": {
+              "type": "string"
+            },
+            "durationMs": {
+              "description": "Elapsed time from the first to the last transcript step.",
+              "format": "uint64",
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "model": {
+              "maxLength": 200,
+              "minLength": 1,
+              "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*\\S[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*$",
               "type": "string"
             },
             "origin": {

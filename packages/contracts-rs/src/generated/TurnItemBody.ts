@@ -91,7 +91,15 @@ summary?: string,
  * Named apart from the item's own `status`, which shares the flattened object (as
  * `screen_cell`'s `cellStatus`).
  */
-handoffStatus: HandoffStatus, } | { "type": "system_notice", message: string, severity?: NoticeSeverity, } | { "type": "error", failure: ProviderFailure, retry?: ProviderRetry, } | { "type": "subagent", subagentId: string, origin: SubagentOrigin, driver: string, providerInstanceId: string, childThreadId: ThreadId | null, prompt: string, progress?: string, result: string | null, } | { "type": "screen_cell",
+handoffStatus: HandoffStatus, } | { "type": "system_notice", message: string, severity?: NoticeSeverity, } | { "type": "error", failure: ProviderFailure, retry?: ProviderRetry, } | { "type": "subagent", subagentId: string, origin: SubagentOrigin, driver: string, providerInstanceId: string, childThreadId: ThreadId | null,
+/**
+ * Engine child session, when available.
+ */
+childSessionId?: string, model?: string,
+/**
+ * Elapsed time from the first to the last transcript step.
+ */
+durationMs?: number, prompt: string, progress?: string, result: string | null, } | { "type": "screen_cell",
 /**
  * The cell's outcome. Named apart from the item's own `status`, which shares the object.
  */
