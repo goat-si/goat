@@ -2963,6 +2963,11 @@ mod phone_invite_tests;
 mod shutdown_tests {
     use super::*;
 
+    /// Safety bound for waits on a paused cleanup. The cleanup in these tests stays paused until
+    /// the test releases it, so an operation that waited on it would never finish: a long bound
+    /// still proves it does not wait, without failing on a loaded machine's scheduling delay.
+    const PAUSED_BOUND: Duration = Duration::from_secs(60);
+
     #[tokio::test]
     async fn stalled_orphan_cleanup_does_not_block_send_input() {
         use crate::api::WsHost;
@@ -3088,11 +3093,11 @@ mod shutdown_tests {
             .unwrap()
             .insert(dir.path().to_path_buf(), pause.clone());
         host.start(&[]).await.unwrap();
-        tokio::time::timeout(Duration::from_secs(10), pause.ready.notified())
+        tokio::time::timeout(PAUSED_BOUND, pause.ready.notified())
             .await
             .expect("cleanup reached stalled git boundary");
         let frame = serde_json::from_value(serde_json::json!({"type":"send_input", "reqId":"r", "clientRequestId":"independent-send", "threadId":source, "text":"hello", "mode":"followup"})).unwrap();
-        let result = tokio::time::timeout(Duration::from_secs(2), host.command(frame)).await;
+        let result = tokio::time::timeout(PAUSED_BOUND, host.command(frame)).await;
         assert!(result.is_ok(), "send_input waited on stalled cleanup");
         assert!(result.unwrap().is_ok());
         let waiting_ready = Arc::new(tokio::sync::Notify::new());
@@ -3105,12 +3110,12 @@ mod shutdown_tests {
             let host = host.clone();
             tokio::spawn(async move { host.command(request).await })
         };
-        tokio::time::timeout(Duration::from_secs(10), waiting_ready.notified())
+        tokio::time::timeout(PAUSED_BOUND, waiting_ready.notified())
             .await
             .expect("same-key fork waits for cleanup");
         assert!(!fork.is_finished());
         pause.release.notify_one();
-        let reply = tokio::time::timeout(Duration::from_secs(10), fork)
+        let reply = tokio::time::timeout(PAUSED_BOUND, fork)
             .await
             .expect("same-key fork is released")
             .unwrap();
@@ -3143,10 +3148,10 @@ mod shutdown_tests {
             let host = host.clone();
             tokio::spawn(async move { host.start(&[]).await })
         };
-        tokio::time::timeout(Duration::from_secs(10), pause.ready.notified())
+        tokio::time::timeout(PAUSED_BOUND, pause.ready.notified())
             .await
             .expect("cleanup entered");
-        tokio::time::timeout(Duration::from_secs(2), starting)
+        tokio::time::timeout(PAUSED_BOUND, starting)
             .await
             .expect("startup does not wait for cleanup")
             .unwrap()
