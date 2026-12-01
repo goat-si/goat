@@ -3,9 +3,10 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { it } from "node:test";
 import { MacPermissionHelper } from "./MacPermissionHelper.ts";
+import { createGuideController } from "./guideController.ts";
 import { IPC_CHANNELS } from "../ipcChannels.ts";
 import type { SettingsWindow } from "./MacSettingsWindow.ts";
-function fixture() {
+function fixture(onIcon: () => void = () => {}) {
   const ipc = new EventEmitter(), windows: FakeWindow[] = [], drags: unknown[] = [], finder: string[] = [], messages: unknown[][] = [];
   let tick = () => {}, settings: (state: SettingsWindow) => void = () => {}, unavailable = () => {}, stopped = 0;
   const icon = { isEmpty: () => false, resize: () => icon, toDataURL: () => "data:image/png;base64,abc" };
@@ -19,7 +20,7 @@ function fixture() {
   }
   const electron = { app: { getPath: () => "/Applications/GOAT.app/Contents/MacOS/GOAT" }, BrowserWindow: FakeWindow, ipcMain: ipc,
     shell: { showItemInFolder: (path: string) => finder.push(path) }, screen: { getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 1600, height: 1000 } }) },
-    nativeImage: { createFromPath: () => icon, createThumbnailFromPath: async () => icon } } as unknown as typeof import("electron");
+    nativeImage: { createFromPath: () => icon, createThumbnailFromPath: async () => { onIcon(); return icon; } } } as unknown as typeof import("electron");
   const watch = (change: typeof settings, error: typeof unavailable) => { settings = change; unavailable = error; return () => { stopped++; }; };
   const timers = { setInterval: ((fn: () => void) => { tick = fn; return 1; }) as unknown as typeof setInterval, clearInterval: (() => {}) as typeof clearInterval };
   return { helper: new MacPermissionHelper(electron, watch, timers), windows, ipc, drags, finder, messages, tick: async () => { tick(); await Promise.resolve(); await Promise.resolve(); }, settings: (v: SettingsWindow) => settings(v), unavailable: () => unavailable(), stopped: () => stopped };
@@ -55,5 +56,16 @@ it("does not create a window when deadline passes during helper grant check", as
   const f = fixture(); let expired = false;
   const show = f.helper.show.bind(f.helper) as (...args: any[]) => Promise<boolean>;
   assert.equal(await show("accessibility", "/preload", null, ["/icon"], async () => { expired = true; return false; }, target, () => expired), false);
+  assert.equal(f.windows.length, 0);
+});
+
+it("refuses expired without creating a window when icon lookup crosses the deadline", async () => {
+  let now = 0;
+  const f = fixture(() => { now = 100; });
+  const controller = createGuideController({ helper: f.helper, platform: "darwin", packaged: true,
+    executable: "/Applications/GOAT.app/Contents/MacOS/GOAT", preload: "/preload", icons: ["/icon"],
+    granted: () => false, resolveTarget: (path) => path, targetAvailable: () => true });
+  const result = await controller.showPermissionGuide("id", "accessibility", "host", { target, expired: () => now >= 100 });
+  assert.deepEqual(result, { refused: true, reason: "expired" });
   assert.equal(f.windows.length, 0);
 });

@@ -473,3 +473,14 @@ test("guide rejects targets outside the C5-44 schema", async () => {
   }
   assert.equal(calls, 0); h.relay.stop();
 });
+
+test("guide refuses unknown target fields as unsupported", async () => {
+  let calls = 0;
+  const h = harness(fakePort(), { async showPermissionGuide() { calls++; return { shown: true }; }, closePermissionGuide() {} });
+  const socket = h.attach();
+  socket.receive({ type: "show_permission_guide", id: ID, budgetMs: 5000, deadlineAtMs: 6000, permission: "accessibility", target: { bundlePath: "/App.app", name: "App", extra: true } });
+  await settle();
+  assert.deepEqual(socket.sent.at(-1)?.outcome, { kind: "refused", reason: "unsupported", nothingSent: true });
+  assert.equal(calls, 0);
+  h.relay.stop();
+});

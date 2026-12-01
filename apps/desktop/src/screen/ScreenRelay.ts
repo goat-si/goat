@@ -363,6 +363,7 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
     else if (!attached) result = Promise.resolve(refuse("not_authorized"));
     else if (!deps.permissionGuideAvailable) result = Promise.resolve(refuse("unsupported"));
     else if (permission !== "accessibility" && permission !== "screen_recording") result = Promise.resolve(refuse("unsupported"));
+    else if (target && typeof target === "object" && Object.keys(target).some((key) => key !== "bundlePath" && key !== "name")) result = Promise.resolve(refuse("unsupported"));
     else if (!target || typeof target.bundlePath !== "string" || target.bundlePath.length > 4096 || !/^\/[\s\S]*\.app$(?![\s\S])/.test(target.bundlePath) || typeof target.name !== "string" || target.name.length > 128 || !/^[^\s\x00-\x1f\x7f-\x9f\u2028\u2029](?:[^\x00-\x1f\x7f-\x9f\u2028\u2029]*[^\s\x00-\x1f\x7f-\x9f\u2028\u2029])?$/.test(target.name)) result = Promise.resolve(refuse("not_authorized"));
     else if (!deps.guide) result = Promise.resolve(refuse("unavailable"));
     else {
