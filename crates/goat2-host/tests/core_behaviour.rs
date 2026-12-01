@@ -5506,7 +5506,8 @@ async fn a_failed_run_start_fences_the_thread_and_input_is_refused_visibly() {
 async fn a_steer_whose_outcome_cannot_be_saved_is_not_acknowledged() {
     let (t, _fail, fail_type) = flaky_setup(manual()).await;
     let id = start_user_thread(&t, "wf-steer", Some("start")).await;
-    eventually("running", || running(&t, &id)).await;
+    // The first input's own outcome line is on disk first: only the steer's can fail below.
+    eventually("first input delivered", || first_input_delivered(&t, &id)).await;
     *fail_type.lock().unwrap() = Some("input.delivered");
     let refused = t
         .host
@@ -5514,6 +5515,7 @@ async fn a_steer_whose_outcome_cannot_be_saved_is_not_acknowledged() {
         .await
         .unwrap_err();
     assert_eq!(refused.reason, "restart_required");
+    assert_eq!(steers_of(&t, &id), 1, "the engine took the steer");
 }
 
 #[tokio::test]
@@ -7434,6 +7436,13 @@ fn steers_of(t: &T, id: &ThreadId) -> usize {
         .count()
 }
 
+/// The thread's first turn is accepted and its input's `input.delivered` line is on disk. The fake
+/// reports the turn running inside start_turn, before the host writes that line, so a test that
+/// fails `input.delivered` appends arms the failure only after this.
+fn first_input_delivered(t: &T, id: &ThreadId) -> bool {
+    running(t, id) && count(t, id, "input.delivered") == 1
+}
+
 #[tokio::test]
 async fn a_steer_whose_send_boundary_cannot_be_written_is_never_sent() {
     let (t, _fail, fail_type) = flaky_setup(manual()).await;
@@ -7455,20 +7464,31 @@ async fn an_accepted_steer_whose_outcome_is_lost_waits_for_resend_after_a_restar
     let id = flaky_first_generation(path.clone(), |t, fail_type| {
         Box::pin(async move {
             let id = start_user_thread(&t, "steer-lost", Some("go")).await;
-            eventually("running", || running(&t, &id)).await;
+            eventually("first input delivered", || first_input_delivered(&t, &id)).await;
             // The engine takes the steer, but its outcome cannot be written.
             *fail_type.lock().unwrap() = Some("input.delivered");
             let _ = t
                 .host
                 .command(send_frame(&id, "steer-lost-2", InputMode::Steer))
                 .await;
+            eventually("the engine took the steer", || steers_of(&t, &id) == 1).await;
             eventually("engine stopped", || shut_down(&t, &id)).await;
             assert_eq!(steers_of(&t, &id), 1);
             id
         })
     });
     let t = open_at(&path, None, FakeEngine::new(manual()), 2).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // The restart settles the lost run: the steer is held and the person is asked.
+    eventually("held for resend", || {
+        t.host.store().fold(&id).is_some_and(|fold| {
+            !fold.held_inputs.is_empty()
+                && fold
+                    .open_requests
+                    .iter()
+                    .any(|r| r.kind == RequestKind::Resend)
+        })
+    })
+    .await;
     let fold = t.host.store().fold(&id).unwrap();
     assert!(fold.pending_steers.is_empty());
     let held: Vec<String> = fold
