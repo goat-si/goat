@@ -6,7 +6,7 @@
 //! one that got 11 and then lost 10 never got 10 back.
 
 use std::sync::{Arc, Barrier};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::{
@@ -82,7 +82,9 @@ async fn start(dir: &std::path::Path) -> crate::server::Running {
 type Ws =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
-async fn next_json(ws: &mut Ws) -> Value {
+/// The next frame other than the host's heartbeat: each ping is answered and skipped
+/// ([crate::ws::test_ping]) and counted in `pings`.
+async fn next_json(ws: &mut Ws, pings: &mut usize) -> Value {
     loop {
         let msg = tokio::time::timeout(Duration::from_secs(10), ws.next())
             .await
@@ -90,14 +92,18 @@ async fn next_json(ws: &mut Ws) -> Value {
             .expect("open")
             .expect("ok");
         if let Message::Text(text) = msg {
-            return serde_json::from_str(&text).unwrap();
+            let frame: Value = serde_json::from_str(&text).unwrap();
+            if crate::ws::test_ping::answered_ping(ws, &frame).await {
+                *pings += 1;
+                continue;
+            }
+            return frame;
         }
     }
 }
 
 /// A WS `subscribe_cards` client, caught up; returns it with its cursor.
-async fn subscribe(running: &crate::server::Running) -> (Ws, u64) {
-    let url = format!("{}?token=ui-secret", running.ready.ws_url);
+async fn subscribe(url: &str) -> (Ws, u64) {
     let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
     ws.send(Message::text(
         json!({"type":"subscribe_cards","subId":"cards"}).to_string(),
@@ -105,7 +111,7 @@ async fn subscribe(running: &crate::server::Running) -> (Ws, u64) {
     .await
     .unwrap();
     loop {
-        let frame = next_json(&mut ws).await;
+        let frame = next_json(&mut ws, &mut 0).await;
         if frame["type"] == "cards_caught_up" {
             return (ws, frame["cursor"]["cardSeq"].as_u64().unwrap());
         }
@@ -161,11 +167,12 @@ async fn raw_seqs(
     seqs
 }
 
-/// `card_changed` cardSeqs from a WS client until `last` arrives.
-async fn ws_seqs(ws: &mut Ws, last: u64) -> Vec<u64> {
+/// `card_changed` cardSeqs from a WS client until `last` arrives; pings read on the way are
+/// counted in `pings`.
+async fn ws_seqs(ws: &mut Ws, last: u64, pings: &mut usize) -> Vec<u64> {
     let mut seqs = Vec::new();
     while seqs.last().is_none_or(|s| *s < last) {
-        let frame = next_json(ws).await;
+        let frame = next_json(ws, pings).await;
         assert_eq!(frame["type"], "card_changed", "{frame}");
         seqs.push(frame["card"]["cardSeq"].as_u64().unwrap());
     }
@@ -197,7 +204,7 @@ async fn concurrent_appends_reach_every_cards_subscriber_in_card_seq_order() {
     for id in &ids {
         host.create(id, created(id.as_str())).unwrap();
     }
-    let (mut ws, ws_after) = subscribe(&running).await;
+    let (mut ws, ws_after) = subscribe(&format!("{}?token=ui-secret", running.ready.ws_url)).await;
     let mut raw = host.inner.cards_tx.subscribe();
     let raw_after = max_card_seq(&host);
 
@@ -211,8 +218,67 @@ async fn concurrent_appends_reach_every_cards_subscriber_in_card_seq_order() {
 
     let raw_seen = raw_seqs(&mut raw, raw_after, last).await;
     assert_every_seq_in_order("cards_tx receiver", &raw_seen, raw_after, last);
-    let ws_seen = ws_seqs(&mut ws, last).await;
+    let ws_seen = ws_seqs(&mut ws, last, &mut 0).await;
     assert_every_seq_in_order("ws subscribe_cards", &ws_seen, ws_after, last);
+    running.shutdown().await;
+}
+
+/// The test above under load (lidge, load 16) ran past the 30 s ping interval and read the host's
+/// heartbeat where it asserted card_changed. Here the served router pings every second while live
+/// cards arrive in rounds: the reader answers each ping with a pong, so the host keeps a
+/// connection that sent nothing else for more than three intervals (a client that never answers
+/// gets at most three pings, then is dropped), and skips it, so every cardSeq still arrives once
+/// and in order.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn heartbeat_pings_between_live_cards_are_answered_and_skipped() {
+    const PING: Duration = Duration::from_secs(1);
+    let dir = tempfile::tempdir().unwrap();
+    let running = start(dir.path()).await;
+    let host = running.host.clone();
+    let ids: Vec<ThreadId> = (0..2)
+        .map(|i| ThreadId::from(format!("ping-{i}").as_str()))
+        .collect();
+    for id in &ids {
+        host.create(id, created(id.as_str())).unwrap();
+    }
+    let listener = crate::ws::test_listener();
+    let addr = listener.local_addr().unwrap();
+    let router = crate::ws::router_with(
+        Arc::new(host.clone()),
+        crate::ws::WsOptions {
+            ping_interval: PING,
+            ..Default::default()
+        },
+    );
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let (mut ws, after) = subscribe(&format!("ws://{addr}/ws?token=ui-secret")).await;
+
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let (mut seen, mut pings, mut last, mut round) = (Vec::new(), 0, after, 0);
+    // A ping read here came after the previous round's cards and before this round's.
+    while pings < 4 {
+        assert!(Instant::now() < deadline, "{pings} pings within 60 s");
+        let (writer, writing) = (host.clone(), ids.clone());
+        round += 1;
+        // A new title each round: an unchanged card is not sent again.
+        tokio::task::spawn_blocking(move || {
+            for id in &writing {
+                writer
+                    .append(id, retitle(format!("{id} round {round}")))
+                    .unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        last = max_card_seq(&host);
+        assert_eq!(last, after + (round * ids.len()) as u64);
+        // One bound for the round: pings keep coming, so the per-frame timeout alone never fires.
+        let cards =
+            tokio::time::timeout(Duration::from_secs(30), ws_seqs(&mut ws, last, &mut pings));
+        seen.extend(cards.await.expect("the round's cards within 30 s"));
+        tokio::time::sleep(PING / 4).await;
+    }
+    assert_every_seq_in_order("ws subscribe_cards with pings", &seen, after, last);
     running.shutdown().await;
 }
 

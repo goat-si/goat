@@ -5648,16 +5648,26 @@ async fn serve_cards(host: &Host) -> String {
     format!("ws://{addr}/ws?token=ui-token")
 }
 
+/// The next text frame. The host's heartbeat ping is answered with the pong the app sends
+/// (apps/web/src/host/store.ts) and skipped: a run past the 30 s ping interval would otherwise
+/// read it among the frames it asserts on, and a client silent for three intervals is dropped.
 async fn next_frame(ws: &mut CardsWs) -> serde_json::Value {
-    use futures_util::StreamExt;
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
     loop {
         let msg = tokio::time::timeout(Duration::from_secs(5), ws.next())
             .await
             .expect("frame in time")
             .expect("open")
             .expect("ok");
-        if let tokio_tungstenite::tungstenite::Message::Text(text) = msg {
-            return serde_json::from_str(&text).unwrap();
+        if let Message::Text(text) = msg {
+            let frame: serde_json::Value = serde_json::from_str(&text).unwrap();
+            if frame["type"] == "ping" {
+                let pong = serde_json::json!({"type": "pong", "at": frame["at"]}).to_string();
+                let _ = ws.send(Message::text(pong)).await;
+                continue;
+            }
+            return frame;
         }
     }
 }

@@ -39,13 +39,20 @@ async fn dial(
     Ok(ws)
 }
 
+/// The next text frame (None once the stream ends); the peer stream's pings are answered and
+/// skipped ([crate::ws::test_ping]).
 async fn next_frame(ws: &mut PeerSocket) -> Option<Value> {
-    let msg = tokio::time::timeout(Duration::from_secs(5), ws.next())
-        .await
-        .expect("a frame within 5 s")?;
-    match msg {
-        Ok(ClientMessage::Text(t)) => Some(serde_json::from_str(&t).unwrap()),
-        _ => None,
+    loop {
+        let msg = tokio::time::timeout(Duration::from_secs(5), ws.next())
+            .await
+            .expect("a frame within 5 s")?;
+        let frame: Value = match msg {
+            Ok(ClientMessage::Text(t)) => serde_json::from_str(&t).unwrap(),
+            _ => return None,
+        };
+        if !test_ping::answered_ping(ws, &frame).await {
+            return Some(frame);
+        }
     }
 }
 

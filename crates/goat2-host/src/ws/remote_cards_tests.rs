@@ -54,7 +54,8 @@ fn change(feed: &mut Feed, id: &str, remote_seq: u64) {
     feed.apply(|p| (p.changed(card(id, remote_seq)), ()));
 }
 
-/// Frames up to and including the next cards_caught_up (5 s for the whole phase).
+/// Frames up to and including the next cards_caught_up (5 s for the whole phase); pings are
+/// answered and skipped ([crate::ws::test_ping]).
 async fn until_caught_up(ws: &mut Socket) -> Vec<Value> {
     let mut frames = Vec::new();
     loop {
@@ -64,6 +65,9 @@ async fn until_caught_up(ws: &mut Socket) -> Vec<Value> {
             .unwrap()
             .unwrap();
         let frame: Value = serde_json::from_str(msg.to_text().unwrap()).unwrap();
+        if test_ping::answered_ping(ws, &frame).await {
+            continue;
+        }
         let done = frame["type"] == "cards_caught_up";
         frames.push(frame);
         if done {

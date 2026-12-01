@@ -1,6 +1,8 @@
 //! Authenticated WebSocket subscriptions for the UI.
 
 pub mod peer;
+#[cfg(test)]
+pub(crate) mod test_ping;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     sync::{
@@ -3891,7 +3893,18 @@ mod tests {
             .await
             .unwrap();
     }
+    /// The next frame other than the host's heartbeat, which is answered and skipped
+    /// ([super::test_ping]).
     async fn read(ws: &mut Socket) -> Value {
+        loop {
+            let frame = read_with_pings(ws).await;
+            if !test_ping::answered_ping(ws, &frame).await {
+                return frame;
+            }
+        }
+    }
+    /// The next frame, pings included, for the tests of the heartbeat itself.
+    async fn read_with_pings(ws: &mut Socket) -> Value {
         let msg = tokio::time::timeout(Duration::from_secs(2), ws.next())
             .await
             .unwrap()
@@ -3902,16 +3915,22 @@ mod tests {
     /// The next frame before `deadline`, else a panic with `stalled()`'s account: one deadline for
     /// a whole phase whose time grows with its frames, where read's 2 s per frame would fire while
     /// a loaded machine has the host serialize thousands of frames before the first goes out.
+    /// Pings are answered and skipped as in [read].
     async fn read_by(
         ws: &mut Socket,
         deadline: tokio::time::Instant,
         stalled: impl FnOnce() -> String,
     ) -> Value {
-        let Ok(msg) = tokio::time::timeout_at(deadline, ws.next()).await else {
-            panic!("{}", stalled());
-        };
-        let msg = msg.unwrap().unwrap();
-        serde_json::from_str(msg.to_text().unwrap()).unwrap()
+        loop {
+            let Ok(msg) = tokio::time::timeout_at(deadline, ws.next()).await else {
+                panic!("{}", stalled());
+            };
+            let msg = msg.unwrap().unwrap();
+            let frame: Value = serde_json::from_str(msg.to_text().unwrap()).unwrap();
+            if !test_ping::answered_ping(ws, &frame).await {
+                return frame;
+            }
+        }
     }
     #[tokio::test]
     async fn auth_commands_bad_frame_and_page() {
@@ -5284,7 +5303,7 @@ mod tests {
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let mut ws = connect(&format!("ws://{addr}/ws")).await;
         for _ in 0..4 {
-            assert_eq!(read(&mut ws).await["type"], "ping");
+            assert_eq!(read_with_pings(&mut ws).await["type"], "ping");
         }
         host.stalled_ms
             .store(0, std::sync::atomic::Ordering::SeqCst);
@@ -5458,7 +5477,8 @@ mod tests {
         store.append(&id, events).unwrap().lines
     }
     /// Frames until one matches, waiting up to 10 s for each: these tests write the store (with
-    /// fsync) inside the subscribe, which a loaded machine can slow past [read]'s 2 s.
+    /// fsync) inside the subscribe, which a loaded machine can slow past [read]'s 2 s. Pings are
+    /// answered as in [read].
     async fn read_until_slow(ws: &mut Socket, want: impl Fn(&Value) -> bool) -> Value {
         loop {
             let msg = tokio::time::timeout(Duration::from_secs(10), ws.next())
@@ -5467,7 +5487,7 @@ mod tests {
                 .unwrap()
                 .unwrap();
             let v: Value = serde_json::from_str(msg.to_text().unwrap()).unwrap();
-            if want(&v) {
+            if !test_ping::answered_ping(ws, &v).await && want(&v) {
                 return v;
             }
         }
