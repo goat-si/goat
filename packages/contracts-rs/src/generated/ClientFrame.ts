@@ -26,6 +26,8 @@ import type { ModelSelection } from "./ModelSelection.ts";
 import type { PermissionGuideOutcome } from "./PermissionGuideOutcome.ts";
 import type { ProjectId } from "./ProjectId.ts";
 import type { ProjectScript } from "./ProjectScript.ts";
+import type { ProjectSearchContentsInput } from "./ProjectSearchContentsInput.ts";
+import type { ProjectSearchEntriesInput } from "./ProjectSearchEntriesInput.ts";
 import type { ProviderAuthResponse } from "./ProviderAuthResponse.ts";
 import type { ProviderConfigPatch } from "./ProviderConfigPatch.ts";
 import type { ProviderEnvironmentPatch } from "./ProviderEnvironmentPatch.ts";
@@ -246,7 +248,7 @@ offset?: number, } | { "type": "subscribe_terminal", subId: string, terminalId: 
 /**
  * An absent file answers `exists: false` with empty contents instead of a refusal.
  */
-allowMissing?: boolean, range?: WorkspaceFileRange, } | { "type": "workspace_write_file", reqId: string, clientRequestId: string, cwd: string, relativePath: string, contents: string, expectedVersion?: string, textFormat?: WorkspaceTextFormat, } | { "type": "workspace_asset_url", reqId: string, clientRequestId: string, cwd: string, relativePath: string, } | { "type": "workspace_git_status", reqId: string, clientRequestId: string, cwd: string, } | { "type": "subscribe_workspace", subId: string, cwd: string, directories: Array<string>, } | { "type": "pong", at: string, } | { "type": "send_input", reqId: string, clientRequestId: string, threadId: ThreadId, text: string, mode: InputModeKnown,
+allowMissing?: boolean, range?: WorkspaceFileRange, } | { "type": "workspace_write_file", reqId: string, clientRequestId: string, cwd: string, relativePath: string, contents: string, expectedVersion?: string, textFormat?: WorkspaceTextFormat, } | { "type": "workspace_asset_url", reqId: string, clientRequestId: string, cwd: string, relativePath: string, } | { "type": "workspace_git_status", reqId: string, clientRequestId: string, cwd: string, } | { "type": "workspace_search_entries", reqId: string, clientRequestId: string, input: ProjectSearchEntriesInput, } | { "type": "workspace_search_contents", reqId: string, clientRequestId: string, input: ProjectSearchContentsInput, } | { "type": "subscribe_workspace", subId: string, cwd: string, directories: Array<string>, } | { "type": "pong", at: string, } | { "type": "send_input", reqId: string, clientRequestId: string, threadId: ThreadId, text: string, mode: InputModeKnown,
 /**
  * Attachments to send with the text. One uploaded through `create_attachment_upload_url`
  * (C5-36) is named by `{type, id: attachmentId, name, mimeType, sizeBytes}`; `blob` may be

@@ -1532,6 +1532,14 @@
           ],
           "description": "`workspace_list_entries`: the folder's children."
         },
+        "workspaceSearchContents": {
+          "$ref": "#/$defs/ProjectSearchContentsResult",
+          "description": "`workspace_search_contents`: matching lines."
+        },
+        "workspaceSearchEntries": {
+          "$ref": "#/$defs/ProjectSearchEntriesResult",
+          "description": "`workspace_search_entries`: matching file and folder names, best first."
+        },
         "worktreeHandoff": {
           "anyOf": [
             {
@@ -5641,6 +5649,58 @@
       ],
       "type": "object"
     },
+    "ProjectContentMatch": {
+      "properties": {
+        "lineContent": {
+          "type": "string"
+        },
+        "lineNumber": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "matchRanges": {
+          "items": {
+            "$ref": "#/$defs/ProjectContentMatchRange"
+          },
+          "type": "array"
+        },
+        "path": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "lineNumber",
+        "lineContent",
+        "matchRanges"
+      ],
+      "type": "object"
+    },
+    "ProjectContentMatchRange": {
+      "properties": {
+        "end": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "start": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "start",
+        "end"
+      ],
+      "type": "object"
+    },
     "ProjectCreateResult": {
       "description": "`project.create` success (tools.ts:102): the project; `commitError` explains a failed first commit\nof a title-only creation (the project exists either way).",
       "properties": {
@@ -5758,6 +5818,40 @@
         "deletedAt"
       ],
       "type": "object"
+    },
+    "ProjectEntry": {
+      "properties": {
+        "ignored": {
+          "type": "boolean"
+        },
+        "kind": {
+          "$ref": "#/$defs/ProjectEntryKind"
+        },
+        "path": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "ProjectEntryKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "file",
+            "directory"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "ProjectIcon": {
       "anyOf": [
@@ -5985,6 +6079,45 @@
           "type": "string"
         }
       ]
+    },
+    "ProjectSearchContentsResult": {
+      "properties": {
+        "matches": {
+          "items": {
+            "$ref": "#/$defs/ProjectContentMatch"
+          },
+          "type": "array"
+        },
+        "regexFallbackError": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "matches",
+        "truncated"
+      ],
+      "type": "object"
+    },
+    "ProjectSearchEntriesResult": {
+      "properties": {
+        "entries": {
+          "items": {
+            "$ref": "#/$defs/ProjectEntry"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "entries",
+        "truncated"
+      ],
+      "type": "object"
     },
     "ProviderAuthInteraction": {
       "description": "v1 `ProviderAuthInteraction`: what the person must do next in a sign-in flow.",

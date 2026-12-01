@@ -33,6 +33,8 @@ pub use watch::{
 pub struct FilesService {
     pub ignore: IgnoreCache,
     pub hub: Arc<WatchHub>,
+    /// Kept name indexes for `workspace_search_entries` (see [search::EntryIndexes]).
+    pub indexes: search::EntryIndexes,
 }
 
 impl FilesService {
@@ -40,6 +42,7 @@ impl FilesService {
         Arc::new(Self {
             ignore: IgnoreCache::default(),
             hub: WatchHub::new(factory),
+            indexes: search::EntryIndexes::default(),
         })
     }
 
@@ -86,6 +89,29 @@ impl FilesService {
     ) -> Result<goat2_contracts::project_search::ProjectSearchContentsResult, search::SearchFailure>
     {
         search::search_contents(&self.ignore, input)
+    }
+
+    /// File and folder names for the client frame `workspace_search_entries`: as
+    /// [Self::search_entries_excluding], over the workspace's kept index (walked again when stale).
+    /// MCP `workspace.search` keeps walking per call, so an agent always finds what its shell just
+    /// wrote. Blocking: run on a blocking thread.
+    pub fn search_entries_indexed(
+        &self,
+        input: &goat2_contracts::project_search::ProjectSearchEntriesInput,
+        internal: Option<&std::path::Path>,
+    ) -> Result<goat2_contracts::project_search::ProjectSearchEntriesResult, search::SearchFailure>
+    {
+        search::search_entries_indexed(&self.ignore, &self.indexes, input, internal)
+    }
+
+    /// The host wrote a file in `cwd`: its kept name index walks again on the next search.
+    /// Blocking (resolves `cwd`).
+    pub fn search_written(&self, cwd: &str) {
+        if let Ok(root) = paths::normalize_root(cwd)
+            && let Ok(root) = std::fs::canonicalize(root)
+        {
+            self.indexes.written(&root);
+        }
     }
 
     /// [Self::search_entries] leaving out `internal`, the host's data folder (MCP `workspace.search`,

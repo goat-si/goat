@@ -1791,6 +1791,52 @@ pub enum ClientFrame {
         client_request_id: String,
         cwd: crate::ProjectText,
     },
+    /// Search a workspace's file and folder names (lane P3-F; GOAT 1 `projects.searchEntries`,
+    /// `WorkspaceEntries.search` @ 916b5ccc1b2): for the composer's `@` mentions and the Files tab's
+    /// search. `input` is GOAT 1's `ProjectSearchEntriesInput` unchanged: `cwd` as
+    /// `workspace_read_file`, `query` trimmed and at most 256 UTF-16 units (empty lists the first
+    /// entries), `limit` 1..=200, optional `kind` and `imageOnly`. Answer: `command_result` with
+    /// `workspaceSearchEntries`, best match first. The host walks the workspace as the Files tree
+    /// lists it (git-ignored entries left out, links only to targets inside the workspace) up to
+    /// 25,000 entries and keeps that index per workspace: reused for 2 s and after the host's own file
+    /// writes walked again, dropped after 15 idle minutes, at most 16 workspaces. `truncated` when
+    /// the walk stopped at its bound, more entries matched than `limit`, or the answer reached
+    /// [crate::limits::WORKSPACE_SEARCH_RESULT_MAX_BYTES]. A read: the `clientRequestId` is reserved
+    /// with these arguments, but each identical frame searches afresh, never replayed. Refused with
+    /// GOAT 1's `ProjectEntriesFailure` reasons (`workspace_root_not_found`,
+    /// `search_index_scan_timed_out`, ...).
+    #[serde(deserialize_with = "closed_workspace_search_entries")]
+    #[schemars(extend("additionalProperties" = false))]
+    WorkspaceSearchEntries {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        input: crate::project_search::ProjectSearchEntriesInput,
+    },
+    /// Search the text inside a workspace's files (lane P3-F; GOAT 1 `projects.searchContents`,
+    /// `WorkspaceSearchIndex.searchContents` @ 916b5ccc1b2): for the find-in-files dialog. `input` is
+    /// GOAT 1's `ProjectSearchContentsInput` unchanged: `query` 1..=256 UTF-16 units, `limit`
+    /// 1..=500, `caseSensitive`, `wholeWord`, `useRegex` (an invalid pattern is searched as text and
+    /// its error returned in `regexFallbackError`). Answer: `command_result` with
+    /// `workspaceSearchContents`: matching lines, ranges in UTF-16 units of `lineContent`. Files are
+    /// read from the walked workspace (not cached: every frame walks again), GOAT 1's bounds: 250 ms of
+    /// searching, 100 matches per file, files up to 1 MiB. `truncated` when a bound or
+    /// [crate::limits::WORKSPACE_SEARCH_RESULT_MAX_BYTES] stopped it, or a file could not be read. A
+    /// read like `workspace_search_entries`, with the same refusals.
+    #[serde(deserialize_with = "closed_workspace_search_contents")]
+    #[schemars(extend("additionalProperties" = false))]
+    WorkspaceSearchContents {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        input: crate::project_search::ProjectSearchContentsInput,
+    },
     /// Watch exactly these open folders of a workspace (lane P3-F). Sending it again with the same
     /// `subId` replaces the set; `unsubscribe` (or closing the connection) drops every watch. At most
     /// [crate::limits::WORKSPACE_WATCH_DIRS_MAX] folders. The host answers `workspace_watching` once
@@ -2995,6 +3041,12 @@ impl ClientFrame {
             | Self::WorkspaceGitStatus {
                 client_request_id, ..
             }
+            | Self::WorkspaceSearchEntries {
+                client_request_id, ..
+            }
+            | Self::WorkspaceSearchContents {
+                client_request_id, ..
+            }
             | Self::RefreshProviders {
                 client_request_id, ..
             }
@@ -3257,6 +3309,24 @@ pub struct CommandValue {
     #[ts(optional)]
     #[schemars(with = "crate::workspace_files::WorkspaceGitStatusList")]
     pub workspace_git_status: Option<crate::workspace_files::WorkspaceGitStatusList>,
+    /// `workspace_search_entries`: matching file and folder names, best first.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::project_search::ProjectSearchEntriesResult")]
+    pub workspace_search_entries: Option<crate::project_search::ProjectSearchEntriesResult>,
+    /// `workspace_search_contents`: matching lines.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::project_search::ProjectSearchContentsResult")]
+    pub workspace_search_contents: Option<crate::project_search::ProjectSearchContentsResult>,
     /// `create_project`: the new project (`commitError` when the first commit of a title-only
     /// creation failed; the project exists either way).
     #[serde(
@@ -4912,6 +4982,52 @@ fn closed_workspace_git_status<'de, D: serde::Deserializer<'de>>(
     }
     let r = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid client frame"))?;
     Ok((r.req_id, r.client_request_id, r.cwd))
+}
+
+fn closed_workspace_search_entries<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<
+    (
+        String,
+        String,
+        crate::project_search::ProjectSearchEntriesInput,
+    ),
+    D::Error,
+> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        #[serde(deserialize_with = "client_frame_id")]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        client_request_id: String,
+        input: crate::project_search::ProjectSearchEntriesInput,
+    }
+    let r = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid client frame"))?;
+    Ok((r.req_id, r.client_request_id, r.input))
+}
+
+fn closed_workspace_search_contents<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<
+    (
+        String,
+        String,
+        crate::project_search::ProjectSearchContentsInput,
+    ),
+    D::Error,
+> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        #[serde(deserialize_with = "client_frame_id")]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        client_request_id: String,
+        input: crate::project_search::ProjectSearchContentsInput,
+    }
+    let r = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid client frame"))?;
+    Ok((r.req_id, r.client_request_id, r.input))
 }
 
 fn valid_snooze_timestamp<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {

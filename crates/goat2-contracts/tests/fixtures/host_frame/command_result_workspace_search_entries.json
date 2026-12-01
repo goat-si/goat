@@ -1,0 +1,14 @@
+{
+  "ok": true,
+  "reqId": "example",
+  "type": "command_result",
+  "value": {
+    "workspaceSearchEntries": {
+      "entries": [
+        {"path": "src/lib.rs", "kind": "file"},
+        {"path": "src/lib", "kind": "directory"}
+      ],
+      "truncated": false
+    }
+  }
+}

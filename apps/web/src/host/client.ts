@@ -9,7 +9,7 @@ import type { ConnectionState, Transport } from "./transport.ts";
 import { TERMINAL_INPUT_OVERFLOW } from "./wire.ts";
 import type { ClientFrame, CommandBody, CommandResult, DiffList, DiffPatch, FrameOf, HostFrame, HostSettings, InputModeKnown, LogLine, McpServerInput, TerminalCursor, TerminalFrame, ThreadCard } from "./wire.ts";
 import type { ProviderCommandBody, ServerProviderEntry } from "../providers/wire.ts";
-import type { AttachmentUploadRequest, AttachmentUploadUrl, CommandError, FleetSnapshot, Project, ThreadSearchResults, VcsListRefsResult, WorkspaceRestoreMode } from "@goat2/contracts-rs";
+import type { AttachmentUploadRequest, AttachmentUploadUrl, CommandError, FleetSnapshot, Project, ProjectSearchContentsInput, ProjectSearchEntriesInput, ThreadSearchResults, VcsListRefsResult, WorkspaceRestoreMode } from "@goat2/contracts-rs";
 import { PhonesFeedController, type PhonesFeed } from "./phones.ts";
 import { hostHttpBase } from "./hostHttpBase.ts";
 
@@ -912,6 +912,16 @@ export class HostClient {
   /** The workspace's changed paths for the Files tree's git colours (lane P3-F). */
   workspaceGitStatus(cwd: string) {
     return this.command({ type: "workspace_git_status", cwd });
+  }
+
+  /** File and folder names matching a query, best first (lane P3-F; v1 projects.searchEntries). A read: never replayed. */
+  workspaceSearchEntries(input: ProjectSearchEntriesInput) {
+    return this.command({ type: "workspace_search_entries", input });
+  }
+
+  /** Lines matching a query in the workspace's files (lane P3-F; v1 projects.searchContents). A read: never replayed. */
+  workspaceSearchContents(input: ProjectSearchContentsInput) {
+    return this.command({ type: "workspace_search_contents", input });
   }
 
   /** A workspace file, whole or one page (lane P3-F file viewer; v1 projects.readFile). A read: never replayed. */

@@ -1919,6 +1919,8 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::WorkspaceReadFile { .. }
         | Command::WorkspaceAssetUrl { .. }
         | Command::WorkspaceGitStatus { .. }
+        | Command::WorkspaceSearchEntries { .. }
+        | Command::WorkspaceSearchContents { .. }
         | Command::SubscribeWorkspace { .. }
         | Command::Pong { .. }
         | Command::MergeBack { .. }
@@ -2011,13 +2013,17 @@ async fn execute_0(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                 if !crate::files::file_io::known_workspace(cwd.as_str(), &known) {
                     return Err(crate::files::file_io::FileFailure::WorkspacePathOutsideRoot);
                 }
-                crate::files::file_io::write(
+                let written = crate::files::file_io::write(
                     cwd.as_str(),
                     &relative_path,
                     &contents,
                     expected_version.as_deref(),
                     text_format.as_ref(),
-                )
+                );
+                if written.is_ok() {
+                    crate::files::FilesService::shared().search_written(cwd.as_str());
+                }
+                written
             })
             .await
             .map_err(|_| command_error(Reason::Internal, "the file save did not finish"))?;

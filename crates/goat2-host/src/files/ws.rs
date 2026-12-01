@@ -73,6 +73,12 @@ pub(crate) fn handle(
         | ClientFrame::WorkspaceGitStatus {
             client_request_id, ..
         }
+        | ClientFrame::WorkspaceSearchEntries {
+            client_request_id, ..
+        }
+        | ClientFrame::WorkspaceSearchContents {
+            client_request_id, ..
+        }
         | ClientFrame::BrowseDirectory {
             client_request_id, ..
         } => {
@@ -272,6 +278,89 @@ pub(crate) fn handle(
                             },
                         ),
                         Ok(Err(e)) => HostFrame::command_err(req_id, e.to_command_error()),
+                        Err(e) => HostFrame::command_err(
+                            req_id,
+                            command_error(Reason::Internal, e.to_string()),
+                        ),
+                    },
+                );
+            });
+            None
+        }
+        // Workspace search (lane P3-F; v1 projects.searchEntries / searchContents): reads, reserved
+        // like workspace_read_file and answered afresh, on a blocking thread. The host's data folder
+        // is left out as for MCP workspace.search. Names come from the workspace's kept index.
+        ClientFrame::WorkspaceSearchEntries { req_id, input, .. } => {
+            let (service, internal, tx, host) = (
+                host.files(),
+                host.files_internal_dir(),
+                tx.clone(),
+                host.clone(),
+            );
+            tokio::spawn(async move {
+                if let Some((key, args)) = reservation
+                    && let Err(e) = host.reserve_read(&key, args).await
+                {
+                    send(&tx, HostFrame::command_err(req_id, e));
+                    return;
+                }
+                let found = tokio::task::spawn_blocking(move || {
+                    service.search_entries_indexed(&input, internal.as_deref())
+                })
+                .await;
+                send(
+                    &tx,
+                    match found {
+                        Ok(Ok(result)) => HostFrame::command_ok(
+                            req_id,
+                            CommandValue {
+                                workspace_search_entries: Some(result),
+                                ..Default::default()
+                            },
+                        ),
+                        Ok(Err(failure)) => {
+                            HostFrame::command_err(req_id, failure.to_command_error())
+                        }
+                        Err(e) => HostFrame::command_err(
+                            req_id,
+                            command_error(Reason::Internal, e.to_string()),
+                        ),
+                    },
+                );
+            });
+            None
+        }
+        ClientFrame::WorkspaceSearchContents { req_id, input, .. } => {
+            let (service, internal, tx, host) = (
+                host.files(),
+                host.files_internal_dir(),
+                tx.clone(),
+                host.clone(),
+            );
+            tokio::spawn(async move {
+                if let Some((key, args)) = reservation
+                    && let Err(e) = host.reserve_read(&key, args).await
+                {
+                    send(&tx, HostFrame::command_err(req_id, e));
+                    return;
+                }
+                let found = tokio::task::spawn_blocking(move || {
+                    service.search_contents_excluding(&input, internal.as_deref())
+                })
+                .await;
+                send(
+                    &tx,
+                    match found {
+                        Ok(Ok(result)) => HostFrame::command_ok(
+                            req_id,
+                            CommandValue {
+                                workspace_search_contents: Some(result),
+                                ..Default::default()
+                            },
+                        ),
+                        Ok(Err(failure)) => {
+                            HostFrame::command_err(req_id, failure.to_command_error())
+                        }
                         Err(e) => HostFrame::command_err(
                             req_id,
                             command_error(Reason::Internal, e.to_string()),

@@ -1,0 +1,14 @@
+{
+  "ok": true,
+  "reqId": "example",
+  "type": "command_result",
+  "value": {
+    "workspaceSearchContents": {
+      "matches": [
+        {"path": "src/main.rs", "lineNumber": 3, "lineContent": "fn main() {", "matchRanges": [{"start": 0, "end": 7}]}
+      ],
+      "truncated": true,
+      "regexFallbackError": "regex parse error"
+    }
+  }
+}

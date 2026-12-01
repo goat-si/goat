@@ -184,3 +184,32 @@ fn workspace_file_command_ids_obey_the_same_bounds() {
         }
     }
 }
+
+#[test]
+fn workspace_search_ids_obey_the_same_bounds() {
+    for frame in [
+        json!({"type":"workspace_search_entries", "reqId":"r", "clientRequestId":"c",
+            "input": {"cwd":"/work/repo", "query":"lib", "limit": 5}}),
+        json!({"type":"workspace_search_contents", "reqId":"r", "clientRequestId":"c",
+            "input": {"cwd":"/work/repo", "query":"fn", "limit": 5, "caseSensitive": false,
+            "wholeWord": false, "useRegex": false}}),
+    ] {
+        for field in ["reqId", "clientRequestId"] {
+            for (id, valid) in [
+                ("".to_string(), false),
+                ("a".repeat(256), true),
+                ("a".repeat(257), false),
+                ("😀".repeat(128), true),
+                ("😀".repeat(129), false),
+            ] {
+                let mut value = frame.clone();
+                value[field] = json!(id);
+                let result = serde_json::from_value::<ClientFrame>(value);
+                assert_eq!(result.is_ok(), valid, "{frame} {field}: {result:?}");
+                if let Err(error) = result {
+                    assert_eq!(error.to_string(), "invalid client frame");
+                }
+            }
+        }
+    }
+}

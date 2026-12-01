@@ -413,3 +413,89 @@ async fn a_git_status_key_is_reserved_and_rerun() {
     assert_eq!(other["error"]["reason"], "idempotency_conflict", "{other}");
     host.shutdown().await;
 }
+
+/// Lane P3-F search frames through the real host: names from the kept index, lines read afresh
+/// for a repeated key, and the key reserved with its arguments like every Files read.
+#[tokio::test]
+async fn workspace_search_frames_answer_and_reserve_their_key() {
+    use futures_util::{SinkExt, StreamExt};
+    let data = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(work.path()).unwrap();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("src/main.rs"), "fn main() {}\n").unwrap();
+    let cwd = root.to_str().unwrap().to_owned();
+    let host = Arc::new(host(data.path()).await);
+    let router = goat2_host::ws::router(host.clone() as Arc<dyn WsHost>);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws?token=ui-token"))
+        .await
+        .unwrap();
+    let mut ask = async |frame: serde_json::Value| -> serde_json::Value {
+        let req = frame["reqId"].clone();
+        ws.send(tokio_tungstenite::tungstenite::Message::Text(
+            frame.to_string().into(),
+        ))
+        .await
+        .unwrap();
+        loop {
+            let msg = tokio::time::timeout(Duration::from_secs(10), ws.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            if let tokio_tungstenite::tungstenite::Message::Text(text) = msg {
+                let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+                if value["type"] == "command_result" && value["reqId"] == req {
+                    return value;
+                }
+            }
+        }
+    };
+    let names = ask(
+        serde_json::json!({"type":"workspace_search_entries","reqId":"s1",
+        "clientRequestId":"ks","input":{"cwd":cwd,"query":"main","limit":10}}),
+    )
+    .await;
+    assert_eq!(
+        names["value"]["workspaceSearchEntries"],
+        serde_json::json!({"entries":[{"path":"src/main.rs","kind":"file"}],"truncated":false}),
+        "{names}"
+    );
+    let lines = |req: &str| {
+        serde_json::json!({"type":"workspace_search_contents","reqId":req,
+            "clientRequestId":"kc","input":{"cwd":cwd,"query":"fn","limit":10,
+            "caseSensitive":true,"wholeWord":true,"useRegex":false}})
+    };
+    let first = ask(lines("c1")).await;
+    let found = &first["value"]["workspaceSearchContents"]["matches"];
+    assert_eq!(found.as_array().map(Vec::len), Some(1), "{first}");
+    assert_eq!(found[0]["lineContent"], "fn main() {}", "{first}");
+    std::fs::write(root.join("src/lib.rs"), "fn lib() {}\n").unwrap();
+    let again = ask(lines("c2")).await;
+    assert_eq!(
+        again["value"]["workspaceSearchContents"]["matches"]
+            .as_array()
+            .map(Vec::len),
+        Some(2),
+        "{again}"
+    );
+    let other = ask(
+        serde_json::json!({"type":"workspace_search_entries","reqId":"s2",
+        "clientRequestId":"ks","input":{"cwd":cwd,"query":"lib","limit":10}}),
+    )
+    .await;
+    assert_eq!(other["error"]["reason"], "idempotency_conflict", "{other}");
+    let missing = ask(
+        serde_json::json!({"type":"workspace_search_entries","reqId":"s3",
+        "clientRequestId":"km","input":{"cwd":"/no/such/workspace","query":"a","limit":10}}),
+    )
+    .await;
+    assert_eq!(
+        missing["error"]["reason"], "workspace_root_not_found",
+        "{missing}"
+    );
+    host.shutdown().await;
+}

@@ -18,6 +18,8 @@ import type { PhoneInvite } from "./PhoneInvite.ts";
 import type { Project } from "./Project.ts";
 import type { ProjectCreateResult } from "./ProjectCreateResult.ts";
 import type { ProjectOpened } from "./ProjectOpened.ts";
+import type { ProjectSearchContentsResult } from "./ProjectSearchContentsResult.ts";
+import type { ProjectSearchEntriesResult } from "./ProjectSearchEntriesResult.ts";
 import type { ProviderAuthState } from "./ProviderAuthState.ts";
 import type { ProviderInstallState } from "./ProviderInstallState.ts";
 import type { RequestId } from "./RequestId.ts";
@@ -129,6 +131,14 @@ workspaceFileWritten?: WorkspaceFileWritten,
  * `workspace_git_status`: the workspace's changed paths.
  */
 workspaceGitStatus?: WorkspaceGitStatusList,
+/**
+ * `workspace_search_entries`: matching file and folder names, best first.
+ */
+workspaceSearchEntries?: ProjectSearchEntriesResult,
+/**
+ * `workspace_search_contents`: matching lines.
+ */
+workspaceSearchContents?: ProjectSearchContentsResult,
 /**
  * `create_project`: the new project (`commitError` when the first commit of a title-only
  * creation failed; the project exists either way).

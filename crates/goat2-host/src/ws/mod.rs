@@ -5992,11 +5992,16 @@ mod tests {
         read_ws_until(&mut ws, |f| f["type"] == "workspace_watching").await;
         std::fs::remove_file(base.join("ws")).unwrap();
         std::os::unix::fs::symlink(base.join("b"), base.join("ws")).unwrap();
-        let rearmed = read_ws_until(&mut ws, |f| f["type"] == "workspace_watching").await;
-        assert_eq!(
-            rearmed["directories"],
-            json!([""]),
-            "watched at the new target"
+        // A retry that lands between the unlink and the new link reports the root missing first
+        // (failed [""]); the frame that counts is the one watching the new target (R-L2: 1 in 10
+        // under load took the interim frame).
+        let rearmed = read_ws_until(&mut ws, |f| {
+            f["type"] == "workspace_watching" && f["directories"] == json!([""])
+        })
+        .await;
+        assert!(
+            rearmed.get("failed").is_none(),
+            "watched at the new target: {rearmed}"
         );
         std::fs::write(base.join("b/new.rs"), "x").unwrap();
         let changed = read_ws_until(&mut ws, |f| f["type"] == "workspace_changed").await;

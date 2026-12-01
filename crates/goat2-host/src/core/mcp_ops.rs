@@ -1436,6 +1436,10 @@ impl McpHost for Host {
                     format.as_ref(),
                 ),
             };
+            // The Files tab's name search walks this workspace again (lane P3-F).
+            if result.is_ok() {
+                crate::files::FilesService::shared().search_written(cwd);
+            }
             match result {
                 Ok(written) => match written.version {
                     Some(version) => SurfaceResult::ok(

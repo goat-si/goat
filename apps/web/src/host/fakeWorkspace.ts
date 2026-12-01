@@ -43,3 +43,27 @@ export function demoListing(directoryPath: string): NonNullable<CommandValue["wo
 export function demoFolderExists(directoryPath: string): boolean {
   return directoryPath === "" || demoListing(directoryPath) !== undefined;
 }
+
+/** Names in the demo tree matching a query (the fake host's \`workspace_search_entries\`): every query word
+ * in the path, git-ignored entries left out like the real host, shortest path first. */
+export function demoSearchEntries(
+  query: string,
+  limit: number,
+  kind?: "file" | "directory",
+): NonNullable<CommandValue["workspaceSearchEntries"]> {
+  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const all = new Map<string, "file" | "directory">();
+  for (const file of DEMO_FILES) {
+    if (IGNORED_ROOTS.has(file.split("/")[0]!)) continue;
+    const parts = file.split("/");
+    for (let i = 1; i < parts.length; i++) all.set(parts.slice(0, i).join("/"), "directory");
+    all.set(file, "file");
+  }
+  const matched = [...all]
+    .filter(([path, k]) => (kind === undefined || k === kind) && words.every((w) => path.toLowerCase().includes(w)))
+    .sort(([a], [b]) => a.length - b.length || (a < b ? -1 : a > b ? 1 : 0));
+  return {
+    entries: matched.slice(0, limit).map(([path, k]) => ({ path, kind: k })),
+    truncated: matched.length > limit,
+  };
+}

@@ -482,6 +482,128 @@ mod search_tests {
     /// Review on 2a5a534cc: a content read opens the checked path from the root without following
     /// links, so an ancestor swapped for a link to an outside folder after the check is refused.
     #[cfg(unix)]
+    /// The client frame's name index (v1's finder cache): reused while fresh, walked again after a
+    /// host write or once stale, at most [search::INDEX_CACHE_CAPACITY] workspaces.
+    #[test]
+    fn a_kept_name_index_is_reused_walked_again_and_bounded() {
+        let (_d, cwd) = ws(&[("src/main.rs", b"")]);
+        let cache = IgnoreCache::default();
+        let input = |cwd: &str, q: &str| -> ProjectSearchEntriesInput {
+            serde_json::from_value(serde_json::json!({"cwd": cwd, "query": q, "limit": 50}))
+                .unwrap()
+        };
+        let find = |indexes: &search::EntryIndexes, q: &str| -> Vec<String> {
+            search::search_entries_indexed(&cache, indexes, &input(&cwd, q), None)
+                .unwrap()
+                .entries
+                .into_iter()
+                .map(|e| e.path.as_str().to_owned())
+                .collect()
+        };
+        let kept = search::EntryIndexes::with_fresh_for(std::time::Duration::from_secs(3600));
+        assert_eq!(find(&kept, "main"), ["src/main.rs"]);
+        std::fs::write(Path::new(&cwd).join("src/added.rs"), b"").unwrap();
+        assert!(
+            find(&kept, "added").is_empty(),
+            "a fresh index answers without walking"
+        );
+        kept.written(&std::fs::canonicalize(&cwd).unwrap());
+        assert_eq!(find(&kept, "added"), ["src/added.rs"], "a host write");
+        let stale = search::EntryIndexes::with_fresh_for(std::time::Duration::ZERO);
+        assert_eq!(find(&stale, "main"), ["src/main.rs"]);
+        std::fs::write(Path::new(&cwd).join("src/later.rs"), b"").unwrap();
+        assert_eq!(find(&stale, "later"), ["src/later.rs"], "a stale index");
+        let others: Vec<_> = (0..search::INDEX_CACHE_CAPACITY + 1)
+            .map(|_| ws(&[("a.txt", b"")]))
+            .collect();
+        for (_, other) in &others {
+            search::search_entries_indexed(&cache, &kept, &input(other, "a"), None).unwrap();
+        }
+        assert_eq!(kept.kept(), search::INDEX_CACHE_CAPACITY);
+    }
+
+    /// An invalid pattern is searched as text and its error reported, bounded (lane C review).
+    #[test]
+    fn a_regex_error_is_reported_bounded() {
+        let (_d, cwd) = ws(&[(
+            "a.txt", b"((((
+",
+        )]);
+        let result = grep(
+            &cwd,
+            serde_json::json!({"query": "(".repeat(256), "useRegex": true}),
+        );
+        let error = result.regex_fallback_error.expect("an invalid pattern");
+        assert!(!error.is_empty());
+        assert!(
+            error.encode_utf16().count() <= search::REGEX_ERROR_MAX_UTF16,
+            "{}",
+            error.len()
+        );
+    }
+
+    /// The largest search answer still fits one host frame: 4 MiB of matches, each a 512-character
+    /// line of control characters (six bytes each on the wire) with ranges, plus the longest request id
+    /// and a capped regex error (lane C review).
+    #[test]
+    fn a_worst_case_search_answer_fits_one_host_frame() {
+        use goat2_contracts::project_search::{
+            ProjectContentMatch, ProjectContentMatchRange, ProjectSearchContentsResult,
+        };
+        let line = "\u{1}".repeat(512);
+        let one = ProjectContentMatch {
+            path: goat2_contracts::ProjectText::parse(&"p".repeat(255)).unwrap(),
+            line_number: 1,
+            line_content: line,
+            match_ranges: (0..512)
+                .map(|i| ProjectContentMatchRange {
+                    start: i,
+                    end: i + 1,
+                })
+                .collect(),
+        };
+        let mut budget = search::Budget::default();
+        let mut matches = Vec::new();
+        while budget.take(&one) {
+            matches.push(one.clone());
+        }
+        let result = ProjectSearchContentsResult {
+            matches,
+            truncated: true,
+            regex_fallback_error: Some("\u{1}".repeat(search::REGEX_ERROR_MAX_UTF16)),
+        };
+        let frame = goat2_contracts::HostFrame::command_ok(
+            "r".repeat(goat2_contracts::limits::CLIENT_FRAME_ID_MAX_UTF16),
+            goat2_contracts::CommandValue {
+                workspace_search_contents: Some(result),
+                ..Default::default()
+            },
+        );
+        let size = serde_json::to_vec(&frame).unwrap().len();
+        assert!(
+            size <= goat2_contracts::limits::HOST_FRAME_MAX_BYTES,
+            "{size}"
+        );
+    }
+
+    /// An answer's entries or matches stop at
+    /// [goat2_contracts::limits::WORKSPACE_SEARCH_RESULT_MAX_BYTES] of serialized JSON, escaping
+    /// counted: the item that would cross it is refused (the answer then says `truncated`).
+    #[test]
+    fn an_answer_budget_counts_serialized_bytes_up_to_its_bound() {
+        let max = goat2_contracts::limits::WORKSPACE_SEARCH_RESULT_MAX_BYTES;
+        // Control characters serialize as six bytes each (\u0001): 100 KiB of them is 600 KiB.
+        let item = "\u{1}".repeat(100 * 1024);
+        let size = serde_json::to_vec(&item).unwrap().len() + 1;
+        assert!(size > 6 * 100 * 1024);
+        let mut budget = search::Budget::default();
+        for _ in 0..max / size {
+            assert!(budget.take(&item));
+        }
+        assert!(!budget.take(&item), "the item past the bound is refused");
+        assert!(budget.take(&"x"), "a small item still fits under it");
+    }
+
     #[test]
     fn a_read_refuses_an_ancestor_swapped_for_a_link() {
         use super::super::anchored;

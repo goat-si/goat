@@ -910,6 +910,13 @@
         }
       ]
     },
+    "ProjectEntryKindKnown": {
+      "enum": [
+        "file",
+        "directory"
+      ],
+      "type": "string"
+    },
     "ProjectIconColor": {
       "anyOf": [
         {
@@ -961,6 +968,79 @@
           "type": "string"
         }
       ]
+    },
+    "ProjectSearchContentsInput": {
+      "additionalProperties": false,
+      "description": "Serde is authoritative: it counts UTF-16 units without trimming the content query,\nwhile JSON Schema counts code points. For example, 129 astral emoji count as 258\nUTF-16 units and fail serde, but 129 code points pass the schema's 256 limit.",
+      "properties": {
+        "caseSensitive": {
+          "type": "boolean"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "limit": {
+          "format": "uint64",
+          "maximum": 500,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "query": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "useRegex": {
+          "type": "boolean"
+        },
+        "wholeWord": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "cwd",
+        "query",
+        "limit",
+        "caseSensitive",
+        "wholeWord",
+        "useRegex"
+      ],
+      "type": "object"
+    },
+    "ProjectSearchEntriesInput": {
+      "additionalProperties": false,
+      "description": "Serde is authoritative: it trims ECMAScript whitespace before counting UTF-16 units.\nJSON Schema counts the untrimmed query in code points. For example, 256 ASCII `a`s\nsurrounded by spaces pass serde after trimming but exceed the schema's 256 limit.",
+      "properties": {
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "imageOnly": {
+          "type": "boolean"
+        },
+        "kind": {
+          "$ref": "#/$defs/ProjectEntryKindKnown"
+        },
+        "limit": {
+          "format": "uint64",
+          "maximum": 200,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "query": {
+          "maxLength": 256,
+          "type": "string"
+        }
+      },
+      "required": [
+        "cwd",
+        "query",
+        "limit"
+      ],
+      "type": "object"
     },
     "ProviderAuthBrowserAction": {
       "enum": [
@@ -4786,6 +4866,66 @@
         "reqId",
         "clientRequestId",
         "cwd"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Search a workspace's file and folder names (lane P3-F; GOAT 1 `projects.searchEntries`,\n`WorkspaceEntries.search` @ 916b5ccc1b2): for the composer's `@` mentions and the Files tab's\nsearch. `input` is GOAT 1's `ProjectSearchEntriesInput` unchanged: `cwd` as\n`workspace_read_file`, `query` trimmed and at most 256 UTF-16 units (empty lists the first\nentries), `limit` 1..=200, optional `kind` and `imageOnly`. Answer: `command_result` with\n`workspaceSearchEntries`, best match first. The host walks the workspace as the Files tree\nlists it (git-ignored entries left out, links only to targets inside the workspace) up to\n25,000 entries and keeps that index per workspace: reused for 2 s and after the host's own file\nwrites walked again, dropped after 15 idle minutes, at most 16 workspaces. `truncated` when\nthe walk stopped at its bound, more entries matched than `limit`, or the answer reached\n[crate::limits::WORKSPACE_SEARCH_RESULT_MAX_BYTES]. A read: the `clientRequestId` is reserved\nwith these arguments, but each identical frame searches afresh, never replayed. Refused with\nGOAT 1's `ProjectEntriesFailure` reasons (`workspace_root_not_found`,\n`search_index_scan_timed_out`, ...).",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "input": {
+          "$ref": "#/$defs/ProjectSearchEntriesInput"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "workspace_search_entries",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "input"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Search the text inside a workspace's files (lane P3-F; GOAT 1 `projects.searchContents`,\n`WorkspaceSearchIndex.searchContents` @ 916b5ccc1b2): for the find-in-files dialog. `input` is\nGOAT 1's `ProjectSearchContentsInput` unchanged: `query` 1..=256 UTF-16 units, `limit`\n1..=500, `caseSensitive`, `wholeWord`, `useRegex` (an invalid pattern is searched as text and\nits error returned in `regexFallbackError`). Answer: `command_result` with\n`workspaceSearchContents`: matching lines, ranges in UTF-16 units of `lineContent`. Files are\nread from the walked workspace (not cached: every frame walks again), GOAT 1's bounds: 250 ms of\nsearching, 100 matches per file, files up to 1 MiB. `truncated` when a bound or\n[crate::limits::WORKSPACE_SEARCH_RESULT_MAX_BYTES] stopped it, or a file could not be read. A\nread like `workspace_search_entries`, with the same refusals.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "input": {
+          "$ref": "#/$defs/ProjectSearchContentsInput"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "workspace_search_contents",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "input"
       ],
       "type": "object"
     },

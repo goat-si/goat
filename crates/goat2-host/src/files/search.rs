@@ -9,7 +9,17 @@
 //! target is inside the workspace and outside .git, with the target's kind. fff's fuzzy scoring is not ported: names match when every query word appears in
 //! the path in order, best first (name, then path, then scattered letters).
 //!
-//! Both calls touch the disk: run them on a blocking thread.
+//! Name search through [EntryIndexes] keeps the walked list per workspace, as v1 kept one fff index
+//! per workspace in its finder cache (`workspaceSearchFinderCache.ts`: 16 workspaces, 15 idle
+//! minutes). v1's index followed the disk through fff's own watcher; here the list is walked again
+//! once it is older than [INDEX_FRESH_FOR] or the host wrote a file in that workspace. Content search
+//! walks per request: it reads files through the root it holds, so its listing must come from that
+//! same root.
+//!
+//! Every answer stays under [limits::WORKSPACE_SEARCH_RESULT_MAX_BYTES] of serialized entries or
+//! matches and says `truncated` past it.
+//!
+//! All calls touch the disk: run them on a blocking thread.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -19,13 +29,23 @@ use goat2_contracts::project_search::{
     ProjectEntryKindKnown, ProjectSearchContentsInput, ProjectSearchContentsResult,
     ProjectSearchEntriesInput, ProjectSearchEntriesResult,
 };
-use goat2_contracts::{AgentSurfaceErrorCode, CommandError, WorkspaceEntryKind};
+use goat2_contracts::{AgentSurfaceErrorCode, CommandError, WorkspaceEntryKind, limits};
 
 use super::ignore_rules::IgnoreCache;
 use super::{list, paths};
 
 /// v1 `WORKSPACE_INDEX_MAX_ENTRIES` (:50): the most entries one search looks at.
 pub const INDEX_MAX_ENTRIES: usize = 25_000;
+/// GOAT 2: most UTF-16 units of `regexFallbackError` (the regex library's message repeats the pattern).
+pub const REGEX_ERROR_MAX_UTF16: usize = 1024;
+/// v1 `FINDER_CAPACITY` (workspaceSearchFinderCache.ts:16): most workspaces with a kept index.
+pub const INDEX_CACHE_CAPACITY: usize = 16;
+/// v1 `FINDER_IDLE_TTL` / `WORKSPACE_INDEX_IDLE_TTL` (workspaceSearchFinderCache.ts:17,
+/// WorkspaceSearchIndex.ts:54): a kept index unused this long is dropped.
+pub const INDEX_IDLE_TTL: Duration = Duration::from_secs(15 * 60);
+/// GOAT 2 (v1's index followed the disk through fff's watcher): a kept index is reused this long,
+/// so the searches of one burst of typing walk the workspace once.
+pub const INDEX_FRESH_FOR: Duration = Duration::from_secs(2);
 /// v1 `WORKSPACE_INDEX_SCAN_TIMEOUT` (:52-53).
 pub const SCAN_TIMEOUT: Duration = Duration::from_secs(15);
 /// v1 `CONTENT_SEARCH_TIME_BUDGET_MS` (:55).
@@ -371,6 +391,39 @@ pub fn search_entries_excluding(
         excluded.as_ref(),
         Instant::now() + SCAN_TIMEOUT,
     )?;
+    Ok(rank_entries(&walked, walk_truncated, input))
+}
+
+/// [search_entries_excluding] over the workspace's kept index ([EntryIndexes]), walked again only
+/// when it is stale (the client frame `workspace_search_entries`).
+pub fn search_entries_indexed(
+    cache: &IgnoreCache,
+    indexes: &EntryIndexes,
+    input: &ProjectSearchEntriesInput,
+    internal: Option<&Path>,
+) -> Result<ProjectSearchEntriesResult, SearchFailure> {
+    let root = root_of(input.cwd.as_str())?;
+    let excluded = excluded_dir(internal, &root)?;
+    let (walked, walk_truncated) = indexes.get(&root, internal, || {
+        walk(
+            cache,
+            input.cwd.as_str(),
+            &root,
+            None,
+            excluded.as_ref(),
+            Instant::now() + SCAN_TIMEOUT,
+        )
+    })?;
+    Ok(rank_entries(&walked, walk_truncated, input))
+}
+
+/// The walked entries matching `input`, best first, at most `limit` and
+/// [limits::WORKSPACE_SEARCH_RESULT_MAX_BYTES] of serialized entries.
+fn rank_entries(
+    walked: &[Walked],
+    walk_truncated: bool,
+    input: &ProjectSearchEntriesInput,
+) -> ProjectSearchEntriesResult {
     let candidates: Vec<&Walked> = walked
         .iter()
         .filter(|w| match input.kind {
@@ -402,23 +455,164 @@ pub fn search_entries_excluding(
     }
     matched.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.path.cmp(&b.1.path)));
     let limit = input.limit as usize;
-    let truncated = walk_truncated || matched.len() > limit;
-    let entries = matched
-        .into_iter()
-        .take(limit)
-        .filter_map(|(_, w)| {
-            Some(ProjectEntry {
-                path: goat2_contracts::ProjectText::parse(&w.path).ok()?,
-                kind: if w.dir {
-                    ProjectEntryKind::Directory
-                } else {
-                    ProjectEntryKind::File
-                },
-                ignored: None,
-            })
-        })
-        .collect();
-    Ok(ProjectSearchEntriesResult { entries, truncated })
+    let mut truncated = walk_truncated || matched.len() > limit;
+    let mut budget = Budget::default();
+    let mut entries = Vec::new();
+    for (_, w) in matched.into_iter().take(limit) {
+        let Ok(path) = goat2_contracts::ProjectText::parse(&w.path) else {
+            continue;
+        };
+        let entry = ProjectEntry {
+            path,
+            kind: if w.dir {
+                ProjectEntryKind::Directory
+            } else {
+                ProjectEntryKind::File
+            },
+            ignored: None,
+        };
+        if !budget.take(&entry) {
+            truncated = true;
+            break;
+        }
+        entries.push(entry);
+    }
+    ProjectSearchEntriesResult { entries, truncated }
+}
+
+/// Serialized bytes of one answer's entries or matches, at most
+/// [limits::WORKSPACE_SEARCH_RESULT_MAX_BYTES].
+#[derive(Default)]
+pub(crate) struct Budget(usize);
+
+impl Budget {
+    /// Counts `item` (plus its separator) and says whether it still fits.
+    pub(crate) fn take(&mut self, item: &impl serde::Serialize) -> bool {
+        let size = serde_json::to_vec(item).map_or(usize::MAX, |v| v.len()) + 1;
+        match self.0.checked_add(size) {
+            Some(total) if total <= limits::WORKSPACE_SEARCH_RESULT_MAX_BYTES => {
+                self.0 = total;
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Kept name indexes, one per workspace (v1's finder cache, see the module docs). The map's lock is
+/// held only to find a slot; a walk holds just its own workspace's slot, so a slow workspace never
+/// stalls searches of another, and searches of one workspace during its walk wait for that walk
+/// instead of walking again.
+pub struct EntryIndexes {
+    slots: std::sync::Mutex<std::collections::HashMap<IndexKey, (std::sync::Arc<Slot>, Instant)>>,
+    fresh_for: Duration,
+}
+
+impl Default for EntryIndexes {
+    fn default() -> Self {
+        Self {
+            slots: Default::default(),
+            fresh_for: INDEX_FRESH_FOR,
+        }
+    }
+}
+
+/// A workspace's canonical root and the data folder left out of it.
+type IndexKey = (PathBuf, Option<PathBuf>);
+
+#[derive(Default)]
+struct Slot {
+    index: std::sync::Mutex<Option<Kept>>,
+    /// Set by a write in the workspace: the next search walks again.
+    stale: std::sync::atomic::AtomicBool,
+}
+
+struct Kept {
+    walked: std::sync::Arc<Vec<Walked>>,
+    truncated: bool,
+    built: Instant,
+}
+
+fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl EntryIndexes {
+    /// The kept walk of `root`, or a new one from `walk` when there is none, it is older than
+    /// [INDEX_FRESH_FOR], or a write marked it stale. A failed walk keeps nothing.
+    fn get(
+        &self,
+        root: &Path,
+        internal: Option<&Path>,
+        walk: impl FnOnce() -> Result<(Vec<Walked>, bool), SearchFailure>,
+    ) -> Result<(std::sync::Arc<Vec<Walked>>, bool), SearchFailure> {
+        let slot = self.slot((root.to_path_buf(), internal.map(Path::to_path_buf)));
+        let mut kept = lock(&slot.index);
+        let stale = slot.stale.swap(false, std::sync::atomic::Ordering::SeqCst);
+        if let Some(k) = kept.as_ref()
+            && !stale
+            && k.built.elapsed() < self.fresh_for
+        {
+            return Ok((k.walked.clone(), k.truncated));
+        }
+        *kept = None;
+        let (walked, truncated) = walk()?;
+        let walked = std::sync::Arc::new(walked);
+        *kept = Some(Kept {
+            walked: walked.clone(),
+            truncated,
+            built: Instant::now(),
+        });
+        Ok((walked, truncated))
+    }
+
+    /// The slot for `key`, made when missing: idle slots go first, then the least recently used
+    /// one when [INDEX_CACHE_CAPACITY] is reached.
+    fn slot(&self, key: IndexKey) -> std::sync::Arc<Slot> {
+        let now = Instant::now();
+        let mut slots = lock(&self.slots);
+        slots.retain(|_, (_, used)| now.duration_since(*used) < INDEX_IDLE_TTL);
+        if !slots.contains_key(&key)
+            && slots.len() >= INDEX_CACHE_CAPACITY
+            && let Some(oldest) = slots
+                .iter()
+                .min_by_key(|(_, (_, used))| *used)
+                .map(|(k, _)| k.clone())
+        {
+            slots.remove(&oldest);
+        }
+        let (slot, used) = slots
+            .entry(key)
+            .or_insert_with(|| (std::sync::Arc::default(), now));
+        *used = now;
+        slot.clone()
+    }
+
+    /// The host wrote a file under `root` (canonical): every kept index that may list it walks
+    /// again on its next search (v1 refreshed its index after its own writes,
+    /// WorkspaceEntries.ts:203-238).
+    pub fn written(&self, root: &Path) {
+        for ((kept_root, _), (slot, _)) in lock(&self.slots).iter() {
+            if root.starts_with(kept_root) || kept_root.starts_with(root) {
+                slot.stale.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+    }
+
+    /// Kept indexes reused for `fresh_for` (tests, so a loaded machine cannot cross the window).
+    #[cfg(test)]
+    pub fn with_fresh_for(fresh_for: Duration) -> Self {
+        Self {
+            slots: Default::default(),
+            fresh_for,
+        }
+    }
+
+    /// Workspaces with a kept slot (tests).
+    #[cfg(test)]
+    pub fn kept(&self) -> usize {
+        lock(&self.slots).len()
+    }
 }
 
 /// The pattern for a content search (v1 `buildContentSearchQuery` :248-258 and the whole-word
@@ -438,7 +632,10 @@ fn content_pattern(input: &ProjectSearchContentsInput) -> (regex::Regex, Option<
     }
     match build(&input.query) {
         Ok(pattern) => (pattern, None),
-        Err(e) => (literal(), Some(e.to_string())),
+        Err(e) => (
+            literal(),
+            Some(cap_utf16(&e.to_string(), REGEX_ERROR_MAX_UTF16)),
+        ),
     }
 }
 
@@ -461,6 +658,17 @@ fn is_whole_word(line: &str, start: usize, end: usize) -> bool {
     let left = start == 0 || !is_word(before) || !is_word(first);
     let right = end >= line.len() || !is_word(after) || !is_word(last);
     left && right
+}
+
+/// `text` cut to at most `max` UTF-16 units, at a character boundary.
+fn cap_utf16(text: &str, max: usize) -> String {
+    let mut units = 0;
+    text.chars()
+        .take_while(|c| {
+            units += c.len_utf16();
+            units <= max
+        })
+        .collect()
 }
 
 fn utf16_len(text: &str) -> u64 {
@@ -527,6 +735,7 @@ pub fn search_contents_excluding(
     let deadline = Instant::now() + CONTENT_TIME_BUDGET;
     let limit = input.limit as usize;
     let mut matches = Vec::new();
+    let mut budget = Budget::default();
     let mut stopped_early = walk_truncated;
     'files: for file in walked.iter().filter(|w| !w.dir) {
         if Instant::now() > deadline {
@@ -581,12 +790,17 @@ pub fn search_contents_excluding(
             let Ok(path) = goat2_contracts::ProjectText::parse(&file.path) else {
                 continue;
             };
-            matches.push(ProjectContentMatch {
+            let found = ProjectContentMatch {
                 path,
                 line_number: index as u64 + 1,
                 line_content: shown.to_owned(),
                 match_ranges: ranges,
-            });
+            };
+            if !budget.take(&found) {
+                stopped_early = true;
+                break 'files;
+            }
+            matches.push(found);
             in_file += 1;
             if matches.len() > limit {
                 break 'files;

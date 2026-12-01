@@ -1,0 +1,1 @@
+{"root": "client_frame", "input": {"type": "workspace_search_entries", "reqId": "r", "clientRequestId": "c", "input": {"cwd": "/work/repo", "query": "  main \t", "limit": 5}}, "output": {"type": "workspace_search_entries", "reqId": "r", "clientRequestId": "c", "input": {"cwd": "/work/repo", "query": "main", "limit": 5}}}

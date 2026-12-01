@@ -669,6 +669,16 @@ fn workspace_file_frames_refuse_without_echoing_and_bound_their_sizes() {
             "cwd":"/w", "relativePath": sentinel, "threadId": sentinel}),
         serde_json::json!({"type":"workspace_git_status", "reqId":"r", "clientRequestId":"c",
             "cwd":"/w", "directoryPath": sentinel}),
+        serde_json::json!({"type":"workspace_search_entries", "reqId":"r", "clientRequestId":"c",
+            "input": {"cwd":"/w", "query": format!("{sentinel}{}", "q".repeat(256)), "limit": 5}}),
+        serde_json::json!({"type":"workspace_search_entries", "reqId":"r", "clientRequestId":"c",
+            "input": {"cwd":"/w", "query": sentinel, "limit": 5, "extra": sentinel}}),
+        serde_json::json!({"type":"workspace_search_contents", "reqId":"r", "clientRequestId":"c",
+            "input": {"cwd":"/w", "query": sentinel, "limit": 501, "caseSensitive": false,
+            "wholeWord": false, "useRegex": false}}),
+        serde_json::json!({"type":"workspace_search_contents", "reqId":"r", "clientRequestId":"c",
+            "query": sentinel, "input": {"cwd":"/w", "query": sentinel, "limit": 5,
+            "caseSensitive": false, "wholeWord": false, "useRegex": false}}),
     ];
     for frame in refused {
         let error = serde_json::from_value::<ClientFrame>(frame)

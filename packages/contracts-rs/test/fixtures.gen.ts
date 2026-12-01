@@ -1850,6 +1850,33 @@ export const client_frame__workspace_read_file_minimal = {
   "type": "workspace_read_file"
 } satisfies ClientFrame;
 
+export const client_frame__workspace_search_contents = {
+  "clientRequestId": "c",
+  "input": {
+    "caseSensitive": false,
+    "cwd": "/work/repo",
+    "limit": 100,
+    "query": "fn main",
+    "useRegex": false,
+    "wholeWord": true
+  },
+  "reqId": "r",
+  "type": "workspace_search_contents"
+} satisfies ClientFrame;
+
+export const client_frame__workspace_search_entries = {
+  "clientRequestId": "c",
+  "input": {
+    "cwd": "/work/repo",
+    "imageOnly": false,
+    "kind": "file",
+    "limit": 20,
+    "query": "lib"
+  },
+  "reqId": "r",
+  "type": "workspace_search_entries"
+} satisfies ClientFrame;
+
 export const client_frame__workspace_write_file = {
   "clientRequestId": "c",
   "contents": "fn main() {}\r\n",
@@ -3548,6 +3575,52 @@ export const host_frame__command_result_workspace_listing = {
         {
           "kind": "file",
           "path": "apps/web/package.json"
+        }
+      ],
+      "truncated": false
+    }
+  }
+} satisfies HostFrame;
+
+export const host_frame__command_result_workspace_search_contents = {
+  "ok": true,
+  "reqId": "example",
+  "type": "command_result",
+  "value": {
+    "workspaceSearchContents": {
+      "matches": [
+        {
+          "lineContent": "fn main() {",
+          "lineNumber": 3,
+          "matchRanges": [
+            {
+              "end": 7,
+              "start": 0
+            }
+          ],
+          "path": "src/main.rs"
+        }
+      ],
+      "regexFallbackError": "regex parse error",
+      "truncated": true
+    }
+  }
+} satisfies HostFrame;
+
+export const host_frame__command_result_workspace_search_entries = {
+  "ok": true,
+  "reqId": "example",
+  "type": "command_result",
+  "value": {
+    "workspaceSearchEntries": {
+      "entries": [
+        {
+          "kind": "file",
+          "path": "src/lib.rs"
+        },
+        {
+          "kind": "directory",
+          "path": "src/lib"
         }
       ],
       "truncated": false

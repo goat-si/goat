@@ -221,6 +221,10 @@ pub const BROWSE_ENTRIES_MAX: usize = 1000;
 /// `truncated`: the tree colours what it got.
 pub const WORKSPACE_GIT_STATUS_MAX_ENTRIES: usize = 5000;
 pub const WORKSPACE_GIT_STATUS_MAX_PATH_BYTES: usize = 1024 * 1024;
+/// `workspace_search_entries` / `workspace_search_contents` (lane P3-F): most bytes of serialized
+/// entries or matches one answer carries, half a host frame (as [WORKTREE_INVENTORY_MAX_BYTES]), so
+/// 500 long lines of escaped text with many ranges still fit; past it the answer is `truncated`.
+pub const WORKSPACE_SEARCH_RESULT_MAX_BYTES: usize = 4 * 1024 * 1024;
 /// C5-36 attachment upload (v1 @916b5ccc1b2): an upload URL works this long (assets.ts:110
 /// `ATTACHMENT_UPLOAD_URL_TTL_MS`).
 pub const ATTACHMENT_UPLOAD_URL_TTL_MS: u64 = 10 * 60_000;

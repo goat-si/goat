@@ -14,7 +14,7 @@ import { FakeTerminals } from "./fakeTerminals.ts";
 import { listFakeRefs, type FakeRepo } from "./fakeRefs.ts";
 import { searchFakeThreads } from "./fakeSearch.ts";
 import { createProject, deleteProject, openProjectFolder, updateProject, type ProjectOutcome } from "./fakeProjects.ts";
-import { demoFolderExists, demoListing } from "./fakeWorkspace.ts";
+import { demoFolderExists, demoListing, demoSearchEntries } from "./fakeWorkspace.ts";
 import type { ServerProviderEntry } from "../providers/wire.ts";
 import type {
   BotProfile, ClientFrame, CommandResult, CommandValue, GlobalSkillEntry, HostFrame, HostSettings, LogLine, McpSecretSlot, McpServerConfig, ThreadCard, TurnItem,
@@ -630,8 +630,10 @@ export class FakeHost implements Transport {
     // A take over is state-free and repeatable, like the real host: its key is reserved with its
     // arguments (another command reusing it conflicts) but every call is answered afresh. stop_agents
     // likewise (ClientFrame StopAgents): a retry runs again and reports the current state.
-    // get_thread_workspace_status is a read reserved the same way (C5-37 review P1), and search_threads (P5-S).
-    if (frame.type === "handoff_take_over" || frame.type === "stop_agents" || frame.type === "get_thread_workspace_status" || frame.type === "list_worktrees" || frame.type === "search_threads") {
+    // get_thread_workspace_status is a read reserved the same way (C5-37 review P1), and search_threads (P5-S) and
+    // workspace search (P3-F).
+    if (frame.type === "handoff_take_over" || frame.type === "stop_agents" || frame.type === "get_thread_workspace_status" || frame.type === "list_worktrees" || frame.type === "search_threads"
+      || frame.type === "workspace_search_entries" || frame.type === "workspace_search_contents") {
       const result = this.run(frame);
       if (!seen) this.results.set(clientRequestId, { args: key, result, rerun: true });
       this.emit({ ...result, reqId } as CommandResult);
@@ -792,6 +794,11 @@ export class FakeHost implements Transport {
         }
         return this.ok({});
       }
+      // Workspace search (P3-F): names from the demo tree; the demo files have no contents, so no lines match.
+      case "workspace_search_entries":
+        return this.ok({ workspaceSearchEntries: demoSearchEntries(frame.input.query, Number(frame.input.limit), frame.input.kind) });
+      case "workspace_search_contents":
+        return this.ok({ workspaceSearchContents: { matches: [], truncated: false } });
       case "list_worktrees": {
         const inventory = this.worktreeInventory;
         if (!inventory) return this.fail("not_available", "Worktree inventory is not available on this host yet.");
