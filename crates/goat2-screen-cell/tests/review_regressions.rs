@@ -872,29 +872,44 @@ fn exported_low_level_inputs_reject_raw_element_references() {
         .0;
     for kind in ["tab", "app"] {
         let mut p = ChildProcess::new();
-        let code = format!(
-            r#"return await (async () => {{
-          const target = await screen.{kind}();
+        let setup = format!(
+            r#"const target = await screen.{kind}();
           const inputs = [{inputs}].filter(name => typeof screen[name] === 'function');
-          if (inputs.length < 20) return false;
-          for (const name of inputs) {{
-            for (const bad of [undefined, {{}}, null, 0, '', true, false, [], [1], [1,2,3], {{name:undefined}}, {{role:undefined}}, {{targetId:'one',observationId:'old',index:1}}]) {{
-              for (const field of ['ref','selector']) {{
-              try {{ await screen[name]({{targetRef:target.targetRef, [field]:bad}}); return name + ':' + field; }}
-              catch (e) {{ if (!e.nothingSent) return name + ':' + e.code; }}
-              }}
+          return inputs;"#
+        );
+        p.cell("all-low-inputs-setup", &setup);
+        let bind = p.next_work();
+        let reference = json!({"id":"one","kind":kind,"environmentId":"env","runId":"run","turnId":"turn","generation":1});
+        p.send(json!({"t":"reply","cellId":"all-low-inputs-setup","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+        let setup_result = p.next_work();
+        assert_eq!(
+            setup_result["t"], "result",
+            "unexpected frame: {setup_result}"
+        );
+        let names = setup_result["value"].as_array().expect("inputs array");
+        assert!(names.len() >= 20, "expected >= 20 inputs: {setup_result}");
+        for name in names {
+            let name = name.as_str().unwrap();
+            let code = format!(
+                r#"return await (async () => {{
+          for (const bad of [undefined, {{}}, null, 0, '', true, false, [], [1], [1,2,3], {{name:undefined}}, {{role:undefined}}, {{targetId:'one',observationId:'old',index:1}}]) {{
+            for (const field of ['ref','selector']) {{
+              try {{ await screen[{name_json}]({{targetRef:target.targetRef, [field]:bad}}); return {name_json} + ':' + field; }}
+              catch (e) {{ if (!e.nothingSent) return {name_json} + ':' + e.code; }}
             }}
           }}
           return true;
-        }})()"#
-        );
-        p.cell("all-low-inputs", &code);
-        let bind = p.next_work();
-        let reference = json!({"id":"one","kind":kind,"environmentId":"env","runId":"run","turnId":"turn","generation":1});
-        p.send(json!({"t":"reply","cellId":"all-low-inputs","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
-        let result = p.next_work();
-        assert_eq!(result["t"], "result", "unexpected frame: {result}");
-        assert_eq!(result["value"], true, "{result}");
+        }})()"#,
+                name_json = serde_json::to_string(name).unwrap()
+            );
+            p.cell(&format!("all-low-inputs-{name}"), &code);
+            let result = p.next_work();
+            assert_eq!(
+                result["t"], "result",
+                "unexpected frame for {name}: {result}"
+            );
+            assert_eq!(result["value"], true, "failed for {name}: {result}");
+        }
     }
 }
 
@@ -910,35 +925,20 @@ fn declared_target_slots_refuse_bad_targets_without_frames() {
         .0;
     for kind in ["tab", "app"] {
         let mut p = ChildProcess::new();
-        let code = format!(
-            r#"return await (async () => {{
-          const target = await screen.{kind}();
+        let setup = format!(
+            r#"const target = await screen.{kind}();
           const observed = await target.observe();
           const slots = {{...{slots}, rightClick:[0], pressKey:[0], typeText:[0], select:[0]}};
           const samples = {{ click:[1], hover:[1], type:['x',1], press:['Enter',1], scroll:[1,'down'],
             setValue:[1,'x'], drag:[1,1], selectText:[1,'x'], fillSecret:[1,'secret'],
             fillLogin:['secret',1], fillCard:['secret',1], fillOneTimeCode:['secret',1], upload:[1,[]],
             rightClick:[1], pressKey:[1], typeText:[1], select:[1] }};
-          for (const name of Object.keys(slots)) {{
-            if (!(name in samples)) return 'missing sample ' + name;
-            if (typeof target[name] !== 'function') continue;
-            for (const slot of slots[name]) for (const bad of [undefined, 0, {{}}, null, true, false, '', [], [1], [1,2,3], {{name:undefined}}, {{role:undefined}}, {{...observed.ref(1)}}]) {{
-              if (name === 'scroll' && (bad === null || bad === undefined)) continue;
-              if (bad === undefined && ['type','press','fillLogin','fillCard','fillOneTimeCode'].includes(name)) continue;
-              if (bad === undefined && ['pressKey','typeText','select','rightClick'].includes(name)) continue;
-              if (bad !== null && typeof bad === 'object' && !Array.isArray(bad) && Object.keys(bad).length === 0 && ['pressKey','typeText'].includes(name)) continue;
-              const args = samples[name].slice(); args[slot] = bad;
-              try {{ await target[name](...args); return name + ':' + slot; }}
-              catch (e) {{ if (!e.nothingSent) return name + ':' + e.code; }}
-            }}
-          }}
-          return true;
-        }})()"#
+          return Object.keys(slots);"#
         );
-        p.cell("all-target-slots", &code);
+        p.cell("all-target-slots-setup", &setup);
         let bind = p.next_work();
         let reference = json!({"id":"one","kind":kind,"environmentId":"env","runId":"run","turnId":"turn","generation":1});
-        p.send(json!({"t":"reply","cellId":"all-target-slots","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
+        p.send(json!({"t":"reply","cellId":"all-target-slots-setup","callId":bind["callId"],"result":{"v":{"targetRef":reference}}}));
         let observe = p.next_work();
         assert_eq!(
             observe["method"],
@@ -949,10 +949,41 @@ fn declared_target_slots_refuse_bad_targets_without_frames() {
             }
         );
         let element = json!({"targetId":"one","observationId":"obs","index":1});
-        p.send(json!({"t":"reply","cellId":"all-target-slots","callId":observe["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs","elements":[{"index":1,"name":"only","role":"button","ref":element}]}}}));
-        let result = p.next_work();
-        assert_eq!(result["t"], "result", "unexpected frame: {result}");
-        assert_eq!(result["value"], true, "{result}");
+        p.send(json!({"t":"reply","cellId":"all-target-slots-setup","callId":observe["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs","elements":[{"index":1,"name":"only","role":"button","ref":element}]}}}));
+        let setup_result = p.next_work();
+        assert_eq!(
+            setup_result["t"], "result",
+            "unexpected frame: {setup_result}"
+        );
+        let names = setup_result["value"].as_array().expect("slot names");
+        for name in names {
+            let name = name.as_str().unwrap();
+            let code = format!(
+                r#"return await (async () => {{
+          const name = {name_json};
+          if (!(name in samples)) return 'missing sample ' + name;
+          if (typeof target[name] !== 'function') return true;
+          for (const slot of slots[name]) for (const bad of [undefined, 0, {{}}, null, true, false, '', [], [1], [1,2,3], {{name:undefined}}, {{role:undefined}}, {{...observed.ref(1)}}]) {{
+            if (name === 'scroll' && (bad === null || bad === undefined)) continue;
+            if (bad === undefined && ['type','press','fillLogin','fillCard','fillOneTimeCode'].includes(name)) continue;
+            if (bad === undefined && ['pressKey','typeText','select','rightClick'].includes(name)) continue;
+            if (bad !== null && typeof bad === 'object' && !Array.isArray(bad) && Object.keys(bad).length === 0 && ['pressKey','typeText'].includes(name)) continue;
+            const args = samples[name].slice(); args[slot] = bad;
+            try {{ await target[name](...args); return name + ':' + slot; }}
+            catch (e) {{ if (!e.nothingSent) return name + ':' + e.code; }}
+          }}
+          return true;
+        }})()"#,
+                name_json = serde_json::to_string(name).unwrap()
+            );
+            p.cell(&format!("all-target-slots-{name}"), &code);
+            let result = p.next_work();
+            assert_eq!(
+                result["t"], "result",
+                "unexpected frame for {name}: {result}"
+            );
+            assert_eq!(result["value"], true, "failed for {name}: {result}");
+        }
     }
 }
 

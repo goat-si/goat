@@ -14,10 +14,16 @@ A cell is `{"t":"cell","runId":"...","turnId":"...","cellId":"...",
 an absolute Unix epoch time in milliseconds. The optional `reset` recreates the
 runtime before a non-expired cell. Limits are optional positive ceilings no
 higher than the defaults: `sourceBytes` 65536, `heapBytes` 16777216,
-`stackBytes` 1048576, `cellWallMs` 30000, `callsPerCell` 16, `pendingCalls` 4,
+`stackBytes` 262144, `cellWallMs` 30000, `callsPerCell` 16, `pendingCalls` 4,
 `argBytes` 65536, `returnBytes` 65536, and `consoleBytes` 16384. Host-owned
 `treeBytes`, `imageBytes`, `journalEntries` and `activeChildren` limits are
-validated here and must be enforced by the host adapters.
+validated here and must be enforced by the host adapters. Each synchronous JS
+execution slice is additionally bounded to 60 ms of thread CPU time by the
+QuickJS interrupt handler (while asynchronous host-call waits remain bounded by
+the cell deadline), and `WebAssembly`, `Atomics`, and `SharedArrayBuffer` are
+deleted from both the guest and trusted `globalThis` before any guest code runs.
+Running `goat2-screen-cell --selftest` exercises those sandbox invariants and
+exits 0 with a JSON report on stdout.
 
 While a cell runs, the child writes `{"t":"call","runId":"...","turnId":"...",
 "cellId":"...","callId":1,"method":"...","args":[],"deadlineMs":123}`;

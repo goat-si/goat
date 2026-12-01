@@ -23,9 +23,96 @@ pub const RETURN_BYTES: usize = 64 * 1024;
 pub const CONSOLE_BYTES: usize = 16 * 1024;
 pub const CONSOLE_LINES: usize = 64;
 pub const MEMORY_BYTES: usize = 16 * 1024 * 1024;
-pub const STACK_BYTES: usize = 1024 * 1024;
+pub const STACK_BYTES: usize = 256 * 1024;
+pub const SYNC_CPU_SLICE: Duration = Duration::from_millis(60);
+pub const DANGEROUS_GLOBALS: [&str; 3] = ["WebAssembly", "Atomics", "SharedArrayBuffer"];
 const ERROR_NAME_BYTES: usize = 80;
 const ERROR_MESSAGE_BYTES: usize = 1024;
+
+/// Deletes dangerous globals from `globalThis` before any guest code runs, failing closed if any
+/// entry remains present.
+pub fn strip_dangerous_globals(ctx: &Ctx<'_>) -> rquickjs::Result<()> {
+    let globals = ctx.globals();
+    for name in DANGEROUS_GLOBALS {
+        if globals.contains_key(name)? {
+            globals.remove(name)?;
+        }
+        if globals.contains_key(name)? {
+            return Err(JsError::Unknown);
+        }
+    }
+    Ok(())
+}
+
+/// Monotonic thread CPU timestamp (nanoseconds) backed by `CLOCK_THREAD_CPUTIME_ID` on Unix.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct CpuTimestamp(u128);
+
+impl CpuTimestamp {
+    #[cfg(unix)]
+    pub fn now() -> Option<Self> {
+        let mut ts = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `ts` is a valid, aligned out-pointer to `libc::timespec`.
+        if unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) } == 0
+            && ts.tv_sec >= 0
+            && ts.tv_nsec >= 0
+        {
+            let ns = (ts.tv_sec as u128)
+                .saturating_mul(1_000_000_000)
+                .saturating_add(ts.tv_nsec as u128);
+            Some(Self(ns))
+        } else {
+            None
+        }
+    }
+
+    #[cfg(not(unix))]
+    pub fn now() -> Option<Self> {
+        None
+    }
+
+    pub fn checked_add(self, duration: Duration) -> Self {
+        Self(self.0.saturating_add(duration.as_nanos()))
+    }
+
+    pub fn saturating_duration_since(self, earlier: Self) -> Duration {
+        let ns = self.0.saturating_sub(earlier.0);
+        let secs = (ns / 1_000_000_000).min(u64::MAX as u128) as u64;
+        let subsec_nanos = (ns % 1_000_000_000) as u32;
+        Duration::new(secs, subsec_nanos)
+    }
+}
+
+/// Deadline for a single synchronous JS CPU slice: thread CPU time on Unix so OS preemption under
+/// load never counts against guest work, with wall-clock fallback on non-Unix platforms.
+#[derive(Clone, Copy)]
+pub enum SyncSliceDeadline {
+    Cpu(CpuTimestamp),
+    Wall(Instant),
+}
+
+impl SyncSliceDeadline {
+    pub fn arm(slice: Duration, cell_end: Instant) -> Self {
+        match CpuTimestamp::now() {
+            Some(now) => Self::Cpu(now.checked_add(slice)),
+            None => Self::Wall((Instant::now() + slice).min(cell_end)),
+        }
+    }
+
+    pub fn is_expired(self, wall_now: Instant) -> bool {
+        match self {
+            Self::Cpu(end) => match CpuTimestamp::now() {
+                Some(now) => now >= end,
+                // Fail closed if the thread CPU clock stops reporting mid-slice.
+                None => true,
+            },
+            Self::Wall(end) => wall_now >= end,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
@@ -82,12 +169,25 @@ struct Capture {
     truncated: bool,
 }
 
-type Deadline = Rc<Cell<Option<(Instant, Duration)>>>;
+#[derive(Clone, Copy)]
+struct InterruptBudget {
+    cell_end: Instant,
+    slice_end: SyncSliceDeadline,
+}
 
-fn expired(deadline: &Deadline) -> bool {
-    deadline
-        .get()
-        .is_some_and(|(start, duration)| start.elapsed() >= duration)
+type Deadline = Rc<Cell<Option<InterruptBudget>>>;
+
+fn deadline_exceeded_message(
+    deadline: &Deadline,
+    slice_tripped: &Rc<Cell<bool>>,
+) -> Option<&'static str> {
+    if deadline.get().is_some_and(|b| Instant::now() >= b.cell_end) {
+        Some("Cell deadline exceeded.")
+    } else if slice_tripped.get() {
+        Some("Synchronous CPU slice exceeded.")
+    } else {
+        None
+    }
 }
 
 /// Owns one runtime and context. Construct and use it on the same thread.
@@ -96,6 +196,7 @@ pub struct ScreenCell {
     context: Context,
     runtime: Runtime,
     deadline: Deadline,
+    slice_tripped: Rc<Cell<bool>>,
     capture: Rc<RefCell<Capture>>,
     needs_reset: bool,
     promises: Rc<RefCell<Vec<Persistent<Value<'static>>>>>,
@@ -122,11 +223,27 @@ impl ScreenCell {
             }
         })));
         let deadline: Deadline = Rc::new(Cell::new(None));
+        let slice_tripped = Rc::new(Cell::new(false));
         let interrupt_deadline = Rc::clone(&deadline);
-        runtime.set_interrupt_handler(Some(Box::new(move || expired(&interrupt_deadline))));
+        let interrupt_slice_tripped = Rc::clone(&slice_tripped);
+        runtime.set_interrupt_handler(Some(Box::new(move || {
+            let Some(budget) = interrupt_deadline.get() else {
+                return false;
+            };
+            let now = Instant::now();
+            if now >= budget.cell_end {
+                return true;
+            }
+            if budget.slice_end.is_expired(now) {
+                interrupt_slice_tripped.set(true);
+                return true;
+            }
+            false
+        })));
         let context = Context::full(&runtime)?;
         let capture = Rc::new(RefCell::new(Capture::default()));
         context.with(|ctx| {
+            strip_dangerous_globals(&ctx)?;
             let capture = Rc::clone(&capture);
             let log = Function::new(ctx.clone(), move |line: rquickjs::String<'_>| {
                 let text = line.to_cstring()?;
@@ -160,6 +277,7 @@ impl ScreenCell {
             context,
             runtime,
             deadline,
+            slice_tripped,
             capture,
             needs_reset: false,
             promises,
@@ -200,8 +318,15 @@ impl ScreenCell {
         }
         self.promises.borrow_mut().clear();
         self.promise_overflow.set(false);
+        self.slice_tripped.set(false);
         *self.capture.borrow_mut() = Capture::default();
-        self.deadline.set(Some((Instant::now(), timeout)));
+        let now = Instant::now();
+        let cell_end = now + timeout;
+        let slice_end = SyncSliceDeadline::arm(SYNC_CPU_SLICE, cell_end);
+        self.deadline.set(Some(InterruptBudget {
+            cell_end,
+            slice_end,
+        }));
         let mut pending = false;
         let mut result = self.context.with(|ctx| {
             let run = || -> rquickjs::Result<Value<'_>> {
@@ -224,7 +349,7 @@ impl ScreenCell {
             };
             match run() {
                 Ok(value) => {
-                    let result = serialize(&ctx, value, &self.deadline);
+                    let result = serialize(&ctx, value, &self.deadline, &self.slice_tripped);
                     if result.status == Status::Completed || result.status == Status::OutputLimit {
                         // `toJSON` can queue work too; do not let it leak into the next cell.
                         if let Err(job) = ctx.drain_jobs() {
@@ -232,7 +357,12 @@ impl ScreenCell {
                                 Ok(value) => ctx.throw(value),
                                 Err(error) => error,
                             };
-                            return evaluation_error(&ctx, error, &self.deadline);
+                            return evaluation_error(
+                                &ctx,
+                                error,
+                                &self.deadline,
+                                &self.slice_tripped,
+                            );
                         }
                     }
                     result
@@ -245,13 +375,16 @@ impl ScreenCell {
                         "Promise did not settle; reset is required.",
                     )
                 }
-                Err(error) => evaluation_error(&ctx, error, &self.deadline),
+                Err(error) => evaluation_error(&ctx, error, &self.deadline, &self.slice_tripped),
             }
         });
-        if expired(&self.deadline) && result.status != Status::Deadline {
-            result = Evaluation::failure(Status::Deadline, "Error", "Cell deadline exceeded.");
+        if let Some(message) = deadline_exceeded_message(&self.deadline, &self.slice_tripped)
+            && result.status != Status::Deadline
+        {
+            result = Evaluation::failure(Status::Deadline, "Error", message);
         }
         self.deadline.set(None);
+        self.slice_tripped.set(false);
         let promises = std::mem::take(&mut *self.promises.borrow_mut());
         let suspended = self.context.with(|ctx| {
             // eval_promise creates the first promise for the script itself. If evaluation
@@ -293,15 +426,20 @@ impl ScreenCell {
     }
 }
 
-fn serialize<'js>(ctx: &Ctx<'js>, value: Value<'js>, deadline: &Deadline) -> Evaluation {
+fn serialize<'js>(
+    ctx: &Ctx<'js>,
+    value: Value<'js>,
+    deadline: &Deadline,
+    slice_tripped: &Rc<Cell<bool>>,
+) -> Evaluation {
     let json = match ctx.json_stringify(value) {
         Ok(Some(json)) => json,
         Ok(None) => return Evaluation::empty(Status::Completed),
-        Err(error) => return evaluation_error(ctx, error, deadline),
+        Err(error) => return evaluation_error(ctx, error, deadline, slice_tripped),
     };
     let text = match json.to_cstring() {
         Ok(text) => text,
-        Err(error) => return evaluation_error(ctx, error, deadline),
+        Err(error) => return evaluation_error(ctx, error, deadline, slice_tripped),
     };
     if text.as_bytes().len() > RETURN_BYTES {
         let mut result = Evaluation::empty(Status::OutputLimit);
@@ -347,14 +485,19 @@ fn property_string(value: &Value<'_>, key: &str, limit: usize) -> Option<String>
 
 // v1 bounds guest errors and distinguishes deadline and allocation failure at
 // ScreenRunChild.ts:158-160,580-601 @ 916b5ccc1b2. Stack exhaustion is also a resource limit.
-fn evaluation_error(ctx: &Ctx<'_>, error: JsError, deadline: &Deadline) -> Evaluation {
+fn evaluation_error(
+    ctx: &Ctx<'_>,
+    error: JsError,
+    deadline: &Deadline,
+    slice_tripped: &Rc<Cell<bool>>,
+) -> Evaluation {
     let thrown = if matches!(error, JsError::Exception) {
         Some(ctx.catch())
     } else {
         None
     };
-    if expired(deadline) {
-        return Evaluation::failure(Status::Deadline, "Error", "Cell deadline exceeded.");
+    if let Some(message) = deadline_exceeded_message(deadline, slice_tripped) {
+        return Evaluation::failure(Status::Deadline, "Error", message);
     }
     if matches!(error, JsError::Allocation) {
         return Evaluation::failure(
@@ -367,11 +510,14 @@ fn evaluation_error(ctx: &Ctx<'_>, error: JsError, deadline: &Deadline) -> Evalu
         return Evaluation::failure(Status::Failed, "Error", &error.to_string());
     };
     let name = property_string(&thrown, "name", ERROR_NAME_BYTES).unwrap_or_else(|| "Error".into());
+    if let Some(message) = deadline_exceeded_message(deadline, slice_tripped) {
+        return Evaluation::failure(Status::Deadline, "Error", message);
+    }
     let message = property_string(&thrown, "message", ERROR_MESSAGE_BYTES)
         .or_else(|| bounded_string(&thrown, ERROR_MESSAGE_BYTES))
         .unwrap_or_else(|| "Guest threw a non-string value.".into());
-    if expired(deadline) {
-        return Evaluation::failure(Status::Deadline, "Error", "Cell deadline exceeded.");
+    if let Some(message) = deadline_exceeded_message(deadline, slice_tripped) {
+        return Evaluation::failure(Status::Deadline, "Error", message);
     }
     let status = if (name == "InternalError"
         && (message.contains("out of memory") || message.contains("stack overflow")))

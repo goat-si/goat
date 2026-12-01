@@ -1,4 +1,5 @@
 use crate::isolation;
+use goat2_screen_cell::{STACK_BYTES, SYNC_CPU_SLICE, SyncSliceDeadline, strip_dangerous_globals};
 use rquickjs::{
     Array, Context, Ctx, Exception, Function, Persistent, Runtime, Value,
     promise::{PromiseHookType, PromiseState},
@@ -212,7 +213,7 @@ impl Limits {
         let mut out = Self {
             source: 65536,
             heap: 16 * 1024 * 1024,
-            stack: 1024 * 1024,
+            stack: STACK_BYTES,
             calls: 16,
             pending: 4,
             args: 65536,
@@ -406,6 +407,8 @@ struct Engine {
     scope: Option<Persistent<rquickjs::Object<'static>>>,
     bridge: Rc<RefCell<Bridge>>,
     deadline: Rc<Cell<Option<Instant>>>,
+    slice_deadline: Rc<Cell<Option<SyncSliceDeadline>>>,
+    slice_tripped: Rc<Cell<bool>>,
     tracked: Rc<RefCell<Vec<Persistent<Value<'static>>>>>,
     overflow: Rc<Cell<bool>>,
     poisoned: bool,
@@ -430,14 +433,35 @@ impl Drop for Engine {
     }
 }
 impl Engine {
+    fn arm_sync_slice(&self, cell_end: Instant) {
+        self.slice_deadline
+            .set(Some(SyncSliceDeadline::arm(SYNC_CPU_SLICE, cell_end)));
+    }
+
+    fn disarm_sync_slice(&self) {
+        self.slice_deadline.set(None);
+    }
+
     fn new(next_id: u64) -> rquickjs::Result<Self> {
         let rt = Runtime::new()?;
         rt.set_memory_limit(16 * 1024 * 1024);
-        rt.set_max_stack_size(1024 * 1024);
+        rt.set_max_stack_size(STACK_BYTES);
         let deadline = Rc::new(Cell::new(None::<Instant>));
+        let slice_deadline = Rc::new(Cell::new(None::<SyncSliceDeadline>));
+        let slice_tripped = Rc::new(Cell::new(false));
         let d = deadline.clone();
+        let sd = slice_deadline.clone();
+        let st = slice_tripped.clone();
         rt.set_interrupt_handler(Some(Box::new(move || {
-            d.get().is_some_and(|t| Instant::now() >= t)
+            let now = Instant::now();
+            if d.get().is_some_and(|t| now >= t) {
+                return true;
+            }
+            if sd.get().is_some_and(|slice| slice.is_expired(now)) {
+                st.set(true);
+                return true;
+            }
+            false
         })));
         let tracked = Rc::new(RefCell::new(Vec::new()));
         let tr = tracked.clone();
@@ -457,6 +481,7 @@ impl Engine {
         let trusted = Context::full(&rt)?;
         let (guest_object, guest_array, guest_state, guest_promise, guest_error) =
             ctx.with(|ctx| -> rquickjs::Result<_> {
+                strip_dangerous_globals(&ctx)?;
                 let object: rquickjs::Object = ctx.globals().get("Object")?;
                 let array: rquickjs::Object = ctx.globals().get("Array")?;
                 let object: Value = object.get("prototype")?;
@@ -495,6 +520,7 @@ impl Engine {
             console_truncated: false,
         }));
         let (dispatch, receipt, screen, console, scope) = trusted.with(|ctx| -> rquickjs::Result<_> {
+            strip_dangerous_globals(&ctx)?;
             let b=bridge.clone();
             let host=Function::new(ctx.clone(), move |ctx: Ctx<'_>, method:String, args:Option<String>, binding:Option<u64>| {
                 let args=args.unwrap_or_else(||"null".into());
@@ -556,6 +582,8 @@ impl Engine {
             rt,
             bridge,
             deadline,
+            slice_deadline,
+            slice_tripped,
             tracked,
             overflow,
             dispatch: Some(dispatch),
@@ -576,32 +604,66 @@ fn failure(cell: &str, status: &str, message: &str) -> Json {
     json!({"t":"result","cellId":cell,"status":status,"error":{"name":"Error","message":message},"unawaitedCallIds":[],"console":[],"consoleTruncated":false,"valueTruncated":false})
 }
 
+fn deadline_message(end: Instant, slice_tripped: &Cell<bool>) -> Option<&'static str> {
+    if expired(end) {
+        Some("Cell deadline exceeded.")
+    } else if slice_tripped.get() {
+        Some("Synchronous CPU slice exceeded.")
+    } else {
+        None
+    }
+}
+
+fn read_property_string(ctx: &Ctx<'_>, object: &rquickjs::Object<'_>, key: &str) -> Option<String> {
+    match object.get::<_, String>(key) {
+        Ok(value) => Some(value),
+        Err(error) => {
+            if matches!(error, rquickjs::Error::Exception) {
+                let _ = ctx.catch();
+            }
+            None
+        }
+    }
+}
+
 fn js_error(
     ctx: &Ctx<'_>,
     err: rquickjs::Error,
-    expired: bool,
+    end: Instant,
+    slice_tripped: &Cell<bool>,
     receipt: &Persistent<Function<'static>>,
 ) -> (&'static str, String, Option<(Json, bool)>) {
+    let thrown = if matches!(err, rquickjs::Error::Exception) {
+        Some(ctx.catch())
+    } else {
+        None
+    };
+    if let Some(message) = deadline_message(end, slice_tripped) {
+        return ("deadline", message.into(), None);
+    }
     if matches!(err, rquickjs::Error::Allocation) {
         return (
-            if expired {
-                "deadline"
-            } else {
-                "resource_exhausted"
-            },
+            "resource_exhausted",
             "QuickJS allocation failed.".into(),
             None,
         );
     }
     let mut name = String::new();
     let mut candidate = None;
-    let message = if matches!(err, rquickjs::Error::Exception) {
-        let v = ctx.catch();
+    let message = if let Some(v) = thrown {
         candidate = receipt
             .clone()
             .restore(ctx)
             .ok()
-            .and_then(|get| get.call::<_, Option<String>>((v.clone(),)).ok().flatten())
+            .and_then(|get| match get.call::<_, Option<String>>((v.clone(),)) {
+                Ok(found) => found,
+                Err(error) => {
+                    if matches!(error, rquickjs::Error::Exception) {
+                        let _ = ctx.catch();
+                    }
+                    None
+                }
+            })
             .filter(|s| s.len() <= 65536)
             .and_then(|s| {
                 let (partial, data) = s
@@ -611,20 +673,27 @@ fn js_error(
                     .ok()
                     .map(|value| (value, partial))
             });
+        if let Some(message) = deadline_message(end, slice_tripped) {
+            return ("deadline", message.into(), None);
+        }
         name = v
             .as_object()
-            .and_then(|o| o.get::<_, String>("name").ok())
+            .and_then(|o| read_property_string(ctx, o, "name"))
             .unwrap_or_default();
+        if let Some(message) = deadline_message(end, slice_tripped) {
+            return ("deadline", message.into(), None);
+        }
         v.as_object()
-            .and_then(|o| o.get::<_, String>("message").ok())
+            .and_then(|o| read_property_string(ctx, o, "message"))
             .or_else(|| v.as_string().and_then(|s| s.to_string().ok()))
             .unwrap_or_else(|| "Guest exception".into())
     } else {
         err.to_string()
     };
-    let status = if expired {
-        "deadline"
-    } else if (name == "InternalError"
+    if let Some(message) = deadline_message(end, slice_tripped) {
+        return ("deadline", message.into(), None);
+    }
+    let status = if (name == "InternalError"
         && (message.contains("out of memory") || message.contains("stack overflow")))
         || (name == "RangeError" && message == "Maximum call stack size exceeded")
     {
@@ -804,6 +873,8 @@ fn evaluate(
     engine.rt.set_memory_limit(limits.heap);
     engine.rt.set_max_stack_size(limits.stack);
     engine.deadline.set(Some(end));
+    engine.slice_tripped.set(false);
+    engine.arm_sync_slice(end);
     OUTPUT_DEADLINE.with(|deadline| deadline.set(Some(end)));
     engine.tracked.borrow_mut().clear();
     engine.overflow.set(false);
@@ -832,8 +903,17 @@ fn evaluate(
     // ScreenRunChild.ts startCell @ 916b5ccc1b2): return gives the cell's value, await works, and
     // the cell's top-level declarations are kept for later cells (keptCell + __screenKeep).
     let Some(cell) = cell_sources(engine, source, id) else {
+        let exceeded = deadline_message(end, &engine.slice_tripped);
+        engine.deadline.set(None);
+        engine.disarm_sync_slice();
+        engine.slice_tripped.set(false);
+        OUTPUT_DEADLINE.with(|deadline| deadline.set(None));
+        if let Some(message) = exceeded {
+            return failure(id, "deadline", message);
+        }
         return failure(id, "failed", "The cell could not be prepared.");
     };
+    engine.arm_sync_slice(end);
     let mut thrown_receipt = None;
     let mut result = engine.ctx.as_ref().unwrap().with(|ctx| {
         let mut work = || -> rquickjs::Result<Option<Json>> {
@@ -849,7 +929,12 @@ fn evaluate(
                     // deadline or a reset keeps nothing.
                     let value = match settled {
                         Ok(value) => value,
-                        Err(error) => return save_after(&ctx, saver.take(), Err(error)),
+                        Err(error) => {
+                            if deadline_message(end, &engine.slice_tripped).is_some() {
+                                return Err(error);
+                            }
+                            return save_after(&ctx, saver.take(), Err(error));
+                        }
                     };
                     if let Some(p) = value.as_promise() {
                         promise = p.clone();
@@ -869,7 +954,12 @@ fn evaluate(
                         })?;
                         output.to_string().map(Some)
                     })();
-                    let Some(text) = save_after(&ctx, saver.take(), dumped)? else {
+                    let Some(text) = (if deadline_message(end, &engine.slice_tripped).is_some() {
+                        dumped
+                    } else {
+                        save_after(&ctx, saver.take(), dumped)
+                    })?
+                    else {
                         return Ok(None);
                     };
                     if text.len() > limits.output {
@@ -889,10 +979,10 @@ fn evaluate(
                 if engine.bridge.borrow().pending.is_empty() {
                     return Err(rquickjs::Error::WouldBlock);
                 }
-                let Some(reply) = input
-                    .read(Some(end))
-                    .map_err(|_| rquickjs::Error::Unknown)?
-                else {
+                engine.disarm_sync_slice();
+                let reply_read = input.read(Some(end));
+                engine.arm_sync_slice(end);
+                let Some(reply) = reply_read.map_err(|_| rquickjs::Error::Unknown)? else {
                     return Err(rquickjs::Error::WouldBlock);
                 };
                 if reply["t"] != "reply" {
@@ -1008,8 +1098,13 @@ fn evaluate(
                     result["valueTruncated"] = json!(true);
                     result
                 } else {
-                    let (status, message, candidate) =
-                        js_error(&ctx, error, expired(end), engine.receipt.as_ref().unwrap());
+                    let (status, message, candidate) = js_error(
+                        &ctx,
+                        error,
+                        end,
+                        &engine.slice_tripped,
+                        engine.receipt.as_ref().unwrap(),
+                    );
                     thrown_receipt = candidate;
                     failure(id, status, &message)
                 }
@@ -1027,10 +1122,12 @@ fn evaluate(
                     .unwrap_or(true)
             })
     });
-    if expired(end) {
-        result = failure(id, "deadline", "Cell deadline exceeded.");
+    if let Some(message) = deadline_message(end, &engine.slice_tripped) {
+        result = failure(id, "deadline", message);
     }
     engine.deadline.set(None);
+    engine.disarm_sync_slice();
+    engine.slice_tripped.set(false);
     OUTPUT_DEADLINE.with(|deadline| deadline.set(None));
     let mut b = engine.bridge.borrow_mut();
     let unawaited: Vec<u64> = b.pending.keys().copied().collect();
@@ -1178,6 +1275,135 @@ pub fn run() -> io::Result<()> {
         OUTPUT_DEADLINE.with(|deadline| deadline.set(None));
         sent?;
     }
+}
+
+/// Runs built-in sandbox hardening checks (256 KiB stack overflow rejection, 60ms synchronous CPU
+/// slice interrupt, and absence of `WebAssembly`/`Atomics`/`SharedArrayBuffer` across both realms).
+pub fn selftest() -> io::Result<()> {
+    let mut engine = Engine::new(0).map_err(io::Error::other)?;
+    let mut input = Input { bytes: Vec::new() };
+    let limits = Limits::parse(&json!({})).map_err(io::Error::other)?;
+    if limits.stack != STACK_BYTES {
+        return Err(io::Error::other(format!(
+            "selftest: expected default stack cap {STACK_BYTES}, got {}",
+            limits.stack
+        )));
+    }
+    if Limits::parse(&json!({"stackBytes": STACK_BYTES + 1})).is_ok() {
+        return Err(io::Error::other(
+            "selftest: stackBytes limit above 256 KiB was not rejected",
+        ));
+    }
+
+    // 1. Stack overflow rejection and post-overflow recovery.
+    let overflow_frame = json!({
+        "cellId": "selftest-stack",
+        "code": "function recurse() { return recurse(); } return recurse()",
+        "deadlineMs": now_ms().saturating_add(5_000),
+    });
+    let overflow = evaluate(
+        &mut engine,
+        &mut input,
+        &overflow_frame,
+        limits.clone(),
+        Instant::now() + Duration::from_secs(5),
+    );
+    if overflow["status"] != "resource_exhausted" {
+        return Err(io::Error::other(format!(
+            "selftest: stack overflow was not rejected as resource_exhausted: {overflow}"
+        )));
+    }
+    let recovery_frame = json!({
+        "cellId": "selftest-stack-recovery",
+        "code": "return 1 + 1",
+        "deadlineMs": now_ms().saturating_add(5_000),
+    });
+    let recovery = evaluate(
+        &mut engine,
+        &mut input,
+        &recovery_frame,
+        limits.clone(),
+        Instant::now() + Duration::from_secs(5),
+    );
+    if recovery["status"] != "completed" || recovery["value"] != 2 {
+        return Err(io::Error::other(format!(
+            "selftest: runtime did not recover after stack overflow: {recovery}"
+        )));
+    }
+
+    // 2. Infinite-loop 60ms synchronous CPU slice interrupt (including uncatchable try/catch).
+    for (id, code) in [
+        ("selftest-loop", "while (true) {}"),
+        (
+            "selftest-loop-uncatchable",
+            "try { while (true) {} } catch (_) { return 'escaped'; }",
+        ),
+    ] {
+        let start = Instant::now();
+        let frame = json!({
+            "cellId": id,
+            "code": code,
+            "deadlineMs": now_ms().saturating_add(5_000),
+        });
+        let out = evaluate(
+            &mut engine,
+            &mut input,
+            &frame,
+            limits.clone(),
+            Instant::now() + Duration::from_secs(5),
+        );
+        let elapsed = start.elapsed();
+        if out["status"] != "deadline" || elapsed >= Duration::from_secs(2) {
+            return Err(io::Error::other(format!(
+                "selftest: {id} did not abort via 60ms CPU slice (elapsed {elapsed:?}): {out}"
+            )));
+        }
+    }
+
+    // 3. Absence of WebAssembly, Atomics, and SharedArrayBuffer in both guest and trusted realms.
+    let globals_frame = json!({
+        "cellId": "selftest-globals",
+        "code": r#"
+            const names = ['WebAssembly', 'Atomics', 'SharedArrayBuffer'];
+            const check = (g) => names.every((name) =>
+                !(name in g)
+                && typeof g[name] === 'undefined'
+                && !Object.getOwnPropertyNames(g).includes(name)
+                && Object.getOwnPropertyDescriptor(g, name) === undefined
+            );
+            const trustedGlobal = await screen.tab.constructor('return globalThis')();
+            return { guest: check(globalThis), trusted: check(trustedGlobal) };
+        "#,
+        "deadlineMs": now_ms().saturating_add(5_000),
+    });
+    let globals = evaluate(
+        &mut engine,
+        &mut input,
+        &globals_frame,
+        limits,
+        Instant::now() + Duration::from_secs(5),
+    );
+    if globals["status"] != "completed"
+        || globals["value"] != json!({"guest": true, "trusted": true})
+    {
+        return Err(io::Error::other(format!(
+            "selftest: dangerous globals remained accessible: {globals}"
+        )));
+    }
+
+    let report = json!({
+        "t": "selftest",
+        "ok": true,
+        "stackBytes": STACK_BYTES,
+        "syncCpuSliceMs": SYNC_CPU_SLICE.as_millis() as u64,
+        "checks": {
+            "stackOverflow": "pass",
+            "cpuSliceInterrupt": "pass",
+            "dangerousGlobalsRemoved": "pass",
+        }
+    });
+    println!("{report}");
+    Ok(())
 }
 
 #[cfg(test)]

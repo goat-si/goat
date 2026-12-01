@@ -26,9 +26,14 @@ console release, busy-page probe, DevTools hand-off) and the guest context menu.
    web half never names a preload.
 4. **No picture-in-picture** (PRD decision 2026-11-29: no mini popup). `pictureInPicture` in the tab state is always
    `false`.
-5. **No agent-driven guests yet.** v1's server relay (`DesktopBrowserHost`, `serverTab`) is not in GOAT 2, so a new-tab
-   link opens in the background only when the page asked for a background tab (v1 also did so when the agent's
-   input led to the link).
+5. **Agent-driven guests use the desktop automation port rather than v1's `DesktopBrowserHost` / `serverTab`, and
+   `window.open` new-tab links still open in the background only when the page asked for a background tab.** Agent
+   tabs are driven through the host-to-desktop tab relay (`apps/desktop/src/screen/ScreenRelay.ts`,
+   `crates/goat2-host/src/screen/relay.rs`) and `Manager.ts`'s `createAutomationPorts`
+   (`apps/desktop/src/preview/automation/AutomationPorts.ts`; see "Agent page reads" and "Agent tabs" below), without
+   v1's `serverTab` flag on `PreviewTabState`. `TabLife.ts`'s `setWindowOpenHandler` still sets `background` solely from
+   `details.disposition === "background-tab"` (v1 also opened a new-tab link in the background when agent input led to
+   the link).
 6. **Later slices** (not missing behaviour of slice 1, listed so the gap is visible): find in page, color-scheme
    switching after creation, `setShown`, element picking and annotation, passkeys,
    cookie import, clearing cookies/cache, downloads, certificate approvals, the client-hint / Teams User-Agent request
