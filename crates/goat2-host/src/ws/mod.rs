@@ -2482,17 +2482,24 @@ fn native_agents_at(
         from: fold.native_agents_from,
     }
 }
-/// How far back [turn_checkpoint] reads: a turn longer than this (items, inputs and requests, not
-/// text deltas) opens at its run-end checkpoint as before. Far above a cursor replay's bound
-/// ([limits::REPLAY_MAX_EVENTS]), since a fresh replay already sends a running turn whole.
-const TURN_SCAN_MAX_LINES: usize = 8192;
+/// How far back [turn_checkpoint] reads, in log seqs (unknown event types count too): a latest
+/// turn longer than this (items, inputs and requests, not text deltas) opens at its run-end
+/// checkpoint as before. Far above a cursor replay's bound ([limits::REPLAY_MAX_EVENTS]), since a
+/// fresh replay already sends a running turn whole.
+const TURN_SCAN_MAX_LINES: u64 = 8192;
+/// Turns a fresh replay opens with, and the encoded size the turns before the latest may add
+/// (v1 apps/server/src/orchestration-v2/threadHistoryPaging.ts:16-21 @ 916b5ccc1b2: 10 user turns,
+/// 1 MiB; the latest turn is always whole, as a running one is).
+const FRESH_TURNS: usize = 10;
+const FRESH_MAX_BYTES: usize = limits::REPLAY_MAX_BYTES;
 
-/// Where a fresh replay starts so the latest turn is whole (G28): the newest checkpoint older than
-/// the latest `run.started` and every `input.accepted` that run took. `Some(Some(seq))` is that
-/// checkpoint, `Some(None)` the start of the log (no such checkpoint), and `None` when the
-/// answer lies more than [TURN_SCAN_MAX_LINES] lines back (the caller keeps the latest
-/// checkpoint). A thread that never ran starts at the log's start, which holds its waiting
-/// inputs. Reads backwards a page at a time from the head.
+/// Where a fresh replay starts so it opens with the latest turns whole (G28): the newest
+/// checkpoint older than the last [FRESH_TURNS] `run.started` lines and every `input.accepted`
+/// those runs took, taking older turns only while the lines from there to the head stay within
+/// [FRESH_MAX_BYTES]. `Some(Some(seq))` is that checkpoint, `Some(None)` the start of the log,
+/// and `None` when even the latest turn's start lies more than [TURN_SCAN_MAX_LINES] seqs back
+/// (the caller keeps the latest checkpoint). A thread that never ran starts at the log's start,
+/// which holds its waiting inputs. Reads backwards a page at a time from the head.
 fn turn_checkpoint(
     store: &dyn ThreadStore,
     id: &ThreadId,
@@ -2502,33 +2509,51 @@ fn turn_checkpoint(
         return Err(StoreError::ThreadMissing(id.to_string()));
     };
     let mut before = head.saturating_add(1);
-    let mut scanned = 0usize;
-    // The latest run's inputs not yet met; None until its run.started is met.
-    let mut waiting: Option<HashSet<goat2_contracts::InputId>> = None;
+    let mut bytes = 0usize;
+    let mut runs = 0usize;
+    // Inputs of the runs met so far whose input.accepted is not met yet.
+    let mut waiting: HashSet<goat2_contracts::InputId> = HashSet::new();
+    // The newest start found that holds every met run whole.
+    let mut best: Option<u64> = None;
     loop {
         let (lines, more, first) = store.read_page_cursor(id, before, TURN_PAGE)?;
         for line in lines.iter().rev() {
-            match (&mut waiting, &line.event) {
-                (None, goat2_contracts::LogEvent::RunStarted(started)) => {
-                    waiting = Some(started.input_ids.iter().cloned().collect());
+            if best.is_some() {
+                bytes += serde_json::to_vec(line).map_or(0, |v| v.len() + 1);
+                if bytes > FRESH_MAX_BYTES {
+                    return Ok(Some(best));
                 }
-                (Some(left), goat2_contracts::LogEvent::InputAccepted(accepted)) => {
-                    left.remove(&accepted.input_id);
+            }
+            match &line.event {
+                goat2_contracts::LogEvent::RunStarted(started) => {
+                    runs += 1;
+                    waiting.extend(started.input_ids.iter().cloned());
                 }
-                (Some(left), goat2_contracts::LogEvent::Checkpoint(_)) if left.is_empty() => {
-                    return Ok(Some(Some(line.seq)));
+                goat2_contracts::LogEvent::InputAccepted(accepted) => {
+                    waiting.remove(&accepted.input_id);
+                }
+                goat2_contracts::LogEvent::Checkpoint(_) if runs > 0 && waiting.is_empty() => {
+                    if best.is_none() {
+                        // The lines from here to the head count against the budget for the
+                        // turns before (the latest turn itself is always sent whole).
+                        bytes = 0;
+                    }
+                    best = Some(line.seq);
+                    if runs >= FRESH_TURNS {
+                        return Ok(Some(best));
+                    }
                 }
                 _ => {}
             }
         }
-        scanned += lines.len();
         match first {
             Some(first) if more && first < before => {
-                if scanned > TURN_SCAN_MAX_LINES {
+                if best.is_none() && head.saturating_sub(first) > TURN_SCAN_MAX_LINES {
                     return Ok(None);
                 }
                 before = first;
             }
+            // The start of the log; the whole log is within budget (or holds the latest turn).
             _ => return Ok(Some(None)),
         }
     }
@@ -4549,12 +4574,12 @@ mod tests {
         );
     }
 
-    /// G28: reopening a finished thread shows its latest turn. The run-end checkpoint and late
+    /// G28: reopening a finished thread shows its latest turns. The run-end checkpoint and late
     /// items after it are not enough: the fresh replay starts at the checkpoint before the latest
-    /// turn's first input, also when that input was queued during the run before
-    /// (v1 TimelineHistoryControl.tsx:4-20 @ 916b5ccc1b2: the latest turns open visible).
+    /// ten turns' inputs (queued ones too), taking turns before the latest only within 1 MiB
+    /// (v1 TimelineHistoryControl.tsx:4-20, threadHistoryPaging.ts:16-21 @ 916b5ccc1b2).
     #[tokio::test]
-    async fn a_reopened_finished_thread_replays_its_latest_turn() {
+    async fn a_reopened_finished_thread_replays_its_latest_turns() {
         let (_dir, host, url) = setup().await;
         let ev = |v: serde_json::Value| serde_json::from_value::<LogEvent>(v).unwrap();
         let input = |id: &str| {
@@ -4617,88 +4642,126 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
-        // Two finished turns, then late items of the second after its checkpoint.
+        let turn = |thread: &ThreadId, n: usize, items: Vec<LogEvent>| {
+            let (i, r) = (format!("i{n}"), format!("r{n}"));
+            let mut events = vec![input(&i), started(&r, &[i.as_str()])];
+            events.extend(items);
+            events.push(finished(&r));
+            host.store.append(thread, events).unwrap();
+        };
+        let first_input = |shown: &[String]| {
+            shown
+                .iter()
+                .find(|k| k.starts_with("input.accepted:"))
+                .cloned()
+                .unwrap_or_default()
+        };
+        // Short history: two turns open whole, from the log's start.
         let simple = ThreadId::from("t");
+        for n in 1..=2 {
+            turn(&simple, n, vec![item(&format!("r{n}"), &format!("a{n}"))]);
+        }
+        let shown = kinds(&fresh("t").await);
+        assert_eq!(
+            shown.first().map(String::as_str),
+            Some("thread.created"),
+            "{shown:?}"
+        );
+        assert_eq!(first_input(&shown), "input.accepted:i1");
+        // Eleven turns and late items of the last after its checkpoint: the replay opens with
+        // the latest ten (v1's 10 turns), from the checkpoint before the second, then the late
+        // items.
+        let long = ThreadId::from("l");
+        host.store.create(&long, created()).unwrap();
+        for n in 1..=11 {
+            turn(&long, n, vec![item(&format!("r{n}"), &format!("a{n}"))]);
+        }
+        host.store
+            .append(&long, vec![item("r11", "late-1"), item("r11", "late-2")])
+            .unwrap();
+        let shown = kinds(&fresh("l").await);
+        assert_eq!(
+            shown[..3].to_vec(),
+            vec!["checkpoint", "input.accepted:i2", "run.started:r2"],
+            "{shown:?}"
+        );
+        assert!(
+            !shown.contains(&"input.accepted:i1".to_owned()),
+            "{shown:?}"
+        );
+        assert_eq!(
+            shown[shown.len() - 3..].to_vec(),
+            vec!["checkpoint", "item.completed:r11", "item.completed:r11"],
+            "the late items after the last checkpoint"
+        );
+        // The oldest of the ten took an input queued during the run before it: the replay
+        // reaches back to the checkpoint before that input, so its question shows.
+        let queued = ThreadId::from("q");
+        host.store.create(&queued, created()).unwrap();
+        turn(&queued, 0, vec![]);
         host.store
             .append(
-                &simple,
+                &queued,
                 vec![
                     input("i1"),
                     started("r1", &["i1"]),
-                    item("r1", "a1"),
+                    input("i2"),
                     finished("r1"),
                 ],
             )
             .unwrap();
         host.store
-            .append(
-                &simple,
-                vec![
-                    input("i2"),
-                    started("r2", &["i2"]),
-                    item("r2", "a2"),
-                    finished("r2"),
-                ],
-            )
+            .append(&queued, vec![started("r2", &["i2"]), finished("r2")])
             .unwrap();
-        host.store
-            .append(&simple, vec![item("r2", "late-1"), item("r2", "late-2")])
-            .unwrap();
-        let lines = fresh("t").await;
+        for n in 3..=11 {
+            turn(&queued, n, vec![]);
+        }
+        let shown = kinds(&fresh("q").await);
         assert_eq!(
-            kinds(&lines),
-            vec![
-                "checkpoint",
-                "input.accepted:i2",
-                "run.started:r2",
-                "item.completed:r2",
-                "run.finished:r2",
-                "checkpoint",
-                "item.completed:r2",
-                "item.completed:r2",
-            ],
-            "the latest turn from the checkpoint before it, then the late items"
-        );
-        // The second turn's input was queued during the first run: the replay reaches back to
-        // the checkpoint before it, so the question shows.
-        let queued = ThreadId::from("q");
-        host.store.create(&queued, created()).unwrap();
-        host.store
-            .append(
-                &queued,
-                vec![input("j0"), started("s0", &["j0"]), finished("s0")],
-            )
-            .unwrap();
-        host.store
-            .append(
-                &queued,
-                vec![
-                    input("j1"),
-                    started("s1", &["j1"]),
-                    input("j2"),
-                    finished("s1"),
-                ],
-            )
-            .unwrap();
-        host.store
-            .append(
-                &queued,
-                vec![started("s2", &["j2"]), item("s2", "b2"), finished("s2")],
-            )
-            .unwrap();
-        host.store
-            .append(&queued, vec![item("s2", "late-b")])
-            .unwrap();
-        let lines = fresh("q").await;
-        let shown = kinds(&lines);
-        assert_eq!(shown.first().map(String::as_str), Some("checkpoint"));
-        assert!(shown.contains(&"input.accepted:j2".to_owned()), "{shown:?}");
-        assert!(
-            !shown.contains(&"input.accepted:j0".to_owned()),
+            shown.first().map(String::as_str),
+            Some("checkpoint"),
             "{shown:?}"
         );
-        assert_eq!(shown.last().map(String::as_str), Some("item.completed:s2"));
+        assert_eq!(first_input(&shown), "input.accepted:i1");
+        assert!(shown.contains(&"input.accepted:i2".to_owned()), "{shown:?}");
+        assert!(
+            !shown.contains(&"input.accepted:i0".to_owned()),
+            "{shown:?}"
+        );
+        // Older turns only while they fit 1 MiB (v1 threadHistoryPaging.ts:21): two turns of
+        // ~600 KB each before a small latest one open with the latest and one of them.
+        let big = ThreadId::from("b");
+        host.store.create(&big, created()).unwrap();
+        let heavy = |run: &str| {
+            (0..15)
+                .map(|k| {
+                    ev(json!({"type": "item.completed", "runId": run, "item": {
+                        "id": format!("{run}-{k}"), "threadId": "b", "runId": run,
+                        "providerThreadId": null, "providerTurnId": "turn-1",
+                        "nativeItemRef": null, "parentItemId": null, "ordinal": k,
+                        "status": "completed", "title": null, "startedAt": null,
+                        "completedAt": "2026-11-30T00:00:00Z",
+                        "updatedAt": "2026-11-30T00:00:00Z",
+                        "type": "subagent", "subagentId": format!("{run}-{k}"),
+                        "origin": "provider_native", "driver": "codex",
+                        "providerInstanceId": "codex", "childThreadId": null,
+                        "prompt": "w".repeat(40 * 1024), "result": null,
+                    }, "engineLocator": {"turnId": "turn-1", "itemId": format!("{run}-{k}")}}))
+                })
+                .collect::<Vec<_>>()
+        };
+        turn(&big, 1, heavy("r1"));
+        turn(&big, 2, heavy("r2"));
+        turn(&big, 3, vec![]);
+        let shown = kinds(&fresh("b").await);
+        assert_eq!(
+            shown.first().map(String::as_str),
+            Some("checkpoint"),
+            "{shown:?}"
+        );
+        assert_eq!(first_input(&shown), "input.accepted:i2");
     }
+
     /// The native agent history rides on thread_caught_up from the fold the snapshot stands for:
     /// an agent finished before the latest checkpoint (whose line the replay does not resend)
     /// is still listed, on a fresh subscribe and on a resume from a cursor (lane C C5-8).
@@ -4768,6 +4831,16 @@ mod tests {
             json!({"type": "run.finished", "runId": "r1", "outcome": "completed"}),
         ));
         host.store.append(&id, first).unwrap();
+        // Ten more finished turns, so a fresh replay (the latest ten turns, G28) starts past r1's
+        // checkpoint and does not resend the agent finished before it.
+        for n in 0..10 {
+            let (r, i) = (format!("f{n}"), format!("fi{n}"));
+            let mut filler = run(&r, &i);
+            filler.push(ev(
+                json!({"type": "run.finished", "runId": r, "outcome": "completed"}),
+            ));
+            host.store.append(&id, filler).unwrap();
+        }
         let mut second = run("r2", "i2");
         second.push(item("r2", "a2", "after-checkpoint"));
         host.store.append(&id, second).unwrap();
@@ -5044,30 +5117,32 @@ mod tests {
                 })],
             )
             .unwrap();
-        // The replay starts at the checkpoint before the latest turn (G28): run_1's, once a
-        // second run has finished after it.
+        // The replay starts at the checkpoint before the latest ten turns (G28): run_1's, once
+        // ten more runs have finished after it.
         let checkpoint = host.store.latest_checkpoint_seq(&id).unwrap().unwrap();
-        let second: goat2_contracts::RunId = "run_2".into();
-        host.store
-            .append(
-                &id,
-                vec![
-                    LogEvent::RunStarted(goat2_contracts::RunStarted {
-                        run_id: second.clone(),
-                        input_ids: vec![],
-                        generation: 1,
-                        engine_ref: None,
-                    }),
-                    LogEvent::RunFinished(goat2_contracts::RunFinished {
-                        stopped_by: None,
-                        run_id: second,
-                        outcome: goat2_contracts::RunOutcome::Completed,
-                        reason: None,
-                        token_usage: None,
-                    }),
-                ],
-            )
-            .unwrap();
+        for n in 2..=11 {
+            let run: goat2_contracts::RunId = format!("run_{n}").into();
+            host.store
+                .append(
+                    &id,
+                    vec![
+                        LogEvent::RunStarted(goat2_contracts::RunStarted {
+                            run_id: run.clone(),
+                            input_ids: vec![],
+                            generation: 1,
+                            engine_ref: None,
+                        }),
+                        LogEvent::RunFinished(goat2_contracts::RunFinished {
+                            stopped_by: None,
+                            run_id: run,
+                            outcome: goat2_contracts::RunOutcome::Completed,
+                            reason: None,
+                            token_usage: None,
+                        }),
+                    ],
+                )
+                .unwrap();
+        }
         host.store
             .append(&id, vec![LogEvent::ThreadChanged(Box::default())])
             .unwrap();
@@ -5199,8 +5274,7 @@ mod tests {
     /// Run A's delta (past the coalescing size: it flushes as soon as it is taken) reaches the
     /// live feed after the subscribe; A then ends (its stream leaves the live set, its cut item,
     /// run.finished, the checkpoint) and run B starts, all before the replay reads. The full
-    /// replay starts at the checkpoint after A's end. The queued delta's stream is not live: it
-    /// is never sent.
+    /// replay holds both runs. The queued delta's stream is not live: it is never sent.
     #[tokio::test]
     async fn a_queued_delta_of_a_stream_that_ended_before_the_replay_is_never_sent() {
         let (_dir, host, url) = setup().await;
@@ -5242,8 +5316,10 @@ mod tests {
             json!({"type":"subscribe_thread","subId":"s","threadId":"t"}),
         )
         .await;
+        // The replay opens with both runs (G28: up to ten turns), from the log's start; the first
+        // frame is a log line, never the queued delta.
         let first = read_until_slow(&mut ws, |_| true).await;
-        assert_eq!(first["line"]["type"], "checkpoint", "{first}");
+        assert_eq!(first["line"]["type"], "thread.created", "{first}");
         read_until_slow(&mut ws, |v| v["type"] == "thread_caught_up").await;
         let after = next_after_a_line(&host, &mut ws).await;
         assert_eq!(after["line"]["type"], "thread.changed", "{after}");
