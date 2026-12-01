@@ -211,7 +211,8 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
   const expiredFloor = new Map<string, number>();
   const idParts = (id: string): { client: string; seq: number } | null => {
     const match = /^[0-9a-f]{32}\.([^:\s]{1,95}):(\d{1,15})$/.exec(id);
-    return match ? { client: match[1]!, seq: Number(match[2]) } : null;
+    const [, client, seq] = match ?? [];
+    return client !== undefined && seq !== undefined ? { client, seq: Number(seq) } : null;
   };
   const rememberExpired = (id: string) => {
     expiredIds.add(id);

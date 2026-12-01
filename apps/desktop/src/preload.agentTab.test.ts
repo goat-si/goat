@@ -16,8 +16,12 @@ it("drops an agent-tab request delivered past its deadline or under a stepped-ba
     removeListener: () => undefined,
   };
   let wall = 1_000_000;
-  const RealDate = Date;
-  const FakeDate = Object.assign(function (...args: unknown[]) { return new (RealDate as any)(...args); }, { now: () => wall });
+  // A Date whose now() is the test's wall clock (the preload reads only Date.now()).
+  class FakeDate extends Date {
+    static override now(): number {
+      return wall;
+    }
+  }
   const source = readFileSync(new URL("./preload.cts", import.meta.url), "utf8");
   runInNewContext(stripTypeScriptTypes(source, { mode: "strip" }), {
     require: () => ({ ipcRenderer, contextBridge: { exposeInMainWorld: (name: string, value: unknown) => { exposed[name] = value; } }, webUtils: {} }),
