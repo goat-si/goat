@@ -16,13 +16,19 @@ export type TextMatchTier =
   | "acronym"
   | "choseong"
   | "boundary-substring"
+  | "segment-fuzzy"
   | "midword-substring"
   | "scattered";
+
+export type SecondaryFieldKind = "description" | "path" | "title" | "other";
+
+export type MatchedFieldKind = "primary" | "alias" | "secondary";
 
 export interface SecondaryField {
   readonly text: string;
   /** Weight multiplier: description 0.6, path/URL 0.5, window title 0.85. */
   readonly weight: number;
+  readonly kind?: SecondaryFieldKind | undefined;
 }
 
 export interface MentionStateFlags {
@@ -31,6 +37,7 @@ export interface MentionStateFlags {
   readonly hasOnScreenWindow?: boolean | undefined;
   readonly alwaysAllowed?: boolean | undefined;
   readonly workspaceSkill?: boolean | undefined;
+  readonly activeHarnessSkill?: boolean | undefined;
   readonly tabAttachedToThread?: boolean | undefined;
   readonly threadInCurrentProject?: boolean | undefined;
 }
@@ -69,6 +76,7 @@ export interface RankedMention<T = unknown> {
   readonly textMatch: number;
   readonly matchTier: TextMatchTier;
   readonly matchSpan: number;
+  readonly matchedField?: MatchedFieldKind | undefined;
   readonly kindPrior: number;
   readonly stateBonus: number;
   readonly frecency: number;
@@ -437,6 +445,8 @@ export function scoreFzfScattered(
     }
   }
   if (bestScore <= NEG_INF / 2) return null;
+  // Reject sprawling cross-word scattered matches (span > qLen * 3).
+  if (bestSpan > qLen * 3) return null;
 
   // Normalize into [0.20, 0.49] relative to theoretical best consecutive match for this query length.
   const maxPossible = 16 * qLen + 20 + Math.max(0, qLen - 1) * 10;
@@ -449,10 +459,66 @@ export function scoreFzfScattered(
   };
 }
 
+/**
+ * Tight single-segment boundary-anchored fuzzy match (e.g. `lop` in `cxc-loop` or `loop`):
+ * starts at a word/segment boundary, never crosses any separator char, and `span <= qLen + 2`
+ * (at most 2 skipped chars within a single word segment).
+ */
+function matchSegmentFuzzy(
+  foldedQuery: string,
+  rawTarget: string,
+  wordStarts: ReadonlyArray<WordStartInfo>,
+): { readonly span: number } | null {
+  const qLen = foldedQuery.length;
+  if (qLen < 3) return null;
+  const nfc = rawTarget.normalize("NFC");
+  const firstCh = foldedQuery[0] ?? "";
+  let bestSpan = -1;
+
+  for (const ws of wordStarts) {
+    if (ws.char !== firstCh) continue;
+    let segEnd = ws.index;
+    while (segEnd < nfc.length && !isSeparatorChar(nfc[segEnd] ?? "")) {
+      segEnd += 1;
+    }
+    const segment = foldSearchText(nfc.slice(ws.index, segEnd));
+    if (segment.length < qLen || segment[0] !== firstCh) continue;
+
+    let qi = 1;
+    let lastIdx = 0;
+    for (let si = 1; si < segment.length && qi < qLen; si += 1) {
+      if (segment[si] === foldedQuery[qi]) {
+        lastIdx = si;
+        qi += 1;
+      }
+    }
+    if (qi === qLen) {
+      const span = lastIdx + 1;
+      if (span <= qLen + 2 && (bestSpan === -1 || span < bestSpan)) {
+        bestSpan = span;
+      }
+    }
+  }
+
+  return bestSpan >= 0 ? { span: bestSpan } : null;
+}
+
+function findBoundarySubstring(foldedTarget: string, foldedQuery: string): boolean {
+  let idx = foldedTarget.indexOf(foldedQuery);
+  while (idx >= 0) {
+    if (idx === 0 || isSeparatorChar(foldedTarget[idx - 1] ?? "")) {
+      return true;
+    }
+    idx = foldedTarget.indexOf(foldedQuery, idx + 1);
+  }
+  return false;
+}
+
 interface FieldMatchResult {
   readonly m: number;
   readonly tier: TextMatchTier;
   readonly span: number;
+  readonly matchedField?: MatchedFieldKind | undefined;
 }
 
 function scoreFieldToken(
@@ -461,14 +527,21 @@ function scoreFieldToken(
   rawTarget: string,
   weight: number,
   allowScattered: boolean,
+  fieldKind: MatchedFieldKind,
+  secondaryKind?: SecondaryFieldKind,
 ): FieldMatchResult | null {
   if (!rawTarget) return null;
   const foldedTarget = foldSearchText(rawTarget);
   if (!foldedTarget) return null;
 
+  const isDescription = fieldKind === "secondary" && secondaryKind === "description";
+  if (isDescription && foldedQuery.length < 3) {
+    return null;
+  }
+
   // 1. Exact match: 1.00
   if (foldedTarget === foldedQuery) {
-    return { m: 1.0 * weight, tier: "exact", span: foldedTarget.length };
+    return { m: 1.0 * weight, tier: "exact", span: foldedTarget.length, matchedField: fieldKind };
   }
 
   // 2. Prefix of target: 0.90 + 0.05 * (len(q) / len(target))
@@ -478,6 +551,7 @@ function scoreFieldToken(
       m: (0.9 + 0.05 * Math.min(1, ratio)) * weight,
       tier: "prefix",
       span: foldedQuery.length,
+      matchedField: fieldKind,
     };
   }
 
@@ -488,38 +562,74 @@ function scoreFieldToken(
     // Check folded substring from this word start
     const slice = foldSearchText(rawTarget.normalize("NFC").slice(ws.index));
     if (slice.startsWith(foldedQuery)) {
-      return { m: 0.85 * weight, tier: "word-prefix", span: foldedQuery.length };
+      return { m: 0.85 * weight, tier: "word-prefix", span: foldedQuery.length, matchedField: fieldKind };
     }
+  }
+
+  // Descriptions allow ONLY exact, prefix, word-prefix, or boundary-substring (never acronym, midword, or scattered).
+  if (isDescription) {
+    if (findBoundarySubstring(foldedTarget, foldedQuery)) {
+      return {
+        m: 0.7 * weight,
+        tier: "boundary-substring",
+        span: foldedQuery.length,
+        matchedField: fieldKind,
+      };
+    }
+    return null;
   }
 
   // 4. Acronym over word / camelCase / -_./ starts: 0.80
   const acronym = matchAcronym(foldedQuery, wordStarts);
   if (acronym) {
-    return { m: 0.8 * weight, tier: "acronym", span: acronym.span };
+    return { m: 0.8 * weight, tier: "acronym", span: acronym.span, matchedField: fieldKind };
   }
 
   // 5. Hangul Choseong initials: 0.78
   const choseong = matchHangulChoseong(rawQuery, rawTarget);
   if (choseong) {
-    return { m: 0.78 * weight, tier: "choseong", span: choseong.span };
+    return { m: 0.78 * weight, tier: "choseong", span: choseong.span, matchedField: fieldKind };
   }
 
-  // 6 & 7. Contiguous substring (word/separator boundary: 0.70, mid-word: 0.55)
-  const subIdx = foldedTarget.indexOf(foldedQuery);
-  if (subIdx >= 0) {
-    const isBoundary = subIdx === 0 || isSeparatorChar(foldedTarget[subIdx - 1] ?? "");
+  // 6. Contiguous substring at a word/separator boundary: 0.70
+  if (findBoundarySubstring(foldedTarget, foldedQuery)) {
     return {
-      m: (isBoundary ? 0.7 : 0.55) * weight,
-      tier: isBoundary ? "boundary-substring" : "midword-substring",
+      m: 0.7 * weight,
+      tier: "boundary-substring",
       span: foldedQuery.length,
+      matchedField: fieldKind,
     };
   }
 
-  // 8. Scattered subsequence (fzf-v2 DP, normalized into 0.20..0.49)
-  if (!allowScattered) return null;
+  // 7. Tight single-segment boundary-anchored match (0.62): strictly above midword-substring (0.55),
+  // strictly gated off for apps (`allowScattered === false`) and secondary fields.
+  if (allowScattered && fieldKind !== "secondary") {
+    const segFuzzy = matchSegmentFuzzy(foldedQuery, rawTarget, wordStarts);
+    if (segFuzzy) {
+      return {
+        m: 0.62 * weight,
+        tier: "segment-fuzzy",
+        span: segFuzzy.span,
+        matchedField: fieldKind,
+      };
+    }
+  }
+
+  // 8. Contiguous mid-word substring: 0.55
+  if (foldedTarget.indexOf(foldedQuery) >= 0) {
+    return {
+      m: 0.55 * weight,
+      tier: "midword-substring",
+      span: foldedQuery.length,
+      matchedField: fieldKind,
+    };
+  }
+
+  // 9. Scattered subsequence (fzf-v2 DP, normalized into 0.20..0.49) — primary/alias ONLY.
+  if (!allowScattered || fieldKind === "secondary") return null;
   const fzf = scoreFzfScattered(foldedQuery, rawTarget, foldedTarget);
   if (fzf) {
-    return { m: fzf.score * weight, tier: "scattered", span: fzf.span };
+    return { m: fzf.score * weight, tier: "scattered", span: fzf.span, matchedField: fieldKind };
   }
 
   return null;
@@ -528,21 +638,36 @@ function scoreFieldToken(
 interface WeightedTargetField {
   readonly raw: string;
   readonly weight: number;
+  readonly fieldKind: MatchedFieldKind;
+  readonly secondaryKind?: SecondaryFieldKind | undefined;
 }
+
+const FIELD_KIND_PRIORITY: Readonly<Record<MatchedFieldKind, number>> = {
+  primary: 0,
+  alias: 1,
+  secondary: 2,
+};
 
 function collectCandidateFields(candidate: RankingCandidate): ReadonlyArray<WeightedTargetField> {
   const fields: WeightedTargetField[] = [];
   if (candidate.primary) {
-    fields.push({ raw: candidate.primary, weight: 1.0 });
+    fields.push({ raw: candidate.primary, weight: 1.0, fieldKind: "primary" });
   }
   if (candidate.aliases) {
     for (const alias of candidate.aliases) {
-      if (alias) fields.push({ raw: alias, weight: 1.0 });
+      if (alias) fields.push({ raw: alias, weight: 1.0, fieldKind: "alias" });
     }
   }
   if (candidate.secondary) {
     for (const sec of candidate.secondary) {
-      if (sec.text) fields.push({ raw: sec.text, weight: sec.weight });
+      if (sec.text) {
+        fields.push({
+          raw: sec.text,
+          weight: sec.weight,
+          fieldKind: "secondary",
+          secondaryKind: sec.kind ?? "other",
+        });
+      }
     }
   }
   return fields;
@@ -556,12 +681,25 @@ function bestFieldMatch(
 ): FieldMatchResult | null {
   let best: FieldMatchResult | null = null;
   for (const field of fields) {
-    const res = scoreFieldToken(foldedToken, rawToken, field.raw, field.weight, allowScattered);
+    const fieldAllowScattered = allowScattered && field.fieldKind !== "secondary";
+    const res = scoreFieldToken(
+      foldedToken,
+      rawToken,
+      field.raw,
+      field.weight,
+      fieldAllowScattered,
+      field.fieldKind,
+      field.secondaryKind,
+    );
     if (!res) continue;
     if (
       !best ||
       res.m > best.m + SCORE_EPSILON ||
-      (Math.abs(res.m - best.m) <= SCORE_EPSILON && res.span < best.span)
+      (Math.abs(res.m - best.m) <= SCORE_EPSILON &&
+        (res.span < best.span ||
+          (res.span === best.span &&
+            FIELD_KIND_PRIORITY[res.matchedField ?? "secondary"] <
+              FIELD_KIND_PRIORITY[best.matchedField ?? "secondary"])))
     ) {
       best = res;
     }
@@ -581,7 +719,7 @@ export function evaluateTextMatch(
   const trimmedRaw = rawQuery.trim().replace(/\s+/g, " ");
   const foldedQuery = foldSearchText(trimmedRaw);
   if (!foldedQuery) {
-    return { m: 0, tier: "empty", span: 0 };
+    return { m: 0, tier: "empty", span: 0, matchedField: "primary" };
   }
 
   const fields = collectCandidateFields(candidate);
@@ -598,6 +736,8 @@ export function evaluateTextMatch(
     let totalSpan = 0;
     let allScattered = true;
     let bestTokenTier: TextMatchTier = "scattered";
+    let allSecondary = true;
+    let anyPrimary = false;
     for (let i = 0; i < foldedTokens.length; i += 1) {
       const ft = foldedTokens[i] ?? "";
       const rt = rawTokens[i] ?? ft;
@@ -610,17 +750,30 @@ export function evaluateTextMatch(
         allScattered = false;
         bestTokenTier = hit.tier;
       }
+      if (hit.matchedField !== "secondary") {
+        allSecondary = false;
+      }
+      if (hit.matchedField === "primary") {
+        anyPrimary = true;
+      }
     }
     const meanTokenM = tokenSum / foldedTokens.length;
     const phraseHit = bestFieldMatch(foldedQuery, trimmedRaw, fields, allowScattered);
     const phraseM = phraseHit ? phraseHit.m : 0;
     const isScatteredOnly = allScattered && (!phraseHit || phraseHit.tier === "scattered");
-    const baseM = phraseHit && phraseM > meanTokenM ? phraseM : meanTokenM;
+    const usePhrase = Boolean(phraseHit && phraseM > meanTokenM);
+    const baseM = usePhrase ? phraseM : meanTokenM;
     const adjustedM = Math.max(0, baseM - (isScatteredOnly ? 0.05 : 0));
+    const tokenMatchedField: MatchedFieldKind = allSecondary
+      ? "secondary"
+      : anyPrimary
+        ? "primary"
+        : "alias";
     result = {
       m: adjustedM,
-      tier: phraseHit && phraseM > meanTokenM ? phraseHit.tier : bestTokenTier,
-      span: phraseHit && phraseM > meanTokenM ? phraseHit.span : totalSpan,
+      tier: usePhrase && phraseHit ? phraseHit.tier : bestTokenTier,
+      span: usePhrase && phraseHit ? phraseHit.span : totalSpan,
+      matchedField: usePhrase && phraseHit ? phraseHit.matchedField : tokenMatchedField,
     };
   }
 
@@ -642,6 +795,7 @@ export function computeStateBonus(state: MentionStateFlags | undefined): number 
   if (state.hasOnScreenWindow) bonus += 2;
   if (state.alwaysAllowed) bonus += 3;
   if (state.workspaceSkill) bonus += 3;
+  if (state.activeHarnessSkill) bonus += 1;
   if (state.tabAttachedToThread) bonus += 4;
   if (state.threadInCurrentProject) bonus += 2;
   return bonus;
@@ -789,6 +943,7 @@ export function rankMentions<T>(
       textMatch: match.m,
       matchTier: match.tier,
       matchSpan: match.span,
+      ...(match.matchedField !== undefined ? { matchedField: match.matchedField } : {}),
       kindPrior,
       stateBonus,
       frecency,

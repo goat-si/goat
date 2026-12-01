@@ -8,6 +8,8 @@ import {
   BlocksIcon,
   BotIcon,
   BrowserIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
   CodeIcon,
   CpuIcon,
   FileIcon,
@@ -154,6 +156,10 @@ function ItemIcon({ item }: { readonly item: ComposerTriggerItem }) {
         ? CATALOG_SKILL_ICON_BY_SOURCE[item.catalogSource]
         : SKILL_SOURCE_ICON_BY_KIND[item.sourceKind];
       return <SkillIcon className={iconClass} aria-hidden="true" />;
+    }
+    case "skill-harness-group": {
+      const HarnessIcon = CATALOG_SKILL_ICON_BY_SOURCE[item.harness];
+      return <HarnessIcon className={iconClass} aria-hidden="true" />;
     }
     case "slash-command":
       if (item.command === "side") {
@@ -379,12 +385,15 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
           </div>
         ) : (
           <>
-            {groups.map((group) => (
+            {groups.map((group, groupIndex) => (
               <div
                 key={group.category}
                 role="group"
                 aria-label={group.category}
-                className="mb-1 last:mb-0"
+                className={cn(
+                  "mb-1 last:mb-0",
+                  group.category === "Other harnesses" && groupIndex > 0 && "mt-1 border-t border-border/60 pt-1",
+                )}
               >
                 <div
                   data-composer-trigger-group={group.category}
@@ -394,8 +403,52 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
                 </div>
                 {group.entries.map(({ item, flatIndex }) => {
                   const isHighlighted = flatIndex === highlightedIndex;
+                  if (item.kind === "skill-harness-group") {
+                    const ChevronIcon = item.expanded ? ChevronDownIcon : ChevronRightIcon;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        role="option"
+                        aria-selected={isHighlighted}
+                        aria-expanded={item.expanded}
+                        data-composer-item-id={item.id}
+                        data-composer-item-kind={item.kind}
+                        data-skill-harness-group={item.harness}
+                        data-trigger-option-index={flatIndex}
+                        data-highlighted={isHighlighted ? "true" : undefined}
+                        className={cn(
+                          "flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors outline-none opacity-85",
+                          isHighlighted
+                            ? "bg-accent text-accent-foreground opacity-100"
+                            : "text-foreground hover:bg-accent/60 hover:opacity-100",
+                        )}
+                        onPointerDown={(event) => {
+                          event.preventDefault();
+                        }}
+                        onMouseDown={(event) => {
+                          event.preventDefault();
+                        }}
+                        onMouseMove={() => {
+                          if (highlightedIndex !== flatIndex) {
+                            onHighlightIndex(flatIndex);
+                          }
+                        }}
+                        onClick={() => onSelect(item)}
+                      >
+                        <ItemIcon item={item} />
+                        <span className="truncate font-medium">{item.label}</span>
+                        <span className="shrink-0 text-[11px] text-muted-foreground">({item.count})</span>
+                        <ChevronIcon
+                          className="ms-auto size-3.5 shrink-0 text-muted-foreground"
+                          aria-hidden="true"
+                        />
+                      </button>
+                    );
+                  }
                   const isSlashSkill = triggerKind === "slash-command" && item.kind === "skill";
                   const isNestedWindow = item.kind === "window" && item.nested;
+                  const isOtherZoneSkill = item.kind === "skill" && item.zone === "other";
                   const shadowedHint =
                     item.kind === "skill" && item.shadowed && item.shadowed.length > 0
                       ? `also in ${item.shadowed.map((s) => SKILL_SOURCE_LABELS[s]).join(", ")}`
@@ -415,6 +468,7 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
                       aria-selected={isHighlighted}
                       data-composer-item-id={item.id}
                       data-composer-item-kind={item.kind}
+                      data-skill-zone={item.kind === "skill" ? item.zone : undefined}
                       data-trigger-option-index={flatIndex}
                       data-highlighted={isHighlighted ? "true" : undefined}
                       data-window-nested={isNestedWindow ? "true" : undefined}
@@ -422,6 +476,7 @@ export const ComposerTriggerMenu = memo(function ComposerTriggerMenu(
                       className={cn(
                         "flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors outline-none",
                         isNestedWindow && "ps-6",
+                        isOtherZoneSkill && "opacity-80",
                         isHighlighted
                           ? "bg-accent text-accent-foreground"
                           : "text-foreground hover:bg-accent/60",

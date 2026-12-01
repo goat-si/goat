@@ -419,4 +419,54 @@ describe("mentionRanking — GOAT 2 superior ranking formula (9 golden tests)", 
     expect(freshL).toBeCloseTo(10, 5);
     expect(decayedL).toBeCloseTo(10 * Math.pow(0.975, 10), 4);
   });
+
+  it("scores segment-fuzzy (0.62) above midword-substring (0.55), blocks scattered/midword on descriptions, and rejects sprawling fzf spans", () => {
+    const cxcLoop = skillEntryToCandidate({
+      name: "cxc-loop",
+      displayName: "cxc-loop",
+      description: "Scoped HOTL completion loops",
+      source: "antigravity",
+      path: "/home/.antigravity/skills/cxc-loop/SKILL.md",
+    });
+    const devDiscipline = skillEntryToCandidate({
+      name: "goat-discipline",
+      displayName: "Development discipline",
+      description: "Core verification and safety discipline",
+      source: "builtIn",
+      path: "goat:builtin/goat-discipline",
+    });
+    const descMidwordOnly = skillEntryToCandidate({
+      name: "dev-workflow",
+      displayName: "dev-workflow",
+      description: "Standard development workflow checklist",
+      source: "antigravity",
+      path: "/home/aside/dev-workflow/SKILL.md",
+    });
+
+    const lopRanked = rankMentions([devDiscipline, descMidwordOnly, cxcLoop], "lop", {
+      now: FIXED_NOW,
+    });
+    expect(lopRanked.map((r) => r.candidate.data?.name)).toEqual(["cxc-loop", "goat-discipline"]);
+    expect(lopRanked[0]?.matchTier).toBe("segment-fuzzy");
+    expect(lopRanked[0]?.textMatch).toBeCloseTo(0.62, 5);
+    expect(lopRanked[0]?.matchedField).toBe("primary");
+    expect(lopRanked[1]?.matchTier).toBe("midword-substring");
+    expect(lopRanked[1]?.textMatch).toBeCloseTo(0.55, 5);
+
+    // Description requires >= 3 chars and never matches acronym or scattered
+    const descOnly: RankingCandidate = {
+      id: "skill:desc",
+      kind: "skill",
+      primary: "zebra",
+      secondary: [
+        { text: "Fast Alpha Beta Gamma helper", weight: 0.6, kind: "description" },
+      ],
+    };
+    expect(rankMentions([descOnly], "fa", { now: FIXED_NOW })).toEqual([]);
+    expect(rankMentions([descOnly], "fab", { now: FIXED_NOW })).toEqual([]);
+    expect(rankMentions([descOnly], "alph", { now: FIXED_NOW })[0]?.matchedField).toBe("secondary");
+
+    // Sprawling scattered match (span > qLen * 3) is rejected
+    expect(scoreFzfScattered("lop", "claude-code-plugin")).toBeNull();
+  });
 });

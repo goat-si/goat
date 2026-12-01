@@ -11,8 +11,9 @@
 
 pub mod builtin;
 pub mod frontmatter;
+pub mod plugins;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -21,6 +22,7 @@ use goat2_contracts::{
     BuiltInSkillName, GOAT_SKILL_NAME_PREFIX, GOAT_SKILL_SCOPE, GlobalSkillEntry,
     GlobalSkillsInventory, SkillSource, is_goat_skill_name, is_valid_skill_folder_name,
 };
+use sha2::{Digest, Sha256};
 
 use self::frontmatter::{SkillFrontmatter, parse_skill_frontmatter};
 
@@ -88,10 +90,10 @@ impl GlobalSkills {
             if dir.parent() != Some(self.root.as_path()) || !is_safe_skill_file(&dir, None) {
                 continue;
             }
-            let Ok(contents) = read_skill_file_nofollow(&dir, None, MAX_HEAD_SCAN) else {
+            let Ok(meta) = read_skill_meta_nofollow(&dir, None) else {
                 continue;
             };
-            let fm = parse_skill_frontmatter(&contents);
+            let fm = parse_skill_frontmatter(&meta.head_text);
             let name = format!("{GOAT_SKILL_NAME_PREFIX}{folder}");
             let enabled =
                 !disabled_set.contains(name.as_str()) && !disabled_set.contains(folder.as_str());
@@ -115,6 +117,11 @@ impl GlobalSkills {
                 user_invocation_only,
                 user_invocable,
                 source: Some(SkillSource::Goat),
+                realpath: Some(meta.realpath),
+                content_hash: Some(meta.content_hash),
+                aliases: None,
+                plugin_name: None,
+                also_in: None,
             });
         }
 
@@ -124,9 +131,17 @@ impl GlobalSkills {
         })
     }
 
-    /// Scans all discovered skill roots (workspace > goat > antigravity > codex > claude > agents,
-    /// plus optional named built-in skills) in the exact same precedence order, symlink-safety
-    /// rules, and disabled filtering as [Self::read_for_turn_with_roots].
+    /// Scans all discovered skill roots (workspace > goat > antigravity > codex (+ plugins) >
+    /// claude (+ plugins) > agents, plus optional named built-in skills) without globally deduping
+    /// distinct cross-harness implementations of the same slug.
+    ///
+    /// Deduplication rules:
+    /// 1. Physical duplicates (identical canonical `realpath` of `SKILL.md`) collapse into one
+    ///    entry, recording other harness sources in `also_in` and merging `aliases`.
+    /// 2. Same-harness duplicates (same `(source, slug.to_lowercase())`) keep the first entry.
+    /// 3. Cross-harness byte-identical copies (same `(slug.to_lowercase(), content_hash)`)
+    ///    collapse into one entry, recording other harness sources in `also_in`.
+    /// 4. Cross-harness skills with distinct `realpath` and `content_hash` are both returned.
     ///
     /// Missing or unreadable roots and skill folders are skipped cleanly; never fails.
     pub fn list_unified(&self, opts: &SkillListOptions<'_>) -> GlobalSkillsInventory {
@@ -141,53 +156,55 @@ impl GlobalSkills {
             .map(String::as_str)
             .collect();
 
-        let effective_cwd = effective_workspace_cwd(opts.cwd, opts.home_dir);
-        let canon_cwd = effective_cwd.and_then(|c| fs::canonicalize(c).ok());
-        let roots = discover_skill_roots_tagged_with_host_root(
+        let roots = discover_skill_roots_for_driver_with_host_root(
             &self.root,
-            effective_cwd,
+            opts.cwd,
             opts.home_dir,
+            None,
             true,
         );
 
-        let mut seen_slugs: HashSet<String> = HashSet::new();
+        let mut by_realpath: HashMap<String, usize> = HashMap::new();
+        let mut by_source_slug: HashMap<(SkillSource, Option<String>, String), usize> =
+            HashMap::new();
+        let mut by_slug_hash: HashMap<(String, String), usize> = HashMap::new();
+        let mut seen_disk_slugs: HashSet<String> = HashSet::new();
         let mut skills: Vec<GlobalSkillEntry> = Vec::new();
 
-        for DiscoveredSkillRoot { path: root, source } in roots {
-            let is_workspace = source == SkillSource::Workspace;
-            if is_workspace {
-                let Some(ref cwd_real) = canon_cwd else {
+        for DiscoveredSkillRoot {
+            path: root,
+            source,
+            plugin_name,
+            confinement_root,
+        } in roots
+        {
+            if let Some(ref boundary) = confinement_root {
+                let Ok(canon_boundary) = fs::canonicalize(boundary) else {
                     continue;
                 };
                 let Ok(root_real) = fs::canonicalize(&root) else {
                     continue;
                 };
-                if !root_real.starts_with(cwd_real) {
+                if !root_real.starts_with(&canon_boundary) {
                     continue;
                 }
             }
             let mut entries = read_entries_lenient(&root);
             entries.sort();
-            let boundary = if is_workspace { effective_cwd } else { None };
-            let canon_boundary = if is_workspace {
-                canon_cwd.as_deref()
-            } else {
-                None
-            };
             for folder in entries {
-                if !is_valid_skill_folder_name(&folder) || seen_slugs.contains(&folder) {
+                if !is_valid_skill_folder_name(&folder) {
                     continue;
                 }
                 let dir = root.join(&folder);
-                if dir.parent() != Some(root.as_path()) || !is_safe_skill_file(&dir, canon_boundary)
+                if dir.parent() != Some(root.as_path())
+                    || !is_safe_skill_file(&dir, confinement_root.as_deref())
                 {
                     continue;
                 }
-                let Ok(contents) = read_skill_file_nofollow(&dir, boundary, MAX_HEAD_SCAN) else {
+                let Ok(meta) = read_skill_meta_nofollow(&dir, confinement_root.as_deref()) else {
                     continue;
                 };
-                seen_slugs.insert(folder.clone());
-                let fm = parse_skill_frontmatter(&contents);
+                let fm = parse_skill_frontmatter(&meta.head_text);
                 let (display_name, description, user_invocation_only, user_invocable) = match fm {
                     SkillFrontmatter::Parsed {
                         name,
@@ -199,14 +216,75 @@ impl GlobalSkills {
                         (None, None, None, None)
                     }
                 };
-                let goat_prefixed = format!("{GOAT_SKILL_NAME_PREFIX}{folder}");
-                let enabled = !disabled_global.contains(folder.as_str())
-                    && !disabled_global.contains(goat_prefixed.as_str());
                 let (name, slug) = if source == SkillSource::Goat {
+                    let goat_prefixed = format!("{GOAT_SKILL_NAME_PREFIX}{folder}");
                     (goat_prefixed.clone(), goat_prefixed)
+                } else if let Some(ref fm_name) = display_name
+                    && is_valid_skill_folder_name(fm_name)
+                {
+                    (fm_name.clone(), fm_name.clone())
                 } else {
-                    (folder.clone(), folder)
+                    (folder.clone(), folder.clone())
                 };
+
+                let mut candidate_aliases: Vec<String> = Vec::new();
+                if source != SkillSource::Goat && folder != slug {
+                    candidate_aliases.push(folder.clone());
+                }
+                if let Some(ref plugin) = plugin_name {
+                    candidate_aliases.push(format!("{plugin}:{slug}"));
+                    if folder != slug {
+                        candidate_aliases.push(format!("{plugin}:{folder}"));
+                    }
+                }
+                dedup_aliases(&mut candidate_aliases, &slug);
+
+                let slug_lower = slug.to_ascii_lowercase();
+                seen_disk_slugs.insert(slug_lower.clone());
+                seen_disk_slugs.insert(folder.to_ascii_lowercase());
+
+                // 1. Physical duplicate (same canonical realpath of SKILL.md).
+                if let Some(&idx) = by_realpath.get(&meta.realpath) {
+                    merge_duplicate_entry(&mut skills[idx], source, &slug, &candidate_aliases);
+                    by_source_slug
+                        .entry((source, plugin_name.clone(), slug_lower))
+                        .or_insert(idx);
+                    continue;
+                }
+
+                // 2. Same-harness, same-plugin duplicate (same (source, plugin_name, slug.to_lowercase())).
+                if by_source_slug.contains_key(&(source, plugin_name.clone(), slug_lower.clone())) {
+                    continue;
+                }
+
+                // 3. Cross-harness identical content (same (slug.to_lowercase(), content_hash)).
+                if let Some(&idx) =
+                    by_slug_hash.get(&(slug_lower.clone(), meta.content_hash.clone()))
+                {
+                    merge_duplicate_entry(&mut skills[idx], source, &slug, &candidate_aliases);
+                    by_source_slug
+                        .entry((source, plugin_name.clone(), slug_lower))
+                        .or_insert(idx);
+                    continue;
+                }
+
+                let goat_prefixed_folder = format!("{GOAT_SKILL_NAME_PREFIX}{folder}");
+                let goat_prefixed_slug = format!("{GOAT_SKILL_NAME_PREFIX}{slug}");
+                let disabled_by_plugin = plugin_name.as_deref().is_some_and(|plugin| {
+                    disabled_global.contains(format!("{plugin}:{slug}").as_str())
+                        || disabled_global.contains(format!("{plugin}:{folder}").as_str())
+                });
+                let enabled = !disabled_global.contains(slug.as_str())
+                    && !disabled_global.contains(folder.as_str())
+                    && !disabled_global.contains(goat_prefixed_folder.as_str())
+                    && !disabled_global.contains(goat_prefixed_slug.as_str())
+                    && !disabled_by_plugin;
+
+                let idx = skills.len();
+                by_realpath.insert(meta.realpath.clone(), idx);
+                by_source_slug.insert((source, plugin_name.clone(), slug_lower.clone()), idx);
+                by_slug_hash.insert((slug_lower, meta.content_hash.clone()), idx);
+
                 skills.push(GlobalSkillEntry {
                     name,
                     path: dir.to_string_lossy().into_owned(),
@@ -218,6 +296,11 @@ impl GlobalSkills {
                     user_invocable,
                     source: Some(source),
                     slug: Some(slug),
+                    realpath: Some(meta.realpath),
+                    content_hash: Some(meta.content_hash),
+                    aliases: (!candidate_aliases.is_empty()).then_some(candidate_aliases),
+                    plugin_name: plugin_name.clone(),
+                    also_in: None,
                 });
             }
         }
@@ -225,7 +308,7 @@ impl GlobalSkills {
         if opts.include_built_in {
             for &(skill, display_name, description) in NAMED_BUILT_IN_SKILL_META {
                 let slug = builtin::built_in_skill_str(skill);
-                if !seen_slugs.insert(slug.to_owned()) {
+                if !seen_disk_slugs.insert(slug.to_owned()) {
                     continue;
                 }
                 skills.push(GlobalSkillEntry {
@@ -239,6 +322,11 @@ impl GlobalSkills {
                     user_invocable: None,
                     source: Some(SkillSource::Builtin),
                     slug: Some(slug.to_owned()),
+                    realpath: None,
+                    content_hash: None,
+                    aliases: None,
+                    plugin_name: None,
+                    also_in: None,
                 });
             }
         }
@@ -351,13 +439,13 @@ impl GlobalSkills {
     }
 
     /// Reads up to [MAX_SKILLS_PER_TURN] enabled skills referenced in `names` across:
-    /// 1. Named built-in skills (`goat-discipline`, `goat-docs`), unless in
-    ///    `disabled_built_in_skills`.
-    /// 2. Host-managed global skills (`goat:<folder>`) in `self.root`, unless in
-    ///    `disabled_global_skills`.
-    /// 3. Plain `$<folder>` skills (e.g. `$cxc-loop`) searched across `workspace_roots`,
-    ///    `self.root`, and `user_global_roots`, unless `<folder>` or `goat:<folder>` is in
-    ///    `disabled_global_skills`.
+    /// 1. Host-managed global skills (`$goat:<folder>`) in `self.root`, unless disabled.
+    /// 2. Qualified plugin skills (`$<plugin>:<token>`, e.g. `$codexclaw:cxc-loop` or
+    ///    `$codexclaw:loop`) searched across matching plugin roots in active-harness order.
+    /// 3. Plain `$<token>` skills (e.g. `$cxc-loop`, `$aside-jun`, `$loop`) searched in ordered
+    ///    roots (`workspace > goat > active harness (+ plugins) > agents > other harnesses`),
+    ///    matching direct folder name first and then frontmatter `name:` within each root.
+    /// 4. Named built-in skills (`goat-discipline`, `goat-docs`) at lowest precedence.
     ///
     /// Enforces [MAX_SKILLS_PER_TURN], [MAX_FILE], [MAX_SKILL], and [MAX_TOTAL] across all
     /// resolved skills, skips missing/unreadable directories cleanly, and appends a read-in-full
@@ -379,6 +467,42 @@ impl GlobalSkills {
             .map(String::as_str)
             .collect();
 
+        // Build effective ordered DiscoveredSkillRoot slice: prefer `ctx.discovered_roots` when
+        // provided, otherwise synthesize from legacy `ctx.search_roots`.
+        let synthesized_roots: Vec<DiscoveredSkillRoot> = if ctx.discovered_roots.is_empty() {
+            ctx.search_roots
+                .iter()
+                .map(|root| {
+                    let is_ws = ctx
+                        .workspace_boundary
+                        .is_some_and(|cwd| root.starts_with(cwd));
+                    let source = if is_ws {
+                        SkillSource::Workspace
+                    } else if root == &self.root {
+                        SkillSource::Goat
+                    } else {
+                        SkillSource::Agents
+                    };
+                    DiscoveredSkillRoot {
+                        path: root.clone(),
+                        source,
+                        plugin_name: None,
+                        confinement_root: is_ws
+                            .then_some(ctx.workspace_boundary)
+                            .flatten()
+                            .map(Path::to_path_buf),
+                    }
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let ordered_roots: &[DiscoveredSkillRoot] = if !ctx.discovered_roots.is_empty() {
+            ctx.discovered_roots
+        } else {
+            &synthesized_roots
+        };
+
         enum ResolvedSource {
             BuiltIn {
                 name: String,
@@ -387,7 +511,7 @@ impl GlobalSkills {
             File {
                 name: String,
                 dir: PathBuf,
-                confined_to_workspace: bool,
+                confinement_boundary: Option<PathBuf>,
             },
         }
 
@@ -408,38 +532,63 @@ impl GlobalSkills {
                     resolved.push(ResolvedSource::File {
                         name: raw.clone(),
                         dir: self.root.join(folder),
-                        confined_to_workspace: false,
+                        confinement_boundary: None,
                     });
                 }
                 continue;
             }
 
-            // 2. Plain user/workspace skill ($<folder>, e.g. $cxc-loop), searched in exact
-            //    precedence order: workspace > goat > antigravity > codex > claude > agents.
-            //    Built-in skills (`goat-discipline`, `goat-docs`) are lowest precedence fallback
-            //    when no disk skill claims that folder name.
-            if is_valid_skill_folder_name(raw)
-                && let Some((dir, confined_to_workspace)) = find_skill_dir_in_roots(
-                    raw,
-                    ctx.search_roots,
-                    &self.root,
-                    ctx.workspace_boundary,
-                )
-            {
-                let goat_prefixed = format!("{GOAT_SKILL_NAME_PREFIX}{raw}");
-                if !disabled_global.contains(raw.as_str())
-                    && !disabled_global.contains(goat_prefixed.as_str())
+            // 2. Qualified plugin skill ($<plugin>:<token>, e.g. $codexclaw:cxc-loop).
+            if let Some((prefix, token)) = raw.split_once(':') {
+                if prefix != GOAT_SKILL_SCOPE
+                    && plugins::is_valid_plugin_component(prefix)
+                    && is_valid_skill_folder_name(token)
+                    && let Some(found) = find_plugin_skill_in_roots(prefix, token, ordered_roots)
                 {
+                    let is_disabled = is_disk_skill_disabled(
+                        &disabled_global,
+                        Some(raw.as_str()),
+                        token,
+                        &found.folder,
+                        found.slug.as_deref(),
+                        Some(prefix),
+                    );
+                    if !is_disabled {
+                        resolved.push(ResolvedSource::File {
+                            name: raw.clone(),
+                            dir: found.dir,
+                            confinement_boundary: found.confinement_boundary,
+                        });
+                    }
+                }
+                continue;
+            }
+
+            // 3. Plain user/workspace/plugin skill ($<token>, e.g. $cxc-loop, $aside-jun),
+            //    searched in exact ordered roots (workspace > goat > active harness (+ plugins)
+            //    > agents > other harnesses (+ plugins)).
+            if is_valid_skill_folder_name(raw)
+                && let Some(found) = find_skill_in_ordered_roots(raw, ordered_roots, &self.root)
+            {
+                let is_disabled = is_disk_skill_disabled(
+                    &disabled_global,
+                    Some(raw.as_str()),
+                    raw,
+                    &found.folder,
+                    found.slug.as_deref(),
+                    found.plugin_name.as_deref(),
+                );
+                if !is_disabled {
                     resolved.push(ResolvedSource::File {
                         name: raw.clone(),
-                        dir,
-                        confined_to_workspace,
+                        dir: found.dir,
+                        confinement_boundary: found.confinement_boundary,
                     });
                 }
                 continue;
             }
 
-            // 3. Named built-in skills ($goat-discipline, $goat-docs) at lowest precedence.
+            // 4. Named built-in skills ($goat-discipline, $goat-docs) at lowest precedence.
             if let Some(skill) = builtin::parse_built_in_skill(raw) {
                 if builtin::is_named_built_in_skill(skill)
                     && !disabled_builtin.contains(builtin::built_in_skill_str(skill))
@@ -491,12 +640,11 @@ impl GlobalSkills {
                 ResolvedSource::File {
                     name,
                     dir,
-                    confined_to_workspace,
+                    confinement_boundary,
                 } => {
-                    let boundary = confined_to_workspace
-                        .then_some(ctx.workspace_boundary)
-                        .flatten();
-                    let Ok(text) = read_skill_file_nofollow(&dir, boundary, MAX_FILE) else {
+                    let Ok(text) =
+                        read_skill_file_nofollow(&dir, confinement_boundary.as_deref(), MAX_FILE)
+                    else {
                         unread.push((name, Some(dir)));
                         continue;
                     };
@@ -554,15 +702,17 @@ impl GlobalSkills {
 }
 
 /// Inputs for resolving skills on a turn (`read_for_turn_with_roots` / `prepare_turn_text`).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct TurnSkillContext<'a> {
     /// Disabled global skill names (`HostSettings.disabled_global_skills`).
     pub disabled_global_skills: &'a [String],
     /// Disabled built-in skill names (`HostSettings.disabled_built_in_skills`).
     pub disabled_built_in_skills: &'a [String],
-    /// Ordered candidate skill directories to search for plain `$skill` mentions
-    /// (workspace roots first, then user global roots). Missing/unreadable dirs are skipped.
+    /// Legacy ordered candidate skill directories (used when `discovered_roots` is empty).
     pub search_roots: &'a [PathBuf],
+    /// Ordered discovered skill roots (including active-harness ordering, plugin metadata, and
+    /// canonical confinement boundaries). When non-empty, supersedes `search_roots`.
+    pub discovered_roots: &'a [DiscoveredSkillRoot],
     /// Workspace root (`cwd`) used to confine workspace-local skill roots strictly within
     /// canonical `cwd`, blocking symlink escapes to host files outside the workspace.
     pub workspace_boundary: Option<&'a Path>,
@@ -610,11 +760,24 @@ pub struct SkillListOptions<'a> {
     pub include_built_in: bool,
 }
 
-/// One candidate skill root paired with its [SkillSource] category.
+/// One candidate skill root paired with its [SkillSource] category, optional plugin origin, and
+/// optional canonical confinement boundary (enforced for workspace and plugin roots).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiscoveredSkillRoot {
     pub path: PathBuf,
     pub source: SkillSource,
+    pub plugin_name: Option<String>,
+    pub confinement_root: Option<PathBuf>,
+}
+
+/// Maps an engine driver name to its native harness [SkillSource], when applicable.
+pub fn skill_source_for_driver(driver: &str) -> Option<SkillSource> {
+    match driver {
+        "antigravity" | "gemini" => Some(SkillSource::Antigravity),
+        "codex" => Some(SkillSource::Codex),
+        "claude" | "claudeAgent" | "claude-code" | "claude_code" => Some(SkillSource::Claude),
+        _ => None,
+    }
 }
 
 /// Workspace-relative skill directories checked under `cwd` in precedence order.
@@ -649,62 +812,139 @@ pub fn effective_workspace_cwd<'a>(
     Some(cwd)
 }
 
-/// Builds the ordered list of workspace/project, host-managed, and user-global skill search roots
-/// with their [SkillSource] tags, in exact precedence order:
-/// 1. Workspace/project roots under `cwd`: `.agents/skills`, `.claude/skills`, `.codex/skills`,
-///    `.gemini/skills`, `skills` (`SkillSource::Workspace`)
-/// 2. Host-managed global skills dir (`<dataDir>/skills`) (`SkillSource::Goat`)
-/// 3. User global skill roots under `home_dir`:
-///    - `.gemini/config/skills` (`SkillSource::Antigravity`)
-///    - `.codex/skills` (`SkillSource::Codex`)
-///    - `.claude/skills` (`SkillSource::Claude`)
-///    - `.agents/skills` (`SkillSource::Agents`)
+/// Builds the ordered list of workspace/project, host-managed, user-global, and enabled-plugin
+/// skill search roots tailored to `active_source`:
+///
+/// - When `active_source` is `Some(active)`:
+///   `Workspace -> Goat -> Active Harness (+ plugins) -> Agents -> Other Harnesses (+ plugins)`
+/// - When `active_source` is `None`:
+///   `Workspace -> Goat -> Antigravity -> Codex (+ plugins) -> Claude (+ plugins) -> Agents`
+pub fn discover_skill_roots_for_driver(
+    data_dir: &Path,
+    cwd: Option<&Path>,
+    home_dir: Option<&Path>,
+    active_source: Option<SkillSource>,
+    existing_only: bool,
+) -> Vec<DiscoveredSkillRoot> {
+    discover_skill_roots_for_driver_with_host_root(
+        &data_dir.join("skills"),
+        cwd,
+        home_dir,
+        active_source,
+        existing_only,
+    )
+}
+
+/// Builds the ordered list of workspace/project, host-managed, user-global, and enabled-plugin
+/// skill search roots in canonical default order (`active_source = None`).
 pub fn discover_skill_roots_tagged(
     data_dir: &Path,
     cwd: Option<&Path>,
     home_dir: Option<&Path>,
     existing_only: bool,
 ) -> Vec<DiscoveredSkillRoot> {
-    discover_skill_roots_tagged_with_host_root(
+    discover_skill_roots_for_driver_with_host_root(
         &data_dir.join("skills"),
         cwd,
         home_dir,
+        None,
         existing_only,
     )
 }
 
-fn discover_skill_roots_tagged_with_host_root(
+fn push_harness_roots(
+    roots: &mut Vec<DiscoveredSkillRoot>,
+    home: &Path,
+    raw_cwd: Option<&Path>,
+    source: SkillSource,
+) {
+    match source {
+        SkillSource::Antigravity => {
+            roots.push(DiscoveredSkillRoot {
+                path: home.join(".gemini/config/skills"),
+                source: SkillSource::Antigravity,
+                plugin_name: None,
+                confinement_root: None,
+            });
+        }
+        SkillSource::Codex => {
+            roots.push(DiscoveredSkillRoot {
+                path: home.join(".codex/skills"),
+                source: SkillSource::Codex,
+                plugin_name: None,
+                confinement_root: None,
+            });
+            roots.extend(plugins::discover_codex_plugin_roots(home));
+        }
+        SkillSource::Claude => {
+            roots.push(DiscoveredSkillRoot {
+                path: home.join(".claude/skills"),
+                source: SkillSource::Claude,
+                plugin_name: None,
+                confinement_root: None,
+            });
+            roots.extend(plugins::discover_claude_plugin_roots(home, raw_cwd));
+        }
+        SkillSource::Agents => {
+            roots.push(DiscoveredSkillRoot {
+                path: home.join(".agents/skills"),
+                source: SkillSource::Agents,
+                plugin_name: None,
+                confinement_root: None,
+            });
+        }
+        SkillSource::Workspace | SkillSource::Goat | SkillSource::Builtin => {}
+    }
+}
+
+fn discover_skill_roots_for_driver_with_host_root(
     host_skills_dir: &Path,
     cwd: Option<&Path>,
     home_dir: Option<&Path>,
+    active_source: Option<SkillSource>,
     existing_only: bool,
 ) -> Vec<DiscoveredSkillRoot> {
     let mut roots: Vec<DiscoveredSkillRoot> = Vec::new();
-    if let Some(cwd) = effective_workspace_cwd(cwd, home_dir) {
+    if let Some(ws_cwd) = effective_workspace_cwd(cwd, home_dir) {
+        let confinement = fs::canonicalize(ws_cwd).unwrap_or_else(|_| ws_cwd.to_path_buf());
         for rel in WORKSPACE_SKILL_REL_DIRS {
             roots.push(DiscoveredSkillRoot {
-                path: cwd.join(rel),
+                path: ws_cwd.join(rel),
                 source: SkillSource::Workspace,
+                plugin_name: None,
+                confinement_root: Some(confinement.clone()),
             });
         }
     }
     roots.push(DiscoveredSkillRoot {
         path: host_skills_dir.to_path_buf(),
         source: SkillSource::Goat,
+        plugin_name: None,
+        confinement_root: None,
     });
     if let Some(home) = home_dir
         && !home.as_os_str().is_empty()
     {
-        for (rel, source) in [
-            (".gemini/config/skills", SkillSource::Antigravity),
-            (".codex/skills", SkillSource::Codex),
-            (".claude/skills", SkillSource::Claude),
-            (".agents/skills", SkillSource::Agents),
-        ] {
-            roots.push(DiscoveredSkillRoot {
-                path: home.join(rel),
-                source,
-            });
+        const HARNESS_ORDER: [SkillSource; 3] = [
+            SkillSource::Antigravity,
+            SkillSource::Codex,
+            SkillSource::Claude,
+        ];
+        if let Some(active) = active_source {
+            if HARNESS_ORDER.contains(&active) {
+                push_harness_roots(&mut roots, home, cwd, active);
+            }
+            push_harness_roots(&mut roots, home, cwd, SkillSource::Agents);
+            for other in HARNESS_ORDER {
+                if other != active {
+                    push_harness_roots(&mut roots, home, cwd, other);
+                }
+            }
+        } else {
+            for source in HARNESS_ORDER {
+                push_harness_roots(&mut roots, home, cwd, source);
+            }
+            push_harness_roots(&mut roots, home, cwd, SkillSource::Agents);
         }
     }
     let mut seen = HashSet::new();
@@ -835,62 +1075,237 @@ fn is_numeric_amount(s: &str) -> bool {
     false
 }
 
-fn find_skill_dir_in_roots(
+struct FoundDiskSkill {
+    dir: PathBuf,
+    folder: String,
+    slug: Option<String>,
+    plugin_name: Option<String>,
+    confinement_boundary: Option<PathBuf>,
+}
+
+fn is_disk_skill_disabled(
+    disabled_global: &HashSet<&str>,
+    raw_token: Option<&str>,
+    token: &str,
     folder: &str,
-    search_roots: &[PathBuf],
-    host_root: &Path,
-    workspace_boundary: Option<&Path>,
-) -> Option<(PathBuf, bool)> {
-    if !is_valid_skill_folder_name(folder) {
+    slug: Option<&str>,
+    plugin_name: Option<&str>,
+) -> bool {
+    if raw_token.is_some_and(|raw| disabled_global.contains(raw))
+        || disabled_global.contains(token)
+        || disabled_global.contains(folder)
+        || slug.is_some_and(|s| disabled_global.contains(s))
+    {
+        return true;
+    }
+    let goat_folder = format!("{GOAT_SKILL_NAME_PREFIX}{folder}");
+    if disabled_global.contains(goat_folder.as_str()) {
+        return true;
+    }
+    if token != folder {
+        let goat_token = format!("{GOAT_SKILL_NAME_PREFIX}{token}");
+        if disabled_global.contains(goat_token.as_str()) {
+            return true;
+        }
+    }
+    if let Some(s) = slug {
+        let goat_slug = format!("{GOAT_SKILL_NAME_PREFIX}{s}");
+        if disabled_global.contains(goat_slug.as_str()) {
+            return true;
+        }
+    }
+    if let Some(plugin) = plugin_name {
+        if disabled_global.contains(format!("{plugin}:{folder}").as_str())
+            || disabled_global.contains(format!("{plugin}:{token}").as_str())
+        {
+            return true;
+        }
+        if let Some(s) = slug
+            && disabled_global.contains(format!("{plugin}:{s}").as_str())
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn dedup_aliases(aliases: &mut Vec<String>, primary_slug: &str) {
+    let mut seen: HashSet<String> = HashSet::new();
+    seen.insert(primary_slug.to_owned());
+    aliases.retain(|alias| !alias.is_empty() && seen.insert(alias.clone()));
+}
+
+fn merge_duplicate_entry(
+    existing: &mut GlobalSkillEntry,
+    duplicate_source: SkillSource,
+    duplicate_slug: &str,
+    duplicate_aliases: &[String],
+) {
+    if existing.source != Some(duplicate_source) {
+        let also_in = existing.also_in.get_or_insert_with(Vec::new);
+        if !also_in.contains(&duplicate_source) {
+            also_in.push(duplicate_source);
+        }
+    }
+    let primary_slug = existing
+        .slug
+        .as_deref()
+        .unwrap_or(existing.name.as_str())
+        .to_owned();
+    let mut merged = existing.aliases.take().unwrap_or_default();
+    if duplicate_slug != primary_slug {
+        merged.push(duplicate_slug.to_owned());
+    }
+    merged.extend(duplicate_aliases.iter().cloned());
+    dedup_aliases(&mut merged, &primary_slug);
+    existing.aliases = (!merged.is_empty()).then_some(merged);
+}
+
+fn find_skill_in_root(token: &str, root: &DiscoveredSkillRoot) -> Option<FoundDiskSkill> {
+    if !is_valid_skill_folder_name(token) {
         return None;
     }
-    let canon_cwd = workspace_boundary.and_then(|cwd| fs::canonicalize(cwd).ok());
-    for root in search_roots {
-        let is_workspace_root = workspace_boundary.is_some_and(|cwd| root.starts_with(cwd));
-        if is_workspace_root {
-            let Some(ref cwd_real) = canon_cwd else {
-                continue;
-            };
-            let Ok(root_real) = fs::canonicalize(root) else {
-                continue;
-            };
-            if !root_real.starts_with(cwd_real) {
-                continue;
-            }
-        }
-        let dir = root.join(folder);
-        if dir.parent() == Some(root.as_path())
-            && is_safe_skill_file(
-                &dir,
-                if is_workspace_root {
-                    canon_cwd.as_deref()
-                } else {
-                    None
-                },
-            )
-        {
-            return Some((dir, is_workspace_root));
+    if let Some(ref boundary) = root.confinement_root {
+        let Ok(canon_boundary) = fs::canonicalize(boundary) else {
+            return None;
+        };
+        let Ok(root_real) = fs::canonicalize(&root.path) else {
+            return None;
+        };
+        if !root_real.starts_with(&canon_boundary) {
+            return None;
         }
     }
-    // Fall back to host-managed `<dataDir>/skills/<folder>` if not already in search_roots.
-    let dir = host_root.join(folder);
+
+    // 1. Direct folder match `<root>/<token>/SKILL.md`.
+    let direct_dir = root.path.join(token);
+    if direct_dir.parent() == Some(root.path.as_path())
+        && is_safe_skill_file(&direct_dir, root.confinement_root.as_deref())
+    {
+        let slug = if root.source == SkillSource::Goat {
+            Some(format!("{GOAT_SKILL_NAME_PREFIX}{token}"))
+        } else {
+            read_skill_file_nofollow(&direct_dir, root.confinement_root.as_deref(), MAX_HEAD_SCAN)
+                .ok()
+                .and_then(|head| match parse_skill_frontmatter(&head) {
+                    SkillFrontmatter::Parsed {
+                        name: Some(fm_name),
+                        ..
+                    } if is_valid_skill_folder_name(&fm_name) => Some(fm_name),
+                    _ => None,
+                })
+                .or_else(|| Some(token.to_owned()))
+        };
+        return Some(FoundDiskSkill {
+            dir: direct_dir,
+            folder: token.to_owned(),
+            slug,
+            plugin_name: root.plugin_name.clone(),
+            confinement_boundary: root.confinement_root.clone(),
+        });
+    }
+
+    // 2. Frontmatter `name:` match within this root (for non-Goat roots, e.g. plugin `skills/loop`
+    //    declaring `name: cxc-loop`).
+    if root.source != SkillSource::Goat {
+        let mut entries = read_entries_lenient(&root.path);
+        entries.sort();
+        for folder in entries {
+            if !is_valid_skill_folder_name(&folder) {
+                continue;
+            }
+            let dir = root.path.join(&folder);
+            if dir.parent() != Some(root.path.as_path())
+                || !is_safe_skill_file(&dir, root.confinement_root.as_deref())
+            {
+                continue;
+            }
+            let Ok(head) =
+                read_skill_file_nofollow(&dir, root.confinement_root.as_deref(), MAX_HEAD_SCAN)
+            else {
+                continue;
+            };
+            if let SkillFrontmatter::Parsed {
+                name: Some(fm_name),
+                ..
+            } = parse_skill_frontmatter(&head)
+                && fm_name == token
+            {
+                return Some(FoundDiskSkill {
+                    dir,
+                    folder,
+                    slug: Some(fm_name),
+                    plugin_name: root.plugin_name.clone(),
+                    confinement_boundary: root.confinement_root.clone(),
+                });
+            }
+        }
+    }
+
+    None
+}
+
+fn find_plugin_skill_in_roots(
+    plugin: &str,
+    token: &str,
+    roots: &[DiscoveredSkillRoot],
+) -> Option<FoundDiskSkill> {
+    for root in roots {
+        if root.plugin_name.as_deref() != Some(plugin) {
+            continue;
+        }
+        if let Some(found) = find_skill_in_root(token, root) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn find_skill_in_ordered_roots(
+    token: &str,
+    roots: &[DiscoveredSkillRoot],
+    host_root: &Path,
+) -> Option<FoundDiskSkill> {
+    if !is_valid_skill_folder_name(token) {
+        return None;
+    }
+    for root in roots {
+        if let Some(found) = find_skill_in_root(token, root) {
+            return Some(found);
+        }
+    }
+    // Fall back to host-managed `<dataDir>/skills/<token>` if not already in `roots`.
+    let dir = host_root.join(token);
     if dir.parent() == Some(host_root) && is_safe_skill_file(&dir, None) {
-        return Some((dir, false));
+        return Some(FoundDiskSkill {
+            dir,
+            folder: token.to_owned(),
+            slug: Some(format!("{GOAT_SKILL_NAME_PREFIX}{token}")),
+            plugin_name: None,
+            confinement_boundary: None,
+        });
     }
     None
 }
 
 /// Checks that `<dir>/SKILL.md` is a non-symlink regular file whose canonical path stays within
-/// `canonicalize(dir)` (and, for workspace roots, within `canon_cwd`).
-fn is_safe_skill_file(dir: &Path, canon_cwd: Option<&Path>) -> bool {
+/// `canonicalize(dir)` (and, when `confinement_boundary` is `Some`, within its canonical path).
+fn is_safe_skill_file(dir: &Path, confinement_boundary: Option<&Path>) -> bool {
     let Ok(canon_dir) = fs::canonicalize(dir) else {
         return false;
     };
-    if let Some(cwd_real) = canon_cwd
-        && !canon_dir.starts_with(cwd_real)
-    {
-        return false;
-    }
+    let canon_boundary = match confinement_boundary {
+        Some(boundary) => {
+            let Ok(real) = fs::canonicalize(boundary) else {
+                return false;
+            };
+            if !canon_dir.starts_with(&real) {
+                return false;
+            }
+            Some(real)
+        }
+        None => None,
+    };
     let skill_md = dir.join("SKILL.md");
     let Ok(lmeta) = fs::symlink_metadata(&skill_md) else {
         return false;
@@ -904,32 +1319,41 @@ fn is_safe_skill_file(dir: &Path, canon_cwd: Option<&Path>) -> bool {
     if !canon_file.starts_with(&canon_dir) {
         return false;
     }
-    if let Some(cwd_real) = canon_cwd
-        && !canon_file.starts_with(cwd_real)
+    if let Some(ref real) = canon_boundary
+        && !canon_file.starts_with(real)
     {
         return false;
     }
     true
 }
 
-/// Reads `<dir>/SKILL.md` safely up to `max_bytes`:
-/// - When `workspace_boundary` is `Some(cwd)`, requires canonicalized `dir` and `SKILL.md` to
-///   remain strictly within canonical `cwd` (preventing symlink escapes out of an untrusted repo).
-/// - Refuses symlinked `SKILL.md` files (`O_NOFOLLOW` on Unix to close TOCTOU; `symlink_metadata`
-///   check on non-Unix) and verifies the resolved path stays inside canonical `dir`.
-fn read_skill_file_nofollow(
+struct SkillFileMeta {
+    head_text: String,
+    realpath: String,
+    content_hash: String,
+}
+
+fn sha256_prefix16(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        digest[0], digest[1], digest[2], digest[3], digest[4], digest[5], digest[6], digest[7]
+    )
+}
+
+fn read_skill_bytes_nofollow(
     dir: &Path,
-    workspace_boundary: Option<&Path>,
+    confinement_boundary: Option<&Path>,
     max_bytes: usize,
-) -> io::Result<String> {
+) -> io::Result<(Vec<u8>, PathBuf)> {
     let canon_dir = fs::canonicalize(dir)?;
-    let canon_cwd = match workspace_boundary {
-        Some(cwd) => {
-            let real = fs::canonicalize(cwd)?;
+    let canon_boundary = match confinement_boundary {
+        Some(boundary) => {
+            let real = fs::canonicalize(boundary)?;
             if !canon_dir.starts_with(&real) {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
-                    "Skill directory escapes workspace boundary",
+                    "Skill directory escapes confinement boundary",
                 ));
             }
             Some(real)
@@ -950,12 +1374,12 @@ fn read_skill_file_nofollow(
             "Skill file escapes skill directory",
         ));
     }
-    if let Some(ref cwd_real) = canon_cwd
-        && !canon_file.starts_with(cwd_real)
+    if let Some(ref real) = canon_boundary
+        && !canon_file.starts_with(real)
     {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "Skill file escapes workspace boundary",
+            "Skill file escapes confinement boundary",
         ));
     }
 
@@ -972,7 +1396,40 @@ fn read_skill_file_nofollow(
         total += n;
     }
     buf.truncate(total);
-    Ok(String::from_utf8_lossy(&buf).into_owned())
+    Ok((buf, canon_file))
+}
+
+/// Reads `<dir>/SKILL.md` safely up to [MAX_FILE] bytes for inventory metadata:
+/// returns UTF-8 frontmatter head (up to [MAX_HEAD_SCAN]), canonical `realpath`, and deterministic
+/// 16-hex-char SHA-256 `content_hash`.
+fn read_skill_meta_nofollow(
+    dir: &Path,
+    confinement_boundary: Option<&Path>,
+) -> io::Result<SkillFileMeta> {
+    let (bytes, canon_file) = read_skill_bytes_nofollow(dir, confinement_boundary, MAX_FILE)?;
+    let content_hash = sha256_prefix16(&bytes);
+    let head_len = bytes.len().min(MAX_HEAD_SCAN);
+    let head_text = String::from_utf8_lossy(&bytes[..head_len]).into_owned();
+    Ok(SkillFileMeta {
+        head_text,
+        realpath: canon_file.to_string_lossy().into_owned(),
+        content_hash,
+    })
+}
+
+/// Reads `<dir>/SKILL.md` safely up to `max_bytes`:
+/// - When `confinement_boundary` is `Some(boundary)`, requires canonicalized `dir` and `SKILL.md`
+///   to remain strictly within canonical `boundary` (preventing symlink escapes out of an
+///   untrusted repo or plugin root).
+/// - Refuses symlinked `SKILL.md` files (`O_NOFOLLOW` on Unix to close TOCTOU; `symlink_metadata`
+///   check on non-Unix) and verifies the resolved path stays inside canonical `dir`.
+fn read_skill_file_nofollow(
+    dir: &Path,
+    confinement_boundary: Option<&Path>,
+    max_bytes: usize,
+) -> io::Result<String> {
+    let (bytes, _canon_file) = read_skill_bytes_nofollow(dir, confinement_boundary, max_bytes)?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 #[cfg(unix)]
@@ -1336,6 +1793,7 @@ mod tests {
             disabled_global_skills: &[],
             disabled_built_in_skills: &[],
             search_roots: &search_roots,
+            discovered_roots: &[],
             workspace_boundary: Some(&workspace),
         };
         let prompt = skills.prepare_turn_text(
@@ -1374,6 +1832,7 @@ mod tests {
             disabled_global_skills: &["cxc-loop".into(), "goat:team-rules".into()],
             disabled_built_in_skills: &["goat-discipline".into()],
             search_roots: &search_roots,
+            discovered_roots: &[],
             workspace_boundary: Some(&workspace),
         };
         let withheld = skills.prepare_turn_text(
@@ -1407,6 +1866,7 @@ mod tests {
             disabled_global_skills: &[],
             disabled_built_in_skills: &[],
             search_roots: &search_roots,
+            discovered_roots: &[],
             workspace_boundary: Some(&ws),
         };
         // Traversal tokens are ignored cleanly.
@@ -1441,6 +1901,7 @@ mod tests {
             disabled_global_skills: &[],
             disabled_built_in_skills: &[],
             search_roots: &search_roots,
+            discovered_roots: &[],
             workspace_boundary: Some(&ws),
         };
         let rendered = skills.prepare_turn_text("$evil", &ctx, |_| false);
@@ -1481,6 +1942,7 @@ mod tests {
             disabled_global_skills: &[],
             disabled_built_in_skills: &[],
             search_roots: &search_roots,
+            discovered_roots: &[],
             workspace_boundary: Some(&ws),
         };
         let rendered = skills.prepare_turn_text("$dir-escape $file-escape", &ctx, |_| false);
@@ -1502,33 +1964,27 @@ mod tests {
     }
 
     #[test]
-    fn list_unified_discovers_all_roots_dedupes_in_send_path_order_and_matches_read_for_turn() {
+    fn list_unified_discovers_all_roots_preserves_distinct_harnesses_and_matches_read_for_turn() {
         let tmp = tempfile::tempdir().unwrap();
         let data_dir = tmp.path().join("data");
         let ws = tmp.path().join("workspace");
         let fake_home = tmp.path().join("home");
 
-        // Populate every precedence tier:
-        // workspace > goat > antigravity > codex > claude > agents > builtin
+        // Populate every tier, plus a same-harness duplicate inside workspace.
         write_skill(
             &ws.join(".agents/skills"),
             "shared-ws",
             "---\nname: Workspace Shared\ndescription: From workspace\n---\nWS_BODY",
         );
         write_skill(
-            &data_dir.join("skills"),
+            &ws.join(".claude/skills"),
             "shared-ws",
-            "---\nname: Goat Shadowed\n---\nGOAT_SHADOWED",
+            "---\nname: Workspace Shadowed\n---\nWS_SHADOWED",
         );
         write_skill(
             &data_dir.join("skills"),
             "team-rules",
             "---\nname: Team Rules\ndescription: Host global\n---\nGOAT_TEAM_RULES",
-        );
-        write_skill(
-            &fake_home.join(".gemini/config/skills"),
-            "team-rules",
-            "---\nname: Antigravity Shadowed\n---\nAG_SHADOWED",
         );
         write_skill(
             &fake_home.join(".gemini/config/skills"),
@@ -1543,7 +1999,7 @@ mod tests {
         write_skill(
             &fake_home.join(".codex/skills"),
             "cxc-loop",
-            "---\nname: Codex Shadowed\n---\nCODEX_SHADOWED",
+            "---\nname: Codex Loop\n---\nCODEX_CXC_LOOP",
         );
         write_skill(
             &fake_home.join(".codex/skills"),
@@ -1552,18 +2008,8 @@ mod tests {
         );
         write_skill(
             &fake_home.join(".claude/skills"),
-            "codex-only",
-            "---\nname: Claude Shadowed\n---\nCLAUDE_SHADOWED",
-        );
-        write_skill(
-            &fake_home.join(".claude/skills"),
             "claude-only",
             "---\nname: Claude Only\n---\nCLAUDE_BODY",
-        );
-        write_skill(
-            &fake_home.join(".agents/skills"),
-            "claude-only",
-            "---\nname: Agents Shadowed\n---\nAGENTS_SHADOWED",
         );
         write_skill(
             &fake_home.join(".agents/skills"),
@@ -1621,6 +2067,7 @@ mod tests {
                     Some("codex-only"),
                     false
                 ),
+                ("cxc-loop", Some(SkillSource::Codex), Some("cxc-loop"), true),
                 (
                     "claude-only",
                     Some(SkillSource::Claude),
@@ -1656,13 +2103,15 @@ mod tests {
             .unwrap();
         assert_eq!(agbrowse.display_name.as_deref(), Some("AgBrowse"));
 
-        // Verify 100% parity with read_for_turn_with_roots: every enabled entry resolves its exact
-        // winning body, and every disabled entry is withheld.
-        let search_roots = discover_skill_roots(&data_dir, Some(&ws), Some(&fake_home), true);
+        // Verify parity with read_for_turn_with_roots: every enabled entry resolves its body,
+        // same-harness duplicates stay shadowed, and every disabled entry is withheld.
+        let discovered_roots =
+            discover_skill_roots_for_driver(&data_dir, Some(&ws), Some(&fake_home), None, true);
         let ctx = TurnSkillContext {
             disabled_global_skills: &disabled_global,
             disabled_built_in_skills: &disabled_builtin,
-            search_roots: &search_roots,
+            search_roots: &[],
+            discovered_roots: &discovered_roots,
             workspace_boundary: effective_workspace_cwd(Some(&ws), Some(&fake_home)),
         };
         for entry in &inv.skills {
@@ -1674,8 +2123,8 @@ mod tests {
                     "enabled skill ${token} failed to resolve on send path"
                 );
                 assert!(
-                    !rendered.contains("SHADOWED"),
-                    "skill ${token} resolved shadowed body: {rendered}"
+                    !rendered.contains("WS_SHADOWED"),
+                    "skill ${token} resolved shadowed workspace body: {rendered}"
                 );
             } else {
                 assert!(
@@ -1716,8 +2165,16 @@ mod tests {
             home_dir: Some(&fake_home),
             include_built_in: false,
         });
-        let cxc = inv.skills.iter().find(|s| s.name == "cxc-loop").unwrap();
-        assert_eq!(cxc.source, Some(SkillSource::Antigravity));
+        let cxc_sources: Vec<Option<SkillSource>> = inv
+            .skills
+            .iter()
+            .filter(|s| s.name == "cxc-loop")
+            .map(|s| s.source)
+            .collect();
+        assert_eq!(
+            cxc_sources,
+            vec![Some(SkillSource::Antigravity), Some(SkillSource::Codex)]
+        );
         let agents = inv
             .skills
             .iter()
@@ -1757,9 +2214,500 @@ mod tests {
             disabled_global_skills: &[],
             disabled_built_in_skills: &[],
             search_roots: &search_roots,
+            discovered_roots: &[],
             workspace_boundary: Some(&ws),
         };
         let rendered = skills.prepare_turn_text("$goat-discipline", &ctx, |_| false);
         assert!(rendered.contains("CUSTOM_WS_DISCIPLINE"), "{rendered}");
+    }
+
+    #[test]
+    fn cross_harness_same_name_different_content_returns_both_distinct_rows() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let fake_home = tmp.path().join("home");
+
+        write_skill(
+            &fake_home.join(".gemini/config/skills"),
+            "aside-jun",
+            "---\nname: aside-jun\ndescription: Antigravity aside\n---\nANTIGRAVITY_ASIDE_BODY",
+        );
+        write_skill(
+            &fake_home.join(".codex/skills"),
+            "aside-jun",
+            "---\nname: aside-jun\ndescription: Codex aside\n---\nCODEX_ASIDE_BODY",
+        );
+
+        let skills = GlobalSkills::for_data_dir(&data_dir);
+        let inv = skills.list_unified(&SkillListOptions {
+            disabled_global_skills: &[],
+            disabled_built_in_skills: &[],
+            cwd: None,
+            home_dir: Some(&fake_home),
+            include_built_in: false,
+        });
+
+        let matches: Vec<&GlobalSkillEntry> = inv
+            .skills
+            .iter()
+            .filter(|s| s.slug.as_deref() == Some("aside-jun"))
+            .collect();
+        assert_eq!(matches.len(), 2, "expected both harness rows: {matches:?}");
+        assert_eq!(matches[0].source, Some(SkillSource::Antigravity));
+        assert_eq!(matches[1].source, Some(SkillSource::Codex));
+        assert!(
+            matches[0]
+                .content_hash
+                .as_ref()
+                .is_some_and(|h| h.len() == 16)
+        );
+        assert!(
+            matches[1]
+                .content_hash
+                .as_ref()
+                .is_some_and(|h| h.len() == 16)
+        );
+        assert_ne!(matches[0].content_hash, matches[1].content_hash);
+        assert_ne!(matches[0].realpath, matches[1].realpath);
+        assert_eq!(matches[0].also_in, None);
+        assert_eq!(matches[1].also_in, None);
+    }
+
+    #[test]
+    fn cross_harness_same_name_identical_content_collapses_with_also_in() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let fake_home = tmp.path().join("home");
+
+        let shared_body = "---\nname: shared-tool\ndescription: Identical\n---\nSAME_BYTES";
+        write_skill(
+            &fake_home.join(".gemini/config/skills"),
+            "shared-tool",
+            shared_body,
+        );
+        write_skill(&fake_home.join(".codex/skills"), "shared-tool", shared_body);
+        write_skill(
+            &fake_home.join(".claude/skills"),
+            "shared-tool",
+            shared_body,
+        );
+
+        let skills = GlobalSkills::for_data_dir(&data_dir);
+        let inv = skills.list_unified(&SkillListOptions {
+            disabled_global_skills: &[],
+            disabled_built_in_skills: &[],
+            cwd: None,
+            home_dir: Some(&fake_home),
+            include_built_in: false,
+        });
+
+        assert_eq!(inv.skills.len(), 1, "expected collapse: {:?}", inv.skills);
+        let entry = &inv.skills[0];
+        assert_eq!(entry.source, Some(SkillSource::Antigravity));
+        assert_eq!(
+            entry.also_in.as_deref(),
+            Some(&[SkillSource::Codex, SkillSource::Claude][..])
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_physical_duplicate_across_roots_collapses_with_also_in() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let fake_home = tmp.path().join("home");
+
+        let canonical_target = tmp.path().join("shared-store/my-skill");
+        fs::create_dir_all(&canonical_target).unwrap();
+        fs::write(
+            canonical_target.join("SKILL.md"),
+            "---\nname: my-skill\n---\nSHARED_SYMLINK_BODY",
+        )
+        .unwrap();
+
+        let ag_root = fake_home.join(".gemini/config/skills");
+        let codex_root = fake_home.join(".codex/skills");
+        fs::create_dir_all(&ag_root).unwrap();
+        fs::create_dir_all(&codex_root).unwrap();
+        symlink(&canonical_target, ag_root.join("my-skill")).unwrap();
+        symlink(&canonical_target, codex_root.join("my-skill")).unwrap();
+
+        let skills = GlobalSkills::for_data_dir(&data_dir);
+        let inv = skills.list_unified(&SkillListOptions {
+            disabled_global_skills: &[],
+            disabled_built_in_skills: &[],
+            cwd: None,
+            home_dir: Some(&fake_home),
+            include_built_in: false,
+        });
+
+        assert_eq!(
+            inv.skills.len(),
+            1,
+            "expected single collapsed entry: {:?}",
+            inv.skills
+        );
+        let entry = &inv.skills[0];
+        assert_eq!(entry.source, Some(SkillSource::Antigravity));
+        assert_eq!(entry.also_in.as_deref(), Some(&[SkillSource::Codex][..]));
+        assert_eq!(
+            entry.realpath.as_deref(),
+            Some(
+                fs::canonicalize(canonical_target.join("SKILL.md"))
+                    .unwrap()
+                    .to_string_lossy()
+                    .as_ref()
+            )
+        );
+    }
+
+    #[test]
+    fn list_unified_discovers_codex_plugin_frontmatter_slug_and_aliases() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let fake_home = tmp.path().join("home");
+
+        // Codex config enabling codexclaw@codexclaw and disabling off@codexclaw.
+        fs::create_dir_all(fake_home.join(".codex")).unwrap();
+        fs::write(
+            fake_home.join(".codex/config.toml"),
+            r#"
+[plugins."codexclaw@codexclaw"]
+enabled = true
+
+[plugins."off@codexclaw"]
+enabled = false
+"#,
+        )
+        .unwrap();
+
+        // Older version vs latest version.
+        write_skill(
+            &fake_home.join(".codex/plugins/cache/codexclaw/codexclaw/0.9.0/skills"),
+            "loop",
+            "---\nname: cxc-loop\ndescription: Old loop\n---\nOLD_LOOP",
+        );
+        write_skill(
+            &fake_home.join(".codex/plugins/cache/codexclaw/codexclaw/1.10.0/skills"),
+            "loop",
+            "---\nname: cxc-loop\ndescription: Latest loop\n---\nLATEST_LOOP",
+        );
+        write_skill(
+            &fake_home.join(".codex/plugins/cache/codexclaw/off/1.0.0/skills"),
+            "hidden",
+            "---\nname: hidden\n---\nDISABLED_PLUGIN",
+        );
+
+        let skills = GlobalSkills::for_data_dir(&data_dir);
+        let inv = skills.list_unified(&SkillListOptions {
+            disabled_global_skills: &[],
+            disabled_built_in_skills: &[],
+            cwd: None,
+            home_dir: Some(&fake_home),
+            include_built_in: false,
+        });
+
+        assert_eq!(inv.skills.len(), 1, "skills: {:?}", inv.skills);
+        let entry = &inv.skills[0];
+        assert_eq!(entry.name, "cxc-loop");
+        assert_eq!(entry.slug.as_deref(), Some("cxc-loop"));
+        assert_eq!(entry.source, Some(SkillSource::Codex));
+        assert_eq!(entry.plugin_name.as_deref(), Some("codexclaw"));
+        assert_eq!(entry.description.as_deref(), Some("Latest loop"));
+        let aliases = entry.aliases.as_deref().unwrap_or(&[]);
+        assert!(aliases.contains(&"loop".to_owned()), "aliases: {aliases:?}");
+        assert!(
+            aliases.contains(&"codexclaw:cxc-loop".to_owned()),
+            "aliases: {aliases:?}"
+        );
+        assert!(
+            aliases.contains(&"codexclaw:loop".to_owned()),
+            "aliases: {aliases:?}"
+        );
+    }
+
+    #[test]
+    fn list_unified_discovers_claude_plugins_and_respects_project_scope() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let fake_home = tmp.path().join("home");
+        let proj_a = tmp.path().join("proj-a");
+        let proj_b = tmp.path().join("proj-b");
+        fs::create_dir_all(&proj_a).unwrap();
+        fs::create_dir_all(&proj_b).unwrap();
+
+        let user_install = fake_home.join(".claude/plugins/cache/mp/superpowers/1.0.0");
+        let proj_install = fake_home.join(".claude/plugins/cache/mp/proj-only/1.0.0");
+        write_skill(
+            &user_install.join("skills"),
+            "plan",
+            "---\nname: super-plan\n---\nSUPER_PLAN",
+        );
+        write_skill(
+            &proj_install.join("skills"),
+            "deploy",
+            "---\nname: proj-deploy\n---\nPROJ_DEPLOY",
+        );
+
+        fs::create_dir_all(fake_home.join(".claude/plugins")).unwrap();
+        fs::write(
+            fake_home.join(".claude/settings.json"),
+            r#"{"enabledPlugins": {"superpowers@mp": true, "proj-only@mp": true}}"#,
+        )
+        .unwrap();
+        let installed = serde_json::json!({
+            "version": 2,
+            "plugins": {
+                "superpowers@mp": [{
+                    "installPath": user_install.to_string_lossy(),
+                    "scope": "user",
+                    "version": "1.0.0"
+                }],
+                "proj-only@mp": [{
+                    "installPath": proj_install.to_string_lossy(),
+                    "scope": "project",
+                    "projectPath": proj_a.to_string_lossy(),
+                    "version": "1.0.0"
+                }]
+            }
+        });
+        fs::write(
+            fake_home.join(".claude/plugins/installed_plugins.json"),
+            installed.to_string(),
+        )
+        .unwrap();
+
+        let skills = GlobalSkills::for_data_dir(&data_dir);
+        let inv_a = skills.list_unified(&SkillListOptions {
+            disabled_global_skills: &[],
+            disabled_built_in_skills: &[],
+            cwd: Some(&proj_a),
+            home_dir: Some(&fake_home),
+            include_built_in: false,
+        });
+        let slugs_a: Vec<&str> = inv_a
+            .skills
+            .iter()
+            .filter_map(|s| s.slug.as_deref())
+            .collect();
+        assert!(slugs_a.contains(&"super-plan"), "{slugs_a:?}");
+        assert!(slugs_a.contains(&"proj-deploy"), "{slugs_a:?}");
+
+        let inv_b = skills.list_unified(&SkillListOptions {
+            disabled_global_skills: &[],
+            disabled_built_in_skills: &[],
+            cwd: Some(&proj_b),
+            home_dir: Some(&fake_home),
+            include_built_in: false,
+        });
+        let slugs_b: Vec<&str> = inv_b
+            .skills
+            .iter()
+            .filter_map(|s| s.slug.as_deref())
+            .collect();
+        assert_eq!(slugs_b, vec!["super-plan"]);
+    }
+
+    #[test]
+    fn active_harness_turn_resolution_prefers_active_harness_workspace_overrides_and_resolves_plugins()
+     {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let ws = tmp.path().join("ws");
+        let fake_home = tmp.path().join("home");
+        fs::create_dir_all(&ws).unwrap();
+
+        // Cross-harness same-name skill with different content.
+        write_skill(
+            &fake_home.join(".gemini/config/skills"),
+            "aside-jun",
+            "---\nname: aside-jun\n---\nANTIGRAVITY_ASIDE_JUN",
+        );
+        write_skill(
+            &fake_home.join(".codex/skills"),
+            "aside-jun",
+            "---\nname: aside-jun\n---\nCODEX_ASIDE_JUN",
+        );
+
+        // Codex plugin `codexclaw` with `skills/loop/SKILL.md` declaring `name: cxc-loop`.
+        fs::create_dir_all(fake_home.join(".codex")).unwrap();
+        fs::write(
+            fake_home.join(".codex/config.toml"),
+            "[plugins.\"codexclaw@codexclaw\"]\nenabled = true\n",
+        )
+        .unwrap();
+        write_skill(
+            &fake_home.join(".codex/plugins/cache/codexclaw/codexclaw/1.2.0/skills"),
+            "loop",
+            "---\nname: cxc-loop\n---\nCODEXCLAW_PLUGIN_LOOP",
+        );
+
+        let skills = GlobalSkills::for_data_dir(&data_dir);
+
+        // 1. Codex thread resolves Codex's aside-jun and Codex plugin's $cxc-loop / $codexclaw:cxc-loop.
+        let codex_roots = discover_skill_roots_for_driver(
+            &data_dir,
+            Some(&ws),
+            Some(&fake_home),
+            skill_source_for_driver("codex"),
+            true,
+        );
+        let codex_ctx = TurnSkillContext {
+            disabled_global_skills: &[],
+            disabled_built_in_skills: &[],
+            search_roots: &[],
+            discovered_roots: &codex_roots,
+            workspace_boundary: Some(&ws),
+        };
+        let codex_aside = skills.prepare_turn_text("Use $aside-jun", &codex_ctx, |_| false);
+        assert!(codex_aside.contains("CODEX_ASIDE_JUN"), "{codex_aside}");
+        assert!(
+            !codex_aside.contains("ANTIGRAVITY_ASIDE_JUN"),
+            "{codex_aside}"
+        );
+
+        let codex_loop_plain = skills.prepare_turn_text("Run $cxc-loop", &codex_ctx, |_| false);
+        assert!(
+            codex_loop_plain.contains("CODEXCLAW_PLUGIN_LOOP"),
+            "{codex_loop_plain}"
+        );
+
+        let codex_loop_qualified =
+            skills.prepare_turn_text("Run $codexclaw:cxc-loop", &codex_ctx, |_| false);
+        assert!(
+            codex_loop_qualified.contains("CODEXCLAW_PLUGIN_LOOP"),
+            "{codex_loop_qualified}"
+        );
+
+        let codex_loop_folder_qualified =
+            skills.prepare_turn_text("Run $codexclaw:loop", &codex_ctx, |_| false);
+        assert!(
+            codex_loop_folder_qualified.contains("CODEXCLAW_PLUGIN_LOOP"),
+            "{codex_loop_folder_qualified}"
+        );
+
+        // 2. Antigravity thread resolves Antigravity's aside-jun.
+        let ag_roots = discover_skill_roots_for_driver(
+            &data_dir,
+            Some(&ws),
+            Some(&fake_home),
+            skill_source_for_driver("antigravity"),
+            true,
+        );
+        let ag_ctx = TurnSkillContext {
+            disabled_global_skills: &[],
+            disabled_built_in_skills: &[],
+            search_roots: &[],
+            discovered_roots: &ag_roots,
+            workspace_boundary: Some(&ws),
+        };
+        let ag_aside = skills.prepare_turn_text("Use $aside-jun", &ag_ctx, |_| false);
+        assert!(ag_aside.contains("ANTIGRAVITY_ASIDE_JUN"), "{ag_aside}");
+        assert!(!ag_aside.contains("CODEX_ASIDE_JUN"), "{ag_aside}");
+
+        // 3. Workspace skill still overrides both Codex and Antigravity.
+        write_skill(
+            &ws.join(".agents/skills"),
+            "aside-jun",
+            "---\nname: aside-jun\n---\nWORKSPACE_ASIDE_JUN",
+        );
+        let codex_roots_ws = discover_skill_roots_for_driver(
+            &data_dir,
+            Some(&ws),
+            Some(&fake_home),
+            skill_source_for_driver("codex"),
+            true,
+        );
+        let codex_ws_ctx = TurnSkillContext {
+            disabled_global_skills: &[],
+            disabled_built_in_skills: &[],
+            search_roots: &[],
+            discovered_roots: &codex_roots_ws,
+            workspace_boundary: Some(&ws),
+        };
+        let ws_codex = skills.prepare_turn_text("Use $aside-jun", &codex_ws_ctx, |_| false);
+        assert!(ws_codex.contains("WORKSPACE_ASIDE_JUN"), "{ws_codex}");
+        assert!(!ws_codex.contains("CODEX_ASIDE_JUN"), "{ws_codex}");
+
+        let ag_roots_ws = discover_skill_roots_for_driver(
+            &data_dir,
+            Some(&ws),
+            Some(&fake_home),
+            skill_source_for_driver("antigravity"),
+            true,
+        );
+        let ag_ws_ctx = TurnSkillContext {
+            disabled_global_skills: &[],
+            disabled_built_in_skills: &[],
+            search_roots: &[],
+            discovered_roots: &ag_roots_ws,
+            workspace_boundary: Some(&ws),
+        };
+        let ws_ag = skills.prepare_turn_text("Use $aside-jun", &ag_ws_ctx, |_| false);
+        assert!(ws_ag.contains("WORKSPACE_ASIDE_JUN"), "{ws_ag}");
+        assert!(!ws_ag.contains("ANTIGRAVITY_ASIDE_JUN"), "{ws_ag}");
+    }
+
+    #[test]
+    fn list_unified_preserves_distinct_same_harness_plugins_sharing_slug() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let home = tmp.path().join("home");
+        fs::create_dir_all(home.join(".codex")).unwrap();
+        fs::write(
+            home.join(".codex/config.toml"),
+            r#"
+[plugins."alpha@mp"]
+enabled = true
+
+[plugins."beta@mp"]
+enabled = true
+"#,
+        )
+        .unwrap();
+        write_skill(
+            &home.join(".codex/plugins/cache/mp/alpha/1.0.0/skills"),
+            "plan",
+            "---\nname: plan\ndescription: Alpha plan\n---\nALPHA_PLAN_BODY",
+        );
+        write_skill(
+            &home.join(".codex/plugins/cache/mp/beta/1.0.0/skills"),
+            "plan",
+            "---\nname: plan\ndescription: Beta plan\n---\nBETA_PLAN_BODY",
+        );
+
+        let skills = GlobalSkills::for_data_dir(&data_dir);
+        let inv = skills.list_unified(&SkillListOptions {
+            disabled_global_skills: &[],
+            disabled_built_in_skills: &[],
+            cwd: None,
+            home_dir: Some(&home),
+            include_built_in: false,
+        });
+        let plan_entries: Vec<&GlobalSkillEntry> = inv
+            .skills
+            .iter()
+            .filter(|s| s.slug.as_deref() == Some("plan"))
+            .collect();
+        assert_eq!(plan_entries.len(), 2);
+        let plugins: Vec<Option<&str>> = plan_entries
+            .iter()
+            .map(|e| e.plugin_name.as_deref())
+            .collect();
+        assert_eq!(plugins, vec![Some("alpha"), Some("beta")]);
+        assert!(
+            plan_entries[0]
+                .aliases
+                .as_deref()
+                .is_some_and(|a| a.contains(&"alpha:plan".to_owned()))
+        );
+        assert!(
+            plan_entries[1]
+                .aliases
+                .as_deref()
+                .is_some_and(|a| a.contains(&"beta:plan".to_owned()))
+        );
     }
 }

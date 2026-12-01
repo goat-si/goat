@@ -188,7 +188,7 @@ fn rescan_global_skills_and_entry_metadata_are_backward_compatible() {
         );
     }
 
-    // GlobalSkillEntry decodes legacy payloads (without source/slug) and new payloads cleanly.
+    // GlobalSkillEntry decodes legacy payloads (without optional metadata) and new payloads cleanly.
     let legacy_entry = json!({
         "name": "goat:alpha",
         "path": "/data/skills/alpha",
@@ -199,24 +199,74 @@ fn rescan_global_skills_and_entry_metadata_are_backward_compatible() {
         serde_json::from_value(legacy_entry.clone()).unwrap();
     assert_eq!(entry.source, None);
     assert_eq!(entry.slug, None);
+    assert_eq!(entry.realpath, None);
+    assert_eq!(entry.content_hash, None);
+    assert_eq!(entry.aliases, None);
+    assert_eq!(entry.plugin_name, None);
+    assert_eq!(entry.also_in, None);
     assert_eq!(serde_json::to_value(entry).unwrap(), legacy_entry);
 
     let unified_entry = json!({
         "name": "cxc-loop",
-        "path": "/home/user/.gemini/config/skills/cxc-loop",
-        "scope": "antigravity",
+        "path": "/home/user/.codex/plugins/cache/codexclaw/codexclaw/1.2.0/skills/loop",
+        "scope": "codex",
         "enabled": true,
         "displayName": "cxc-loop",
         "description": "Scoped loop",
-        "source": "antigravity",
-        "slug": "cxc-loop"
+        "source": "codex",
+        "slug": "cxc-loop",
+        "realpath": "/home/user/.codex/plugins/cache/codexclaw/codexclaw/1.2.0/skills/loop/SKILL.md",
+        "contentHash": "0123456789abcdef",
+        "aliases": ["loop", "codexclaw:cxc-loop", "codexclaw:loop"],
+        "pluginName": "codexclaw",
+        "alsoIn": ["antigravity", "claude"]
     });
     let entry: goat2_contracts::GlobalSkillEntry =
         serde_json::from_value(unified_entry.clone()).unwrap();
-    assert_eq!(
-        entry.source,
-        Some(goat2_contracts::SkillSource::Antigravity)
-    );
+    assert_eq!(entry.source, Some(goat2_contracts::SkillSource::Codex));
     assert_eq!(entry.slug.as_deref(), Some("cxc-loop"));
+    assert_eq!(
+        entry.realpath.as_deref(),
+        Some("/home/user/.codex/plugins/cache/codexclaw/codexclaw/1.2.0/skills/loop/SKILL.md")
+    );
+    assert_eq!(entry.content_hash.as_deref(), Some("0123456789abcdef"));
+    assert_eq!(
+        entry.aliases.as_deref(),
+        Some(
+            &[
+                "loop".to_owned(),
+                "codexclaw:cxc-loop".to_owned(),
+                "codexclaw:loop".to_owned()
+            ][..]
+        )
+    );
+    assert_eq!(entry.plugin_name.as_deref(), Some("codexclaw"));
+    assert_eq!(
+        entry.also_in.as_deref(),
+        Some(
+            &[
+                goat2_contracts::SkillSource::Antigravity,
+                goat2_contracts::SkillSource::Claude
+            ][..]
+        )
+    );
     assert_eq!(serde_json::to_value(entry).unwrap(), unified_entry);
+
+    // All absent-only optional fields on GlobalSkillEntry reject explicit null.
+    for field in [
+        "source",
+        "slug",
+        "realpath",
+        "contentHash",
+        "aliases",
+        "pluginName",
+        "alsoIn",
+    ] {
+        let mut null_entry = unified_entry.clone();
+        null_entry[field] = Value::Null;
+        assert!(
+            serde_json::from_value::<goat2_contracts::GlobalSkillEntry>(null_entry).is_err(),
+            "GlobalSkillEntry.{field} must reject explicit null"
+        );
+    }
 }

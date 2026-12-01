@@ -957,10 +957,14 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings }: { bot: B
     setDraft,
     suspended: editing !== null,
   });
+  const modelSelection = bot.card?.engine.modelSelection ?? DEFAULT_SELECTION;
+  const activeProviderDriver =
+    providerEntries?.find((p) => p.instanceId === modelSelection.instanceId)?.driver ?? null;
   const triggers = useV1ComposerTriggers({
     cwd: bot.card?.engine.cwd ?? null,
     threadId: bot.threadId,
     providers: providerEntries,
+    providerDriver: activeProviderDriver,
     sideChatAvailable: false,
     canFork: false,
     suspended: editing !== null || dock.active === "question" || dock.inputDisabled,
@@ -982,7 +986,6 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings }: { bot: B
     ],
     [outbox, thread.starting, fenced],
   );
-  const modelSelection = bot.card?.engine.modelSelection ?? DEFAULT_SELECTION;
   const providerUsage = useProviderUsage(modelSelection);
   const contextUsage = view?.usage?.usage ?? bot.card?.contextUsage ?? null;
   const statusBanners = useMemo(

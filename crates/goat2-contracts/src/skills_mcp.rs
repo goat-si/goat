@@ -401,6 +401,54 @@ pub struct GlobalSkillEntry {
     #[ts(optional)]
     #[schemars(with = "String")]
     pub slug: Option<String>,
+    /// Canonical realpath of `SKILL.md` for disk skills (`None` for built-in).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub realpath: Option<String>,
+    /// Fast deterministic SHA-256 hex prefix (first 16 lowercase hex chars) of `SKILL.md` bytes
+    /// (bounded to `MAX_FILE`).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub content_hash: Option<String>,
+    /// Additional searchable identifiers when non-empty (e.g. folder name `"loop"`, qualified
+    /// `"codexclaw:cxc-loop"`, `"codexclaw:loop"`).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Vec<String>")]
+    pub aliases: Option<Vec<String>>,
+    /// Plugin name if discovered from an enabled Codex or Claude plugin (e.g. `"codexclaw"`).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub plugin_name: Option<String>,
+    /// Other harness `SkillSource`s that pointed to the exact same canonical `realpath` (symlink)
+    /// or identical `(slug, content_hash)` when collapsed.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Vec<SkillSource>")]
+    pub also_in: Option<Vec<SkillSource>>,
 }
 
 /// Result of `rescan_global_skills` and `remove_global_skill`.

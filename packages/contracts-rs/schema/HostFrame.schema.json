@@ -3942,6 +3942,24 @@
     "GlobalSkillEntry": {
       "description": "One discovered skill across workspace, host-managed `<dataDir>/skills`, user-global skill\nroots, or named built-in skills (v1 `ServerProviderSkill` shape, backward-compatible).",
       "properties": {
+        "aliases": {
+          "description": "Additional searchable identifiers when non-empty (e.g. folder name `\"loop\"`, qualified\n`\"codexclaw:cxc-loop\"`, `\"codexclaw:loop\"`).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "alsoIn": {
+          "description": "Other harness `SkillSource`s that pointed to the exact same canonical `realpath` (symlink)\nor identical `(slug, content_hash)` when collapsed.",
+          "items": {
+            "$ref": "#/$defs/SkillSource"
+          },
+          "type": "array"
+        },
+        "contentHash": {
+          "description": "Fast deterministic SHA-256 hex prefix (first 16 lowercase hex chars) of `SKILL.md` bytes\n(bounded to `MAX_FILE`).",
+          "type": "string"
+        },
         "description": {
           "type": [
             "string",
@@ -3964,6 +3982,14 @@
         },
         "path": {
           "description": "Absolute directory path (`<root>/<folder>`), or virtual path (`goat:builtin/<name>`) for\nbuilt-in skills.",
+          "type": "string"
+        },
+        "pluginName": {
+          "description": "Plugin name if discovered from an enabled Codex or Claude plugin (e.g. `\"codexclaw\"`).",
+          "type": "string"
+        },
+        "realpath": {
+          "description": "Canonical realpath of `SKILL.md` for disk skills (`None` for built-in).",
           "type": "string"
         },
         "scope": {

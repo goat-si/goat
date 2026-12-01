@@ -52,6 +52,104 @@ function nonEmptyString(value: unknown): string | undefined {
   return typeof value === "string" && value.trim().length > 0 ? value : undefined;
 }
 
+function parseNonEmptyStringList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of value) {
+    const str = nonEmptyString(item)?.trim();
+    if (!str) continue;
+    const key = str.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(str);
+  }
+  return out;
+}
+
+function parseSkillSourceList(value: unknown, excludeSource: SkillSourceKind): SkillSourceKind[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<SkillSourceKind>();
+  const out: SkillSourceKind[] = [];
+  for (const item of value) {
+    const normalized = normalizeSkillSource(item);
+    if (!normalized || normalized === excludeSource || seen.has(normalized)) continue;
+    seen.add(normalized);
+    out.push(normalized);
+  }
+  return out;
+}
+
+function mergeUniqueStrings(
+  first: ReadonlyArray<string> | undefined,
+  second: ReadonlyArray<string> | undefined,
+): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const list of [first, second]) {
+    if (!list) continue;
+    for (const raw of list) {
+      const trimmed = raw.trim();
+      if (!trimmed) continue;
+      const key = trimmed.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(trimmed);
+    }
+  }
+  return out;
+}
+
+function mergeUniqueSources(
+  exclude: SkillSourceKind,
+  ...lists: ReadonlyArray<ReadonlyArray<SkillSourceKind> | undefined>
+): SkillSourceKind[] {
+  const seen = new Set<SkillSourceKind>();
+  const out: SkillSourceKind[] = [];
+  for (const list of lists) {
+    if (!list) continue;
+    for (const src of list) {
+      if (src === exclude || seen.has(src)) continue;
+      seen.add(src);
+      out.push(src);
+    }
+  }
+  return out;
+}
+
+function mergeDuplicateSkillEntry(
+  first: ComposerSkillEntry,
+  second: ComposerSkillEntry,
+): ComposerSkillEntry {
+  const extraSource = second.source !== first.source ? [second.source] : undefined;
+  const aliases = mergeUniqueStrings(first.aliases, second.aliases);
+  const alsoIn = mergeUniqueSources(first.source, first.alsoIn, second.alsoIn, extraSource);
+  const shadowed = mergeUniqueSources(
+    first.source,
+    first.shadowed,
+    second.shadowed,
+    first.alsoIn,
+    second.alsoIn,
+    extraSource,
+  );
+  const displayName = first.displayName ?? second.displayName;
+  const description = first.description ?? second.description;
+  const realpath = first.realpath ?? second.realpath;
+  const contentHash = first.contentHash ?? second.contentHash;
+  const pluginName = first.pluginName ?? second.pluginName;
+  return {
+    ...first,
+    ...(displayName !== undefined ? { displayName } : {}),
+    ...(description !== undefined ? { description } : {}),
+    ...(realpath !== undefined ? { realpath } : {}),
+    ...(contentHash !== undefined ? { contentHash } : {}),
+    ...(pluginName !== undefined ? { pluginName } : {}),
+    ...(aliases.length > 0 ? { aliases } : {}),
+    ...(alsoIn.length > 0 ? { alsoIn } : {}),
+    ...(shadowed.length > 0 ? { shadowed } : {}),
+  };
+}
+
 /** One `GlobalSkillEntry`; disabled and model-only (`userInvocable: false`) skills never reach `$`. */
 function parseSkillEntry(value: unknown): ComposerSkillEntry | null {
   if (!isRecord(value)) return null;
@@ -63,39 +161,59 @@ function parseSkillEntry(value: unknown): ComposerSkillEntry | null {
   if (!source) return null;
   const displayName = nonEmptyString(value.displayName);
   const description = nonEmptyString(value.description);
+  const realpath = nonEmptyString(value.realpath);
+  const contentHash = nonEmptyString(value.contentHash);
+  const pluginName = nonEmptyString(value.pluginName);
+  const aliases = parseNonEmptyStringList(value.aliases);
+  const alsoIn = parseSkillSourceList(value.alsoIn, source);
+  const shadowed = mergeUniqueSources(source, parseSkillSourceList(value.shadowed, source), alsoIn);
   return {
     name: token,
     ...(displayName !== undefined ? { displayName } : {}),
     ...(description !== undefined ? { description } : {}),
     source,
     path: typeof value.path === "string" ? value.path : "",
+    ...(realpath !== undefined ? { realpath } : {}),
+    ...(contentHash !== undefined ? { contentHash } : {}),
+    ...(aliases.length > 0 ? { aliases } : {}),
+    ...(pluginName !== undefined ? { pluginName } : {}),
+    ...(alsoIn.length > 0 ? { alsoIn } : {}),
+    ...(shadowed.length > 0 ? { shadowed } : {}),
   };
 }
 
 /**
  * Maps a `rescan_global_skills` result (`{ globalSkills: GlobalSkillsInventory }`) onto the composer
- * catalog. The host already resolves precedence (workspace > goat > antigravity > codex > claude >
- * agents > builtin) and dedupes by slug; a repeated token still keeps its first entry and records the
- * later source as shadowed.
+ * catalog. Preserves same-named skills across different harnesses (e.g. Antigravity vs Codex);
+ * collapses only exact physical duplicates (same non-empty `realpath`) or same `(source, name.toLowerCase())`.
  */
 export function parseComposerSkillCatalog(value: unknown, cwd?: string | null): ComposerSkillCatalog | null {
   if (!isRecord(value)) return null;
   const inventory = isRecord(value.globalSkills) ? value.globalSkills : value;
   if (!Array.isArray(inventory.skills)) return null;
   const skills: ComposerSkillEntry[] = [];
-  const indexByName = new Map<string, number>();
+  const indexByRealpath = new Map<string, number>();
+  const indexBySourceName = new Map<string, number>();
   for (const item of inventory.skills) {
     const parsed = parseSkillEntry(item);
     if (!parsed) continue;
-    const existing = indexByName.get(parsed.name);
+    const rpKey = parsed.realpath?.trim() || "";
+    const sourceNameKey = `${parsed.source}:${parsed.name.trim().toLowerCase()}`;
+    const existing =
+      (rpKey ? indexByRealpath.get(rpKey) : undefined) ?? indexBySourceName.get(sourceNameKey);
     if (existing === undefined) {
-      indexByName.set(parsed.name, skills.length);
+      const idx = skills.length;
       skills.push(parsed);
+      indexBySourceName.set(sourceNameKey, idx);
+      if (rpKey) indexByRealpath.set(rpKey, idx);
       continue;
     }
     const first = skills[existing];
-    if (first && first.source !== parsed.source && !first.shadowed?.includes(parsed.source)) {
-      skills[existing] = { ...first, shadowed: [...(first.shadowed ?? []), parsed.source] };
+    if (first) {
+      skills[existing] = mergeDuplicateSkillEntry(first, parsed);
+      if (rpKey && !indexByRealpath.has(rpKey)) {
+        indexByRealpath.set(rpKey, existing);
+      }
     }
   }
   return { ...(cwd ? { cwd } : {}), skills };
@@ -334,6 +452,7 @@ export const DEFAULT_FAKE_COMPUTER_USE_TARGETS: ComputerUseTargets = {
 /** The wire `GlobalSkillEntry` a host sends for one composer catalog entry (fakeHost scenes). */
 export function composerSkillToWire(skill: ComposerSkillEntry): GlobalSkillEntry {
   const source = skill.source === "builtIn" ? "builtin" : skill.source;
+  const alsoIn = skill.alsoIn?.map((s) => (s === "builtIn" ? "builtin" : s));
   return {
     name: skill.name,
     path: skill.path,
@@ -343,6 +462,11 @@ export function composerSkillToWire(skill: ComposerSkillEntry): GlobalSkillEntry
     ...(skill.description !== undefined ? { description: skill.description } : {}),
     source,
     slug: skill.name,
+    ...(skill.realpath !== undefined ? { realpath: skill.realpath } : {}),
+    ...(skill.contentHash !== undefined ? { contentHash: skill.contentHash } : {}),
+    ...(skill.aliases && skill.aliases.length > 0 ? { aliases: [...skill.aliases] } : {}),
+    ...(skill.pluginName !== undefined ? { pluginName: skill.pluginName } : {}),
+    ...(alsoIn && alsoIn.length > 0 ? { alsoIn } : {}),
   };
 }
 

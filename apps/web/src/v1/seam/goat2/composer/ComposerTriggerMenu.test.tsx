@@ -893,4 +893,76 @@ describe("ComposerTriggerMenu + ComposerPromptEditor (W5-S2 integration)", () =>
     );
     expect(duplicateKeyErrors).toEqual([]);
   });
+
+  it("renders Other harnesses top divider, muted zone='other' rows, and expandable skill-harness-group headers", () => {
+    const selected: string[] = [];
+    act(() =>
+      root.render(
+        createElement(ComposerTriggerMenu, {
+          open: true,
+          triggerKind: "skill",
+          highlightedIndex: 0,
+          isLoading: false,
+          emptyMessage: "No skills",
+          onHighlightIndex: () => {},
+          onSelect: (item) => selected.push(item.id),
+          onDismiss: () => {},
+          items: [
+            {
+              id: "skill:catalog:antigravity:cxc-loop",
+              kind: "skill",
+              category: "Skills",
+              name: "cxc-loop",
+              displayName: "cxc-loop",
+              sourceKind: "personal",
+              catalogSource: "antigravity",
+              zone: "available",
+              label: "cxc-loop",
+              description: "HOTL loop",
+            },
+            {
+              id: "skill-harness-group:codex",
+              kind: "skill-harness-group",
+              category: "Other harnesses",
+              harness: "codex",
+              count: 18,
+              expanded: true,
+              label: "Codex",
+              description: "18 skills",
+            },
+            {
+              id: "skill:catalog:codex:cxc-loop",
+              kind: "skill",
+              category: "Other harnesses",
+              name: "cxc-loop",
+              displayName: "cxc-loop",
+              sourceKind: "personal",
+              catalogSource: "codex",
+              zone: "other",
+              label: "cxc-loop",
+              description: "Codex loop",
+            },
+          ],
+        }),
+      ),
+    );
+
+    const otherGroup = document
+      .querySelector('[data-composer-trigger-group="Other harnesses"]')
+      ?.closest('[role="group"]');
+    expect(otherGroup?.className).toContain("border-t");
+
+    const codexToggle = document.querySelector<HTMLElement>('[data-skill-harness-group="codex"]');
+    expect(codexToggle?.getAttribute("aria-expanded")).toBe("true");
+    expect(codexToggle?.textContent).toContain("Codex");
+    expect(codexToggle?.textContent).toContain("(18)");
+    act(() => codexToggle!.click());
+    expect(selected).toEqual(["skill-harness-group:codex"]);
+
+    const otherSkillRow = document.querySelector<HTMLElement>(
+      '[data-composer-item-id="skill:catalog:codex:cxc-loop"]',
+    );
+    expect(otherSkillRow?.dataset.skillZone).toBe("other");
+    expect(otherSkillRow?.className).toContain("opacity-80");
+  });
 });

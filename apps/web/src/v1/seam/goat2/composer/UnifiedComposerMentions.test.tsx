@@ -635,4 +635,185 @@ describe("GOAT 2 Unified $ / @ Composer Screen Integration (G37 + D-2026-12-01-Q
     expect(serializeComposerDoc(editor.state.doc, true)).toBe(prompt);
     editor.destroy();
   });
+
+  it("multi-harness $: empty $ shows collapsed Other harnesses headers expanding inline without closing, $lop/$aside isolate active harness, and zero Zone-1 matches highlight Other harnesses", async () => {
+    const multiHarnessSkills: ReadonlyArray<ComposerSkillEntry> = [
+      {
+        name: "workspace-lint",
+        displayName: "Workspace Lint",
+        description: "Run repo typecheck",
+        source: "workspace",
+        path: "/repo/.agents/skills/workspace-lint/SKILL.md",
+      },
+      {
+        name: "cxc-loop",
+        displayName: "cxc-loop",
+        description: "Antigravity HOTL completion loop",
+        source: "antigravity",
+        path: "/home/.antigravity/skills/cxc-loop/SKILL.md",
+        contentHash: "hash-ag-cxc",
+      },
+      {
+        name: "cxc-loop",
+        displayName: "cxc-loop",
+        description: "Codex codexclaw loop",
+        source: "codex",
+        path: "/home/.codex/plugins/codexclaw/skills/cxc-loop/SKILL.md",
+        contentHash: "hash-codex-cxc",
+        pluginName: "codexclaw",
+        aliases: ["loop", "codexclaw:cxc-loop"],
+      },
+      {
+        name: "aside-jun",
+        displayName: "aside-jun",
+        description: "Aside browser for Antigravity",
+        source: "antigravity",
+        path: "/home/.antigravity/skills/aside-jun/SKILL.md",
+        contentHash: "hash-ag-aside",
+      },
+      {
+        name: "aside-jun",
+        displayName: "aside-jun",
+        description: "Aside browser for Codex",
+        source: "codex",
+        path: "/home/.codex/skills/aside-jun/SKILL.md",
+        contentHash: "hash-codex-aside",
+      },
+      {
+        name: "wrangler",
+        displayName: "wrangler",
+        description: "Cloudflare Workers CLI",
+        source: "codex",
+        path: "/home/.codex/skills/wrangler/SKILL.md",
+      },
+      {
+        name: "claude-review",
+        displayName: "Claude Review",
+        description: "Architecture review",
+        source: "claude",
+        path: "/home/.claude/skills/claude-review/SKILL.md",
+      },
+      {
+        name: "goat-discipline",
+        displayName: "Development discipline",
+        description: "GOAT development discipline",
+        source: "builtIn",
+        path: "goat:builtin/goat-discipline",
+      },
+    ];
+
+    let editorHandle: ComposerEditorHandle | null = null;
+    let latestValue = "";
+
+    function MultiHarnessComposer({ driver }: { readonly driver: string }) {
+      const [value, setValue] = useState("");
+      const ref = useRef<ComposerEditorHandle | null>(null);
+      const triggers = useComposerTriggers({
+        cwd: "/repo",
+        threadId: "t-multi",
+        sideChatAvailable: false,
+        canFork: false,
+        providerDriver: driver,
+        editorRef: ref,
+        composerSkillsOverride: multiHarnessSkills,
+      });
+
+      return createElement(V1ThreadComposer, {
+        runtimeMode: "full-access",
+        onRuntimeModeChange: null,
+        picker: createElement("div"),
+        send: createElement("button", { type: "button" }, "Send"),
+        triggerMenu: createElement(ComposerTriggerMenu, {
+          open: triggers.open,
+          triggerKind: triggers.trigger?.kind ?? null,
+          items: triggers.items,
+          highlightedIndex: triggers.highlightedIndex,
+          isLoading: triggers.isLoading,
+          emptyMessage: triggers.emptyMessage,
+          onHighlightIndex: triggers.setHighlightedIndex,
+          onSelect: triggers.selectItem,
+          onDismiss: triggers.dismiss,
+        }),
+        input: createElement(ComposerPromptEditor, {
+          ref: (inst) => {
+            ref.current = inst;
+            editorHandle = inst;
+          },
+          value,
+          placeholder: "Ask anything",
+          onChange: (next) => {
+            latestValue = next;
+            setValue(next);
+          },
+          onSubmit: () => {},
+          onTriggerEvent: triggers.onTriggerEvent,
+          onEditorKeyDown: triggers.onEditorKeyDown,
+        }),
+      });
+    }
+
+    act(() => root.render(createElement(MultiHarnessComposer, { driver: "antigravity" })));
+
+    // 1. Empty `$`: Zone 1 sections -> collapsed Other harnesses headers (Codex, Claude)
+    typeText(editorHandle, "$");
+    const groups = Array.from(
+      document.querySelectorAll<HTMLElement>('[data-composer-trigger-menu="true"] [data-composer-trigger-group]'),
+    ).map((el) => el.dataset.composerTriggerGroup);
+    expect(groups).toEqual(["Global & Workspace", "Antigravity", "Built-in", "Other harnesses"]);
+
+    const codexGroupBtn = document.querySelector<HTMLElement>('[data-skill-harness-group="codex"]');
+    expect(codexGroupBtn).not.toBeNull();
+    expect(codexGroupBtn?.getAttribute("aria-expanded")).toBe("false");
+    expect(codexGroupBtn?.textContent).toContain("Codex");
+    expect(codexGroupBtn?.textContent).toContain("(3)");
+    expect(document.querySelector('[data-composer-item-id="skill:catalog:codex:wrangler"]')).toBeNull();
+
+    // Clicking Codex header expands it inline WITHOUT closing the menu!
+    act(() => codexGroupBtn!.click());
+    expect(document.querySelector('[data-composer-trigger-menu="true"]')).not.toBeNull();
+    expect(
+      document.querySelector('[data-skill-harness-group="codex"]')?.getAttribute("aria-expanded"),
+    ).toBe("true");
+    const wranglerExpanded = document.querySelector<HTMLElement>(
+      '[data-composer-item-id="skill:catalog:codex:wrangler"]',
+    );
+    expect(wranglerExpanded).not.toBeNull();
+    expect(wranglerExpanded?.dataset.skillZone).toBe("other");
+
+    // 2. `$lop` on Antigravity: cxc-loop (Antigravity) #1, Development discipline #2, Codex cxc-loop in Other harnesses
+    setText(editorHandle, "");
+    typeText(editorHandle, "$lop");
+    const lopOptions = Array.from(
+      document.querySelectorAll<HTMLElement>('[data-composer-trigger-menu="true"] [role="option"]'),
+    );
+    expect(lopOptions.map((o) => [o.dataset.composerItemId, o.dataset.skillZone])).toEqual([
+      ["skill:catalog:antigravity:cxc-loop", "available"],
+      ["skill:builtin:goat-discipline", "available"],
+      ["skill:catalog:codex:cxc-loop", "other"],
+    ]);
+
+    // 3. `$wrangler` on Antigravity (zero Zone-1 matches): Codex wrangler is index 0 and highlighted by default!
+    setText(editorHandle, "");
+    typeText(editorHandle, "$wrangler");
+    const wranglerOpt = document.querySelector<HTMLElement>(
+      '[data-composer-trigger-menu="true"] [role="option"]',
+    );
+    expect(wranglerOpt?.dataset.composerItemId).toBe("skill:catalog:codex:wrangler");
+    expect(wranglerOpt?.getAttribute("aria-selected")).toBe("true");
+    expect(wranglerOpt?.dataset.skillZone).toBe("other");
+    act(() => wranglerOpt!.click());
+    expect(latestValue).toBe("$wrangler ");
+
+    // 4. Switch driver to Codex -> `$aside` puts Codex aside-jun #1 in Zone 1 and Antigravity aside-jun in Other harnesses
+    act(() => root.render(createElement(MultiHarnessComposer, { driver: "codex" })));
+    setText(editorHandle, "");
+    typeText(editorHandle, "$aside");
+    const codexAsideOptions = Array.from(
+      document.querySelectorAll<HTMLElement>('[data-composer-trigger-menu="true"] [role="option"]'),
+    );
+    expect(codexAsideOptions.map((o) => [o.dataset.composerItemId, o.dataset.skillZone])).toEqual([
+      ["skill:catalog:codex:aside-jun", "available"],
+      ["skill:catalog:antigravity:aside-jun", "other"],
+    ]);
+  });
 });

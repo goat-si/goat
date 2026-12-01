@@ -787,4 +787,75 @@ describe("ComposerTriggerMenu + useComposerTriggers DOM parity (badges, /skill:<
       document.querySelector('[data-composer-item-id="skill:global:goat:review-pr"]'),
     ).not.toBeNull();
   });
+
+  it("merges providerSkills into non-empty catalogSkills and expands Other harnesses groups inline on empty $", () => {
+    const catalogSkills = [
+      {
+        name: "workspace-lint",
+        displayName: "Workspace Lint",
+        source: "workspace" as const,
+        path: "/repo/.agents/skills/workspace-lint/SKILL.md",
+      },
+      {
+        name: "cxc-loop",
+        displayName: "cxc-loop",
+        source: "antigravity" as const,
+        path: "/home/.antigravity/skills/cxc-loop/SKILL.md",
+      },
+      {
+        name: "wrangler",
+        displayName: "wrangler",
+        source: "codex" as const,
+        path: "/home/.codex/skills/wrangler/SKILL.md",
+      },
+      {
+        name: "goat-discipline",
+        displayName: "Development discipline",
+        source: "builtIn" as const,
+        path: "goat:builtin/goat-discipline",
+      },
+    ];
+
+    const collapsed = buildSkillTriggerItems({
+      globalSkills: [],
+      catalogSkills,
+      providerSkills: [
+        makeProviderSkill({
+          name: "runtime-plugin-skill",
+          displayName: "Runtime Plugin Skill",
+          scope: "user",
+          path: "/home/.antigravity/plugins/demo/skills/runtime-plugin-skill/SKILL.md",
+        }),
+      ],
+      disabledGlobalSkills: [],
+      disabledBuiltInSkills: [],
+      providerDriver: "antigravity",
+      query: "",
+    });
+    expect(collapsed.some((i) => i.kind === "skill" && i.name === "runtime-plugin-skill")).toBe(true);
+    expect(collapsed.map((i) => i.id)).toEqual([
+      "skill:catalog:workspace:workspace-lint",
+      "skill:catalog:antigravity:cxc-loop",
+      "skill:catalog:antigravity:runtime-plugin-skill",
+      "skill:builtin:goat-discipline",
+      "skill-harness-group:codex",
+    ]);
+
+    const expanded = buildSkillTriggerItems({
+      globalSkills: [],
+      catalogSkills,
+      disabledGlobalSkills: [],
+      disabledBuiltInSkills: [],
+      providerDriver: "antigravity",
+      expandedOtherHarnesses: new Set(["codex"]),
+      query: "",
+    });
+    expect(expanded.map((i) => i.id)).toEqual([
+      "skill:catalog:workspace:workspace-lint",
+      "skill:catalog:antigravity:cxc-loop",
+      "skill:builtin:goat-discipline",
+      "skill-harness-group:codex",
+      "skill:catalog:codex:wrangler",
+    ]);
+  });
 });

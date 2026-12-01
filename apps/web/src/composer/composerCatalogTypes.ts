@@ -33,6 +33,11 @@ export interface ComposerSkillEntry {
   readonly description?: string | undefined;
   readonly source: SkillSourceKind;
   readonly path: string;
+  readonly realpath?: string | undefined;
+  readonly contentHash?: string | undefined;
+  readonly aliases?: ReadonlyArray<string> | undefined;
+  readonly pluginName?: string | undefined;
+  readonly alsoIn?: ReadonlyArray<SkillSourceKind> | undefined;
   readonly shadowed?: ReadonlyArray<SkillSourceKind> | undefined;
   readonly usage?: MentionUsageMetadata | undefined;
 }

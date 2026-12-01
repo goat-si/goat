@@ -44,6 +44,7 @@ import {
 import type {
   ComposerSkillEntry,
   ComputerUseTargets,
+  SkillSourceKind,
 } from "../../../../composer/composerCatalogTypes.ts";
 import {
   parseMentionQuery,
@@ -72,33 +73,16 @@ import {
   type BuildSkillTriggerItemsInput,
   type ComposerProviderSlashCommandTriggerItem,
   type ComposerSkillCategory,
+  type ComposerSkillHarnessGroupItem,
   type ComposerSkillTriggerItem,
   type ComposerSlashCommandName,
   type ComposerSlashCommandTriggerItem,
 } from "./composerSkillSlashSources.ts";
 import type { ComposerTrigger, ComposerTriggerKind } from "./composerTriggerEngine.ts";
-import {
-  normalizeTriggerQuery,
-  scoreTriggerMatch,
-  scoreWeightedFields,
-  slashCommandItemsForPromptPosition,
-} from "./composerTriggerSearch.ts";
+import { normalizeTriggerQuery, scoreTriggerMatch, scoreWeightedFields, slashCommandItemsForPromptPosition } from "./composerTriggerSearch.ts";
 
-export {
-  buildProviderSlashCommandItems,
-  buildSkillTriggerItems,
-  buildSlashCommandItems,
-  buildSlashMenuItems,
-  MESSAGE_INVOCABLE_BUILTIN_SKILLS,
-  scoreTriggerMatch,
-  slashCommandItemsForPromptPosition,
-};
-export type {
-  BuildSkillTriggerItemsInput,
-  ComposerSkillCategory,
-  ComposerSlashCommandName,
-  ProviderSkillSourceKind,
-};
+export { buildProviderSlashCommandItems, buildSkillTriggerItems, buildSlashCommandItems, buildSlashMenuItems, MESSAGE_INVOCABLE_BUILTIN_SKILLS, scoreTriggerMatch, slashCommandItemsForPromptPosition };
+export type { BuildSkillTriggerItemsInput, ComposerSkillCategory, ComposerSkillHarnessGroupItem, ComposerSlashCommandName, ProviderSkillSourceKind };
 
 export interface WorkspacePathEntry {
   readonly path: string;
@@ -128,6 +112,7 @@ export interface ComposerPullRequestSuggestion {
 
 export type ComposerTriggerItem =
   | UnifiedMentionItem
+  | ComposerSkillHarnessGroupItem
   | ComposerSlashCommandTriggerItem
   | ComposerProviderSlashCommandTriggerItem
   | {
@@ -646,6 +631,7 @@ export interface UseComposerTriggerSourcesInput {
   readonly disabledGlobalSkillsOverride?: ReadonlyArray<string> | undefined;
   readonly disabledBuiltInSkillsOverride?: ReadonlyArray<string> | undefined;
   readonly showSkillsInSlashMenuOverride?: boolean | undefined;
+  readonly expandedOtherHarnesses?: ReadonlySet<SkillSourceKind> | undefined;
 }
 
 export interface ComposerTriggerSourcesResult {
@@ -709,6 +695,7 @@ export function useComposerTriggerSources(
     disabledGlobalSkillsOverride,
     disabledBuiltInSkillsOverride,
     showSkillsInSlashMenuOverride,
+    expandedOtherHarnesses,
   } = input;
 
   const client = useOptionalHostClient();
@@ -890,6 +877,7 @@ export function useComposerTriggerSources(
           providerDriver,
           providerSkills,
           deliveredBuiltInSkills,
+          expandedOtherHarnesses,
           query: trigger.query,
         });
       case "slash-command":
@@ -933,6 +921,7 @@ export function useComposerTriggerSources(
     sideChatAvailable,
     canFork,
     showSkillsInSlashMenu,
+    expandedOtherHarnesses,
     pullRequests,
     mentionUsageSnapshot,
   ]);

@@ -10214,7 +10214,7 @@ mod tests {
             (
                 &fake_home.join(".codex/skills"),
                 "cxc-loop",
-                "---\nname: Shadowed Codex\n---\nSHADOWED",
+                "---\nname: Codex Loop\n---\nCODEX_CXC",
             ),
             (
                 &fake_home.join(".claude/skills"),
@@ -10296,6 +10296,7 @@ mod tests {
                 ("ws-skill", "workspace", "ws-skill"),
                 ("goat:host-skill", "goat", "goat:host-skill"),
                 ("cxc-loop", "antigravity", "cxc-loop"),
+                ("cxc-loop", "codex", "cxc-loop"),
                 ("claude-skill", "claude", "claude-skill"),
                 ("agents-skill", "agents", "agents-skill"),
                 ("goat-discipline", "builtin", "goat-discipline"),

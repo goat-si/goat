@@ -27,6 +27,7 @@ import {
 import type {
   ComposerSkillEntry,
   ComputerUseTargets,
+  SkillSourceKind,
 } from "../../../../composer/composerCatalogTypes.ts";
 import { parseMentionQuery } from "../../../../composer/mentionSections.ts";
 import { recordMentionPick } from "../../../../composer/mentionUsageStore.ts";
@@ -91,6 +92,8 @@ export interface UseComposerTriggersResult {
   readonly dismiss: () => void;
 }
 
+const EMPTY_EXPANDED_HARNESSES: ReadonlySet<SkillSourceKind> = new Set();
+
 export function useComposerTriggers(input: UseComposerTriggersInput): UseComposerTriggersResult {
   const {
     cwd,
@@ -125,6 +128,10 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
   const activeTrigger = suspended ? null : triggerState.trigger;
   const open = activeTrigger !== null;
 
+  const [expandedOtherHarnesses, setExpandedOtherHarnesses] = useState<ReadonlySet<SkillSourceKind>>(
+    () => EMPTY_EXPANDED_HARNESSES,
+  );
+
   const { items, isLoading, emptyMessage } = useComposerTriggerSources({
     trigger: activeTrigger,
     cwd,
@@ -132,6 +139,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     providers,
     sideChatAvailable,
     canFork,
+    expandedOtherHarnesses,
     ...(providerDriver !== undefined ? { providerDriver } : {}),
     ...(providerSkills !== undefined ? { providerSkills } : {}),
     ...(providerSlashCommands !== undefined ? { providerSlashCommands } : {}),
@@ -158,6 +166,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     const scopeKey = composerStatusScopeKey(threadId, activeCard?.kind === "bot");
     triggerState.resetTrigger(null);
     setHighlightedIndex(0);
+    setExpandedOtherHarnesses((prev) => (prev.size === 0 ? prev : EMPTY_EXPANDED_HARNESSES));
     if (suspended) {
       closeComposerStatusSheet(scopeKey);
     }
@@ -173,6 +182,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     : "";
   useEffect(() => {
     setHighlightedIndex(0);
+    setExpandedOtherHarnesses((prev) => (prev.size === 0 ? prev : EMPTY_EXPANDED_HARNESSES));
   }, [triggerKey]);
 
   useEffect(() => {
@@ -237,6 +247,17 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
         current.kind === "path" ? parseMentionQuery(current.query).query : current.query;
 
       switch (item.kind) {
+        case "skill-harness-group":
+          setExpandedOtherHarnesses((prev) => {
+            const next = new Set(prev);
+            if (next.has(item.harness)) {
+              next.delete(item.harness);
+            } else {
+              next.add(item.harness);
+            }
+            return next;
+          });
+          return;
         case "category":
           // Category row inserts its type prefix without a trailing space so the menu stays open narrowed.
           editor?.replaceTriggerWithText(current, item.prefix, {
@@ -350,6 +371,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
 
       triggerState.resetTrigger(null);
       setHighlightedIndex(0);
+      setExpandedOtherHarnesses((prev) => (prev.size === 0 ? prev : EMPTY_EXPANDED_HARNESSES));
     },
     [editorRef, triggerState],
   );
@@ -357,6 +379,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
   const dismiss = useCallback(() => {
     const current = triggerState.getActiveTrigger() ?? stateRef.current.activeTrigger;
     triggerState.dismissTrigger(current);
+    setExpandedOtherHarnesses((prev) => (prev.size === 0 ? prev : EMPTY_EXPANDED_HARNESSES));
   }, [triggerState]);
 
   const onTriggerEvent = useCallback(

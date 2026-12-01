@@ -165,34 +165,76 @@ describe("mentionSections — bare @, type prefixes, caps, dedup/nesting, and fi
     expect(dedupedApps[0]?.useCount).toBe(12);
     expect(dedupedApps[0]?.windows?.length).toBe(1);
 
-    const skills: ComposerSkillEntry[] = [
+    // Distinct same-named skills in different harnesses with different/no contentHash MUST both survive
+    const distinctSkills: ComposerSkillEntry[] = [
+      {
+        name: "aside-jun",
+        displayName: "aside-jun",
+        source: "antigravity",
+        path: "/antigravity/skills/aside-jun/SKILL.md",
+        contentHash: "hash-antigravity",
+      },
       {
         name: "aside-jun",
         displayName: "aside-jun",
         source: "codex",
         path: "/codex/skills/aside-jun/SKILL.md",
+        contentHash: "hash-codex",
+      },
+    ];
+    expect(dedupeComposerSkills(distinctSkills).map((s) => s.source)).toEqual([
+      "antigravity",
+      "codex",
+    ]);
+
+    // Physical symlink (same realpath) and identical contentHash collapse and preserve shadowed/alsoIn metadata
+    const duplicateSkills: ComposerSkillEntry[] = [
+      {
+        name: "aside-jun",
+        displayName: "aside-jun",
+        source: "codex",
+        path: "/codex/skills/aside-jun/SKILL.md",
+        realpath: "/shared/aside-jun/SKILL.md",
       },
       {
         name: "aside-jun",
         displayName: "aside-jun",
         source: "claude",
         path: "/claude/skills/aside-jun/SKILL.md",
+        realpath: "/shared/aside-jun/SKILL.md",
       },
     ];
-    const dedupedSkills = dedupeComposerSkills(skills);
+    const dedupedSkills = dedupeComposerSkills(duplicateSkills);
     expect(dedupedSkills.length).toBe(1);
     expect(dedupedSkills[0]?.source).toBe("codex");
     expect(dedupedSkills[0]?.shadowed).toEqual(["claude"]);
 
-    // Verify candidate alias preserves folder token
+    // Verify candidate alias preserves folder token + explicit aliases, and omits path unless includePath is true
     const cand = skillEntryToCandidate({
       name: "goat:review-pr",
       displayName: "Review PR",
+      description: "Review diffs cleanly",
       source: "goat",
-      path: "/skills/review-pr",
+      path: "/home/user/aside/skills/review-pr",
+      aliases: ["pr-review"],
     });
     expect(cand.aliases).toContain("goat:review-pr");
     expect(cand.aliases).toContain("review-pr");
+    expect(cand.aliases).toContain("pr-review");
+    expect(cand.secondary?.some((s) => s.kind === "path")).toBe(false);
+    expect(cand.secondary?.some((s) => s.kind === "description")).toBe(true);
+
+    const candWithPath = skillEntryToCandidate(
+      {
+        name: "goat:review-pr",
+        displayName: "Review PR",
+        source: "goat",
+        path: "/home/user/aside/skills/review-pr",
+      },
+      undefined,
+      { includePath: true },
+    );
+    expect(candWithPath.secondary?.some((s) => s.kind === "path")).toBe(true);
   });
 
   it("surfaces unavailable CUA notice row on @app: when CUA is unavailable", () => {

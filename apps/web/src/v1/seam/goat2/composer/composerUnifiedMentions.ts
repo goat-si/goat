@@ -20,12 +20,16 @@ import {
 } from "../../../../composer/mentionRanking.ts";
 import {
   buildMentionSections,
-  dedupeComposerSkills,
   MENTION_SECTION_LABEL,
   parseMentionQuery,
   skillEntryToCandidate,
   type WindowCandidatePayload,
 } from "../../../../composer/mentionSections.ts";
+import {
+  mergeCatalogAndProviderSkills,
+  prepareSkillsForActiveHarness,
+  rankSkillsTwoZone,
+} from "../../../../composer/skillRanking.ts";
 import { resolveModelShortName } from "../../../packages/client-runtime/src/modelShortName.ts";
 import type { ServerProviderSkill } from "../../../packages/contracts/src/server.ts";
 import type { Goat2BrowserTab } from "../../previewStateStore.ts";
@@ -244,19 +248,54 @@ export function buildUnifiedAtMentionItems(
   const parsed = parseMentionQuery(input.rawQuery);
   const candidates: RankingCandidate<CandidatePayload>[] = [];
 
-  // 1. Skills (from full catalog when available, else fallback global/provider/built-in skills)
+  // 1. Skills (from full catalog merged with providerSkills when available, else legacy fallback)
+  const trimmedMentionQuery = parsed.query.trim();
+  const includeSkillPath = trimmedMentionQuery.startsWith("/");
   if (input.catalogSkills && input.catalogSkills.length > 0) {
-    const disabledGlobal = new Set(input.disabledGlobalSkills);
-    const disabledBuiltIn = new Set(input.disabledBuiltInSkills);
-    const deduped = dedupeComposerSkills(input.catalogSkills).filter((skill) => {
-      if (skill.source === "goat" && disabledGlobal.has(skill.name)) return false;
-      if (skill.source === "builtIn" && disabledBuiltIn.has(skill.name)) return false;
-      return true;
+    const mergedSkills = mergeCatalogAndProviderSkills({
+      catalogSkills: input.catalogSkills,
+      providerSkills: input.providerSkills,
+      disabledGlobalSkills: input.disabledGlobalSkills,
+      disabledBuiltInSkills: input.disabledBuiltInSkills,
+      providerDriver: input.providerDriver,
     });
-    for (const skill of deduped) {
+    const skillEntries: ReadonlyArray<{
+      readonly skill: ComposerSkillEntry;
+      readonly zone: "available" | "other";
+    }> =
+      trimmedMentionQuery.length > 0
+        ? (() => {
+            const twoZone = rankSkillsTwoZone({
+              skills: mergedSkills,
+              query: trimmedMentionQuery,
+              providerDriver: input.providerDriver,
+              getUsage: input.getUsage,
+              getItemId: skillItemIdForCatalogEntry,
+              now: input.now,
+            });
+            return [
+              ...twoZone.available.map((e) => ({ skill: e.skill, zone: "available" as const })),
+              ...twoZone.other.map((e) => ({ skill: e.skill, zone: "other" as const })),
+            ];
+          })()
+        : (() => {
+            const prepared = prepareSkillsForActiveHarness(mergedSkills, input.providerDriver);
+            return [
+              ...prepared.zone1.map((skill) => ({ skill, zone: "available" as const })),
+              ...prepared.zone2.map((skill) => ({ skill, zone: "other" as const })),
+            ];
+          })();
+
+    for (const { skill, zone } of skillEntries) {
       const id = skillItemIdForCatalogEntry(skill);
       const displayName = skill.displayName?.trim() || skill.name;
-      const baseCand = skillEntryToCandidate(skill, id);
+      const baseCand = skillEntryToCandidate(skill, id, {
+        includePath: includeSkillPath,
+        activeHarnessSkill: zone === "available",
+      });
+      const shadowed = Array.from(
+        new Set([...(skill.shadowed ?? []), ...(skill.alsoIn ?? [])].filter((s) => s !== skill.source)),
+      );
       const skillItem: UnifiedAtSkillItem = {
         id,
         kind: "skill",
@@ -265,7 +304,9 @@ export function buildUnifiedAtMentionItems(
         displayName,
         sourceKind: catalogSourceToProviderKind(skill.source),
         catalogSource: skill.source,
-        ...(skill.shadowed && skill.shadowed.length > 0 ? { shadowed: skill.shadowed } : {}),
+        zone,
+        ...(skill.pluginName ? { pluginName: skill.pluginName } : {}),
+        ...(shadowed.length > 0 ? { shadowed } : {}),
         label: displayName,
         description: skill.description?.trim() ?? "",
       };
@@ -295,7 +336,7 @@ export function buildUnifiedAtMentionItems(
         primary: skill.displayName,
         aliases,
         secondary: skill.description
-          ? [{ text: skill.description, weight: SECONDARY_WEIGHT_DESCRIPTION }]
+          ? [{ text: skill.description, weight: SECONDARY_WEIGHT_DESCRIPTION, kind: "description" }]
           : undefined,
         label: skill.displayName,
         data: { itemType: "skill", item: { ...skill, category: "Skills" } },
@@ -319,7 +360,7 @@ export function buildUnifiedAtMentionItems(
       id: pathItem.id,
       kind: "file",
       primary: label,
-      secondary: [{ text: entry.path, weight: SECONDARY_WEIGHT_PATH_OR_URL }],
+      secondary: [{ text: entry.path, weight: SECONDARY_WEIGHT_PATH_OR_URL, kind: "path" }],
       label,
       data: { itemType: "path", item: pathItem },
     });
@@ -345,7 +386,7 @@ export function buildUnifiedAtMentionItems(
         id: tabItem.id,
         kind: "tab",
         primary: title,
-        secondary: [{ text: url, weight: SECONDARY_WEIGHT_PATH_OR_URL }],
+        secondary: [{ text: url, weight: SECONDARY_WEIGHT_PATH_OR_URL, kind: "path" }],
         label: title,
         state: { tabAttachedToThread: true },
         data: { itemType: "tab", item: tabItem },

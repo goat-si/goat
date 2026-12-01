@@ -206,31 +206,112 @@ export function dedupeCuApps(apps: ReadonlyArray<CuApp>): CuApp[] {
   return [...byBundle.values()];
 }
 
-/** Deduplicates skills by folder token (`name.toLowerCase()`), preserving `shadowed` metadata. */
+function mergeSkillAliasLists(
+  first: ReadonlyArray<string> | undefined,
+  second: ReadonlyArray<string> | undefined,
+): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const list of [first, second]) {
+    if (!list) continue;
+    for (const raw of list) {
+      const trimmed = raw.trim();
+      if (!trimmed) continue;
+      const key = trimmed.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(trimmed);
+    }
+  }
+  return out;
+}
+
+function mergeSkillSourceLists(
+  exclude: SkillSourceKind,
+  ...lists: ReadonlyArray<ReadonlyArray<SkillSourceKind> | undefined>
+): SkillSourceKind[] {
+  const seen = new Set<SkillSourceKind>();
+  const out: SkillSourceKind[] = [];
+  for (const list of lists) {
+    if (!list) continue;
+    for (const src of list) {
+      if (src === exclude || seen.has(src)) continue;
+      seen.add(src);
+      out.push(src);
+    }
+  }
+  return out;
+}
+
+/**
+ * Deduplicates skills WITHOUT collapsing distinct same-named skills across different harnesses.
+ * Collapses only:
+ *   1. Exact physical symlink duplicates (same non-empty `realpath`)
+ *   2. Same harness + name (`(source, name.toLowerCase())`)
+ *   3. Exact identical content across harnesses (same non-empty `(name.toLowerCase(), contentHash)`)
+ */
 export function dedupeComposerSkills(
   skills: ReadonlyArray<ComposerSkillEntry>,
 ): ComposerSkillEntry[] {
-  const byToken = new Map<string, ComposerSkillEntry>();
+  const result: ComposerSkillEntry[] = [];
+  const byRealpath = new Map<string, number>();
+  const bySourceName = new Map<string, number>();
+  const byNameHash = new Map<string, number>();
+
   for (const skill of skills) {
-    const key = skill.name.trim().toLowerCase();
-    if (!key) continue;
-    const prev = byToken.get(key);
-    if (!prev) {
-      byToken.set(key, skill);
+    const nameKey = skill.name.trim().toLowerCase();
+    if (!nameKey) continue;
+    const rpKey = skill.realpath?.trim() || "";
+    const sourceNameKey = `${skill.source}:${nameKey}`;
+    const hashKey = skill.contentHash?.trim() ? `${nameKey}:${skill.contentHash.trim()}` : "";
+
+    const existingIdx =
+      (rpKey ? byRealpath.get(rpKey) : undefined) ??
+      bySourceName.get(sourceNameKey) ??
+      (hashKey ? byNameHash.get(hashKey) : undefined);
+
+    if (existingIdx === undefined) {
+      const idx = result.length;
+      result.push(skill);
+      bySourceName.set(sourceNameKey, idx);
+      if (rpKey) byRealpath.set(rpKey, idx);
+      if (hashKey) byNameHash.set(hashKey, idx);
       continue;
     }
-    const shadowed = new Set<SkillSourceKind>([
-      ...(prev.shadowed ?? []),
-      ...(skill.shadowed ?? []),
-      skill.source,
-    ]);
-    shadowed.delete(prev.source);
-    byToken.set(key, {
+
+    const prev = result[existingIdx];
+    if (!prev) continue;
+    const extraSource = skill.source !== prev.source ? [skill.source] : undefined;
+    const aliases = mergeSkillAliasLists(prev.aliases, skill.aliases);
+    const alsoIn = mergeSkillSourceLists(prev.source, prev.alsoIn, skill.alsoIn, extraSource);
+    const shadowed = mergeSkillSourceLists(
+      prev.source,
+      prev.shadowed,
+      skill.shadowed,
+      prev.alsoIn,
+      skill.alsoIn,
+      extraSource,
+    );
+    const displayName = prev.displayName ?? skill.displayName;
+    const description = prev.description ?? skill.description;
+    const realpath = prev.realpath ?? skill.realpath;
+    const contentHash = prev.contentHash ?? skill.contentHash;
+    const pluginName = prev.pluginName ?? skill.pluginName;
+    result[existingIdx] = {
       ...prev,
-      ...(shadowed.size > 0 ? { shadowed: [...shadowed] } : {}),
-    });
+      ...(displayName !== undefined ? { displayName } : {}),
+      ...(description !== undefined ? { description } : {}),
+      ...(realpath !== undefined ? { realpath } : {}),
+      ...(contentHash !== undefined ? { contentHash } : {}),
+      ...(pluginName !== undefined ? { pluginName } : {}),
+      ...(aliases.length > 0 ? { aliases } : {}),
+      ...(alsoIn.length > 0 ? { alsoIn } : {}),
+      ...(shadowed.length > 0 ? { shadowed } : {}),
+    };
+    if (rpKey && !byRealpath.has(rpKey)) byRealpath.set(rpKey, existingIdx);
+    if (hashKey && !byNameHash.has(hashKey)) byNameHash.set(hashKey, existingIdx);
   }
-  return [...byToken.values()];
+  return result;
 }
 
 function toUsage(
@@ -249,24 +330,48 @@ function toUsage(
   };
 }
 
+export interface SkillCandidateOptions {
+  readonly includePath?: boolean | undefined;
+  readonly activeHarnessSkill?: boolean | undefined;
+}
+
 export function skillEntryToCandidate(
   skill: ComposerSkillEntry,
   id?: string,
+  options?: SkillCandidateOptions,
 ): RankingCandidate<ComposerSkillEntry> {
   const displayName = skill.displayName?.trim() || skill.name;
   const aliases: string[] = [];
-  if (skill.name && skill.name !== displayName) {
-    aliases.push(skill.name);
-  }
+  const seenAliases = new Set<string>([displayName.toLowerCase()]);
+  const pushAlias = (raw: string | undefined) => {
+    const trimmed = raw?.trim();
+    if (!trimmed) return;
+    const key = trimmed.toLowerCase();
+    if (seenAliases.has(key)) return;
+    seenAliases.add(key);
+    aliases.push(trimmed);
+  };
+  pushAlias(skill.name);
   if (skill.name.startsWith("goat:")) {
-    aliases.push(skill.name.slice("goat:".length));
+    pushAlias(skill.name.slice("goat:".length));
+  }
+  for (const alias of skill.aliases ?? []) {
+    pushAlias(alias);
   }
   const secondary: SecondaryField[] = [];
   if (skill.description?.trim()) {
-    secondary.push({ text: skill.description.trim(), weight: SECONDARY_WEIGHT_DESCRIPTION });
+    secondary.push({
+      text: skill.description.trim(),
+      weight: SECONDARY_WEIGHT_DESCRIPTION,
+      kind: "description",
+    });
   }
-  if (skill.path?.trim()) {
-    secondary.push({ text: skill.path.trim(), weight: SECONDARY_WEIGHT_PATH_OR_URL });
+  if (options?.includePath === true && skill.path?.trim()) {
+    secondary.push({
+      text: skill.path.trim(),
+      weight: SECONDARY_WEIGHT_PATH_OR_URL,
+      kind: "path",
+    });
   }
   return {
     id: id ?? `skill:${skill.source}:${skill.name}`,
@@ -277,6 +382,7 @@ export function skillEntryToCandidate(
     label: displayName,
     state: {
       workspaceSkill: skill.source === "workspace",
+      ...(options?.activeHarnessSkill ? { activeHarnessSkill: true } : {}),
     },
     usage: toUsage(skill.usage),
     data: skill,

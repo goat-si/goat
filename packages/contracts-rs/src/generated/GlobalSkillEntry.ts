@@ -35,4 +35,27 @@ source?: SkillSource,
  * `"agbrowse-browser"`, `"goat:team-rules"`, `"goat-discipline"`), matching the exact token
  * resolved on the send path.
  */
-slug?: string, };
+slug?: string,
+/**
+ * Canonical realpath of `SKILL.md` for disk skills (`None` for built-in).
+ */
+realpath?: string,
+/**
+ * Fast deterministic SHA-256 hex prefix (first 16 lowercase hex chars) of `SKILL.md` bytes
+ * (bounded to `MAX_FILE`).
+ */
+contentHash?: string,
+/**
+ * Additional searchable identifiers when non-empty (e.g. folder name `"loop"`, qualified
+ * `"codexclaw:cxc-loop"`, `"codexclaw:loop"`).
+ */
+aliases?: Array<string>,
+/**
+ * Plugin name if discovered from an enabled Codex or Claude plugin (e.g. `"codexclaw"`).
+ */
+pluginName?: string,
+/**
+ * Other harness `SkillSource`s that pointed to the exact same canonical `realpath` (symlink)
+ * or identical `(slug, content_hash)` when collapsed.
+ */
+alsoIn?: Array<SkillSource>, };

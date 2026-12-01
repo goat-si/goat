@@ -929,10 +929,13 @@ export function ThreadColumn({ card, onStarted, onOpenComputerUseSettings, sideC
       return true;
     });
   }, [sideChatOf, hidden]);
+  const activeProviderDriver =
+    providerEntries?.find((p) => p.instanceId === displayedSelection.instanceId)?.driver ?? null;
   const triggers = useV1ComposerTriggers({
     cwd: card?.engine.cwd ?? newTarget.cwd ?? null,
     threadId: card?.id ?? null,
     providers: providerEntries,
+    providerDriver: activeProviderDriver,
     sideChatAvailable,
     canFork,
     suspended: editing !== null || dock.active === "question" || dock.inputDisabled,

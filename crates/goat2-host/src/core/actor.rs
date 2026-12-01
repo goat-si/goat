@@ -3079,13 +3079,18 @@ impl Actor {
                     let cwd_path = (!spec.engine.cwd.is_empty())
                         .then(|| std::path::PathBuf::from(&spec.engine.cwd));
                     let disabled_built_in = settings.disabled_built_in_skills.clone();
+                    let active_source = crate::skills::skill_source_for_driver(&driver);
                     let session_skills = tokio::task::spawn_blocking(move || {
-                        let extra_dirs = crate::skills::discover_skill_roots(
+                        let extra_dirs = crate::skills::discover_skill_roots_for_driver(
                             &data_dir,
                             cwd_path.as_deref(),
                             home_dir.as_deref(),
+                            active_source,
                             true,
-                        );
+                        )
+                        .into_iter()
+                        .map(|r| r.path)
+                        .collect();
                         crate::skills::builtin::build_session_skills(
                             &data_dir,
                             &skill_caps,
@@ -3387,6 +3392,26 @@ impl Actor {
         let cwd_path = (!cwd.is_empty()).then(|| std::path::PathBuf::from(cwd));
         let disabled_global = settings.disabled_global_skills.clone();
         let disabled_builtin = settings.disabled_built_in_skills.clone();
+        let active_driver = self
+            .host
+            .inner
+            .store
+            .card(&self.id)
+            .and_then(|card| {
+                self.host
+                    .inner
+                    .providers
+                    .instance(card.engine.provider_instance_id.as_str())
+                    .map(|inst| inst.driver)
+            })
+            .or_else(|| {
+                self.session
+                    .as_ref()
+                    .map(|s| s.driver.driver_kind().to_owned())
+            });
+        let active_source = active_driver
+            .as_deref()
+            .and_then(crate::skills::skill_source_for_driver);
         let pairs: Vec<(QueuedInput, String)> = batch
             .iter()
             .zip(inputs.iter())
@@ -3395,16 +3420,18 @@ impl Actor {
         let transformed = tokio::task::spawn_blocking(move || {
             let effective_cwd =
                 crate::skills::effective_workspace_cwd(cwd_path.as_deref(), home_dir.as_deref());
-            let search_roots = crate::skills::discover_skill_roots(
+            let discovered_roots = crate::skills::discover_skill_roots_for_driver(
                 &data_dir,
-                effective_cwd,
+                cwd_path.as_deref(),
                 home_dir.as_deref(),
+                active_source,
                 true,
             );
             let ctx = crate::skills::TurnSkillContext {
                 disabled_global_skills: &disabled_global,
                 disabled_built_in_skills: &disabled_builtin,
-                search_roots: &search_roots,
+                search_roots: &[],
+                discovered_roots: &discovered_roots,
                 workspace_boundary: effective_cwd,
             };
             pairs
