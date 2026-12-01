@@ -276,11 +276,23 @@ impl Stage {
         } else {
             "goat2-host"
         });
-        let output = run_tool(
-            exe.to_str().ok_or("non-UTF-8 host path")?,
-            &["version"],
-            std::time::Duration::from_secs(10),
-        )?;
+        let program = exe.to_str().ok_or("non-UTF-8 host path")?;
+        // The binary was written a moment ago. On Linux a fork by any other thread between that
+        // write and its close keeps the write descriptor open in the child until it execs, and
+        // execve then fails with ETXTBSY ("Text file busy"); retry that one error briefly, as
+        // cargo and Go do (lane C saw it in a parallel test run).
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let output = loop {
+            match run_tool(program, &["version"], std::time::Duration::from_secs(10)) {
+                Err(e)
+                    if (e.contains("Text file busy") || e.contains("os error 26"))
+                        && std::time::Instant::now() < deadline =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                result => break result?,
+            }
+        };
         let body: serde_json::Value = serde_json::from_str(&output)
             .map_err(|_| "staged host returned invalid version JSON")?;
         let version = body["version"]
