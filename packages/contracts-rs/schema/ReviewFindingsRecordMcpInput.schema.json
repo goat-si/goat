@@ -1,0 +1,220 @@
+{
+  "$defs": {
+    "ReviewDecision": {
+      "enum": [
+        "accepted",
+        "rebutted"
+      ],
+      "type": "string"
+    },
+    "ReviewDecisionInput": {
+      "properties": {
+        "cites": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReviewText"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "decision": {
+          "$ref": "#/$defs/ReviewDecision"
+        },
+        "evidence": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReviewEvidence"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "findingId": {
+          "$ref": "#/$defs/ReviewFindingId"
+        },
+        "kind": {
+          "$ref": "#/$defs/ReviewDecisionKind"
+        },
+        "severity": {
+          "$ref": "#/$defs/ReviewSeverity"
+        },
+        "summary": {
+          "$ref": "#/$defs/ReviewText"
+        }
+      },
+      "required": [
+        "kind",
+        "findingId",
+        "severity",
+        "cites",
+        "summary",
+        "decision",
+        "evidence"
+      ],
+      "type": "object"
+    },
+    "ReviewDecisionKind": {
+      "enum": [
+        "decision"
+      ],
+      "type": "string"
+    },
+    "ReviewEntryInput": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ReviewDecisionInput"
+        },
+        {
+          "$ref": "#/$defs/ReviewOutcomeInput"
+        }
+      ]
+    },
+    "ReviewEvidence": {
+      "properties": {
+        "exitCode": {
+          "$ref": "#/$defs/ReviewExitCode"
+        },
+        "kind": {
+          "$ref": "#/$defs/ReviewEvidenceKind"
+        },
+        "ref": {
+          "$ref": "#/$defs/ReviewText"
+        }
+      },
+      "required": [
+        "kind",
+        "ref"
+      ],
+      "type": "object"
+    },
+    "ReviewEvidenceKind": {
+      "enum": [
+        "command",
+        "location",
+        "commit",
+        "test",
+        "other"
+      ],
+      "type": "string"
+    },
+    "ReviewExitCode": {
+      "maximum": 9007199254740991,
+      "minimum": -9007199254740991,
+      "type": "integer"
+    },
+    "ReviewFindingId": {
+      "description": "Trim ECMAScript whitespace before checking the UTF-16 code-unit bound; JSON Schema cannot express that bound exactly.",
+      "maxLength": 512,
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": "string"
+    },
+    "ReviewId": {
+      "description": "Trim ECMAScript whitespace before checking the UTF-16 code-unit bound; JSON Schema cannot express that bound exactly.",
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": "string"
+    },
+    "ReviewLink": {
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ReviewLinkKind"
+        },
+        "ref": {
+          "$ref": "#/$defs/ReviewText"
+        }
+      },
+      "required": [
+        "kind",
+        "ref"
+      ],
+      "type": "object"
+    },
+    "ReviewLinkKind": {
+      "enum": [
+        "commit",
+        "test",
+        "revert",
+        "issue",
+        "other"
+      ],
+      "type": "string"
+    },
+    "ReviewOutcomeInput": {
+      "properties": {
+        "findingId": {
+          "$ref": "#/$defs/ReviewFindingId"
+        },
+        "kind": {
+          "$ref": "#/$defs/ReviewOutcomeKind"
+        },
+        "link": {
+          "$ref": "#/$defs/ReviewLink"
+        }
+      },
+      "required": [
+        "kind",
+        "findingId",
+        "link"
+      ],
+      "type": "object"
+    },
+    "ReviewOutcomeKind": {
+      "enum": [
+        "outcome"
+      ],
+      "type": "string"
+    },
+    "ReviewRequestId": {
+      "description": "Trim ECMAScript whitespace before checking the UTF-16 code-unit bound; JSON Schema cannot express that bound exactly.",
+      "maxLength": 256,
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": "string"
+    },
+    "ReviewSeverity": {
+      "enum": [
+        "critical",
+        "high",
+        "medium",
+        "low",
+        "info"
+      ],
+      "type": "string"
+    },
+    "ReviewText": {
+      "description": "Trim ECMAScript whitespace before checking the UTF-16 code-unit bound; JSON Schema cannot express that bound exactly.",
+      "maxLength": 4000,
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Records findings for a review-role task; the host refuses other roles.",
+  "properties": {
+    "clientRequestId": {
+      "$ref": "#/$defs/ReviewRequestId"
+    },
+    "entries": {
+      "items": {
+        "$ref": "#/$defs/ReviewEntryInput"
+      },
+      "maxItems": 100,
+      "minItems": 1,
+      "type": "array"
+    },
+    "taskId": {
+      "$ref": "#/$defs/ReviewId"
+    }
+  },
+  "required": [
+    "taskId",
+    "entries"
+  ],
+  "title": "ReviewFindingsRecordMcpInput",
+  "type": "object"
+}

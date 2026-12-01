@@ -22,6 +22,15 @@
       ],
       "type": "object"
     },
+    "RuntimeModeKnown": {
+      "enum": [
+        "approval-required",
+        "auto-accept-edits",
+        "auto",
+        "full-access"
+      ],
+      "type": "string"
+    },
     "StartMode": {
       "description": "`start_thread.mode`: whether the starter waits for the thread's result.",
       "enum": [
@@ -29,11 +38,135 @@
         "wait"
       ],
       "type": "string"
+    },
+    "ThreadStartMcpIsolation": {
+      "enum": [
+        "shared",
+        "worktree"
+      ],
+      "type": "string"
+    },
+    "ThreadStartMcpOptions": {
+      "anyOf": [
+        {
+          "items": {
+            "properties": {
+              "id": {
+                "minLength": 1,
+                "pattern": "\\S",
+                "type": "string"
+              },
+              "value": {
+                "anyOf": [
+                  {
+                    "minLength": 1,
+                    "pattern": "\\S",
+                    "type": "string"
+                  },
+                  {
+                    "type": "boolean"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "value"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "pattern": "\\S",
+                "type": "string"
+              },
+              {
+                "type": "boolean"
+              }
+            ]
+          },
+          "propertyNames": {
+            "minLength": 1,
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "type": "object"
+        }
+      ],
+      "description": "Serde sorts selections and rejects duplicate IDs after trimming; JSON Schema cannot express normalized-ID uniqueness."
+    },
+    "ThreadStartMcpRole": {
+      "enum": [
+        "implementation",
+        "research",
+        "review",
+        "design",
+        "test",
+        "general"
+      ],
+      "type": "string"
+    },
+    "ThreadStartMcpTarget": {
+      "additionalProperties": false,
+      "description": "The host accepts only these target fields; v1 also has driverKind and remote host.",
+      "properties": {
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "options": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadStartMcpOptions"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Sorted by trimmed ID. Duplicate normalized IDs are refused by serde; JSON Schema\ncannot express normalized uniqueness for lists or maps."
+        },
+        "providerInstanceId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "description": "MCP `thread.start` arguments. The host adopts this input in a later lane and must\nrefuse remote targets as not_available until R-D is wired. With no machine the\nexisting host input semantics apply.\nThis mirrors the current `api.rs` decoder: its string fields have no per-field bound. The host\nrefuses a task payload over 64 KiB in `core/mcp_ops.rs`; per-field bounds come when lane E\nswitches its decode to this type.",
+  "description": "MCP `thread.start`. The host inherits the parent's instance; the model is the parent's on\nthat instance, otherwise the first listed model (or `model_unavailable`). Options inherit\nonly when both instance and model match; supplied ids replace inherited ids and [] clears.\nThe child cannot exceed the parent's runtime mode; absent inherits. Refusals include\n`provider_unavailable`, `model_unavailable`, `invalid_params`, and `model_provider`.\n`continueFrom` names this thread's latest finished review round in that child. E2's host\nmust enforce this contextual rule and refuse another model, isolation, runtimeMode or remote\nhost for a continuation. It must also refuse findings for a task whose role is not review (v1 agentSurface/entries/task.ts:4-36).\nv1: orchestratorMcp.ts:96-172 and OrchestratorMcpService.ts:796-923 @916b5ccc1b2.",
+  "not": {
+    "properties": {
+      "model": {
+        "type": "string"
+      },
+      "target": {
+        "properties": {
+          "model": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "model"
+        ],
+        "type": "object"
+      }
+    },
+    "required": [
+      "model",
+      "target"
+    ]
+  },
   "properties": {
     "clientRequestId": {
       "default": null,
@@ -42,6 +175,11 @@
         "null"
       ]
     },
+    "continueFrom": {
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": "string"
+    },
     "cwd": {
       "default": null,
       "type": [
@@ -49,9 +187,12 @@
         "null"
       ]
     },
+    "isolation": {
+      "$ref": "#/$defs/ThreadStartMcpIsolation"
+    },
     "machine": {
       "$ref": "#/$defs/ClosedMachineRef",
-      "description": "Absent selects this host. An offline target remains queued in the UI; no automatic resend."
+      "description": "Absent selects this host."
     },
     "mode": {
       "anyOf": [
@@ -71,11 +212,39 @@
         "null"
       ]
     },
+    "role": {
+      "$ref": "#/$defs/ThreadStartMcpRole"
+    },
+    "runtimeMode": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RuntimeModeKnown"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "target": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ThreadStartMcpTarget"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "task": {
+      "description": "At most 65536 UTF-8 bytes. JSON Schema counts characters and cannot express this byte bound.",
+      "maxLength": 65536,
+      "minLength": 1,
+      "pattern": "\\S",
       "type": "string"
     },
     "timeoutMs": {
       "default": null,
+      "description": "Safe wire integer; the host clamps waits above 60000 ms to 60000 ms.",
       "format": "uint64",
       "maximum": 9007199254740991,
       "minimum": 0,

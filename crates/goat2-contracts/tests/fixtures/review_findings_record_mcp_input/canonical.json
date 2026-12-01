@@ -1,0 +1,1 @@
+{"taskId":"review-1","entries":[{"kind":"decision","findingId":"f1","severity":"high","cites":null,"summary":"Boundary permits an invalid value","decision":"accepted","evidence":{"kind":"test","ref":"cargo test example","exitCode":0}},{"kind":"outcome","findingId":"f1","link":{"kind":"commit","ref":"abc123"}}],"clientRequestId":"review-1-record"}

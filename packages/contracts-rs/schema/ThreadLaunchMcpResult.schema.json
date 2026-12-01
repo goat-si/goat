@@ -1,0 +1,217 @@
+{
+  "$defs": {
+    "ClosedModelSelection": {
+      "additionalProperties": false,
+      "properties": {
+        "instanceId": {
+          "$ref": "#/$defs/ProviderInstanceId"
+        },
+        "model": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "options": {
+          "items": {
+            "$ref": "#/$defs/ClosedProviderOptionSelection"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "instanceId",
+        "model"
+      ],
+      "type": "object"
+    },
+    "ClosedOptionValue": {
+      "anyOf": [
+        {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        {
+          "type": "boolean"
+        }
+      ]
+    },
+    "ClosedProviderOptionSelection": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/ClosedOptionValue"
+        }
+      },
+      "required": [
+        "id",
+        "value"
+      ],
+      "type": "object"
+    },
+    "LaunchPlacementOutcome": {
+      "enum": [
+        "started"
+      ],
+      "type": "string"
+    },
+    "LaunchPlacementResult": {
+      "properties": {
+        "outcome": {
+          "$ref": "#/$defs/LaunchPlacementOutcome"
+        }
+      },
+      "required": [
+        "outcome"
+      ],
+      "type": "object"
+    },
+    "LaunchPressureAdvice": {
+      "properties": {
+        "alternatives": {
+          "items": {
+            "minLength": 1,
+            "pattern": "\\S",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "type": "array"
+        },
+        "host": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "level": {
+          "$ref": "#/$defs/LaunchPressureLevel"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "host",
+        "level",
+        "message",
+        "alternatives"
+      ],
+      "type": "object"
+    },
+    "LaunchPressureLevel": {
+      "enum": [
+        "elevated",
+        "critical"
+      ],
+      "type": "string"
+    },
+    "LaunchReportResult": {
+      "properties": {
+        "correlationId": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        }
+      },
+      "required": [
+        "correlationId"
+      ],
+      "type": "object"
+    },
+    "LaunchRunStatus": {
+      "enum": [
+        "preparing",
+        "queued",
+        "starting",
+        "running",
+        "waiting",
+        "completed",
+        "interrupted",
+        "failed",
+        "cancelled",
+        "rolled_back"
+      ],
+      "type": "string"
+    },
+    "ProviderInstanceId": {
+      "description": "A configured provider instance (v1 `ProviderInstanceId`), e.g. `codex`.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "link": {
+      "type": "string"
+    },
+    "modelSelection": {
+      "$ref": "#/$defs/ClosedModelSelection"
+    },
+    "placement": {
+      "$ref": "#/$defs/LaunchPlacementResult"
+    },
+    "pressure": {
+      "$ref": "#/$defs/LaunchPressureAdvice"
+    },
+    "projectId": {
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": "string"
+    },
+    "report": {
+      "$ref": "#/$defs/LaunchReportResult"
+    },
+    "runId": {
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "standingInstructionsVersion": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "status": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LaunchRunStatus"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "threadId": {
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": "string"
+    },
+    "watching": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "threadId",
+    "projectId",
+    "modelSelection",
+    "runId",
+    "status",
+    "watching",
+    "standingInstructionsVersion"
+  ],
+  "title": "ThreadLaunchMcpResult",
+  "type": "object"
+}

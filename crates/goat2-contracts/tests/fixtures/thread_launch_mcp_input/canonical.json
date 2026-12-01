@@ -1,0 +1,1 @@
+{"title":"Work","projectId":"project","workspaceStrategy":{"type":"worktree","baseRef":"main","branch":"feature","startFromOrigin":true},"modelSelection":{"instanceId":"codex","model":"model","options":[]},"message":"Implement this.","notifyOnCompletion":true}

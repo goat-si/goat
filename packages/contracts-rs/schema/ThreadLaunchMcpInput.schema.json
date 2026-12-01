@@ -1,0 +1,667 @@
+{
+  "$defs": {
+    "ClosedModelSelection": {
+      "additionalProperties": false,
+      "properties": {
+        "instanceId": {
+          "$ref": "#/$defs/ProviderInstanceId"
+        },
+        "model": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "options": {
+          "items": {
+            "$ref": "#/$defs/ClosedProviderOptionSelection"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "instanceId",
+        "model"
+      ],
+      "type": "object"
+    },
+    "ClosedOptionValue": {
+      "anyOf": [
+        {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        {
+          "type": "boolean"
+        }
+      ]
+    },
+    "ClosedProviderOptionSelection": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/ClosedOptionValue"
+        }
+      },
+      "required": [
+        "id",
+        "value"
+      ],
+      "type": "object"
+    },
+    "GitRefName": {
+      "minLength": 1,
+      "pattern": "[^\\u0009-\\u000d\\u0020]",
+      "type": "string"
+    },
+    "LaunchAttachment": {
+      "oneOf": [
+        {
+          "properties": {
+            "id": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^\\s*(?:[A-Za-z0-9_-]+)\\s*$",
+              "type": "string"
+            },
+            "mimeType": {
+              "maxLength": 100,
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            "name": {
+              "maxLength": 255,
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            "sizeBytes": {
+              "format": "uint64",
+              "maximum": 10485760,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "image",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "name",
+            "mimeType",
+            "sizeBytes"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "id": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^\\s*(?:[A-Za-z0-9_-]+)\\s*$",
+              "type": "string"
+            },
+            "mimeType": {
+              "maxLength": 100,
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            "name": {
+              "maxLength": 255,
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            "sizeBytes": {
+              "format": "uint64",
+              "maximum": 52428800,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "source": {
+              "$ref": "#/$defs/LaunchPastedText"
+            },
+            "type": {
+              "const": "file",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "name",
+            "mimeType",
+            "sizeBytes"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "LaunchCapability": {
+      "enum": [
+        "threads.launch",
+        "threads.remote",
+        "worktree.create",
+        "pr.open",
+        "pr.merge",
+        "hub.manage",
+        "cloud.launch",
+        "boat.start",
+        "settings.write",
+        "goals.apply",
+        "providers.manage",
+        "workspace.write",
+        "terminal.operate"
+      ],
+      "type": "string"
+    },
+    "LaunchGoatclawRole": {
+      "enum": [
+        "supervisor",
+        "domain-manager",
+        "merge-manager",
+        "issue-sweeper"
+      ],
+      "type": "string"
+    },
+    "LaunchInteractionMode": {
+      "enum": [
+        "default",
+        "plan"
+      ],
+      "type": "string"
+    },
+    "LaunchLineage": {
+      "properties": {
+        "environmentId": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "environmentLabel": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/LaunchLineageKind"
+        },
+        "runId": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "threadId": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "threadTitle": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "via": {
+          "$ref": "#/$defs/LaunchLineageVia"
+        },
+        "workKind": {
+          "$ref": "#/$defs/LaunchWorkKind"
+        }
+      },
+      "required": [
+        "kind",
+        "threadId",
+        "environmentId",
+        "environmentLabel",
+        "threadTitle"
+      ],
+      "type": "object"
+    },
+    "LaunchLineageKind": {
+      "enum": [
+        "launch",
+        "promotion"
+      ],
+      "type": "string"
+    },
+    "LaunchLineageVia": {
+      "enum": [
+        "thread_launch",
+        "create_threads",
+        "ssh_thread_launch",
+        "delegate_task"
+      ],
+      "type": "string"
+    },
+    "LaunchMemoryCeiling": {
+      "enum": [
+        "none",
+        "read",
+        "read_write"
+      ],
+      "type": "string"
+    },
+    "LaunchNotifyTarget": {
+      "properties": {
+        "name": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "secretRef": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "url": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "LaunchOid": {
+      "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$",
+      "type": "string"
+    },
+    "LaunchPastedText": {
+      "oneOf": [
+        {
+          "properties": {
+            "_tag": {
+              "const": "pasted-text",
+              "type": "string"
+            }
+          },
+          "required": [
+            "_tag"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "LaunchPermissionProfile": {
+      "properties": {
+        "capabilities": {
+          "items": {
+            "$ref": "#/$defs/LaunchCapability"
+          },
+          "type": "array"
+        },
+        "hosts": {
+          "items": {
+            "minLength": 1,
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "id": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "maxLanes": {
+          "$ref": "#/$defs/SafeInteger"
+        },
+        "maxTurns": {
+          "$ref": "#/$defs/SafeInteger"
+        },
+        "maxWallClockMs": {
+          "$ref": "#/$defs/SafeInteger"
+        },
+        "runtimeModeCeiling": {
+          "$ref": "#/$defs/RuntimeModeKnown"
+        }
+      },
+      "required": [
+        "id",
+        "runtimeModeCeiling",
+        "capabilities",
+        "maxLanes"
+      ],
+      "type": "object"
+    },
+    "LaunchPlacement": {
+      "properties": {
+        "attempt": {
+          "format": "uint32",
+          "maximum": 2147483647,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "issuedAt": {
+          "type": "string"
+        },
+        "ownerKey": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ownerKey",
+        "attempt",
+        "issuedAt"
+      ],
+      "type": "object"
+    },
+    "LaunchReadKeyHash": {
+      "pattern": "^[a-f0-9]{64}$",
+      "type": "string"
+    },
+    "LaunchReference": {
+      "properties": {
+        "checkout": {
+          "maxLength": 4096,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "files": {
+          "items": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "maxItems": 8,
+          "minItems": 1,
+          "type": "array"
+        },
+        "host": {
+          "maxLength": 255,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mode": {
+          "$ref": "#/$defs/LaunchReferenceMode"
+        },
+        "repositoryKey": {
+          "maxLength": 512,
+          "minLength": 1,
+          "pattern": "^\\s*(?:[a-z0-9.-]+/[a-z0-9._/-]+)\\s*$",
+          "type": "string"
+        },
+        "revision": {
+          "$ref": "#/$defs/LaunchOid"
+        }
+      },
+      "required": [
+        "mode",
+        "repositoryKey",
+        "files"
+      ],
+      "type": "object"
+    },
+    "LaunchReferenceMode": {
+      "enum": [
+        "snapshot"
+      ],
+      "type": "string"
+    },
+    "LaunchReportBinding": {
+      "properties": {
+        "botAttention": {
+          "$ref": "#/$defs/TrueLiteral"
+        },
+        "correlationId": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "originLabel": {
+          "maxLength": 120,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "originThreadId": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "readKeyHash": {
+          "$ref": "#/$defs/LaunchReadKeyHash"
+        },
+        "relayCapabilities": {
+          "type": "boolean"
+        },
+        "relaySend": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "correlationId",
+        "originLabel",
+        "originThreadId",
+        "readKeyHash"
+      ],
+      "type": "object"
+    },
+    "LaunchWorkKind": {
+      "enum": [
+        "coding",
+        "chore"
+      ],
+      "type": "string"
+    },
+    "ProviderInstanceId": {
+      "description": "A configured provider instance (v1 `ProviderInstanceId`), e.g. `codex`.",
+      "type": "string"
+    },
+    "RuntimeModeKnown": {
+      "enum": [
+        "approval-required",
+        "auto-accept-edits",
+        "auto",
+        "full-access"
+      ],
+      "type": "string"
+    },
+    "SafeInteger": {
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "TrueLiteral": {
+      "const": true
+    },
+    "WorkspaceStrategy": {
+      "description": "Existing worktrees map to workspace mode worktree with managed=false; engine.cwd is\nworktreePath ?? root. Omitted worktree defaults are selected by the host.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "branch": {
+              "$ref": "#/$defs/GitRefName"
+            },
+            "type": {
+              "const": "root",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "baseRef": {
+              "$ref": "#/$defs/GitRefName"
+            },
+            "branch": {
+              "$ref": "#/$defs/GitRefName"
+            },
+            "startFromOrigin": {
+              "description": "Absent: use newWorktreesStartFromOrigin.",
+              "type": "boolean"
+            },
+            "submodules": {
+              "$ref": "#/$defs/WorktreeSubmodulesKnown",
+              "description": "Absent: use goat.json, then recursive."
+            },
+            "type": {
+              "const": "worktree",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "baseRef"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "branch": {
+              "$ref": "#/$defs/GitRefName"
+            },
+            "type": {
+              "const": "existing_worktree",
+              "type": "string"
+            },
+            "worktreePath": {
+              "pattern": "^(?:/|[A-Za-z]:[/\\\\]|\\\\\\\\)[^\\x00]*$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "worktreePath"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "WorktreeSubmodulesKnown": {
+      "enum": [
+        "recursive",
+        "top-level",
+        "none"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Launch a top-level thread. A caller is woken on run end by default; notifyOnCompletion=false\nopts out. Workspace is bound before the agent starts. v1 agentSurface/entries/thread.ts:606-684.",
+  "properties": {
+    "attachments": {
+      "items": {
+        "$ref": "#/$defs/LaunchAttachment"
+      },
+      "maxItems": 8,
+      "type": "array"
+    },
+    "clientRequestId": {
+      "maxLength": 256,
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": "string"
+    },
+    "generateTitle": {
+      "type": "boolean"
+    },
+    "goatclawRole": {
+      "$ref": "#/$defs/LaunchGoatclawRole"
+    },
+    "interactionMode": {
+      "$ref": "#/$defs/LaunchInteractionMode"
+    },
+    "launchedBy": {
+      "$ref": "#/$defs/LaunchLineage"
+    },
+    "memoryGrantCeiling": {
+      "$ref": "#/$defs/LaunchMemoryCeiling"
+    },
+    "message": {
+      "maxLength": 120000,
+      "type": "string"
+    },
+    "modelSelection": {
+      "$ref": "#/$defs/ClosedModelSelection"
+    },
+    "notifyOnCompletion": {
+      "type": "boolean"
+    },
+    "notifyTarget": {
+      "$ref": "#/$defs/LaunchNotifyTarget"
+    },
+    "notifyWebhook": {
+      "type": "boolean"
+    },
+    "permissionProfileCeiling": {
+      "$ref": "#/$defs/LaunchPermissionProfile"
+    },
+    "placement": {
+      "$ref": "#/$defs/LaunchPlacement"
+    },
+    "projectId": {
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": "string"
+    },
+    "providerNotes": {
+      "maxLength": 18001,
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": "string"
+    },
+    "references": {
+      "items": {
+        "$ref": "#/$defs/LaunchReference"
+      },
+      "maxItems": 4,
+      "type": "array"
+    },
+    "report": {
+      "$ref": "#/$defs/LaunchReportBinding"
+    },
+    "runtimeMode": {
+      "$ref": "#/$defs/RuntimeModeKnown"
+    },
+    "scratch": {
+      "type": "boolean"
+    },
+    "standingInstructions": {
+      "type": "boolean"
+    },
+    "title": {
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": "string"
+    },
+    "workspaceStrategy": {
+      "$ref": "#/$defs/WorkspaceStrategy"
+    }
+  },
+  "required": [
+    "title"
+  ],
+  "title": "ThreadLaunchMcpInput",
+  "type": "object"
+}

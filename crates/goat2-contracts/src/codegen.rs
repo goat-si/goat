@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 130] = [
+pub const ROOTS: [&str; 135] = [
     "WorktreeInventory",
     "WorktreeInventoryRow",
     "WorktreeInventoryThread",
@@ -55,6 +55,11 @@ pub const ROOTS: [&str; 130] = [
     "ComputerUsePermissions",
     "MeshCacheEntry",
     "ThreadStartMcpInput",
+    "ThreadStartMcpResult",
+    "ThreadLaunchMcpInput",
+    "ThreadLaunchMcpResult",
+    "ReviewFindingsRecordMcpInput",
+    "ReviewFindingsRecordMcpResult",
     "MachineRef",
     "MachineStatus",
     "HostSample",
@@ -252,6 +257,11 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<ComputerUsePermissions>(&cfg)?;
         export::<MeshCacheEntry>(&cfg)?;
         export::<ThreadStartMcpInput>(&cfg)?;
+        export::<ThreadStartMcpResult>(&cfg)?;
+        export::<ThreadLaunchMcpInput>(&cfg)?;
+        export::<ThreadLaunchMcpResult>(&cfg)?;
+        export::<ReviewFindingsRecordMcpInput>(&cfg)?;
+        export::<ReviewFindingsRecordMcpResult>(&cfg)?;
         export::<MachineRef>(&cfg)?;
         export::<MachineStatus>(&cfg)?;
         export::<HostSample>(&cfg)?;
@@ -597,6 +607,11 @@ pub fn render_json_schemas() -> Files {
     schema_file::<ComputerUsePermissions>(&mut files, "ComputerUsePermissions");
     schema_file::<MeshCacheEntry>(&mut files, "MeshCacheEntry");
     schema_file::<ThreadStartMcpInput>(&mut files, "ThreadStartMcpInput");
+    schema_file::<ThreadStartMcpResult>(&mut files, "ThreadStartMcpResult");
+    schema_file::<ThreadLaunchMcpInput>(&mut files, "ThreadLaunchMcpInput");
+    schema_file::<ThreadLaunchMcpResult>(&mut files, "ThreadLaunchMcpResult");
+    schema_file::<ReviewFindingsRecordMcpInput>(&mut files, "ReviewFindingsRecordMcpInput");
+    schema_file::<ReviewFindingsRecordMcpResult>(&mut files, "ReviewFindingsRecordMcpResult");
     schema_file::<MachineRef>(&mut files, "MachineRef");
     schema_file::<MachineStatus>(&mut files, "MachineStatus");
     schema_file::<HostSample>(&mut files, "HostSample");
@@ -726,6 +741,11 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "mesh_cache",
         "mesh_cache_entry",
         "thread_start_mcp_input",
+        "thread_start_mcp_result",
+        "thread_launch_mcp_input",
+        "thread_launch_mcp_result",
+        "review_findings_record_mcp_input",
+        "review_findings_record_mcp_result",
         "machine_ref",
         "direct_route",
         "host_engine_group",

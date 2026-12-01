@@ -1,0 +1,495 @@
+{
+  "$defs": {
+    "ChildResultStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "completed",
+            "failed",
+            "interrupted",
+            "unknown",
+            "interrupted_by_restart"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "Epoch": {
+      "description": "Generation of a `goat.jsonl` file or of the card index. A UUID string.",
+      "type": "string"
+    },
+    "FenceReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "log_write_failed"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "IsoDateTime": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+      "type": "string"
+    },
+    "NeedsYou": {
+      "description": "The open human request summarised on the card.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/RequestKind"
+        },
+        "summary": {
+          "description": "At most [NEEDS_YOU_SUMMARY_MAX_CHARS] characters.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "summary"
+      ],
+      "type": "object"
+    },
+    "ProviderOptionSelection": {
+      "description": "v1 `ProviderOptionSelection`, e.g. `{id: \"reasoningEffort\", value: \"xhigh\"}`.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/ProviderOptionSelectionValue"
+        }
+      },
+      "required": [
+        "id",
+        "value"
+      ],
+      "type": "object"
+    },
+    "ProviderOptionSelectionValue": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "boolean"
+        }
+      ],
+      "description": "v1 `ProviderOptionSelectionValue`: a trimmed string or a boolean."
+    },
+    "RequestKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "approval",
+            "question",
+            "signin",
+            "resend",
+            "decision",
+            "secret",
+            "handoff",
+            "usage_limit"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ReviewConversation": {
+      "description": "The host reports whether the new review round continued the earlier conversation.",
+      "enum": [
+        "continued",
+        "recovered",
+        "rewound",
+        "not_started",
+        "unverified",
+        "compacted"
+      ],
+      "type": "string"
+    },
+    "ReviewRoundMcp": {
+      "properties": {
+        "continuedFrom": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "conversation": {
+          "$ref": "#/$defs/ReviewConversation"
+        }
+      },
+      "required": [
+        "continuedFrom",
+        "conversation"
+      ],
+      "type": "object"
+    },
+    "RunId": {
+      "description": "A run: one batch of inputs sent to the engine until the answer ends.",
+      "type": "string"
+    },
+    "RuntimeMode": {
+      "anyOf": [
+        {
+          "enum": [
+            "approval-required",
+            "auto-accept-edits",
+            "auto",
+            "full-access"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "StartMode": {
+      "description": "`start_thread.mode`: whether the starter waits for the thread's result.",
+      "enum": [
+        "async",
+        "wait"
+      ],
+      "type": "string"
+    },
+    "ThreadCursor": {
+      "description": "Position in one thread's `goat.jsonl`.",
+      "properties": {
+        "epoch": {
+          "$ref": "#/$defs/Epoch"
+        },
+        "seq": {
+          "description": "At most [crate::limits::MAX_SAFE_WIRE_INTEGER].",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "epoch",
+        "seq"
+      ],
+      "type": "object"
+    },
+    "ThreadFence": {
+      "description": "In-memory thread write fence.",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/IsoDateTime"
+        },
+        "reason": {
+          "$ref": "#/$defs/FenceReason"
+        }
+      },
+      "required": [
+        "at",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "ThreadId": {
+      "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
+      "type": "string"
+    },
+    "ThreadStartMcpOutcome": {
+      "description": "A terminal child outcome returned by a wait.",
+      "properties": {
+        "childRunId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "childThreadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "cursor": {
+          "$ref": "#/$defs/ThreadCursor"
+        },
+        "status": {
+          "$ref": "#/$defs/ChildResultStatus"
+        },
+        "summary": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "childThreadId",
+        "status",
+        "summary",
+        "cursor"
+      ],
+      "type": "object"
+    },
+    "ThreadStartMcpStarted": {
+      "description": "Start metadata. Existing-child retries can omit provider and mode metadata; new starts include\nit when available. The host omits `options` when no options exist; null is invalid.",
+      "properties": {
+        "childThreadId": {
+          "type": "string"
+        },
+        "link": {
+          "type": "string"
+        },
+        "mode": {
+          "$ref": "#/$defs/StartMode"
+        },
+        "model": {
+          "type": "string"
+        },
+        "options": {
+          "description": "The host omits this field when no options exist; null is invalid.",
+          "items": {
+            "$ref": "#/$defs/ProviderOptionSelection"
+          },
+          "type": "array"
+        },
+        "providerInstanceId": {
+          "type": "string"
+        },
+        "runtimeMode": {
+          "$ref": "#/$defs/RuntimeMode"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "childThreadId",
+        "title",
+        "link"
+      ],
+      "type": "object"
+    },
+    "ThreadStartMcpWait": {
+      "description": "Wait response nested inside an existing-child retry at host 00f00e6f8.",
+      "oneOf": [
+        {
+          "properties": {
+            "card": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ThreadStartMcpWaitCard"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "released": {
+              "const": "idle",
+              "type": "string"
+            }
+          },
+          "required": [
+            "released",
+            "card"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "released": {
+              "const": "completed",
+              "type": "string"
+            },
+            "result": {
+              "$ref": "#/$defs/ThreadStartMcpOutcome"
+            }
+          },
+          "required": [
+            "released",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "childThreadId": {
+              "$ref": "#/$defs/ThreadId"
+            },
+            "released": {
+              "const": "cancelled",
+              "type": "string"
+            }
+          },
+          "required": [
+            "released",
+            "childThreadId"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "childThreadId": {
+              "$ref": "#/$defs/ThreadId"
+            },
+            "next": {
+              "type": "string"
+            },
+            "released": {
+              "const": "timeout",
+              "type": "string"
+            },
+            "waitTimedOut": {
+              "$ref": "#/$defs/TrueLiteral"
+            }
+          },
+          "required": [
+            "released",
+            "childThreadId",
+            "waitTimedOut",
+            "next"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ThreadStartMcpWaitCard": {
+      "properties": {
+        "fenced": {
+          "$ref": "#/$defs/ThreadFence"
+        },
+        "lastExcerpt": {
+          "type": "string"
+        },
+        "link": {
+          "type": "string"
+        },
+        "needsYou": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NeedsYou"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/ThreadStatus"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "title": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId",
+        "title",
+        "status",
+        "lastExcerpt",
+        "needsYou",
+        "updatedAt",
+        "link"
+      ],
+      "type": "object"
+    },
+    "ThreadStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "idle",
+            "queued",
+            "running",
+            "needs_you",
+            "failed"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "TrueLiteral": {
+      "const": true
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "completedSteps": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "deduplicated": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "next": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "released": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "result": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ThreadStartMcpOutcome"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "reviewRound": {
+      "$ref": "#/$defs/ReviewRoundMcp"
+    },
+    "started": {
+      "$ref": "#/$defs/ThreadStartMcpStarted"
+    },
+    "wait": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ThreadStartMcpWait"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "waitTimedOut": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "started"
+  ],
+  "title": "ThreadStartMcpResult",
+  "type": "object"
+}

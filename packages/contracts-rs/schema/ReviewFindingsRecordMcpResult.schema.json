@@ -1,0 +1,285 @@
+{
+  "$defs": {
+    "ReviewDecision": {
+      "enum": [
+        "accepted",
+        "rebutted"
+      ],
+      "type": "string"
+    },
+    "ReviewDecisionKind": {
+      "enum": [
+        "decision"
+      ],
+      "type": "string"
+    },
+    "ReviewEvidence": {
+      "properties": {
+        "exitCode": {
+          "$ref": "#/$defs/ReviewExitCode"
+        },
+        "kind": {
+          "$ref": "#/$defs/ReviewEvidenceKind"
+        },
+        "ref": {
+          "$ref": "#/$defs/ReviewText"
+        }
+      },
+      "required": [
+        "kind",
+        "ref"
+      ],
+      "type": "object"
+    },
+    "ReviewEvidenceKind": {
+      "enum": [
+        "command",
+        "location",
+        "commit",
+        "test",
+        "other"
+      ],
+      "type": "string"
+    },
+    "ReviewExitCode": {
+      "maximum": 9007199254740991,
+      "minimum": -9007199254740991,
+      "type": "integer"
+    },
+    "ReviewFinding": {
+      "properties": {
+        "decision": {
+          "$ref": "#/$defs/ReviewRecordedDecision"
+        },
+        "latestOutcome": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReviewRecordedOutcome"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "decision",
+        "latestOutcome"
+      ],
+      "type": "object"
+    },
+    "ReviewFindingId": {
+      "description": "Trim ECMAScript whitespace before checking the UTF-16 code-unit bound; JSON Schema cannot express that bound exactly.",
+      "maxLength": 512,
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": "string"
+    },
+    "ReviewId": {
+      "description": "Trim ECMAScript whitespace before checking the UTF-16 code-unit bound; JSON Schema cannot express that bound exactly.",
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": "string"
+    },
+    "ReviewLink": {
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ReviewLinkKind"
+        },
+        "ref": {
+          "$ref": "#/$defs/ReviewText"
+        }
+      },
+      "required": [
+        "kind",
+        "ref"
+      ],
+      "type": "object"
+    },
+    "ReviewLinkKind": {
+      "enum": [
+        "commit",
+        "test",
+        "revert",
+        "issue",
+        "other"
+      ],
+      "type": "string"
+    },
+    "ReviewOutcome": {
+      "enum": [
+        "later_confirmed",
+        "unneeded"
+      ],
+      "type": "string"
+    },
+    "ReviewOutcomeKind": {
+      "enum": [
+        "outcome"
+      ],
+      "type": "string"
+    },
+    "ReviewRecordedDecision": {
+      "properties": {
+        "cites": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReviewText"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "decision": {
+          "$ref": "#/$defs/ReviewDecision"
+        },
+        "entryId": {
+          "$ref": "#/$defs/ReviewId"
+        },
+        "evidence": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReviewEvidence"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "findingId": {
+          "$ref": "#/$defs/ReviewFindingId"
+        },
+        "kind": {
+          "$ref": "#/$defs/ReviewDecisionKind"
+        },
+        "recordedAt": {
+          "type": "string"
+        },
+        "recordedByRunId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReviewId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "severity": {
+          "$ref": "#/$defs/ReviewSeverity"
+        },
+        "summary": {
+          "$ref": "#/$defs/ReviewText"
+        }
+      },
+      "required": [
+        "kind",
+        "findingId",
+        "severity",
+        "cites",
+        "summary",
+        "decision",
+        "evidence",
+        "entryId",
+        "recordedAt",
+        "recordedByRunId"
+      ],
+      "type": "object"
+    },
+    "ReviewRecordedEntry": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ReviewRecordedDecision"
+        },
+        {
+          "$ref": "#/$defs/ReviewRecordedOutcome"
+        }
+      ]
+    },
+    "ReviewRecordedOutcome": {
+      "properties": {
+        "entryId": {
+          "$ref": "#/$defs/ReviewId"
+        },
+        "findingId": {
+          "$ref": "#/$defs/ReviewFindingId"
+        },
+        "kind": {
+          "$ref": "#/$defs/ReviewOutcomeKind"
+        },
+        "link": {
+          "$ref": "#/$defs/ReviewLink"
+        },
+        "outcome": {
+          "$ref": "#/$defs/ReviewOutcome"
+        },
+        "recordedAt": {
+          "type": "string"
+        },
+        "recordedByRunId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReviewId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "findingId",
+        "link",
+        "entryId",
+        "recordedAt",
+        "recordedByRunId",
+        "outcome"
+      ],
+      "type": "object"
+    },
+    "ReviewSeverity": {
+      "enum": [
+        "critical",
+        "high",
+        "medium",
+        "low",
+        "info"
+      ],
+      "type": "string"
+    },
+    "ReviewText": {
+      "description": "Trim ECMAScript whitespace before checking the UTF-16 code-unit bound; JSON Schema cannot express that bound exactly.",
+      "maxLength": 4000,
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "findings": {
+      "items": {
+        "$ref": "#/$defs/ReviewFinding"
+      },
+      "type": "array"
+    },
+    "reviewLedger": {
+      "items": {
+        "$ref": "#/$defs/ReviewRecordedEntry"
+      },
+      "type": "array"
+    },
+    "taskId": {
+      "$ref": "#/$defs/ReviewId"
+    }
+  },
+  "required": [
+    "taskId",
+    "reviewLedger",
+    "findings"
+  ],
+  "title": "ReviewFindingsRecordMcpResult",
+  "type": "object"
+}

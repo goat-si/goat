@@ -15,6 +15,11 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
         "mesh_cache" => roundtrip::<MeshCache>(value),
         "mesh_cache_entry" => roundtrip::<MeshCacheEntry>(value),
         "thread_start_mcp_input" => roundtrip::<ThreadStartMcpInput>(value),
+        "thread_start_mcp_result" => roundtrip::<ThreadStartMcpResult>(value),
+        "thread_launch_mcp_input" => roundtrip::<ThreadLaunchMcpInput>(value),
+        "thread_launch_mcp_result" => roundtrip::<ThreadLaunchMcpResult>(value),
+        "review_findings_record_mcp_input" => roundtrip::<ReviewFindingsRecordMcpInput>(value),
+        "review_findings_record_mcp_result" => roundtrip::<ReviewFindingsRecordMcpResult>(value),
         "direct_route" => roundtrip::<DirectRoute>(value),
         "host_engine_group" => roundtrip::<HostEngineGroup>(value),
         "machine_ref" => roundtrip::<MachineRef>(value),
@@ -163,6 +168,11 @@ fn schema(root: &str) -> Value {
         "mesh_cache" => s!(MeshCache),
         "mesh_cache_entry" => s!(MeshCacheEntry),
         "thread_start_mcp_input" => s!(ThreadStartMcpInput),
+        "thread_start_mcp_result" => s!(ThreadStartMcpResult),
+        "thread_launch_mcp_input" => s!(ThreadLaunchMcpInput),
+        "thread_launch_mcp_result" => s!(ThreadLaunchMcpResult),
+        "review_findings_record_mcp_input" => s!(ReviewFindingsRecordMcpInput),
+        "review_findings_record_mcp_result" => s!(ReviewFindingsRecordMcpResult),
         "direct_route" => s!(DirectRoute),
         "host_engine_group" => s!(HostEngineGroup),
         "machine_ref" => s!(MachineRef),
@@ -443,7 +453,15 @@ fn invalid_inputs_are_rejected() {
     for (path, text) in common::files("invalid") {
         let root = path.split('/').nth(1).unwrap();
         let value: Value = serde_json::from_str(&text).unwrap();
-        assert!(!validator(root).is_valid(&value), "schema accepted {path}");
+        // JSON Schema cannot compare normalized IDs across separate list entries.
+        if path == "invalid/thread_start_mcp_input/duplicate_option_ids.json" {
+            assert!(
+                validator(root).is_valid(&value),
+                "serde-only residual changed: {path}"
+            );
+        } else {
+            assert!(!validator(root).is_valid(&value), "schema accepted {path}");
+        }
         assert!(decode(root, value).is_err(), "serde accepted {path}");
     }
 }
