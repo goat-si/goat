@@ -5,11 +5,12 @@ use goat2_contracts::{
 };
 
 use super::Actor;
-use super::phase::{ActiveRun, Phase, RunSteers, start_failed_hold};
+use super::phase::{ActorPhase, RunSteers, RunningState, StartingTurnState, start_failed_hold};
 use crate::core::sched::RunPermit;
 use crate::core::side_chat::{engine_inputs, live_answers};
 use crate::engine::{TurnSettings, TurnStartResult};
 use crate::util::new_id;
+use crate::worktree::lease::SharedHold;
 
 fn portable_fork_input(
     store: &dyn crate::store::ThreadStore,
@@ -82,6 +83,7 @@ impl Actor {
             })
             .or_else(|| {
                 self.session
+                    .live
                     .as_ref()
                     .map(|s| s.driver.driver_kind().to_owned())
             });
@@ -153,40 +155,47 @@ impl Actor {
     pub(super) async fn begin_run(
         &mut self,
         permit: RunPermit,
+        workspace_hold: SharedHold,
         engine_ref: Option<goat2_contracts::EngineRef>,
     ) {
         let mut batch = self.batch_from(&self.pending());
         // A queued start's pick is consumed by this start, whatever happens to it.
-        let selected = self.start_only.take().is_some();
+        let selected = self.queue.start_only.take().is_some();
         // A continuation never shares a batch: start_continuation takes it alone, and inside a
         // larger batch it would go out with start_turn as a prompt. First: it runs alone;
         // later: the batch stops before it.
-        if let Some(at) = batch
-            .iter()
-            .position(|q| self.continuations.iter().any(|(id, _)| *id == q.input_id))
-        {
+        if let Some(at) = batch.iter().position(|q| {
+            self.queue
+                .continuations
+                .iter()
+                .any(|(id, _)| *id == q.input_id)
+        }) {
             batch.truncate(at.max(1));
         }
-        if batch.is_empty() || (self.held && !selected) {
-            self.phase = Phase::Idle;
+        if batch.is_empty() || (self.queue.held && !selected) {
             return;
         }
         // A follow-up that is not an automatic wake leaves an end-of-turn settle undone (v1
         // ThreadSettlementAfterRun.ts:37-56).
-        if self.settle_after.as_ref().is_some_and(|s| s.run_done) {
-            let continuations: Vec<InputId> =
-                self.continuations.iter().map(|(i, _)| i.clone()).collect();
+        if self.settle.after.as_ref().is_some_and(|s| s.run_done) {
+            let continuations: Vec<InputId> = self
+                .queue
+                .continuations
+                .iter()
+                .map(|(i, _)| i.clone())
+                .collect();
             if !batch
                 .iter()
                 .all(|q| crate::thread_actions::rules::is_automatic(q, &continuations))
             {
-                self.settle_after = None;
+                self.settle.after = None;
             }
         }
         // A continuation the engine offered runs alone, through start_continuation; it is
         // consumed by this start whatever the engine answers.
         let continuation = match batch.as_slice() {
             [only] => self
+                .queue
                 .continuations
                 .iter()
                 .find(|(id, _)| *id == only.input_id)
@@ -194,11 +203,11 @@ impl Actor {
             _ => None,
         };
         if continuation.is_some() {
-            self.continuations
+            self.queue
+                .continuations
                 .retain(|(id, _)| *id != batch[0].input_id);
         }
         let Some(card) = self.host.inner.store.card(&self.id) else {
-            self.phase = Phase::Idle;
             return;
         };
         // Never write `run.started` or start an engine while a `revert_checkpoint` restore is
@@ -231,18 +240,17 @@ impl Actor {
             })])
             .is_err()
         {
-            self.phase = Phase::Idle;
             return;
         }
-        if selected && let Some(reply) = self.start_reply.take() {
+        if selected && let Some(reply) = self.queue.start_reply.take() {
             let _ = reply.send(Ok(Some(run_id.clone())));
         }
         let Some((session, driver)) = self
             .session
+            .live
             .as_ref()
             .map(|s| (s.session.clone(), s.driver.clone()))
         else {
-            self.phase = Phase::Idle;
             return;
         };
         // The folder before the run, when its checkpoint is missing (lane P3-D, v1
@@ -259,12 +267,12 @@ impl Actor {
         };
         // A completed run proves the engine accepted this fork's context before this start.
         // Other outcomes may be declines, so retain the log check for those cases.
-        let portable = if !self.portable_delivered
+        let portable = if !self.fork.portable_delivered
             && card.latest_run_outcome == Some(goat2_contracts::LatestRunOutcome::Completed)
         {
-            self.portable_delivered = true;
+            self.fork.portable_delivered = true;
             Ok(None)
-        } else if !self.portable_delivered {
+        } else if !self.fork.portable_delivered {
             if let Some(lineage) = card.forked_from.clone() {
                 let store = self.host.inner.store.clone();
                 let target = self.id.clone();
@@ -277,14 +285,14 @@ impl Actor {
                     Err(err) => Err(format!("cannot load fork history: {err}")),
                 }
             } else {
-                self.portable_delivered = true;
+                self.fork.portable_delivered = true;
                 Ok(None)
             }
         } else {
             Ok(None)
         };
         if matches!(portable, Ok(None)) {
-            self.portable_delivered = true;
+            self.fork.portable_delivered = true;
         }
         let host = &self.host;
         let mut inputs = engine_inputs(
@@ -319,8 +327,9 @@ impl Actor {
         } else {
             None
         };
-        let consolidate_bot_handoff =
-            card.kind == ThreadKind::Bot && self.brief_due.is_some() && pending_handoff.is_some();
+        let consolidate_bot_handoff = card.kind == ThreadKind::Bot
+            && self.session.brief_due.is_some()
+            && pending_handoff.is_some();
         let mut bot_handoff_ctx: Option<crate::bot::brief::HandoffContext> = None;
         let mut fallback_handoff_prompt: Option<String> = None;
         let handoff_completed = if let Some(pending) = pending_handoff {
@@ -413,7 +422,7 @@ impl Actor {
         } else {
             None
         };
-        let brief = self.brief_due.take().and_then(|engine_ref| {
+        let brief = self.session.brief_due.take().and_then(|engine_ref| {
             crate::bot::apply_brief(
                 &self.host,
                 &card,
@@ -431,9 +440,10 @@ impl Actor {
         }
         // Bound before the engine can call goat_send_to_user for this run (the start window).
         crate::bot::inputs_bound(&self.host, &run_id, &input_ids);
-        let (pgen, slot) = (self.pgen, permit.slot());
+        let (pgen, slot) = (self.session.pgen, permit.slot());
+        let gated = continuation.is_none() && session.reports_turn_started();
         // The TurnStarted promise covers start_turn only; a continuation start publishes early.
-        if continuation.is_none() && session.reports_turn_started() {
+        if gated {
             // The engine names the turn GOAT started (EngineEvent::TurnStarted, bound by the
             // event-forwarding task): until then the agent's GOAT calls wait, bounded, instead
             // of counting for this run, since during Codex's start guard an older turn GOAT
@@ -463,6 +473,13 @@ impl Actor {
                 rt.process_generation = pgen;
             });
         }
+        // Enter `StartingTurn` before awaiting the engine's start response (H4/H6).
+        self.phase = ActorPhase::StartingTurn(StartingTurnState {
+            run_id: run_id.clone(),
+            permit,
+            workspace_hold,
+            gated,
+        });
         let delivered = |outcome: DeliveryOutcome| {
             input_ids
                 .iter()
@@ -478,7 +495,8 @@ impl Actor {
         };
         let portable_failed = portable.is_err();
         if portable_failed && let Some(key) = &continuation {
-            self.continuations
+            self.queue
+                .continuations
                 .push((batch[0].input_id.clone(), key.clone()));
         }
         let result = match portable {
@@ -490,7 +508,8 @@ impl Actor {
         };
         // Declined, refused or unknown: the turn never ran for GOAT, so held calls are refused.
         // Accepted alone binds nothing: TurnStarted (or the turn's end) settles the gate.
-        if !matches!(result, TurnStartResult::Accepted { .. }) {
+        let was_gated = matches!(&self.phase, ActorPhase::StartingTurn(s) if s.gated);
+        if was_gated && !matches!(result, TurnStartResult::Accepted { .. }) {
             self.host.refuse_start_gate(&self.id, &run_id);
         }
         match result {
@@ -500,7 +519,9 @@ impl Actor {
                 // waiting run is admitted at once. v1 frees its critical start lane at this same
                 // point (EffectOutbox.ts:215-219 with RunExecutionService.ts:1900-1906
                 // @916b5ccc1b2, see RunSlot::turn_accepted). The run keeps its run slot.
-                permit.turn_accepted();
+                if let ActorPhase::StartingTurn(starting) = &self.phase {
+                    starting.permit.turn_accepted();
+                }
                 let mut events = vec![LogEvent::RunAccepted(RunAccepted {
                     run_id: run_id.clone(),
                     engine_turn_ref: EngineTurnRef {
@@ -513,33 +534,44 @@ impl Actor {
                     events.push(LogEvent::ItemCompleted(Box::new(handoff_item)));
                 }
                 if self.append(events).is_some() {
-                    self.portable_delivered = true;
+                    self.fork.portable_delivered = true;
                 } else {
                     self.host.running_items_clear(&self.id);
+                    // `append` tripped the fence and already transitioned `StartingTurn` -> `Fenced`.
+                    return;
                 }
                 self.forget_settled_turn();
-                self.turn_runs.push_back((turn_id.clone(), run_id.clone()));
+                self.session
+                    .turn_runs
+                    .push_back((turn_id.clone(), run_id.clone()));
                 if let Some((_, brief)) = brief {
                     crate::bot::brief_taken(&self.host, brief);
                 }
-                self.phase = Phase::Running(ActiveRun {
+                let ActorPhase::StartingTurn(StartingTurnState {
                     run_id,
-                    turn_id,
                     permit,
+                    workspace_hold,
+                    ..
+                }) = std::mem::replace(&mut self.phase, ActorPhase::Idle)
+                else {
+                    return;
+                };
+                self.phase = ActorPhase::Running(RunningState {
+                    run_id,
+                    turn_id: Some(turn_id),
+                    permit,
+                    workspace_hold,
                     engine_requests: Vec::new(),
                     signins: Vec::new(),
                     usage: None,
                     steered: Vec::new(),
-                    stopping: false,
-                    no_cascade: false,
-                    interrupted_by: None,
                     steers: RunSteers::default(),
                 });
             }
             TurnStartResult::RefusedUnowned { reason } => {
                 crate::bot::inputs_dropped(&self.host, &run_id, &input_ids);
                 if let Some((engine_ref, _)) = brief {
-                    self.brief_due = Some(engine_ref);
+                    self.session.brief_due = Some(engine_ref);
                 }
                 // A start onto a native turn GOAT never owned fails closed: the inputs leave the
                 // queue and are never retried (v1 CodexTurnStartGuard.ts:113-172). `end_unstarted_run`
@@ -555,8 +587,6 @@ impl Actor {
                     reason: Some(reason.clone()),
                 }));
                 self.end_unstarted_run(&run_id_for_report, |_| events).await;
-                drop(permit);
-                self.phase = Phase::Idle;
                 self.after_run(
                     Some(run_id_for_report),
                     ChildResultStatus::Failed,
@@ -568,7 +598,7 @@ impl Actor {
             }
             TurnStartResult::Declined { reason } if continuation.is_some() && !portable_failed => {
                 if let Some((engine_ref, _)) = brief {
-                    self.brief_due = Some(engine_ref);
+                    self.session.brief_due = Some(engine_ref);
                 }
                 // The engine no longer holds the continuation: dropped, never sent as a fresh
                 // prompt, and the queue goes on (nothing to retry).
@@ -592,8 +622,6 @@ impl Actor {
                     })
                 }));
                 self.end_unstarted_run(&run_id_for_report, |_| events).await;
-                drop(permit);
-                self.phase = Phase::Idle;
                 self.after_run(
                     Some(run_id_for_report),
                     ChildResultStatus::Failed,
@@ -607,7 +635,7 @@ impl Actor {
                 // Held behind a resend request the person answers: no guard line for them.
                 crate::bot::inputs_dropped(&self.host, &run_id, &input_ids);
                 if let Some((engine_ref, _)) = brief {
-                    self.brief_due = Some(engine_ref);
+                    self.session.brief_due = Some(engine_ref);
                 }
                 // Declined before anything ran: the inputs wait behind a resend request (resend or
                 // drop), so they are not retried in a loop; nothing reached the engine.
@@ -639,8 +667,6 @@ impl Actor {
                     events
                 })
                 .await;
-                drop(permit);
-                self.phase = Phase::Idle;
                 self.after_run(
                     Some(run_id_for_report),
                     ChildResultStatus::Failed,
@@ -651,21 +677,10 @@ impl Actor {
             TurnStartResult::Unknown { reason } => {
                 let dropped_continuation = continuation.is_some().then(|| run_id.clone());
                 if let Some((engine_ref, _)) = brief {
-                    self.brief_due = Some(engine_ref);
+                    self.session.brief_due = Some(engine_ref);
                 }
-                self.phase = Phase::Running(ActiveRun {
-                    run_id,
-                    turn_id: String::new(),
-                    permit,
-                    engine_requests: Vec::new(),
-                    signins: Vec::new(),
-                    usage: None,
-                    steered: Vec::new(),
-                    stopping: false,
-                    no_cascade: false,
-                    interrupted_by: None,
-                    steers: RunSteers::default(),
-                });
+                // Settles `StartingTurn` directly via `finish_run(KnownUnknown)` without entering
+                // a synthetic `Running` phase (H6).
                 self.finish_run(RunOutcome::KnownUnknown, Some(reason))
                     .await;
                 // A continuation is never resent: a resend would go out as a fresh prompt (the

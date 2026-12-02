@@ -8,8 +8,9 @@ use goat2_contracts::{
 use super::Actor;
 use super::msg::Msg;
 use super::phase::{
-    Phase, RunSteers, Session, SettleStart, native_subagent_limit, priority_of,
-    screen_capable_driver, start_failed_hold, start_failure,
+    ActorPhase, PermitWaitGuard, RunSteers, Session, SettleStart, StartingProcessState,
+    WaitingPermitState, native_subagent_limit, priority_of, screen_capable_driver,
+    start_failed_hold, start_failure,
 };
 use crate::core::sched::RunPermit;
 use crate::engine::{EngineEvent, EngineHandle, EngineSession, McpEndpoint, SessionSpec};
@@ -17,26 +18,22 @@ use crate::util::new_id;
 
 impl Actor {
     pub(super) fn maybe_start(&mut self) {
-        // Idle with no run: a hold left by a start that did not become a run goes now.
-        if matches!(self.phase, Phase::Idle) {
-            self.workspace_hold = None;
-        }
-        if !matches!(self.phase, Phase::Idle)
-            || (self.held && self.start_only.is_none())
-            || !self.fork_holds.is_empty()
+        if !self.phase.is_idle()
+            || (self.queue.held && self.queue.start_only.is_none())
+            || !self.fork.holds.is_empty()
             || self.resend_blocked()
             || self.is_fenced()
         {
             return;
         }
         let pending = self.pending();
-        let head = match &self.start_only {
+        let head = match &self.queue.start_only {
             Some(only) => pending.iter().find(|q| q.input_id == *only),
             None => pending.first(),
         };
         let Some(head) = head else {
             // A queued start's input left the queue while it waited: nothing starts.
-            self.start_only = None;
+            self.queue.start_only = None;
             return;
         };
         // A worktree is prepared before the first run asks for a permit (PRD part5/worktree §3):
@@ -46,69 +43,73 @@ impl Actor {
             return;
         }
         // A queued start runs its input now; a collect window waits only for the queue.
-        if self.start_only.is_none()
-            && let Some(at) = self.not_before
+        if self.queue.start_only.is_none()
+            && let Some(at) = self.queue.not_before
         {
             if Instant::now() < at {
                 return;
             }
-            self.not_before = None;
+            self.queue.not_before = None;
         }
         let priority = priority_of(&head.source);
-        self.phase = Phase::WaitingPermit;
         let mut rx = self.host.inner.sched.acquire_for(priority, self.id.clone());
         let tx = self.tx.clone();
         // Decided by the acquisition itself (a snapshot taken before it could race another
         // thread for the last slot): granted now, or the run waits and its inputs are queued.
         if let Ok(permit) = rx.try_recv() {
-            self.start_admitted = true;
-            // Granted in place: no wait to track (an older one is withdrawn, as on_permit does).
-            if let Some(wait) = self.permit_wait.take() {
-                wait.abort();
-                self.host.inner.sched.withdraw(&self.id);
-            }
+            self.phase = ActorPhase::WaitingPermit(WaitingPermitState {
+                admitted: true,
+                wait: None,
+            });
             let _ = tx.send(Msg::Permit(permit));
             return;
         }
-        self.start_admitted = false;
-        self.withdraw_starts();
         let wait = tokio::spawn(async move {
             if let Ok(permit) = rx.await {
                 let _ = tx.send(Msg::Permit(permit));
             }
         });
-        self.permit_wait = Some(wait.abort_handle());
+        self.phase = ActorPhase::WaitingPermit(WaitingPermitState {
+            admitted: false,
+            wait: Some(PermitWaitGuard(wait.abort_handle())),
+        });
+        self.withdraw_starts();
     }
 
     pub(super) async fn on_permit(&mut self, permit: RunPermit) {
-        // A newer wait may be outstanding (stop, then a new input, while this permit was on its
-        // way): this permit starts the run, so that request is withdrawn.
-        if let Some(wait) = self.permit_wait.take() {
-            wait.abort();
-            self.host.inner.sched.withdraw(&self.id);
-        }
-        if !matches!(self.phase, Phase::WaitingPermit) {
+        if !matches!(self.phase, ActorPhase::WaitingPermit(_)) {
             return;
         }
+        let ActorPhase::WaitingPermit(waiting) =
+            std::mem::replace(&mut self.phase, ActorPhase::Idle)
+        else {
+            unreachable!("matched WaitingPermit");
+        };
+        let admitted = waiting.admitted;
+        // A newer wait may be outstanding (stop, then a new input, while this permit was on its
+        // way): dropping `waiting` aborts the wait task, and sched withdraws any stale request.
+        if waiting.wait.is_some() {
+            drop(waiting);
+            self.host.inner.sched.withdraw(&self.id);
+        }
         // A start in flight never crosses the fence.
-        if (self.held && self.start_only.is_none())
+        if (self.queue.held && self.queue.start_only.is_none())
             || self.is_fenced()
             || self.resend_blocked()
             || self.batch_from(&self.pending()).is_empty()
         {
             // A queued start's pick that cannot start now (its input left the queue while it
             // waited, the fence, a resend hold) does not happen: the thread is stopped again.
-            self.start_only = None;
-            self.phase = Phase::Idle;
+            self.queue.start_only = None;
             return;
         }
         // Internal wakes and replayed inputs can reach the scheduler without a fresh send. Watch
         // for finished terminals before checking, so a TUI that exits right after is not missed.
         let released = self
-            .tui_check_needed
+            .tui
+            .check_needed
             .then(|| self.host.inner.terminals.watch_finished());
         if let Err(refusal) = self.check_tui_free().await {
-            self.phase = Phase::Idle;
             // The session's terminal UI holds the thread: the start waits, its inputs queue.
             self.withdraw_starts();
             if let Some(released) = released {
@@ -118,24 +119,24 @@ impl Actor {
             return;
         }
         let Some(card) = self.host.inner.store.card(&self.id) else {
-            self.phase = Phase::Idle;
             return;
         };
         // The run holds its folder shared until it ends (lane E, claim ordering of the worktree
         // removal): a cleanup removing it holds it exclusively, and then the start waits, with
         // its inputs queued, and tries again shortly.
         let engine = crate::worktree::wiring::engine_in_workspace(&card);
-        match crate::worktree::lease::try_share(std::path::Path::new(&engine.cwd)) {
-            Ok(hold) => self.workspace_hold = Some(hold),
+        let workspace_hold = match crate::worktree::lease::try_share(std::path::Path::new(
+            &engine.cwd,
+        )) {
+            Ok(hold) => hold,
             Err(reason) => {
-                self.phase = Phase::Idle;
                 self.withdraw_starts();
                 tracing::info!(thread = %self.id, reason, "the start waits: its worktree is being cleaned up");
-                self.not_before = Some(Instant::now() + std::time::Duration::from_secs(1));
+                self.queue.not_before = Some(Instant::now() + std::time::Duration::from_secs(1));
                 self.arm_tick();
                 return;
             }
-        }
+        };
         // A bot whose profile or notes changed since its session was briefed starts a fresh
         // engine session (v1 channelBotSessionRotation.ts). A pending provider handoff also
         // always starts a fresh engine session on the target provider (v1 ProviderHandoffPending.ts
@@ -143,27 +144,29 @@ impl Actor {
         // an ambiguous native session).
         let rotate = crate::bot::rotation_due(&self.host, &card, card.engine_ref.as_ref());
         let pending_handoff_fresh = card.handoff_pending.is_some();
-        if (rotate.is_some() || pending_handoff_fresh) && self.session.is_some() {
+        if (rotate.is_some() || pending_handoff_fresh) && self.session.live.is_some() {
             let reason = match rotate {
                 Some(why) => format!("bot session rotation: {why}"),
                 None => "pending provider handoff requires a fresh session".to_owned(),
             };
             self.stop_session(&reason).await;
+            if self.is_fenced() {
+                return;
+            }
         }
-        if let Some(session) = &self.session {
+        if let Some(session) = &self.session.live {
             if session.session.is_exited() {
                 tracing::info!(
                     thread = %self.id,
                     "the engine session ended: starting a fresh engine session before the next turn"
                 );
                 self.stop_session("the engine session ended").await;
-                if self.batch_from(&self.pending()).is_empty() {
-                    self.start_only = None;
-                    self.phase = Phase::Idle;
+                if self.is_fenced() || self.batch_from(&self.pending()).is_empty() {
+                    self.queue.start_only = None;
                     return;
                 }
             } else if !self.stale_session_restartable() {
-                self.begin_run(permit, None).await;
+                self.begin_run(permit, workspace_hold, None).await;
                 return;
             } else {
                 // PRD providers P9: the reused session runs a program that changed since it started
@@ -172,16 +175,18 @@ impl Actor {
                 // settings) before this turn; the permit stays held.
                 tracing::info!(thread = %self.id, "the provider program changed: restarting the engine session before the next turn");
                 self.stop_session("the provider program changed").await;
+                if self.is_fenced() {
+                    return;
+                }
             }
         }
         // Nothing starts once the host is shutting down; an admitted start is tracked by the
         // host until it is registered or its engine is shut down.
         let Some(start) = self.host.admit_start() else {
-            self.phase = Phase::Idle;
             return;
         };
-        self.pgen += 1;
-        let pgen = self.pgen;
+        self.session.pgen += 1;
+        let pgen = self.session.pgen;
         let spec = SessionSpec {
             thread_id: self.id.clone(),
             engine: crate::worktree::wiring::engine_in_workspace(&card),
@@ -207,15 +212,20 @@ impl Actor {
             )),
             skills: crate::engine::SessionSkills::default(),
         };
-        self.phase = Phase::Starting(permit);
         // The process start waits for a start slot when every one is in use: then the input
         // is waiting, not starting.
         let held_slot = self.host.inner.sched.try_start_slot();
+        let start_admitted = admitted && held_slot.is_some();
+        self.phase = ActorPhase::StartingProcess(StartingProcessState {
+            permit,
+            workspace_hold,
+            admitted: start_admitted,
+            pgen,
+        });
         if held_slot.is_none() {
-            self.start_admitted = false;
             self.withdraw_starts();
         }
-        self.pending_starts += 1;
+        self.session.pending_starts += 1;
         let host = self.host.clone();
         let tx = self.tx.clone();
         let instance = card.engine.provider_instance_id.to_string();
@@ -435,26 +445,22 @@ impl Actor {
     ) {
         // Every way out settles the start, after any engine shutdown below has finished.
         let _settle = SettleStart(self.host.clone(), start);
-        if pgen != self.pgen {
+        if pgen != self.session.pgen
+            || !matches!(&self.phase, ActorPhase::StartingProcess(s) if s.pgen == pgen)
+        {
             if let Ok(handle) = result {
                 handle.session.shutdown().await;
             }
             return;
         }
-        let Phase::Starting(permit) = std::mem::replace(&mut self.phase, Phase::Idle) else {
-            if let Ok(handle) = result {
-                handle.session.shutdown().await;
-            }
-            return;
+        let ActorPhase::StartingProcess(StartingProcessState {
+            permit,
+            workspace_hold,
+            ..
+        }) = std::mem::replace(&mut self.phase, ActorPhase::Idle)
+        else {
+            unreachable!("matched StartingProcess");
         };
-        if self.is_fenced() {
-            // Started after the fence tripped: shut it down, start no run.
-            if let Ok(handle) = result {
-                handle.session.shutdown().await;
-            }
-            drop(permit);
-            return;
-        }
         match result {
             Ok(handle) => {
                 // Durable: a brief whose turn never ran is sent again, also after a restart.
@@ -465,7 +471,7 @@ impl Actor {
                     .card(&self.id)
                     .is_some_and(|c| crate::bot::brief_needed(&self.host, &c, &handle.engine_ref))
                 {
-                    self.brief_due = Some(handle.engine_ref.clone());
+                    self.session.brief_due = Some(handle.engine_ref.clone());
                 }
                 let session: Arc<dyn EngineSession> = Arc::from(handle.session);
                 if !self
@@ -474,11 +480,12 @@ impl Actor {
                 {
                     // The host is shutting down: this engine is not registered, it stops.
                     session.shutdown().await;
+                    drop(workspace_hold);
                     drop(permit);
                     return;
                 }
                 self.host.engine_groups_changed();
-                self.session = Some(Session {
+                self.session.live = Some(Session {
                     pgen,
                     session,
                     driver: handle.engine_ref.driver.clone(),
@@ -508,9 +515,11 @@ impl Actor {
                         });
                     }
                 });
-                self.begin_run(permit, Some(handle.engine_ref)).await;
+                self.begin_run(permit, workspace_hold, Some(handle.engine_ref))
+                    .await;
             }
             Err(reason) => {
+                drop(workspace_hold);
                 self.host.revoke_tokens(&self.id);
                 self.fail_before_send(permit, &reason).await;
             }
@@ -522,12 +531,11 @@ impl Actor {
     /// loop. Resend is safe: nothing reached the engine.
     pub(super) async fn fail_before_send(&mut self, permit: RunPermit, reason: &str) {
         let batch = self.batch_from(&self.pending());
-        let selected = self.start_only.take().is_some();
+        let selected = self.queue.start_only.take().is_some();
         // Nothing left to run (the person cancelled the inputs while the engine was starting):
         // no run is written, as in begin_run. A resend request would have nothing to hold.
         if batch.is_empty() {
             drop(permit);
-            self.phase = Phase::Idle;
             return;
         }
         let run_id = RunId::new(new_id("run"));
@@ -556,19 +564,18 @@ impl Actor {
         ]);
         if selected
             && written.is_some()
-            && let Some(reply) = self.start_reply.take()
+            && let Some(reply) = self.queue.start_reply.take()
         {
             let _ = reply.send(Ok(Some(run_id.clone())));
         }
         drop(permit);
-        self.phase = Phase::Idle;
         self.host.runtime_update(&self.id, |rt| {
             rt.report = None;
             rt.notified.clear();
             rt.last_answer.clear();
         });
         self.settle_after_run_ended(&run_id, &RunOutcome::Failed, &RunSteers::default());
-        self.last_run_end = Some((run_id.clone(), RunOutcome::Failed, RunSteers::default()));
+        self.settle.last_run_end = Some((run_id.clone(), RunOutcome::Failed, RunSteers::default()));
         self.after_run(Some(run_id), ChildResultStatus::Failed, Some(reason))
             .await;
     }

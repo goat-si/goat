@@ -1,16 +1,18 @@
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::Instant;
 
 use goat2_contracts::{
-    FollowUpMode, InputId, InputMode, InputSource, LogEvent, QueuedInput, RequestId, RequestKind,
-    RequestOpened, RunId,
+    FollowUpMode, InputId, InputMode, InputSource, ItemId, LogEvent, QueuedInput, RequestId,
+    RequestKind, RequestOpened, RunId, RunOutcome,
 };
 
-use super::msg::{NewInput, Refusal};
+use super::msg::{NewInput, Refusal, Reply};
 use crate::api::Reason;
-use crate::core::sched::{Priority, RunPermit};
+use crate::core::sched::{Priority, RunPermit, RunSlot};
 use crate::core::{ChildOutcome, Host};
 use crate::engine::EngineSession;
+use crate::worktree::lease::SharedHold;
 
 /// Settles an admitted engine start when dropped (`Host::settle_start`; idempotent).
 pub(super) struct SettleStart(pub(super) Host, pub(super) u64);
@@ -57,17 +59,49 @@ pub(super) fn switch_blocker(fold: &goat2_contracts::Fold, runless: bool) -> Opt
     None
 }
 
-pub(super) enum Phase {
-    Idle,
-    WaitingPermit,
-    Starting(RunPermit),
-    Running(ActiveRun),
+/// Aborts the background permit-wait task as soon as the actor leaves `WaitingPermit`
+/// (whether via `on_permit`, `stop`, `switch_provider`, `delete`, or `transition_to_fenced`).
+pub(super) struct PermitWaitGuard(pub(super) tokio::task::AbortHandle);
+
+impl Drop for PermitWaitGuard {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
-pub(super) struct ActiveRun {
-    pub(super) run_id: RunId,
-    pub(super) turn_id: String,
+pub(super) struct WaitingPermitState {
+    /// The run slot looked free when this start asked for it (a waiting permit otherwise means
+    /// the run waits for admission: its inputs are queued, not starting).
+    pub(super) admitted: bool,
+    /// The task waiting for this thread's run slot; dropping the guard aborts it.
+    pub(super) wait: Option<PermitWaitGuard>,
+}
+
+pub(super) struct StartingProcessState {
     pub(super) permit: RunPermit,
+    /// Shared hold on the run's working folder; RAII-owned by active phases (H4).
+    pub(super) workspace_hold: SharedHold,
+    /// Whether this start is still admitted (false once it had to wait for a start slot).
+    pub(super) admitted: bool,
+    pub(super) pgen: u64,
+}
+
+pub(super) struct StartingTurnState {
+    pub(super) run_id: RunId,
+    pub(super) permit: RunPermit,
+    /// Shared hold on the run's working folder; RAII-owned by active phases (H4).
+    pub(super) workspace_hold: SharedHold,
+    /// Whether this turn opened a `TurnStarted` start gate.
+    pub(super) gated: bool,
+}
+
+pub(super) struct RunningState {
+    pub(super) run_id: RunId,
+    /// Engine-assigned native turn id; `None` only when no native turn id exists (never `""`).
+    pub(super) turn_id: Option<String>,
+    pub(super) permit: RunPermit,
+    /// Shared hold on the run's working folder; RAII-owned by active phases (H4).
+    pub(super) workspace_hold: SharedHold,
     /// Set when an engine request id must map back (key -> request).
     pub(super) engine_requests: Vec<(String, RequestId)>,
     /// Inputs this run's turn accepted as steers and the engine has not settled yet: a later
@@ -80,20 +114,259 @@ pub(super) struct ActiveRun {
     /// tracked separately in `signin_keys`.
     pub(super) signins: Vec<RequestId>,
     pub(super) usage: Option<Box<goat2_contracts::ThreadTokenUsageSnapshot>>,
-    /// A Stop (or an interrupt-mode input) was sent to this turn and the engine has not answered
-    /// yet: nothing is steered into it, and a person's send starts the next run once it ends
-    /// (v1 Orchestrator.ts:5563-5571, no steer into a run a Stop reached).
-    pub(super) stopping: bool,
+}
+
+/// A Stop (or interrupt-mode input / `interrupt_thread`) reached this running turn and the
+/// engine has not answered yet: nothing is steered into it, a second interrupt does not kill
+/// the session, and a self `caller_run` is rejected (H7).
+pub(super) struct StoppingState {
+    pub(super) run: RunningState,
     /// Interrupted on its own ([Host::interrupt_thread]): its wait-mode children are not stopped
     /// when it ends, only released from their waits.
     pub(super) no_cascade: bool,
     /// Why and by whom it was interrupted ([Host::interrupt_thread], or a person's Stop, which
     /// records stoppedBy person), written on its run.finished only when it ends interrupted.
-    /// The only source of run.finished stoppedBy. Boxed: rare, and Phase stays small.
+    /// The only source of run.finished stoppedBy. Boxed: rare, and ActorPhase stays small.
     pub(super) interrupted_by: Option<Box<InterruptedBy>>,
 }
 
-/// [ActiveRun::interrupted_by].
+/// Terminal phase once a write to this thread's log fails: no further write or run until the
+/// host restarts (except explicit `Delete`).
+pub(super) struct FencedState {
+    /// Run that was in flight when the fence tripped, to report to parent/waiters during settle.
+    pub(super) interrupted_run: Option<RunId>,
+    /// Whether `settle_fenced()` still needs to stop the session and report `interrupted_run`.
+    pub(super) needs_settle: bool,
+}
+
+#[allow(clippy::large_enum_variant)]
+pub(super) enum ActorPhase {
+    Idle,
+    Preparing,
+    WaitingPermit(WaitingPermitState),
+    StartingProcess(StartingProcessState),
+    StartingTurn(StartingTurnState),
+    Running(RunningState),
+    Stopping(StoppingState),
+    Fenced(FencedState),
+    Deleted { forgotten: bool },
+}
+
+pub(super) enum StoppingTransition {
+    /// Transitioned `Running` -> `Stopping`; caller should interrupt the engine turn.
+    NewlyStopping {
+        run_id: RunId,
+        turn_id: Option<String>,
+    },
+    /// Already in `Stopping`; first `interrupted_by` preserved, do not interrupt engine again.
+    AlreadyStopping { run_id: RunId },
+    /// Not in `Running` or `Stopping`.
+    NotRunning,
+}
+
+impl ActorPhase {
+    pub(super) fn is_idle(&self) -> bool {
+        matches!(self, Self::Idle)
+    }
+
+    pub(super) fn is_busy(&self) -> bool {
+        match self {
+            Self::Idle | Self::Deleted { .. } => false,
+            Self::Fenced(f) => f.needs_settle,
+            Self::Preparing
+            | Self::WaitingPermit(_)
+            | Self::StartingProcess(_)
+            | Self::StartingTurn(_)
+            | Self::Running(_)
+            | Self::Stopping(_) => true,
+        }
+    }
+
+    pub(super) fn is_fenced(&self) -> bool {
+        matches!(self, Self::Fenced(_))
+    }
+
+    pub(super) fn is_deleted(&self) -> bool {
+        matches!(self, Self::Deleted { .. })
+    }
+
+    pub(super) fn is_stopping(&self) -> bool {
+        matches!(self, Self::Stopping(_))
+    }
+
+    /// Returns the live run ONLY when in `Running` (structurally blocking steers, double
+    /// interrupts, and self `caller_run` while `Stopping`, H7).
+    pub(super) fn accepting_run(&self) -> Option<&RunningState> {
+        match self {
+            Self::Running(run) => Some(run),
+            _ => None,
+        }
+    }
+
+    /// Returns the in-flight engine turn (`Running` or `Stopping`) for engine events, request
+    /// resolution, and settlement.
+    pub(super) fn active_run(&self) -> Option<&RunningState> {
+        match self {
+            Self::Running(run) => Some(run),
+            Self::Stopping(stopping) => Some(&stopping.run),
+            _ => None,
+        }
+    }
+
+    pub(super) fn active_run_mut(&mut self) -> Option<&mut RunningState> {
+        match self {
+            Self::Running(run) => Some(run),
+            Self::Stopping(stopping) => Some(&mut stopping.run),
+            _ => None,
+        }
+    }
+
+    pub(super) fn active_run_id(&self) -> Option<RunId> {
+        match self {
+            Self::StartingTurn(s) => Some(s.run_id.clone()),
+            Self::Running(run) => Some(run.run_id.clone()),
+            Self::Stopping(s) => Some(s.run.run_id.clone()),
+            _ => None,
+        }
+    }
+
+    pub(super) fn run_slot(&self) -> Option<Arc<RunSlot>> {
+        match self {
+            Self::StartingTurn(s) => Some(s.permit.slot()),
+            Self::Running(run) => Some(run.permit.slot()),
+            Self::Stopping(s) => Some(s.run.permit.slot()),
+            _ => None,
+        }
+    }
+
+    pub(super) fn screen_turn_id(&self) -> Option<&str> {
+        self.active_run().and_then(|run| run.turn_id.as_deref())
+    }
+
+    pub(super) fn matches_turn(&self, turn_id: &str) -> bool {
+        self.active_run()
+            .is_some_and(|run| run.turn_id.as_deref() == Some(turn_id))
+    }
+
+    pub(super) fn is_admitted_start(&self) -> bool {
+        matches!(
+            self,
+            Self::WaitingPermit(WaitingPermitState { admitted: true, .. })
+                | Self::StartingProcess(StartingProcessState { admitted: true, .. })
+        )
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_workspace_hold(&self) -> bool {
+        matches!(
+            self,
+            Self::StartingProcess(_) | Self::StartingTurn(_) | Self::Running(_) | Self::Stopping(_)
+        )
+    }
+}
+
+/// Orthogonal queue & scheduling sub-state owned by [super::Actor].
+#[derive(Default)]
+pub(super) struct QueueState {
+    pub(super) held: bool,
+    /// A queued start picked this input to run alone; the Stop hold stays for the rest. The run
+    /// that starts with it consumes it; a Stop clears it.
+    pub(super) start_only: Option<InputId>,
+    /// That queued start's answer, until its run.started is written or the start waits.
+    pub(super) start_reply: Option<Reply<Option<RunId>>>,
+    /// Inputs admitted to start (`input.accepted startsRun`) may still be waiting for their run;
+    /// `withdraw_starts` reads the fold only while this is set.
+    pub(super) has_admitted_starts: bool,
+    pub(super) not_before: Option<Instant>,
+    /// Continuation inputs of this session (`ContinuationRequested`): input -> engine key.
+    pub(super) continuations: Vec<(InputId, String)>,
+}
+
+/// Orthogonal engine-session & turn-tracking sub-state owned by [super::Actor].
+#[derive(Default)]
+pub(super) struct SessionState {
+    pub(super) live: Option<Session>,
+    pub(super) pgen: u64,
+    /// A cancelled start can still return a live process. Keep the hand-off fenced until reaped.
+    pub(super) pending_starts: usize,
+    pub(super) idle_gen: u64,
+    /// When an engine's AuthRequired last re-probed this thread's provider instance.
+    pub(super) auth_reprobed_at: Option<Instant>,
+    /// `signin` requests the engine raised outside any turn, closed when the session ends.
+    pub(super) session_signins: Vec<RequestId>,
+    /// In-turn `signin` requests preserved across a failed turn (`TurnFinished(Failed)`) so the
+    /// person can still see and answer them; closed on a later completed/interrupted run, a
+    /// replacement `AuthRequired`, or when the engine session stops.
+    pub(super) preserved_signins: Vec<RequestId>,
+    pub(super) signin_keys: Vec<(RequestId, String)>,
+    /// Engine sign-in keys whose decline failed: retried at the next run end and before the
+    /// engine stops, so no engine request is left waiting without a retry.
+    pub(super) undeclined_signin_keys: Vec<String>,
+    /// Engine sign-in keys already answered or declined in this session. Each key is answered
+    /// at most once: later events naming one are ignored.
+    pub(super) settled_signin_keys: HashSet<String>,
+    /// Runless engine requests of this session (`SessionRequestOpened`): engine key -> request.
+    /// Open until the person answers, the engine closes it, or the session ends.
+    pub(super) session_requests: Vec<(String, RequestId)>,
+    /// Session request keys already answered or closed in this session (each at most once).
+    pub(super) settled_session_keys: HashSet<String>,
+    /// Turns accepted in the current engine session and their runs (newest last, at most
+    /// [TURN_RUNS_KEPT] settled ones): items a driver delivers after their turn ended
+    /// (background subagents) go to their origin run. A turn with a live subagent is never
+    /// evicted, so its subagent's late item always finds its run.
+    pub(super) turn_runs: VecDeque<(String, RunId)>,
+    /// Items ended runs streamed but never completed, stored as interrupted by
+    /// `finish_run`, with their turn: the engine's own item.completed for one of them
+    /// arriving late (also after a later run) is not stored a second time. Kept as long as their
+    /// turn is in `turn_runs` (a late item of a forgotten turn is dropped anyway).
+    pub(super) cut_items: HashMap<ItemId, String>,
+    /// Engine-native subagents still running in this session (non-terminal SubagentUpdate):
+    /// subagent id -> the turn it belongs to. The engine is not idle-stopped while any runs
+    /// (v1 keeps background subagents alive).
+    pub(super) live_subagents: HashMap<String, LiveSubagent>,
+    /// A new engine session of a bot thread: its first turn carries the brief.
+    pub(super) brief_due: Option<goat2_contracts::EngineRef>,
+    /// A bot provider switch requested while the bot thread was busy: running work keeps its
+    /// current model, and the switch is applied as soon as the thread becomes idle.
+    pub(super) deferred_bot_switch: Option<goat2_contracts::ModelSelection>,
+}
+
+/// Orthogonal terminal UI hand-off sub-state owned by [super::Actor].
+pub(super) struct TuiState {
+    /// Read the durable TUI marker on the first admission and after every hand-off attempt.
+    pub(super) check_needed: bool,
+    /// Queued work waits for the terminal UI: one waiter is armed (see [super::Msg::TuiReleased]).
+    pub(super) wait_armed: bool,
+}
+
+impl Default for TuiState {
+    fn default() -> Self {
+        Self {
+            check_needed: true,
+            wait_armed: false,
+        }
+    }
+}
+
+/// Orthogonal fork-head & portable-history sub-state owned by [super::Actor].
+#[derive(Default)]
+pub(super) struct ForkState {
+    pub(super) holds: HashSet<String>,
+    pub(super) portable_delivered: bool,
+}
+
+/// Orthogonal end-of-turn settle sub-state owned by [super::Actor].
+#[derive(Default)]
+pub(super) struct SettleState {
+    /// An end-of-turn settle the thread's own agent asked for (`thread.organize` settle during
+    /// its turn; v1 ThreadSettlementAfterRun.ts). Kept in memory only, as v1 kept its fiber.
+    pub(super) after: Option<SettleAfter>,
+    /// The last run that ended here, its outcome and the steers it took: an end-of-turn settle
+    /// asked just as that run ended still applies to it (v1 waits on the run, ended or not).
+    pub(super) last_run_end: Option<(RunId, RunOutcome, RunSteers)>,
+}
+
+/// [StoppingState::interrupted_by].
 pub(super) struct InterruptedBy {
     pub(super) reason: Option<String>,
     pub(super) stopped_by: Option<goat2_contracts::StoppedBy>,

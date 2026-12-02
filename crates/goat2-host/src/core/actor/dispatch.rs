@@ -3,14 +3,14 @@ use std::time::Instant;
 use goat2_contracts::{
     DeliveredAs, DeliveryOutcome, InputAccepted, InputChanged, InputDelivered, InputId, InputKind,
     InputMode, InputSource, InputSteering, LogEvent, QueuedInput, RequestId, RequestKind,
-    RequestOpened, RunId, ThreadCard,
+    RequestOpened, RunId, RunOutcome, ThreadCard,
 };
 
 use super::Actor;
 use super::msg::{InputAck, Msg, NewInput, Refusal, Reply};
 use super::phase::{
-    CONTINUATION_PREFIX, Phase, fenced_refusal, input_mode_for, pending_in, priority_of,
-    resend_blocked_in, take_batch,
+    ActorPhase, CONTINUATION_PREFIX, StoppingTransition, fenced_refusal, input_mode_for,
+    pending_in, priority_of, resend_blocked_in, take_batch,
 };
 use crate::api::Reason;
 use crate::core::side_chat::{engine_inputs, live_answers};
@@ -35,9 +35,9 @@ impl Actor {
         if !(from.is_human() || matches!(from, InputSource::System))
             || matches!(mode, InputMode::Collect)
             || held
-            || !self.fork_holds.is_empty()
+            || !self.fork.holds.is_empty()
             || self.is_fenced()
-            || self.not_before.is_some_and(|t| Instant::now() < t)
+            || self.queue.not_before.is_some_and(|t| Instant::now() < t)
             || self.resend_blocked()
         {
             return false;
@@ -56,16 +56,21 @@ impl Actor {
             // A thread without a live engine also needs a process-start slot now. Under critical
             // pressure a send heads the next run when the one critical slot is free for it, and
             // otherwise waits queued (G15): its start is withdrawn, the input never cancelled.
-            Phase::Idle => {
+            ActorPhase::Idle => {
                 self.host.inner.sched.admits_new_run(priority_of(from))
-                    && (self.session.is_some() || self.host.inner.sched.start_slot_free())
+                    && (self.session.live.is_some() || self.host.inner.sched.start_slot_free())
             }
-            Phase::WaitingPermit => {
-                self.start_admitted
-                    && (self.session.is_some() || self.host.inner.sched.start_slot_free())
+            ActorPhase::WaitingPermit(w) => {
+                w.admitted
+                    && (self.session.live.is_some() || self.host.inner.sched.start_slot_free())
             }
-            Phase::Starting(_) => self.start_admitted,
-            Phase::Running(run) => run.stopping || matches!(mode, InputMode::Interrupt),
+            ActorPhase::StartingProcess(s) => s.admitted,
+            ActorPhase::Running(_) => matches!(mode, InputMode::Interrupt),
+            ActorPhase::Stopping(_) => true,
+            ActorPhase::Preparing
+            | ActorPhase::StartingTurn(_)
+            | ActorPhase::Fenced(_)
+            | ActorPhase::Deleted { .. } => false,
         }
     }
 
@@ -79,10 +84,12 @@ impl Actor {
     /// runs alone).
     pub(super) fn next_batch_ids(&self, fold: &goat2_contracts::Fold) -> Vec<InputId> {
         let mut batch = self.batch_from(&pending_in(fold));
-        if let Some(at) = batch
-            .iter()
-            .position(|q| self.continuations.iter().any(|(id, _)| *id == q.input_id))
-        {
+        if let Some(at) = batch.iter().position(|q| {
+            self.queue
+                .continuations
+                .iter()
+                .any(|(id, _)| *id == q.input_id)
+        }) {
             batch.truncate(at.max(1));
         }
         batch.into_iter().map(|q| q.input_id).collect()
@@ -91,7 +98,7 @@ impl Actor {
     /// The next run's inputs before the continuation rule: the input a queued start picked,
     /// alone, else [take_batch].
     pub(super) fn batch_from(&self, pending: &[QueuedInput]) -> Vec<QueuedInput> {
-        match &self.start_only {
+        match &self.queue.start_only {
             Some(only) => pending
                 .iter()
                 .filter(|q| q.input_id == *only)
@@ -109,8 +116,8 @@ impl Actor {
             let _ = reply.send(Err(refusal));
             return;
         }
-        self.start_only = Some(input_id);
-        self.start_reply = Some(reply);
+        self.queue.start_only = Some(input_id);
+        self.queue.start_reply = Some(reply);
         self.maybe_start();
     }
 
@@ -118,8 +125,8 @@ impl Actor {
         if self.is_fenced() {
             return Err(fenced_refusal());
         }
-        // Stopped: the Stop hold is set and no run is active, starting or picked already.
-        if !self.held || !matches!(self.phase, Phase::Idle) || self.start_only.is_some() {
+        // Stopped: the Stop hold is set and no run is active, preparing, starting or picked already.
+        if !self.queue.held || !self.phase.is_idle() || self.queue.start_only.is_some() {
             return Err(Refusal::new(
                 Reason::ThreadRunning,
                 "A queued user message can only be sent now while the thread is stopped.",
@@ -137,7 +144,11 @@ impl Actor {
             .iter()
             .any(|q| q.input_id == *input_id && !matches!(q.source, InputSource::Child { .. }))
             && !fold.starting_input_ids.contains(input_id)
-            && !self.continuations.iter().any(|(id, _)| id == input_id);
+            && !self
+                .queue
+                .continuations
+                .iter()
+                .any(|(id, _)| id == input_id);
         if !queued {
             return Err(Refusal::new(
                 Reason::NotQueued,
@@ -158,16 +169,16 @@ impl Actor {
     /// terminal UI) or did not happen (a Stop, the fence, shutdown); its input stays queued.
     /// begin_run and fail_before_send answer with the run they wrote.
     pub(super) fn answer_queued_start(&mut self) {
-        let deciding =
-            matches!(self.phase, Phase::WaitingPermit | Phase::Starting(_)) && self.start_admitted;
-        if !deciding && let Some(reply) = self.start_reply.take() {
+        if !self.phase.is_admitted_start()
+            && let Some(reply) = self.queue.start_reply.take()
+        {
             let _ = reply.send(Ok(None));
         }
     }
 
     /// Withdraw the admissions to start of every starting input not in `keep`.
     pub(super) fn withdraw_starts_except(&mut self, keep: &[InputId]) {
-        if !self.starts_admitted {
+        if !self.queue.has_admitted_starts {
             return;
         }
         let ids = self
@@ -185,11 +196,11 @@ impl Actor {
         // A fenced thread's log takes no writes until the host restarts; the store's restart
         // settlement withdraws these starts then.
         if self.is_fenced() {
-            self.starts_admitted = false;
+            self.queue.has_admitted_starts = false;
             return;
         }
         if ids.is_empty() {
-            self.starts_admitted = false;
+            self.queue.has_admitted_starts = false;
             return;
         }
         let stale: Vec<InputId> = ids.into_iter().filter(|id| !keep.contains(id)).collect();
@@ -219,7 +230,7 @@ impl Actor {
     /// fence, a run that started without it, a start waiting for a slot, a reorder or a second
     /// interrupt that put another input first) is withdrawn.
     pub(super) fn withdraw_stale_starts(&mut self) {
-        if !self.starts_admitted {
+        if !self.queue.has_admitted_starts {
             return;
         }
         // One snapshot for every decision below.
@@ -227,16 +238,26 @@ impl Actor {
             return;
         };
         // A collect window (or a child's coalesce window) keeps maybe_start from starting until
-        // it ends; a start already admitted (WaitingPermit, Starting) still begins.
-        let window = self.not_before.is_some_and(|t| Instant::now() < t)
-            && matches!(self.phase, Phase::Idle | Phase::Running(_));
-        let keep = if self.held || self.is_fenced() || resend_blocked_in(&fold) || window {
+        // it ends; a start already admitted (WaitingPermit, StartingProcess) still begins.
+        let window = self.queue.not_before.is_some_and(|t| Instant::now() < t)
+            && matches!(
+                self.phase,
+                ActorPhase::Idle | ActorPhase::Running(_) | ActorPhase::Stopping(_)
+            );
+        let keep = if self.queue.held || self.is_fenced() || resend_blocked_in(&fold) || window {
             Vec::new()
         } else {
             match &self.phase {
-                Phase::Running(run) if !run.stopping => Vec::new(),
-                Phase::WaitingPermit | Phase::Starting(_) if !self.start_admitted => Vec::new(),
-                _ => self.next_batch_ids(&fold),
+                ActorPhase::Idle | ActorPhase::Stopping(_) => self.next_batch_ids(&fold),
+                ActorPhase::WaitingPermit(w) if w.admitted => self.next_batch_ids(&fold),
+                ActorPhase::StartingProcess(s) if s.admitted => self.next_batch_ids(&fold),
+                ActorPhase::Preparing
+                | ActorPhase::WaitingPermit(_)
+                | ActorPhase::StartingProcess(_)
+                | ActorPhase::StartingTurn(_)
+                | ActorPhase::Running(_)
+                | ActorPhase::Fenced(_)
+                | ActorPhase::Deleted { .. } => Vec::new(),
             }
         };
         self.withdraw_from(fold.starting_input_ids, &keep);
@@ -263,7 +284,7 @@ impl Actor {
     /// running set is held across the write, as a regeneration holds it, so the two never both
     /// start.
     pub(super) fn write_accepted(
-        &self,
+        &mut self,
         pre: &[LogEvent],
         accepted: &InputAccepted,
         automatic: bool,
@@ -275,9 +296,10 @@ impl Actor {
                 crate::thread_actions::format_ms(crate::thread_actions::now_ms()),
             )
         });
+        let title_host = self.host.clone();
         let mut title_jobs = title_request
             .as_ref()
-            .map(|_| self.host.inner.title_running.lock().expect("title jobs"))
+            .map(|_| title_host.inner.title_running.lock().expect("title jobs"))
             .filter(|running| !running.contains(&self.id));
         let title_started: std::cell::RefCell<Option<String>> = Default::default();
         let appended = self.write_on_card(|card| {
@@ -345,7 +367,7 @@ impl Actor {
             }
             return Err(fenced_refusal());
         }
-        if matches!(self.phase, Phase::Idle) && self.deferred_bot_switch.is_some() {
+        if self.phase.is_idle() && self.session.deferred_bot_switch.is_some() {
             self.apply_deferred_bot_switch().await;
         }
         let card = self
@@ -358,7 +380,7 @@ impl Actor {
             .unwrap_or_else(|| input_mode_for(card.follow_up_mode.clone()));
         // When a bot provider switch is queued behind an active run, queue new user messages
         // as follow-ups rather than steering them into the old provider's finishing turn.
-        if self.deferred_bot_switch.is_some()
+        if self.session.deferred_bot_switch.is_some()
             && matches!(input.from, InputSource::User)
             && mode == InputMode::Steer
         {
@@ -371,7 +393,7 @@ impl Actor {
             && input.kind != Some(InputKind::MergeBack);
         let input_id = InputId::new(new_id("in"));
         let automatic = automatic || matches!(input.from, InputSource::Child { .. });
-        let starts_run = self.admits_start(&input.from, &mode, self.held && !releases_hold);
+        let starts_run = self.admits_start(&input.from, &mode, self.queue.held && !releases_hold);
         let accepted = InputAccepted {
             created_by: input.created_by,
             sender_thread_id: input.sender_thread_id,
@@ -422,53 +444,56 @@ impl Actor {
             let _ordered = order.lock().expect("publish order");
             let mut archived = false;
             let mut caller_ended = false;
-            let appended = self
-                .host
-                .inner
-                .store
-                .append_recovery_decided(&self.id, boundary, &mut |card| {
-                    // Store slot -> runtime mutex; runtime_update closures do not take store locks.
-                    // For another thread its run can end after this snapshot and before the append.
-                    let caller_live = input
-                        .caller_run
-                        .as_ref()
-                        .is_none_or(|caller| self.caller_live(caller));
-                    if !caller_live {
-                        caller_ended = true;
-                        Vec::new()
-                    } else if accepted.kind == Some(InputKind::MergeBack)
-                        && card.archived_at.is_some()
-                    {
-                        archived = true;
-                        Vec::new()
-                    } else {
-                        build(card)
-                    }
-                })
-                .map_err(|err| {
-                    tracing::error!(thread = %self.id, %err, "checked admission failed");
-                    self.trip_fence();
-                    Refusal::new(
-                        Reason::UnknownOutcome,
-                        "checked input admission has an unknown outcome",
-                    )
-                })?
-                .ok_or_else(|| {
+            let result =
+                self.host
+                    .inner
+                    .store
+                    .append_recovery_decided(&self.id, boundary, &mut |card| {
+                        // Store slot -> runtime mutex; runtime_update closures do not take store locks.
+                        // For another thread its run can end after this snapshot and before the append.
+                        let caller_live = input
+                            .caller_run
+                            .as_ref()
+                            .is_none_or(|caller| self.caller_live(caller));
+                        if !caller_live {
+                            caller_ended = true;
+                            Vec::new()
+                        } else if accepted.kind == Some(InputKind::MergeBack)
+                            && card.archived_at.is_some()
+                        {
+                            archived = true;
+                            Vec::new()
+                        } else {
+                            build(card)
+                        }
+                    });
+            let appended = match result {
+                Ok(Some(appended)) => appended,
+                Ok(None) => {
                     if caller_ended {
-                        return Refusal::passing(
+                        return Err(Refusal::passing(
                             Reason::NoActiveRun,
                             "the calling run is no longer active, so nothing was written",
-                        );
+                        ));
                     }
                     if archived {
-                        return Refusal::new(Reason::NotAllowed, "merge target is archived");
+                        return Err(Refusal::new(Reason::NotAllowed, "merge target is archived"));
                     }
                     self.trip_fence();
-                    Refusal::new(
+                    return Err(Refusal::new(
                         Reason::UnknownOutcome,
                         "checked input admission returned no events",
-                    )
-                })?;
+                    ));
+                }
+                Err(err) => {
+                    tracing::error!(thread = %self.id, %err, "checked admission failed");
+                    self.trip_fence();
+                    return Err(Refusal::new(
+                        Reason::UnknownOutcome,
+                        "checked input admission has an unknown outcome",
+                    ));
+                }
+            };
             self.host.publish(&self.id, &appended);
             if appended
                 .lines
@@ -512,7 +537,7 @@ impl Actor {
         if releases_hold {
             self.set_held(false);
         }
-        self.starts_admitted |= starts_run;
+        self.queue.has_admitted_starts |= starts_run;
         crate::bot::input_accepted(&self.host, &card, &input_id, &input.from);
         self.host.runtime_update(&self.id, |rt| rt.busy = true);
         let queued = QueuedInput {
@@ -531,23 +556,31 @@ impl Actor {
                 run_id = self.steer_now(&queued).await?;
             }
             InputMode::Interrupt => {
-                if let Phase::Running(run) = &mut self.phase {
-                    run.stopping = true;
-                    let (turn, run_id) = (run.turn_id.clone(), run.run_id.clone());
-                    self.host.runtime_update(&self.id, |rt| rt.stopping = true);
+                if let StoppingTransition::NewlyStopping { run_id, turn_id } =
+                    self.transition_to_stopping(false, None, false)
+                {
                     self.stop_wait_children(&run_id);
-                    self.interrupt_or_fence(&turn).await;
+                    match turn_id {
+                        Some(turn) => self.interrupt_or_fence(&turn).await,
+                        None => {
+                            self.finish_run(
+                                RunOutcome::Interrupted,
+                                Some("interrupted".to_owned()),
+                            )
+                            .await;
+                        }
+                    }
                 }
             }
             InputMode::Collect => {
-                self.not_before = Some(Instant::now() + self.host.inner.opts.collect_window);
+                self.queue.not_before = Some(Instant::now() + self.host.inner.opts.collect_window);
                 self.arm_tick();
             }
             InputMode::Followup | InputMode::Unknown(_) => {}
         }
-        if matches!(input.from, InputSource::Child { .. }) && matches!(self.phase, Phase::Idle) {
+        if matches!(input.from, InputSource::Child { .. }) && self.phase.is_idle() {
             let until = Instant::now() + self.host.inner.opts.child_coalesce;
-            self.not_before = Some(self.not_before.map_or(until, |t| t.max(until)));
+            self.queue.not_before = Some(self.queue.not_before.map_or(until, |t| t.max(until)));
             self.arm_tick();
         }
         self.maybe_start();
@@ -555,19 +588,23 @@ impl Actor {
     }
 
     /// Steer a queued input into the running turn. `Ok(Some(run))` = joined that run;
-    /// `Ok(None)` = stays queued for the next turn (not running, or declined after admission,
-    /// v1 `EffectWorker.ts:310-360`); `Err` = refused, fails closed (v1
+    /// `Ok(None)` = stays queued for the next turn (not running, stopping, or declined after
+    /// admission, v1 `EffectWorker.ts:310-360`); `Err` = refused, fails closed (v1
     /// `CodexTurnStartGuard.ts:113-172`).
     pub(super) async fn steer_now(&mut self, q: &QueuedInput) -> Result<Option<RunId>, Refusal> {
-        let Phase::Running(run) = &self.phase else {
-            return Ok(None); // Not running: it starts the next turn.
+        // `accepting_run()` matches ONLY `ActorPhase::Running`, structurally blocking steers while
+        // `Stopping` or `StartingTurn` (H7).
+        let Some(run) = self.phase.accepting_run() else {
+            return Ok(None);
         };
-        // A Stop reached this turn: it starts the next run once the engine answers.
-        if run.stopping || self.resend_blocked() || run.turn_id.is_empty() {
+        let Some(turn_id) = run.turn_id.clone() else {
+            return Ok(None);
+        };
+        if self.resend_blocked() {
             return Ok(None);
         }
-        let (run_id, turn_id) = (run.run_id.clone(), run.turn_id.clone());
-        let Some(session) = self.session.as_ref().map(|s| s.session.clone()) else {
+        let run_id = run.run_id.clone();
+        let Some(session) = self.session.live.as_ref().map(|s| s.session.clone()) else {
             return Ok(None);
         };
         let delivered = |outcome: DeliveryOutcome| {
@@ -610,7 +647,7 @@ impl Actor {
             SteerResult::Accepted => {
                 // Persisted before the input is acknowledged as steered.
                 self.write_durable(vec![delivered(DeliveryOutcome::Accepted)])?;
-                if let Phase::Running(run) = &mut self.phase
+                if let Some(run) = self.phase.active_run_mut()
                     && run.run_id == run_id
                 {
                     run.steered.push(q.input_id.clone());
@@ -665,7 +702,7 @@ impl Actor {
     // ------------------------------------------------------------------ scheduling
 
     pub(super) fn arm_tick(&self) {
-        if let Some(at) = self.not_before {
+        if let Some(at) = self.queue.not_before {
             let tx = self.tx.clone();
             tokio::spawn(async move {
                 tokio::time::sleep_until(at.into()).await;
@@ -675,7 +712,7 @@ impl Actor {
     }
 
     /// Cancel the inputs among `ids` that are still queued (not carried by a run).
-    pub(super) fn cancel_queued(&self, ids: &[InputId]) {
+    pub(super) fn cancel_queued(&mut self, ids: &[InputId]) {
         if ids.is_empty() {
             return;
         }

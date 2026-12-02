@@ -7,8 +7,9 @@ use goat2_contracts::{
 use super::Actor;
 use super::msg::{Msg, Refusal};
 use super::phase::{
-    AUTH_REPROBE_EVERY, CONTINUATION_PREFIX, InterruptedBy, Phase, SESSION_REQUEST_ITEM_PREFIX,
-    TUI_HOLDS, TUI_OPEN_FAILED, TUI_RECHECK, TUI_WAITS_FOR_WORK, fenced_refusal, switch_blocker,
+    AUTH_REPROBE_EVERY, ActorPhase, CONTINUATION_PREFIX, InterruptedBy,
+    SESSION_REQUEST_ITEM_PREFIX, StoppingTransition, TUI_HOLDS, TUI_OPEN_FAILED, TUI_RECHECK,
+    TUI_WAITS_FOR_WORK, fenced_refusal, switch_blocker,
 };
 use crate::api::Reason;
 use crate::engine::{EngineError, ProgramStatus, RequestAnswer};
@@ -19,10 +20,10 @@ impl Actor {
     /// Try the queue again when one of this host's terminals finishes, or after
     /// [TUI_RECHECK] when the core is offline or an event was missed. One waiter per thread.
     pub(super) fn arm_tui_wait(&mut self, mut released: tokio::sync::watch::Receiver<u64>) {
-        if self.tui_wait_armed {
+        if self.tui.wait_armed {
             return;
         }
-        self.tui_wait_armed = true;
+        self.tui.wait_armed = true;
         // The waiter holds only a weak mailbox sender, never the actor or the host. The actor
         // keeps its own strong sender, so this does not decide when the actor ends (shutdown
         // aborts it); once the actor is dropped the upgrade fails and the waiter just ends.
@@ -41,12 +42,12 @@ impl Actor {
     }
 
     pub(super) async fn check_tui_free(&mut self) -> Result<(), Refusal> {
-        if !self.tui_check_needed {
+        if !self.tui.check_needed {
             return Ok(());
         }
         match self.host.inner.terminals.tui_holds(self.id.as_str()).await {
             Ok(false) => {
-                self.tui_check_needed = false;
+                self.tui.check_needed = false;
                 Ok(())
             }
             Ok(true) => Err(Refusal::passing(Reason::NotAllowed, TUI_HOLDS)),
@@ -62,11 +63,11 @@ impl Actor {
             return Err(fenced_refusal());
         }
         self.prune_ended_subagents();
-        if !matches!(self.phase, Phase::Idle)
-            || self.pending_starts != 0
+        if !self.phase.is_idle()
+            || self.session.pending_starts != 0
             || !self.pending().is_empty()
-            || !self.live_subagents.is_empty()
-            || !self.session_requests.is_empty()
+            || !self.session.live_subagents.is_empty()
+            || !self.session.session_requests.is_empty()
         {
             return Err(Refusal::passing(Reason::NotAllowed, TUI_WAITS_FOR_WORK));
         }
@@ -140,7 +141,7 @@ impl Actor {
         if self.is_fenced() {
             return Err(fenced_refusal());
         }
-        self.tui_check_needed = true;
+        self.tui.check_needed = true;
         self.host
             .inner
             .terminals
@@ -154,6 +155,7 @@ impl Actor {
     /// AuthRequired.
     pub(super) fn reprobe_provider(&mut self) {
         if self
+            .session
             .auth_reprobed_at
             .is_some_and(|at| at.elapsed() < AUTH_REPROBE_EVERY)
         {
@@ -162,7 +164,7 @@ impl Actor {
         let Some(card) = self.host.inner.store.card(&self.id) else {
             return;
         };
-        self.auth_reprobed_at = Some(Instant::now());
+        self.session.auth_reprobed_at = Some(Instant::now());
         let instance = card.engine.provider_instance_id.to_string();
         let host = self.host.clone();
         let task = tokio::spawn(async move {
@@ -174,7 +176,7 @@ impl Actor {
     /// Sign-ins left open by an engine session that no longer exists (a host restart, or a fenced
     /// write): the engine that asked is gone, so they close (both runless session sign-ins and
     /// preserved failed-turn sign-ins).
-    pub(super) fn close_stale_session_signins(&self) {
+    pub(super) fn close_stale_session_signins(&mut self) {
         let Some(fold) = self.host.inner.store.fold(&self.id) else {
             return;
         };
@@ -284,7 +286,7 @@ impl Actor {
                 .fold(&self.id)
                 .ok_or_else(|| Refusal::new(Reason::ThreadNotFound, "thread not found"))?;
             if card.engine.provider_instance_id == selection.instance_id {
-                self.deferred_bot_switch = None;
+                self.session.deferred_bot_switch = None;
                 if card.engine.model_selection != selection {
                     self.write_durable(vec![LogEvent::ThreadChanged(Box::new(
                         goat2_contracts::ThreadChanged {
@@ -296,7 +298,7 @@ impl Actor {
                 return Ok(());
             }
             if fold.counters.inputs == 0 && fold.counters.runs == 0 && card.engine_ref.is_none() {
-                self.deferred_bot_switch = None;
+                self.session.deferred_bot_switch = None;
                 self.write_durable(vec![LogEvent::ThreadChanged(Box::new(
                     goat2_contracts::ThreadChanged {
                         model_selection: Some(selection.clone()),
@@ -306,16 +308,26 @@ impl Actor {
                 ))])?;
                 return Ok(());
             }
-            let busy = !matches!(self.phase, Phase::Idle)
-                || !self.fork_holds.is_empty()
+            let busy = !self.phase.is_idle()
+                || !self.fork.holds.is_empty()
                 || switch_blocker(&fold, false).is_some()
-                || (self.session.is_none() && switch_blocker(&fold, true).is_some());
+                || (self.session.live.is_none() && switch_blocker(&fold, true).is_some());
             if busy {
-                self.deferred_bot_switch = Some(selection);
+                self.session.deferred_bot_switch = Some(selection);
                 return Ok(());
             }
-            self.deferred_bot_switch = None;
+            self.session.deferred_bot_switch = None;
             return self.write_switch(selection, None, None).await;
+        }
+        // Workspace preparation is an explicit non-idle phase (H1): reject switches until ready.
+        if matches!(self.phase, ActorPhase::Preparing) {
+            return Err(Refusal::new(
+                Reason::ThreadRunning,
+                "The thread workspace is being prepared; switch providers once it is ready.",
+            ));
+        }
+        if self.is_fenced() {
+            return Err(fenced_refusal());
         }
         if card.engine.provider_instance_id == selection.instance_id {
             if runtime_mode.is_some() || follow_up_mode.is_some() {
@@ -332,7 +344,7 @@ impl Actor {
         let fold = store
             .fold(&self.id)
             .ok_or_else(|| Refusal::new(Reason::ThreadNotFound, "thread not found"))?;
-        if !self.fork_holds.is_empty() {
+        if !self.fork.holds.is_empty() {
             // A fork is copying the head; the source keeps its provider until the copy is done.
             return Err(Refusal::new(
                 Reason::ThreadRunning,
@@ -361,44 +373,49 @@ impl Actor {
         // Cleanly stop any in-flight start or active run before writing `provider.switched`,
         // deferring `maybe_start()` until after the switch is durable so queued work starts on
         // the new provider with the handoff context.
-        match &mut self.phase {
-            Phase::Idle => {}
-            Phase::WaitingPermit | Phase::Starting(_) => {
-                self.start_only = None;
-                if let Some(wait) = self.permit_wait.take() {
-                    wait.abort();
+        match self.phase {
+            ActorPhase::Idle => {}
+            ActorPhase::Preparing => unreachable!("rejected above"),
+            ActorPhase::Fenced(_) => return Err(fenced_refusal()),
+            ActorPhase::Deleted { .. } => {
+                return Err(Refusal::new(Reason::ThreadNotFound, "thread not found"));
+            }
+            ActorPhase::WaitingPermit(_) | ActorPhase::StartingProcess(_) => {
+                self.queue.start_only = None;
+                match std::mem::replace(&mut self.phase, ActorPhase::Idle) {
+                    ActorPhase::WaitingPermit(waiting) => {
+                        drop(waiting);
+                        self.host.inner.sched.withdraw(&self.id);
+                    }
+                    ActorPhase::StartingProcess(starting) => {
+                        drop(starting);
+                        self.session.pgen += 1;
+                        self.host.revoke_tokens(&self.id);
+                    }
+                    _ => unreachable!("matched WaitingPermit or StartingProcess"),
                 }
-                self.host.inner.sched.withdraw(&self.id);
-                if matches!(self.phase, Phase::Starting(_)) {
-                    self.pgen += 1;
-                    self.host.revoke_tokens(&self.id);
-                }
-                self.phase = Phase::Idle;
                 self.withdraw_starts();
             }
-            Phase::Running(_) => {
+            ActorPhase::StartingTurn(_) | ActorPhase::Running(_) | ActorPhase::Stopping(_) => {
+                let transition = self.transition_to_stopping(
+                    false,
+                    Some(InterruptedBy {
+                        reason: Some("provider switched".to_owned()),
+                        stopped_by: Some(goat2_contracts::StoppedBy::Person),
+                    }),
+                    true,
+                );
                 self.stop_screen().await;
-                let turn_id = {
-                    let Phase::Running(run) = &mut self.phase else {
-                        unreachable!("matched a running run");
-                    };
-                    run.stopping = true;
-                    if run.interrupted_by.is_none() {
-                        run.interrupted_by = Some(Box::new(InterruptedBy {
-                            reason: Some("provider switched".to_owned()),
-                            stopped_by: Some(goat2_contracts::StoppedBy::Person),
-                        }));
-                    }
-                    run.turn_id.clone()
-                };
-                self.host.runtime_update(&self.id, |rt| rt.stopping = true);
                 self.host.running_items_clear(&self.id);
-                if !turn_id.is_empty()
-                    && let Some(s) = &self.session
+                if let StoppingTransition::NewlyStopping {
+                    turn_id: Some(turn_id),
+                    ..
+                } = transition
+                    && let Some(s) = &self.session.live
                 {
                     let _ = s.session.interrupt(&turn_id).await;
                 }
-                if self.session.is_some() {
+                if self.session.live.is_some() {
                     self.stop_session("provider switched").await;
                 }
                 self.finish_run_inner(
@@ -420,27 +437,23 @@ impl Actor {
     /// Apply a bot provider switch deferred while the thread was busy. Returns `true` when a
     /// switch or same-provider model change was applied.
     pub(super) async fn apply_deferred_bot_switch(&mut self) -> bool {
-        let Some(selection) = self.deferred_bot_switch.clone() else {
+        let Some(selection) = self.session.deferred_bot_switch.clone() else {
             return false;
         };
-        if !matches!(self.phase, Phase::Idle)
-            || !self.fork_holds.is_empty()
-            || self.deleted
-            || self.is_fenced()
-        {
+        if !self.phase.is_idle() || !self.fork.holds.is_empty() {
             return false;
         }
         let store = self.host.inner.store.clone();
         let Some(card) = store.card(&self.id) else {
-            self.deferred_bot_switch = None;
+            self.session.deferred_bot_switch = None;
             return false;
         };
         let Some(fold) = store.fold(&self.id) else {
-            self.deferred_bot_switch = None;
+            self.session.deferred_bot_switch = None;
             return false;
         };
         if card.engine.provider_instance_id == selection.instance_id {
-            self.deferred_bot_switch = None;
+            self.session.deferred_bot_switch = None;
             if card.engine.model_selection != selection {
                 let _ = self.write_durable(vec![LogEvent::ThreadChanged(Box::new(
                     goat2_contracts::ThreadChanged {
@@ -457,7 +470,7 @@ impl Actor {
             return false;
         }
         if fold.counters.inputs == 0 && fold.counters.runs == 0 && card.engine_ref.is_none() {
-            self.deferred_bot_switch = None;
+            self.session.deferred_bot_switch = None;
             let _ = self.write_durable(vec![LogEvent::ThreadChanged(Box::new(
                 goat2_contracts::ThreadChanged {
                     model_selection: Some(selection.clone()),
@@ -479,12 +492,12 @@ impl Actor {
                 target = %selection.instance_id,
                 "deferred bot provider switch dropped: target provider is no longer enabled"
             );
-            self.deferred_bot_switch = None;
+            self.session.deferred_bot_switch = None;
             return false;
         }
         match self.write_switch(selection.clone(), None, None).await {
             Ok(()) => {
-                self.deferred_bot_switch = None;
+                self.session.deferred_bot_switch = None;
                 true
             }
             Err(refusal) => {
@@ -533,7 +546,7 @@ impl Actor {
         {
             return Err(Refusal::new(Reason::InvalidRequest, why));
         }
-        if self.session.is_some() {
+        if self.session.live.is_some() {
             // Ends the old instance's session; its runless requests close with it.
             self.stop_session("provider switched").await;
         }
@@ -565,9 +578,9 @@ impl Actor {
     }
 
     pub(super) fn arm_idle(&mut self) {
-        self.idle_gen += 1;
+        self.session.idle_gen += 1;
         let (gen_, tx, after) = (
-            self.idle_gen,
+            self.session.idle_gen,
             self.tx.clone(),
             self.host.inner.opts.idle_stop,
         );
@@ -583,12 +596,14 @@ impl Actor {
     /// Callers remove their own entry first; a key that another open sign-in still holds (the
     /// session and a run can share one) is never declined.
     pub(super) async fn decline_signin_key(&mut self, key: &str, why: &str) {
-        if self.signin_keys.iter().any(|(_, live)| live == key)
-            || self.settled_signin_keys.contains(key)
+        if self.session.signin_keys.iter().any(|(_, live)| live == key)
+            || self.session.settled_signin_keys.contains(key)
         {
             return;
         }
-        let Some(session) = &self.session else { return };
+        let Some(session) = &self.session.live else {
+            return;
+        };
         let answer = RequestAnswer {
             outcome: RequestOutcome::Decline,
             text: None,
@@ -596,20 +611,25 @@ impl Actor {
         };
         if session.session.answer_request(key, answer).await.is_err() {
             tracing::warn!(thread = %self.id, why, "failed to decline a sign-in; will retry");
-            if !self.undeclined_signin_keys.iter().any(|k| k == key) {
-                self.undeclined_signin_keys.push(key.to_owned());
+            if !self.session.undeclined_signin_keys.iter().any(|k| k == key) {
+                self.session.undeclined_signin_keys.push(key.to_owned());
             }
         } else {
-            self.undeclined_signin_keys.retain(|k| k != key);
-            self.settled_signin_keys.insert(key.to_owned());
+            self.session.undeclined_signin_keys.retain(|k| k != key);
+            self.session.settled_signin_keys.insert(key.to_owned());
         }
     }
 
     /// Retry the declines that failed earlier; a key that fails again stays for the next try.
     pub(super) async fn retry_undeclined_signin_keys(&mut self) {
-        for key in std::mem::take(&mut self.undeclined_signin_keys) {
+        for key in std::mem::take(&mut self.session.undeclined_signin_keys) {
             // Never decline a key that belongs to an open sign-in again.
-            if self.signin_keys.iter().any(|(_, live)| live == &key) {
+            if self
+                .session
+                .signin_keys
+                .iter()
+                .any(|(_, live)| live == &key)
+            {
                 continue;
             }
             self.decline_signin_key(&key, "retrying an earlier decline")
@@ -619,27 +639,37 @@ impl Actor {
 
     pub(super) fn drop_session(&mut self) {
         self.host.running_items_clear(&self.id);
-        self.signin_keys.clear();
-        self.undeclined_signin_keys.clear();
-        self.settled_signin_keys.clear();
-        self.turn_runs.clear();
-        self.cut_items.clear();
-        self.live_subagents.clear();
-        let signins = std::mem::take(&mut self.session_signins);
+        self.session.signin_keys.clear();
+        self.session.undeclined_signin_keys.clear();
+        self.session.settled_signin_keys.clear();
+        self.session.turn_runs.clear();
+        self.session.cut_items.clear();
+        self.session.live_subagents.clear();
+        let signins = std::mem::take(&mut self.session.session_signins);
         let mut closed = self.close_signins(&signins, "the engine stopped");
-        let preserved = std::mem::take(&mut self.preserved_signins);
+        let preserved = std::mem::take(&mut self.session.preserved_signins);
         closed.extend(self.close_signins(&preserved, "the engine stopped"));
         // Runless requests live only as long as the session that raised them.
-        self.settled_session_keys.clear();
-        let requests: Vec<RequestId> = self.session_requests.drain(..).map(|(_, id)| id).collect();
+        self.session.settled_session_keys.clear();
+        let requests: Vec<RequestId> = self
+            .session
+            .session_requests
+            .drain(..)
+            .map(|(_, id)| id)
+            .collect();
         closed.extend(self.close_signins(&requests, "the engine stopped"));
         if !closed.is_empty() {
             self.append(closed);
         }
         // A continuation the session held is gone with it: dropped, never sent as a prompt.
-        let continuations: Vec<InputId> = self.continuations.drain(..).map(|(id, _)| id).collect();
+        let continuations: Vec<InputId> = self
+            .queue
+            .continuations
+            .drain(..)
+            .map(|(id, _)| id)
+            .collect();
         self.cancel_queued(&continuations);
-        if let Some(s) = self.session.take() {
+        if let Some(s) = self.session.live.take() {
             let mut sessions = self.host.inner.sessions.lock().expect("sessions");
             if sessions.get(&self.id).is_some_and(|(p, _)| *p == s.pgen) {
                 sessions.remove(&self.id);
@@ -664,29 +694,37 @@ impl Actor {
     /// keeps the session: only this session can run it, and stopping would drop it. Callers
     /// check the phase; a running turn is never stopped for this.
     pub(super) fn stale_session_restartable(&mut self) -> bool {
-        let Some(s) = &self.session else {
+        let Some(s) = &self.session.live else {
             return false;
         };
         if s.session.program_status() != ProgramStatus::Stale {
             return false;
         }
         self.prune_ended_subagents();
-        self.session_requests.is_empty()
-            && !self.session_signins.iter().any(|id| self.is_open(id))
-            && !self.preserved_signins.iter().any(|id| self.is_open(id))
-            && self.live_subagents.is_empty()
-            && self.continuations.is_empty()
+        self.session.session_requests.is_empty()
+            && !self
+                .session
+                .session_signins
+                .iter()
+                .any(|id| self.is_open(id))
+            && !self
+                .session
+                .preserved_signins
+                .iter()
+                .any(|id| self.is_open(id))
+            && self.session.live_subagents.is_empty()
+            && self.queue.continuations.is_empty()
     }
 
     pub(super) async fn stop_session(&mut self, why: &str) {
         // Last chance for declines that failed earlier; the session ends after this.
         self.retry_undeclined_signin_keys().await;
-        if let Some(s) = &self.session {
+        if let Some(s) = &self.session.live {
             let mut declined: Vec<&String> = Vec::new();
-            for (id, key) in &self.signin_keys {
+            for (id, key) in &self.session.signin_keys {
                 // Each key is declined once; the engine's error text can name it, so it is not
                 // logged.
-                if declined.contains(&key) || self.settled_signin_keys.contains(key) {
+                if declined.contains(&key) || self.session.settled_signin_keys.contains(key) {
                     continue;
                 }
                 declined.push(key);
@@ -711,6 +749,6 @@ impl Actor {
         }
         self.drop_session();
         // Events from the stopped process are ignored from here on.
-        self.pgen += 1;
+        self.session.pgen += 1;
     }
 }

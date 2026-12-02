@@ -5,13 +5,13 @@ use goat2_contracts::{
 
 use super::Actor;
 use super::msg::{NewInput, QueueEdit, Refusal, Resolution};
-use super::phase::{Phase, fenced_refusal};
+use super::phase::fenced_refusal;
 use crate::api::Reason;
 use crate::engine::RequestAnswer;
 
 impl Actor {
     /// Resolve an unknown run's resend request as dropped: its held inputs are discarded.
-    pub(super) fn drop_resend(&self, run_id: &RunId, why: &str) {
+    pub(super) fn drop_resend(&mut self, run_id: &RunId, why: &str) {
         let request_id = crate::store::resend_request_id(run_id);
         if self.is_open(&request_id) {
             self.append(vec![LogEvent::RequestResolved(RequestResolved {
@@ -28,7 +28,7 @@ impl Actor {
     /// name the key: not logged.
     pub(super) async fn decline_engine_request(&self, key: &str, why: &str) {
         tracing::debug!(thread = %self.id, why, "an engine request was declined");
-        if let Some(s) = &self.session {
+        if let Some(s) = &self.session.live {
             let answer = RequestAnswer {
                 outcome: RequestOutcome::Decline,
                 text: None,
@@ -165,13 +165,15 @@ impl Actor {
             };
         if request.kind == RequestKind::Signin
             && let Some(index) = self
+                .session
                 .signin_keys
                 .iter()
                 .position(|(id, _)| id == &r.request_id)
         {
-            let key = self.signin_keys[index].1.clone();
+            let key = self.session.signin_keys[index].1.clone();
             let session = self
                 .session
+                .live
                 .as_ref()
                 .ok_or_else(|| Refusal::new(Reason::NotAllowed, "the engine has stopped"))?;
             let outcome = if matches!(r.outcome, RequestOutcome::Decline | RequestOutcome::Cancel) {
@@ -198,27 +200,29 @@ impl Actor {
                         "the engine did not take the sign-in answer",
                     )
                 })?;
-            self.signin_keys.remove(index);
-            self.undeclined_signin_keys.retain(|k| k != &key);
-            self.settled_signin_keys.insert(key);
+            self.session.signin_keys.remove(index);
+            self.session.undeclined_signin_keys.retain(|k| k != &key);
+            self.session.settled_signin_keys.insert(key);
         }
-        // Engine request of the running turn, or a runless request of this session: answer the
+        // Engine request of the active turn, or a runless request of this session: answer the
         // engine first.
-        let engine_key = match &self.phase {
-            Phase::Running(run) => run
-                .engine_requests
-                .iter()
-                .find(|(_, id)| id == &r.request_id)
-                .map(|(k, _)| k.clone()),
-            _ => None,
-        }
-        .or_else(|| {
-            self.session_requests
-                .iter()
-                .find(|(_, id)| id == &r.request_id)
-                .map(|(k, _)| k.clone())
-        });
-        if let (Some(key), Some(session)) = (&engine_key, &self.session) {
+        let engine_key = self
+            .phase
+            .active_run()
+            .and_then(|run| {
+                run.engine_requests
+                    .iter()
+                    .find(|(_, id)| id == &r.request_id)
+                    .map(|(k, _)| k.clone())
+            })
+            .or_else(|| {
+                self.session
+                    .session_requests
+                    .iter()
+                    .find(|(_, id)| id == &r.request_id)
+                    .map(|(k, _)| k.clone())
+            });
+        if let (Some(key), Some(session)) = (&engine_key, &self.session.live) {
             session
                 .session
                 .answer_request(
@@ -235,12 +239,12 @@ impl Actor {
                     tracing::warn!(thread = %self.id, "the engine did not take the answer");
                     Refusal::new(Reason::Internal, "the engine did not take the answer")
                 })?;
-            if let Phase::Running(run) = &mut self.phase {
+            if let Some(run) = self.phase.active_run_mut() {
                 run.engine_requests.retain(|(k, _)| k != key);
             }
-            if self.session_requests.iter().any(|(k, _)| k == key) {
-                self.session_requests.retain(|(k, _)| k != key);
-                self.settled_session_keys.insert(key.clone());
+            if self.session.session_requests.iter().any(|(k, _)| k == key) {
+                self.session.session_requests.retain(|(k, _)| k != key);
+                self.session.settled_session_keys.insert(key.clone());
             }
         } else if request.item_id.is_some()
             && !matches!(request.kind, RequestKind::Resend | RequestKind::Signin)
@@ -330,7 +334,9 @@ impl Actor {
             })?;
         }
         if request.kind == RequestKind::Signin {
-            self.preserved_signins.retain(|id| id != &r.request_id);
+            self.session
+                .preserved_signins
+                .retain(|id| id != &r.request_id);
             self.host.forget_signin_link(&r.request_id);
         }
         Ok(())
@@ -353,9 +359,15 @@ impl Actor {
         }
         let store = self.host.inner.store.clone();
         let id = self.id.clone();
-        let running = !matches!(self.phase, Phase::Idle);
-        let automatic: Vec<InputId> = self.continuations.iter().map(|(i, _)| i.clone()).collect();
+        let running = !self.phase.is_idle();
+        let automatic: Vec<InputId> = self
+            .queue
+            .continuations
+            .iter()
+            .map(|(i, _)| i.clone())
+            .collect();
         let engine_requests: Vec<RequestId> = self
+            .session
             .session_requests
             .iter()
             .map(|(_, r)| r.clone())
@@ -450,13 +462,14 @@ impl Actor {
         // After the commit, dropped continuations are forgotten. Withdrawn questions are only
         // the agent's own (MCP request.ask): a request the engine has open refuses the settle,
         // so the engine is never told about a withdrawal.
-        self.continuations
+        self.queue
+            .continuations
             .retain(|(input, _)| !plan.cancel_inputs.contains(input));
         // v1 detaches the provider sessions on `thread.settle` (Orchestrator.ts:2884-2888;
         // owner parity decision 2026-11-29): the engine stops now, not at the idle timeout. A
         // settle is admitted only on an idle thread with no engine request open.
         if matches!(op, crate::thread_actions::OrganizeOp::Settle { .. }) {
-            if matches!(self.phase, Phase::Idle) && self.session.is_some() {
+            if self.phase.is_idle() && self.session.live.is_some() {
                 self.stop_session("settled").await;
             }
             if appended.is_some() {
@@ -475,8 +488,8 @@ impl Actor {
     /// backwards a page at a time; only for a settle that names its expected run).
     /// A failed read is an internal refusal, never a `stale_run` the run did not earn.
     pub(super) fn latest_run_id(&self) -> Result<Option<RunId>, Refusal> {
-        if let Phase::Running(run) = &self.phase {
-            return Ok(Some(run.run_id.clone()));
+        if let Some(run_id) = self.phase.active_run_id() {
+            return Ok(Some(run_id));
         }
         self.host
             .inner
@@ -494,7 +507,7 @@ impl Actor {
         let not_queued = || Refusal::new(Reason::NotQueued, "the input is no longer queued");
         // An engine continuation resumes the turn the engine holds: its text is never a prompt
         // (no steer) and is the engine's own (no edit). Cancel and reorder apply as usual.
-        let continuation = |id: &InputId| self.continuations.iter().any(|(c, _)| c == id);
+        let continuation = |id: &InputId| self.queue.continuations.iter().any(|(c, _)| c == id);
         let change = |input_id: InputId| InputChanged {
             input_id,
             text: None,
@@ -529,10 +542,10 @@ impl Actor {
                 })];
                 self.write(events)?;
                 // A cancelled continuation is gone: its key is never started.
-                self.continuations.retain(|(id, _)| *id != input_id);
+                self.queue.continuations.retain(|(id, _)| *id != input_id);
                 // Discarding the last held queued input clears the Stop hold so future wakes
                 // are not silently stuck behind an empty queue.
-                if self.held && self.pending().is_empty() {
+                if self.queue.held && self.pending().is_empty() {
                     self.set_held(false);
                 }
                 return Ok(());
@@ -573,7 +586,8 @@ impl Actor {
                         "an engine continuation runs only as its own turn",
                     ));
                 }
-                if !matches!(self.phase, Phase::Running(_)) {
+                // `accepting_run()` matches ONLY `ActorPhase::Running` (H7).
+                if self.phase.accepting_run().is_none() {
                     return Err(Refusal::new(Reason::SteerRefused, "no run to steer into"));
                 }
                 self.write(vec![LogEvent::InputChanged(InputChanged {

@@ -9,7 +9,7 @@ use goat2_contracts::{
 use super::Actor;
 use super::msg::NewInput;
 use super::phase::{
-    CONTINUATION_PREFIX, LiveSubagent, Phase, SESSION_REQUEST_ITEM_PREFIX, SIGNIN_SUMMARY,
+    ActorPhase, CONTINUATION_PREFIX, LiveSubagent, SESSION_REQUEST_ITEM_PREFIX, SIGNIN_SUMMARY,
     TURN_RUNS_KEPT, is_terminal,
 };
 use super::redact::redact_approval_item;
@@ -27,8 +27,8 @@ impl Actor {
         summary: String,
         item: Option<Box<goat2_contracts::TurnItem>>,
     ) {
-        if self.settled_session_keys.contains(&key)
-            || self.session_requests.iter().any(|(k, _)| *k == key)
+        if self.session.settled_session_keys.contains(&key)
+            || self.session.session_requests.iter().any(|(k, _)| *k == key)
         {
             tracing::debug!(thread = %self.id, "a runless request for a key already seen: ignored");
             return;
@@ -88,8 +88,8 @@ impl Actor {
         if recorded.is_none() {
             // Nobody can see or answer an unrecorded request: decline it now so the engine does
             // not wait forever. The engine's error text can name the key: not logged.
-            self.settled_session_keys.insert(key.clone());
-            if let Some(s) = &self.session {
+            self.session.settled_session_keys.insert(key.clone());
+            if let Some(s) = &self.session.live {
                 let answer = RequestAnswer {
                     outcome: RequestOutcome::Decline,
                     text: None,
@@ -101,14 +101,19 @@ impl Actor {
             }
             return;
         }
-        self.session_requests.push((key, request_id));
+        self.session.session_requests.push((key, request_id));
     }
 
     /// `ContinuationRequested`: recorded like a child wake, as a quiet system input that runs
     /// through the normal queue and starts with start_continuation. A later offer replaces a
     /// pending one (cancelled while still queued).
     pub(super) async fn on_continuation(&mut self, key: String, text: String) {
-        let replaced: Vec<InputId> = self.continuations.drain(..).map(|(id, _)| id).collect();
+        let replaced: Vec<InputId> = self
+            .queue
+            .continuations
+            .drain(..)
+            .map(|(id, _)| id)
+            .collect();
         self.cancel_queued(&replaced);
         match self
             .accept_with(
@@ -132,7 +137,7 @@ impl Actor {
             )
             .await
         {
-            Ok(ack) => self.continuations.push((ack.input_id, key)),
+            Ok(ack) => self.queue.continuations.push((ack.input_id, key)),
             Err(refusal) => {
                 tracing::warn!(thread = %self.id, code = ?refusal.code, "an engine continuation was not recorded");
             }
@@ -149,7 +154,7 @@ impl Actor {
                 text,
             } => {
                 // Live text only for the running turn; a late item arrives whole.
-                if matches!(&self.phase, Phase::Running(run) if run.turn_id == turn_id) {
+                if self.phase.matches_turn(&turn_id) {
                     self.host.stream_text(
                         &self.id,
                         &item_id,
@@ -164,14 +169,14 @@ impl Actor {
                 stream_kind,
                 text,
             } => {
-                if matches!(&self.phase, Phase::Running(run) if run.turn_id == turn_id) {
+                if self.phase.matches_turn(&turn_id) {
                     self.host
                         .stream_text(&self.id, &item_id, stream_kind, &text);
                 }
             }
             EngineEvent::ItemStarted { turn_id, mut item } => {
-                if let Phase::Running(run) = &self.phase
-                    && run.turn_id == turn_id
+                if let Some(run) = self.phase.active_run()
+                    && run.turn_id.as_deref() == Some(turn_id.as_str())
                 {
                     item.run_id = Some(run.run_id.clone());
                     item.thread_id = self.id.clone();
@@ -189,25 +194,30 @@ impl Actor {
                 // when the item itself cannot be filed.
                 if let TurnItemBody::Subagent { subagent_id, .. } = &item.body
                     && is_terminal(item.status.clone())
-                    && self.live_subagents.remove(subagent_id).is_some()
-                    && matches!(self.phase, Phase::Idle)
+                    && self.session.live_subagents.remove(subagent_id).is_some()
+                    && self.phase.is_idle()
                     // The others (if any) only wait for their items: the idle check runs again.
-                    && self.live_subagents.values().all(|s| s.ended.is_some())
+                    && self
+                        .session
+                        .live_subagents
+                        .values()
+                        .all(|s| s.ended.is_some())
                 {
                     self.arm_idle();
                 }
-                if self.cut_items.contains_key(&item.id) {
+                if self.session.cut_items.contains_key(&item.id) {
                     tracing::debug!(thread = %self.id, item = %item.id, "late item already stored as cut off: dropped");
                     return;
                 }
                 // The run of the item's turn: the active run, or the earlier run of this session
                 // a late item (a background subagent finishing after its turn) belongs to. It is
                 // appended after that run's run.finished; the run is not reopened.
-                let active = matches!(&self.phase, Phase::Running(run) if run.turn_id == turn_id);
+                let active = self.phase.matches_turn(&turn_id);
                 let run_id = if active {
                     self.active_run_id()
                 } else {
-                    self.turn_runs
+                    self.session
+                        .turn_runs
                         .iter()
                         .rev()
                         .find(|(t, _)| *t == turn_id)
@@ -269,12 +279,12 @@ impl Actor {
                 // An in-turn request belongs to the turn it names. One for a turn that is not
                 // running (late, or none runs) is declined so the engine does not wait on a
                 // request nobody can see; runless requests come as SessionRequestOpened.
-                let Phase::Running(run) = &mut self.phase else {
+                let Some(run) = self.phase.active_run_mut() else {
                     self.decline_engine_request(&key, "no turn is running")
                         .await;
                     return;
                 };
-                if run.turn_id != turn_id {
+                if run.turn_id.as_deref() != Some(turn_id.as_str()) {
                     self.decline_engine_request(
                         &key,
                         "the request names a turn that is not running",
@@ -337,36 +347,38 @@ impl Actor {
                 }
             }
             EngineEvent::RequestClosed { key } => {
-                let mut request = match &mut self.phase {
-                    Phase::Running(run) => {
-                        let found = run.engine_requests.iter().position(|(k, _)| *k == key);
-                        found.map(|i| run.engine_requests.remove(i).1)
-                    }
-                    _ => None,
-                };
+                let mut request = self.phase.active_run_mut().and_then(|run| {
+                    let found = run.engine_requests.iter().position(|(k, _)| *k == key);
+                    found.map(|i| run.engine_requests.remove(i).1)
+                });
                 // A runless request of this session the engine closed itself.
                 if request.is_none()
-                    && let Some(index) = self.session_requests.iter().position(|(k, _)| *k == key)
+                    && let Some(index) = self
+                        .session
+                        .session_requests
+                        .iter()
+                        .position(|(k, _)| *k == key)
                 {
-                    let (_, request_id) = self.session_requests.remove(index);
-                    self.settled_session_keys.insert(key.clone());
+                    let (_, request_id) = self.session.session_requests.remove(index);
+                    self.session.settled_session_keys.insert(key.clone());
                     request = Some(request_id);
                 }
                 // The engine closed a keyed sign-in itself (e.g. an interrupt cancelled the
                 // agent's request): close the person's sign-in too, and treat the key as
                 // answered so nothing answers it later.
                 if request.is_none()
-                    && let Some(index) = self.signin_keys.iter().position(|(_, k)| *k == key)
+                    && let Some(index) =
+                        self.session.signin_keys.iter().position(|(_, k)| *k == key)
                 {
-                    let (request_id, _) = self.signin_keys.remove(index);
-                    self.undeclined_signin_keys.retain(|k| *k != key);
-                    self.settled_signin_keys.insert(key.clone());
+                    let (request_id, _) = self.session.signin_keys.remove(index);
+                    self.session.undeclined_signin_keys.retain(|k| *k != key);
+                    self.session.settled_signin_keys.insert(key.clone());
                     self.host.forget_signin_link(&request_id);
                     request = Some(request_id);
-                } else if request.is_none() && self.undeclined_signin_keys.contains(&key) {
+                } else if request.is_none() && self.session.undeclined_signin_keys.contains(&key) {
                     // A replaced key whose decline failed: the engine closed it, so no retry.
-                    self.undeclined_signin_keys.retain(|k| *k != key);
-                    self.settled_signin_keys.insert(key.clone());
+                    self.session.undeclined_signin_keys.retain(|k| *k != key);
+                    self.session.settled_signin_keys.insert(key.clone());
                 }
                 // If this write fails, the request stays listed under its run or session and is
                 // closed when that ends; its key is already settled, so nothing answers the
@@ -384,9 +396,7 @@ impl Actor {
                 }
             }
             EngineEvent::TurnFinished { turn_id, outcome } => {
-                let matches_turn =
-                    matches!(&self.phase, Phase::Running(run) if run.turn_id == turn_id);
-                if matches_turn {
+                if self.phase.matches_turn(&turn_id) {
                     // A turn that finishes before it ever ran (no TurnStarted) refuses calls
                     // still waiting for it.
                     if let Some(run_id) = self.active_run_id() {
@@ -404,8 +414,10 @@ impl Actor {
             // start_turn answer, while this actor still awaits it); see Host::bind_start_gate.
             EngineEvent::TurnStarted { .. } => {}
             EngineEvent::TokenUsage { turn_id, usage } => {
-                if let Phase::Running(run) = &mut self.phase
-                    && turn_id.as_ref().is_none_or(|id| id == &run.turn_id)
+                if let Some(run) = self.phase.active_run_mut()
+                    && turn_id
+                        .as_ref()
+                        .is_none_or(|id| run.turn_id.as_deref() == Some(id.as_str()))
                 {
                     run.usage = Some(Box::new(usage.clone()));
                     self.host.usage_update(&self.id, usage);
@@ -413,7 +425,8 @@ impl Actor {
             }
             // Session-level: kept whether or not a run is going (never gated by TurnStarted).
             EngineEvent::ProviderUsage { usage } => {
-                let Some((epoch, pgen)) = self.session.as_ref().map(|s| (s.usage_epoch, s.pgen))
+                let Some((epoch, pgen)) =
+                    self.session.live.as_ref().map(|s| (s.usage_epoch, s.pgen))
                 else {
                     return;
                 };
@@ -448,24 +461,26 @@ impl Actor {
                 // is no live wire frame for it yet (docs/structure/30_wire.md). A running one keeps
                 // the engine from being idle-stopped.
                 tracing::debug!(thread = %self.id, %subagent_id, "subagent progress (not stored)");
-                let running = match &self.phase {
-                    Phase::Running(run) if !run.turn_id.is_empty() => Some(run.turn_id.clone()),
-                    _ => None,
-                };
+                let running = self.phase.screen_turn_id().map(str::to_owned);
                 if is_terminal(status) {
                     // Ended, but its finished item comes separately: keep its origin and the
                     // idle protection until that item is recorded, or until the grace runs out.
                     // A subagent first heard of at its end gets the same hold.
-                    let live =
-                        self.live_subagents
-                            .entry(subagent_id)
-                            .or_insert_with(|| LiveSubagent {
-                                origin: turn_id.or(running),
-                                ended: None,
-                            });
+                    let live = self
+                        .session
+                        .live_subagents
+                        .entry(subagent_id)
+                        .or_insert_with(|| LiveSubagent {
+                            origin: turn_id.or(running),
+                            ended: None,
+                        });
                     live.ended.get_or_insert_with(Instant::now);
-                    if matches!(self.phase, Phase::Idle)
-                        && self.live_subagents.values().all(|s| s.ended.is_some())
+                    if self.phase.is_idle()
+                        && self
+                            .session
+                            .live_subagents
+                            .values()
+                            .all(|s| s.ended.is_some())
                     {
                         self.arm_idle();
                     }
@@ -474,7 +489,7 @@ impl Actor {
                     // without one, the turn running now (drivers report a subagent during the
                     // turn that started it); with no turn running it stays unknown, which
                     // stops all eviction while it lives. A later named turn replaces it.
-                    match self.live_subagents.entry(subagent_id) {
+                    match self.session.live_subagents.entry(subagent_id) {
                         std::collections::hash_map::Entry::Occupied(mut known) => {
                             let known = known.get_mut();
                             known.ended = None;
@@ -498,8 +513,8 @@ impl Actor {
             } => match status {
                 crate::engine::SteerStatus::Completed => {
                     // The engine read these steers: a later cancel for them is not honoured.
-                    if let Phase::Running(run) = &mut self.phase
-                        && run.turn_id == turn_id
+                    if let Some(run) = self.phase.active_run_mut()
+                        && run.turn_id.as_deref() == Some(turn_id.as_str())
                     {
                         let read: Vec<InputId> = input_ids
                             .iter()
@@ -529,18 +544,22 @@ impl Actor {
             }
             EngineEvent::ContinuationWithdrawn { key } => {
                 let withdrawn: Vec<InputId> = self
+                    .queue
                     .continuations
                     .iter()
                     .filter(|(_, k)| *k == key)
                     .map(|(id, _)| id.clone())
                     .collect();
-                self.continuations.retain(|(_, k)| *k != key);
+                self.queue.continuations.retain(|(_, k)| *k != key);
                 // Still queued: cancelled. Once its run started this changes nothing.
                 self.cancel_queued(&withdrawn);
             }
             EngineEvent::Exited { reason } => {
                 self.drop_session();
-                if matches!(self.phase, Phase::Running(_)) {
+                if matches!(
+                    self.phase,
+                    ActorPhase::StartingTurn(_) | ActorPhase::Running(_) | ActorPhase::Stopping(_)
+                ) {
                     self.finish_run(RunOutcome::Failed, Some(format!("engine exited: {reason}")))
                         .await;
                 }
@@ -551,7 +570,7 @@ impl Actor {
             } => {
                 self.host.inner.code_mode_probes.record_engine_probe(
                     &self.id,
-                    self.pgen,
+                    self.session.pgen,
                     has_native_code_mode,
                     source,
                 );
@@ -559,27 +578,33 @@ impl Actor {
         }
     }
 
-    /// Make room in [Actor::turn_runs] before a new turn is recorded: below [TURN_RUNS_KEPT],
+    /// Make room in `session.turn_runs` before a new turn is recorded: below [TURN_RUNS_KEPT],
     /// dropping the oldest turns without a live subagent. Turns with live subagents stay even
     /// past the cap. While a live subagent's origin is unknown nothing is dropped, since any
     /// turn could be its origin; the record shrinks back once it ends.
     pub(super) fn forget_settled_turn(&mut self) {
         self.prune_ended_subagents();
-        if self.live_subagents.values().any(|s| s.origin.is_none()) {
+        if self
+            .session
+            .live_subagents
+            .values()
+            .any(|s| s.origin.is_none())
+        {
             return;
         }
-        while self.turn_runs.len() >= TURN_RUNS_KEPT {
-            let live_subagents = &self.live_subagents;
-            let Some(pos) = self.turn_runs.iter().position(|(t, _)| {
+        while self.session.turn_runs.len() >= TURN_RUNS_KEPT {
+            let live_subagents = &self.session.live_subagents;
+            let Some(pos) = self.session.turn_runs.iter().position(|(t, _)| {
                 !live_subagents
                     .values()
                     .any(|s| s.origin.as_deref() == Some(t))
             }) else {
                 return;
             };
-            self.turn_runs.remove(pos);
-            let turns = &self.turn_runs;
-            self.cut_items
+            self.session.turn_runs.remove(pos);
+            let turns = &self.session.turn_runs;
+            self.session
+                .cut_items
                 .retain(|_, turn| turns.iter().any(|(t, _)| t == turn));
         }
     }
@@ -589,7 +614,8 @@ impl Actor {
     pub(super) fn prune_ended_subagents(&mut self) {
         let grace = self.host.inner.opts.subagent_item_grace;
         let now = Instant::now();
-        self.live_subagents
+        self.session
+            .live_subagents
             .retain(|_, s| s.ended.is_none_or(|t| now.duration_since(t) < grace));
     }
 
@@ -605,11 +631,11 @@ impl Actor {
     ) {
         // Drivers report a turn's steers before its TurnFinished (engine-api contract); one
         // after it would be refused by the store once the next run started, so it is ignored.
-        let Phase::Running(run) = &mut self.phase else {
+        let Some(run) = self.phase.active_run_mut() else {
             tracing::warn!(thread = %self.id, "steer settled after its turn ended: ignored");
             return;
         };
-        if run.turn_id != turn_id {
+        if run.turn_id.as_deref() != Some(turn_id) {
             tracing::warn!(thread = %self.id, "steer settled after its turn ended: ignored");
             return;
         }
@@ -643,7 +669,7 @@ impl Actor {
         if self.append(events).is_none() {
             // Not recorded: the inputs stay accepted steers of this run, so a later cancel for
             // them can still requeue them.
-            if let Phase::Running(run) = &mut self.phase {
+            if let Some(run) = self.phase.active_run_mut() {
                 run.steered.extend(requeue);
             }
             return;
@@ -668,7 +694,7 @@ impl Actor {
         // Each engine key is answered at most once per session (keys are unique per engine
         // request): a later event naming a settled key is ignored, with no request and no answer.
         if let Some(key) = &key
-            && self.settled_signin_keys.contains(key)
+            && self.session.settled_signin_keys.contains(key)
         {
             tracing::debug!(thread = %self.id, "sign-in for a key already answered: ignored");
             return;
@@ -676,8 +702,8 @@ impl Actor {
         // The engine says this provider's credentials do not work (e.g. Codex rejected a saved
         // key): its provider row is checked again now, not at the next manual refresh.
         self.reprobe_provider();
-        let run_id = match (&turn_id, &self.phase) {
-            (Some(turn), Phase::Running(run)) if run.turn_id == *turn => {
+        let run_id = match (&turn_id, self.phase.active_run()) {
+            (Some(turn), Some(run)) if run.turn_id.as_deref() == Some(turn.as_str()) => {
                 Some(Some(run.run_id.clone()))
             }
             (Some(_), _) => None,
@@ -696,6 +722,7 @@ impl Actor {
         // refreshes that request, so every answer, decline and close stays one-to-one.
         if let Some(key) = &key
             && let Some(existing) = self
+                .session
                 .signin_keys
                 .iter()
                 .find(|(id, held)| held == key && self.is_open(id))
@@ -712,9 +739,9 @@ impl Actor {
             }
             return;
         }
-        let scope: &[RequestId] = match (&run_id, &self.phase) {
-            (Some(_), Phase::Running(run)) => &run.signins,
-            _ => &self.session_signins,
+        let scope: &[RequestId] = match (&run_id, self.phase.active_run()) {
+            (Some(_), Some(run)) => &run.signins,
+            _ => &self.session.session_signins,
         };
         let open = scope.iter().find(|id| self.is_open(id)).cloned();
         let request_id = match open {
@@ -722,10 +749,15 @@ impl Actor {
             None => {
                 // Close any preserved sign-in from an earlier failed turn when a newer sign-in
                 // request replaces it so the thread never accumulates duplicate sign-in prompts.
-                let replaced = std::mem::take(&mut self.preserved_signins);
+                let replaced = std::mem::take(&mut self.session.preserved_signins);
                 for old_id in &replaced {
-                    if let Some(index) = self.signin_keys.iter().position(|(id, _)| id == old_id) {
-                        let (_, old_key) = self.signin_keys.remove(index);
+                    if let Some(index) = self
+                        .session
+                        .signin_keys
+                        .iter()
+                        .position(|(id, _)| id == old_id)
+                    {
+                        let (_, old_key) = self.session.signin_keys.remove(index);
                         if self.is_open(old_id) {
                             self.decline_signin_key(
                                 &old_key,
@@ -766,9 +798,9 @@ impl Actor {
                     }
                     return;
                 }
-                match (&run_id, &mut self.phase) {
-                    (Some(_), Phase::Running(run)) => run.signins.push(request_id.clone()),
-                    _ => self.session_signins.push(request_id.clone()),
+                match (&run_id, self.phase.active_run_mut()) {
+                    (Some(_), Some(run)) => run.signins.push(request_id.clone()),
+                    _ => self.session.session_signins.push(request_id.clone()),
                 }
                 request_id
             }
@@ -777,19 +809,20 @@ impl Actor {
             // A repeat with a new key replaces the earlier engine request: decline that one so it
             // does not wait forever.
             if let Some(index) = self
+                .session
                 .signin_keys
                 .iter()
                 .position(|(id, _)| id == &request_id)
             {
-                let (_, old) = self.signin_keys.remove(index);
+                let (_, old) = self.session.signin_keys.remove(index);
                 if old != key {
                     self.decline_signin_key(&old, "a newer sign-in request replaced it")
                         .await;
                 }
             }
             // A key that is live again is no longer waiting for a retried decline.
-            self.undeclined_signin_keys.retain(|k| k != &key);
-            self.signin_keys.push((request_id.clone(), key));
+            self.session.undeclined_signin_keys.retain(|k| k != &key);
+            self.session.signin_keys.push((request_id.clone(), key));
         }
         match url.filter(|u| !u.trim().is_empty()) {
             Some(url) => self.host.set_signin_link(crate::core::SigninLink {

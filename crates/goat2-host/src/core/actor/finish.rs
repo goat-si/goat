@@ -11,7 +11,9 @@ use goat2_contracts::{
 
 use super::Actor;
 use super::msg::Msg;
-use super::phase::{ActiveRun, InterruptedBy, Phase, RunSteers, wake_input};
+use super::phase::{
+    ActorPhase, InterruptedBy, RunSteers, RunningState, StoppingTransition, wake_input,
+};
 use crate::api::ReportOutcome;
 use crate::core::ChildOutcome;
 
@@ -20,7 +22,7 @@ impl Actor {
     /// cannot keep running, and end the run.
     pub(super) async fn interrupt_or_fence(&mut self, turn_id: &str) {
         self.host.running_items_clear(&self.id);
-        let ok = match &self.session {
+        let ok = match &self.session.live {
             Some(s) => s.session.interrupt(turn_id).await.is_ok(),
             None => false,
         };
@@ -68,16 +70,33 @@ impl Actor {
             if rt.active_run.as_ref() == Some(run_id) {
                 rt.stopping = true;
             }
+            if let Some(gate) = rt.start_gate.take_if(|g| g.run_id == *run_id) {
+                gate.state.send_if_modified(crate::core::refuse);
+            }
         });
         self.host.inner.screen.cancel(self.id.as_str());
         let fence = self.host.fence_lock(&self.id);
         let fenced = fence.lock_owned().await;
         self.host.inner.screen.cancel(self.id.as_str());
+        // Transition out of `StartingTurn` -> `Idle` now, dropping `workspace_hold` immediately
+        // while keeping `permit` held across the append and child stop (H4).
+        let permit = if matches!(self.phase, ActorPhase::StartingTurn(_)) {
+            let ActorPhase::StartingTurn(starting) =
+                std::mem::replace(&mut self.phase, ActorPhase::Idle)
+            else {
+                unreachable!("matched StartingTurn");
+            };
+            drop(starting.workspace_hold);
+            Some(starting.permit)
+        } else {
+            None
+        };
         self.host.runtime_update(&self.id, |rt| {
             if rt.active_run.as_ref() == Some(run_id) {
                 rt.active_run = None;
                 rt.stopping = false;
                 rt.run_slot = None;
+                rt.screen_turn_id = None;
             }
             // A late TurnStarted must not republish the ended run.
             if let Some(gate) = rt.start_gate.take_if(|g| g.run_id == *run_id) {
@@ -108,6 +127,7 @@ impl Actor {
         drop(fenced);
         self.stop_wait_children(run_id);
         self.host.forget_wait_mode(run_id);
+        drop(permit);
     }
 
     /// End the active run: `run.finished`, engine requests closed, checkpoint, child report.
@@ -121,25 +141,70 @@ impl Actor {
         reason: Option<String>,
         start_next: bool,
     ) {
-        if !matches!(self.phase, Phase::Running(_)) {
+        if !matches!(
+            self.phase,
+            ActorPhase::StartingTurn(_) | ActorPhase::Running(_) | ActorPhase::Stopping(_)
+        ) {
             return;
         }
         // MCP writes for this run commit under the same fence: one in progress finishes first,
-        // later ones see the run ended and write nothing.
-        self.host.runtime_update(&self.id, |rt| rt.stopping = true);
+        // later ones see the run ended and write nothing. Refuse any waiting start gate before
+        // awaiting the fence lock (E-RACE).
+        self.host.runtime_update(&self.id, |rt| {
+            rt.stopping = true;
+            if let Some(gate) = rt.start_gate.take() {
+                gate.state.send_if_modified(crate::core::refuse);
+            }
+        });
         self.host.inner.screen.cancel(self.id.as_str());
         let fence = self.host.fence_lock(&self.id);
         let fenced = fence.lock_owned().await;
         self.host.inner.screen.cancel(self.id.as_str());
-        let Phase::Running(run) = std::mem::replace(&mut self.phase, Phase::Idle) else {
-            return;
-        };
-        self.workspace_hold = None;
+        let (run, no_cascade, interrupted_by) =
+            match std::mem::replace(&mut self.phase, ActorPhase::Idle) {
+                ActorPhase::StartingTurn(starting) => (
+                    RunningState {
+                        run_id: starting.run_id,
+                        turn_id: None,
+                        permit: starting.permit,
+                        workspace_hold: starting.workspace_hold,
+                        engine_requests: Vec::new(),
+                        steered: Vec::new(),
+                        steers: RunSteers::default(),
+                        signins: Vec::new(),
+                        usage: None,
+                    },
+                    false,
+                    None,
+                ),
+                ActorPhase::Running(run) => (run, false, None),
+                ActorPhase::Stopping(stopping) => {
+                    (stopping.run, stopping.no_cascade, stopping.interrupted_by)
+                }
+                other => {
+                    self.phase = other;
+                    return;
+                }
+            };
+        let RunningState {
+            run_id,
+            turn_id,
+            permit,
+            workspace_hold,
+            engine_requests,
+            steered: _,
+            steers,
+            signins,
+            usage,
+        } = run;
+        // Release the workspace hold alongside the phase transition to Idle (H4).
+        drop(workspace_hold);
         // Publish the end alongside the phase change, before any async cleanup.
         self.host.runtime_update(&self.id, |rt| {
             rt.active_run = None;
             rt.stopping = false;
             rt.run_slot = None;
+            rt.screen_turn_id = None;
             if let Some(gate) = rt.start_gate.take() {
                 gate.state.send_if_modified(crate::core::refuse);
             }
@@ -149,10 +214,10 @@ impl Actor {
         // are held as maybe delivered. Without this, an agent's request in the start window
         // (which counts as reaching the engine) would let run.finished take them off the queue
         // with nothing held.
-        if outcome == RunOutcome::KnownUnknown && run.turn_id.is_empty() {
-            events.extend(self.unknown_deliveries(&run.run_id));
+        if outcome == RunOutcome::KnownUnknown && turn_id.is_none() {
+            events.extend(self.unknown_deliveries(&run_id));
         }
-        for (_, request_id) in &run.engine_requests {
+        for (_, request_id) in &engine_requests {
             if self.is_open(request_id) {
                 events.push(LogEvent::RequestResolved(RequestResolved {
                     request_id: request_id.clone(),
@@ -167,20 +232,26 @@ impl Actor {
         // alive (e.g. Codex/Claude/ACP emit AuthRequired right before TurnFinished(Failed)), so
         // the person actually sees and can answer the sign-in request. Successful completion,
         // explicit cancel/interrupt, unknown outcome, or a dead session closes them cleanly.
-        let preserve_run_signins = outcome == RunOutcome::Failed && self.session.is_some();
+        let preserve_run_signins = outcome == RunOutcome::Failed && self.session.live.is_some();
         if preserve_run_signins {
-            for request_id in &run.signins {
-                if self.is_open(request_id) && !self.preserved_signins.contains(request_id) {
-                    self.preserved_signins.push(request_id.clone());
+            for request_id in &signins {
+                if self.is_open(request_id) && !self.session.preserved_signins.contains(request_id)
+                {
+                    self.session.preserved_signins.push(request_id.clone());
                 }
             }
             self.retry_undeclined_signin_keys().await;
         } else {
-            let mut to_close = std::mem::take(&mut self.preserved_signins);
-            to_close.extend(run.signins.iter().cloned());
+            let mut to_close = std::mem::take(&mut self.session.preserved_signins);
+            to_close.extend(signins.iter().cloned());
             for request_id in &to_close {
-                if let Some(index) = self.signin_keys.iter().position(|(id, _)| id == request_id) {
-                    let (_, key) = self.signin_keys.remove(index);
+                if let Some(index) = self
+                    .session
+                    .signin_keys
+                    .iter()
+                    .position(|(id, _)| id == request_id)
+                {
+                    let (_, key) = self.session.signin_keys.remove(index);
                     if self.is_open(request_id) {
                         self.decline_signin_key(&key, "the run ended").await;
                     }
@@ -191,17 +262,14 @@ impl Actor {
         }
         let reason = match (&outcome, reason) {
             (RunOutcome::Interrupted, None) => {
-                run.interrupted_by.as_ref().and_then(|i| i.reason.clone())
+                interrupted_by.as_ref().and_then(|i| i.reason.clone())
             }
             (_, reason) => reason,
         };
         let reason_for_report = reason.clone();
         // stoppedBy only on an interrupted end (the store refuses it on any other outcome).
         let stopped_by = match outcome {
-            RunOutcome::Interrupted => run
-                .interrupted_by
-                .as_ref()
-                .and_then(|i| i.stopped_by.clone()),
+            RunOutcome::Interrupted => interrupted_by.as_ref().and_then(|i| i.stopped_by.clone()),
             _ => None,
         };
         // Text the run streamed for an item that never completed (Stop, failure, engine exit) is
@@ -212,21 +280,28 @@ impl Actor {
             .host
             .unfinished_streams(&self.id)
             .into_iter()
-            .filter_map(|stream| cut_off_item(&self.id, &run, stream, &now))
+            .filter_map(|stream| cut_off_item(&self.id, &run_id, turn_id.as_deref(), stream, &now))
             .collect();
         if !cut.is_empty() && outcome == RunOutcome::Completed {
             // A driver that completes a run without completing every item it streamed: the
             // text is still kept (as interrupted: the item never completed), and the gap shows.
-            tracing::warn!(thread = %self.id, run = %run.run_id, items = cut.len(), "a completed run left streamed items without item.completed");
+            tracing::warn!(thread = %self.id, run = %run_id, items = cut.len(), "a completed run left streamed items without item.completed");
         }
-        // Only while the run's turn is still tracked (the rule of [Actor::cut_items]): an engine
+        // Only while the run's turn is still tracked (the rule of `session.cut_items`): an engine
         // that exited took its turns with it (drop_session emptied turn_runs before this finish),
         // so none of its late items can come, and its next session may reuse the ids (an ACP
         // agent relaunched on its resumed session numbers its turns from 1 again). A kept entry
         // would drop that later run's own item as "already stored".
-        if self.turn_runs.iter().any(|(turn, _)| *turn == run.turn_id) {
-            self.cut_items
-                .extend(cut.iter().map(|c| (c.item.id.clone(), run.turn_id.clone())));
+        if let Some(turn_id) = &turn_id
+            && self
+                .session
+                .turn_runs
+                .iter()
+                .any(|(turn, _)| turn == turn_id)
+        {
+            self.session
+                .cut_items
+                .extend(cut.iter().map(|c| (c.item.id.clone(), turn_id.clone())));
         }
         // A bot run stopped mid-answer reports the cut answer, not the previous one (the run's
         // report reads last_answer below): the last cut assistant message, as a completed one
@@ -247,11 +322,11 @@ impl Actor {
         // no concurrent `HostSecretLedger::record` can interleave and have its `Saved` overwritten.
         if let Some(fold) = self.host.inner.store.fold(&self.id) {
             for request in &fold.open_requests {
-                let close_desk = request.run_id.as_ref() == Some(&run.run_id)
+                let close_desk = request.run_id.as_ref() == Some(&run_id)
                     && (crate::cua::desk::is_desk_request(&request.request_id)
                         || crate::grants::is_grant_request(&request.request_id));
                 let close_secret = request.kind == RequestKind::Secret
-                    && (request.run_id.is_none() || request.run_id.as_ref() == Some(&run.run_id));
+                    && (request.run_id.is_none() || request.run_id.as_ref() == Some(&run_id));
                 if close_desk || close_secret {
                     events.push(LogEvent::RequestResolved(RequestResolved {
                         request_id: request.request_id.clone(),
@@ -265,17 +340,17 @@ impl Actor {
         }
         events.push(LogEvent::RunFinished(RunFinished {
             stopped_by,
-            run_id: run.run_id.clone(),
+            run_id: run_id.clone(),
             outcome: outcome.clone(),
             reason,
-            token_usage: run.usage.clone(),
+            token_usage: usage,
         }));
         if outcome == RunOutcome::KnownUnknown {
             events.push(LogEvent::RequestOpened(RequestOpened {
                 computer_use_app: None,
                 opened_at: None,
-                request_id: crate::store::resend_request_id(&run.run_id),
-                run_id: Some(run.run_id.clone()),
+                request_id: crate::store::resend_request_id(&run_id),
+                run_id: Some(run_id.clone()),
                 item_id: None,
                 kind: RequestKind::Resend,
                 summary: "Not sure the last message reached the agent. Resend or drop it?"
@@ -298,7 +373,7 @@ impl Actor {
             self.host
                 .inner
                 .checkpoints
-                .after_run(&self.id, &card.engine.cwd, &run.run_id);
+                .after_run(&self.id, &card.engine.cwd, &run_id);
         }
         // Mark observed check in-flight BEFORE run.finished is appended (same rule as checkpoints
         // above), so a consumer woken by run.finished never sees a premature `pending: false`.
@@ -306,7 +381,7 @@ impl Actor {
             self.host
                 .inner
                 .project_scripts
-                .mark_in_flight(&self.id, &run.run_id);
+                .mark_in_flight(&self.id, &run_id);
         }
         // Every stream of the run leaves the live set before its cut items and run.finished are
         // appended (core/mod.rs StreamingText); the run's phase is already Idle, so no delta of
@@ -319,13 +394,13 @@ impl Actor {
                 crate::projects::scripts::on_run_completed(
                     &self.host,
                     self.id.clone(),
-                    run.run_id.clone(),
+                    run_id.clone(),
                 );
             } else {
                 self.host
                     .inner
                     .project_scripts
-                    .clear_in_flight(&self.id, &run.run_id);
+                    .clear_in_flight(&self.id, &run_id);
             }
         }
         if let Some(rt) = self.host.runtime_of(&self.id)
@@ -335,25 +410,23 @@ impl Actor {
                 &self.host,
                 kind,
                 &self.id,
-                &run.run_id,
+                &run_id,
                 &outcome,
                 &rt.last_answer,
             );
         }
         drop(fenced);
-        if run.no_cascade {
+        if no_cascade {
             // Interrupted on its own: the waits on its children end with it, the children run on.
-            self.host.drop_waiters_of(&run.run_id);
+            self.host.drop_waiters_of(&run_id);
         } else if matches!(
             outcome,
             RunOutcome::Interrupted | RunOutcome::Failed | RunOutcome::KnownUnknown
         ) {
-            self.stop_wait_children(&run.run_id);
+            self.stop_wait_children(&run_id);
         }
-        self.host.forget_wait_mode(&run.run_id);
-        let run_id = run.run_id.clone();
-        let steers = run.steers.clone();
-        drop(run);
+        self.host.forget_wait_mode(&run_id);
+        drop(permit);
         let status = match outcome {
             RunOutcome::Completed => ChildResultStatus::Completed,
             RunOutcome::Failed => ChildResultStatus::Failed,
@@ -361,7 +434,7 @@ impl Actor {
             RunOutcome::KnownUnknown | RunOutcome::Unknown(_) => ChildResultStatus::KnownUnknown,
         };
         self.settle_after_run_ended(&run_id, &outcome, &steers);
-        self.last_run_end = Some((run_id.clone(), outcome.clone(), steers));
+        self.settle.last_run_end = Some((run_id.clone(), outcome.clone(), steers));
         self.after_run(Some(run_id), status, reason_for_report.as_deref())
             .await;
         self.apply_deferred_bot_switch().await;
@@ -380,7 +453,7 @@ impl Actor {
         outcome: &RunOutcome,
         steers: &RunSteers,
     ) {
-        let Some(armed) = &mut self.settle_after else {
+        let Some(armed) = &mut self.settle.after else {
             return;
         };
         let keep = if Instant::now() > armed.deadline {
@@ -397,7 +470,7 @@ impl Actor {
             !armed.run_done || *outcome == RunOutcome::Completed
         };
         if !keep {
-            self.settle_after = None;
+            self.settle.after = None;
         }
     }
 
@@ -406,26 +479,30 @@ impl Actor {
     /// it wait for their runs; a queued message of a person or a parent leaves the thread
     /// active.
     pub(super) async fn try_settle_after(&mut self) {
-        if !self.settle_after.as_ref().is_some_and(|s| s.run_done) {
+        if !self.settle.after.as_ref().is_some_and(|s| s.run_done) {
             return;
         }
-        if !matches!(self.phase, Phase::Idle) {
+        if !self.phase.is_idle() {
             return;
         }
-        let continuations: Vec<InputId> =
-            self.continuations.iter().map(|(i, _)| i.clone()).collect();
+        let continuations: Vec<InputId> = self
+            .queue
+            .continuations
+            .iter()
+            .map(|(i, _)| i.clone())
+            .collect();
         let pending = self.pending();
         if pending
             .iter()
             .any(|q| !crate::thread_actions::rules::is_automatic(q, &continuations))
         {
-            self.settle_after = None;
+            self.settle.after = None;
             return;
         }
-        if !pending.is_empty() && !self.held {
+        if !pending.is_empty() && !self.queue.held {
             return;
         }
-        let armed = self.settle_after.take();
+        let armed = self.settle.after.take();
         let op = crate::thread_actions::OrganizeOp::Settle {
             settled_at: None,
             expected_latest_run_id: None,
@@ -434,7 +511,7 @@ impl Actor {
             // v1 keeps waiting after a refused settle (:86-92 answer false, so the stream waits
             // for the next run update): it is tried again at the next run end.
             tracing::debug!(thread = %self.id, reason = %refusal.message, "end-of-turn settle refused; kept");
-            self.settle_after = armed;
+            self.settle.after = armed;
         }
     }
 
@@ -587,7 +664,7 @@ impl Actor {
     }
 
     /// [Host::interrupt_thread] in the actor, one message, so the fence and the interrupt are
-    /// atomic against a new run starting. Only a running run (one with a run id) can match.
+    /// atomic against a new run starting. Only a running (or already-stopping) run can match.
     pub(super) async fn interrupt(
         &mut self,
         run_id: Option<RunId>,
@@ -596,10 +673,7 @@ impl Actor {
         stopped_by: Option<goat2_contracts::StoppedBy>,
     ) -> crate::api::InterruptOutcome {
         use crate::api::{InterruptOutcome, InterruptStatus};
-        let active = match &self.phase {
-            Phase::Running(run) => Some(run.run_id.clone()),
-            _ => None,
-        };
+        let active = self.phase.active_run().map(|run| run.run_id.clone());
         let matches = match (&run_id, &active) {
             (Some(wanted), Some(active)) => wanted == active,
             (None, Some(_)) => true,
@@ -618,105 +692,120 @@ impl Actor {
                 children_stopped: Vec::new(),
             };
         }
+        // Transition `Running` -> `Stopping` (or preserve existing `Stopping` and its first
+        // `interrupted_by`) synchronously before any `.await` so `rt.stopping` is set and any
+        // waiting `rt.start_gate` is refused immediately (H7 / E-RACE).
+        let transition = self.transition_to_stopping(
+            true,
+            Some(InterruptedBy {
+                reason: reason.clone(),
+                stopped_by,
+            }),
+            true,
+        );
         self.stop_screen().await;
         if hold {
             self.set_held(true);
         }
-        let Phase::Running(run) = &mut self.phase else {
-            unreachable!("matched a running run");
+        let interrupted_run_id = match transition {
+            StoppingTransition::NewlyStopping { run_id, turn_id } => {
+                match turn_id {
+                    Some(turn) => self.interrupt_or_fence(&turn).await,
+                    None => self.finish_run(RunOutcome::Interrupted, reason).await,
+                }
+                run_id
+            }
+            // A run a Stop or an earlier interrupt already reached is not interrupted again: a
+            // second engine interrupt that fails would stop the whole session (H7).
+            StoppingTransition::AlreadyStopping { run_id } => run_id,
+            StoppingTransition::NotRunning => unreachable!("matched an active run"),
         };
-        run.no_cascade = true;
-        // The first interrupt's reason and stopper win.
-        if run.interrupted_by.is_none() {
-            run.interrupted_by = Some(Box::new(InterruptedBy {
-                reason: reason.clone(),
-                stopped_by,
-            }));
-        }
-        let (run_id, turn_id) = (run.run_id.clone(), run.turn_id.clone());
-        // A run a Stop or an earlier interrupt already reached is not interrupted again: a
-        // second engine interrupt that fails would stop the whole session.
-        let already = std::mem::replace(&mut run.stopping, true);
-        self.host.runtime_update(&self.id, |rt| rt.stopping = true);
-        if !already && turn_id.is_empty() {
-            self.finish_run(RunOutcome::Interrupted, reason).await;
-        } else if !already {
-            self.interrupt_or_fence(&turn_id).await;
-        }
         InterruptOutcome {
             status: InterruptStatus::Interrupted,
-            run_id: Some(run_id),
+            run_id: Some(interrupted_run_id),
             stop_cascade: false,
             children_stopped: Vec::new(),
         }
     }
 
     pub(super) async fn stop(&mut self, hold: bool) -> Option<RunId> {
-        if matches!(self.phase, Phase::Running(_)) {
-            self.stop_screen().await;
-        }
         // A queued start not begun yet does not happen: its input stays queued.
-        self.start_only = None;
+        self.queue.start_only = None;
         if hold {
             self.set_held(true);
         }
-        // Whether an earlier stop (a parent's thread.stop, the cascade to wait children, an
-        // interrupt) already reached this run: the person's Stop then marks nothing.
-        let already_stopping = match &mut self.phase {
-            Phase::Running(run) => std::mem::replace(&mut run.stopping, true),
-            _ => false,
-        };
-        if matches!(&self.phase, Phase::Running(_)) {
-            self.host.runtime_update(&self.id, |rt| rt.stopping = true);
-        }
-        match &mut self.phase {
+        match self.phase {
             // Preparing a workspace is work that has not started yet either (v1 ChildNeedsStop
             // counts preparing): hold, so the input waits once the preparation ends instead of
             // starting; the preparation itself finishes and records its outcome.
-            Phase::Idle if self.preparing => {
+            ActorPhase::Preparing => {
                 self.set_held(true);
                 None
             }
-            Phase::Idle => None,
+            ActorPhase::Idle | ActorPhase::Fenced(_) | ActorPhase::Deleted { .. } => None,
             // Not running yet: do not start (v1 ChildNeedsStop.ts:10 counts queued, preparing and
             // starting work). Inputs stay queued under a hold; a late permit or process start is
             // ignored (phase/pgen fence).
-            Phase::WaitingPermit | Phase::Starting(_) => {
+            ActorPhase::WaitingPermit(_) | ActorPhase::StartingProcess(_) => {
                 self.set_held(true);
-                // Withdraw a pending slot request: the thread no longer reads as waiting.
-                if let Some(wait) = self.permit_wait.take() {
-                    wait.abort();
+                match std::mem::replace(&mut self.phase, ActorPhase::Idle) {
+                    ActorPhase::WaitingPermit(waiting) => {
+                        drop(waiting);
+                        self.host.inner.sched.withdraw(&self.id);
+                    }
+                    ActorPhase::StartingProcess(starting) => {
+                        drop(starting);
+                        self.session.pgen += 1;
+                        self.host.revoke_tokens(&self.id);
+                    }
+                    _ => unreachable!("matched WaitingPermit or StartingProcess"),
                 }
-                self.host.inner.sched.withdraw(&self.id);
-                if matches!(self.phase, Phase::Starting(_)) {
-                    self.pgen += 1;
-                    self.host.revoke_tokens(&self.id);
-                }
-                self.phase = Phase::Idle;
                 // The start does not happen: its inputs stay queued under the hold.
                 self.withdraw_starts();
                 None
             }
-            Phase::Running(run) => {
+            ActorPhase::StartingTurn(_) => {
+                let run_id = self.active_run_id();
+                self.stop_screen().await;
+                if let Some(ref run_id) = run_id {
+                    self.stop_wait_children(run_id);
+                }
+                self.finish_run(RunOutcome::Interrupted, Some("stopped".to_owned()))
+                    .await;
+                run_id
+            }
+            ActorPhase::Running(_) | ActorPhase::Stopping(_) => {
                 // `hold` is the person's Stop button (stop_thread); a parent's thread.stop and
                 // the cascade to wait children stop without it and are not marked. The first
                 // stopper wins: a Stop pressed while an earlier, unmarked stop is still ending
                 // the turn does not mark it, nor does it replace an interrupt's InterruptedBy.
-                if hold && !already_stopping && run.interrupted_by.is_none() {
-                    run.interrupted_by = Some(Box::new(InterruptedBy {
-                        reason: None,
-                        stopped_by: Some(goat2_contracts::StoppedBy::Person),
-                    }));
+                let by = hold.then_some(InterruptedBy {
+                    reason: None,
+                    stopped_by: Some(goat2_contracts::StoppedBy::Person),
+                });
+                let transition = self.transition_to_stopping(false, by, false);
+                self.stop_screen().await;
+                match transition {
+                    StoppingTransition::NewlyStopping { run_id, turn_id } => {
+                        self.stop_wait_children(&run_id);
+                        match turn_id {
+                            Some(turn) => self.interrupt_or_fence(&turn).await,
+                            None => {
+                                self.finish_run(
+                                    RunOutcome::Interrupted,
+                                    Some("stopped".to_owned()),
+                                )
+                                .await;
+                            }
+                        }
+                        Some(run_id)
+                    }
+                    StoppingTransition::AlreadyStopping { run_id } => {
+                        self.stop_wait_children(&run_id);
+                        Some(run_id)
+                    }
+                    StoppingTransition::NotRunning => unreachable!("matched Running or Stopping"),
                 }
-                let (run_id, turn_id) = (run.run_id.clone(), run.turn_id.clone());
-                self.stop_wait_children(&run_id);
-                if turn_id.is_empty() {
-                    self.finish_run(RunOutcome::Interrupted, Some("stopped".to_owned()))
-                        .await;
-                } else {
-                    self.interrupt_or_fence(&turn_id).await;
-                }
-                Some(run_id)
             }
         }
     }
@@ -730,7 +819,8 @@ impl Actor {
 /// the line limit moves to a blob in the store, as for any item.
 fn cut_off_item(
     thread: &ThreadId,
-    run: &ActiveRun,
+    run_id: &RunId,
+    turn_id: Option<&str>,
     stream: crate::core::StreamingText,
     now: &str,
 ) -> Option<ItemCompleted> {
@@ -763,13 +853,13 @@ fn cut_off_item(
         | ContentStreamKind::Unknown => return None,
     };
     Some(ItemCompleted {
-        run_id: run.run_id.clone(),
+        run_id: run_id.clone(),
         item: TurnItem {
             id,
             thread_id: thread.clone(),
-            run_id: Some(run.run_id.clone()),
+            run_id: Some(run_id.clone()),
             provider_thread_id: None,
-            provider_turn_id: (!run.turn_id.is_empty()).then(|| run.turn_id.clone()),
+            provider_turn_id: turn_id.map(str::to_owned),
             native_item_ref: None,
             parent_item_id: None,
             ordinal: 0,

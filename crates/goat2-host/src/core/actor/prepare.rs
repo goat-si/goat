@@ -1,5 +1,6 @@
 use super::Actor;
 use super::msg::{Msg, Refusal};
+use super::phase::ActorPhase;
 use crate::api::Reason;
 
 impl Actor {
@@ -17,7 +18,7 @@ impl Actor {
         };
         match workspace.preparation {
             Some(goat2_contracts::WorktreePreparation::Preparing) => {
-                if !self.preparing {
+                if !matches!(self.phase, ActorPhase::Preparing) {
                     self.start_preparation(&workspace);
                 }
                 true
@@ -34,13 +35,18 @@ impl Actor {
             crate::worktree::prepare::PreparationFailure,
         >,
     ) {
-        self.preparing = false;
         self.host
             .inner
             .preparations
             .lock()
             .unwrap()
             .remove(&self.id);
+        if matches!(self.phase, ActorPhase::Preparing) {
+            self.phase = ActorPhase::Idle;
+        }
+        if self.is_fenced() || self.phase.is_deleted() {
+            return;
+        }
         let ready = result.is_ok();
         let Some(card) = self.host.inner.store.card(&self.id) else {
             return;
@@ -136,7 +142,7 @@ impl Actor {
         if self.host.is_shutting_down() {
             return;
         }
-        self.preparing = true;
+        self.phase = ActorPhase::Preparing;
         let activity = self.host.inner.sched.preparation_activity();
         let tx = self.tx.clone();
         let id = self.id.clone();
