@@ -1844,6 +1844,16 @@ fn registry_examples_decode() {
                 "ssh.host_status" => {
                     serde_json::from_value::<extra_dispatch::SshHostStatusArgs>(a).map(|_| ())
                 }
+                "appearance.theme_read" => {
+                    serde_json::from_value::<api::AppearanceThemeReadArgs>(a).map(|_| ())
+                }
+                "appearance.theme_set" => {
+                    serde_json::from_value::<goat2_contracts::AppearanceThemeSetInput>(a)
+                        .map(|_| ())
+                }
+                "machine.color_set" => {
+                    serde_json::from_value::<goat2_contracts::MachineColorSetInput>(a).map(|_| ())
+                }
                 // These meta tools use JSON values directly instead of dedicated serde types.
                 "surface.describe" | "surface.call" => {
                     let validator = jsonschema::validator_for(&e["inputSchema"]).unwrap();
@@ -1937,6 +1947,24 @@ fn surface_schemas_reject_wrong_types_and_unknown_fields() {
 
 #[test]
 fn registry_schema_fields_match_structs() {
+    /// Property names and required keys match the contract's generated schema (the catalog schema adds
+    /// hand-written bounds and descriptions, so the two are not equal as values).
+    fn contract_fields(e: &Value, generated: Value) {
+        let keys = |v: &Value| -> std::collections::BTreeSet<String> {
+            v["properties"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .cloned()
+                .collect()
+        };
+        assert_eq!(keys(&e["inputSchema"]), keys(&generated), "{}", e["path"]);
+        assert_eq!(
+            e["inputSchema"]["required"], generated["required"],
+            "{}",
+            e["path"]
+        );
+    }
     fn fields<T: serde::de::DeserializeOwned + serde::Serialize>(e: &Value) {
         let value: T = serde_json::from_value(e["examples"][0]["args"].clone()).unwrap();
         let serialized = serde_json::to_value(value).unwrap();
@@ -2152,6 +2180,17 @@ fn registry_schema_fields_match_structs() {
             "ssh.thread_launch" => fields::<extra_dispatch::SshThreadLaunchArgs>(e),
             "ssh.host_list" => fields::<extra_dispatch::SshHostListArgs>(e),
             "ssh.host_status" => fields::<extra_dispatch::SshHostStatusArgs>(e),
+            "appearance.theme_read" => fields::<api::AppearanceThemeReadArgs>(e),
+            // Optional fields are skipped when serialized, so these compare with the contract's generated schema.
+            "appearance.theme_set" => contract_fields(
+                e,
+                goat2_contracts::codegen::schema_value::<goat2_contracts::AppearanceThemeSetInput>(
+                ),
+            ),
+            "machine.color_set" => contract_fields(
+                e,
+                goat2_contracts::codegen::schema_value::<goat2_contracts::MachineColorSetInput>(),
+            ),
             // Generated from the contract struct itself; examples omit optional fields.
             "screen.run" => assert_eq!(
                 e["inputSchema"],
@@ -2358,6 +2397,10 @@ async fn every_canonical_example_reaches_a_handler() {
                         example["args"]["handoffId"]
                     );
                     assert_eq!(result["value"]["handoff"]["state"], "cancelled");
+                    assert_eq!(&recorded[before..], &[path]);
+                }
+                "appearance.theme_read" | "appearance.theme_set" | "machine.color_set" => {
+                    assert_eq!(result["status"], "ok", "{path}: {result}");
                     assert_eq!(&recorded[before..], &[path]);
                 }
                 _ => panic!("no dispatch expectation for {path}"),
