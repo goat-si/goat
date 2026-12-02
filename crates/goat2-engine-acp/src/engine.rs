@@ -551,13 +551,13 @@ fn monotonic_opt_u64(prev: Option<u64>, curr: Option<u64>) -> Option<u64> {
 }
 
 /// Enforce a monotonic non-decreasing floor for cumulative token usage fields across turns in the
-/// same session while keeping `last_*` fields at the latest step's actual values.
+/// same session while keeping `used_tokens` (the live context-fill gauge, which can drop after a
+/// compaction) and `last_*` fields at the latest step's actual values.
 fn merge_monotonic_token_usage(
     prev: Option<&ThreadTokenUsageSnapshot>,
     mut curr: ThreadTokenUsageSnapshot,
 ) -> ThreadTokenUsageSnapshot {
     if let Some(prev) = prev {
-        curr.used_tokens = prev.used_tokens.max(curr.used_tokens);
         curr.total_processed_tokens =
             monotonic_opt_u64(prev.total_processed_tokens, curr.total_processed_tokens);
         curr.input_tokens = monotonic_opt_u64(prev.input_tokens, curr.input_tokens);
@@ -6193,8 +6193,9 @@ mod protocol_v2_tests {
         let EngineEvent::TokenUsage { usage, .. } = out2.pop().expect("token usage emitted") else {
             panic!("expected TokenUsage event");
         };
-        // Cumulative fields stay at their monotonic high-water marks.
-        assert_eq!(usage.used_tokens, 1_200);
+        // Context-fill gauge (`used_tokens`) reflects the latest step (can drop after compaction),
+        // while cumulative fields stay at their monotonic high-water marks.
+        assert_eq!(usage.used_tokens, 450);
         assert_eq!(usage.total_processed_tokens, Some(12_000));
         assert_eq!(usage.input_tokens, Some(9_000));
         assert_eq!(usage.cached_input_tokens, Some(4_000));

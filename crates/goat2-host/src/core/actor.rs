@@ -657,9 +657,6 @@ struct Actor {
     parent: Option<ThreadId>,
     /// A workspace preparation task is running (P5-W).
     preparing: bool,
-    /// Set when the workspace cwd changed (e.g. via `worktree.handoff`), forcing the next turn to
-    /// launch a fresh engine session (`resume: None`) in the new worktree directory.
-    workspace_fresh_session: bool,
     phase: Phase,
     session: Option<Session>,
     /// The task waiting for this thread's run slot; aborting it withdraws the request.
@@ -777,7 +774,6 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         id: card.id.clone(),
         parent,
         preparing: false,
-        workspace_fresh_session: false,
         phase: Phase::Idle,
         session: None,
         permit_wait: None,
@@ -1640,9 +1636,6 @@ impl Actor {
                             "workspace restored"
                         })
                         .await;
-                        if cwd_changed {
-                            self.workspace_fresh_session = true;
-                        }
                     }
                     let _ = reply.send(Ok(()));
                 }
@@ -3337,8 +3330,6 @@ impl Actor {
             };
             self.stop_session(&reason).await;
         }
-        let workspace_fresh =
-            session_cwd_changed || std::mem::take(&mut self.workspace_fresh_session);
         if let Some(session) = &self.session {
             if session.session.is_exited() {
                 tracing::info!(
@@ -3375,7 +3366,7 @@ impl Actor {
         let spec = SessionSpec {
             thread_id: self.id.clone(),
             engine,
-            resume: if rotate.is_some() || pending_handoff_fresh || workspace_fresh {
+            resume: if rotate.is_some() || pending_handoff_fresh {
                 None
             } else {
                 card.engine_ref.clone()
@@ -5428,7 +5419,6 @@ impl Actor {
                 .is_some_and(|s| s.cwd != crate::worktree::wiring::engine_in_workspace(&card).cwd)
         {
             self.stop_session("workspace changed").await;
-            self.workspace_fresh_session = true;
         }
         self.arm_idle();
         if start_next {

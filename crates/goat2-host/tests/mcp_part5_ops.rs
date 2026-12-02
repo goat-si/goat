@@ -626,7 +626,7 @@ async fn worktree_handoff_detaches_and_restarts_engine_session_in_new_worktree()
     assert!(env.fake.finish_turn(&parent_tid, "done turn 1"));
     wait_until_idle(&env.host, &parent_tid).await;
 
-    // Send turn 2 -> actor MUST start a fresh session (`resume: None`) in the new worktree cwd!
+    // Send turn 2 -> actor MUST restart in the new worktree cwd while preserving conversation resume!
     env.host
         .command(ClientFrame::SendInput {
             req_id: "turn2-parent".into(),
@@ -654,8 +654,8 @@ async fn worktree_handoff_detaches_and_restarts_engine_session_in_new_worktree()
                 "second session must launch in the handed-off worktree cwd"
             );
             assert!(
-                starts[1].2.is_none(),
-                "workspace change must start a fresh session (resume = None), got {:?}",
+                starts[1].2.is_some(),
+                "workspace handoff must preserve conversation resume handle, got {:?}",
                 starts[1].2
             );
             break;
@@ -705,7 +705,7 @@ async fn worktree_handoff_detaches_and_restarts_engine_session_in_new_worktree()
         .unwrap()
         .to_owned();
 
-    // Send a new turn to the child -> actor launches a fresh session (`resume: None`) in `child_wt`.
+    // Send a new turn to the child -> actor restarts in `child_wt` while preserving conversation resume.
     env.host
         .command(ClientFrame::SendInput {
             req_id: "turn2-child".into(),
@@ -730,8 +730,8 @@ async fn worktree_handoff_detaches_and_restarts_engine_session_in_new_worktree()
         if starts.len() >= 2 {
             assert_eq!(starts[1].1, child_wt);
             assert!(
-                starts[1].2.is_none(),
-                "idle child handoff must start fresh session (resume = None), got {:?}",
+                starts[1].2.is_some(),
+                "idle child handoff must preserve conversation resume handle, got {:?}",
                 starts[1].2
             );
             break;
@@ -1013,7 +1013,7 @@ async fn project_clone_auth_containment_and_project_delete_force_and_key_release
     assert_eq!(created_2["status"], "ok", "{created_2}");
     let project_2_id = created_2["value"]["id"].as_str().unwrap().to_owned();
 
-    // Non-bot refused pre-key (`not_allowed`).
+    // Non-bot refused pre-key (`bots_only`).
     let user_del = goat_call(
         &env.mcp_url,
         &user_token,
@@ -1026,7 +1026,7 @@ async fn project_clone_auth_containment_and_project_delete_force_and_key_release
     )
     .await;
     assert_eq!(user_del["status"], "error", "{user_del}");
-    assert_eq!(user_del["error"]["reason"], "not_allowed");
+    assert_eq!(user_del["error"]["reason"], "bots_only");
 
     // Bot without FullAccess refused pre-key (`not_allowed`).
     let restricted_del = goat_call(

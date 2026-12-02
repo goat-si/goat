@@ -680,7 +680,7 @@ pub(crate) async fn authorize_host(
                     false,
                 )
             })?;
-            require_bot_caller(caller, "not_allowed", "Only bots can delete projects.")
+            require_bot_caller(caller, "bots_only", "Only bots can delete projects.")
                 .map_err(|e| *e)?;
             require_full_access(host, caller, "Project deletion").map_err(|e| *e)?;
             if !decoded.confirm {
@@ -729,20 +729,34 @@ pub(crate) async fn authorize_host(
                 .filter(|p| !p.trim().is_empty())
                 .unwrap_or_else(|| card.engine.cwd.clone());
             let git = WorktreeGit::default();
-            if git_read(
+            let Some(toplevel) = git_read(
                 &git,
                 Path::new(&workspace_root),
                 &["rev-parse", "--show-toplevel"],
             )
             .await
-            .is_none()
-            {
+            else {
                 return Err(SurfaceError::new(
                     ErrorCode::FailedPrecondition,
                     "not_a_git_repo",
                     "Thread workspace is not a git repository.",
                     false,
                 ));
+            };
+            if let Some(branch) = decoded.branch.as_deref() {
+                let trimmed = branch.trim();
+                let repo_root = PathBuf::from(toplevel.trim());
+                if git_read(&git, &repo_root, &["check-ref-format", "--branch", trimmed])
+                    .await
+                    .is_none()
+                {
+                    return Err(SurfaceError::new(
+                        ErrorCode::InvalidRequest,
+                        "invalid_branch",
+                        format!("Invalid git branch name '{trimmed}'."),
+                        false,
+                    ));
+                }
             }
             Ok(())
         }
@@ -1745,7 +1759,7 @@ async fn handle_project_delete(host: &Host, caller: &Caller, args: Value) -> Sur
     if !args.confirm {
         return invalid_params("confirm must be true to delete a project");
     }
-    if let Err(err) = require_bot_caller(caller, "not_allowed", "Only bots can delete projects.") {
+    if let Err(err) = require_bot_caller(caller, "bots_only", "Only bots can delete projects.") {
         return (*err).into();
     }
     if let Err(err) = require_full_access(host, caller, "Project deletion") {

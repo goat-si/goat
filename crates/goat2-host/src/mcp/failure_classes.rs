@@ -207,7 +207,9 @@ pub(crate) fn class_of(reason: &str) -> Option<FailureClass> {
         "source_not_found" => before(NotFound),
         "source_ambiguous" => before(InvalidRequest),
         "fetch_failed" => c(Unavailable),
-        // Worktrees (WorktreeMcpFailure)
+        // Worktrees (WorktreeMcpFailure). Only Part 5 `worktree.handoff` returns
+        // `handoff_in_progress` (before any git/worktree mutation), so releasing the key lets the
+        // caller retry once the concurrent handoff finishes.
         "already_in_worktree" => before(Conflict),
         "handoff_in_progress" => fixable(Conflict),
         // Fleet rescheduling refusals
@@ -368,7 +370,8 @@ pub(crate) fn class_of(reason: &str) -> Option<FailureClass> {
         "already_bound" => fixable(Conflict),
         "project_has_active_runs" => fixable(FailedPrecondition),
         "project_not_empty" => fixable(FailedPrecondition),
-        "clone_failed" => fixable(FailedPrecondition),
+        // Once git clone starts, partial files may exist on disk, so do not release the key.
+        "clone_failed" => c(FailedPrecondition),
         "invalid_base_ref" => fixable(InvalidRequest),
         "empty_repository" => fixable(FailedPrecondition),
         "branch_conflict" => fixable(Conflict),
