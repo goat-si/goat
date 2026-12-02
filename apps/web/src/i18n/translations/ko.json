@@ -1511,6 +1511,7 @@
   "dock.approval.header": "승인",
   "dock.approval.dismiss": "닫기",
   "dock.question.header": "질문",
+  "dock.question.restartNotice": "재시작 후 이어진 질문이에요. 답변하면 새 실행이 시작돼요.",
   "dock.decision.header": "결정",
   "dock.decision.headerProfile": "결정 · {profile}",
   "dock.decision.recommended": "{consequence} (추천)",

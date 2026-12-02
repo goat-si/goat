@@ -1511,6 +1511,7 @@
   "dock.approval.header": "Approval",
   "dock.approval.dismiss": "Dismiss",
   "dock.question.header": "Question",
+  "dock.question.restartNotice": "Continued after restart. Answering starts a new run.",
   "dock.decision.header": "Decision",
   "dock.decision.headerProfile": "Decision · {profile}",
   "dock.decision.recommended": "{consequence} (Recommended)",
