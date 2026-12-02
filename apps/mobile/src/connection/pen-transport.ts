@@ -13,7 +13,10 @@ import {
   isNativePenRelaySocketAvailable,
   type PenRelaySocketFactory,
 } from "../../modules/goat-pen-socket";
-import { layerWebSocketConstructor } from "../lib/webSocketConstructor";
+import {
+  layerWebSocketConstructor,
+  mobileBaseWebSocketConstructor,
+} from "../lib/webSocketConstructor";
 
 let cachedRelaySocketFactory: PenRelaySocketFactory | null | undefined;
 let cachedPenTransport: PenTransportRegistryService | null | undefined;
@@ -42,6 +45,9 @@ export function getMobilePenTransport(): PenTransportRegistryService | null {
   cachedPenTransport = makePenTransportRegistry({
     relaySocketFactory,
     baseFetch: fetch,
+    ...(mobileBaseWebSocketConstructor === undefined
+      ? {}
+      : { baseWebSocketConstructor: mobileBaseWebSocketConstructor }),
   });
   return cachedPenTransport;
 }

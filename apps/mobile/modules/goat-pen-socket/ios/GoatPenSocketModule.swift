@@ -195,11 +195,17 @@ private final class GoatPenSocketConnections {
       metadata.closeCode = wsCloseCode
       let context = NWConnection.ContentContext(identifier: "close", metadata: [metadata])
       let reasonData = reason.isEmpty ? nil : reason.data(using: .utf8)
+      // Bound close completion so a half-open relay TCP path cannot leak NWConnection or entries.
+      let timeoutWork = DispatchWorkItem { [weak self] in
+        self?.finishLocked(id: id, code: code, reason: reason)
+      }
+      queue.asyncAfter(deadline: .now() + .seconds(3), execute: timeoutWork)
       entry.connection.send(
         content: reasonData,
         contentContext: context,
         isComplete: true,
         completion: .contentProcessed { [weak self] _ in
+          timeoutWork.cancel()
           self?.finishLocked(id: id, code: code, reason: reason)
         }
       )
