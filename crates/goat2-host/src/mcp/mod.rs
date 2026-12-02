@@ -3533,7 +3533,6 @@ mod circuit_breaker_wiring_tests {
             "remote_update.pre_stage",
             "remote_update.apply_staged_restart",
             "remote_update.rollback",
-            "decision.request",
         ] {
             let key = circuit_key_for_call(path, &json!({ "target": "Dev-Linux-1" }))
                 .unwrap_or_else(|| panic!("{path} with remote target must produce a circuit key"));
@@ -3691,6 +3690,7 @@ mod core_signature_tests {
             "remote_update.pre_stage",
             "remote_update.apply_staged_restart",
             "remote_update.rollback",
+            "decision.request",
         ] {
             let entry =
                 entry(must_block).unwrap_or_else(|| panic!("missing registry entry {must_block}"));

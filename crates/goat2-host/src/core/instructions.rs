@@ -491,6 +491,7 @@ const MCP_CATALOG_GROUPS: &[CatalogGroup] = &[
             "machine.placement",
             "ssh.host_list",
             "ssh.host_status",
+            "ssh.host_prepare",
             "ssh.thread_launch",
             "remote_update.status",
             "remote_update.pre_stage",
