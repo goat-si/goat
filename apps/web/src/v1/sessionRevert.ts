@@ -7,7 +7,7 @@ import type { ChatMessage } from "./types";
 // Run ordinals keep increasing after a rewind; only visible local runs define predecessors.
 export function deriveRevertTurnCountByUserMessageId(input: {
   readonly timelineEntries: ReadonlyArray<TimelineEntry>;
-  readonly checkpoints: ReadonlyArray<ThreadCheckpointSummary>;
+  readonly checkpoints: ReadonlyArray<Pick<ThreadCheckpointSummary, "runId" | "checkpointTurnCount" | "status">>;
   readonly threadStartCheckpointAvailable: boolean;
   readonly availableRevertTurnCounts?: ReadonlySet<number> | undefined;
   readonly unsettledRunId?: RunId | null;

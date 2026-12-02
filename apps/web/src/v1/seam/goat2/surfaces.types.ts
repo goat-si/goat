@@ -698,6 +698,7 @@ export declare const V1AgentsDetailsSection: ComponentType<{
 }>;
 export declare function openThreadFindForId(threadId: string): void;
 export declare const V1ThreadTimeline: ComponentType<{
+  readonly onShowTurnDiff?: (() => void) | undefined;
   parentThreadLink?: { readonly threadId: string; readonly title: string } | null;
   forkedFromLink?: { readonly threadId: string; readonly title: string } | null;
   enableFind?: boolean;

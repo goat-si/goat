@@ -37,6 +37,8 @@ function personFacingEvent(row: { readonly kind: string }): boolean {
 /** The rows the bot chat shows, in v1's order; the same array when nothing is left out. */
 export function botChatRows<R extends { readonly kind: string; readonly id: string }>(rows: R[]): R[] {
   const kept = rows.filter((row) =>
-    BOT_CHAT_ROW_KINDS.has(row.kind) || (row.kind === "work" && personFacingWork(row)) || (row.kind === "event" && personFacingEvent(row)));
+    BOT_CHAT_ROW_KINDS.has(row.kind) ||
+    (row.kind === "turn-fold" && Boolean((row as { turnDiffSummary?: unknown }).turnDiffSummary)) ||
+    (row.kind === "work" && personFacingWork(row)) || (row.kind === "event" && personFacingEvent(row)));
   return kept.length === rows.length ? rows : kept;
 }

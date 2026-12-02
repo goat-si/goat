@@ -21,6 +21,7 @@ import { resolveV1Navigation } from "./ui-state/v1Navigation.ts";
 import { useReadBaselines } from "./threads/useReadBaselines.ts";
 import { clock, duration, shortTime } from "./lib/format.ts";
 import { botChatRows } from "./bot-home/botChatRows.ts";
+import { V1ThreadRightPanel } from "@v1/surfaces";
 import { Face } from "./bot-home/Face.tsx";
 import { BotOverviewTasks } from "./bot-home/BotOverviewTasks.tsx";
 import { NowStrip } from "./bot-home/NowStrip.tsx";
@@ -203,6 +204,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   const [railSearch, setRailSearch] = useState(false);
   const railMoreRef = useRef<HTMLDivElement>(null);
   const [newBot, setNewBot] = useState(scene === "2PU-1");
+  const [botDiffThreadId, setBotDiffThreadId] = useState<string | null>(null);
   const openPalette = useCallback(() => openCommandPalette(), []);
 
   const toggleDesktopSidebar = useCallback(() => setUi((s) => ({ sidebarOpen: !s.sidebarOpen })), [setUi]);
@@ -649,7 +651,9 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   const botRightPanelContent = bot && responsiveRightPanel.effectiveOpen
     ? (ui.panelThreadId
         ? <WorkerPanel threadId={ui.panelThreadId} onBack={() => setUi({ panelThreadId: null })} onOpen={() => { responsiveRightPanel.closeOverlay(); setUi((s) => ({ mode: "threads", threadId: s.panelThreadId, panelThreadId: null })); }} />
-        : <Overview bot={bot} scene={scene} onOpenTask={(id) => setUi({ panelThreadId: id })} onOpenMemory={() => setUi({ mode: "settings", settingsPath: SETTINGS_MEMORY_PATH, settingsSearch: {} })} onEdit={() => { responsiveRightPanel.closeOverlay(); setUi({ mode: "settings", settingsPath: SETTINGS_GOAT_BOT_PATH, settingsSearch: { botId: bot.botId } }); }} />)
+        : bot.threadId && botDiffThreadId === bot.threadId
+          ? <V1Boundary style={{ display: "flex", flexDirection: "column", height: "100%" }}><button type="button" onClick={() => setBotDiffThreadId(null)}>Back to overview</button><V1ThreadRightPanel threadId={bot.threadId} cwd={bot.card?.engine.cwd ?? null} container={null} /></V1Boundary>
+          : <Overview bot={bot} scene={scene} onOpenTask={(id) => setUi({ panelThreadId: id })} onOpenMemory={() => setUi({ mode: "settings", settingsPath: SETTINGS_MEMORY_PATH, settingsSearch: {} })} onEdit={() => { responsiveRightPanel.closeOverlay(); setUi({ mode: "settings", settingsPath: SETTINGS_GOAT_BOT_PATH, settingsSearch: { botId: bot.botId } }); }} />)
     : null;
   const botRightPanel = !botRightPanelContent ? null : responsiveRightPanel.overlayOpen ? (
     <>
@@ -684,7 +688,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
     </>
   ) : botRightPanelContent;
   const mainArea = bot
-    ? <P.Main chat={<BotChat key={bot.botId} bot={bot} onOpenTask={(id) => { setUi({ panelThreadId: id, panelOpen: true }); responsiveRightPanel.openOverlay(); }} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} />} panel={botRightPanel} />
+    ? <P.Main chat={<BotChat key={bot.botId} bot={bot} onOpenTask={(id) => { setUi({ panelThreadId: id, panelOpen: true }); responsiveRightPanel.openOverlay(); }} onShowTurnDiff={() => { setBotDiffThreadId(bot.threadId); setUi({ panelThreadId: null, panelOpen: true }); responsiveRightPanel.openOverlay(); }} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} />} panel={botRightPanel} />
     : <P.Main chat={<Disconnected />} panel={null} />;
 
   const projectsUnavailableRef = useRef(projectsUnavailable);
@@ -1064,7 +1068,7 @@ function BotModelPicker({ bot, running, openRequestNonce }: { bot: BotRowData; r
 const BOT_NO_STREAMING: Readonly<Record<string, string>> = {};
 const BOT_NO_RUNNING: Readonly<Record<string, TurnItem>> = {};
 
-export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings }: { bot: BotRowData; onOpenTask: (id: string) => void; onOpenComputerUseSettings?: () => void }) {
+export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurnDiff }: { bot: BotRowData; onOpenTask: (id: string) => void; onOpenComputerUseSettings?: () => void; onShowTurnDiff?: () => void }) {
   const client = useClient();
   const providerEntries = useProviderEntries();
   const snap = useHostSelector((s) => ({
@@ -1273,6 +1277,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings }: { bot: B
         <V1ThreadTimeline
           threadId={botThreadId}
           variant="bot"
+          onShowTurnDiff={onShowTurnDiff}
           lines={view.lines}
           streaming={fenced ? BOT_NO_STREAMING : view.streaming}
           streamKinds={view.streamKinds}

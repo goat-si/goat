@@ -24,11 +24,13 @@ function withoutAdaptation(source: string): string {
   s = cut(s, "  footer?: ReactNode;\n  /**\n   * GOAT 2 adaptation (P3-R for P3-A, recorded in scripts/v1-lift.d/timeline_render.txt): hides rows another GOAT 2\n   * surface already shows, after deriveMessagesTimelineRows and before row stabilization. Keep it a stable reference.\n   */\n  rowsFilter?: (rows: MessagesTimelineRow[]) => MessagesTimelineRow[];\n", "  footer?: ReactNode;\n");
   s = cut(s, "  footer = null,\n  rowsFilter,\n", "  footer = null,\n");
   s = cut(s, "  const filteredRows = useMemo(() => (rowsFilter ? rowsFilter(rawRows) : rawRows), [rawRows, rowsFilter]);\n  const rows = useStableRows(filteredRows, listIdentityKey);\n", "  const rows = useStableRows(rawRows, listIdentityKey);\n");
+  s = cut(s, "  AssistantChangedFilesSection,\n", "");
+  s = cut(s, '      {row.expanded && ctx.onOpenTurnDiff ? (\n        <AssistantChangedFilesSection turnSummary={row.turnDiffSummary} routeThreadKey={ctx.routeThreadKey} resolvedTheme={ctx.resolvedTheme} onOpenTurnDiff={ctx.onOpenTurnDiff} />\n      ) : null}\n', "");
   return s;
 }
 
 describe("rowsFilter on v1 MessagesTimeline (recorded adaptation)", () => {
-  it("is the only change to the lifted file: without it the file is v1's byte for byte", () => {
+  it("contains only the documented adaptations to the lifted file", () => {
     const stripped = withoutAdaptation(readFileSync(LIFTED, "utf8"));
     expect(createHash("sha256").update(stripped).digest("hex")).toBe(V1_SHA256);
   });

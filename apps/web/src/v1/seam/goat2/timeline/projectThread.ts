@@ -228,6 +228,8 @@ export function projectGoat2Lines(
   const runs = new Map<string, { runId: string; startedAt: string; finishedAt: string | null; outcome: string | null }>();
   let activeRunId: string | null = null;
   let activeRunStartedAt: string | null = null;
+  let replayCheckpointAt: string | null = null;
+  const itemRunsBeforeCheckpoint = new Set<string>();
   let ordinal = 0;
   const owners = new ItemIdOwners();
   // One quiet line per ask (structure/70): "Asked: <summary> · waiting", then the answer; answering is the dock's.
@@ -370,6 +372,12 @@ export function projectGoat2Lines(
   for (const line of input.lines) {
     switch (line.type) {
       case "checkpoint":
+        replayCheckpointAt = line.at;
+        for (const runId of itemRunsBeforeCheckpoint) {
+          if (runId !== line.fold.activeRunId && !runs.has(runId)) {
+            runs.set(runId, { runId, startedAt: line.at, finishedAt: line.at, outcome: null });
+          }
+        }
         // Replay starts at the latest checkpoint (host ws subscribe; one is written after every run.finished), so
         // inputs accepted before it are known only from its fold: queued ones may start a later run, steered ones
         // are already in the active run.
@@ -438,11 +446,18 @@ export function projectGoat2Lines(
         }
         const run = runs.get(line.runId);
         if (run) { run.finishedAt = line.at; run.outcome = line.outcome; }
+        else runs.set(line.runId, { runId: line.runId, startedAt: line.at, finishedAt: line.at, outcome: line.outcome });
         if (activeRunId === line.runId) { activeRunId = null; activeRunStartedAt = null; }
         break;
       }
       case "item.completed": {
         const item = line.item;
+        if (line.runId) itemRunsBeforeCheckpoint.add(line.runId);
+        // A checkpoint records the one active run. An older run's late items may follow it
+        // without either lifecycle event in the replay window; that run was already settled.
+        if (replayCheckpointAt !== null && line.runId && line.runId !== activeRunId && !runs.has(line.runId)) {
+          runs.set(line.runId, { runId: line.runId, startedAt: replayCheckpointAt, finishedAt: replayCheckpointAt, outcome: null });
+        }
         // No row of its own (G35, owner 2026-12-01): an item type this build does not know is skipped, as v1's decoder
         // skips unknown members (ForwardCompatibleUnionArray, orchestrationV2.ts:1698 @916b5ccc1b2); a screen cell has
         // no v1 member and shows on its goat_screen_run call (GOAT 1 drew no row for it).

@@ -1,122 +1,86 @@
-// Seam (lane F, wp7 / Wave 2C): replaces v1 apps/web/src/components/chat/ChangedFilesTree.tsx @916b5cc.
-// Renders the turn's changed files card under assistant replies with per-file diff stats and click-to-open
-// right-panel Diff surface navigation via onOpenTurnDiff.
-// Listed in docs/PROVENANCE.md (v1 bridge table).
-import type { OrchestrationV2CheckpointFileTotals, RunId } from "@goat/contracts";
-import { memo, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { type RunId } from "@goat/contracts";
+import { type MouseEvent, type ReactNode, memo, useLayoutEffect, useRef, useState } from "react";
+import { type TurnDiffFileChange, type TurnDiffTotals } from "../../../types";
+import { buildTurnDiffTree, type TurnDiffTreeNode } from "./turnDiffTree";
 import {
   ChevronRightIcon,
+  FileDiffIcon,
   ChevronsDownUpIcon,
   ChevronsUpDownIcon,
-  FileDiffIcon,
   FolderClosedIcon,
   FolderOpenIcon,
 } from "../../../components/solar";
+import { cn } from "~/lib/utils";
+import { DiffStatLabel, hasNonZeroStat } from "../../../components/chat/DiffStatLabel";
+import { PierreEntryIcon } from "../../../components/chat/PierreEntryIcon";
 import { Button } from "../../../components/ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
-import { DiffStatLabel, hasNonZeroStat } from "../../../components/chat/DiffStatLabel";
-import type { TurnDiffFileChange } from "../../../types.ts";
+import { MiddleTruncate } from "../../../components/ui/middle-truncate";
+import { observeResize } from "~/lib/observeResize";
+
+const EMPTY_DIRECTORY_OVERRIDES: Record<string, boolean> = {};
+const VIRTUALIZE_AFTER_ROWS = 250;
+const ROW_OVERSCAN = 8;
+
+interface ChangedFileRow {
+  node: TurnDiffTreeNode;
+  depth: number;
+}
 
 export type ChangedFileContextMenuHandler = (filePath: string, event: MouseEvent) => void;
 
-interface FolderGroup {
-  readonly dir: string;
-  readonly files: ReadonlyArray<TurnDiffFileChange>;
-}
-
-function groupFilesByDirectory(files: ReadonlyArray<TurnDiffFileChange>): ReadonlyArray<FolderGroup> {
-  const byDir = new Map<string, TurnDiffFileChange[]>();
-  for (const file of files) {
-    const normalized = file.path.replaceAll("\\", "/");
-    const lastSlash = normalized.lastIndexOf("/");
-    const dir = lastSlash >= 0 ? normalized.slice(0, lastSlash) : "";
-    let list = byDir.get(dir);
-    if (!list) {
-      list = [];
-      byDir.set(dir, list);
-    }
-    list.push(file);
-  }
-  return [...byDir.entries()]
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-    .map(([dir, groupFiles]) => ({
-      dir,
-      files: groupFiles.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)),
-    }));
-}
-
 export const ChangedFilesCard = memo(function ChangedFilesCard(props: {
-  readonly runId: RunId;
-  readonly files: ReadonlyArray<TurnDiffFileChange>;
-  readonly totals: OrchestrationV2CheckpointFileTotals;
-  readonly allDirectoriesExpanded: boolean;
-  readonly resolvedTheme: "light" | "dark";
-  readonly onToggleAllDirectories: () => void;
-  readonly onOpenTurnDiff: (runId: RunId, filePath?: string) => void;
-  readonly onFileContextMenu?: ChangedFileContextMenuHandler | undefined;
+  runId: RunId;
+  /** May be a prefix of the changed files; `totals` covers all of them. */
+  files: ReadonlyArray<TurnDiffFileChange>;
+  totals: TurnDiffTotals;
+  allDirectoriesExpanded: boolean;
+  resolvedTheme: "light" | "dark";
+  onToggleAllDirectories: () => void;
+  onOpenTurnDiff: (runId: RunId, filePath?: string) => void;
+  onFileContextMenu?: ChangedFileContextMenuHandler | undefined;
 }) {
   const {
     runId,
     files,
     totals,
     allDirectoriesExpanded,
+    resolvedTheme,
     onToggleAllDirectories,
     onOpenTurnDiff,
     onFileContextMenu,
   } = props;
-  const [dirOverrides, setDirOverrides] = useState<Record<string, boolean>>({});
-  const groups = useMemo(() => groupFilesByDirectory(files), [files]);
-  const [allOpenOverride, setAllOpenOverride] = useState<boolean | null>(() =>
-    allDirectoriesExpanded ? null : groups.length <= 3 ? true : null,
-  );
-  const prevAllExpandedRef = useRef(allDirectoriesExpanded);
-  const clickingToggleRef = useRef(false);
-  useEffect(() => {
-    if (prevAllExpandedRef.current === allDirectoriesExpanded) return;
-    prevAllExpandedRef.current = allDirectoriesExpanded;
-    if (clickingToggleRef.current) {
-      clickingToggleRef.current = false;
-      return;
-    }
-    setAllOpenOverride(null);
-  }, [allDirectoriesExpanded]);
-  const effectiveAllExpanded = allOpenOverride ?? allDirectoriesExpanded;
-  const hasDirectories = groups.some((g) => g.dir.length > 0);
-  const hiddenFileCount = Math.max(0, totals.count - files.length);
-
-  if (files.length === 0) return null;
-
-  const isDirOpen = (dir: string) => {
-    if (dir === "") return true;
-    const override = dirOverrides[dir];
-    return override !== undefined ? override : effectiveAllExpanded;
-  };
+  const [expanded, setExpanded] = useState(false);
+  const previewFiles = files.slice(0, 200);
+  const hiddenFileCount = Math.max(0, totals.count - previewFiles.length);
+  const hasDirectories = files.some((file) => /[/\\]/.test(file.path));
 
   return (
     <div
-      className="@container/changed-files mt-3 rounded-lg border border-border/60 bg-secondary/70"
+      className="@container/changed-files mt-4 rounded-lg bg-secondary dark:bg-input/20"
       data-changed-files-card={runId}
       data-changed-files-state="tree"
     >
       <div
         data-changed-files-header=""
-        className="flex items-center justify-between gap-2 rounded-t-lg px-3 py-2"
+        className="sticky top-2 z-10 flex items-center justify-between gap-2 rounded-t-lg bg-secondary px-3 py-2 dark:bg-background dark:bg-linear-to-b dark:from-input/20 dark:to-input/20"
       >
-        <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs font-medium text-foreground">
+        <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)} className="flex min-w-0 items-center gap-x-3 text-left text-xs font-medium text-foreground">
+          <ChevronRightIcon className={cn("size-3 shrink-0", expanded && "rotate-90")} aria-hidden="true" />
           <span>
             {totals.count.toLocaleString()} changed file{totals.count === 1 ? "" : "s"}
           </span>
-          {hasNonZeroStat(totals) ? (
+          {totals.additions !== undefined && totals.deletions !== undefined && hasNonZeroStat({ additions: totals.additions, deletions: totals.deletions }) && (
             <DiffStatLabel
               additions={totals.additions}
               deletions={totals.deletions}
               layout="inline"
               className="text-xs leading-4"
             />
-          ) : null}
-        </div>
+          )}
+        </button>
         <div className="flex shrink-0 items-center gap-1">
-          {hasDirectories ? (
+          {expanded && hasDirectories && (
             <Tooltip>
               <TooltipTrigger
                 render={
@@ -124,29 +88,25 @@ export const ChangedFilesCard = memo(function ChangedFilesCard(props: {
                     type="button"
                     size="icon-xs"
                     variant="ghost-muted"
-                    aria-label={effectiveAllExpanded ? "Collapse all folders" : "Expand all folders"}
+                    aria-label={
+                      allDirectoriesExpanded ? "Collapse all folders" : "Expand all folders"
+                    }
                     data-scroll-anchor-ignore
-                    onClick={() => {
-                      const next = !effectiveAllExpanded;
-                      setDirOverrides({});
-                      setAllOpenOverride(next);
-                      clickingToggleRef.current = true;
-                      onToggleAllDirectories();
-                    }}
+                    onClick={onToggleAllDirectories}
                   />
                 }
               >
-                {effectiveAllExpanded ? (
+                {allDirectoriesExpanded ? (
                   <ChevronsDownUpIcon className="size-3" />
                 ) : (
                   <ChevronsUpDownIcon className="size-3" />
                 )}
               </TooltipTrigger>
               <TooltipPopup side="top">
-                {effectiveAllExpanded ? "Collapse all folders" : "Expand all folders"}
+                {allDirectoriesExpanded ? "Collapse all folders" : "Expand all folders"}
               </TooltipPopup>
             </Tooltip>
-          ) : null}
+          )}
           <Tooltip>
             <TooltipTrigger
               render={
@@ -161,75 +121,22 @@ export const ChangedFilesCard = memo(function ChangedFilesCard(props: {
               }
             >
               <FileDiffIcon className="size-3" />
-              <span className="hidden @[20rem]/changed-files:inline">Open diff</span>
+              <span className="hidden @[24rem]/changed-files:inline">Open diff</span>
             </TooltipTrigger>
             <TooltipPopup side="top">Open the full diff</TooltipPopup>
           </Tooltip>
         </div>
       </div>
-      <div className="flex flex-col gap-0.5 px-1.5 pb-1.5">
-        {groups.map((group) => {
-          const open = isDirOpen(group.dir);
-          return (
-            <div key={group.dir || "."} className="flex flex-col">
-              {group.dir ? (
-                <button
-                  type="button"
-                  className="flex min-w-0 items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-xs text-muted-foreground hover:bg-accent/50 hover:text-foreground"
-                  aria-expanded={open}
-                  onClick={() =>
-                    setDirOverrides((prev) => ({
-                      ...prev,
-                      [group.dir]: !open,
-                    }))
-                  }
-                >
-                  <ChevronRightIcon
-                    className={`size-3 shrink-0 transition-transform ${open ? "rotate-90" : ""}`}
-                    aria-hidden="true"
-                  />
-                  {open ? (
-                    <FolderOpenIcon className="size-3.5 shrink-0" aria-hidden="true" />
-                  ) : (
-                    <FolderClosedIcon className="size-3.5 shrink-0" aria-hidden="true" />
-                  )}
-                  <span className="min-w-0 truncate font-mono">{group.dir}</span>
-                </button>
-              ) : null}
-              {open
-                ? group.files.map((file) => {
-                    const normalized = file.path.replaceAll("\\", "/");
-                    const basename = normalized.split("/").at(-1) ?? normalized;
-                    return (
-                      <button
-                        key={file.path}
-                        type="button"
-                        data-changed-file-row={file.path}
-                        className={`flex min-w-0 items-center justify-between gap-2 rounded-md py-1 pr-2 text-left text-xs text-foreground/90 hover:bg-accent/60 ${
-                          group.dir ? "pl-7" : "pl-2"
-                        }`}
-                        title={file.path}
-                        onClick={() => onOpenTurnDiff(runId, file.path)}
-                        onContextMenu={(event) => onFileContextMenu?.(file.path, event)}
-                      >
-                        <span className="min-w-0 truncate font-mono">{basename}</span>
-                        {hasNonZeroStat(file) ? (
-                          <DiffStatLabel
-                            additions={file.additions}
-                            deletions={file.deletions}
-                            layout="inline"
-                            className="shrink-0 text-xs leading-4"
-                          />
-                        ) : null}
-                      </button>
-                    );
-                  })
-                : null}
-            </div>
-          );
-        })}
-      </div>
-      {hiddenFileCount > 0 ? (
+      {expanded ? <div className="max-h-72 overflow-y-auto"><ChangedFilesTree
+        key={`${runId}:${allDirectoriesExpanded}`}
+        runId={runId}
+        files={previewFiles}
+        allDirectoriesExpanded={allDirectoriesExpanded}
+        resolvedTheme={resolvedTheme}
+        onOpenTurnDiff={onOpenTurnDiff}
+        onFileContextMenu={onFileContextMenu}
+      /></div> : null}
+      {expanded && hiddenFileCount > 0 && (
         <div className="px-3 pb-2">
           <Button
             type="button"
@@ -237,10 +144,279 @@ export const ChangedFilesCard = memo(function ChangedFilesCard(props: {
             variant="ghost-muted"
             onClick={() => onOpenTurnDiff(runId, files[0]?.path)}
           >
-            {hiddenFileCount.toLocaleString()} more file{hiddenFileCount === 1 ? "" : "s"} in the full diff
+            {hiddenFileCount.toLocaleString()} more file{hiddenFileCount === 1 ? "" : "s"} in the
+            full diff
           </Button>
         </div>
-      ) : null}
+      )}
     </div>
   );
 });
+
+const ChangedFilesTree = memo(function ChangedFilesTree(props: {
+  runId: RunId;
+  files: ReadonlyArray<TurnDiffFileChange>;
+  allDirectoriesExpanded: boolean;
+  resolvedTheme: "light" | "dark";
+  onOpenTurnDiff: (runId: RunId, filePath?: string) => void;
+  onFileContextMenu?: ChangedFileContextMenuHandler | undefined;
+}) {
+  const { files, allDirectoriesExpanded, onOpenTurnDiff, resolvedTheme, runId, onFileContextMenu } =
+    props;
+  // Place state before tree derivation to preserve its compiler cache.
+  const [directoryExpansionState, setDirectoryExpansionState] = useState<{
+    key: string | null;
+    overrides: Record<string, boolean>;
+  }>({ key: null, overrides: {} });
+  const treeNodes = buildTurnDiffTree(files);
+  const directoryPathsKey = collectDirectoryPaths(treeNodes).join("\u0000");
+  const hasDirectoryNodes = directoryPathsKey.length > 0;
+  const expansionStateKey = `${allDirectoriesExpanded ? "expanded" : "collapsed"}\u0000${directoryPathsKey}`;
+  const expandedDirectories =
+    directoryExpansionState.key === expansionStateKey
+      ? directoryExpansionState.overrides
+      : EMPTY_DIRECTORY_OVERRIDES;
+
+  const toggleDirectory = (pathValue: string) => {
+    setDirectoryExpansionState((current) => {
+      const nextOverrides = current.key === expansionStateKey ? current.overrides : {};
+      return {
+        key: expansionStateKey,
+        overrides: {
+          ...nextOverrides,
+          [pathValue]: !(nextOverrides[pathValue] ?? allDirectoriesExpanded),
+        },
+      };
+    });
+  };
+
+  const rows = collectExpandedRows(treeNodes, expandedDirectories, allDirectoriesExpanded);
+  const virtualized = rows.length > VIRTUALIZE_AFTER_ROWS;
+
+  const renderRow = ({ node, depth }: ChangedFileRow) => {
+    const leftPadding = 8 + depth * 14;
+    if (node.kind === "directory") {
+      const isExpanded = expandedDirectories[node.path] ?? allDirectoriesExpanded;
+      return (
+        <button
+          key={`dir:${node.path}`}
+          type="button"
+          data-scroll-anchor-ignore
+          aria-expanded={isExpanded}
+          className="group flex h-7 w-full cursor-pointer items-center gap-2 rounded-md py-1.5 pr-2 text-left transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background"
+          style={{ paddingLeft: `${leftPadding}px` }}
+          onClick={() => toggleDirectory(node.path)}
+        >
+          <ChevronRightIcon
+            aria-hidden="true"
+            className={cn(
+              "size-3.5 shrink-0 text-muted-foreground/70 transition-transform group-hover:text-foreground/80",
+              isExpanded && "rotate-90",
+            )}
+          />
+          {isExpanded ? (
+            <FolderOpenIcon className="size-3.5 shrink-0 text-muted-foreground/75" />
+          ) : (
+            <FolderClosedIcon className="size-3.5 shrink-0 text-muted-foreground/75" />
+          )}
+          <span className="truncate font-mono text-2xs text-muted-foreground/90 group-hover:text-foreground/90">
+            {node.name}
+          </span>
+          {node.stat && hasNonZeroStat(node.stat) && (
+            <span className="ml-auto shrink-0 font-mono text-3xs tabular-nums">
+              <DiffStatLabel additions={node.stat.additions} deletions={node.stat.deletions} />
+            </span>
+          )}
+        </button>
+      );
+    }
+
+    return (
+      <button
+        key={`file:${node.path}`}
+        data-changed-file-row={node.path}
+        type="button"
+        className="group flex h-7 w-full cursor-pointer items-center gap-2 rounded-md py-1.5 pr-2 text-left transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background"
+        style={{ paddingLeft: `${leftPadding}px` }}
+        onClick={() => onOpenTurnDiff(runId, node.path)}
+        onContextMenu={
+          onFileContextMenu
+            ? (event) => {
+                event.preventDefault();
+                onFileContextMenu(node.path, event);
+              }
+            : undefined
+        }
+      >
+        {hasDirectoryNodes || depth > 0 ? (
+          <span aria-hidden="true" className="size-3.5 shrink-0" />
+        ) : null}
+        <PierreEntryIcon
+          pathValue={node.path}
+          kind="file"
+          theme={resolvedTheme}
+          className="size-3.5 text-muted-foreground/70"
+        />
+        <span className="flex min-w-0 font-mono text-xs text-foreground/85 group-hover:text-foreground">
+          <MiddleTruncate value={node.name} />
+        </span>
+        {node.stat && (
+          <span className="ml-auto shrink-0 font-mono text-3xs tabular-nums">
+            <DiffStatLabel additions={node.stat.additions} deletions={node.stat.deletions} />
+          </span>
+        )}
+      </button>
+    );
+  };
+
+  return <ChangedFilesRows rows={rows} renderRow={renderRow} virtualized={virtualized} />;
+});
+
+function ChangedFilesRows({
+  rows,
+  renderRow,
+  virtualized,
+}: {
+  rows: ReadonlyArray<ChangedFileRow>;
+  renderRow: (row: ChangedFileRow) => ReactNode;
+  virtualized: boolean;
+}) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const rowSizeRef = useRef<HTMLDivElement>(null);
+  const [range, setRange] = useState({ start: 0, end: 40, rowHeight: 28 });
+  const [focusedPath, setFocusedPath] = useState<string | null>(null);
+
+  useLayoutEffect(() => {
+    const container = containerRef.current;
+    const rowSize = rowSizeRef.current;
+    if (!virtualized || !container || !rowSize) return;
+
+    // The card is inside a virtualized timeline item, so its own scrollTop is always zero.
+    // Observe its ancestors too: streaming text and timeline layout can move the card.
+    const ancestors: HTMLElement[] = [container, rowSize];
+    let scrollElement: HTMLElement | null = null;
+    for (let parent = container.parentElement; parent; parent = parent.parentElement) {
+      ancestors.push(parent);
+      if (/auto|scroll/.test(getComputedStyle(parent).overflowY)) {
+        scrollElement = parent;
+        break;
+      }
+    }
+
+    const measure = () => {
+      const rowHeight = rowSize.getBoundingClientRect().height;
+      if (rowHeight <= 0) return;
+      const listTop = container.getBoundingClientRect().top;
+      const viewportTop = scrollElement
+        ? scrollElement.getBoundingClientRect().top + scrollElement.clientTop
+        : 0;
+      const viewportHeight = scrollElement?.clientHeight ?? document.documentElement.clientHeight;
+      const start = Math.max(
+        0,
+        Math.min(rows.length, Math.floor((viewportTop - listTop) / rowHeight) - ROW_OVERSCAN),
+      );
+      const end = Math.max(
+        start,
+        Math.min(
+          rows.length,
+          Math.ceil((viewportTop + viewportHeight - listTop) / rowHeight) + ROW_OVERSCAN,
+        ),
+      );
+      setRange((current) =>
+        current.start === start && current.end === end && current.rowHeight === rowHeight
+          ? current
+          : { start, end, rowHeight },
+      );
+    };
+    measure();
+    const scrollTarget = scrollElement ?? globalThis.window;
+    let frame = 0;
+    const onScroll = () => {
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        measure();
+      });
+    };
+    scrollTarget.addEventListener("scroll", onScroll, { passive: true });
+    globalThis.window.addEventListener("resize", onScroll);
+    const stopObserving = observeResize(ancestors, measure);
+    return () => {
+      scrollTarget.removeEventListener("scroll", onScroll);
+      globalThis.window.removeEventListener("resize", onScroll);
+      if (frame) cancelAnimationFrame(frame);
+      stopObserving();
+    };
+  }, [virtualized, rows.length]);
+
+  const focusedIndex =
+    focusedPath === null ? -1 : rows.findIndex((row) => row.node.path === focusedPath);
+  const start = virtualized ? range.start : 0;
+  const end = virtualized ? Math.min(rows.length, range.end) : rows.length;
+  const indices = Array.from({ length: Math.max(0, end - start) }, (_, index) => start + index);
+  // Keep keyboard focus on its row when mouse scrolling moves it outside the render window.
+  if (focusedIndex >= 0 && focusedIndex < start) indices.unshift(focusedIndex);
+  if (focusedIndex >= end) indices.push(focusedIndex);
+  return (
+    <div className="p-2">
+      <div
+        ref={containerRef}
+        className="relative"
+        style={virtualized ? { height: rows.length * range.rowHeight } : undefined}
+        onFocusCapture={(event) => {
+          const row = event.target.closest<HTMLElement>("[data-changed-file-row]");
+          setFocusedPath(row?.dataset.changedFileRow ?? null);
+        }}
+        onBlurCapture={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget)) setFocusedPath(null);
+        }}
+      >
+        {virtualized && (
+          <div
+            ref={rowSizeRef}
+            aria-hidden="true"
+            className="pointer-events-none invisible absolute h-7"
+          />
+        )}
+        {indices.map((index) => {
+          const row = rows[index]!;
+          return (
+            <div
+              key={`${row.node.kind}:${row.node.path}`}
+              className={virtualized ? "absolute inset-x-0" : undefined}
+              style={virtualized ? { top: index * range.rowHeight } : undefined}
+            >
+              {renderRow(row)}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function collectExpandedRows(
+  nodes: ReadonlyArray<TurnDiffTreeNode>,
+  overrides: Readonly<Record<string, boolean>>,
+  allDirectoriesExpanded: boolean,
+  depth = 0,
+  rows: ChangedFileRow[] = [],
+): ChangedFileRow[] {
+  for (const node of nodes) {
+    rows.push({ node, depth });
+    if (node.kind === "directory" && (overrides[node.path] ?? allDirectoriesExpanded)) {
+      collectExpandedRows(node.children, overrides, allDirectoriesExpanded, depth + 1, rows);
+    }
+  }
+  return rows;
+}
+
+function collectDirectoryPaths(nodes: ReadonlyArray<TurnDiffTreeNode>): string[] {
+  const paths: string[] = [];
+  for (const node of nodes) {
+    if (node.kind !== "directory") continue;
+    paths.push(node.path);
+    paths.push(...collectDirectoryPaths(node.children));
+  }
+  return paths;
+}
