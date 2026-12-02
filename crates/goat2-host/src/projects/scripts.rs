@@ -538,6 +538,7 @@ impl ProjectScripts {
             let temp_dir = crate::sandbox::SandboxTempDir::create()
                 .map_err(|err| std::io::Error::new(std::io::ErrorKind::PermissionDenied, err))?;
             sandbox_cfg.sandbox_temp_dir = Some(temp_dir.path().to_path_buf());
+            sandbox_cfg.trusted_repo_root = Some(project_root.to_path_buf());
             let policy = crate::sandbox::build_workspace_policy(
                 &wt_path,
                 &[project_root.to_path_buf()],

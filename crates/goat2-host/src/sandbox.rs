@@ -142,6 +142,9 @@ pub struct HostSandboxConfig {
     pub extra_write_paths: Vec<PathBuf>,
     pub extra_env_allow_keys: Vec<String>,
     pub sandbox_temp_dir: Option<PathBuf>,
+    /// Host-owned repository root (e.g. `project_root`) used to pin linked worktree `commondir`
+    /// verification to `<trusted_repo_root>/.git`.
+    pub trusted_repo_root: Option<PathBuf>,
     pub launcher_bin: Option<PathBuf>,
 }
 
@@ -158,6 +161,7 @@ impl Default for HostSandboxConfig {
             extra_write_paths: Vec::new(),
             extra_env_allow_keys: Vec::new(),
             sandbox_temp_dir: None,
+            trusted_repo_root: None,
             launcher_bin: None,
         }
     }
@@ -259,17 +263,24 @@ pub struct VerifiedWorktreeGitDirs {
 }
 
 /// If `workspace_root/.git` is a regular gitfile (`gitdir: <path>`), verify mutual ownership
-/// before trusting the target:
+/// and non-writable ancestry before trusting the target:
 ///
 /// 1. `<gitdir>` MUST exist as a real directory with the `<common>/worktrees/<name>` layout.
-/// 2. `<gitdir>/gitdir` MUST exist as a regular non-symlink file whose canonical path points back
-///    to `<workspace_root>/.git` (preventing a sandboxed script from rewriting `.git` to escalate
-///    write access to `$HOME` or another arbitrary directory on a subsequent run).
-/// 3. `<gitdir>/commondir` MUST exist as a regular non-symlink file whose canonical target equals
+/// 2. Neither `<gitdir>` nor `<common>` may reside inside `workspace_root` or any other writable
+///    path in `disallowed_write_roots` (preventing a concurrent sandboxed script from planting
+///    `ws/evil/worktrees/a` and `RENAME_EXCHANGE`-swapping it with a symlink before launcher exec).
+/// 3. When `trusted_repo_root` is provided (e.g. host's `project_root`), `<common>` MUST equal
+///    the canonical `<trusted_repo_root>/.git` directory.
+/// 4. `<gitdir>/gitdir` MUST exist as a regular non-symlink file whose canonical path points back
+///    to `<workspace_root>/.git`.
+/// 5. `<gitdir>/commondir` MUST exist as a regular non-symlink file whose canonical target equals
 ///    `<common>`.
-pub fn resolve_verified_worktree_git_dirs(
+pub fn resolve_verified_worktree_git_dirs_for(
     workspace_root: &Path,
+    trusted_repo_root: Option<&Path>,
+    disallowed_write_roots: &[PathBuf],
 ) -> Option<VerifiedWorktreeGitDirs> {
+    let canonical_workspace = std::fs::canonicalize(workspace_root).ok()?;
     let dot_git = workspace_root.join(".git");
     let contents = read_small_regular_file(&dot_git)?;
     let canonical_dot_git = std::fs::canonicalize(&dot_git).ok()?;
@@ -287,6 +298,31 @@ pub fn resolve_verified_worktree_git_dirs(
     let common_from_layout = worktrees_parent.parent()?.to_path_buf();
     if common_from_layout == Path::new("/") {
         return None;
+    }
+
+    // Never trust a gitdir or commondir located inside the workspace or any other writable path:
+    // a concurrent sandboxed process could race-swap it with a symlink between host policy build
+    // and launcher exec.
+    if worktree_git_dir.starts_with(&canonical_workspace)
+        || common_from_layout.starts_with(&canonical_workspace)
+    {
+        return None;
+    }
+    for root in disallowed_write_roots {
+        let canon_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.clone());
+        if worktree_git_dir.starts_with(&canon_root) || common_from_layout.starts_with(&canon_root)
+        {
+            return None;
+        }
+    }
+
+    // When the host knows the owning repository root, strictly pin `commondir` to
+    // `<trusted_repo_root>/.git`.
+    if let Some(repo_root) = trusted_repo_root {
+        let expected_common = std::fs::canonicalize(repo_root.join(".git")).ok()?;
+        if !expected_common.is_dir() || common_from_layout != expected_common {
+            return None;
+        }
     }
 
     // Mutual back-pointer check: `<gitdir>/gitdir` must point back to `<workspace_root>/.git`.
@@ -320,6 +356,13 @@ pub fn resolve_verified_worktree_git_dirs(
         worktree_git_dir,
         common_git_dir,
     })
+}
+
+/// Convenience wrapper verifying worktree git metadata without an explicit `trusted_repo_root`.
+pub fn resolve_verified_worktree_git_dirs(
+    workspace_root: &Path,
+) -> Option<VerifiedWorktreeGitDirs> {
+    resolve_verified_worktree_git_dirs_for(workspace_root, None, &[])
 }
 
 /// If `workspace_root/.git` is a verified git worktree gitfile, return its isolated per-worktree
@@ -359,16 +402,6 @@ pub fn build_workspace_policy(
     }
 
     let mut write_paths = vec![workspace_root.to_path_buf()];
-    if let Some(git_dirs) = resolve_verified_worktree_git_dirs(workspace_root) {
-        if !write_paths.contains(&git_dirs.worktree_git_dir) {
-            write_paths.push(git_dirs.worktree_git_dir);
-        }
-        // Keep shared main repo `.git` read-only so sandboxed scripts cannot tamper with
-        // `.git/hooks` or `.git/config` executed by host-side git.
-        if !read_paths.contains(&git_dirs.common_git_dir) {
-            read_paths.push(git_dirs.common_git_dir);
-        }
-    }
     for path in extra_write_paths.iter().chain(&config.extra_write_paths) {
         if !write_paths.contains(path) {
             write_paths.push(path.clone());
@@ -384,6 +417,23 @@ pub fn build_workspace_policy(
         env_set.insert("TMPDIR".to_owned(), temp_str.clone());
         env_set.insert("TEMP".to_owned(), temp_str.clone());
         env_set.insert("TMP".to_owned(), temp_str);
+    }
+
+    // Verify worktree gitdir AFTER collecting all writable roots so any gitdir/commondir nested
+    // under the workspace, temp dir, or another write path is rejected fail-closed.
+    if let Some(git_dirs) = resolve_verified_worktree_git_dirs_for(
+        workspace_root,
+        config.trusted_repo_root.as_deref(),
+        &write_paths,
+    ) {
+        if !write_paths.contains(&git_dirs.worktree_git_dir) {
+            write_paths.push(git_dirs.worktree_git_dir);
+        }
+        // Keep shared main repo `.git` read-only so sandboxed scripts cannot tamper with
+        // `.git/hooks` or `.git/config` executed by host-side git.
+        if !read_paths.contains(&git_dirs.common_git_dir) {
+            read_paths.push(git_dirs.common_git_dir);
+        }
     }
 
     let mut allow_keys: Vec<String> = DEFAULT_SANDBOX_ENV_ALLOW_KEYS
@@ -1048,6 +1098,84 @@ mod tests {
         )
         .unwrap();
         assert_eq!(resolve_worktree_git_dir(&workspace), None);
+
+        // Attack 4 (TOCTOU race): sandboxed script plants `ws/evil/worktrees/a` INSIDE its own
+        // writable workspace with a valid back-pointer & commondir, intending to RENAME_EXCHANGE
+        // it with a symlink to `$HOME` before launcher exec. Must be rejected!
+        let in_ws_common = workspace.join("evil");
+        let in_ws_wt = in_ws_common.join("worktrees/a");
+        std::fs::create_dir_all(&in_ws_wt).unwrap();
+        let ws_dot_git = workspace.join(".git");
+        std::fs::write(&ws_dot_git, format!("gitdir: {}\n", in_ws_wt.display())).unwrap();
+        std::fs::write(
+            in_ws_wt.join("gitdir"),
+            format!("{}\n", ws_dot_git.display()),
+        )
+        .unwrap();
+        std::fs::write(in_ws_wt.join("commondir"), "../..\n").unwrap();
+        assert_eq!(
+            resolve_worktree_git_dir(&workspace),
+            None,
+            "gitdir planted inside workspace_root must be rejected to prevent symlink-swap TOCTOU"
+        );
+        let policy = build_workspace_policy(&workspace, &[], &[], &cfg).unwrap();
+        let canon_in_ws_wt = std::fs::canonicalize(&in_ws_wt).unwrap();
+        assert!(!policy.write_paths.contains(&canon_in_ws_wt));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn trusted_repo_root_pins_worktree_commondir_to_project_git() {
+        let dir = tempfile::tempdir().unwrap();
+        let real_repo = dir.path().join("real-repo");
+        let real_git = real_repo.join(".git");
+        let real_wt_git = real_git.join("worktrees/wt1");
+        let other_repo = dir.path().join("other-repo");
+        let other_git = other_repo.join(".git");
+        let other_wt_git = other_git.join("worktrees/wt1");
+        let workspace = dir.path().join("wt1");
+        std::fs::create_dir_all(&real_wt_git).unwrap();
+        std::fs::create_dir_all(&other_wt_git).unwrap();
+        std::fs::create_dir_all(&workspace).unwrap();
+
+        let ws_dot_git = workspace.join(".git");
+
+        // Pointing at `other-repo/.git/worktrees/wt1` is rejected when pinned to `real-repo`.
+        std::fs::write(&ws_dot_git, format!("gitdir: {}\n", other_wt_git.display())).unwrap();
+        std::fs::write(
+            other_wt_git.join("gitdir"),
+            format!("{}\n", ws_dot_git.display()),
+        )
+        .unwrap();
+        std::fs::write(other_wt_git.join("commondir"), "../..\n").unwrap();
+
+        let cfg = HostSandboxConfig {
+            mode: SandboxExecutionMode::Enforce,
+            trusted_repo_root: Some(real_repo.clone()),
+            ..Default::default()
+        };
+        let policy_other = build_workspace_policy(&workspace, &[], &[], &cfg).unwrap();
+        let canon_other_wt = std::fs::canonicalize(&other_wt_git).unwrap();
+        let canon_other_git = std::fs::canonicalize(&other_git).unwrap();
+        assert!(!policy_other.write_paths.contains(&canon_other_wt));
+        assert!(!policy_other.read_paths.contains(&canon_other_git));
+
+        // Pointing at `real-repo/.git/worktrees/wt1` succeeds with isolated wt gitdir writable
+        // and `real-repo/.git` read-only.
+        std::fs::write(&ws_dot_git, format!("gitdir: {}\n", real_wt_git.display())).unwrap();
+        std::fs::write(
+            real_wt_git.join("gitdir"),
+            format!("{}\n", ws_dot_git.display()),
+        )
+        .unwrap();
+        std::fs::write(real_wt_git.join("commondir"), "../..\n").unwrap();
+
+        let policy_real = build_workspace_policy(&workspace, &[], &[], &cfg).unwrap();
+        let canon_real_wt = std::fs::canonicalize(&real_wt_git).unwrap();
+        let canon_real_git = std::fs::canonicalize(&real_git).unwrap();
+        assert!(policy_real.write_paths.contains(&canon_real_wt));
+        assert!(!policy_real.write_paths.contains(&canon_real_git));
+        assert!(policy_real.read_paths.contains(&canon_real_git));
     }
 
     #[cfg(unix)]
