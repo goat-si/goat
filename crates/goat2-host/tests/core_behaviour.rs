@@ -8673,6 +8673,160 @@ async fn a_continuation_start_on_an_engine_that_reports_turn_started_binds_at_on
     .await;
 }
 
+/// T7 (E-RACE / H2): when a log append fails while a start gate is open, `transition_to_fenced`
+/// refuses the in-flight start gate synchronously before `settle_fenced` completes, and a late
+/// `TurnStarted` cannot re-bind `active_run`.
+#[tokio::test]
+async fn fenced_thread_refuses_in_flight_start_gate_before_settle_completes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    let fake = FakeEngine::new(manual());
+    let (inner, _) = LaneAStore::open(&path).unwrap();
+    let fail = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let fail_type = Arc::new(std::sync::Mutex::new(None));
+    let store = FlakyStore {
+        inner,
+        fail: fail.clone(),
+        fail_type: fail_type.clone(),
+        folds: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+    };
+    let mut o = opts(&path, 2);
+    o.turn_started_hold = WAIT;
+    let host = Host::open(
+        o,
+        Arc::new(store),
+        Arc::new(fake.clone()),
+        StallRecorder::open(&path).unwrap(),
+    )
+    .unwrap();
+    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.start(&[]).await.unwrap();
+    let t = T {
+        host,
+        fake,
+        _dir: Some(dir),
+    };
+    let bot = main_bot(&t);
+    t.fake.hold_turn_started(&bot, true);
+    t.fake.hold_turn_starts(&bot, true);
+    send(&t, &bot, "fence-gate", "work", InputMode::Followup).await;
+    eventually("start_turn in flight with open start gate", || {
+        t.fake.turn_starts_in_flight(&bot) == 1
+            && matches!(t.host.start_gate_probe(&bot), Some((GateState::Waiting, _)))
+    })
+    .await;
+
+    let grant = t.host.grant(&latest_token(&t, &bot)).unwrap();
+    let host = t.host.clone();
+    let grant_for_call = grant.clone();
+    let call = tokio::spawn(async move { host.caller(&grant_for_call).await });
+    held_at_gate(&t, &bot).await;
+    assert!(!call.is_finished(), "call waits at start gate");
+
+    // Block `settle_fenced`'s `stop_session` inside `shutdown().await` so `settle_fenced` cannot
+    // complete and cannot clear the gate itself. Inject a failure on `run.accepted` so `begin_run`
+    // trips the fence immediately when `start_turn` returns `Accepted`, while the gate is `Waiting`.
+    t.fake.hang_shutdown(&bot);
+    *fail_type.lock().unwrap() = Some("run.accepted");
+    let released = Instant::now();
+    t.fake.hold_turn_starts(&bot, false);
+
+    let refused = call.await.unwrap().unwrap_err();
+    assert_eq!(refused.reason, "no_active_run");
+    assert!(
+        released.elapsed() < Duration::from_millis(1500),
+        "start gate must be refused synchronously on fence, not after settle_fenced or turn_started_hold"
+    );
+    assert!(
+        t.host
+            .serve_card(t.host.store().card(&bot).unwrap())
+            .fenced
+            .is_some(),
+        "thread must be marked fenced"
+    );
+    assert_eq!(t.host.start_gate_probe(&bot), None);
+
+    // Even while `settle_fenced` is stuck in `shutdown()` and a late `TurnStarted` is released,
+    // a fenced thread must never bind `active_run`.
+    eventually("settle_fenced entered shutdown", || shut_down(&t, &bot)).await;
+    t.fake.hold_turn_started(&bot, false);
+    let after = t.host.caller(&grant).await.unwrap_err();
+    assert_eq!(
+        after.reason, "no_active_run",
+        "fenced thread must not bind caller while settle_fenced is blocked: {after:?}"
+    );
+}
+
+/// T8 (E-RACE): stopping a turn whose `TurnStarted` has not arrived refuses the open start gate
+/// synchronously before any `.await`, and a late `TurnStarted` cannot bind `active_run`.
+#[tokio::test]
+async fn late_turn_started_after_stop_refuses_start_gate_instead_of_binding() {
+    let t = setup_long_hold(manual()).await;
+    let bot = main_bot(&t);
+    t.fake.hold_turn_started(&bot, true);
+    t.fake.hold_interrupts(true);
+    send(&t, &bot, "stop-before-ts", "work", InputMode::Followup).await;
+    turn_recorded(&t, &bot).await;
+
+    let grant = t.host.grant(&latest_token(&t, &bot)).unwrap();
+    let host = t.host.clone();
+    let grant_for_call = grant.clone();
+    let call = tokio::spawn(async move { host.caller(&grant_for_call).await });
+    held_at_gate(&t, &bot).await;
+    assert!(!call.is_finished(), "call waits at start gate");
+
+    let stopped_at = Instant::now();
+    t.host
+        .command(ClientFrame::StopThread {
+            req_id: "r-stop-ts".into(),
+            client_request_id: "stop-ts-1".into(),
+            thread_id: bot.clone(),
+        })
+        .await
+        .unwrap();
+
+    // Waiting call must be refused immediately (not waiting 30s for turn_started_hold).
+    let refused = call.await.unwrap().unwrap_err();
+    assert_eq!(refused.reason, "no_active_run");
+    assert!(
+        stopped_at.elapsed() < Duration::from_millis(1500),
+        "Stop must refuse the open start gate synchronously"
+    );
+
+    // Now release the late TurnStarted while the turn is still in Stopping (interrupts held).
+    t.fake.hold_turn_started(&bot, false);
+    // Barrier: emit a late event on the same stream so we know the forwarder processed TurnStarted.
+    let turn = t.fake.active_turn(&bot).expect("turn still stopping");
+    assert!(t.fake.emit(
+        &bot,
+        goat2_host::engine::EngineEvent::ItemCompleted {
+            turn_id: turn.clone(),
+            item: Box::new(goat2_host::engine::fake::assistant_item(
+                &bot,
+                &"stop-ts-barrier".into(),
+                &turn,
+                "after late TurnStarted",
+            )),
+            locator: None,
+        }
+    ));
+    eventually("late barrier item recorded", || {
+        item_run(&t, &bot, "stop-ts-barrier").is_some()
+    })
+    .await;
+
+    assert_eq!(t.host.start_gate_probe(&bot), None);
+    let after = t.host.caller(&grant).await.unwrap_err();
+    assert_eq!(
+        after.reason, "no_active_run",
+        "late TurnStarted after Stop must not bind active_run"
+    );
+
+    // Cleanly release interrupts and finish.
+    t.fake.release_interrupts(&bot);
+    eventually("stopped run finished", || !running(&t, &bot)).await;
+}
+
 /// Lane D parity P1: an engine approval carries its card with status Waiting; the host logs the
 /// card before request.opened, so the store must take it (lane A dfef1d9) or the thread is
 /// fenced and the turn can never finish.

@@ -2723,6 +2723,14 @@ impl Host {
             {
                 return;
             }
+            // E-RACE: if the thread was fenced or a Stop/interrupt already reached this run before
+            // the late TurnStarted arrived, refuse the gate instead of binding `active_run`.
+            if rt.fenced.is_some() || rt.stopping {
+                if let Some(gate) = rt.start_gate.take() {
+                    gate.state.send_if_modified(refuse);
+                }
+                return;
+            }
             if rt.active_run.as_ref() != Some(run_id) {
                 rt.report = None;
                 rt.notified.clear();
@@ -3741,11 +3749,49 @@ mod start_gate_tests {
             .await
             .unwrap();
         host.open_start_gate(&id, &run, 1, permit.slot());
+        let gate_rx = host
+            .runtime_of(&id)
+            .unwrap()
+            .start_gate
+            .unwrap()
+            .state
+            .subscribe();
         host.runtime_update(&id, |rt| rt.stopping = true);
         host.bind_start_gate(&id, 1, &run, "late-gate-turn");
         let runtime = host.runtime_of(&id).unwrap();
-        assert_eq!(runtime.active_run.as_ref(), Some(&run));
+        assert_eq!(
+            runtime.active_run, None,
+            "E-RACE: late TurnStarted on a stopping run must refuse instead of binding active_run"
+        );
+        assert!(runtime.start_gate.is_none());
+        assert_eq!(*gate_rx.borrow(), GateState::Refused);
         assert!(runtime.stopping, "late TurnStarted cleared Stop");
+
+        // Same E-RACE invariant when the thread is fenced.
+        let fenced_id = ThreadId::new("fenced-gate-caller");
+        let fenced_run = RunId::new("fenced-gate-run");
+        host.open_start_gate(&fenced_id, &fenced_run, 1, permit.slot());
+        let fenced_rx = host
+            .runtime_of(&fenced_id)
+            .unwrap()
+            .start_gate
+            .unwrap()
+            .state
+            .subscribe();
+        host.runtime_update(&fenced_id, |rt| {
+            rt.fenced = Some(goat2_contracts::ThreadFence {
+                at: goat2_contracts::IsoDateTime(crate::util::now_rfc3339()),
+                reason: goat2_contracts::FenceReason::LogWriteFailed,
+            });
+        });
+        host.bind_start_gate(&fenced_id, 1, &fenced_run, "fenced-gate-turn");
+        let fenced_rt = host.runtime_of(&fenced_id).unwrap();
+        assert_eq!(
+            fenced_rt.active_run, None,
+            "E-RACE: late TurnStarted on a fenced thread must refuse instead of binding active_run"
+        );
+        assert!(fenced_rt.start_gate.is_none());
+        assert_eq!(*fenced_rx.borrow(), GateState::Refused);
     }
 }
 

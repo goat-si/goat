@@ -462,6 +462,12 @@ impl Actor {
                 (Some(run), Some(gate)) if gate.run_id == *run => {
                     (gate.current() == crate::core::GateState::Bound).then(|| run.clone())
                 }
+                (Some(run), _) if stopping => {
+                    // A stopping run whose start gate was refused (or never bound) must never
+                    // newly bind `active_run` (E-RACE); preserve an already-bound `active_run`
+                    // until `finish_run` clears it.
+                    (rt.active_run.as_ref() == Some(run)).then(|| run.clone())
+                }
                 (Some(run), _) => Some(run.clone()),
                 (None, _) => {
                     if let Some(gate) = rt.start_gate.take() {

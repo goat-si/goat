@@ -1017,7 +1017,11 @@ async fn handle_merge_back_inner(
         });
     }
     if matches!(frame, Command::MergeBack { .. }) {
-        let guard = host.inner.command_lock.lock().await;
+        // Merge-back never takes `command_lock` (matching `refresh_command`): MCP cross-thread
+        // `thread_merge_back` holds the caller's run fence across this call, while WS commands
+        // targeting the caller thread hold `command_lock` while awaiting the caller's actor (which
+        // waits on the same fence to finish its run). Admission and completion serialize under
+        // synchronous `REFRESH_ADMISSION -> dedupe -> in_flight` with no `.await` held.
         let (mut receiver, deduped) = {
             // Lock order: sessions (the shutdown fence) -> REFRESH_ADMISSION -> dedupe ->
             // in_flight. These are synchronous locks and none is held across an await.
@@ -1045,7 +1049,7 @@ async fn handle_merge_back_inner(
                             return;
                         }
                         let executed = merge_back(&owned_host, frame, caller_run).await;
-                        let _guard = owned_host.inner.command_lock.lock().await;
+                        let _admit = REFRESH_ADMISSION.lock().unwrap_or_else(|e| e.into_inner());
                         // The durable receipt, including its expiry and uncertain states, is the
                         // authority for every completed retry. Keep only the key for conflicts.
                         let preserve = owned_host
@@ -1074,7 +1078,6 @@ async fn handle_merge_back_inner(
                 }
             }
         };
-        drop(guard);
         let reply = match receiver.wait_for(Option::is_some).await {
             Ok(reply) => reply.clone().expect("checked"),
             Err(_) => Err(command_error(
@@ -6757,20 +6760,26 @@ mod dedupe_tests {
                 .expect("Stop reply")
                 .unwrap()
                 .unwrap();
-            assert!(host.runtime_of(&caller_id).unwrap().stopping);
+            let rt = host.runtime_of(&caller_id).unwrap();
+            assert!(rt.stopping);
+            // E-RACE: Stop refuses the open start gate synchronously; a late TurnStarted must not
+            // bind `active_run`, so `host.caller(&grant)` refuses immediately with `no_active_run`.
+            assert_eq!(host.start_gate_probe(&caller_id), None);
+            assert_eq!(rt.active_run, None);
             fake.hold_turn_started(&caller_id, false);
-            tokio::time::timeout(std::time::Duration::from_secs(10), async {
-                while !matches!(
-                    host.start_gate_probe(&caller_id),
-                    Some((crate::core::GateState::Bound, _))
-                ) {
-                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-                }
-            })
-            .await
-            .expect("late TurnStarted bound");
+            let refused_caller = host.caller(&grant).await.unwrap_err();
+            assert_eq!(refused_caller.reason, "no_active_run");
             assert!(host.runtime_of(&caller_id).unwrap().stopping);
-            let caller = host.caller(&grant).await.unwrap();
+            assert_eq!(host.runtime_of(&caller_id).unwrap().active_run, None);
+            // Defense-in-depth: even if a stopping run already obtained a Caller before Stop,
+            // `thread_merge_back` refuses it with `no_active_run` and leaves no receipt/input.
+            let run_id = store.latest_run_started(&caller_id).unwrap().unwrap();
+            let caller = crate::api::Caller {
+                thread_id: caller_id.clone(),
+                run_id,
+                kind: ThreadKind::User,
+                process_generation: rt.process_generation,
+            };
             let args = crate::api::ThreadMergeBackArgs {
                 source_thread_id: Some(source.clone()),
                 target_thread_id: target.clone(),

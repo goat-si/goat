@@ -4777,6 +4777,21 @@ impl McpHost for Host {
         if let Err(error) = self.authorize_thread_merge_back(caller, &args).await {
             return error.into();
         }
+        let fenced = match self.fence(caller).await {
+            Ok(guard) => guard,
+            Err(e) => return *e,
+        };
+        // MB-FENCE (matching `thread_organize`): the caller's own actor takes this fence to end
+        // its run, so holding it across a same-thread merge-back would deadlock; drop it when
+        // `target == caller` and rely on `ActorPhase::accepting_run()` + `pgen` in the actor.
+        // For cross-thread merges, hold `_fenced` across `handle_merge_back_for` until the target
+        // commits so the caller cannot finish its run ahead of the target commit.
+        let _fenced = if args.target_thread_id == caller.thread_id {
+            drop(fenced);
+            None
+        } else {
+            Some(fenced)
+        };
         let run_id = match args.source_point {
             crate::api::MergeBackSourcePoint::LatestStable => None,
             crate::api::MergeBackSourcePoint::Run { run_id } => Some(run_id),
