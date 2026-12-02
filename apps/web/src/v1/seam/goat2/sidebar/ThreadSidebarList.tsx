@@ -28,7 +28,7 @@ import { foldSearchQuery, rankMessageMatches } from "@goat/shared/paletteSearch"
 import { projectSettledLaunchShelf } from "../../../components/sidebar/settledLaunchShelf.ts";
 import { SidebarSectionHeader } from "../../../components/sidebar/SidebarListMarkers.tsx";
 import { SidebarPriorityHeader } from "../../../components/sidebar/SidebarPriorityHeader.tsx";
-import { buildSidebarSubagentIndex, searchSidebarThreads, sortPriorityThreadsForSidebar, type SidebarSection } from "../../../components/Sidebar.logic.ts";
+import { buildSidebarSubagentIndex, searchSidebarThreads, sortPriorityThreadsForSidebar, sortThreadsForSidebar, type SidebarSection } from "../../../components/Sidebar.logic.ts";
 import { isInSidebarProjectScope } from "../../../components/sidebar/projectScope.ts";
 import { completeSidebarRouteReveal, resolveSidebarRouteReveal } from "../../../components/sidebar/routeReveal.ts";
 import { findForMessageMatch } from "../../../components/chat/threadFindStore.ts";
@@ -394,6 +394,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const sectionByKey = new Map<string, SidebarSection>();
   const pinned: EnvironmentThreadShell[] = [];
   const priority: EnvironmentThreadShell[] = [];
+  const active: EnvironmentThreadShell[] = [];
   const threads: EnvironmentThreadShell[] = [];
   const snoozed: EnvironmentThreadShell[] = [];
   for (const thread of fold.roots) {
@@ -407,13 +408,14 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
       ? null
       : holdThreadPriorityRank({ rank: lifted, key, settledOverride: thread.settledOverride, holds: holds.current, released: releasedKeys.current.has(key) });
     const isPinned = thread.pinnedAt != null;
-    const isSettled = !isPinned && !isSnoozed && (thread.settledOverride === "settled" || rank === null);
+    const isSettled = !isPinned && !isSnoozed && (thread.settledOverride === "settled" || (thread.settledOverride !== "active" && rank === null));
     const section = resolveThreadListSection({ snoozed: isSnoozed, settled: isSettled, pinned: isPinned, priority: rank !== null });
     sectionByKey.set(key, section);
     if (rank !== null) rankOf.set(key, rank);
     if (section === "priority") priority.push(thread);
     else if (section === "pinned") pinned.push(thread);
     else if (section === "snoozed") snoozed.push(thread);
+    else if (section === "active") active.push(thread);
     else threads.push(thread);
   }
   holds.current = new Map(priority.map((thread) => [keyOf(thread), thread.settledOverride]));
@@ -432,6 +434,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const snoozedRows = snoozed.toSorted((a, b) => wakeMs(a) - wakeMs(b));
   const visibleSnoozed = props.snoozedOpen ? snoozedRows : snoozedRows.filter((thread) => keyOf(thread) === activeRootKey);
   const priorityRows = sortPriorityThreadsForSidebar(priority, rankOf);
+  const activeRows = sortThreadsForSidebar(active);
   sortSettledSidebarThreads(threads, cardByKey, keyOf, sidebarThreadSortOrder);
 
   // v1 Sidebar.tsx:388-396,946-947: the settled tail starts over at its first page when the project scope changes.
@@ -457,7 +460,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const [draggingPinKey, setDraggingPinKey] = useState<string | null>(null);
   const virtualSettledRows = props.foldOpen ? shelf.listed : shelf.rendered;
   const virtualized =
-    priorityRows.length + pinnedRows.length + visibleSnoozed.length + virtualSettledRows.length >=
+    priorityRows.length + pinnedRows.length + activeRows.length + visibleSnoozed.length + virtualSettledRows.length >=
     SIDEBAR_VIRTUALIZE_THRESHOLD;
   const priorityWindow = windowRows(priorityRows, priorityCount, SECTION_PAGE_COUNT, keyOf, activeRootKey);
   const pinnedWindow = windowRows(pinnedRows, pinnedCount, SECTION_PAGE_COUNT, keyOf, activeRootKey);
@@ -700,7 +703,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     );
   };
 
-  const renderedRoots = [...priorityWindow.shown, ...pinnedWindow.shown, ...shelf.rendered, ...visibleSnoozed];
+  const renderedRoots = [...priorityWindow.shown, ...pinnedWindow.shown, ...activeRows, ...shelf.rendered, ...visibleSnoozed];
   const itemsKey = renderedRoots.map(keyOf).join("\n") + (props.foldOpen ? "+" : "-");
   const motion = useRef<ReturnType<typeof createSidebarListMotion> | null>(null);
   // One motion instance for the list's lifetime (a stable ref callback), so each update animates from the last layout.
@@ -846,6 +849,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     ? buildSidebarVirtualItems({
         priorityRows,
         pinnedRows,
+        activeRows,
         snoozedRows,
         visibleSnoozed,
         snoozedOpen: props.snoozedOpen,
@@ -953,6 +957,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
           ) : null}
           {pinnedWindow.shown.map((thread) => renderRow(thread, "pinned"))}
           {pinnedWindow.hidden > 0 ? <ShowMoreRow id="pinned:more" count={pinnedWindow.next} onClick={() => setPinnedCount((n) => n + SECTION_PAGE_COUNT)} /> : null}
+          {activeRows.map((thread) => renderRow(thread, "active"))}
           <SidebarSectionHeader
             key="settled-shelf-header"
             marker="settled-header"

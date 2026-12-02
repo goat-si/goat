@@ -15,7 +15,8 @@ import { clearSidebarUndo, pushSidebarUndo } from "../../components/sidebar/side
 import { clearPalettePortStateForTests, installPalettePort } from "../palette/palettePort.ts";
 import { clearThreadSidebarSearch, ThreadSidebarHeader } from "./ThreadSidebarHeader.tsx";
 import { SIDEBAR_VIRTUALIZE_THRESHOLD, ThreadSidebarList, type ThreadSidebarListProps } from "./ThreadSidebarList.tsx";
-import type { Goat2SidebarCard } from "./cardShell.ts";
+import { buildSidebarVirtualItems } from "./ThreadSidebarVirtualList.tsx";
+import { cardShell, type Goat2SidebarCard } from "./cardShell.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -247,6 +248,23 @@ afterEach(() => {
 });
 
 describe("S25 ThreadSidebarList LegendList virtualization", () => {
+  it("places active virtual rows before the settled shelf", () => {
+    const card = makeCard("reopened", "Reopened thread", 0, { settledOverride: "active" });
+    const thread = cardShell(card, { reopened: card })!;
+    const model = buildSidebarVirtualItems({ priorityRows: [], pinnedRows: [], activeRows: [thread], snoozedRows: [], visibleSnoozed: [], snoozedOpen: false, settledRows: [], settledCount: 0, foldOpen: false, keyOf: (row) => row.id as string, isUnread: () => false });
+    expect(model.items.map((item) => item.kind)).toEqual(["thread", "settled-header"]);
+    expect(model.items[0]).toMatchObject({ section: "active", threadId: "reopened" });
+    expect(model.orderedThreadIds).toEqual(["reopened"]);
+  });
+
+  it("keeps an explicitly reopened thread with no priority rank out of the settled shelf", () => {
+    const card = makeCard("reopened", "Reopened thread", 0, { settledOverride: "active" });
+    const view = renderList({ cards: { reopened: card }, foldOpen: true });
+    const row = view.container.querySelector('[data-sidebar-row="goat2-local:reopened"]');
+    expect(row).not.toBeNull();
+    expect(row?.getAttribute("data-sidebar-parent")).not.toBe("shelf:settled");
+  });
+
   it("virtualizes 500 threads with bounded DOM row count, stable Priority/Pinned/Snoozed/Threads ordering, and selection", () => {
     const cards: Record<string, Goat2SidebarCard> = {};
     // 10 Priority (running, newest first: p-000..p-009), 5 Pinned (pin-0..pin-4), 5 Snoozed, 480 Settled = 500 total.

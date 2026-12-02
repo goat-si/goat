@@ -3680,3 +3680,9 @@ Pure TS/Web slice wiring v1 thread context chip drag-and-drop into `V1ThreadComp
 |---|---|---|
 | `crates/goat2-host/src/checkpoint/capture.rs`, `checkpoint/mod.rs`, `apps/web/src/v1/seam/state/review.ts` | apps/server/src/vcs/GitVcsDriverCore.ts:2915-3024 @ 916b5ccc1b2 | Ported staged and unstaged review semantics to authorized commit snapshots of a private index and the working tree. |
 | `crates/goat2-host/src/checkpoint/tests.rs`, `crates/goat2-host/tests/checkpoints_e2e.rs`, `apps/web/src/v1/seam/goat2/changes/V1ChangesSurface.{browser,live}.test.tsx`, `apps/web/e2e/changes-staged-scopes.spec.ts` | apps/server/src/vcs/GitVcsDriverCore.test.ts:1178-1455 @ 916b5ccc1b2 | Adapted index-scope cases to snapshot, WebSocket and browser tests; added GOAT 2 scope selection and persistence coverage. |
+
+## Lane DF2 — Reopen active override (2026-12-03)
+
+| GOAT 2 | GOAT 1 (`916b5ccc1b2`) | Treatment |
+|---|---|---|
+| `apps/web/src/v1/seam/goat2/sidebar/{ThreadSidebarList.tsx,ThreadSidebarVirtualList.tsx}` | `apps/web/src/components/sidebar/sidebarPartition.ts:193-209`, `packages/client-runtime/src/state/threadListPriority.ts:214-225` | Adapted the partition precedence: snoozed, Priority, explicitly settled, pinned, then active. An explicit `settledOverride: "active"` beats automatic settlement from a null priority rank; reopened rows sort with `sortThreadsForSidebar` before the settled Threads shelf in both plain and virtualized lists. Host cards continue to persist the override; no host rank is synthesized. |
