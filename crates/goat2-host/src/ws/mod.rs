@@ -4773,6 +4773,7 @@ mod tests {
             default_model_selection: test_selection(),
             instructions: None,
             archived_at: None,
+            exclude_shared_memory: false,
         };
         host.cards
             .send(CardUpdate::BotChanged(Arc::new(bot)))
@@ -7621,6 +7622,7 @@ mod tests {
             default_model_selection: test_selection(),
             instructions,
             archived_at: None,
+            exclude_shared_memory: false,
         }
     }
 

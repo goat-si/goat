@@ -126,6 +126,17 @@ impl ReceiptState {
     }
 }
 
+/// Structured item passed to [`TurnMemoryReceiptStore::record_recalled_items`] for automatic
+/// per-turn `<recalled_memories>` injection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecalledReceiptItem {
+    pub memory_id: Option<String>,
+    pub path: String,
+    pub scope: String,
+    pub excerpt: String,
+    pub revision_id: Option<String>,
+}
+
 /// Bounded, thread-safe in-memory store of structured per-turn memory receipts.
 #[derive(Debug, Default)]
 pub struct TurnMemoryReceiptStore {
@@ -315,6 +326,52 @@ impl TurnMemoryReceiptStore {
                     query: clean_query.clone(),
                     excerpt: clean_opt_str(Some(&hit.excerpt)),
                     revision_id: clean_opt_str(Some(&hit.revision)),
+                    recorded_at: now.clone(),
+                },
+                &now,
+            );
+        }
+    }
+
+    /// Records automatically injected `<recalled_memories>` items for a turn with explicit
+    /// per-item chunk IDs, scope (`shared` or `bot:<id>`), path, excerpt, and revision.
+    pub fn record_recalled_items(
+        &self,
+        thread_id: &ThreadId,
+        turn_id: Option<&str>,
+        query: &str,
+        items: &[RecalledReceiptItem],
+        incomplete: bool,
+    ) {
+        if items.is_empty() && !incomplete {
+            return;
+        }
+
+        let now = crate::util::now_rfc3339();
+        let clean_query = clean_opt_str(Some(query));
+        let mut state = self.lock_state();
+        let thread = state.touch_thread(thread_id);
+        let resolved_turn = resolve_turn_id_from_thread(thread, turn_id);
+        let receipt = thread.get_or_create_turn(thread_id, &resolved_turn, &now);
+
+        if incomplete {
+            receipt.incomplete = true;
+            receipt.updated_at = now.clone();
+        }
+
+        for item in items {
+            push_entry_to_receipt(
+                receipt,
+                TurnMemoryReceiptEntry {
+                    id: crate::util::new_id("tmr"),
+                    kind: TurnMemoryEntryKind::Recalled,
+                    memory_id: clean_opt_str(item.memory_id.as_deref()),
+                    path: clean_opt_str(Some(&item.path)),
+                    scope: clean_opt_str(Some(&item.scope)),
+                    source: clean_opt_str(Some(&item.path)),
+                    query: clean_query.clone(),
+                    excerpt: clean_opt_str(Some(&item.excerpt)),
+                    revision_id: clean_opt_str(item.revision_id.as_deref()),
                     recorded_at: now.clone(),
                 },
                 &now,
@@ -1146,5 +1203,47 @@ mod tests {
             .load_thread_receipts(dir.path(), &ThreadId::new("thread-never-saved"))
             .expect("missing file returns empty");
         assert!(missing.is_empty());
+    }
+
+    #[test]
+    fn record_recalled_items_captures_chunk_ids_scope_and_paths() {
+        let tid = ThreadId::new("thread-recalled-items");
+        let store = TurnMemoryReceiptStore::new();
+        let items = vec![
+            RecalledReceiptItem {
+                memory_id: Some("01JE9PAGE:abcdef0123456789".to_owned()),
+                path: "projects/goat2.md#L12".to_owned(),
+                scope: "shared".to_owned(),
+                excerpt: "Pen 2 memory sync mounts on /mesh/memory.".to_owned(),
+                revision_id: Some("sha256:rev1".to_owned()),
+            },
+            RecalledReceiptItem {
+                memory_id: Some("bots/ops/MEMORY.md:1122334455667788".to_owned()),
+                path: "bots/ops/MEMORY.md#L4".to_owned(),
+                scope: "bot:ops".to_owned(),
+                excerpt: "Run canary check before Seoul deploy.".to_owned(),
+                revision_id: None,
+            },
+        ];
+
+        store.record_recalled_items(&tid, Some("run-r1"), "Seoul deploy", &items, false);
+        let receipt = store
+            .receipt_for_turn(&tid, "run-r1")
+            .expect("recalled receipt exists");
+        assert_eq!(receipt.entries.len(), 2);
+        assert_eq!(receipt.entries[0].kind, TurnMemoryEntryKind::Recalled);
+        assert_eq!(receipt.entries[0].scope.as_deref(), Some("shared"));
+        assert_eq!(
+            receipt.entries[0].path.as_deref(),
+            Some("projects/goat2.md#L12")
+        );
+        assert_eq!(receipt.entries[1].scope.as_deref(), Some("bot:ops"));
+        assert_eq!(
+            receipt.recalled_ids,
+            vec![
+                "01JE9PAGE:abcdef0123456789".to_owned(),
+                "bots/ops/MEMORY.md:1122334455667788".to_owned()
+            ]
+        );
     }
 }
