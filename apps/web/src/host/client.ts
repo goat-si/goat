@@ -14,6 +14,7 @@ import { MachineInterestCoordinator, type ElevatedMachineInterest, type MachineI
 import { PhonesFeedController, type PhonesFeed } from "./phones.ts";
 import { MemoryStatusFeedController, type MemoryStatusFeed } from "./memory.ts";
 import { hostHttpBase } from "./hostHttpBase.ts";
+import { selectPrimaryDesktopAgentCursor } from "./agentCursor.ts";
 import {
   isUnsupportedCommandError,
   parseComposerSkillCatalog,
@@ -322,7 +323,7 @@ export class HostClient {
   private agentCursorWatchers = new Set<(event: AgentCursorFrameEvent) => void>();
   private agentCursorResetWatchers = new Set<(threadId: ThreadId | null) => void>();
   private lastAgentCursors = new Map<string, AgentCursorFrameEvent>();
-  private threadAgentCursors = new Map<string, AgentCursorSnapshot>();
+  private threadAgentCursors = new Map<string, Map<string, AgentCursorSnapshot>>();
   private threadAgentCursorWatchers = new Map<string, Set<() => void>>();
   /** The host's settings, or null while unknown or refused (a host without the settings feed). */
   private lastSettings: HostSettings | null = null;
@@ -918,7 +919,8 @@ export class HostClient {
         subId: frame.subId,
         ...(frame.machine !== undefined ? { machine: frame.machine } : {}),
       };
-      const key = `${frame.threadId}\u0000${frame.snapshot.identity.targetId}`;
+      const targetId = frame.snapshot.identity.targetId;
+      const key = `${frame.threadId}\u0000${targetId}`;
       if (frame.snapshot.phase === "hidden" || frame.snapshot.phase === "yielded") {
         this.lastAgentCursors.delete(key);
       } else {
@@ -927,15 +929,23 @@ export class HostClient {
       for (const listener of this.agentCursorWatchers) listener(event);
       const view = this.snapshot.state.threads[frame.threadId];
       if (!view || view.subId !== frame.subId) return;
-      const prev = this.threadAgentCursors.get(frame.threadId);
+      let byTarget = this.threadAgentCursors.get(frame.threadId);
+      const prev = byTarget?.get(targetId);
       if (prev === frame.snapshot) return;
       if (frame.snapshot.phase === "hidden") {
-        if (this.threadAgentCursors.delete(frame.threadId)) {
+        if (byTarget?.delete(targetId)) {
+          if (byTarget.size === 0) this.threadAgentCursors.delete(frame.threadId);
           this.notifyThreadAgentCursor(frame.threadId);
         }
         return;
       }
-      this.threadAgentCursors.set(frame.threadId, frame.snapshot);
+      if (!byTarget) {
+        byTarget = new Map();
+        this.threadAgentCursors.set(frame.threadId, byTarget);
+      }
+      // Re-insert so Map iteration order tracks recency (oldest -> newest).
+      byTarget.delete(targetId);
+      byTarget.set(targetId, frame.snapshot);
       this.notifyThreadAgentCursor(frame.threadId);
       return;
     }
@@ -2177,9 +2187,29 @@ export class HostClient {
     };
   }
 
+  /** All active per-target cursor snapshots for a watched thread (oldest -> most recently updated). */
+  getThreadAgentCursors(threadId: string): readonly AgentCursorSnapshot[] {
+    const byTarget = this.threadAgentCursors.get(threadId);
+    return byTarget ? [...byTarget.values()] : [];
+  }
+
+  /** Highest-priority active desktop Computer Use cursor for a watched thread, ignoring browser tab cursors. */
+  getThreadDesktopAgentCursor(threadId: string): AgentCursorSnapshot | null {
+    const byTarget = this.threadAgentCursors.get(threadId);
+    if (!byTarget || byTarget.size === 0) return null;
+    return selectPrimaryDesktopAgentCursor(byTarget.values());
+  }
+
   /** Latest active cursor snapshot for a watched thread (outside HostSnapshot). */
-  getThreadAgentCursor(threadId: string): AgentCursorSnapshot | null {
-    return this.threadAgentCursors.get(threadId) ?? null;
+  getThreadAgentCursor(threadId: string, targetId?: string): AgentCursorSnapshot | null {
+    const byTarget = this.threadAgentCursors.get(threadId);
+    if (!byTarget || byTarget.size === 0) return null;
+    if (targetId !== undefined) return byTarget.get(targetId) ?? null;
+    const desktop = selectPrimaryDesktopAgentCursor(byTarget.values());
+    if (desktop !== null) return desktop;
+    let latest: AgentCursorSnapshot | null = null;
+    for (const snapshot of byTarget.values()) latest = snapshot;
+    return latest;
   }
 
   /** Subscribes to cursor updates for a single thread without waking other threads or HostSnapshot subscribers. */

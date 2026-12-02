@@ -1,7 +1,8 @@
 // Adapted from apps/desktop/src/tray/trayPicks.test.ts @ 916b5ccc1b2.
 import { it } from 'node:test';
 import assert from 'node:assert/strict';
-import { createTrayPicks } from './trayPicks.ts';
+import { createTrayPicks, dispatchTrayAction, trayActionActivatesWindow } from './trayPicks.ts';
+import type { TrayAction } from './trayMenuPayload.ts';
 
 it('clears the menu only when its latest publisher goes away', () => {
   let resets = 0;
@@ -51,4 +52,45 @@ it('holds picks across destroyed renderers and ignores an unrelated gone event',
   destroyed = false;
   picks.listening(renderer);
   assert.deepEqual(received, ['waiting']);
+});
+
+it('dispatches stop-all-computer-use without activating the window or queuing replay, while navigational actions activate and pick', () => {
+  const received: TrayAction[] = [];
+  let activates = 0;
+  const activateWindow = () => { activates++; };
+  const renderer = {
+    isDestroyed: () => false,
+    send: (_channel: string, action: TrayAction) => { received.push(action); },
+  };
+  const picks = createTrayPicks<TrayAction, typeof renderer>('action');
+
+  assert.equal(trayActionActivatesWindow({ kind: 'stop-all-computer-use' }), false);
+  assert.equal(trayActionActivatesWindow({ kind: 'inbox' }), true);
+  assert.equal(trayActionActivatesWindow({ kind: 'new-thread' }), true);
+  assert.equal(trayActionActivatesWindow({ kind: 'open-thread', threadId: 't-1' }), true);
+  assert.equal(trayActionActivatesWindow({ kind: 'open-bot', botId: 'ops', threadId: 't-ops' }), true);
+
+  // When no renderer is listening, stop-all-computer-use must NOT activate the window and must NOT queue for later replay.
+  dispatchTrayAction({ kind: 'stop-all-computer-use' }, picks, activateWindow);
+  assert.equal(activates, 0);
+  picks.listening(renderer);
+  assert.deepEqual(received, []);
+
+  // When a renderer is listening, stop-all-computer-use delivers immediately without stealing focus.
+  dispatchTrayAction({ kind: 'stop-all-computer-use' }, picks, activateWindow);
+  assert.equal(activates, 0);
+  assert.deepEqual(received, [{ kind: 'stop-all-computer-use' }]);
+
+  // Navigational actions activate the window and pick (delivering or queuing as usual).
+  const navActions: TrayAction[] = [
+    { kind: 'inbox' },
+    { kind: 'open-thread', threadId: 't-1' },
+    { kind: 'open-bot', botId: 'ops', threadId: 't-ops' },
+    { kind: 'new-thread' },
+  ];
+  for (const action of navActions) {
+    dispatchTrayAction(action, picks, activateWindow);
+  }
+  assert.equal(activates, navActions.length);
+  assert.deepEqual(received, [{ kind: 'stop-all-computer-use' }, ...navActions]);
 });

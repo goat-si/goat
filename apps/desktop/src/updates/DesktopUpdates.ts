@@ -57,6 +57,7 @@ export class DesktopUpdates {
   private idleInstallTimer: ReturnType<typeof setTimeout> | undefined;
   private stopWork: (() => void) | undefined;
   private deferredVersion: string | null = null;
+  private deferredOrigin: "policy" | "explicit" | null = null;
   private activeDownload: { version: string; channel: DesktopUpdateChannel; received: boolean; file?: string } | null = null;
   private downloadedFile: string | undefined;
   private ready: Promise<void> = Promise.resolve();
@@ -92,6 +93,7 @@ export class DesktopUpdates {
       this.idleInstallTimer = undefined;
     }
     this.deferredVersion = null;
+    this.deferredOrigin = null;
     this.stopWork?.();
     this.stopWork = undefined;
   }
@@ -100,12 +102,13 @@ export class DesktopUpdates {
       this.disposed ||
       this.state.installPolicy !== "restart-when-idle" ||
       this.state.status !== "downloaded" ||
-      !this.state.downloadedVersion
+      !this.state.downloadedVersion ||
+      (this.deferredVersion && this.deferredOrigin === "explicit")
     ) {
       return;
     }
     if (this.options.runningWork.count() > 0) {
-      this.deferInstall();
+      this.deferInstall("policy");
       return;
     }
     if (this.idleInstallTimer !== undefined) {
@@ -126,10 +129,10 @@ export class DesktopUpdates {
         return;
       }
       if (this.options.runningWork.count() > 0) {
-        this.deferInstall();
+        this.deferInstall("policy");
         return;
       }
-      void this.install();
+      void this.performInstall({ interactive: false, deferOrigin: "policy" });
     }, delayMs);
     timer.unref?.();
     this.idleInstallTimer = timer;
@@ -169,14 +172,28 @@ export class DesktopUpdates {
       return false;
     }
     const version = this.state.downloadedVersion;
-    if (compareSemverVersions(version, this.state.currentVersion) <= 0) {
-      return false;
-    }
-    if (!(await this.options.storage.downloadedFileExists(this.downloadedFile))) {
+    const downloadedFile = this.downloadedFile;
+    if (!this.isVersionTransitionAllowed(version)) {
       return false;
     }
     this.action = "install";
     try {
+      if (!(await this.options.storage.downloadedFileExists(downloadedFile))) {
+        return false;
+      }
+      if (await this.hasBundleSwap(downloadedFile)) {
+        await this.options.storage.removeInstallRecord().catch(() => undefined);
+        this.downloadedFile = undefined;
+        this.set({
+          ...this.state,
+          status: "available",
+          downloadedVersion: null,
+          message: "Update aborted: detected unexpected bundle or artifact swap before installation.",
+          errorContext: "install",
+          canRetry: true,
+        });
+        return false;
+      }
       await this.options.storage.writeInstallRecord(version);
       await this.options.updater.quitAndInstall();
       return true;
@@ -364,7 +381,11 @@ export class DesktopUpdates {
         message: null,
         errorContext: null,
         canRetry: true,
-        pendingRestartReason: this.state.installPolicy === "paused" ? "paused" : this.state.pendingRestartReason,
+        pendingRestartReason: this.deferredVersion
+          ? "running-work"
+          : this.state.installPolicy === "paused"
+            ? "paused"
+            : this.state.pendingRestartReason,
       });
       return this.result(true, true);
     } catch (error) {
@@ -374,8 +395,10 @@ export class DesktopUpdates {
       this.activeDownload = null;
       if (releaseAction) {
         this.action = null;
-        if (this.deferredVersion && this.options.runningWork.count() === 0) {
-          void this.installWhenIdle();
+        if (this.deferredVersion) {
+          if (this.options.runningWork.count() === 0) {
+            void this.installWhenIdle();
+          }
         } else if (
           this.state.status === "downloaded" &&
           this.state.installPolicy === "restart-when-idle"
@@ -387,20 +410,37 @@ export class DesktopUpdates {
   }
   async automaticDownload(): Promise<void> { await downloadWithNetworkRetry<DesktopUpdateState>((state) => this.download(state), this.options.sleep); }
   async install(): Promise<UpdateActionResult> {
+    return this.performInstall({ interactive: true, deferOrigin: "explicit" });
+  }
+  private async performInstall({
+    interactive,
+    deferOrigin,
+  }: {
+    interactive: boolean;
+    deferOrigin: "policy" | "explicit";
+  }): Promise<UpdateActionResult> {
     try { await this.ready; } catch { return this.result(false); }
     if (!this.configured || this.disposed || this.action || this.state.status !== "downloaded" || !this.state.downloadedVersion) return this.result(false);
+    if (!interactive && deferOrigin === "policy" && this.state.installPolicy !== "restart-when-idle") return this.result(false);
     const version = this.state.downloadedVersion;
     if (!this.isVersionTransitionAllowed(version)) return this.result(false);
     this.clearIdleInstallSchedule();
     this.set({ ...this.state, pendingRestartReason: null });
     this.action = "install";
+    let deferCountAtRefresh = 0;
     try {
       const initialWork = await this.refreshRunningWorkCount();
       const initiallyIdle = initialWork === 0;
+      if (!interactive && !initiallyIdle) {
+        deferCountAtRefresh = this.options.runningWork.count();
+        this.deferInstall(deferOrigin);
+        return this.result(true);
+      }
       const choice = initiallyIdle ? "now" : await this.options.askInstall();
       if (choice === "later") return this.result(true);
       if (choice === "when-work-finishes" && (await this.refreshRunningWorkCount()) > 0) {
-        this.deferInstall();
+        deferCountAtRefresh = this.options.runningWork.count();
+        this.deferInstall(deferOrigin);
         return this.result(true);
       }
       let approvedWorkCount = initiallyIdle ? 0 : initialWork;
@@ -408,14 +448,14 @@ export class DesktopUpdates {
       try { await this.checkFeed(); }
       catch (error) {
         if (error instanceof UpdateCheckTimeout) {
-          this.set({ ...retained, message: `Could not refresh update: ${describeUpdateErrorCause(error)}`, errorContext: "install", canRetry: true });
+          this.set({ ...retained, installPolicy: this.state.installPolicy, message: `Could not refresh update: ${describeUpdateErrorCause(error)}`, errorContext: "install", canRetry: true });
           return this.result(true);
         }
-        this.set(retained);
+        this.set({ ...retained, installPolicy: this.state.installPolicy });
       }
       let target = this.state.availableVersion;
       if (!target || compareSemverVersions(target, version) <= 0) {
-        this.set(retained); target = version;
+        this.set({ ...retained, installPolicy: this.state.installPolicy }); target = version;
       }
       const missing = this.downloadedFile === undefined || !(await this.options.storage.downloadedFileExists(this.downloadedFile));
       if (target !== version || missing) {
@@ -430,22 +470,48 @@ export class DesktopUpdates {
       }
       const postDownloadWork = await this.refreshRunningWorkCount();
       if (postDownloadWork > approvedWorkCount) {
+        const countAtRefresh = this.options.runningWork.count();
+        if (!interactive) {
+          deferCountAtRefresh = countAtRefresh;
+          this.deferInstall(deferOrigin);
+          return this.result(true);
+        }
         const next = await this.options.askInstall();
         if (next !== "now") {
-          if (next === "when-work-finishes") this.deferInstall();
+          if (next === "when-work-finishes") {
+            deferCountAtRefresh = countAtRefresh;
+            this.deferInstall(deferOrigin);
+          }
           return this.result(true);
         }
         approvedWorkCount = postDownloadWork;
       }
+      if (this.disposed || (!interactive && deferOrigin === "policy" && this.state.installPolicy !== "restart-when-idle")) {
+        return this.result(true);
+      }
       await this.options.storage.writeInstallRecord(target);
       const finalWork = await this.refreshRunningWorkCount();
       if (finalWork > approvedWorkCount) {
+        const countAtRefresh = this.options.runningWork.count();
+        if (!interactive) {
+          await this.options.storage.removeInstallRecord();
+          deferCountAtRefresh = countAtRefresh;
+          this.deferInstall(deferOrigin);
+          return this.result(true);
+        }
         const next = await this.options.askInstall();
         if (next !== "now") {
           await this.options.storage.removeInstallRecord();
-          if (next === "when-work-finishes") this.deferInstall();
+          if (next === "when-work-finishes") {
+            deferCountAtRefresh = countAtRefresh;
+            this.deferInstall(deferOrigin);
+          }
           return this.result(true);
         }
+      }
+      if (this.disposed || (!interactive && deferOrigin === "policy" && this.state.installPolicy !== "restart-when-idle")) {
+        await this.options.storage.removeInstallRecord();
+        return this.result(true);
       }
       if (await this.hasBundleSwap(this.downloadedFile)) {
         await this.options.storage.removeInstallRecord();
@@ -468,20 +534,48 @@ export class DesktopUpdates {
       return this.result(true);
     } finally {
       this.action = null;
-      if (this.deferredVersion && this.options.runningWork.count() === 0) void this.installWhenIdle();
+      if (this.deferredVersion && deferCountAtRefresh > 0 && this.options.runningWork.count() === 0) {
+        void this.installWhenIdle();
+      }
     }
   }
-  private deferInstall(): void {
+  private deferInstall(origin: "policy" | "explicit"): void {
+    if (origin === "policy" && this.state.installPolicy !== "restart-when-idle") {
+      return;
+    }
+    if (this.idleInstallTimer !== undefined) {
+      clearTimeout(this.idleInstallTimer);
+      this.idleInstallTimer = undefined;
+    }
     this.deferredVersion = this.state.downloadedVersion;
+    if (!this.deferredVersion) {
+      this.deferredOrigin = null;
+      return;
+    }
+    this.deferredOrigin = origin;
     this.set({ ...this.state, pendingRestartReason: "running-work" });
     this.stopWork?.();
     this.stopWork = this.options.runningWork.subscribe(() => { void this.installWhenIdle(); });
   }
   private async installWhenIdle(): Promise<void> {
     const version = this.deferredVersion;
-    if (!version || this.action || this.disposed || this.state.installPolicy !== "restart-when-idle" || this.options.runningWork.count() !== 0 || !this.state.downloadedVersion) return;
-    this.deferredVersion = null; this.stopWork?.(); this.stopWork = undefined;
+    const origin = this.deferredOrigin;
+    if (
+      !version ||
+      !origin ||
+      this.action ||
+      this.disposed ||
+      (origin === "policy" && this.state.installPolicy !== "restart-when-idle") ||
+      this.options.runningWork.count() !== 0 ||
+      !this.state.downloadedVersion
+    ) {
+      return;
+    }
+    this.deferredVersion = null;
+    this.deferredOrigin = null;
+    this.stopWork?.();
+    this.stopWork = undefined;
     this.set({ ...this.state, pendingRestartReason: null });
-    await this.install();
+    await this.performInstall({ interactive: false, deferOrigin: origin });
   }
 }

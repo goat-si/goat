@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import fs from "node:fs";
 import path from "node:path";
-import { act, useState, type ReactElement } from "react";
+import { act, useState, useSyncExternalStore, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "../../../../host/client.ts";
@@ -821,6 +821,97 @@ describe("ThreadComputerUseStrip and HostClient emergency-stop wiring", () => {
       await new Promise((resolve) => setTimeout(resolve, 20));
     });
     expect(client.getSnapshot().computerUseState?.emergencyStopped).toBe(false);
+  });
+
+  it("keeps ThreadComputerUseStrip mounted and Esc emergency stop armed while browser cursor frames interleave with OS desktop CUA", async () => {
+    const fake = new FakeHost(demoWorld(), { connect: "open", runStepMs: 60_000 });
+    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: "test" });
+    cleanups.push(() => client.close());
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    });
+
+    const threadId = Object.keys(client.getSnapshot().state.cards)[0]!;
+    const unwatch = client.watchThread(threadId);
+    cleanups.push(unwatch);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    });
+
+    const onStop = vi.fn();
+    const onResume = vi.fn();
+
+    function LiveCursorStripHarness() {
+      const desktopCursor = useSyncExternalStore(
+        (listener) => client.subscribeThreadAgentCursor(threadId, listener),
+        () => client.getThreadDesktopAgentCursor(threadId),
+        () => null,
+      );
+      return (
+        <ThreadComputerUseStrip
+          emergencyStopped={false}
+          cursor={desktopCursor}
+          dockState="idle"
+          botName="Scout"
+          onStopComputerUse={onStop}
+          onResumeComputerUse={onResume}
+          locale="en"
+        />
+      );
+    }
+
+    const { container } = await render(<LiveCursorStripHarness />);
+    expect(container.innerHTML).toBe("");
+
+    const pushCursor = (targetId: string, phase: "moving" | "acting" | "hidden", sequence: number) => {
+      fake.emitAgentCursor(threadId, {
+        identity: {
+          environmentId: "local",
+          runId: "run-1",
+          turnId: "turn-1",
+          targetId,
+          generation: 1,
+          sequence,
+        },
+        phase,
+        point: { fx: 0.4, fy: 0.6 },
+        label: "Scout",
+      });
+    };
+
+    // Desktop CUA starts acting on Notes -> strip mounts and Esc is armed.
+    await act(async () => {
+      pushCursor("desktop:Notes", "acting", 1);
+    });
+    expect(container.querySelector('[data-cua-status-pill="agent_controlling"]')).not.toBeNull();
+
+    // Browser cursor animates and then hides on the same thread -> desktop strip MUST stay mounted and Esc MUST stay armed!
+    await act(async () => {
+      pushCursor("tab:1", "moving", 2);
+      pushCursor("tab:1", "acting", 3);
+      pushCursor("tab:1", "hidden", 4);
+    });
+    expect(container.querySelector('[data-cua-status-pill="agent_controlling"]')).not.toBeNull();
+    expect(client.getThreadDesktopAgentCursor(threadId)?.identity.targetId).toBe("desktop:Notes");
+
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(onStop).toHaveBeenCalledTimes(1);
+    expect(onStop).toHaveBeenCalledWith("Stopped computer use (Esc)");
+
+    // Another active browser tab stays alive when desktop:Notes hides -> strip cleanly unmounts and Esc disarms.
+    onStop.mockClear();
+    await act(async () => {
+      pushCursor("tab:1", "moving", 5);
+      pushCursor("desktop:Notes", "hidden", 6);
+    });
+    expect(container.innerHTML).toBe("");
+    expect(client.getThreadAgentCursor(threadId, "tab:1")?.phase).toBe("moving");
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(onStop).not.toHaveBeenCalled();
   });
 });
 

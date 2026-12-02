@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { AgentCursorSnapshot } from '@goat2/contracts-rs';
 import type { BotProfile, ThreadCard, TurnItem } from '../host/wire.ts';
-import type { HostClient } from '../host/client.ts';
+import type { AgentCursorFrameEvent, HostClient } from '../host/client.ts';
 import type { ThreadView } from '../host/store.ts';
 import type { UiStore } from '../ui-state/uiState.ts';
 import type { DesktopTrayAction, Goat2DesktopBridge } from '../env.d.ts';
@@ -8,6 +9,39 @@ import { setNotificationBadge } from '../notifications/badge.ts';
 import { deriveTrayMenu, routeTrayAction, startTrayMenuFeed } from './trayMenuFeed.ts';
 
 const card = (id: string, values: Partial<ThreadCard> = {}): ThreadCard => ({ id, title: id, updatedAt: id, archivedAt: null, parent: null, ...values }) as ThreadCard;
+
+const desktopCuaTool = (threadId: string, toolName = 'computer_use.click', input: unknown = { app: 'Notes' }): TurnItem =>
+  ({
+    id: `item-${threadId}-${toolName}`,
+    threadId,
+    type: 'dynamic_tool',
+    toolName,
+    input,
+    status: 'running',
+  }) as unknown as TurnItem;
+
+const cursorEvent = (
+  threadId: string,
+  targetId: string,
+  phase: AgentCursorSnapshot['phase'],
+  sequence = 1,
+): AgentCursorFrameEvent => ({
+  threadId,
+  subId: 's1',
+  snapshot: {
+    identity: {
+      environmentId: 'local',
+      runId: 'run-1',
+      turnId: 'turn-1',
+      targetId,
+      generation: 1,
+      sequence,
+    },
+    phase,
+    point: { fx: 0.5, fy: 0.5 },
+    label: 'Scout',
+  },
+});
 
 const bot = (botId: string, name: string, role: 'main' | 'member', sessionThreadId: string): BotProfile =>
   ({ botId, name, purpose: '', face: 'neutral', role, sessionThreadId, defaultModelSelection: { providerInstanceId: 'p', model: 'm' } }) as unknown as BotProfile;
@@ -57,18 +91,13 @@ describe('desktop tray feed', () => {
       main: bot('main', 'Main Bot', 'main', 't-main'),
       idle: bot('idle', 'Unpinned Bot', 'member', 't-idle'),
     };
-    const screenCellItem = {
-      id: 'item-1',
-      threadId: 't-work',
-      type: 'screen_cell',
-      status: 'running',
-      cellStatus: 'running',
-      action: 'click',
-      durationMs: 0,
-      images: [],
-    } as unknown as TurnItem;
+    const desktopScreenRunItem = desktopCuaTool(
+      't-work',
+      'goat_screen_run',
+      { code: "const app = await screen.app({ name: 'Notes' }); await app.click(1);" },
+    );
     const workView: ThreadView = {
-      ...viewWithRunning('t-work', { 'item-1': screenCellItem }),
+      ...viewWithRunning('t-work', { 'item-1': desktopScreenRunItem }),
       lines: [
         {
           seq: 1,
@@ -126,6 +155,88 @@ describe('desktop tray feed', () => {
     expect(menu.computerUse).toBeUndefined();
   });
 
+  it('never misclassifies browser screen_cell (with or without engine) or browser screen_run as desktop computer use', () => {
+    const cards = [
+      card('t-browser-builtin', { activeRunId: 'run-1', status: 'running', updatedAt: '2026-12-01T11:00:00Z' }),
+      card('t-browser-undef', { activeRunId: 'run-2', status: 'running', updatedAt: '2026-12-01T11:01:00Z' }),
+      card('t-browser-run', { activeRunId: 'run-3', status: 'running', updatedAt: '2026-12-01T11:02:00Z' }),
+      card('t-desktop-run', { activeRunId: 'run-4', status: 'running', updatedAt: '2026-12-01T11:03:00Z' }),
+    ];
+    const builtinCell = {
+      id: 'cell-builtin',
+      threadId: 't-browser-builtin',
+      type: 'screen_cell',
+      status: 'running',
+      cellStatus: 'running',
+      action: 'input',
+      engine: 'builtin',
+      durationMs: 0,
+      images: [],
+    } as unknown as TurnItem;
+    const undefinedEngineCell = {
+      id: 'cell-undef',
+      threadId: 't-browser-undef',
+      type: 'screen_cell',
+      status: 'running',
+      cellStatus: 'running',
+      action: 'input',
+      durationMs: 0,
+      images: [],
+    } as unknown as TurnItem;
+    const browserScreenRun = desktopCuaTool(
+      't-browser-run',
+      'goat_screen_run',
+      { code: 'const tab = await screen.tab(); await tab.click(1);' },
+    );
+    const desktopScreenRun = desktopCuaTool(
+      't-desktop-run',
+      'goat_screen_run',
+      { code: "const app = await screen.app({ name: 'Notes' }); await app.click(1);" },
+    );
+    const mixedTabAndAppRun = desktopCuaTool(
+      't-mixed-run',
+      'goat_screen_run',
+      { code: "const tab = await screen.tab(); const app = await screen.app({ name: 'Notes' }); await app.click(1);" },
+    );
+
+    const browserOnlyMenu = deriveTrayMenu(cards.slice(0, 3), 0, {
+      threads: {
+        't-browser-builtin': viewWithRunning('t-browser-builtin', { 'cell-builtin': builtinCell }),
+        't-browser-undef': viewWithRunning('t-browser-undef', { 'cell-undef': undefinedEngineCell }),
+        't-browser-run': viewWithRunning('t-browser-run', { 'run-browser': browserScreenRun }),
+      },
+    });
+    expect(browserOnlyMenu.computerUse).toBeUndefined();
+
+    const mixedMenu = deriveTrayMenu(
+      [...cards, card('t-mixed-run', { activeRunId: 'run-5', status: 'running', updatedAt: '2026-12-01T11:04:00Z' })],
+      0,
+      {
+        threads: {
+          't-browser-builtin': viewWithRunning('t-browser-builtin', { 'cell-builtin': builtinCell }),
+          't-browser-undef': viewWithRunning('t-browser-undef', { 'cell-undef': undefinedEngineCell }),
+          't-browser-run': viewWithRunning('t-browser-run', { 'run-browser': browserScreenRun }),
+          't-desktop-run': viewWithRunning('t-desktop-run', { 'run-desktop': desktopScreenRun }),
+          't-mixed-run': viewWithRunning('t-mixed-run', { 'run-mixed': mixedTabAndAppRun }),
+        },
+      },
+    );
+    expect(mixedMenu.computerUse).toEqual({ threadCount: 2 });
+  });
+
+  it('counts live cards with active desktop CUA cursors even when their ThreadView is absent', () => {
+    const cards = [
+      card('t-live', { activeRunId: 'run-1', status: 'running' }),
+      card('t-archived', { activeRunId: 'run-2', status: 'running', archivedAt: '2026-12-01T10:00:00Z' }),
+      card('t-fenced', { activeRunId: 'run-3', status: 'running', fenced: { reason: 'io' } as unknown as NonNullable<ThreadCard['fenced']> }),
+    ];
+    const menu = deriveTrayMenu(cards, 0, {
+      threads: {},
+      activeDesktopCursorThreadIds: new Set(['t-live', 't-archived', 't-fenced']),
+    });
+    expect(menu.computerUse).toEqual({ threadCount: 1 });
+  });
+
   it('caps tray bots at 5 and suppresses active computer use when emergency-stopped', () => {
     const botIds = ['b1', 'b2', 'b3', 'b4', 'b5', 'b6'];
     const cards = [
@@ -139,18 +250,9 @@ describe('desktop tray feed', () => {
       main: bot('main', 'Main Bot', 'main', 't-main'),
       ...Object.fromEntries(botIds.map((id) => [id, bot(id, `Bot ${id}`, 'member', `t-${id}`)])),
     };
-    const screenCellItem = {
-      id: 'item-1',
-      threadId: 't-work',
-      type: 'screen_cell',
-      status: 'running',
-      cellStatus: 'running',
-      action: 'click',
-      durationMs: 0,
-      images: [],
-    } as unknown as TurnItem;
+    const desktopToolItem = desktopCuaTool('t-work', 'computer_use.click');
     const threads: Record<string, ThreadView> = {
-      't-work': viewWithRunning('t-work', { 'item-1': screenCellItem }),
+      't-work': viewWithRunning('t-work', { 'item-1': desktopToolItem }),
     };
 
     const activeMenu = deriveTrayMenu(cards, 0, {
@@ -176,16 +278,7 @@ describe('desktop tray feed', () => {
     const set = vi.fn();
     const command = vi.fn().mockResolvedValue({ ok: true });
     const stopComputerUse = vi.fn().mockResolvedValue({ ok: true });
-    const screenCellItem = {
-      id: 'item-1',
-      threadId: 't-cu',
-      type: 'screen_cell',
-      status: 'running',
-      cellStatus: 'running',
-      action: 'click',
-      durationMs: 0,
-      images: [],
-    } as unknown as TurnItem;
+    const desktopToolItem = desktopCuaTool('t-cu', 'computer_use.click');
     const snapshot = {
       state: {
         cards: {
@@ -194,7 +287,7 @@ describe('desktop tray feed', () => {
         },
         bots: {},
         threads: {
-          't-cu': viewWithRunning('t-cu', { 'item-1': screenCellItem }),
+          't-cu': viewWithRunning('t-cu', { 'item-1': desktopToolItem }),
           't-other': viewWithRunning('t-other', {}),
         },
       },
@@ -243,16 +336,7 @@ describe('desktop tray feed', () => {
     let action: ((a: DesktopTrayAction) => void) | undefined;
     let pinned: string[] = [];
     let emergencyStopped = false;
-    const screenCellItem = {
-      id: 'item-1',
-      threadId: 'a',
-      type: 'screen_cell',
-      status: 'running',
-      cellStatus: 'running',
-      action: 'click',
-      durationMs: 0,
-      images: [],
-    } as unknown as TurnItem;
+    const desktopToolItem = desktopCuaTool('a', 'computer_use.click');
     const client = {
       getSnapshot: () => ({
         connection: 'open',
@@ -269,7 +353,7 @@ describe('desktop tray feed', () => {
             ops: bot('ops', 'Ops', 'member', 't-ops'),
           },
           threads: {
-            a: viewWithRunning('a', { 'item-1': screenCellItem }),
+            a: viewWithRunning('a', { 'item-1': desktopToolItem }),
           },
         },
       }),
@@ -349,5 +433,148 @@ describe('desktop tray feed', () => {
     expect(offUi).toHaveBeenCalledOnce();
     vi.runAllTimers();
     expect(send).toHaveBeenCalledTimes(3);
+  });
+
+  it('observes running-item transitions, desktop cursor updates, and bounded background watches for unopened CUA sessions', () => {
+    vi.useFakeTimers();
+    const send = vi.fn();
+    let wakeCards = () => {};
+    let wakeClient = () => {};
+    let emitCursor: (ev: AgentCursorFrameEvent) => void = () => {};
+    let emitCursorReset: (threadId: string | null) => void = () => {};
+
+    const watched = new Set<string>();
+    const unwatchedLog: string[] = [];
+    const cardsMap: Record<string, ThreadCard> = {
+      'bg-1': card('bg-1', { activeRunId: 'run-bg-1', status: 'running', updatedAt: '2026-12-01T12:00:00Z' }),
+      'bg-remote': card('bg-remote', {
+        activeRunId: 'run-remote',
+        status: 'running',
+        updatedAt: '2026-12-01T12:01:00Z',
+        machine: { nodeId: 'remote-1', name: 'Remote' } as unknown as NonNullable<ThreadCard['machine']>,
+      }),
+    };
+    const threadsMap: Record<string, ThreadView> = {};
+
+    const client = {
+      getSnapshot: () => ({
+        connection: 'open',
+        computerUseState: { emergencyStopped: false, reason: null, stoppedAt: null },
+        state: {
+          cardsCaughtUp: true,
+          cards: { ...cardsMap },
+          bots: {},
+          threads: { ...threadsMap },
+        },
+      }),
+      watchCards: (fn: () => void) => {
+        wakeCards = fn;
+        return () => {};
+      },
+      subscribe: (fn: () => void) => {
+        wakeClient = fn;
+        return () => {};
+      },
+      subscribeAgentCursor: (fn: (ev: AgentCursorFrameEvent) => void) => {
+        emitCursor = fn;
+        return () => {};
+      },
+      subscribeAgentCursorReset: (fn: (threadId: string | null) => void) => {
+        emitCursorReset = fn;
+        return () => {};
+      },
+      watchThread: (threadId: string) => {
+        watched.add(threadId);
+        // Simulate synchronous client.subscribe wake inside watchThread (must not infinitely recurse).
+        wakeClient();
+        return () => {
+          watched.delete(threadId);
+          unwatchedLog.push(threadId);
+          wakeClient();
+        };
+      },
+    } as unknown as HostClient;
+
+    const ui = { set: vi.fn(), get: () => ({ pinned: [], railBots: [] }), subscribe: () => () => {} } as unknown as UiStore;
+    const bridge = {
+      platform: 'darwin',
+      setNotificationBadge: vi.fn().mockResolvedValue(undefined),
+      setTrayMenu: send,
+      onTrayAction: () => () => {},
+    } as unknown as Goat2DesktopBridge;
+    vi.stubGlobal('window', { goat2Desktop: bridge });
+
+    const stop = startTrayMenuFeed(client, ui, bridge);
+    vi.runOnlyPendingTimers();
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0]?.[0].computerUse).toBeUndefined();
+    // Watches local running background thread, never remote machines.
+    expect([...watched]).toEqual(['bg-1']);
+
+    // Running-item start in view.running triggers tray refresh via client.subscribe without watchCards.
+    vi.advanceTimersByTime(1500);
+    threadsMap['bg-1'] = viewWithRunning('bg-1', {
+      'tool-1': desktopCuaTool('bg-1', 'computer_use.click'),
+    });
+    wakeClient();
+    vi.runOnlyPendingTimers();
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls[1]?.[0].computerUse).toEqual({ threadCount: 1 });
+
+    // Running-item completion clears computerUse via client.subscribe without watchCards.
+    vi.advanceTimersByTime(1500);
+    threadsMap['bg-1'] = viewWithRunning('bg-1', {});
+    wakeClient();
+    vi.runOnlyPendingTimers();
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(send.mock.calls[2]?.[0].computerUse).toBeUndefined();
+
+    // Browser cursor frames on bg-1 do NOT trigger computerUse or flush.
+    vi.advanceTimersByTime(1500);
+    emitCursor(cursorEvent('bg-1', 'tab:1', 'moving', 1));
+    vi.runOnlyPendingTimers();
+    expect(send).toHaveBeenCalledTimes(3);
+
+    // Desktop CUA cursor on bg-1 triggers tray computerUse even if threadsMap has no view.
+    delete threadsMap['bg-1'];
+    emitCursor(cursorEvent('bg-1', 'desktop:Notes', 'acting', 2));
+    vi.runOnlyPendingTimers();
+    expect(send).toHaveBeenCalledTimes(4);
+    expect(send.mock.calls[3]?.[0].computerUse).toEqual({ threadCount: 1 });
+
+    // Cursor reset clears computerUse.
+    vi.advanceTimersByTime(1500);
+    emitCursorReset('bg-1');
+    vi.runOnlyPendingTimers();
+    expect(send).toHaveBeenCalledTimes(5);
+    expect(send.mock.calls[4]?.[0].computerUse).toBeUndefined();
+
+    // Finishing the run unwatches bg-1 cleanly.
+    vi.advanceTimersByTime(1500);
+    cardsMap['bg-1'] = card('bg-1', { status: 'idle', updatedAt: '2026-12-01T12:05:00Z' });
+    wakeCards();
+    vi.runOnlyPendingTimers();
+    expect([...watched]).toEqual([]);
+    expect(unwatchedLog).toEqual(['bg-1']);
+
+    // Bounded cap: 10 running local cards only watch the 8 most recently updated, and dispose unwatches all.
+    for (let i = 1; i <= 10; i++) {
+      const id = `run-${String(i).padStart(2, '0')}`;
+      cardsMap[id] = card(id, {
+        activeRunId: `r-${i}`,
+        status: 'running',
+        updatedAt: `2026-12-01T13:${String(i).padStart(2, '0')}:00Z`,
+      });
+    }
+    vi.advanceTimersByTime(1500);
+    wakeCards();
+    vi.runOnlyPendingTimers();
+    expect(watched.size).toBe(8);
+    expect(watched.has('run-10')).toBe(true);
+    expect(watched.has('run-03')).toBe(true);
+    expect(watched.has('run-01')).toBe(false);
+
+    stop();
+    expect(watched.size).toBe(0);
   });
 });

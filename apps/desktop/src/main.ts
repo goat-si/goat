@@ -51,7 +51,7 @@ import { HostSupervisor, type HostState } from "./hostSupervisor.ts";
 import { readHostRecord } from "./hostAttach.ts";
 import { installDesktopSystemWake } from "./app/DesktopSystemWake.ts";
 import { installDesktopTray } from "./tray/DesktopTray.ts";
-import { createTrayPicks } from "./tray/trayPicks.ts";
+import { createTrayPicks, dispatchTrayAction } from "./tray/trayPicks.ts";
 import { parseTrayMenuPayload, type TrayAction } from "./tray/trayMenuPayload.ts";
 import { QUIT_BUTTONS, quitDialogText, quitPrompt } from "./quitPrompt.ts";
 import { applyEngineHelperEnv } from "./backend/engineHelperEnv.ts";
@@ -581,8 +581,7 @@ function activateTrayWindow(): void {
   if (!win.isDestroyed()) reveal(win);
 }
 function pickTrayAction(action: TrayAction): void {
-  activateTrayWindow();
-  trayPicks.pick(action);
+  dispatchTrayAction(action, trayPicks, activateTrayWindow);
 }
 
 function reveal(win: BrowserWindow): void {

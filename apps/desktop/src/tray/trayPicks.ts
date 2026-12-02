@@ -43,3 +43,35 @@ export function createTrayPicks<A, R extends TrayActionRenderer<A>>(channel: str
     isListening: (candidate: R) => renderer === candidate,
   };
 }
+
+export interface TrayActionDispatcher<A> {
+  readonly pick: (action: A) => void;
+  readonly send: (action: A) => void;
+}
+
+/**
+ * Whether a tray action navigates/focuses the desktop window.
+ * Passive/background actions like `stop-all-computer-use` must never steal window focus or
+ * queue for stale replay after a window later opens.
+ */
+export function trayActionActivatesWindow<A extends { readonly kind: string }>(action: A): boolean {
+  return action.kind !== 'stop-all-computer-use';
+}
+
+/**
+ * Routes a tray action through `picks`: navigational actions reveal/create the window and queue
+ * via `pick`, while passive actions like `stop-all-computer-use` deliver immediately via `send`
+ * without activating or stealing focus from other apps.
+ */
+export function dispatchTrayAction<A extends { readonly kind: string }>(
+  action: A,
+  picks: TrayActionDispatcher<A>,
+  activateWindow: () => void,
+): void {
+  if (trayActionActivatesWindow(action)) {
+    activateWindow();
+    picks.pick(action);
+    return;
+  }
+  picks.send(action);
+}

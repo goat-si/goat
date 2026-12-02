@@ -2,6 +2,10 @@
 // and active-session Escape listener. Renders null when idle so non-CUA threads stay uncluttered.
 import { useRef, useState } from "react";
 import type { AgentCursorPhase, AgentCursorSnapshot } from "@goat2/contracts-rs";
+import {
+  isBrowserTabCursorTargetId,
+  isDesktopComputerUseCursor,
+} from "../../../../host/agentCursor.ts";
 import { ComputerUseEscStopNotice, useEscEmergencyStop } from "./ComputerUseEscStopNotice.tsx";
 import { ComputerUseStatusPill } from "./ComputerUseStatusPill.tsx";
 import type { ComputerUseSessionStatus, CuaLocale } from "./cuaCopy.ts";
@@ -42,37 +46,7 @@ export interface ThreadComputerUseStripProps {
 
 const DEFAULT_ESC_STOP_REASON = "Stopped computer use (Esc)";
 
-export function isBrowserTabCursorTargetId(targetId: string | null | undefined): boolean {
-  if (typeof targetId !== "string") return false;
-  const normalized = targetId.trim().toLowerCase();
-  if (normalized.length === 0) return false;
-  return (
-    normalized === "tab" ||
-    normalized.startsWith("tab:") ||
-    normalized.startsWith("tab_") ||
-    normalized.startsWith("tab-") ||
-    normalized.startsWith("browser:") ||
-    normalized.startsWith("browser_") ||
-    normalized.startsWith("browser-") ||
-    normalized.startsWith("page:") ||
-    normalized.startsWith("webview:")
-  );
-}
-
-/**
- * Returns true only for an active desktop Computer Use cursor snapshot.
- * Browser tab cursors and hidden/resting phases never count as active desktop control.
- */
-export function isDesktopComputerUseCursor(
-  cursor: Pick<AgentCursorSnapshot, "identity" | "phase"> | null | undefined,
-): boolean {
-  if (!cursor) return false;
-  const targetId = cursor.identity?.targetId;
-  if (typeof targetId !== "string" || targetId.trim().length === 0) return false;
-  if (isBrowserTabCursorTargetId(targetId)) return false;
-  if (cursor.phase === "hidden" || cursor.phase === "resting") return false;
-  return true;
-}
+export { isBrowserTabCursorTargetId, isDesktopComputerUseCursor };
 
 export function deriveThreadComputerUseStatus(input: ThreadComputerUseStatusInput): {
   readonly status: ComputerUseSessionStatus | null;

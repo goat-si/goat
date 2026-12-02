@@ -509,3 +509,328 @@ test("installOnQuit installs only when policy is install-on-quit and a verified 
   assert.equal(storage.installTarget, "1.1.0");
   assert.equal(feed.calls.filter(c => c === "install").length, 1);
 });
+
+test("installOnQuit aborts and cleans up on bundle swap via option or updater hook", async (t) => {
+  // Case 1: detectBundleSwap option returns true
+  const feed1 = new FakeUpdateFeed();
+  const storage1 = new FakeUpdateStorage();
+  let optionCheckedFile: string | null = null;
+  const updates1 = new DesktopUpdates({
+    currentVersion: "1.0.0",
+    channel: "latest",
+    installPolicy: "install-on-quit",
+    updater: feed1,
+    runningWork: new Work(),
+    storage: storage1,
+    askInstall: async () => "now",
+    autoDownload: false,
+    detectBundleSwap: async (file) => {
+      optionCheckedFile = file;
+      return true;
+    },
+  });
+  t.after(() => updates1.dispose());
+  updates1.configure();
+  feed1.check = async () => feed1.emit("update-available", { version: "1.1.0" });
+  feed1.download = async () => feed1.emit("update-downloaded", { version: "1.1.0", downloadedFile: "/update.zip" });
+  await updates1.check();
+  await updates1.download();
+
+  assert.equal(await updates1.installOnQuit(), false);
+  assert.equal(optionCheckedFile, "/update.zip");
+  assert.equal(feed1.calls.includes("install"), false);
+  assert.equal(storage1.installTarget, null);
+  assert.equal(updates1.getState().status, "available");
+  assert.equal(updates1.getState().downloadedVersion, null);
+  assert.equal(updates1.getState().errorContext, "install");
+  assert.equal(updates1.getState().canRetry, true);
+  assert.match(updates1.getState().message ?? "", /bundle or artifact swap/i);
+
+  // Case 2: updater.detectBundleSwap returns true
+  const feed2 = Object.assign(new FakeUpdateFeed(), {
+    swapCalls: 0,
+    async detectBundleSwap() {
+      this.swapCalls += 1;
+      return true;
+    },
+  });
+  const storage2 = new FakeUpdateStorage();
+  const updates2 = new DesktopUpdates({
+    currentVersion: "1.0.0",
+    channel: "latest",
+    installPolicy: "install-on-quit",
+    updater: feed2,
+    runningWork: new Work(),
+    storage: storage2,
+    askInstall: async () => "now",
+    autoDownload: false,
+  });
+  t.after(() => updates2.dispose());
+  updates2.configure();
+  feed2.check = async () => feed2.emit("update-available", { version: "1.1.0" });
+  feed2.download = async () => feed2.emit("update-downloaded", { version: "1.1.0", downloadedFile: "/update.zip" });
+  await updates2.check();
+  await updates2.download();
+
+  assert.equal(await updates2.installOnQuit(), false);
+  assert.equal(feed2.swapCalls, 1);
+  assert.equal(feed2.calls.includes("install"), false);
+  assert.equal(storage2.installTarget, null);
+  assert.equal(updates2.getState().status, "available");
+  assert.equal(updates2.getState().downloadedVersion, null);
+  assert.equal(updates2.getState().errorContext, "install");
+  assert.equal(updates2.getState().canRetry, true);
+  assert.match(updates2.getState().message ?? "", /bundle or artifact swap/i);
+});
+
+test("installOnQuit allows nightly-to-latest transition and still blocks ordinary latest downgrades", async (t) => {
+  // Nightly -> latest switch (1.2.0-nightly.20261201.1 -> 1.1.0 on channel "latest") must succeed.
+  const nightlyFeed = new FakeUpdateFeed();
+  const nightlyStorage = new FakeUpdateStorage();
+  const nightlyUpdates = new DesktopUpdates({
+    currentVersion: "1.2.0-nightly.20261201.1",
+    channel: "latest",
+    installPolicy: "install-on-quit",
+    updater: nightlyFeed,
+    runningWork: new Work(),
+    storage: nightlyStorage,
+    askInstall: async () => "now",
+    autoDownload: false,
+  });
+  t.after(() => nightlyUpdates.dispose());
+  nightlyUpdates.configure();
+  nightlyFeed.check = async () => nightlyFeed.emit("update-available", { version: "1.1.0" });
+  nightlyFeed.download = async () => nightlyFeed.emit("update-downloaded", { version: "1.1.0", downloadedFile: "/update.zip" });
+  await nightlyUpdates.check();
+  assert.equal((await nightlyUpdates.download()).completed, true);
+
+  assert.equal(await nightlyUpdates.installOnQuit(), true);
+  assert.equal(nightlyStorage.installTarget, "1.1.0");
+  assert.equal(nightlyFeed.calls.filter(c => c === "install").length, 1);
+
+  // Ordinary latest -> latest downgrade (1.2.0 -> 1.1.0) must remain blocked.
+  const stableFeed = new FakeUpdateFeed();
+  const stableStorage = new FakeUpdateStorage();
+  const stableUpdates = new DesktopUpdates({
+    currentVersion: "1.0.0",
+    channel: "latest",
+    installPolicy: "install-on-quit",
+    updater: stableFeed,
+    runningWork: new Work(),
+    storage: stableStorage,
+    askInstall: async () => "now",
+    autoDownload: false,
+  });
+  t.after(() => stableUpdates.dispose());
+  stableUpdates.configure();
+  stableFeed.check = async () => stableFeed.emit("update-available", { version: "1.1.0" });
+  stableFeed.download = async () => stableFeed.emit("update-downloaded", { version: "1.1.0", downloadedFile: "/update.zip" });
+  await stableUpdates.check();
+  await stableUpdates.download();
+  // Simulate currentVersion being newer than the downloaded latest artifact.
+  stableUpdates.getState().currentVersion = "1.2.0";
+
+  assert.equal(await stableUpdates.installOnQuit(), false);
+  assert.equal(stableStorage.installTarget, null);
+  assert.equal(stableFeed.calls.includes("install"), false);
+});
+
+test("explicit when-work-finishes completes under install-on-quit and paused policies without deadlock, and policy switch cancels it", async (t) => {
+  for (const policy of ["install-on-quit", "paused"] as const) {
+    const feed = new FakeUpdateFeed();
+    const work = new Work();
+    let askCount = 0;
+    const updates = new DesktopUpdates({
+      currentVersion: "1.0.0",
+      channel: "latest",
+      installPolicy: policy,
+      updater: feed,
+      runningWork: work,
+      storage: new FakeUpdateStorage(),
+      askInstall: async () => {
+        askCount += 1;
+        return "when-work-finishes";
+      },
+      autoDownload: false,
+    });
+    t.after(() => updates.dispose());
+    updates.configure();
+    feed.check = async () => feed.emit("update-available", { version: "1.1.0" });
+    feed.download = async () => feed.emit("update-downloaded", { version: "1.1.0", downloadedFile: "/update.zip" });
+    await updates.check();
+    await updates.download();
+
+    work.set(1);
+    const res = await updates.install();
+    assert.equal(res.completed, false);
+    assert.equal(askCount, 1);
+    assert.equal(updates.getState().pendingRestartReason, "running-work");
+    assert.equal(feed.calls.filter(c => c === "install").length, 0);
+
+    work.set(0);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(feed.calls.filter(c => c === "install").length, 1, `explicit defer must complete under ${policy}`);
+    assert.equal(askCount, 1, `explicit defer retry under ${policy} must not re-prompt`);
+  }
+
+  // Switching to paused AFTER an explicit defer under install-on-quit still cancels it.
+  const cancelFeed = new FakeUpdateFeed();
+  const cancelWork = new Work();
+  const cancelUpdates = new DesktopUpdates({
+    currentVersion: "1.0.0",
+    channel: "latest",
+    installPolicy: "install-on-quit",
+    updater: cancelFeed,
+    runningWork: cancelWork,
+    storage: new FakeUpdateStorage(),
+    askInstall: async () => "when-work-finishes",
+    autoDownload: false,
+  });
+  t.after(() => cancelUpdates.dispose());
+  cancelUpdates.configure();
+  cancelFeed.check = async () => cancelFeed.emit("update-available", { version: "1.1.0" });
+  cancelFeed.download = async () => cancelFeed.emit("update-downloaded", { version: "1.1.0", downloadedFile: "/update.zip" });
+  await cancelUpdates.check();
+  await cancelUpdates.download();
+
+  cancelWork.set(1);
+  await cancelUpdates.install();
+  assert.equal(cancelUpdates.getState().pendingRestartReason, "running-work");
+  cancelUpdates.setInstallPolicy("paused");
+  assert.equal(cancelUpdates.getState().pendingRestartReason, "paused");
+  cancelWork.set(0);
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(cancelFeed.calls.includes("install"), false);
+});
+
+test("scheduleRestartWhenIdle never calls askInstall when refresh sees work or work starts mid-install, and never tight-loops", async (t) => {
+  // Case 1: cached count() is 0 when idle timer fires, but refresh() returns > 0 (and count() stays stale 0).
+  const feed1 = new FakeUpdateFeed();
+  const listeners1 = new Set<() => void>();
+  let liveWork1 = 1;
+  let refreshCalls1 = 0;
+  let askCalls1 = 0;
+  const work1: RunningWorkPort = {
+    count: () => 0,
+    subscribe(listener) {
+      listeners1.add(listener);
+      return () => listeners1.delete(listener);
+    },
+    async refresh() {
+      refreshCalls1 += 1;
+      return liveWork1;
+    },
+  };
+  const updates1 = new DesktopUpdates({
+    currentVersion: "1.0.0",
+    channel: "latest",
+    installPolicy: "restart-when-idle",
+    updater: feed1,
+    runningWork: work1,
+    storage: new FakeUpdateStorage(),
+    askInstall: async () => {
+      askCalls1 += 1;
+      return "now";
+    },
+    autoDownload: false,
+    idleInstallDelayMs: 5,
+  });
+  t.after(() => updates1.dispose());
+  updates1.configure();
+  feed1.check = async () => feed1.emit("update-available", { version: "1.1.0" });
+  feed1.download = async () => feed1.emit("update-downloaded", { version: "1.1.0", downloadedFile: "/update.zip" });
+  await updates1.check();
+  await updates1.download();
+
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal(askCalls1, 0, "idle restart must never invoke askInstall");
+  assert.equal(feed1.calls.includes("install"), false);
+  assert.equal(updates1.getState().pendingRestartReason, "running-work");
+  assert.equal(refreshCalls1, 1, "must not tight-loop when cached count() is stale 0");
+
+  // Once work actually drops to 0 and notifies subscribers, install completes without askInstall.
+  liveWork1 = 0;
+  for (const listener of listeners1) listener();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(askCalls1, 0);
+  assert.equal(feed1.calls.filter(c => c === "install").length, 1);
+
+  // Case 2: work starts mid-install (post-download AND pre-quit refresh() > 0) during idle restart.
+  const feed2 = new FakeUpdateFeed();
+  const storage2 = new FakeUpdateStorage();
+  const listeners2 = new Set<() => void>();
+  let liveWork2 = 0;
+  let refreshCalls2 = 0;
+  let askCalls2 = 0;
+  let phase: "post-download" | "pre-quit" | "idle" = "post-download";
+  const work2: RunningWorkPort = {
+    count: () => 0,
+    subscribe(listener) {
+      listeners2.add(listener);
+      return () => listeners2.delete(listener);
+    },
+    async refresh() {
+      refreshCalls2 += 1;
+      if (phase === "pre-quit" && storage2.installTarget !== null) {
+        return 1;
+      }
+      return liveWork2;
+    },
+  };
+  const updates2 = new DesktopUpdates({
+    currentVersion: "1.0.0",
+    channel: "latest",
+    installPolicy: "restart-when-idle",
+    updater: feed2,
+    runningWork: work2,
+    storage: storage2,
+    askInstall: async () => {
+      askCalls2 += 1;
+      return "now";
+    },
+    autoDownload: false,
+    idleInstallDelayMs: 5,
+  });
+  t.after(() => updates2.dispose());
+  updates2.configure();
+  let checkCount = 0;
+  feed2.check = async () => {
+    checkCount += 1;
+    if (checkCount === 2 && phase === "post-download") {
+      // Work starts during pre-install feed refresh/download!
+      liveWork2 = 2;
+    }
+    feed2.emit("update-available", { version: "1.1.0" });
+  };
+  feed2.download = async () => feed2.emit("update-downloaded", { version: "1.1.0", downloadedFile: "/update.zip" });
+  await updates2.check();
+  await updates2.download();
+
+  // Wait for idle timer to trigger post-download deferral without askInstall or tight loop.
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal(askCalls2, 0);
+  assert.equal(feed2.calls.includes("install"), false);
+  assert.equal(updates2.getState().pendingRestartReason, "running-work");
+  assert.equal(storage2.installTarget, null);
+  const refreshesAfterPostDownload = refreshCalls2;
+  assert.equal(refreshesAfterPostDownload, 2, "initial + post-download refresh, no tight loop");
+
+  // Next retry hits pre-quit work detection right after writeInstallRecord -> removes install record, re-defers silently.
+  phase = "pre-quit";
+  liveWork2 = 0;
+  for (const listener of listeners2) listener();
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal(askCalls2, 0);
+  assert.equal(feed2.calls.includes("install"), false);
+  assert.equal(storage2.installTarget, null, "pre-quit re-defer must remove install record");
+  assert.equal(updates2.getState().pendingRestartReason, "running-work");
+  assert.equal(refreshCalls2, refreshesAfterPostDownload + 3, "initial + post-download + finalWork refresh, no tight loop");
+
+  // Finally work is genuinely idle -> installs cleanly without askInstall.
+  phase = "idle";
+  for (const listener of listeners2) listener();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(askCalls2, 0);
+  assert.equal(storage2.installTarget, "1.1.0");
+  assert.equal(feed2.calls.filter(c => c === "install").length, 1);
+});

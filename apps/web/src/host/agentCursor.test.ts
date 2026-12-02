@@ -1,0 +1,184 @@
+import { describe, expect, it } from "vitest";
+import { HostClient } from "./client.ts";
+import { memoryStorage } from "./outbox.ts";
+import type { ConnectionState, Transport } from "./transport.ts";
+import type { ClientFrame, HostFrame } from "./wire.ts";
+import {
+  isBrowserTabCursorTargetId,
+  isDesktopComputerUseCursor,
+  selectPrimaryDesktopAgentCursor,
+} from "./agentCursor.ts";
+
+class ScriptedTransport implements Transport {
+  state: ConnectionState = "connecting";
+  sent: ClientFrame[] = [];
+  private stateListeners: Array<(s: ConnectionState) => void> = [];
+  private frameListeners: Array<(f: HostFrame) => void> = [];
+  onState(cb: (s: ConnectionState) => void) {
+    this.stateListeners.push(cb);
+    return () => {
+      this.stateListeners = this.stateListeners.filter((x) => x !== cb);
+    };
+  }
+  onFrame(cb: (f: HostFrame) => void) {
+    this.frameListeners.push(cb);
+    return () => {
+      this.frameListeners = this.frameListeners.filter((x) => x !== cb);
+    };
+  }
+  send(f: ClientFrame) {
+    this.sent.push(f);
+  }
+  close() {
+    this.state = "closed";
+    for (const cb of [...this.stateListeners]) cb("closed");
+  }
+  open() {
+    this.state = "open";
+    for (const cb of [...this.stateListeners]) cb("open");
+  }
+  emit(f: HostFrame) {
+    for (const cb of [...this.frameListeners]) cb(f);
+  }
+}
+
+describe("HostClient multi-target agent_cursor tracking & desktop cursor selection", () => {
+  it("classifies browser tab vs desktop CUA cursor targets and prioritizes active desktop phases", () => {
+    expect(isBrowserTabCursorTargetId("tab:1")).toBe(true);
+    expect(isBrowserTabCursorTargetId("browser:main")).toBe(true);
+    expect(isBrowserTabCursorTargetId("webview:2")).toBe(true);
+    expect(isBrowserTabCursorTargetId("desktop:Notes")).toBe(false);
+
+    const mkSnap = (
+      targetId: string,
+      phase: "moving" | "acting" | "thinking" | "resting" | "yielded" | "hidden" | "screen_locked" | "private_paused",
+      extra: { needsYou?: boolean } = {},
+    ) => ({
+      identity: {
+        environmentId: "local",
+        runId: "r1",
+        turnId: "u1",
+        targetId,
+        generation: 1,
+        sequence: 1,
+      },
+      phase,
+      ...extra,
+    });
+
+    expect(isDesktopComputerUseCursor(mkSnap("tab:1", "moving"))).toBe(false);
+    expect(isDesktopComputerUseCursor(mkSnap("desktop:Notes", "resting"))).toBe(false);
+    expect(isDesktopComputerUseCursor(mkSnap("desktop:Notes", "hidden"))).toBe(false);
+    expect(isDesktopComputerUseCursor(mkSnap("desktop:Notes", "acting"))).toBe(true);
+
+    const yielded = mkSnap("desktop:Safari", "yielded");
+    const locked = mkSnap("desktop:Mail", "screen_locked");
+    const acting = mkSnap("desktop:Notes", "acting");
+    const needsYou = mkSnap("desktop:Calendar", "yielded", { needsYou: true });
+    const browser = mkSnap("tab:1", "moving");
+
+    expect(selectPrimaryDesktopAgentCursor([browser, yielded])?.identity.targetId).toBe("desktop:Safari");
+    expect(selectPrimaryDesktopAgentCursor([yielded, locked])?.identity.targetId).toBe("desktop:Mail");
+    expect(selectPrimaryDesktopAgentCursor([locked, acting, yielded])?.identity.targetId).toBe("desktop:Notes");
+    expect(selectPrimaryDesktopAgentCursor([acting, needsYou])?.identity.targetId).toBe("desktop:Calendar");
+  });
+
+  it("tracks multiple agent_cursor targets per thread so browser cursor frames never overwrite or clear active desktop CUA cursors", () => {
+    const t = new ScriptedTransport();
+    const client = new HostClient(t, { outbox: memoryStorage(), cache: null, demo: null });
+    t.open();
+    const unwatch = client.watchThread("t-multi");
+    const sub = t.sent.findLast((f) => f.type === "subscribe_thread" && f.threadId === "t-multi");
+    if (!sub || sub.type !== "subscribe_thread") throw new Error("missing sub");
+
+    const mk = (
+      targetId: string,
+      phase: "moving" | "acting" | "thinking" | "resting" | "yielded" | "hidden" | "screen_locked" | "private_paused",
+      seq: number,
+      extra: { needsYou?: boolean; label?: string } = {},
+    ): HostFrame => ({
+      type: "agent_cursor",
+      subId: sub.subId,
+      threadId: "t-multi",
+      snapshot: {
+        identity: {
+          environmentId: "local",
+          runId: "r1",
+          turnId: "u1",
+          targetId,
+          generation: 1,
+          sequence: seq,
+        },
+        phase,
+        point: { fx: 0.5, fy: 0.5 },
+        label: extra.label ?? "Scout",
+        ...(extra.needsYou !== undefined ? { needsYou: extra.needsYou } : {}),
+      },
+    });
+
+    const receivedEvents: Array<{ targetId: string; phase: string; seq: number }> = [];
+    const offOverlay = client.subscribeAgentCursor((ev) => {
+      receivedEvents.push({
+        targetId: ev.snapshot.identity.targetId,
+        phase: ev.snapshot.phase,
+        seq: ev.snapshot.identity.sequence,
+      });
+    });
+
+    // 1. Desktop CUA cursor starts acting on Notes.
+    t.emit(mk("desktop:Notes", "acting", 1));
+    expect(client.getThreadDesktopAgentCursor("t-multi")?.identity.targetId).toBe("desktop:Notes");
+    expect(client.getThreadDesktopAgentCursor("t-multi")?.phase).toBe("acting");
+    expect(client.getThreadAgentCursor("t-multi")?.identity.targetId).toBe("desktop:Notes");
+
+    // 2. Interleaved browser cursor frames (moving, acting, then hidden) must NOT overwrite or clear desktop:Notes.
+    t.emit(mk("tab:1", "moving", 2));
+    t.emit(mk("tab:1", "acting", 3));
+    expect(client.getThreadAgentCursor("t-multi", "tab:1")?.phase).toBe("acting");
+    expect(client.getThreadAgentCursor("t-multi", "desktop:Notes")?.phase).toBe("acting");
+    expect(client.getThreadDesktopAgentCursor("t-multi")?.identity.targetId).toBe("desktop:Notes");
+    expect(client.getThreadAgentCursor("t-multi")?.identity.targetId).toBe("desktop:Notes");
+    expect(client.getThreadAgentCursors("t-multi").map((c) => c.identity.targetId)).toEqual([
+      "desktop:Notes",
+      "tab:1",
+    ]);
+
+    t.emit(mk("tab:1", "hidden", 4));
+    expect(client.getThreadAgentCursor("t-multi", "tab:1")).toBeNull();
+    expect(client.getThreadDesktopAgentCursor("t-multi")?.identity.targetId).toBe("desktop:Notes");
+    expect(client.getThreadAgentCursor("t-multi")?.identity.targetId).toBe("desktop:Notes");
+
+    // Browser overlay subscriber received every browser frame in order.
+    expect(receivedEvents.filter((e) => e.targetId === "tab:1")).toEqual([
+      { targetId: "tab:1", phase: "moving", seq: 2 },
+      { targetId: "tab:1", phase: "acting", seq: 3 },
+      { targetId: "tab:1", phase: "hidden", seq: 4 },
+    ]);
+
+    // 3. Second desktop target + active browser target: hiding desktop:Notes keeps desktop:Safari and tab:1 intact.
+    t.emit(mk("tab:1", "moving", 5));
+    t.emit(mk("desktop:Safari", "yielded", 6));
+    expect(client.getThreadDesktopAgentCursor("t-multi")?.identity.targetId).toBe("desktop:Notes");
+
+    t.emit(mk("desktop:Mail", "screen_locked", 7));
+    expect(client.getThreadDesktopAgentCursor("t-multi")?.identity.targetId).toBe("desktop:Notes");
+    t.emit(mk("desktop:Safari", "yielded", 8, { needsYou: true }));
+    expect(client.getThreadDesktopAgentCursor("t-multi")?.identity.targetId).toBe("desktop:Safari");
+
+    // Hide desktop:Notes and desktop:Mail -> desktop:Safari and tab:1 remain.
+    t.emit(mk("desktop:Notes", "hidden", 9));
+    t.emit(mk("desktop:Mail", "hidden", 10));
+    expect(client.getThreadAgentCursor("t-multi", "desktop:Notes")).toBeNull();
+    expect(client.getThreadDesktopAgentCursor("t-multi")?.identity.targetId).toBe("desktop:Safari");
+    expect(client.getThreadAgentCursor("t-multi", "tab:1")?.phase).toBe("moving");
+
+    // Hide desktop:Safari -> desktop cursor becomes null, while browser cursor tab:1 stays active and is returned by fallback getThreadAgentCursor.
+    t.emit(mk("desktop:Safari", "hidden", 11));
+    expect(client.getThreadDesktopAgentCursor("t-multi")).toBeNull();
+    expect(client.getThreadAgentCursor("t-multi", "tab:1")?.phase).toBe("moving");
+    expect(client.getThreadAgentCursor("t-multi")?.identity.targetId).toBe("tab:1");
+
+    offOverlay();
+    unwatch();
+  });
+});

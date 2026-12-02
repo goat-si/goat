@@ -53,6 +53,7 @@ import { AgentDetail, agentName, type LoadAgentDetail } from "../agents/AgentDet
 import { loadNativeAgentDetail } from "../agents/loadNativeDetail.ts";
 import type { AgentEntry } from "../agents/model.ts";
 import { INITIAL_COMPUTER_USE_STATE, type HostClient } from "../host/client.ts";
+import { isDesktopComputerUseCursor } from "../host/agentCursor.ts";
 import { pushSidebarUndo } from "../v1/seam/components/sidebar/sidebarUndoStore.ts";
 import { ChildThreadApprovals } from "../v1/seam/goat2/composer/ChildThreadApprovals.tsx";
 import { ComposerTasksBadge } from "../v1/seam/goat2/composer/ComposerTasksBadge.tsx";
@@ -719,28 +720,6 @@ export function WorkFold({ e, nowIso }: { e: Extract<TranscriptEntry, { kind: "w
 const NO_STREAMING: Readonly<Record<string, string>> = {};
 const NO_RUNNING: Readonly<Record<string, TurnItem>> = {};
 
-function isActiveDesktopCursor(
-  cursor: { readonly identity?: { readonly targetId?: string }; readonly phase?: string } | null | undefined,
-): boolean {
-  if (!cursor) return false;
-  const targetId = cursor.identity?.targetId?.trim().toLowerCase() ?? "";
-  if (targetId.length === 0) return false;
-  if (
-    targetId === "tab" ||
-    targetId.startsWith("tab:") ||
-    targetId.startsWith("tab_") ||
-    targetId.startsWith("tab-") ||
-    targetId.startsWith("browser:") ||
-    targetId.startsWith("browser_") ||
-    targetId.startsWith("browser-") ||
-    targetId.startsWith("page:") ||
-    targetId.startsWith("webview:")
-  ) {
-    return false;
-  }
-  return cursor.phase !== "hidden" && cursor.phase !== "resting";
-}
-
 interface DesktopCursorStatus {
   readonly targetId: string;
   readonly phase: AgentCursorPhase;
@@ -780,8 +759,11 @@ function useDesktopAgentCursor(client: HostClient, threadId: string | null): Des
 
   const read = (): DesktopCursorStatus | null => {
     if (!threadId || !entry) return null;
-    const raw = client.getThreadAgentCursor(threadId);
-    if (!raw || !isActiveDesktopCursor(raw)) {
+    const raw =
+      typeof client.getThreadDesktopAgentCursor === "function"
+        ? client.getThreadDesktopAgentCursor(threadId)
+        : client.getThreadAgentCursor(threadId);
+    if (!raw || !isDesktopComputerUseCursor(raw)) {
       entry.last = null;
       return null;
     }

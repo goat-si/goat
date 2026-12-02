@@ -1,5 +1,6 @@
 import { isKnownTurnItem } from '@goat2/contracts-rs';
 import type { BotProfile, ThreadCard } from '../host/wire.ts';
+import { isDesktopComputerUseCursor } from '../host/agentCursor.ts';
 import type { HostClient } from '../host/client.ts';
 import type { UiStore } from '../ui-state/uiState.ts';
 import { openThreadPatch } from '../notifications/ThreadNotifications.tsx';
@@ -11,23 +12,88 @@ type Payload = Parameters<NonNullable<Goat2DesktopBridge['setTrayMenu']>>[0];
 type Action = Parameters<Parameters<NonNullable<Goat2DesktopBridge['onTrayAction']>>[0]>[0];
 
 const MAX_TRAY_BOTS = 5;
+const MAX_BACKGROUND_CUA_WATCHES = 8;
 const STOP_COMPUTER_USE_REASON = 'Stopped from desktop tray';
-const COMPUTER_USE_TOOL_PREFIXES = ['computer_use', 'computer.', 'screen_run', 'screen.'] as const;
+const DESKTOP_CUA_TOOL_PREFIXES = ['computer_use', 'computer.', 'goat_computer_use', 'screen.app'] as const;
+const SCREEN_RUN_TOOL_NAMES: ReadonlySet<string> = new Set([
+  'screen_run',
+  'goat_screen_run',
+  'screen.run',
+  'surface.screen_run',
+]);
 
 export interface DeriveTrayMenuOptions {
   readonly bots?: Readonly<Record<string, BotProfile>>;
   readonly pinnedBotIds?: readonly string[];
   readonly railBotIds?: readonly string[];
   readonly threads?: Readonly<Record<string, ThreadView>>;
+  readonly activeDesktopCursorThreadIds?: ReadonlySet<string>;
   readonly computerUseEmergencyStopped?: boolean;
+}
+
+function normalizeToolName(raw: string): string {
+  let lower = raw.trim().toLowerCase();
+  for (const prefix of ['mcp__goat__', 'mcp_goat_', 'goat.', 'goat:']) {
+    if (lower.startsWith(prefix)) {
+      lower = lower.slice(prefix.length);
+      break;
+    }
+  }
+  return lower;
+}
+
+function extractScreenRunSource(input: unknown): string | null {
+  if (typeof input === 'string') return input;
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
+  const rec = input as Record<string, unknown>;
+  if (typeof rec.code === 'string') return rec.code;
+  if (rec.args && typeof rec.args === 'object' && !Array.isArray(rec.args)) {
+    const nested = rec.args as Record<string, unknown>;
+    if (typeof nested.code === 'string') return nested.code;
+  }
+  if (rec.arguments && typeof rec.arguments === 'object' && !Array.isArray(rec.arguments)) {
+    const nested = rec.arguments as Record<string, unknown>;
+    if (typeof nested.code === 'string') return nested.code;
+  }
+  if (typeof rec.target === 'string') return rec.target;
+  return null;
+}
+
+function screenRunTargetsDesktop(input: unknown): boolean {
+  const source = extractScreenRunSource(input);
+  if (source === null) return false;
+  return /\bscreen\.app\b/i.test(source);
 }
 
 function isComputerUseRunningItem(item: ThreadView['running'][string]): boolean {
   if (!isKnownTurnItem(item)) return false;
-  if (item.type === 'screen_cell') return true;
-  if (item.type === 'dynamic_tool' && typeof item.toolName === 'string') {
-    const lower = item.toolName.toLowerCase();
-    return COMPUTER_USE_TOOL_PREFIXES.some((prefix) => lower.startsWith(prefix));
+  // screen_cell is emitted for browser screen.tab() cells too (often with engine: undefined),
+  // so it must never be treated as standalone desktop computer use.
+  if (item.type !== 'dynamic_tool' || typeof item.toolName !== 'string') return false;
+  const lower = item.toolName.trim().toLowerCase();
+  const normalized = normalizeToolName(lower);
+  if (
+    DESKTOP_CUA_TOOL_PREFIXES.some(
+      (prefix) => lower.startsWith(prefix) || normalized.startsWith(prefix),
+    )
+  ) {
+    return true;
+  }
+  if (SCREEN_RUN_TOOL_NAMES.has(lower) || SCREEN_RUN_TOOL_NAMES.has(normalized)) {
+    return screenRunTargetsDesktop(item.input);
+  }
+  if (
+    normalized === 'goat_call' &&
+    item.input &&
+    typeof item.input === 'object' &&
+    !Array.isArray(item.input)
+  ) {
+    const rec = item.input as Record<string, unknown>;
+    if (typeof rec.path === 'string') {
+      const pathLower = rec.path.trim().toLowerCase();
+      if (DESKTOP_CUA_TOOL_PREFIXES.some((prefix) => pathLower.startsWith(prefix))) return true;
+      if (SCREEN_RUN_TOOL_NAMES.has(pathLower)) return screenRunTargetsDesktop(rec.args ?? rec);
+    }
   }
   return false;
 }
@@ -48,6 +114,7 @@ function openComputerUseAppsFromView(view: ThreadView | undefined): readonly str
 export function collectActiveComputerUse(
   cards: readonly ThreadCard[],
   threads?: Readonly<Record<string, ThreadView>>,
+  activeDesktopCursorThreadIds?: ReadonlySet<string>,
 ): { readonly threadIds: string[]; readonly appCount: number } {
   const threadIds: string[] = [];
   const apps = new Set<string>();
@@ -56,21 +123,26 @@ export function collectActiveComputerUse(
     if (card.archivedAt !== null || card.fenced != null) continue;
     const isLive = Boolean(card.activeRunId) || card.status === 'running' || card.status === 'needs_you';
     const view = threads?.[card.id];
-    if (!view) continue;
     let active = false;
 
-    for (const item of Object.values(view.running)) {
-      if (isComputerUseRunningItem(item)) {
-        active = true;
-        break;
+    if (view) {
+      for (const item of Object.values(view.running)) {
+        if (isComputerUseRunningItem(item)) {
+          active = true;
+          break;
+        }
+      }
+      if (isLive) {
+        const pendingApps = openComputerUseAppsFromView(view);
+        if (pendingApps.length > 0) {
+          active = true;
+          for (const app of pendingApps) apps.add(app);
+        }
       }
     }
-    if (isLive) {
-      const pendingApps = openComputerUseAppsFromView(view);
-      if (pendingApps.length > 0) {
-        active = true;
-        for (const app of pendingApps) apps.add(app);
-      }
+
+    if (isLive && activeDesktopCursorThreadIds?.has(card.id)) {
+      active = true;
     }
 
     if (active) threadIds.push(card.id);
@@ -145,7 +217,7 @@ export function deriveTrayMenu(
     .map(card => ({ threadId: card.id, title: Array.from(card.title).slice(0, 200).join(''), project: null }));
   const activeComputerUse = options?.computerUseEmergencyStopped === true
     ? { threadIds: [], appCount: 0 }
-    : collectActiveComputerUse(cards, options?.threads);
+    : collectActiveComputerUse(cards, options?.threads, options?.activeDesktopCursorThreadIds);
   const computerUse: DesktopTrayComputerUse | undefined =
     activeComputerUse.threadIds.length > 0
       ? {
@@ -185,6 +257,15 @@ export function routeTrayAction(
   }
 }
 
+function isWatchableRunningLocalCard(card: ThreadCard): boolean {
+  return (
+    card.archivedAt === null &&
+    card.fenced == null &&
+    card.machine == null &&
+    (Boolean(card.activeRunId) || card.status === 'running')
+  );
+}
+
 /** Watch card frames even while Chromium is hidden; coalesce bursts cleanly. */
 export function startTrayMenuFeed(client: HostClient, ui: UiStore, bridge: Goat2DesktopBridge): () => void {
   const setTrayMenu = bridge.setTrayMenu;
@@ -195,22 +276,91 @@ export function startTrayMenuFeed(client: HostClient, ui: UiStore, bridge: Goat2
   let timer: ReturnType<typeof setTimeout> | undefined;
   let dirty = false;
   let disposed = false;
-  let lastCuaEmergencyStopped = client.getSnapshot().computerUseState?.emergencyStopped === true;
+  let syncingWatches = false;
+  const watchedThreads = new Map<string, () => void>();
+  const desktopCursorsByThread = new Map<string, Set<string>>();
+
+  const collectDesktopCursorThreadIds = (cards: readonly ThreadCard[]): ReadonlySet<string> => {
+    const ids = new Set<string>(desktopCursorsByThread.keys());
+    if (typeof client.getThreadDesktopAgentCursor === 'function') {
+      for (const card of cards) {
+        if (client.getThreadDesktopAgentCursor(card.id) !== null) {
+          ids.add(card.id);
+        }
+      }
+    }
+    return ids;
+  };
+
+  const computeCuaReadinessSignature = (
+    snapshot: ReturnType<HostClient['getSnapshot']>,
+    precomputedCursorIds?: ReadonlySet<string>,
+  ): string => {
+    const ready = snapshot.connection === 'open' && cardsSettled(snapshot.state);
+    const emergencyStopped = snapshot.computerUseState?.emergencyStopped === true;
+    if (!ready) return `0:${emergencyStopped ? 1 : 0}`;
+    if (emergencyStopped) return '1:1';
+    const cards = Object.values(snapshot.state.cards);
+    const cursorIds = precomputedCursorIds ?? collectDesktopCursorThreadIds(cards);
+    const active = collectActiveComputerUse(cards, snapshot.state.threads, cursorIds);
+    const sortedIds = active.threadIds.length > 1 ? [...active.threadIds].sort() : active.threadIds;
+    return `1:0:${active.appCount}:${sortedIds.join(',')}`;
+  };
+
+  let lastCuaSignature = computeCuaReadinessSignature(client.getSnapshot());
+
+  const syncBackgroundWatches = (ready: boolean, cards: readonly ThreadCard[]) => {
+    if (typeof client.watchThread !== 'function' || syncingWatches) return;
+    syncingWatches = true;
+    try {
+      const desired = new Set<string>();
+      if (ready && !disposed) {
+        const candidates = cards
+          .filter(isWatchableRunningLocalCard)
+          .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
+        for (const card of candidates) {
+          if (desired.size >= MAX_BACKGROUND_CUA_WATCHES) break;
+          desired.add(card.id);
+        }
+      }
+      for (const [threadId, unwatch] of [...watchedThreads]) {
+        if (!desired.has(threadId)) {
+          watchedThreads.delete(threadId);
+          unwatch();
+        }
+      }
+      for (const threadId of desired) {
+        if (!watchedThreads.has(threadId)) {
+          watchedThreads.set(threadId, client.watchThread(threadId));
+        }
+      }
+    } finally {
+      syncingWatches = false;
+    }
+  };
 
   const flush = () => {
     if (disposed) return;
     dirty = false;
-    const snapshot = client.getSnapshot();
-    const ready = snapshot.connection === 'open' && cardsSettled(snapshot.state);
-    const cards = ready ? Object.values(snapshot.state.cards) : [];
+    let snapshot = client.getSnapshot();
+    let ready = snapshot.connection === 'open' && cardsSettled(snapshot.state);
+    let cards = ready ? Object.values(snapshot.state.cards) : [];
+    syncBackgroundWatches(ready, cards);
+    snapshot = client.getSnapshot();
+    ready = snapshot.connection === 'open' && cardsSettled(snapshot.state);
+    cards = ready ? Object.values(snapshot.state.cards) : [];
     const uiState = typeof ui.get === 'function' ? ui.get() : undefined;
     const computerUseEmergencyStopped = snapshot.computerUseState?.emergencyStopped === true;
-    lastCuaEmergencyStopped = computerUseEmergencyStopped;
+    const activeDesktopCursorThreadIds = ready ? collectDesktopCursorThreadIds(cards) : undefined;
+    lastCuaSignature = computeCuaReadinessSignature(snapshot, activeDesktopCursorThreadIds);
     const menu = deriveTrayMenu(cards, needsYou, {
       bots: ready ? snapshot.state.bots : {},
       pinnedBotIds: uiState?.pinned ?? [],
       railBotIds: uiState?.railBots ?? [],
       threads: ready ? snapshot.state.threads : {},
+      ...(activeDesktopCursorThreadIds && activeDesktopCursorThreadIds.size > 0
+        ? { activeDesktopCursorThreadIds }
+        : {}),
       computerUseEmergencyStopped,
     });
     const key = JSON.stringify(menu);
@@ -231,6 +381,15 @@ export function startTrayMenuFeed(client: HostClient, ui: UiStore, bridge: Goat2
     }
   };
 
+  const scheduleIfCuaChanged = () => {
+    if (disposed || syncingWatches) return;
+    const nextSignature = computeCuaReadinessSignature(client.getSnapshot());
+    if (nextSignature !== lastCuaSignature) {
+      lastCuaSignature = nextSignature;
+      schedule();
+    }
+  };
+
   // The action listener is registered before the first payload tells main that this renderer is ready.
   const offAction = onTrayAction((action) => routeTrayAction(action, ui, client));
   const offBadge = watchNotificationBadge((count) => {
@@ -239,12 +398,38 @@ export function startTrayMenuFeed(client: HostClient, ui: UiStore, bridge: Goat2
   });
   const offCards = client.watchCards(schedule);
   const offClient = typeof client.subscribe === 'function'
-    ? client.subscribe(() => {
-        const nextStopped = client.getSnapshot().computerUseState?.emergencyStopped === true;
-        if (nextStopped !== lastCuaEmergencyStopped) {
-          lastCuaEmergencyStopped = nextStopped;
-          schedule();
+    ? client.subscribe(scheduleIfCuaChanged)
+    : () => {};
+  const offAgentCursor = typeof client.subscribeAgentCursor === 'function'
+    ? client.subscribeAgentCursor((event) => {
+        const targetId = event.snapshot.identity.targetId;
+        if (isDesktopComputerUseCursor(event.snapshot)) {
+          let targets = desktopCursorsByThread.get(event.threadId);
+          const had = targets?.has(targetId) ?? false;
+          if (!targets) {
+            targets = new Set();
+            desktopCursorsByThread.set(event.threadId, targets);
+          }
+          targets.add(targetId);
+          if (!had) scheduleIfCuaChanged();
+        } else {
+          const targets = desktopCursorsByThread.get(event.threadId);
+          if (targets?.delete(targetId)) {
+            if (targets.size === 0) desktopCursorsByThread.delete(event.threadId);
+            scheduleIfCuaChanged();
+          }
         }
+      })
+    : () => {};
+  const offAgentCursorReset = typeof client.subscribeAgentCursorReset === 'function'
+    ? client.subscribeAgentCursorReset((threadId) => {
+        if (threadId === null) {
+          if (desktopCursorsByThread.size === 0) return;
+          desktopCursorsByThread.clear();
+        } else if (!desktopCursorsByThread.delete(threadId)) {
+          return;
+        }
+        scheduleIfCuaChanged();
       })
     : () => {};
   const offUi = typeof ui.subscribe === 'function' ? ui.subscribe(schedule) : () => {};
@@ -253,9 +438,18 @@ export function startTrayMenuFeed(client: HostClient, ui: UiStore, bridge: Goat2
     disposed = true;
     if (timer) clearTimeout(timer);
     offUi();
+    offAgentCursorReset();
+    offAgentCursor();
     offClient();
     offCards();
     offBadge();
     offAction();
+    syncingWatches = true;
+    try {
+      for (const unwatch of watchedThreads.values()) unwatch();
+      watchedThreads.clear();
+    } finally {
+      syncingWatches = false;
+    }
   };
 }
