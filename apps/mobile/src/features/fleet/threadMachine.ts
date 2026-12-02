@@ -46,6 +46,14 @@ export function threadMachineKey(thread: {
   return thread.environmentId;
 }
 
+export function isRemoteMachineThread(thread: {
+  readonly environmentId: EnvironmentId;
+  readonly id: string;
+  readonly source?: { readonly remoteMachine?: { readonly nodeId: string } };
+}): boolean {
+  return threadMachineKey(thread) !== thread.environmentId;
+}
+
 export function threadMachineLabel(
   thread: { readonly source: { readonly remoteMachine?: { readonly name: string } } },
   pairedLabel: string | null,
