@@ -59,7 +59,7 @@ const AGENT_WRITABLE_SETTINGS: [&str; 12] = [
     "autoResumeLimitedThreads",
 ];
 
-const PERSON_ONLY_SETTINGS: [&str; 9] = [
+const PERSON_ONLY_SETTINGS: [&str; 13] = [
     "mcpServers",
     "goatBotAlerts",
     "keepAwakeWhileAgentsWork",
@@ -69,6 +69,10 @@ const PERSON_ONLY_SETTINGS: [&str; 9] = [
     "cursorWindowBorder",
     "memoryEnabled",
     "memorySyncEnabled",
+    "memoryEpisodicRetention",
+    "memoryDreamEnabled",
+    "memoryDreamRequireL1Approval",
+    "memorySemanticEnabled",
 ];
 
 fn sample_probe(models: Vec<ServerProviderModel>) -> ProviderProbeResult {
@@ -577,9 +581,9 @@ async fn environment_settings_schema_covers_all_host_settings_and_filters() {
     )
     .await;
     assert_eq!(person_only["status"], "ok");
-    assert_eq!(person_only["value"]["total"], 9);
+    assert_eq!(person_only["value"]["total"], 13);
     assert_eq!(person_only["value"]["agentWritableCount"], 0);
-    assert_eq!(person_only["value"]["personOnlyCount"], 9);
+    assert_eq!(person_only["value"]["personOnlyCount"], 13);
 
     // Filter by explicit keys
     let subset = goat_call(
