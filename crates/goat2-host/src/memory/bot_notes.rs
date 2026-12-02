@@ -568,8 +568,9 @@ impl UnifiedBotNotesStore {
 
 fn match_kind_rank(kind: MemoryMatchKind) -> u8 {
     match kind {
-        MemoryMatchKind::Exact => 2,
-        MemoryMatchKind::Fts => 1,
+        MemoryMatchKind::Exact => 3,
+        MemoryMatchKind::Hybrid => 2,
+        MemoryMatchKind::Fts | MemoryMatchKind::Semantic => 1,
     }
 }
 

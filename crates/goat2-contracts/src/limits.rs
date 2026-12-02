@@ -295,3 +295,18 @@ pub const MEMORY_SYNC_SNAPSHOT_MAX_BYTES: u64 = 64 * 1024 * 1024;
 pub const MEMORY_SEARCH_DEFAULT_LIMIT: usize = 20;
 pub const MEMORY_SEARCH_MAX_LIMIT: usize = 100;
 pub const MEMORY_STATUS_DEBOUNCE_MS: u64 = 500;
+
+// Memory v2 bounds (folder-first L1 slots, per-turn recall, bounded history, Bekko semantic, dreaming).
+pub const MEMORY_USER_L1_MAX_CHARS: usize = 2_000;
+pub const MEMORY_RULES_L1_MAX_CHARS: usize = 2_500;
+pub const MEMORY_BOT_L1_MAX_CHARS: usize = 2_000;
+pub const MEMORY_RECALL_MAX_HITS: usize = 5;
+pub const MEMORY_RECALL_MAX_CHARS: usize = 2_400;
+pub const MEMORY_RECALL_DEADLINE_MS: u64 = 120;
+pub const MEMORY_HISTORY_GLOBAL_MAX_BYTES: u64 = 16 * 1024 * 1024;
+pub const MEMORY_HISTORY_AUTOSAVE_COALESCE_SECS: u64 = 300;
+pub const MEMORY_WATCHER_DEBOUNCE_MS: u64 = 750;
+pub const MEMORY_SEMANTIC_IDLE_UNLOAD_SECS: u64 = 600;
+pub const MEMORY_DREAM_INTERVAL_SECS: u64 = 24 * 3_600;
+pub const MEMORY_DREAM_MIN_SESSIONS: u32 = 5;
+pub const MEMORY_DREAM_MAX_ENTRIES_PER_RUN: usize = 200;

@@ -86,6 +86,15 @@
       ],
       "type": "object"
     },
+    "MemoryEpisodicRetention": {
+      "description": "Retention window for daily episodic memory shards.",
+      "enum": [
+        "never",
+        "30d",
+        "90d"
+      ],
+      "type": "string"
+    },
     "MemoryIndexState": {
       "description": "State of the derived full-text memory index.",
       "enum": [
@@ -95,6 +104,75 @@
         "error"
       ],
       "type": "string"
+    },
+    "MemorySemanticState": {
+      "description": "Runtime lifecycle state of the local semantic search embedding model.",
+      "enum": [
+        "disabled",
+        "not_downloaded",
+        "downloading",
+        "ready_warm",
+        "ready_unloaded",
+        "fallback_fts_only",
+        "error"
+      ],
+      "type": "string"
+    },
+    "MemorySemanticStatus": {
+      "description": "Live status for local semantic search (`hotchpotch/bekko-embedding-v1-a8m`).",
+      "properties": {
+        "downloadPercent": {
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "indexedChunks": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "modelId": {
+          "type": "string"
+        },
+        "ramBytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "staleFiles": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/MemorySemanticState"
+        }
+      },
+      "required": [
+        "enabled",
+        "state",
+        "modelId",
+        "indexedChunks",
+        "staleFiles",
+        "ramBytes"
+      ],
+      "type": "object"
     },
     "MemorySyncPeerState": {
       "description": "Current synchronization state for one Pen peer.",
@@ -240,14 +318,50 @@
     "deviceId": {
       "type": "string"
     },
+    "dreamEnabled": {
+      "type": "boolean"
+    },
+    "dreamLastRunAt": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "dreamLeaderDevice": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "dreamPendingSessions": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "dreamRequireL1Approval": {
+      "type": "boolean"
+    },
+    "dreamStage": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "enabled": {
       "type": "boolean"
+    },
+    "episodicRetention": {
+      "$ref": "#/$defs/MemoryEpisodicRetention"
     },
     "fileCount": {
       "format": "uint32",
       "maximum": 4294967295,
       "minimum": 0,
       "type": "integer"
+    },
+    "hasGitDir": {
+      "type": "boolean"
     },
     "indexError": {
       "type": [
@@ -257,6 +371,12 @@
     },
     "indexState": {
       "$ref": "#/$defs/MemoryIndexState"
+    },
+    "memoryRootPath": {
+      "type": "string"
+    },
+    "semantic": {
+      "$ref": "#/$defs/MemorySemanticStatus"
     },
     "sync": {
       "$ref": "#/$defs/MemorySyncStatusSnapshot"
