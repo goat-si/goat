@@ -1,16 +1,47 @@
+import { useState, type FormEvent } from "react";
 import type { MemoryFileEntry } from "../../host/memory.ts";
-import { Chevron, FAINT, INK, LINE, MUTED, text } from "../../providers/ui.tsx";
-import { formatMemoryBytes, groupMemoryFiles } from "./memoryViewModel.ts";
+import { useWebT, type WebTranslationKey } from "../../i18n/index.ts";
+import { Button, Chevron, FAINT, INK, LINE, MUTED, text } from "../../providers/ui.tsx";
+import { FileTextIcon, PlusIcon } from "./memoryIcons.tsx";
+import {
+  NEW_PAGE_FOLDER_OPTIONS,
+  buildNewPageTemplate,
+  formatMemoryBytes,
+  groupEpisodicByMonth,
+  groupMemoryFiles,
+  type MemoryOverviewScopeFilter,
+} from "./memoryViewModel.ts";
+import "./memoryStyles.css";
 
 export interface MemoryFileTreeProps {
   readonly files: readonly MemoryFileEntry[];
   readonly selectedPath: string | null;
   readonly loading: boolean;
   readonly truncated?: boolean | undefined;
+  readonly scopeFilter?: MemoryOverviewScopeFilter | undefined;
+  readonly creatingPage?: boolean | undefined;
+  readonly nowIso?: string | undefined;
   readonly expandedFolders: ReadonlySet<string>;
   readonly onToggleFolder: (folderKey: string) => void;
   readonly onSelectFile: (path: string) => void;
+  readonly onCreatePage?: ((path: string, initialContent: string) => void) | undefined;
 }
+
+const GROUP_LABEL_KEYS: Readonly<Record<string, WebTranslationKey>> = {
+  core: "settings.memory.tree.group.core",
+  conflicts: "settings.memory.tree.group.conflicts",
+  projects: "settings.memory.tree.group.projects",
+  machines: "settings.memory.tree.group.machines",
+  companies: "settings.memory.tree.group.companies",
+  people: "settings.memory.tree.group.people",
+  concepts: "settings.memory.tree.group.concepts",
+  sites: "settings.memory.tree.group.sites",
+  agent: "settings.memory.tree.group.agent",
+  bots: "settings.memory.tree.group.bots",
+  episodic: "settings.memory.tree.group.episodic",
+  threads: "settings.memory.tree.group.threads",
+  other: "settings.memory.tree.group.other",
+};
 
 function displayFileName(path: string, prefix: string | null): string {
   if (prefix !== null && prefix.length > 0 && path.startsWith(prefix)) {
@@ -20,20 +51,169 @@ function displayFileName(path: string, prefix: string | null): string {
   return path;
 }
 
+function buildNewPagePath(prefix: string, rawName: string): {
+  readonly fullPath: string;
+  readonly title: string;
+} | null {
+  const trimmed = rawName.trim().replace(/^\/+/, "");
+  if (trimmed.length === 0) return null;
+  const cleanTitle = trimmed.replace(/\.md$/i, "").replace(/[-_/]+/g, " ").trim() || trimmed;
+  if (prefix === "bots/") {
+    const normalized = trimmed.endsWith(".md")
+      ? trimmed
+      : trimmed.includes("/")
+        ? `${trimmed}.md`
+        : `${trimmed}/MEMORY.md`;
+    return { fullPath: `${prefix}${normalized}`, title: cleanTitle };
+  }
+  const slug = trimmed
+    .replace(/\.md$/i, "")
+    .replace(/\s+/g, "-")
+    .replace(/[^a-zA-Z0-9._\-\u3131-\uD79D]/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-|-$/g, "");
+  if (slug.length === 0) return null;
+  return { fullPath: `${prefix}${slug}.md`, title: cleanTitle };
+}
+
 export function MemoryFileTree({
   files,
   selectedPath,
   loading,
   truncated,
+  scopeFilter,
+  creatingPage,
+  nowIso,
   expandedFolders,
   onToggleFolder,
   onSelectFile,
+  onCreatePage,
 }: MemoryFileTreeProps) {
-  const groups = groupMemoryFiles(files);
+  const webT = useWebT();
+  const [newPageOpen, setNewPageOpen] = useState(false);
+  const [newPageFolder, setNewPageFolder] = useState<string>(
+    NEW_PAGE_FOLDER_OPTIONS[0]?.prefix ?? "projects/",
+  );
+  const [newPageName, setNewPageName] = useState("");
+  const [firstEpisodicDefaultOpen, setFirstEpisodicDefaultOpen] = useState(true);
+
+  const groups = groupMemoryFiles(files, scopeFilter ?? "all");
+
+  const resolveGroupLabel = (groupId: string, fallback: string): string => {
+    const key = GROUP_LABEL_KEYS[groupId];
+    return key ? webT(key) : fallback;
+  };
+
+  const resolveNowIso = (): string => nowIso ?? new Date().toISOString();
+
+  const handleCreateUserMd = () => {
+    if (!onCreatePage || creatingPage) return;
+    onCreatePage("USER.md", buildNewPageTemplate("USER.md", "User Preferences", resolveNowIso()));
+  };
+
+  const handleNewPageSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!onCreatePage || creatingPage) return;
+    const built = buildNewPagePath(newPageFolder, newPageName);
+    if (!built) return;
+    onCreatePage(built.fullPath, buildNewPageTemplate(built.fullPath, built.title, resolveNowIso()));
+    setNewPageName("");
+    setNewPageOpen(false);
+  };
+
+  const renderFileRow = (file: MemoryFileEntry, prefix: string | null) => {
+    const isSelected = selectedPath === file.path;
+    const isTaxonomy = file.path === "TAXONOMY.md";
+    return (
+      <button
+        key={file.path}
+        type="button"
+        className="memory-tree-btn"
+        aria-current={isSelected ? "true" : undefined}
+        data-memory-file-item={file.path}
+        onClick={() => onSelectFile(file.path)}
+        style={{
+          all: "unset",
+          boxSizing: "border-box",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 8,
+          padding: "6px 8px",
+          borderRadius: 7,
+          cursor: "pointer",
+          backgroundColor: isSelected ? "var(--goat2-surface-muted, #F3F3F3)" : "transparent",
+        }}
+      >
+        <span
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 6,
+            minWidth: 0,
+            overflow: "hidden",
+          }}
+        >
+          <span
+            style={{
+              ...text(12, isSelected ? INK : MUTED, isSelected ? 600 : undefined),
+              fontFamily: "var(--font-mono, ui-monospace, monospace)",
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+              whiteSpace: "nowrap",
+              minWidth: 0,
+            }}
+          >
+            {displayFileName(file.path, prefix)}
+          </span>
+          {isTaxonomy ? (
+            <span
+              data-memory-filing-tag=""
+              style={{
+                ...text(11, FAINT),
+                backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
+                border: "1px solid var(--goat2-border, #ECECEC)",
+                borderRadius: 999,
+                padding: "0 5px",
+                whiteSpace: "nowrap",
+                flexShrink: 0,
+              }}
+            >
+              ({webT("settings.memory.tree.filingTag")})
+            </span>
+          ) : null}
+        </span>
+        <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+          {file.hasConflict ? (
+            <span
+              aria-label={webT("settings.memory.tree.hasConflict")}
+              data-memory-file-conflict-dot=""
+              style={{
+                width: 6,
+                height: 6,
+                borderRadius: 999,
+                backgroundColor: "var(--goat2-status-warn, #C27A0E)",
+                flexShrink: 0,
+              }}
+            />
+          ) : null}
+          <span
+            style={{
+              ...text(11, FAINT),
+              whiteSpace: "nowrap",
+              fontVariantNumeric: "tabular-nums",
+            }}
+          >
+            {formatMemoryBytes(file.bytes)}
+          </span>
+        </span>
+      </button>
+    );
+  };
 
   return (
     <nav
-      aria-label="Memory files"
+      aria-label={webT("settings.memory.tree.aria")}
       data-memory-file-tree=""
       style={{
         display: "flex",
@@ -43,8 +223,71 @@ export function MemoryFileTree({
       }}
     >
       {files.length === 0 ? (
-        <div style={{ padding: "12px 10px", ...text(12, MUTED) }}>
-          {loading ? "Loading memory files…" : "No memory files yet."}
+        loading ? (
+          <div
+            data-memory-tree-loading=""
+            style={{ display: "flex", flexDirection: "column", gap: 8, padding: "6px 8px" }}
+          >
+            <div className="memory-skeleton" style={{ height: 14, width: "60%" }} />
+            <div className="memory-skeleton" style={{ height: 26, width: "100%" }} />
+            <div className="memory-skeleton" style={{ height: 26, width: "92%" }} />
+            <div className="memory-skeleton" style={{ height: 26, width: "84%" }} />
+            <span style={text(12, MUTED)}>{webT("settings.memory.tree.loading")}</span>
+          </div>
+        ) : (
+          <div
+            data-memory-tree-empty=""
+            style={{
+              padding: "14px 10px",
+              borderRadius: 10,
+              border: "1px solid var(--goat2-border, #ECECEC)",
+              backgroundColor: "var(--goat2-surface, #FFFFFF)",
+              display: "flex",
+              flexDirection: "column",
+              gap: 8,
+            }}
+          >
+            <div style={{ display: "inline-flex", alignItems: "center", gap: 6, color: MUTED }}>
+              <FileTextIcon size={15} />
+              <span style={text(13, INK, 600)}>{webT("settings.memory.tree.emptyTitle")}</span>
+            </div>
+            <p style={{ ...text(12, MUTED), margin: 0, lineHeight: 1.5 }}>
+              {webT("settings.memory.tree.emptyDescription")}
+            </p>
+            {onCreatePage ? (
+              <div>
+                <button
+                  type="button"
+                  data-memory-create-user-md=""
+                  disabled={creatingPage}
+                  onClick={handleCreateUserMd}
+                  style={{
+                    all: "unset",
+                    boxSizing: "border-box",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 6,
+                    height: 28,
+                    paddingInline: 10,
+                    borderRadius: 8,
+                    backgroundColor: INK,
+                    color: "var(--goat2-primary-ink, #FFFFFF)",
+                    cursor: creatingPage ? "default" : "pointer",
+                    opacity: creatingPage ? 0.55 : 1,
+                  }}
+                >
+                  <PlusIcon size={13} />
+                  <span style={{ ...text(12, "var(--goat2-primary-ink, #FFFFFF)", 500), whiteSpace: "nowrap" }}>
+                    {webT("settings.memory.tree.createUserMd")}
+                  </span>
+                </button>
+              </div>
+            ) : null}
+          </div>
+        )
+      ) : groups.length === 0 ? (
+        <div data-memory-tree-scope-empty="" style={{ padding: "12px 8px", ...text(12, MUTED) }}>
+          {webT("settings.memory.tree.emptyTitle")}
         </div>
       ) : (
         groups.map((group) => {
@@ -55,6 +298,8 @@ export function MemoryFileTree({
             expandedFolders.has(group.id) ||
             (group.prefix !== null && expandedFolders.has(group.prefix));
           const hasConflicts = group.isConflictGroup && group.files.length > 0;
+          const groupLabel = resolveGroupLabel(group.id, group.label);
+          const episodicMonths = group.id === "episodic" ? groupEpisodicByMonth(group.files) : null;
 
           return (
             <div
@@ -75,11 +320,12 @@ export function MemoryFileTree({
                     textTransform: "uppercase",
                   }}
                 >
-                  {group.label}
+                  {groupLabel}
                 </div>
               ) : (
                 <button
                   type="button"
+                  className="memory-tree-btn"
                   aria-expanded={isOpen}
                   data-memory-folder-toggle={folderKey}
                   onClick={() => onToggleFolder(folderKey)}
@@ -105,7 +351,7 @@ export function MemoryFileTree({
                         whiteSpace: "nowrap",
                       }}
                     >
-                      {group.label}
+                      {groupLabel}
                     </span>
                   </span>
                   <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
@@ -118,12 +364,15 @@ export function MemoryFileTree({
                           borderRadius: 999,
                           padding: "0 6px",
                           ...text(11, "var(--goat2-status-warn, #C27A0E)", 600),
+                          fontVariantNumeric: "tabular-nums",
                         }}
                       >
                         {group.files.length}
                       </span>
                     ) : (
-                      <span style={text(11, FAINT)}>{group.files.length}</span>
+                      <span style={{ ...text(11, FAINT), fontVariantNumeric: "tabular-nums" }}>
+                        {group.files.length}
+                      </span>
                     )}
                   </span>
                 </button>
@@ -138,66 +387,64 @@ export function MemoryFileTree({
                     paddingLeft: isTopLevel ? 0 : 12,
                   }}
                 >
-                  {group.files.length === 0 ? (
-                    <div style={{ padding: "4px 8px", ...text(11, FAINT) }}>Empty</div>
-                  ) : (
-                    group.files.map((file) => {
-                      const isSelected = selectedPath === file.path;
+                  {episodicMonths !== null ? (
+                    episodicMonths.map((month, idx) => {
+                      const monthToggleKey = `episodic-month:${month.monthKey}`;
+                      const explicitlyOpen = expandedFolders.has(monthToggleKey);
+                      const isMonthOpen =
+                        explicitlyOpen || (idx === 0 && firstEpisodicDefaultOpen);
+                      const handleToggleMonth = () => {
+                        if (idx === 0 && firstEpisodicDefaultOpen && !explicitlyOpen) {
+                          setFirstEpisodicDefaultOpen(false);
+                          return;
+                        }
+                        if (idx === 0) setFirstEpisodicDefaultOpen(false);
+                        onToggleFolder(monthToggleKey);
+                      };
                       return (
-                        <button
-                          key={file.path}
-                          type="button"
-                          aria-current={isSelected ? "true" : undefined}
-                          data-memory-file-item={file.path}
-                          onClick={() => onSelectFile(file.path)}
-                          style={{
-                            all: "unset",
-                            boxSizing: "border-box",
-                            display: "flex",
-                            alignItems: "center",
-                            justifyContent: "space-between",
-                            gap: 8,
-                            padding: "6px 8px",
-                            borderRadius: 7,
-                            cursor: "pointer",
-                            backgroundColor: isSelected
-                              ? "var(--goat2-surface-muted, #F3F3F3)"
-                              : "transparent",
-                          }}
+                        <div
+                          key={month.monthKey}
+                          data-memory-episodic-month={month.monthKey}
+                          style={{ display: "flex", flexDirection: "column", gap: 2 }}
                         >
-                          <span
+                          <button
+                            type="button"
+                            className="memory-tree-btn"
+                            aria-expanded={isMonthOpen}
+                            data-memory-folder-toggle={monthToggleKey}
+                            onClick={handleToggleMonth}
                             style={{
-                              ...text(12, isSelected ? INK : MUTED, isSelected ? 600 : undefined),
-                              fontFamily: "var(--font-mono, ui-monospace, monospace)",
-                              overflow: "hidden",
-                              textOverflow: "ellipsis",
-                              whiteSpace: "nowrap",
-                              minWidth: 0,
+                              all: "unset",
+                              boxSizing: "border-box",
+                              display: "flex",
+                              alignItems: "center",
+                              justifyContent: "space-between",
+                              gap: 6,
+                              padding: "4px 8px",
+                              borderRadius: 6,
+                              cursor: "pointer",
                             }}
                           >
-                            {displayFileName(file.path, group.prefix)}
-                          </span>
-                          <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
-                            {file.hasConflict ? (
-                              <span
-                                aria-label="Has conflict"
-                                data-memory-file-conflict-dot=""
-                                style={{
-                                  width: 6,
-                                  height: 6,
-                                  borderRadius: 999,
-                                  backgroundColor: "var(--goat2-status-warn, #C27A0E)",
-                                  flexShrink: 0,
-                                }}
-                              />
-                            ) : null}
-                            <span style={{ ...text(11, FAINT), whiteSpace: "nowrap" }}>
-                              {formatMemoryBytes(file.bytes)}
+                            <span style={{ display: "inline-flex", alignItems: "center", gap: 5, minWidth: 0 }}>
+                              <Chevron open={isMonthOpen} />
+                              <span style={{ ...text(12, MUTED, 500), fontVariantNumeric: "tabular-nums" }}>
+                                {month.label}
+                              </span>
                             </span>
-                          </span>
-                        </button>
+                            <span style={{ ...text(11, FAINT), fontVariantNumeric: "tabular-nums" }}>
+                              {month.files.length}
+                            </span>
+                          </button>
+                          {isMonthOpen ? (
+                            <div style={{ display: "flex", flexDirection: "column", gap: 2, paddingLeft: 10 }}>
+                              {month.files.map((file) => renderFileRow(file, group.prefix))}
+                            </div>
+                          ) : null}
+                        </div>
                       );
                     })
+                  ) : (
+                    group.files.map((file) => renderFileRow(file, group.prefix))
                   )}
                 </div>
               ) : null}
@@ -205,6 +452,135 @@ export function MemoryFileTree({
           );
         })
       )}
+
+      {onCreatePage ? (
+        <div
+          style={{
+            paddingTop: 8,
+            borderTop: `1px solid ${LINE}`,
+            display: "flex",
+            flexDirection: "column",
+            gap: 8,
+          }}
+        >
+          <button
+            type="button"
+            className="memory-tree-btn"
+            aria-expanded={newPageOpen}
+            data-memory-new-page-trigger=""
+            disabled={creatingPage}
+            onClick={() => setNewPageOpen((open) => !open)}
+            style={{
+              all: "unset",
+              boxSizing: "border-box",
+              display: "flex",
+              alignItems: "center",
+              gap: 6,
+              padding: "6px 8px",
+              borderRadius: 7,
+              cursor: creatingPage ? "default" : "pointer",
+              color: MUTED,
+              opacity: creatingPage ? 0.55 : 1,
+            }}
+          >
+            <PlusIcon size={14} />
+            <span style={text(12, INK, 500)}>{webT("settings.memory.tree.newPageIn")}</span>
+          </button>
+
+          {newPageOpen ? (
+            <form
+              data-memory-new-page-form=""
+              onSubmit={handleNewPageSubmit}
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                gap: 6,
+                padding: "8px",
+                borderRadius: 8,
+                border: "1px solid var(--goat2-border, #ECECEC)",
+                backgroundColor: "var(--goat2-surface, #FFFFFF)",
+              }}
+            >
+              <select
+                aria-label={webT("settings.memory.tree.newPageIn")}
+                data-memory-new-page-folder=""
+                value={newPageFolder}
+                disabled={creatingPage}
+                onChange={(event) => setNewPageFolder(event.target.value)}
+                style={{
+                  boxSizing: "border-box",
+                  height: 28,
+                  padding: "0 8px",
+                  borderRadius: 6,
+                  border: "1px solid var(--goat2-border-strong, #DADADA)",
+                  backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
+                  ...text(12, INK, 500),
+                }}
+              >
+                {NEW_PAGE_FOLDER_OPTIONS.map((option) => {
+                  const id = option.prefix.slice(0, -1);
+                  return (
+                    <option key={option.prefix} value={option.prefix}>
+                      {resolveGroupLabel(id, option.label)}
+                    </option>
+                  );
+                })}
+              </select>
+              <input
+                type="text"
+                aria-label={webT("settings.memory.tree.newPageNamePlaceholder")}
+                data-memory-new-page-name=""
+                placeholder={webT("settings.memory.tree.newPageNamePlaceholder")}
+                value={newPageName}
+                disabled={creatingPage}
+                onChange={(event) => setNewPageName(event.target.value)}
+                style={{
+                  boxSizing: "border-box",
+                  height: 28,
+                  padding: "0 8px",
+                  borderRadius: 6,
+                  border: "1px solid var(--goat2-border-strong, #DADADA)",
+                  backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
+                  ...text(12, INK),
+                  fontFamily: "var(--font-mono, ui-monospace, monospace)",
+                }}
+              />
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 6 }}>
+                <Button
+                  disabled={Boolean(creatingPage)}
+                  onClick={() => {
+                    setNewPageOpen(false);
+                    setNewPageName("");
+                  }}
+                >
+                  {webT("settings.memory.tree.cancel")}
+                </Button>
+                <button
+                  type="submit"
+                  data-memory-new-page-submit=""
+                  disabled={creatingPage || newPageName.trim().length === 0}
+                  style={{
+                    all: "unset",
+                    boxSizing: "border-box",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    height: 28,
+                    paddingInline: 10,
+                    borderRadius: 8,
+                    backgroundColor: INK,
+                    cursor: creatingPage || newPageName.trim().length === 0 ? "default" : "pointer",
+                    opacity: creatingPage || newPageName.trim().length === 0 ? 0.5 : 1,
+                  }}
+                >
+                  <span style={{ ...text(12, "var(--goat2-primary-ink, #FFFFFF)", 500), whiteSpace: "nowrap" }}>
+                    {webT("settings.memory.tree.create")}
+                  </span>
+                </button>
+              </div>
+            </form>
+          ) : null}
+        </div>
+      ) : null}
 
       {truncated ? (
         <div
@@ -214,7 +590,7 @@ export function MemoryFileTree({
             ...text(11, FAINT),
           }}
         >
-          Showing the first set of files. Use search to find older pages.
+          {webT("settings.memory.tree.truncated")}
         </div>
       ) : null}
     </nav>
