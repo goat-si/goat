@@ -197,6 +197,16 @@ impl Drop for ShownGuide {
 
 /// How long a readiness answer is reused (the probe starts a driver).
 const READY_FOR: Duration = Duration::from_secs(10);
+/// Whether a person's ordinary keyboard or pointer use pauses computer use. GOAT 1 judges such
+/// input but never pauses admitted background work on it (v1 apps/server/src/cua/
+/// ComputerUseLeases.ts humanInput @ aff016ec4486: answers agents/refused only; its pauses are
+/// takeover and screen lock), and the owner chose that for GOAT 2 on 2026-12-03: moving the mouse
+/// elsewhere must not stop a background Calculator. Off, no input monitor runs and the helper never
+/// gets a hide with reason human_input, which interrupts its in-flight native work
+/// (McpNativeSession.swift interruptNativeMcp) and left calls waiting for their deadline. Stop, Esc,
+/// screen lock and secure input still stop computer use; a pause that does hold still refuses
+/// every app call at once (see [CuaAppEngine::hold_while_paused]).
+const ORDINARY_INPUT_PAUSES: bool = false;
 
 /// Outcome returned when host-wide emergency stop halts active computer-use sessions.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2182,6 +2192,9 @@ impl CuaAppEngine {
         let active_cursor_targets_hi = self.active_cursor_targets.clone();
         let active_kill_hi = self.active_kill.clone();
         let on_human_input: super::driver::HumanInputCallback = Arc::new(move |at, kind| {
+            if !ORDINARY_INPUT_PAUSES {
+                return;
+            }
             let now = now_ms();
             let in_flight = in_flight_hi.load(std::sync::atomic::Ordering::Acquire) > 0;
             let (_, within_lease) = activity_hi.has_live_session_or_lease();
@@ -3497,9 +3510,55 @@ impl CuaAppEngine {
         self.pause.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// The gate before any app input: while a person's input holds the pause, the call is
-    /// refused screen_paused, nothing sent, and the thread's run gets one person-only "Paused,
-    /// you used the screen" request; the person's Resume lifts the pause for every thread. Then
+    /// While the host-wide pause holds, every app call (reads such as list_windows included) is
+    /// refused screen_paused at once, nothing sent, and the thread's run gets one person-only
+    /// "Paused, you used the screen" request; the person's Resume lifts the pause for every
+    /// thread, and then this call goes on. v1 ComputerUseLeaseProxy.ts denies every method with
+    /// waiting_for_human while paused, never letting it reach the driver.
+    async fn hold_while_paused(&self, inner: &mut Inner, ctx: &AppCallCtx) -> Result<(), AppError> {
+        let Some(at) = self.pause().paused_at() else {
+            return Ok(());
+        };
+        inner.resume_cards.retain(|(card_at, _, _)| *card_at == at);
+        let mut cards = inner.resume_cards.clone();
+        if !cards
+            .iter()
+            .any(|(_, t, r)| t == &ctx.thread && r == &ctx.run_id)
+        {
+            cards.push((at, ctx.thread.clone(), ctx.run_id.clone()));
+        }
+        for (_, thread, run) in &cards {
+            if self.desk.resumed(thread, run, at).await {
+                self.pause().resume(now_ms());
+                inner.resume_cards.clear();
+                self.refresh_cursor_badge_locked(inner, ctx.deadline).await;
+                return Ok(());
+            }
+        }
+        if self
+            .desk
+            .ask_resume(&ctx.thread, &ctx.run_id, at)
+            .await
+            .is_ok()
+            && !inner
+                .resume_cards
+                .iter()
+                .any(|(_, t, r)| t == &ctx.thread && r == &ctx.run_id)
+        {
+            inner
+                .resume_cards
+                .push((at, ctx.thread.clone(), ctx.run_id.clone()));
+        }
+        self.refresh_cursor_badge_locked(inner, ctx.deadline).await;
+        self.pause_all_cursors(CursorHideReason::HumanInput);
+        if let Some(driver) = inner.driver.as_ref() {
+            driver.send_overlay(json!({"op": "hide", "reason": "human_input"}));
+        }
+        Err(Self::screen_paused_error())
+    }
+
+    /// The gate before any app input: while the pause holds, the call is refused (see
+    /// [CuaAppEngine::hold_while_paused]). Then
     /// another thread's lease refuses app_busy. An admitted input opens the judging window and
     /// starts the human-input monitor.
     async fn gate(
@@ -3515,57 +3574,8 @@ impl CuaAppEngine {
         if inner.unconfirmed_stop_fence && *need != AppNeed::None {
             return Err(Self::driver_stop_unconfirmed_error());
         }
-        let paused = || {
-            not_sent(
-                "screen_paused",
-                "Paused, you used the screen.",
-                "Wait until the person resumes computer use, then observe and call again.",
-            )
-        };
-        let paused_at = self.pause().paused_at();
-        if let Some(at) = paused_at {
-            inner.resume_cards.retain(|(card_at, _, _)| *card_at == at);
-            let mut cards = inner.resume_cards.clone();
-            if !cards
-                .iter()
-                .any(|(_, t, r)| t == &ctx.thread && r == &ctx.run_id)
-            {
-                cards.push((at, ctx.thread.clone(), ctx.run_id.clone()));
-            }
-            let mut resumed = false;
-            for (_, thread, run) in &cards {
-                if self.desk.resumed(thread, run, at).await {
-                    resumed = true;
-                    break;
-                }
-            }
-            if resumed {
-                self.pause().resume(now_ms());
-                inner.resume_cards.clear();
-                self.refresh_cursor_badge_locked(inner, ctx.deadline).await;
-            } else {
-                if self
-                    .desk
-                    .ask_resume(&ctx.thread, &ctx.run_id, at)
-                    .await
-                    .is_ok()
-                    && !inner
-                        .resume_cards
-                        .iter()
-                        .any(|(_, t, r)| t == &ctx.thread && r == &ctx.run_id)
-                {
-                    inner
-                        .resume_cards
-                        .push((at, ctx.thread.clone(), ctx.run_id.clone()));
-                }
-                self.refresh_cursor_badge_locked(inner, ctx.deadline).await;
-                self.pause_all_cursors(CursorHideReason::HumanInput);
-                if let Some(driver) = inner.driver.as_ref() {
-                    driver.send_overlay(json!({"op": "hide", "reason": "human_input"}));
-                }
-                return Err(paused());
-            }
-        }
+        let paused = Self::screen_paused_error;
+        self.hold_while_paused(inner, ctx).await?;
         let mut verdict = {
             let pause = self.pause();
             admit(&pause, &inner.leases, &ctx.thread, need, now)
@@ -3648,7 +3658,7 @@ impl CuaAppEngine {
         }
         self.activity_handle()
             .touch_lease(&ctx.thread, now.saturating_add(APP_LEASE_IDLE_MS));
-        if inner.monitor.is_none() {
+        if ORDINARY_INPUT_PAUSES && inner.monitor.is_none() {
             let (pause, active) = (self.pause.clone(), self.active_until.clone());
             let cursor_phases = self.cursor_phases.clone();
             let active_cursor_targets = self.active_cursor_targets.clone();
@@ -4328,6 +4338,11 @@ impl AppEngine for CuaAppEngine {
             return Err(Self::screen_locked_error());
         }
         self.drain_revocations(inner);
+        // A pause refuses every method at once, reads included, before any driver traffic
+        // (owner 2026-12-03: a paused list_windows waited 15 s for its deadline).
+        if method != AppMethod::EndForeground {
+            self.hold_while_paused(inner, &ctx).await?;
+        }
         if self
             .restart_driver
             .swap(false, std::sync::atomic::Ordering::SeqCst)
@@ -5151,8 +5166,9 @@ read line
         assert!(!engine.pause().is_paused());
     }
 
-    /// Events are judged only in the lease idle window after an admitted input: before any
-    /// input the monitor is not even started, and the window is set by the gate.
+    /// The gate opens the lease idle window after an admitted input, but no human-input monitor
+    /// starts: a person's ordinary pointer or keyboard use never pauses computer use (GOAT 1
+    /// parity, owner 2026-12-03), so moving the mouse elsewhere leaves a background app call alone.
     #[tokio::test]
     async fn the_judging_window_opens_with_an_admitted_input() {
         let engine = CuaAppEngine::new(None, None, Arc::new(Desk::default()));
@@ -5175,7 +5191,32 @@ read line
                 .load(std::sync::atomic::Ordering::SeqCst),
             now + APP_LEASE_IDLE_MS
         );
-        assert!(inner.monitor.is_some());
+        assert!(inner.monitor.is_none());
+    }
+
+    /// A pause that holds refuses every app call at once, reads included: list_windows and
+    /// list_apps answer screen_paused, nothing sent, without reaching a driver, and the run is
+    /// asked for Resume (owner 2026-12-03: a paused listWindows waited 15 s for its deadline).
+    #[tokio::test]
+    async fn a_paused_read_is_refused_at_once_without_the_driver() {
+        let desk = Arc::new(Desk::default());
+        let engine = CuaAppEngine::new(None, None, desk.clone());
+        engine.pause().human_input(now_ms(), &[(now_ms(), None)]);
+        let paused_at = engine.pause().paused_at().expect("paused");
+        let started = std::time::Instant::now();
+        for method in [AppMethod::ListWindows, AppMethod::ListApps] {
+            let err = engine
+                .call(ctx(None, None), method, json!({}))
+                .await
+                .expect_err("a paused read is refused");
+            assert_eq!(err.code(), "screen_paused");
+            assert!(err.nothing_sent());
+        }
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert_eq!(
+            *desk.resume_asked.lock().unwrap(),
+            vec![paused_at, paused_at]
+        );
     }
 
     fn ctx(binding: Option<AppBinding>, target: Option<Value>) -> AppCallCtx {
@@ -7900,15 +7941,17 @@ for raw in sys.stdin:
             .await
             .expect("click");
 
-        // 5. While CUA is paused, observe must NOT re-show the overlay (keeps it hidden).
+        // 5. While CUA is paused, observe is refused at once and keeps the overlay hidden.
         engine.pause().human_input(
             now_ms(),
             &[(now_ms(), Some(super::super::input_log::InputKind::Keyboard))],
         );
-        let _ = engine
+        let paused = engine
             .call(bound_ctx(), AppMethod::GetWindowState, json!({}))
             .await
-            .expect("get_window_state while paused");
+            .expect_err("get_window_state while paused is refused");
+        assert_eq!(paused.code(), "screen_paused");
+        assert!(paused.nothing_sent());
 
         // Wait boundedly for the active helper process's dedicated fd 3 log to flush all 6 commands
         // (isolated per helper PID so an earlier driver restart's shutdown `hide` cannot race).
@@ -8018,9 +8061,11 @@ for raw in sys.stdin:
             .filter(|e| e["tool"] == "set_agent_cursor_enabled")
             .filter_map(|e| e["args"]["enabled"].as_bool())
             .collect();
-        // Initial sync(true) -> restart on admit TextEdit(true) -> screenshot hide(false) -> restore(true).
+        // Initial sync(true) -> restart on admit TextEdit(true) -> screenshot hide(false) ->
+        // restore(true) -> the paused observe's refusal resyncs the cursor badge to "waiting for
+        // you" (true; the cursor itself stays hidden by the pause's cursor phases).
         assert!(
-            enabled_seq.ends_with(&[true, false, true]),
+            enabled_seq.ends_with(&[true, false, true, true]),
             "cursor must be enabled, hidden during screenshot, and restored to true: {enabled_seq:?}"
         );
     }
@@ -8342,13 +8387,14 @@ for raw in sys.stdin:
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn fd3_human_input_pauses_engine_and_hides_overlay_while_ignoring_goatcua1() {
+    async fn fd3_human_input_never_pauses_engine_or_interrupts_the_helper() {
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("calls.jsonl");
         let overlay_dir = dir.path().join("overlays");
         std::fs::create_dir_all(&overlay_dir).unwrap();
         let ready = dir.path().join("hi.ready");
         let trigger_real = dir.path().join("hi-real.trigger");
+        let sent_real = dir.path().join("hi-real.sent");
         let extra = format!(
             r#"
         if not hasattr(log_event, "_hi_started"):
@@ -8379,12 +8425,14 @@ for raw in sys.stdin:
                 while not os.path.exists({trigger_real:?}):
                     time.sleep(0.01)
                 os.write(3, (json.dumps({{"humanInput": {{"source": "pointer", "ageMs": 5}}}}) + "\n").encode())
+                open({sent_real:?}, "w").close()
             threading.Thread(target=watch_overlay, daemon=True).start()
             threading.Thread(target=watch_hi, daemon=True).start()
 "#,
             overlay_dir = overlay_dir.display().to_string(),
             ready = ready.display().to_string(),
             trigger_real = trigger_real.display().to_string(),
+            sent_real = sent_real.display().to_string(),
             tag = super::super::driver::DRIVER_EVENT_USER_DATA_TAG,
         );
         let bundle_id = "si.goat.goat2.dev.computer-use";
@@ -8444,40 +8492,43 @@ for raw in sys.stdin:
             "GOATCUA1-tagged event must never pause CUA"
         );
 
-        // 2. Real humanInput must pause the engine AND send overlay hide with reason=human_input over fd 3.
+        // 2. A person's real humanInput never pauses the engine (GOAT 1 parity, owner 2026-12-03:
+        //    moving the mouse elsewhere must not stop background work) and sends no hide with
+        //    reason=human_input, which makes the helper interrupt its in-flight native work. The
+        //    barrier's ack comes after the humanInput line on the same fd 3 socket, so the reader
+        //    has handled it when the ack arrives.
         std::fs::write(&trigger_real, "go\n").unwrap();
-        let wait_pause = std::time::Instant::now();
-        while !engine.pause().is_paused() {
-            assert!(
-                wait_pause.elapsed() < Duration::from_secs(5),
-                "real humanInput over fd 3 must pause CUA"
-            );
+        let wait_sent = std::time::Instant::now();
+        while !sent_real.exists() {
+            assert!(wait_sent.elapsed() < Duration::from_secs(10));
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        let saw_hide = tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                if let Ok(entries) = std::fs::read_dir(&overlay_dir) {
-                    for entry in entries.flatten() {
-                        let Ok(raw) = std::fs::read_to_string(entry.path()) else {
-                            continue;
-                        };
-                        let parsed: Vec<Value> = raw
-                            .lines()
-                            .filter_map(|l| serde_json::from_str(l).ok())
-                            .collect();
-                        if parsed.iter().any(|e| {
-                            e["command"]["op"] == "hide" && e["command"]["reason"] == "human_input"
-                        }) {
-                            return true;
-                        }
-                    }
-                }
-                tokio::time::sleep(Duration::from_millis(15)).await;
-            }
-        })
-        .await
-        .expect("humanInput pause must send overlay hide with reason=human_input over fd 3");
-        assert!(saw_hide);
+        let outcome = {
+            let inner = engine.inner.lock().await;
+            let driver = inner.driver.as_ref().expect("active driver");
+            driver
+                .send_overlay_and_wait(json!({"op": "barrier_goatcua1"}), Duration::from_secs(5))
+                .await
+        };
+        assert_eq!(outcome, OverlayHideOutcome::Confirmed);
+        assert!(
+            !engine.pause().is_paused(),
+            "a person's ordinary input must not pause computer use"
+        );
+        let interrupted = std::fs::read_dir(&overlay_dir)
+            .unwrap()
+            .flatten()
+            .filter_map(|entry| std::fs::read_to_string(entry.path()).ok())
+            .flat_map(|raw| {
+                raw.lines()
+                    .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+                    .collect::<Vec<_>>()
+            })
+            .any(|e| e["command"]["op"] == "hide" && e["command"]["reason"] == "human_input");
+        assert!(
+            !interrupted,
+            "no hide with reason=human_input reaches the helper"
+        );
     }
 
     #[cfg(unix)]
@@ -8583,7 +8634,11 @@ for raw in sys.stdin:
 
         // Seed a cached Ready answer to verify lock/invalidate_readiness clears it.
         *engine.ready.lock().unwrap() = Some((std::time::Instant::now(), AppReadiness::Ready));
-        assert_eq!(engine.readiness(&thread).await, AppReadiness::Ready);
+        // Only a host that serves computer use reads the cache; elsewhere (Linux CI) readiness
+        // answers computer_use_unavailable before it, and the lock checks below come first anyway.
+        if super::super::status::serves() {
+            assert_eq!(engine.readiness(&thread).await, AppReadiness::Ready);
+        }
 
         // Explicit invalidate_readiness clears the cache.
         engine.invalidate_readiness();
