@@ -1,0 +1,737 @@
+//! Hardened `0o600` SQLite persistence for guest share links, webhook endpoints, and replay nonces.
+//!
+//! All database files and WAL/SHM sidecars are restricted to owner-only (`0o600`) on Unix, and
+//! symlinks at the database or sidecar paths are refused fail-closed.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use goat2_contracts::{
+    GuestShareRecord, GuestShareScope, GuestShareStatus, ThreadId, WebhookIngressConfig,
+    WebhookSignatureEncoding,
+};
+use rusqlite::{Connection, TransactionBehavior, params};
+
+use super::webhooks::{WebhookAuthScheme, WebhookEndpoint, WebhookSecret};
+
+/// Value-free storage error for gateway SQLite persistence (never echoes secrets or row contents).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum GatewayStoreError {
+    #[error("invalid gateway database path: {0}")]
+    InvalidPath(&'static str),
+    #[error("gateway database I/O failed")]
+    Io,
+    #[error("gateway database operation failed")]
+    Sqlite,
+    #[error("corrupt gateway database row: {0}")]
+    CorruptData(&'static str),
+}
+
+impl GatewayStoreError {
+    /// Stable low-cardinality kind tag for wrapping in higher-level value-free errors.
+    pub const fn kind(&self) -> &'static str {
+        match self {
+            Self::InvalidPath(_) => "invalid_path",
+            Self::Io => "io_error",
+            Self::Sqlite => "sqlite_error",
+            Self::CorruptData(_) => "corrupt_data",
+        }
+    }
+}
+
+/// Thread-safe, `0o600`-hardened SQLite store shared by gateway services.
+pub struct GatewayStore {
+    conn: Mutex<Connection>,
+    path: PathBuf,
+}
+
+impl fmt::Debug for GatewayStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GatewayStore")
+            .field("path", &self.path)
+            .finish_non_exhaustive()
+    }
+}
+
+impl GatewayStore {
+    /// Open or create a hardened SQLite gateway database at `path`.
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, GatewayStoreError> {
+        let path = path.as_ref().to_path_buf();
+        let conn = open_hardened_sqlite(&path)?;
+        init_schema(&conn).map_err(|_| GatewayStoreError::Sqlite)?;
+        harden_sqlite_files(&path)?;
+        Ok(Self {
+            conn: Mutex::new(conn),
+            path,
+        })
+    }
+
+    /// Borrow the underlying database path.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Load all persisted guest share records.
+    pub fn load_guest_shares(
+        &self,
+    ) -> Result<HashMap<String, GuestShareRecord>, GatewayStoreError> {
+        let conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        let mut stmt = conn
+            .prepare(
+                "SELECT share_id, thread_id, scope, snapshot_seq, status, \
+                 created_at_ms, expires_at_ms, revoked_at_ms, redacted, label \
+                 FROM guest_shares",
+            )
+            .map_err(|_| GatewayStoreError::Sqlite)?;
+
+        let rows = stmt
+            .query_map([], |row| {
+                let share_id: String = row.get(0)?;
+                let thread_id: String = row.get(1)?;
+                let scope_raw: String = row.get(2)?;
+                let snapshot_seq_raw: Option<i64> = row.get(3)?;
+                let status_raw: String = row.get(4)?;
+                let created_at_raw: i64 = row.get(5)?;
+                let expires_at_raw: i64 = row.get(6)?;
+                let revoked_at_raw: Option<i64> = row.get(7)?;
+                let redacted_raw: i64 = row.get(8)?;
+                let label: Option<String> = row.get(9)?;
+                Ok((
+                    share_id,
+                    thread_id,
+                    scope_raw,
+                    snapshot_seq_raw,
+                    status_raw,
+                    created_at_raw,
+                    expires_at_raw,
+                    revoked_at_raw,
+                    redacted_raw,
+                    label,
+                ))
+            })
+            .map_err(|_| GatewayStoreError::Sqlite)?;
+
+        let mut out = HashMap::new();
+        for row in rows {
+            let (
+                share_id,
+                thread_id,
+                scope_raw,
+                snapshot_seq_raw,
+                status_raw,
+                created_at_raw,
+                expires_at_raw,
+                revoked_at_raw,
+                redacted_raw,
+                label,
+            ) = row.map_err(|_| GatewayStoreError::Sqlite)?;
+
+            let scope = decode_share_scope(&scope_raw)?;
+            let status = decode_share_status(&status_raw)?;
+            let snapshot_seq = match snapshot_seq_raw {
+                Some(v) => Some(
+                    u64::try_from(v)
+                        .map_err(|_| GatewayStoreError::CorruptData("invalid snapshot_seq"))?,
+                ),
+                None => None,
+            };
+            let created_at_ms = u64::try_from(created_at_raw)
+                .map_err(|_| GatewayStoreError::CorruptData("invalid created_at_ms"))?;
+            let expires_at_ms = u64::try_from(expires_at_raw)
+                .map_err(|_| GatewayStoreError::CorruptData("invalid expires_at_ms"))?;
+            let revoked_at_ms = match revoked_at_raw {
+                Some(v) => Some(
+                    u64::try_from(v)
+                        .map_err(|_| GatewayStoreError::CorruptData("invalid revoked_at_ms"))?,
+                ),
+                None => None,
+            };
+
+            let record = GuestShareRecord {
+                share_id: share_id.clone(),
+                thread_id: ThreadId::from(thread_id),
+                scope,
+                snapshot_seq,
+                status,
+                created_at_ms,
+                expires_at_ms,
+                revoked_at_ms,
+                redacted: redacted_raw != 0,
+                label,
+            };
+            out.insert(share_id, record);
+        }
+        Ok(out)
+    }
+
+    /// Persist a new or updated guest share record, optionally pruning expired shares and evicting
+    /// specific share IDs atomically in one transaction.
+    pub fn persist_guest_share_issue(
+        &self,
+        record: &GuestShareRecord,
+        prune_before_ms: u64,
+        evict_ids: &[String],
+    ) -> Result<(), GatewayStoreError> {
+        let mut conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| GatewayStoreError::Sqlite)?;
+
+        let prune_i64 = i64::try_from(prune_before_ms)
+            .map_err(|_| GatewayStoreError::CorruptData("timestamp overflow"))?;
+        tx.execute(
+            "DELETE FROM guest_shares WHERE expires_at_ms <= ?1",
+            params![prune_i64],
+        )
+        .map_err(|_| GatewayStoreError::Sqlite)?;
+
+        for id in evict_ids {
+            tx.execute("DELETE FROM guest_shares WHERE share_id = ?1", params![id])
+                .map_err(|_| GatewayStoreError::Sqlite)?;
+        }
+
+        upsert_guest_share_in_tx(&tx, record)?;
+        tx.commit().map_err(|_| GatewayStoreError::Sqlite)?;
+        drop(conn);
+        harden_sqlite_files(&self.path)?;
+        Ok(())
+    }
+
+    /// Persist an updated guest share record (e.g. revocation).
+    pub fn upsert_guest_share(&self, record: &GuestShareRecord) -> Result<(), GatewayStoreError> {
+        let mut conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| GatewayStoreError::Sqlite)?;
+        upsert_guest_share_in_tx(&tx, record)?;
+        tx.commit().map_err(|_| GatewayStoreError::Sqlite)?;
+        drop(conn);
+        harden_sqlite_files(&self.path)?;
+        Ok(())
+    }
+
+    /// Persist bulk revocation for all active unexpired shares of `thread_id`.
+    pub fn revoke_guest_shares_for_thread(
+        &self,
+        thread_id: &str,
+        now_ms: u64,
+    ) -> Result<(), GatewayStoreError> {
+        let now_i64 = i64::try_from(now_ms)
+            .map_err(|_| GatewayStoreError::CorruptData("timestamp overflow"))?;
+        let conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        conn.execute(
+            "UPDATE guest_shares SET status = 'revoked', revoked_at_ms = ?1 \
+             WHERE thread_id = ?2 AND status = 'active' AND expires_at_ms > ?1",
+            params![now_i64, thread_id],
+        )
+        .map_err(|_| GatewayStoreError::Sqlite)?;
+        drop(conn);
+        harden_sqlite_files(&self.path)?;
+        Ok(())
+    }
+
+    /// Load all persisted webhook endpoints.
+    pub fn load_webhook_endpoints(&self) -> Result<Vec<WebhookEndpoint>, GatewayStoreError> {
+        let conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        let mut stmt = conn
+            .prepare(
+                "SELECT webhook_id, scheme, signature_header, timestamp_header, signature_prefix, \
+                 encoding, replay_window_secs, max_payload_bytes, rate_limit_per_minute, held, \
+                 timestamp_in_signed_payload, secret \
+                 FROM webhook_endpoints",
+            )
+            .map_err(|_| GatewayStoreError::Sqlite)?;
+
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, i64>(6)?,
+                    row.get::<_, i64>(7)?,
+                    row.get::<_, i64>(8)?,
+                    row.get::<_, i64>(9)?,
+                    row.get::<_, i64>(10)?,
+                    row.get::<_, Vec<u8>>(11)?,
+                ))
+            })
+            .map_err(|_| GatewayStoreError::Sqlite)?;
+
+        let mut out = Vec::new();
+        for row in rows {
+            let (
+                webhook_id,
+                scheme_raw,
+                signature_header,
+                timestamp_header,
+                signature_prefix,
+                encoding_raw,
+                replay_window_raw,
+                max_payload_raw,
+                rate_limit_raw,
+                held_raw,
+                ts_signed_raw,
+                secret_bytes,
+            ) = row.map_err(|_| GatewayStoreError::Sqlite)?;
+
+            let scheme = decode_webhook_scheme(&scheme_raw)?;
+            let encoding = decode_signature_encoding(&encoding_raw)?;
+            let replay_window_secs = u32::try_from(replay_window_raw)
+                .map_err(|_| GatewayStoreError::CorruptData("invalid replay_window_secs"))?;
+            let max_payload_bytes = u32::try_from(max_payload_raw)
+                .map_err(|_| GatewayStoreError::CorruptData("invalid max_payload_bytes"))?;
+            let rate_limit_per_minute = u32::try_from(rate_limit_raw)
+                .map_err(|_| GatewayStoreError::CorruptData("invalid rate_limit_per_minute"))?;
+            let secret = WebhookSecret::new(secret_bytes)
+                .map_err(|_| GatewayStoreError::CorruptData("empty webhook secret"))?;
+
+            let config = WebhookIngressConfig {
+                webhook_id,
+                signature_header,
+                timestamp_header,
+                signature_prefix,
+                encoding,
+                replay_window_secs,
+                max_payload_bytes,
+                rate_limit_per_minute,
+                held: held_raw != 0,
+            };
+            out.push(WebhookEndpoint {
+                config,
+                secret,
+                timestamp_in_signed_payload: ts_signed_raw != 0,
+                scheme,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Persist a webhook endpoint (inserting or updating configuration, scheme, and secret).
+    pub fn upsert_webhook_endpoint(
+        &self,
+        endpoint: &WebhookEndpoint,
+    ) -> Result<(), GatewayStoreError> {
+        let cfg = &endpoint.config;
+        let conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        conn.execute(
+            "INSERT INTO webhook_endpoints ( \
+                webhook_id, scheme, signature_header, timestamp_header, signature_prefix, \
+                encoding, replay_window_secs, max_payload_bytes, rate_limit_per_minute, held, \
+                timestamp_in_signed_payload, secret \
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12) \
+             ON CONFLICT(webhook_id) DO UPDATE SET \
+                scheme = excluded.scheme, \
+                signature_header = excluded.signature_header, \
+                timestamp_header = excluded.timestamp_header, \
+                signature_prefix = excluded.signature_prefix, \
+                encoding = excluded.encoding, \
+                replay_window_secs = excluded.replay_window_secs, \
+                max_payload_bytes = excluded.max_payload_bytes, \
+                rate_limit_per_minute = excluded.rate_limit_per_minute, \
+                held = excluded.held, \
+                timestamp_in_signed_payload = excluded.timestamp_in_signed_payload, \
+                secret = excluded.secret",
+            params![
+                cfg.webhook_id,
+                encode_webhook_scheme(endpoint.scheme),
+                cfg.signature_header,
+                cfg.timestamp_header,
+                cfg.signature_prefix,
+                encode_signature_encoding(cfg.encoding),
+                i64::from(cfg.replay_window_secs),
+                i64::from(cfg.max_payload_bytes),
+                i64::from(cfg.rate_limit_per_minute),
+                i64::from(cfg.held),
+                i64::from(endpoint.timestamp_in_signed_payload),
+                endpoint.secret.as_bytes(),
+            ],
+        )
+        .map_err(|_| GatewayStoreError::Sqlite)?;
+        drop(conn);
+        harden_sqlite_files(&self.path)?;
+        Ok(())
+    }
+
+    /// Persist an updated `held` flag for an existing webhook endpoint.
+    pub fn update_webhook_held(
+        &self,
+        webhook_id: &str,
+        held: bool,
+    ) -> Result<(), GatewayStoreError> {
+        let conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        conn.execute(
+            "UPDATE webhook_endpoints SET held = ?1 WHERE webhook_id = ?2",
+            params![i64::from(held), webhook_id],
+        )
+        .map_err(|_| GatewayStoreError::Sqlite)?;
+        drop(conn);
+        harden_sqlite_files(&self.path)?;
+        Ok(())
+    }
+
+    /// Delete a webhook endpoint and its cascaded replay nonces.
+    pub fn delete_webhook_endpoint(&self, webhook_id: &str) -> Result<(), GatewayStoreError> {
+        let conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        conn.execute(
+            "DELETE FROM webhook_endpoints WHERE webhook_id = ?1",
+            params![webhook_id],
+        )
+        .map_err(|_| GatewayStoreError::Sqlite)?;
+        drop(conn);
+        harden_sqlite_files(&self.path)?;
+        Ok(())
+    }
+
+    /// Prune expired replay nonces (`expires_at_ms <= now_ms`) and return all live nonces ordered
+    /// monotonically by `(expires_at_ms ASC, replay_key ASC)`.
+    pub fn load_live_replay_nonces(
+        &self,
+        now_ms: u64,
+    ) -> Result<Vec<(String, String, u64)>, GatewayStoreError> {
+        let now_i64 = i64::try_from(now_ms)
+            .map_err(|_| GatewayStoreError::CorruptData("timestamp overflow"))?;
+        let mut conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| GatewayStoreError::Sqlite)?;
+        tx.execute(
+            "DELETE FROM webhook_replay_nonces WHERE expires_at_ms <= ?1",
+            params![now_i64],
+        )
+        .map_err(|_| GatewayStoreError::Sqlite)?;
+
+        let mut out = Vec::new();
+        {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT webhook_id, replay_key, expires_at_ms \
+                     FROM webhook_replay_nonces \
+                     WHERE expires_at_ms > ?1 \
+                     ORDER BY expires_at_ms ASC, replay_key ASC",
+                )
+                .map_err(|_| GatewayStoreError::Sqlite)?;
+            let rows = stmt
+                .query_map(params![now_i64], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, i64>(2)?,
+                    ))
+                })
+                .map_err(|_| GatewayStoreError::Sqlite)?;
+            for row in rows {
+                let (webhook_id, key, exp_raw) = row.map_err(|_| GatewayStoreError::Sqlite)?;
+                let exp_ms = u64::try_from(exp_raw)
+                    .map_err(|_| GatewayStoreError::CorruptData("invalid replay expires_at_ms"))?;
+                out.push((webhook_id, key, exp_ms));
+            }
+        }
+        tx.commit().map_err(|_| GatewayStoreError::Sqlite)?;
+        drop(conn);
+        harden_sqlite_files(&self.path)?;
+        Ok(out)
+    }
+
+    /// Atomically prune expired replay nonces for `webhook_id` and record newly accepted replay keys.
+    pub fn record_replay_nonces(
+        &self,
+        webhook_id: &str,
+        keys: &[String],
+        expires_at_ms: u64,
+        now_ms: u64,
+    ) -> Result<(), GatewayStoreError> {
+        let now_i64 = i64::try_from(now_ms)
+            .map_err(|_| GatewayStoreError::CorruptData("timestamp overflow"))?;
+        let exp_i64 = i64::try_from(expires_at_ms)
+            .map_err(|_| GatewayStoreError::CorruptData("timestamp overflow"))?;
+        let mut conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| GatewayStoreError::Sqlite)?;
+        tx.execute(
+            "DELETE FROM webhook_replay_nonces WHERE webhook_id = ?1 AND expires_at_ms <= ?2",
+            params![webhook_id, now_i64],
+        )
+        .map_err(|_| GatewayStoreError::Sqlite)?;
+        for key in keys {
+            tx.execute(
+                "INSERT OR REPLACE INTO webhook_replay_nonces (webhook_id, replay_key, expires_at_ms) \
+                 VALUES (?1, ?2, ?3)",
+                params![webhook_id, key, exp_i64],
+            )
+            .map_err(|_| GatewayStoreError::Sqlite)?;
+        }
+        tx.commit().map_err(|_| GatewayStoreError::Sqlite)?;
+        drop(conn);
+        harden_sqlite_files(&self.path)?;
+        Ok(())
+    }
+}
+
+fn upsert_guest_share_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    record: &GuestShareRecord,
+) -> Result<(), GatewayStoreError> {
+    let snapshot_seq = match record.snapshot_seq {
+        Some(v) => {
+            Some(i64::try_from(v).map_err(|_| GatewayStoreError::CorruptData("seq overflow"))?)
+        }
+        None => None,
+    };
+    let created_at_ms = i64::try_from(record.created_at_ms)
+        .map_err(|_| GatewayStoreError::CorruptData("created_at_ms overflow"))?;
+    let expires_at_ms = i64::try_from(record.expires_at_ms)
+        .map_err(|_| GatewayStoreError::CorruptData("expires_at_ms overflow"))?;
+    let revoked_at_ms = match record.revoked_at_ms {
+        Some(v) => Some(
+            i64::try_from(v)
+                .map_err(|_| GatewayStoreError::CorruptData("revoked_at_ms overflow"))?,
+        ),
+        None => None,
+    };
+
+    tx.execute(
+        "INSERT INTO guest_shares ( \
+            share_id, thread_id, scope, snapshot_seq, status, \
+            created_at_ms, expires_at_ms, revoked_at_ms, redacted, label \
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) \
+         ON CONFLICT(share_id) DO UPDATE SET \
+            thread_id = excluded.thread_id, \
+            scope = excluded.scope, \
+            snapshot_seq = excluded.snapshot_seq, \
+            status = excluded.status, \
+            created_at_ms = excluded.created_at_ms, \
+            expires_at_ms = excluded.expires_at_ms, \
+            revoked_at_ms = excluded.revoked_at_ms, \
+            redacted = excluded.redacted, \
+            label = excluded.label",
+        params![
+            record.share_id,
+            record.thread_id.as_str(),
+            encode_share_scope(record.scope),
+            snapshot_seq,
+            encode_share_status(record.status),
+            created_at_ms,
+            expires_at_ms,
+            revoked_at_ms,
+            i64::from(record.redacted),
+            record.label,
+        ],
+    )
+    .map_err(|_| GatewayStoreError::Sqlite)?;
+    Ok(())
+}
+
+fn open_hardened_sqlite(path: &Path) -> Result<Connection, GatewayStoreError> {
+    if path.as_os_str().is_empty() {
+        return Err(GatewayStoreError::InvalidPath("database path is empty"));
+    }
+
+    ensure_not_symlink_or_special(path)?;
+    for suffix in ["-wal", "-shm"] {
+        ensure_not_symlink_or_special(&sidecar_path(path, suffix))?;
+    }
+
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+        && !parent.exists()
+    {
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt as _;
+            builder.mode(0o700);
+        }
+        builder.create(parent).map_err(|_| GatewayStoreError::Io)?;
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        if !path.exists() {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(path)
+            {
+                Ok(_) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                    ensure_not_symlink_or_special(path)?;
+                }
+                Err(_) => return Err(GatewayStoreError::Io),
+            }
+        }
+        restrict_file_0600(path)?;
+    }
+
+    let conn = Connection::open(path).map_err(|_| GatewayStoreError::Sqlite)?;
+    conn.pragma_update(None, "journal_mode", "WAL")
+        .map_err(|_| GatewayStoreError::Sqlite)?;
+    conn.pragma_update(None, "synchronous", "NORMAL")
+        .map_err(|_| GatewayStoreError::Sqlite)?;
+    conn.pragma_update(None, "foreign_keys", "ON")
+        .map_err(|_| GatewayStoreError::Sqlite)?;
+    conn.pragma_update(None, "busy_timeout", 5000_i64)
+        .map_err(|_| GatewayStoreError::Sqlite)?;
+    Ok(conn)
+}
+
+fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS guest_shares (
+            share_id TEXT PRIMARY KEY NOT NULL,
+            thread_id TEXT NOT NULL,
+            scope TEXT NOT NULL,
+            snapshot_seq INTEGER,
+            status TEXT NOT NULL,
+            created_at_ms INTEGER NOT NULL,
+            expires_at_ms INTEGER NOT NULL,
+            revoked_at_ms INTEGER,
+            redacted INTEGER NOT NULL,
+            label TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_guest_shares_thread_id
+            ON guest_shares(thread_id);
+        CREATE INDEX IF NOT EXISTS idx_guest_shares_expires_at
+            ON guest_shares(expires_at_ms);
+
+        CREATE TABLE IF NOT EXISTS webhook_endpoints (
+            webhook_id TEXT PRIMARY KEY NOT NULL,
+            scheme TEXT NOT NULL,
+            signature_header TEXT NOT NULL,
+            timestamp_header TEXT NOT NULL,
+            signature_prefix TEXT,
+            encoding TEXT NOT NULL,
+            replay_window_secs INTEGER NOT NULL,
+            max_payload_bytes INTEGER NOT NULL,
+            rate_limit_per_minute INTEGER NOT NULL,
+            held INTEGER NOT NULL,
+            timestamp_in_signed_payload INTEGER NOT NULL,
+            secret BLOB NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS webhook_replay_nonces (
+            webhook_id TEXT NOT NULL,
+            replay_key TEXT NOT NULL,
+            expires_at_ms INTEGER NOT NULL,
+            PRIMARY KEY (webhook_id, replay_key),
+            FOREIGN KEY (webhook_id) REFERENCES webhook_endpoints(webhook_id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_webhook_replay_expires
+            ON webhook_replay_nonces(webhook_id, expires_at_ms);",
+    )
+}
+
+fn ensure_not_symlink_or_special(path: &Path) -> Result<(), GatewayStoreError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_file() => Ok(()),
+        Ok(_) => Err(GatewayStoreError::InvalidPath(
+            "database path must be a regular file (symlinks are refused)",
+        )),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err(GatewayStoreError::Io),
+    }
+}
+
+fn sidecar_path(db_path: &Path, suffix: &str) -> PathBuf {
+    let mut os = db_path.as_os_str().to_os_string();
+    os.push(suffix);
+    PathBuf::from(os)
+}
+
+#[cfg(unix)]
+fn restrict_file_0600(path: &Path) -> Result<(), GatewayStoreError> {
+    use std::os::unix::fs::PermissionsExt as _;
+    ensure_not_symlink_or_special(path)?;
+    match std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err(GatewayStoreError::Io),
+    }
+}
+
+fn harden_sqlite_files(db_path: &Path) -> Result<(), GatewayStoreError> {
+    #[cfg(unix)]
+    {
+        restrict_file_0600(db_path)?;
+        restrict_file_0600(&sidecar_path(db_path, "-wal"))?;
+        restrict_file_0600(&sidecar_path(db_path, "-shm"))?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = db_path;
+    }
+    Ok(())
+}
+
+fn encode_share_scope(scope: GuestShareScope) -> &'static str {
+    match scope {
+        GuestShareScope::ThreadSnapshot => "thread_snapshot",
+        GuestShareScope::ThreadReadOnly => "thread_read_only",
+    }
+}
+
+fn decode_share_scope(raw: &str) -> Result<GuestShareScope, GatewayStoreError> {
+    match raw {
+        "thread_snapshot" => Ok(GuestShareScope::ThreadSnapshot),
+        "thread_read_only" => Ok(GuestShareScope::ThreadReadOnly),
+        _ => Err(GatewayStoreError::CorruptData("unknown guest share scope")),
+    }
+}
+
+fn encode_share_status(status: GuestShareStatus) -> &'static str {
+    match status {
+        GuestShareStatus::Active => "active",
+        GuestShareStatus::Revoked => "revoked",
+        GuestShareStatus::Expired => "expired",
+    }
+}
+
+fn decode_share_status(raw: &str) -> Result<GuestShareStatus, GatewayStoreError> {
+    match raw {
+        "active" => Ok(GuestShareStatus::Active),
+        "revoked" => Ok(GuestShareStatus::Revoked),
+        "expired" => Ok(GuestShareStatus::Expired),
+        _ => Err(GatewayStoreError::CorruptData("unknown guest share status")),
+    }
+}
+
+fn encode_webhook_scheme(scheme: WebhookAuthScheme) -> &'static str {
+    match scheme {
+        WebhookAuthScheme::Standard => "standard",
+        WebhookAuthScheme::GitHub => "github",
+        WebhookAuthScheme::Slack => "slack",
+    }
+}
+
+fn decode_webhook_scheme(raw: &str) -> Result<WebhookAuthScheme, GatewayStoreError> {
+    match raw {
+        "standard" => Ok(WebhookAuthScheme::Standard),
+        "github" => Ok(WebhookAuthScheme::GitHub),
+        "slack" => Ok(WebhookAuthScheme::Slack),
+        _ => Err(GatewayStoreError::CorruptData("unknown webhook scheme")),
+    }
+}
+
+fn encode_signature_encoding(encoding: WebhookSignatureEncoding) -> &'static str {
+    match encoding {
+        WebhookSignatureEncoding::Hex => "hex",
+        WebhookSignatureEncoding::Base64 => "base64",
+    }
+}
+
+fn decode_signature_encoding(raw: &str) -> Result<WebhookSignatureEncoding, GatewayStoreError> {
+    match raw {
+        "hex" => Ok(WebhookSignatureEncoding::Hex),
+        "base64" => Ok(WebhookSignatureEncoding::Base64),
+        _ => Err(GatewayStoreError::CorruptData("unknown signature encoding")),
+    }
+}

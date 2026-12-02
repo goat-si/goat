@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"regexp"
+	"sort"
 	"strconv"
 	"time"
 
@@ -188,7 +189,7 @@ func (d *Daemon) serveOps(ctx context.Context, reg *serviceReg, r *bufio.Reader)
 			if in.err != nil {
 				return
 			}
-			e, ok := d.handleOp(reg, in.line)
+			e, ok := d.handleOp(ctx, reg, in.line)
 			if !ok || !reg.out.wait(e) {
 				return
 			}
@@ -204,7 +205,7 @@ func (d *Daemon) serveOps(ctx context.Context, reg *serviceReg, r *bufio.Reader)
 }
 
 // handleOp acts on one op line and returns the queue entry of its answer.
-func (d *Daemon) handleOp(reg *serviceReg, b []byte) (*holderEntry, bool) {
+func (d *Daemon) handleOp(ctx context.Context, reg *serviceReg, b []byte) (*holderEntry, bool) {
 	keys, err := strictjson.Keys(b)
 	var top map[string]json.RawMessage
 	if err == nil {
@@ -235,7 +236,7 @@ func (d *Daemon) handleOp(reg *serviceReg, b []byte) (*holderEntry, bool) {
 	}
 	switch op {
 	case clientsOpName:
-		return d.opClients(reg, b, extra)
+		return d.opClients(ctx, reg, b, extra)
 	case inviteOpName:
 		return d.opInvite(reg, b, extra)
 	default:
@@ -243,7 +244,7 @@ func (d *Daemon) handleOp(reg *serviceReg, b []byte) (*holderEntry, bool) {
 	}
 }
 
-func (d *Daemon) opClients(reg *serviceReg, b []byte, extra map[string]any) (*holderEntry, bool) {
+func (d *Daemon) opClients(ctx context.Context, reg *serviceReg, b []byte, extra map[string]any) (*holderEntry, bool) {
 	refuse := func(reason string) (*holderEntry, bool) { return reg.out.push(opRefusal(clientsOpName, extra, reason)) }
 	var o opClients
 	if err := exact(b, &o); err != nil || o.Clients == nil {
@@ -284,7 +285,7 @@ func (d *Daemon) opClients(reg *serviceReg, b []byte, extra map[string]any) (*ho
 		d.mu.Unlock()
 		return refuse(reason)
 	}
-	e, ok, reason, unconfirmed, handshakes := d.svc.setClients(reg, uint64(gen), list)
+	e, ok, reason, unconfirmed, handshakes, droppedIDs := d.svc.setClients(reg, uint64(gen), list)
 	var mine []*live
 	var waits []chan struct{}
 	if ok {
@@ -303,6 +304,9 @@ func (d *Daemon) opClients(reg *serviceReg, b []byte, extra map[string]any) (*ho
 		d.opt.ClientsWaiting(len(handshakes))
 	}
 	closeHandshakes(unconfirmed, handshakes)
+	if len(droppedIDs) > 0 {
+		d.notifyPushRevokeForDevices(ctx, droppedIDs)
+	}
 	e.fill(jsonLine(map[string]any{"t": "clients", "gen": gen}))
 	return e, true
 }
@@ -330,27 +334,34 @@ func (d *Daemon) notClientKeyLocked(list map[string]string) string {
 }
 
 // setClients replaces reg's list when gen rises, reserving the answer's place in the holder's order. It also returns
-// the unconfirmed client handshakes of keys the list dropped, to close, and the done signals of every client handshake
-// of a dropped key to wait for: one that confirmed but has no session yet is refused by its own check, after the swap.
-func (b *serviceBook) setClients(reg *serviceReg, gen uint64, list map[string]string) (*holderEntry, bool, string, []relay.Conn, []chan struct{}) {
+// the unconfirmed client handshakes of keys the list dropped, to close, the done signals of every client handshake
+// of a dropped key to wait for, and the sorted client IDs removed from reg's previous list.
+func (b *serviceBook) setClients(reg *serviceReg, gen uint64, list map[string]string) (*holderEntry, bool, string, []relay.Conn, []chan struct{}, []string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if reg.ended || b.byName[reg.name] != reg {
-		return nil, false, refusedReplaced, nil, nil
+		return nil, false, refusedReplaced, nil, nil, nil
 	}
 	if gen <= reg.gen {
-		return nil, false, "gen does not rise above the last list applied on this registration", nil, nil
+		return nil, false, "gen does not rise above the last list applied on this registration", nil, nil, nil
 	}
 	e, ok := reg.out.reserve()
 	if !ok {
-		return nil, false, "", nil, nil
+		return nil, false, "", nil, nil, nil
 	}
+	var droppedIDs []string
+	for k, id := range reg.clients {
+		if _, kept := list[k]; !kept && id != "" {
+			droppedIDs = append(droppedIDs, id)
+		}
+	}
+	sort.Strings(droppedIDs)
 	reg.gen, reg.clients = gen, list
 	unconfirmed, done := reg.handshakesLocked(func(hs *handshake) bool {
 		_, kept := list[hs.key]
 		return !hs.pairing && !kept
 	})
-	return e, true, "", unconfirmed, done
+	return e, true, "", unconfirmed, done, droppedIDs
 }
 
 func (d *Daemon) opInvite(reg *serviceReg, b []byte, extra map[string]any) (*holderEntry, bool) {

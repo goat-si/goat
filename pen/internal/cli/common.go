@@ -2,6 +2,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -121,6 +122,19 @@ func defaultName() string {
 	return n
 }
 
+func envBool(names ...string) bool {
+	for _, name := range names {
+		v := strings.ToLower(strings.TrimSpace(os.Getenv(name)))
+		switch v {
+		case "1", "true", "yes", "on":
+			return true
+		case "0", "false", "no", "off":
+			return false
+		}
+	}
+	return false
+}
+
 // daemonOptions builds the daemon options from the environment.
 func daemonOptions(st *state.Store) daemon.Options {
 	// GOAT2_PEN_SSH_USER overrides the published SSH login name; "none" publishes none.
@@ -135,6 +149,19 @@ func daemonOptions(st *state.Store) daemon.Options {
 	}
 	if d := os.Getenv(state.Env("SSH_DIR")); d != "" {
 		opt.KnownHosts = filepath.Join(d, "known_hosts")
+	}
+	// GOAT2_PEN_ZERO_RELAY_ANONYMOUS (or PEN_ZERO_RELAY_ANONYMOUS) enables the zero-relay boot gate
+	// so anonymous nodes hold zero relay uplinks until signed in.
+	opt.ZeroRelayAnonymous = envBool(state.Env("ZERO_RELAY_ANONYMOUS"), "PEN_ZERO_RELAY_ANONYMOUS")
+	// GOAT2_PEN_PUSH_URL wires signed remote push device revocation on delete/logout/revoke.
+	if pushURL := strings.TrimSpace(os.Getenv(state.Env("PUSH_URL"))); pushURL != "" && st != nil {
+		if id, err := st.LoadIdentity(); err == nil {
+			if revoker, rerr := daemon.NewHTTPPushRevoker(pushURL, id, nil); rerr == nil {
+				opt.OnPushRevoke = revoker
+			} else {
+				opt.OnPushRevoke = func(context.Context, string, []string) error { return rerr }
+			}
+		}
 	}
 	opt.OnView = refreshSSHConfig
 	return opt

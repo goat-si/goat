@@ -21,10 +21,13 @@ func (d *Daemon) selfKey() string { return ident.B64.EncodeToString(d.id.SignPub
 // admitted and the records it signed.
 func (d *Daemon) revoke(ctx context.Context, subject string, compromised bool) ([]PushResult, error) {
 	v := d.view()
-	if _, ok := v.Members[subject]; !ok {
-		if _, was := v.Revoked[subject]; !was || !compromised {
-			return nil, errors.New("not a current member (a revoked one can only be revoked again with --compromised)")
-		}
+	var targetNodeID string
+	if m, ok := v.Members[subject]; ok {
+		targetNodeID = m.NodeID
+	} else if m, was := v.Revoked[subject]; !was || !compromised {
+		return nil, errors.New("not a current member (a revoked one can only be revoked again with --compromised)")
+	} else {
+		targetNodeID = m.NodeID
 	}
 	if subject == d.selfKey() {
 		return nil, errors.New("to remove this node, use goat2-pen leave")
@@ -33,6 +36,9 @@ func (d *Daemon) revoke(ctx context.Context, subject string, compromised bool) (
 		return nil, err
 	}
 	d.viewChanged()
+	if targetNodeID != "" {
+		d.notifyPushRevokeForDevices(ctx, []string{targetNodeID})
+	}
 	return d.pushAll(ctx), nil
 }
 
@@ -76,6 +82,21 @@ func (d *Daemon) leave(ctx context.Context) ([]PushResult, error) {
 			d.opt.Logf("login forget on leave: %v", err)
 		}
 		cancel()
+	}
+	if d.opt.OnPushRevoke != nil {
+		devs := []string{d.nodeID}
+		d.mu.Lock()
+		if d.localAcct != nil {
+			for _, id := range d.localAcct.PushDeviceIDs {
+				if !slices.Contains(devs, id) {
+					devs = append(devs, id)
+				}
+			}
+		}
+		d.mu.Unlock()
+		pctx, pcancel := context.WithTimeout(ctx, 10*time.Second)
+		d.notifyPushRevokeForDevices(pctx, devs)
+		pcancel()
 	}
 	unlock, err := d.st.Lock()
 	if err != nil {

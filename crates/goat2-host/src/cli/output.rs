@@ -556,10 +556,9 @@ fn render_connect_human(value: &Value, command: &crate::connect::ConnectCommand)
             }
             Some(lines.join("\n"))
         }
-        ConnectCommand::Invite { .. } => {
+        ConnectCommand::Invite { phone, .. } => {
             let invite = value.get("invite").unwrap_or(value);
             let invite_id = invite.get("inviteId")?.as_str()?;
-            let code = invite.get("code")?.as_str()?;
             let expires_at = invite
                 .get("expiresAt")
                 .and_then(Value::as_str)
@@ -568,6 +567,25 @@ fn render_connect_human(value: &Value, command: &crate::connect::ConnectCommand)
                 .get("status")
                 .and_then(Value::as_str)
                 .unwrap_or("active");
+            let is_phone = *phone
+                || invite.get("kind").and_then(Value::as_str) == Some("phone")
+                || invite.get("qr").is_some();
+            if is_phone {
+                let qr = invite
+                    .get("qr")
+                    .or_else(|| invite.get("uri"))
+                    .or_else(|| invite.get("code"))
+                    .and_then(Value::as_str)?;
+                let lines = [
+                    format!("Phone invite ID: {invite_id}"),
+                    format!("Pair URI / QR: {qr}"),
+                    format!("Expires: {expires_at}"),
+                    format!("Status: {status}"),
+                    "Scan this QR/URI in the GOAT mobile app and confirm the pairing code on this host.".to_owned(),
+                ];
+                return Some(lines.join("\n"));
+            }
+            let code = invite.get("code")?.as_str()?;
             let mut lines = vec![format!("Invite ID: {invite_id}"), format!("Code: {code}")];
             if let Some(uri) = invite.get("uri").and_then(Value::as_str) {
                 lines.push(format!("URI: {uri}"));
@@ -620,8 +638,18 @@ fn render_connect_human(value: &Value, command: &crate::connect::ConnectCommand)
             let msg = value.get("message")?.as_str()?;
             Some(msg.to_owned())
         }
-        ConnectCommand::Revoke { .. } => {
+        ConnectCommand::Revoke { compromised, .. } => {
             let msg = value.get("message")?.as_str()?;
+            if *compromised {
+                return Some(format!(
+                    "{msg}\n\n\
+WARNING: Compromised revocation completed. Mandatory key & credential rotation required:\n\
+  - Rotate SSH keys and authorized keys on all remaining machines.\n\
+  - Rotate provider API keys, tokens, and stored secrets accessible to this node.\n\
+  - Rotate inbound webhook signing secrets and revoke/re-issue active guest share links.\n\
+  - Review linked account sessions and lock mesh admissions if unauthorized access is suspected."
+                ));
+            }
             Some(msg.to_owned())
         }
     }

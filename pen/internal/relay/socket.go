@@ -36,7 +36,14 @@ var noRedirect = &http.Client{
 }
 
 func dialWSWith(ctx context.Context, wsURL string, client *http.Client) (*websocket.Conn, error) {
+	return dialWSWithHeaders(ctx, wsURL, client, nil)
+}
+
+func dialWSWithHeaders(ctx context.Context, wsURL string, client *http.Client, headers http.Header) (*websocket.Conn, error) {
 	opts := &websocket.DialOptions{CompressionMode: websocket.CompressionDisabled, HTTPClient: client}
+	if len(headers) > 0 {
+		opts.HTTPHeader = headers.Clone()
+	}
 	if TLSConfig != nil && client == nil {
 		opts.HTTPClient = &http.Client{Transport: &http.Transport{TLSClientConfig: TLSConfig}}
 	}

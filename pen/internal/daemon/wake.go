@@ -39,6 +39,9 @@ func (d *Daemon) wakeLoop(ctx context.Context) {
 func (d *Daemon) redialUplinks() {
 	d.upMu.Lock()
 	defer d.upMu.Unlock()
+	if d.halted != "" {
+		return
+	}
 	for _, sl := range d.slots {
 		sl.up.Redial()
 	}

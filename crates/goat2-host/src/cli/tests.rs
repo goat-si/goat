@@ -753,24 +753,49 @@ fn parses_all_connect_subcommands_and_flags() {
         CliCommand::Connect(ConnectCommand::Status)
     );
 
-    // invite defaults and explicit --ttl forms.
+    // invite defaults, --phone, and explicit --ttl forms.
     assert_eq!(
         parse_slice(&["connect", "invite"]).unwrap().command,
         CliCommand::Connect(ConnectCommand::Invite {
             ttl_secs: DEFAULT_INVITE_TTL_SECS,
+            phone: false,
         })
     );
     assert_eq!(
         parse_slice(&["connect", "invite", "--ttl", "1200"])
             .unwrap()
             .command,
-        CliCommand::Connect(ConnectCommand::Invite { ttl_secs: 1200 })
+        CliCommand::Connect(ConnectCommand::Invite {
+            ttl_secs: 1200,
+            phone: false,
+        })
     );
     assert_eq!(
         parse_slice(&["connect", "invite", "--ttl=300"])
             .unwrap()
             .command,
-        CliCommand::Connect(ConnectCommand::Invite { ttl_secs: 300 })
+        CliCommand::Connect(ConnectCommand::Invite {
+            ttl_secs: 300,
+            phone: false,
+        })
+    );
+    assert_eq!(
+        parse_slice(&["connect", "invite", "--phone"])
+            .unwrap()
+            .command,
+        CliCommand::Connect(ConnectCommand::Invite {
+            ttl_secs: DEFAULT_INVITE_TTL_SECS,
+            phone: true,
+        })
+    );
+    assert_eq!(
+        parse_slice(&["connect", "invite", "--phone", "--ttl", "300"])
+            .unwrap()
+            .command,
+        CliCommand::Connect(ConnectCommand::Invite {
+            ttl_secs: 300,
+            phone: true,
+        })
     );
 
     // join with and without --name.
@@ -802,12 +827,23 @@ fn parses_all_connect_subcommands_and_flags() {
         })
     );
 
-    // login defaults, providers, and --login-url.
+    // login defaults (wait=true), --no-wait, --wait, providers, and --login-url.
     assert_eq!(
         parse_slice(&["connect", "login"]).unwrap().command,
         CliCommand::Connect(ConnectCommand::Login {
             provider: AccountProvider::Google,
             login_url: None,
+            wait: true,
+        })
+    );
+    assert_eq!(
+        parse_slice(&["connect", "login", "--no-wait"])
+            .unwrap()
+            .command,
+        CliCommand::Connect(ConnectCommand::Login {
+            provider: AccountProvider::Google,
+            login_url: None,
+            wait: false,
         })
     );
     assert_eq!(
@@ -817,13 +853,15 @@ fn parses_all_connect_subcommands_and_flags() {
             "--provider",
             "github",
             "--login-url",
-            "https://accounts.example.com/"
+            "https://accounts.example.com/",
+            "--no-wait",
         ])
         .unwrap()
         .command,
         CliCommand::Connect(ConnectCommand::Login {
             provider: AccountProvider::Github,
             login_url: Some("https://accounts.example.com".into()),
+            wait: false,
         })
     );
     assert_eq!(
@@ -831,17 +869,19 @@ fn parses_all_connect_subcommands_and_flags() {
             "connect",
             "login",
             "--provider=apple",
-            "--login-url=http://127.0.0.1:8787"
+            "--login-url=http://127.0.0.1:8787",
+            "--wait",
         ])
         .unwrap()
         .command,
         CliCommand::Connect(ConnectCommand::Login {
             provider: AccountProvider::Apple,
             login_url: Some("http://127.0.0.1:8787".into()),
+            wait: true,
         })
     );
 
-    // logout, unbind, leave, revoke.
+    // logout, unbind, leave, revoke (including --compromised).
     assert_eq!(
         parse_slice(&["connect", "logout"]).unwrap().command,
         CliCommand::Connect(ConnectCommand::Logout {
@@ -887,6 +927,35 @@ fn parses_all_connect_subcommands_and_flags() {
             .command,
         CliCommand::Connect(ConnectCommand::Revoke {
             target_id: "bbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+            compromised: false,
+        })
+    );
+    assert_eq!(
+        parse_slice(&[
+            "connect",
+            "revoke",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "--compromised"
+        ])
+        .unwrap()
+        .command,
+        CliCommand::Connect(ConnectCommand::Revoke {
+            target_id: "bbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+            compromised: true,
+        })
+    );
+    assert_eq!(
+        parse_slice(&[
+            "connect",
+            "revoke",
+            "--compromised",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbb"
+        ])
+        .unwrap()
+        .command,
+        CliCommand::Connect(ConnectCommand::Revoke {
+            target_id: "bbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+            compromised: true,
         })
     );
 }
@@ -917,6 +986,8 @@ fn rejects_invalid_connect_arguments_without_echoing_join_tokens() {
     assert!(parse_slice(&["connect", "unbind", "extra"]).is_err());
     assert!(parse_slice(&["connect", "leave", "--bogus"]).is_err());
     assert!(parse_slice(&["connect", "revoke"]).is_err());
+    assert!(parse_slice(&["connect", "revoke", "--compromised"]).is_err());
+    assert!(parse_slice(&["connect", "revoke", "id-1", "id-2"]).is_err());
     assert!(parse_slice(&["connect", "revoke", "../bad"]).is_err());
     assert!(parse_slice(&["connect", "revoke", "--flag"]).is_err());
 
@@ -978,7 +1049,10 @@ fn formats_connect_human_and_json_outputs_cleanly() {
     assert_eq!(parsed["relayMode"], "directAndRelay");
 
     // Invite formatting preserves code, URI, and nested invite.status ("active").
-    let invite_cmd = CliCommand::Connect(ConnectCommand::Invite { ttl_secs: 600 });
+    let invite_cmd = CliCommand::Connect(ConnectCommand::Invite {
+        ttl_secs: 600,
+        phone: false,
+    });
     let invite_payload = json!({
         "invite": {
             "inviteId": "inv-1",
@@ -1014,10 +1088,42 @@ fn formats_connect_human_and_json_outputs_cleanly() {
     assert_eq!(invite_decoded["invite"]["status"], "active");
     assert_eq!(invite_decoded["invite"]["code"], "pen1:JOINCODE123");
 
+    // Phone invite formatting preserves phone QR/URI and pairing guidance.
+    let phone_invite_cmd = CliCommand::Connect(ConnectCommand::Invite {
+        ttl_secs: 600,
+        phone: true,
+    });
+    let phone_invite_payload = json!({
+        "invite": {
+            "inviteId": "_AbCdEfGhIjKlMnO",
+            "kind": "phone",
+            "qr": "goat://pair?p=phone_qr_test_value",
+            "expiresAt": "2026-12-01T12:10:00Z",
+            "status": "active"
+        }
+    });
+    let phone_human = format_outcome(
+        &CliOutcome::Applied(phone_invite_payload),
+        Some(&phone_invite_cmd),
+        false,
+    );
+    assert!(
+        phone_human
+            .stdout
+            .contains("Phone invite ID: _AbCdEfGhIjKlMnO")
+    );
+    assert!(
+        phone_human
+            .stdout
+            .contains("Pair URI / QR: goat://pair?p=phone_qr_test_value")
+    );
+    assert!(phone_human.stdout.contains("GOAT mobile app"));
+
     // Login formatting.
     let login_cmd = CliCommand::Connect(ConnectCommand::Login {
         provider: AccountProvider::Github,
         login_url: None,
+        wait: true,
     });
     let login_payload = json!({
         "provider": "github",
@@ -1029,6 +1135,32 @@ fn formats_connect_human_and_json_outputs_cleanly() {
     let login_human = format_outcome(&CliOutcome::Applied(login_payload), Some(&login_cmd), false);
     assert!(login_human.stdout.contains("Login provider: github"));
     assert!(login_human.stdout.contains("User code: ABCD-EFGH"));
+
+    // Compromised revoke human output prints prominent mandatory rotation warnings.
+    let revoke_cmd = CliCommand::Connect(ConnectCommand::Revoke {
+        target_id: "bbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+        compromised: true,
+    });
+    let revoke_payload = json!({
+        "targetId": "bbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "revoked": true,
+        "targetKind": "member",
+        "message": "Revoked compromised member bbbbbbbbbbbbbbbbbbbbbbbbbb."
+    });
+    let revoke_human = format_outcome(
+        &CliOutcome::Applied(revoke_payload),
+        Some(&revoke_cmd),
+        false,
+    );
+    assert!(
+        revoke_human
+            .stdout
+            .contains("WARNING: Compromised revocation completed")
+    );
+    assert!(revoke_human.stdout.contains("Rotate SSH keys"));
+    assert!(revoke_human.stdout.contains("provider API keys"));
+    assert!(revoke_human.stdout.contains("webhook signing secrets"));
+    assert!(revoke_human.stdout.contains("guest share links"));
 }
 
 #[cfg(unix)]

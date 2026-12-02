@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -38,7 +40,15 @@ type Uplink struct {
 	OnState func(up bool)
 	// OnPong is called with the time from the uplink's last ping to the relay's pong.
 	OnPong func(rtt time.Duration)
-	Logf   func(format string, args ...any)
+	// Entitlement, when set, is called before each dial attempt and returns the signed Ed25519
+	// JWT entitlement token to attach as "Authorization: Bearer <token>" on the WebSocket upgrade
+	// request. Returning "" sends no entitlement header. Tokens are never placed in URL query
+	// strings or logged.
+	Entitlement func() string
+	// Headers, when set, is called before each dial attempt and returns extra HTTP headers for
+	// the WebSocket upgrade request.
+	Headers func() http.Header
+	Logf    func(format string, args ...any)
 
 	// MinBackoff and MaxBackoff bound the reconnect delay (0.5 s doubling to 30 s by default).
 	MinBackoff, MaxBackoff time.Duration
@@ -151,8 +161,22 @@ func (u *Uplink) runOnce(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	var headers http.Header
+	if u.Headers != nil {
+		if h := u.Headers(); len(h) > 0 {
+			headers = h.Clone()
+		}
+	}
+	if u.Entitlement != nil {
+		if tok := strings.TrimSpace(u.Entitlement()); tok != "" && !strings.ContainsAny(tok, "\r\n") {
+			if headers == nil {
+				headers = make(http.Header, 1)
+			}
+			headers.Set("Authorization", "Bearer "+tok)
+		}
+	}
 	dctx, dcancel := context.WithTimeout(ctx, AuthTimeout)
-	ws, err := dialWS(dctx, wsURL)
+	ws, err := dialWSWithHeaders(dctx, wsURL, nil, headers)
 	if err != nil {
 		dcancel()
 		return err

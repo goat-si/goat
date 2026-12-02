@@ -262,3 +262,41 @@ func TestUpWithAUsableRelayRecoversAfterTheServiceStoppedOnARefusedOne(t *testin
 		t.Fatalf("no daemon after goat2-pen up --relay: %v", err)
 	}
 }
+
+func TestDaemonOptionsWiresZeroRelayAnonymousAndPushRevoker(t *testing.T) {
+	st := tmpStore(t)
+	if _, _, err := st.EnsureIdentity(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Defaults: both ZeroRelayAnonymous and OnPushRevoke are off.
+	t.Setenv(state.Env("ZERO_RELAY_ANONYMOUS"), "")
+	t.Setenv("PEN_ZERO_RELAY_ANONYMOUS", "")
+	t.Setenv(state.Env("PUSH_URL"), "")
+	opt := daemonOptions(st)
+	if opt.ZeroRelayAnonymous {
+		t.Fatal("ZeroRelayAnonymous defaulted to true")
+	}
+	if opt.OnPushRevoke != nil {
+		t.Fatal("OnPushRevoke defaulted to non-nil")
+	}
+
+	// Channel env enables ZeroRelayAnonymous and PUSH_URL wires OnPushRevoke.
+	t.Setenv(state.Env("ZERO_RELAY_ANONYMOUS"), "1")
+	t.Setenv(state.Env("PUSH_URL"), "https://push.example.com")
+	opt = daemonOptions(st)
+	if !opt.ZeroRelayAnonymous {
+		t.Fatal("ZeroRelayAnonymous not wired from env")
+	}
+	if opt.OnPushRevoke == nil {
+		t.Fatal("OnPushRevoke not wired from PUSH_URL")
+	}
+
+	// Fallback PEN_ZERO_RELAY_ANONYMOUS also enables ZeroRelayAnonymous.
+	t.Setenv(state.Env("ZERO_RELAY_ANONYMOUS"), "")
+	t.Setenv("PEN_ZERO_RELAY_ANONYMOUS", "true")
+	opt = daemonOptions(st)
+	if !opt.ZeroRelayAnonymous {
+		t.Fatal("ZeroRelayAnonymous not wired from PEN_ZERO_RELAY_ANONYMOUS")
+	}
+}

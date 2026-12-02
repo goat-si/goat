@@ -382,7 +382,10 @@ func (d *Daemon) do(ctx context.Context, req Request) (any, error) {
 		}
 		return d.AccountLogin(ctx, req.Provider, req.LoginURL)
 	case "account.logout":
-		return d.AccountLogout()
+		return d.AccountLogoutContext(ctx)
+	case "entitlement.set":
+		d.SetEntitlementToken(req.Token)
+		return d.AccountStatus(), nil
 	case "account.delete":
 		var opts DeleteAccountOptions
 		if req.DeleteAccount != nil {

@@ -8,6 +8,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -24,6 +25,8 @@ use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 
+use super::store::GatewayStore;
+use crate::secrets::approval_values::ApprovalValues;
 use crate::secrets::store::SecretStore;
 
 type HmacSha256 = Hmac<Sha256>;
@@ -159,6 +162,8 @@ pub enum ShareLinkError {
     ScopeMismatch,
     #[error("guest share not found")]
     NotFound,
+    #[error("failed to persist guest share state ({0})")]
+    Storage(&'static str),
 }
 
 /// Unredacted thread message supplied to [GuestShareService::render_redacted_view].
@@ -208,12 +213,15 @@ pub struct GuestShareService {
     signing_key: GuestShareSigningKey,
     state: Mutex<ShareState>,
     clock: ClockFn,
+    approval_values: Arc<ApprovalValues>,
+    store: Option<Arc<GatewayStore>>,
 }
 
 impl fmt::Debug for GuestShareService {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("GuestShareService")
             .field("signing_key", &self.signing_key)
+            .field("has_store", &self.store.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -230,7 +238,54 @@ impl GuestShareService {
             signing_key,
             state: Mutex::new(ShareState::default()),
             clock,
+            approval_values: Arc::new(ApprovalValues::default()),
+            store: None,
         }
+    }
+
+    /// Open a SQLite-backed guest share service using the system wall clock.
+    pub fn open_sqlite(
+        path: impl AsRef<Path>,
+        signing_key: GuestShareSigningKey,
+    ) -> Result<Self, ShareLinkError> {
+        Self::open_sqlite_with_clock(path, signing_key, Arc::new(system_clock_ms))
+    }
+
+    /// Open a SQLite-backed guest share service with a custom deterministic clock.
+    pub fn open_sqlite_with_clock(
+        path: impl AsRef<Path>,
+        signing_key: GuestShareSigningKey,
+        clock: ClockFn,
+    ) -> Result<Self, ShareLinkError> {
+        let store =
+            Arc::new(GatewayStore::open(path).map_err(|err| ShareLinkError::Storage(err.kind()))?);
+        Self::with_store(signing_key, clock, store)
+    }
+
+    /// Create a share service backed by an existing shared [GatewayStore], reloading persisted
+    /// share records immediately.
+    pub fn with_store(
+        signing_key: GuestShareSigningKey,
+        clock: ClockFn,
+        store: Arc<GatewayStore>,
+    ) -> Result<Self, ShareLinkError> {
+        let shares = store
+            .load_guest_shares()
+            .map_err(|err| ShareLinkError::Storage(err.kind()))?;
+        Ok(Self {
+            signing_key,
+            state: Mutex::new(ShareState { shares }),
+            clock,
+            approval_values: Arc::new(ApprovalValues::default()),
+            store: Some(store),
+        })
+    }
+
+    /// Attach a shared dynamic [ApprovalValues] registry so runtime secret canaries are scrubbed
+    /// from rendered guest views and metadata.
+    pub fn with_approval_values(mut self, approval_values: Arc<ApprovalValues>) -> Self {
+        self.approval_values = approval_values;
+        self
     }
 
     /// Create a share service loading or generating its signing key in a [SecretStore].
@@ -270,7 +325,7 @@ impl GuestShareService {
                 } else if trimmed.chars().count() > MAX_LABEL_CHARS {
                     return Err(ShareLinkError::InvalidLabel);
                 } else {
-                    Some(trimmed.to_owned())
+                    Some(self.redact_guest_text(trimmed))
                 }
             }
             None => None,
@@ -292,28 +347,33 @@ impl GuestShareService {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
 
-        // Prune expired entries first; step 4 of `verify` always rejects expired tokens before
-        // consulting the registry, so dropping expired records preserves fail-closed semantics.
-        state
-            .shares
-            .retain(|_, record| now_ms < record.expires_at_ms);
-
         let active_count = state
             .shares
             .values()
-            .filter(|record| record.status == GuestShareStatus::Active)
+            .filter(|record| {
+                now_ms < record.expires_at_ms && record.status == GuestShareStatus::Active
+            })
             .count();
         if active_count >= MAX_ACTIVE_SHARES {
             return Err(ShareLinkError::CapacityExceeded);
         }
 
-        // Bound total memory across repeated issue-and-revoke cycles: evicting oldest revoked
-        // records remains fail-closed because `verify` rejects unknown share_ids as RevokedOrUnknown.
-        if state.shares.len() >= MAX_RETAINED_SHARES {
+        // Bound total retained records across repeated issue-and-revoke cycles: evicting oldest
+        // revoked records remains fail-closed because `verify` rejects unknown share_ids as
+        // RevokedOrUnknown.
+        let retained_after_prune = state
+            .shares
+            .values()
+            .filter(|record| now_ms < record.expires_at_ms)
+            .count();
+        let mut evict_ids = Vec::new();
+        if retained_after_prune >= MAX_RETAINED_SHARES {
             let mut revoked_ids: Vec<(u64, String)> = state
                 .shares
                 .iter()
-                .filter(|(_, record)| record.status == GuestShareStatus::Revoked)
+                .filter(|(_, record)| {
+                    now_ms < record.expires_at_ms && record.status == GuestShareStatus::Revoked
+                })
                 .map(|(id, record)| {
                     (
                         record.revoked_at_ms.unwrap_or(record.created_at_ms),
@@ -322,10 +382,8 @@ impl GuestShareService {
                 })
                 .collect();
             revoked_ids.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-            let excess = state.shares.len() + 1 - MAX_RETAINED_SHARES;
-            for (_, id) in revoked_ids.into_iter().take(excess) {
-                state.shares.remove(&id);
-            }
+            let excess = retained_after_prune + 1 - MAX_RETAINED_SHARES;
+            evict_ids.extend(revoked_ids.into_iter().take(excess).map(|(_, id)| id));
         }
 
         let share_id = generate_share_id();
@@ -358,6 +416,20 @@ impl GuestShareService {
             label,
         };
 
+        if let Some(store) = &self.store {
+            store
+                .persist_guest_share_issue(&record, now_ms, &evict_ids)
+                .map_err(|err| ShareLinkError::Storage(err.kind()))?;
+        }
+
+        // Prune expired entries; step 4 of `verify` always rejects expired tokens before
+        // consulting the registry, so dropping expired records preserves fail-closed semantics.
+        state
+            .shares
+            .retain(|_, existing| now_ms < existing.expires_at_ms);
+        for id in &evict_ids {
+            state.shares.remove(id);
+        }
         state.shares.insert(share_id, record.clone());
         Ok((GuestShareToken(token), record))
     }
@@ -484,14 +556,22 @@ impl GuestShareService {
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let Some(record) = state.shares.get_mut(share_id) else {
+        let Some(record) = state.shares.get(share_id) else {
             return Err(ShareLinkError::NotFound);
         };
-        if record.status != GuestShareStatus::Revoked {
-            record.status = GuestShareStatus::Revoked;
-            record.revoked_at_ms = Some(now_ms);
+        if record.status == GuestShareStatus::Revoked {
+            return Ok(record.clone());
         }
-        Ok(record.clone())
+        let mut updated = record.clone();
+        updated.status = GuestShareStatus::Revoked;
+        updated.revoked_at_ms = Some(now_ms);
+        if let Some(store) = &self.store {
+            store
+                .upsert_guest_share(&updated)
+                .map_err(|err| ShareLinkError::Storage(err.kind()))?;
+        }
+        state.shares.insert(share_id.to_owned(), updated.clone());
+        Ok(updated)
     }
 
     /// Revoke all active guest shares associated with `thread_id`.
@@ -512,6 +592,11 @@ impl GuestShareService {
                 record.revoked_at_ms = Some(now_ms);
                 revoked += 1;
             }
+        }
+        if revoked > 0
+            && let Some(store) = &self.store
+        {
+            let _ = store.revoke_guest_shares_for_thread(thread_id.as_str(), now_ms);
         }
         revoked
     }
@@ -545,7 +630,8 @@ impl GuestShareService {
 
     /// Render a redacted, read-only, scope-limited snapshot view for a verified guest share.
     ///
-    /// - Redacts secrets from `raw_title` and every item's text via `goat2-secret-redaction`.
+    /// - Redacts secrets from `raw_title` and every item's text via both `goat2-secret-redaction`
+    ///   and live dynamic `ApprovalValues` registrations under the publication guard.
     /// - Keeps only `"user"` and `"assistant"` messages (dropping tool, system, secret, and
     ///   internal items).
     /// - Enforces `verified.snapshot_seq` by dropping any message with `seq > snapshot_seq`.
@@ -556,7 +642,8 @@ impl GuestShareService {
         raw_title: &str,
         raw_items: &[RawShareMessage],
     ) -> GuestShareSnapshotView {
-        let title = redact_text(raw_title);
+        let _publication = self.approval_values.publication();
+        let title = self.redact_guest_text_under_publication(raw_title);
         let items = raw_items
             .iter()
             .filter(|item| is_guest_safe_role(&item.role))
@@ -568,7 +655,7 @@ impl GuestShareService {
             .map(|item| GuestShareMessage {
                 id: item.id.clone(),
                 role: item.role.clone(),
-                text: redact_text(&item.text),
+                text: self.redact_guest_text_under_publication(&item.text),
                 seq: item.seq,
                 created_at_ms: item.created_at_ms,
             })
@@ -586,6 +673,17 @@ impl GuestShareService {
             read_only: true,
             items,
         }
+    }
+
+    fn redact_guest_text(&self, input: &str) -> String {
+        let _publication = self.approval_values.publication();
+        self.redact_guest_text_under_publication(input)
+    }
+
+    fn redact_guest_text_under_publication(&self, input: &str) -> String {
+        let dynamic_first = self.approval_values.redact(input);
+        let static_redacted = redact_text(&dynamic_first);
+        self.approval_values.redact(&static_redacted)
     }
 
     fn sign_claims(&self, claims: &GuestShareClaims) -> Result<String, ShareLinkError> {

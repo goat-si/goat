@@ -758,15 +758,96 @@ func (s *Server) verifyUplinkEntitlement(r *http.Request, nodeID string) (*Entit
 	}
 	ent, err := s.verifyEntitlementToken(r, token)
 	if err != nil {
+		if errors.Is(err, ErrEntitlementRevoked) {
+			return nil, http.StatusForbidden, "relay entitlement revoked"
+		}
 		return nil, http.StatusForbidden, "invalid relay entitlement"
 	}
 	if !ent.CanRelay() {
 		return nil, http.StatusForbidden, "relay disabled for entitlement"
 	}
+	if !ent.AllowsScope("relay", "uplink", "relay:uplink") {
+		return nil, http.StatusForbidden, "entitlement scope denied"
+	}
 	if ent.NodeID == "" || ent.NodeID != nodeID {
 		return nil, http.StatusForbidden, "entitlement node mismatch"
 	}
+	if ent.Room != "" && ent.Room != nodeID {
+		return nil, http.StatusForbidden, "entitlement room mismatch"
+	}
 	return ent, 0, ""
+}
+
+// RevokeEntitlement records jti in the server's EntitlementVerifier (when configured) and
+// immediately closes every active uplink and account-room connection authenticated with jti.
+// It returns the number of active connections kicked.
+func (s *Server) RevokeEntitlement(jti string, until time.Time) int {
+	if jti == "" {
+		return 0
+	}
+	if s.Entitlements != nil {
+		s.Entitlements.RevokeJTIAt(jti, until, s.entitlementNow())
+	}
+	return s.kickEntitlements(func(ent *Entitlement) bool {
+		return ent != nil && ent.JTI == jti
+	})
+}
+
+// RevokeAccountEntitlements revokes accountID in the server's EntitlementVerifier and kicks all
+// active uplinks and account-room connections authenticated for accountID.
+func (s *Server) RevokeAccountEntitlements(accountID string, until time.Time) int {
+	if accountID == "" {
+		return 0
+	}
+	if s.Entitlements != nil {
+		s.Entitlements.RevokeAccountAt(accountID, until, s.entitlementNow())
+	}
+	return s.kickEntitlements(func(ent *Entitlement) bool {
+		return ent != nil && ent.AccountID == accountID
+	})
+}
+
+// RevokeNodeEntitlements revokes nodeID in the server's EntitlementVerifier and kicks all active
+// uplinks and account-room connections authenticated for nodeID.
+func (s *Server) RevokeNodeEntitlements(nodeID string, until time.Time) int {
+	if nodeID == "" {
+		return 0
+	}
+	if s.Entitlements != nil {
+		s.Entitlements.RevokeNodeAt(nodeID, until, s.entitlementNow())
+	}
+	return s.kickEntitlements(func(ent *Entitlement) bool {
+		return ent != nil && ent.NodeID == nodeID
+	})
+}
+
+func (s *Server) kickEntitlements(match func(*Entitlement) bool) int {
+	type target struct {
+		k  *sock
+		rm *room
+	}
+	s.mu.Lock()
+	var targets []target
+	for k := range s.socks {
+		if k.role == roleNode && k.ent != nil && match(k.ent) {
+			targets = append(targets, target{k: k, rm: k.room})
+		}
+	}
+	s.mu.Unlock()
+	kicked := 0
+	for _, t := range targets {
+		if t.rm == nil {
+			continue
+		}
+		t.rm.mu.Lock()
+		if !t.k.closed {
+			t.rm.fail(t.k, wire.CodeRelayAuth)
+			kicked++
+		}
+		t.rm.mu.Unlock()
+	}
+	kicked += s.kickAccountRoomEntitlements(match)
+	return kicked
 }
 
 // Rooms is the number of nodes with open sockets.
@@ -1300,6 +1381,10 @@ func (rm *room) authenticate(k *sock, answer []byte) {
 	ok := len(answer) == answerLen && ident.NodeID(answer[:32]) == k.nodeID &&
 		ed25519.Verify(answer[:32], wire.ChallengeMessage(k.origin, k.nodeID, k.challenge), answer[32:])
 	if !ok {
+		rm.fail(k, wire.CodeRelayAuth)
+		return
+	}
+	if k.ent != nil && rm.srv.Entitlements != nil && rm.srv.Entitlements.isRevokedAt(k.ent, rm.srv.entitlementNow()) {
 		rm.fail(k, wire.CodeRelayAuth)
 		return
 	}

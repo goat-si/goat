@@ -325,9 +325,25 @@ func TestAccountLoginAndLogoutControlOps(t *testing.T) {
 	if _, err := mesh.Found(st, id, "a", 1); err != nil {
 		t.Fatal(err)
 	}
-	a := startWith(t, ctx, rs, st, func(o *Options) {
-		o.ZeroRelayAnonymous = true
+	ready := make(chan struct{})
+	d, err := New(Options{
+		Store:              st,
+		HostKeyGlob:        "none",
+		KnownHosts:         "none",
+		ZeroRelayAnonymous: true,
+		Ready:              func() { close(ready) },
+		Logf:               t.Logf,
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &node{st: st, id: d.id, d: d, done: make(chan error, 1)}
+	go func() { a.done <- d.Run(ctx) }()
+	<-ready
+	t.Cleanup(func() { d.Stop(); <-a.done })
+	if rs.Online(d.NodeID()) || d.uplinkState() != "anonymous" {
+		t.Fatalf("anonymous boot with ZeroRelayAnonymous: online=%v uplink=%q, want false/anonymous", rs.Online(d.NodeID()), d.uplinkState())
+	}
 
 	// account.login without loginUrl when login.DefaultURL == "" returns login.NoServiceYet.
 	var noURL AccountLoginResult

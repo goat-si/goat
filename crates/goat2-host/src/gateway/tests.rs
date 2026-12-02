@@ -13,10 +13,13 @@ use crate::gateway::share_links::{
     ClockFn, GUEST_SHARE_TOKEN_VERSION, GuestShareService, GuestShareSigningKey, MAX_CLOCK_SKEW_MS,
     MAX_LABEL_CHARS, MAX_SHARE_TTL_SECS, MIN_SHARE_TTL_SECS, RawShareMessage, ShareLinkError,
 };
+use crate::gateway::store::GatewayStore;
 use crate::gateway::webhooks::{
-    InboundWebhookRequest, MAX_DELIVERY_ID_LEN, MAX_FUTURE_SKEW_SECS, WebhookEndpoint,
-    WebhookGatewayError, WebhookIngressGateway, WebhookSecret, compute_webhook_signature,
+    InboundWebhookRequest, MAX_DELIVERY_ID_LEN, MAX_FUTURE_SKEW_SECS, WebhookAuthScheme,
+    WebhookEndpoint, WebhookGatewayError, WebhookIngressGateway, WebhookSecret,
+    compute_github_signature, compute_slack_signature, compute_webhook_signature,
 };
+use crate::secrets::approval_values::ApprovalValues;
 use crate::secrets::store::FileSecretStore;
 
 struct FakeClock {
@@ -88,6 +91,7 @@ fn make_signed_webhook_request(
         headers,
         body: body.to_vec(),
         delivery_id: delivery_id.map(str::to_owned),
+        source_ip: None,
     }
 }
 
@@ -662,6 +666,7 @@ fn webhook_valid_deliveries_hex_base64_timestamp_and_raw_modes() {
             headers,
             body: body.to_vec(),
             delivery_id: Some("dlv-hex-1".to_owned()),
+            source_ip: None,
         })
         .expect("verify hex");
     assert_eq!(decision.verdict, WebhookIngressVerdict::Accepted);
@@ -697,6 +702,7 @@ fn webhook_valid_deliveries_hex_base64_timestamp_and_raw_modes() {
             headers: b64_headers,
             body: body.to_vec(),
             delivery_id: Some("dlv-b64-1".to_owned()),
+            source_ip: None,
         })
         .expect("verify b64");
     assert_eq!(b64_decision.verdict, WebhookIngressVerdict::Accepted);
@@ -704,10 +710,11 @@ fn webhook_valid_deliveries_hex_base64_timestamp_and_raw_modes() {
 }
 
 #[test]
-fn webhook_hold_rejects_pre_hmac_and_releases_cleanly() {
+fn webhook_hold_rejects_post_hmac_without_leaking_hold_state_to_unauthenticated_callers() {
     let clock = FakeClock::new(1_764_624_000_000);
     let gateway = WebhookIngressGateway::with_clock(clock.clock_fn());
     let secret = WebhookSecret::new(b"hold_secret_key_value").expect("secret");
+    let wrong_secret = WebhookSecret::new(b"wrong_hold_secret_key").expect("wrong secret");
 
     let mut cfg = default_webhook_config("wh-hold");
     cfg.held = true;
@@ -719,32 +726,74 @@ fn webhook_hold_rejects_pre_hmac_and_releases_cleanly() {
     let body = br#"{"ping":true}"#;
     let valid_req = make_signed_webhook_request("wh-hold", &secret, ts, body, Some("dlv-hold-1"));
 
-    // Valid signature while held -> RejectedHold before HMAC
-    let d1 = gateway
-        .verify_delivery(&valid_req)
-        .expect("verify held valid");
-    assert_eq!(d1.verdict, WebhookIngressVerdict::RejectedHold);
-    assert_eq!(gateway.hmac_evaluations(), 0);
-
-    // Invalid/missing signature while held -> still RejectedHold before HMAC
-    let bad_req = InboundWebhookRequest {
+    // 1. Missing signature while held -> RejectedMissingSignature (HTTP 401), ZERO hold oracle!
+    let missing_sig_req = InboundWebhookRequest {
         webhook_id: "wh-hold".to_owned(),
         headers: BTreeMap::new(),
         body: b"garbage".to_vec(),
         delivery_id: Some("dlv-hold-bad".to_owned()),
+        source_ip: None,
     };
-    let d2 = gateway.verify_delivery(&bad_req).expect("verify held bad");
-    assert_eq!(d2.verdict, WebhookIngressVerdict::RejectedHold);
+    let d_missing = gateway
+        .verify_delivery(&missing_sig_req)
+        .expect("verify held missing sig");
+    assert_eq!(
+        d_missing.verdict,
+        WebhookIngressVerdict::RejectedMissingSignature
+    );
+    assert_eq!(
+        WebhookIngressGateway::http_status_for_verdict(d_missing.verdict),
+        401
+    );
     assert_eq!(gateway.hmac_evaluations(), 0);
 
-    // Releasing hold lets the same valid delivery succeed (replay cache was NOT poisoned)
+    // 2. Wrong HMAC signature while held -> RejectedInvalidSignature (HTTP 401), ZERO hold oracle!
+    let wrong_sig_req =
+        make_signed_webhook_request("wh-hold", &wrong_secret, ts, body, Some("dlv-hold-wrong"));
+    let d_wrong = gateway
+        .verify_delivery(&wrong_sig_req)
+        .expect("verify held wrong sig");
+    assert_eq!(
+        d_wrong.verdict,
+        WebhookIngressVerdict::RejectedInvalidSignature
+    );
+    assert_eq!(
+        WebhookIngressGateway::http_status_for_verdict(d_wrong.verdict),
+        401
+    );
+    assert_eq!(gateway.hmac_evaluations(), 1);
+
+    // 3. Valid HMAC signature while held -> RejectedHold (HTTP 503) AFTER HMAC!
+    let d_valid_held = gateway
+        .verify_delivery(&valid_req)
+        .expect("verify held valid");
+    assert_eq!(d_valid_held.verdict, WebhookIngressVerdict::RejectedHold);
+    assert_eq!(
+        WebhookIngressGateway::http_status_for_verdict(d_valid_held.verdict),
+        503
+    );
+    assert_eq!(gateway.hmac_evaluations(), 2);
+
+    // 4. Releasing hold lets the same valid delivery succeed (replay cache was NOT poisoned),
+    //    and unauthenticated requests still return identical 401 verdicts.
     let updated = gateway.set_held("wh-hold", false).expect("release hold");
     assert!(!updated.held);
-    let d3 = gateway
+    assert_eq!(
+        gateway.verify_delivery(&missing_sig_req).unwrap().verdict,
+        d_missing.verdict
+    );
+    assert_eq!(
+        gateway.verify_delivery(&wrong_sig_req).unwrap().verdict,
+        d_wrong.verdict
+    );
+    let d_released = gateway
         .verify_delivery(&valid_req)
         .expect("verify after release");
-    assert_eq!(d3.verdict, WebhookIngressVerdict::Accepted);
-    assert_eq!(gateway.hmac_evaluations(), 1);
+    assert_eq!(d_released.verdict, WebhookIngressVerdict::Accepted);
+    assert_eq!(
+        WebhookIngressGateway::http_status_for_verdict(d_released.verdict),
+        200
+    );
 }
 
 #[test]
@@ -846,6 +895,7 @@ fn webhook_missing_signature_rejected() {
             headers: headers.clone(),
             body: b"{}".to_vec(),
             delivery_id: None,
+            source_ip: None,
         })
         .unwrap();
     assert_eq!(
@@ -861,6 +911,7 @@ fn webhook_missing_signature_rejected() {
             headers,
             body: b"{}".to_vec(),
             delivery_id: None,
+            source_ip: None,
         })
         .unwrap();
     assert_eq!(
@@ -901,7 +952,9 @@ fn webhook_replay_window_timestamp_checks() {
         WebhookIngressVerdict::RejectedTimestampOutOfWindow
     );
 
-    // Missing, non-numeric, negative, and whitespace-padded timestamps
+    // Missing, non-numeric, negative, and whitespace-padded timestamps (with syntactically valid
+    // 32-byte hex signature so signature format passes and timestamp check fires)
+    let dummy_sig = format!("sha256={}", "00".repeat(32));
     for bad_ts in [
         None,
         Some(""),
@@ -913,13 +966,14 @@ fn webhook_replay_window_timestamp_checks() {
         if let Some(val) = bad_ts {
             headers.insert("X-Webhook-Timestamp".to_owned(), val.to_owned());
         }
-        headers.insert("X-Hub-Signature-256".to_owned(), "sha256=00".to_owned());
+        headers.insert("X-Hub-Signature-256".to_owned(), dummy_sig.clone());
         let decision = gateway
             .verify_delivery(&InboundWebhookRequest {
                 webhook_id: "wh-ts".to_owned(),
                 headers,
                 body: body.to_vec(),
                 delivery_id: None,
+                source_ip: None,
             })
             .unwrap();
         assert_eq!(
@@ -928,7 +982,22 @@ fn webhook_replay_window_timestamp_checks() {
         );
     }
 
-    // None of the timestamp rejections should have invoked HMAC
+    // Malformed signature with missing timestamp still returns 401 RejectedInvalidSignature first.
+    let mut bad_sig_headers = BTreeMap::new();
+    bad_sig_headers.insert("X-Hub-Signature-256".to_owned(), "sha256=00".to_owned());
+    assert_eq!(
+        gateway
+            .verify_delivery(&InboundWebhookRequest::new(
+                "wh-ts",
+                bad_sig_headers,
+                body.to_vec(),
+            ))
+            .unwrap()
+            .verdict,
+        WebhookIngressVerdict::RejectedInvalidSignature
+    );
+
+    // None of the timestamp or signature-format rejections should have invoked HMAC
     assert_eq!(gateway.hmac_evaluations(), 0);
 }
 
@@ -1081,13 +1150,13 @@ fn webhook_rate_limit_sliding_window_and_recovery() {
     }
     assert_eq!(gateway.hmac_evaluations(), 2);
 
-    // 3rd request within the 60s window is rate-limited before HMAC
+    // 3rd valid request within the 60s window is rate-limited AFTER HMAC
     clock.advance_ms(10_000);
     let req3 = make_signed_webhook_request("wh-rate", &secret, ts, br#"{"n":3}"#, Some("dlv-rl-3"));
     let limited = gateway.verify_delivery(&req3).unwrap();
     assert_eq!(limited.verdict, WebhookIngressVerdict::RejectedRateLimited);
     assert_eq!(limited.retry_after_secs, Some(50));
-    assert_eq!(gateway.hmac_evaluations(), 2);
+    assert_eq!(gateway.hmac_evaluations(), 3);
 
     // Advancing past the 60s window restores acceptance
     clock.advance_ms(50_000);
@@ -1103,7 +1172,7 @@ fn webhook_rate_limit_sliding_window_and_recovery() {
         gateway.verify_delivery(&req4).unwrap().verdict,
         WebhookIngressVerdict::Accepted
     );
-    assert_eq!(gateway.hmac_evaluations(), 3);
+    assert_eq!(gateway.hmac_evaluations(), 4);
 }
 
 #[test]
@@ -1146,6 +1215,7 @@ fn webhook_registration_validation_and_unknown_endpoint() {
             headers: BTreeMap::new(),
             body: Vec::new(),
             delivery_id: None,
+            source_ip: None,
         }),
         Err(WebhookGatewayError::UnknownEndpoint)
     );
@@ -1242,6 +1312,7 @@ fn webhook_unsigned_timestamp_mode_blocks_mutated_timestamp_replay() {
         headers: headers1,
         body: body.to_vec(),
         delivery_id: Some("dlv-raw-1".to_owned()),
+        source_ip: None,
     };
     assert_eq!(
         gateway.verify_delivery(&req1).unwrap().verdict,
@@ -1258,6 +1329,7 @@ fn webhook_unsigned_timestamp_mode_blocks_mutated_timestamp_replay() {
         headers: headers2,
         body: body.to_vec(),
         delivery_id: Some("dlv-raw-2".to_owned()),
+        source_ip: None,
     };
     assert_eq!(
         gateway.verify_delivery(&req2).unwrap().verdict,
@@ -1375,5 +1447,507 @@ fn webhook_reregistration_preserves_replay_cache() {
     assert_eq!(
         gateway.verify_delivery(&req).unwrap().verdict,
         WebhookIngressVerdict::RejectedReplay
+    );
+}
+
+#[test]
+fn webhook_unauthenticated_flood_cannot_exhaust_authenticated_rate_limit_and_ip_guard_is_isolated()
+{
+    let clock = FakeClock::new(1_764_624_000_000);
+    let gateway = WebhookIngressGateway::with_clock(clock.clock_fn()).with_unauth_ip_rate_limit(3);
+    let secret = WebhookSecret::new(b"auth_budget_secret").expect("secret");
+    let wrong_secret = WebhookSecret::new(b"attacker_wrong_secret").expect("wrong secret");
+
+    let mut cfg = default_webhook_config("wh-dos");
+    cfg.rate_limit_per_minute = 2;
+    gateway
+        .register_endpoint(WebhookEndpoint::new(cfg, secret.clone()))
+        .expect("register");
+
+    let ts = "1764624000";
+
+    // 1. Flood 10 unauthenticated requests (no source_ip) — well above rate_limit_per_minute = 2.
+    for i in 0..10 {
+        let bad = make_signed_webhook_request(
+            "wh-dos",
+            &wrong_secret,
+            ts,
+            format!(r#"{{"bad":{i}}}"#).as_bytes(),
+            None,
+        );
+        let d = gateway.verify_delivery(&bad).unwrap();
+        assert_eq!(d.verdict, WebhookIngressVerdict::RejectedInvalidSignature);
+        assert_eq!(
+            WebhookIngressGateway::http_status_for_verdict(d.verdict),
+            401
+        );
+    }
+
+    // 2. Flood from one attacker source_ip: hits the separate unauth IP guard after 3 failures
+    //    without spending more HMAC CPU or touching the endpoint's authenticated rate budget.
+    for i in 0..3 {
+        let bad_ip = make_signed_webhook_request(
+            "wh-dos",
+            &wrong_secret,
+            ts,
+            format!(r#"{{"ip_bad":{i}}}"#).as_bytes(),
+            None,
+        )
+        .with_source_ip("203.0.113.77");
+        assert_eq!(
+            gateway.verify_delivery(&bad_ip).unwrap().verdict,
+            WebhookIngressVerdict::RejectedInvalidSignature
+        );
+    }
+    let hmacs_before_ip_block = gateway.hmac_evaluations();
+    let blocked_ip = make_signed_webhook_request("wh-dos", &wrong_secret, ts, b"{}", None)
+        .with_source_ip("203.0.113.77");
+    let d_ip_limited = gateway.verify_delivery(&blocked_ip).unwrap();
+    assert_eq!(
+        d_ip_limited.verdict,
+        WebhookIngressVerdict::RejectedRateLimited
+    );
+    assert!(d_ip_limited.retry_after_secs.is_some_and(|s| s >= 1));
+    assert_eq!(
+        gateway.hmac_evaluations(),
+        hmacs_before_ip_block,
+        "IP guard must short-circuit before HMAC"
+    );
+
+    // 3. The endpoint's authenticated rate_limit_per_minute = 2 budget is STILL completely intact!
+    for i in 1..=2 {
+        let valid = make_signed_webhook_request(
+            "wh-dos",
+            &secret,
+            ts,
+            format!(r#"{{"ok":{i}}}"#).as_bytes(),
+            Some(&format!("dlv-ok-{i}")),
+        )
+        .with_source_ip("198.51.100.10");
+        assert_eq!(
+            gateway.verify_delivery(&valid).unwrap().verdict,
+            WebhookIngressVerdict::Accepted
+        );
+    }
+}
+
+#[test]
+fn webhook_github_scheme_verifies_raw_body_without_timestamp_and_enforces_post_hmac_hold() {
+    let clock = FakeClock::new(1_764_624_000_000);
+    let gateway = WebhookIngressGateway::with_clock(clock.clock_fn());
+    let secret = WebhookSecret::new(b"gh_webhook_signing_secret").expect("secret");
+    let wrong_secret = WebhookSecret::new(b"gh_wrong_secret").expect("wrong");
+
+    let mut endpoint = WebhookEndpoint::github("wh-github", secret.clone());
+    endpoint.config.held = true;
+    gateway
+        .register_endpoint(endpoint)
+        .expect("register github");
+    assert_eq!(
+        gateway.get_scheme("wh-github"),
+        Some(WebhookAuthScheme::GitHub)
+    );
+
+    let body = br#"{"zen":"Keep it logically awesome."}"#;
+    let valid_sig = compute_github_signature(&secret, body);
+    let wrong_sig = compute_github_signature(&wrong_secret, body);
+
+    // No timestamp header at all! Missing sig while held -> 401 (no hold leak).
+    let no_sig = InboundWebhookRequest::new("wh-github", BTreeMap::new(), body.to_vec());
+    assert_eq!(
+        gateway.verify_delivery(&no_sig).unwrap().verdict,
+        WebhookIngressVerdict::RejectedMissingSignature
+    );
+
+    // Wrong GitHub HMAC while held -> 401 (no hold leak).
+    let mut bad_headers = BTreeMap::new();
+    bad_headers.insert("X-Hub-Signature-256".to_owned(), wrong_sig);
+    bad_headers.insert("X-GitHub-Delivery".to_owned(), "gh-dlv-1".to_owned());
+    let bad_req = InboundWebhookRequest::new("wh-github", bad_headers, body.to_vec());
+    assert_eq!(
+        gateway.verify_delivery(&bad_req).unwrap().verdict,
+        WebhookIngressVerdict::RejectedInvalidSignature
+    );
+
+    // Valid GitHub HMAC while held -> RejectedHold (post-HMAC, does NOT poison replay).
+    let mut valid_headers = BTreeMap::new();
+    valid_headers.insert("X-Hub-Signature-256".to_owned(), valid_sig);
+    valid_headers.insert("X-GitHub-Delivery".to_owned(), "gh-dlv-1".to_owned());
+    let valid_req = InboundWebhookRequest::new("wh-github", valid_headers, body.to_vec());
+    assert_eq!(
+        gateway.verify_delivery(&valid_req).unwrap().verdict,
+        WebhookIngressVerdict::RejectedHold
+    );
+
+    // Release hold -> valid GitHub delivery accepted with X-GitHub-Delivery extracted!
+    gateway.set_held("wh-github", false).expect("unhold");
+    let accepted = gateway.verify_delivery(&valid_req).unwrap();
+    assert_eq!(accepted.verdict, WebhookIngressVerdict::Accepted);
+    assert_eq!(accepted.delivery_id.as_deref(), Some("gh-dlv-1"));
+
+    // Replay of same GitHub delivery is rejected.
+    assert_eq!(
+        gateway.verify_delivery(&valid_req).unwrap().verdict,
+        WebhookIngressVerdict::RejectedReplay
+    );
+}
+
+#[test]
+fn webhook_slack_scheme_verifies_v0_timestamped_hmac_and_enforces_post_hmac_hold() {
+    let clock = FakeClock::new(1_764_624_000_000);
+    let gateway = WebhookIngressGateway::with_clock(clock.clock_fn());
+    let secret = WebhookSecret::new(b"slack_signing_secret_value").expect("secret");
+    let wrong_secret = WebhookSecret::new(b"slack_wrong_secret").expect("wrong");
+
+    let mut endpoint = WebhookEndpoint::slack("wh-slack", secret.clone());
+    endpoint.config.held = true;
+    gateway.register_endpoint(endpoint).expect("register slack");
+    assert_eq!(
+        gateway.get_scheme("wh-slack"),
+        Some(WebhookAuthScheme::Slack)
+    );
+
+    let ts = "1764624000";
+    let body = br#"{"type":"event_callback","event":{"type":"app_mention"}}"#;
+    let valid_sig = compute_slack_signature(&secret, ts, body);
+    let wrong_sig = compute_slack_signature(&wrong_secret, ts, body);
+
+    // Wrong Slack signature while held -> 401 (no hold leak).
+    let mut bad_headers = BTreeMap::new();
+    bad_headers.insert("X-Slack-Request-Timestamp".to_owned(), ts.to_owned());
+    bad_headers.insert("X-Slack-Signature".to_owned(), wrong_sig);
+    let bad_req = InboundWebhookRequest::new("wh-slack", bad_headers, body.to_vec());
+    assert_eq!(
+        gateway.verify_delivery(&bad_req).unwrap().verdict,
+        WebhookIngressVerdict::RejectedInvalidSignature
+    );
+
+    // Stale Slack timestamp -> RejectedTimestampOutOfWindow identically while held or active.
+    let stale_ts = "1764623000";
+    let mut stale_headers = BTreeMap::new();
+    stale_headers.insert("X-Slack-Request-Timestamp".to_owned(), stale_ts.to_owned());
+    stale_headers.insert(
+        "X-Slack-Signature".to_owned(),
+        compute_slack_signature(&secret, stale_ts, body),
+    );
+    let stale_req = InboundWebhookRequest::new("wh-slack", stale_headers, body.to_vec());
+    assert_eq!(
+        gateway.verify_delivery(&stale_req).unwrap().verdict,
+        WebhookIngressVerdict::RejectedTimestampOutOfWindow
+    );
+
+    // Valid Slack signature while held -> RejectedHold (post-HMAC).
+    let mut valid_headers = BTreeMap::new();
+    valid_headers.insert("X-Slack-Request-Timestamp".to_owned(), ts.to_owned());
+    valid_headers.insert("X-Slack-Signature".to_owned(), valid_sig);
+    let valid_req = InboundWebhookRequest::new("wh-slack", valid_headers, body.to_vec());
+    assert_eq!(
+        gateway.verify_delivery(&valid_req).unwrap().verdict,
+        WebhookIngressVerdict::RejectedHold
+    );
+
+    // Release hold -> accepted once, then replay rejected.
+    gateway.set_held("wh-slack", false).expect("unhold");
+    assert_eq!(
+        gateway.verify_delivery(&valid_req).unwrap().verdict,
+        WebhookIngressVerdict::Accepted
+    );
+    assert_eq!(
+        gateway.verify_delivery(&valid_req).unwrap().verdict,
+        WebhookIngressVerdict::RejectedReplay
+    );
+}
+
+#[test]
+fn guest_share_and_webhook_redact_dynamic_approval_values_canaries() {
+    let clock = FakeClock::new(1_764_624_000_000);
+    let approval_values = Arc::new(ApprovalValues::default());
+    // Runtime canary that does NOT match any static regex pattern (no sk-, AKIA, Bearer, etc.)
+    let canary = "Z9Q_RUNTIME_CANARY_ALPHA_7319";
+    let reg = approval_values.register(canary).expect("register canary");
+
+    let share_svc = GuestShareService::with_clock(test_signing_key(0x99), clock.clock_fn())
+        .with_approval_values(Arc::clone(&approval_values));
+    let thread_id = ThreadId::from("thr-canary");
+
+    let (token, record) = share_svc
+        .issue(GuestShareCreateInput {
+            thread_id: thread_id.clone(),
+            scope: GuestShareScope::ThreadReadOnly,
+            ttl_seconds: 600,
+            snapshot_seq: None,
+            label: Some(format!("Share label with {canary}")),
+        })
+        .expect("issue");
+    assert!(
+        !record.label.as_deref().unwrap_or("").contains(canary),
+        "canary must be scrubbed from guest share label"
+    );
+
+    let verified = share_svc
+        .verify(token.as_str(), &thread_id)
+        .expect("verify");
+    let view = share_svc.render_redacted_view(
+        &verified,
+        &format!("Thread title carrying {canary}"),
+        &[RawShareMessage {
+            id: "msg-1".to_owned(),
+            role: "assistant".to_owned(),
+            text: format!("Output leaked {canary} here"),
+            seq: 1,
+            created_at_ms: 1_764_624_001_000,
+        }],
+    );
+    assert!(
+        !view.title.contains(canary),
+        "title leaked canary: {}",
+        view.title
+    );
+    assert!(view.title.contains("[REDACTED]"));
+    assert_eq!(view.items.len(), 1);
+    assert!(
+        !view.items[0].text.contains(canary),
+        "message text leaked canary: {}",
+        view.items[0].text
+    );
+    assert!(view.items[0].text.contains("[REDACTED]"));
+
+    // Webhook gateway redacts live approval_values canaries and registered webhook secrets too.
+    let gw_secret_str = "MY_RAW_WEBHOOK_SECRET_CANARY_5512";
+    let gw_secret = WebhookSecret::new(gw_secret_str.as_bytes()).expect("secret");
+    let gateway = WebhookIngressGateway::with_clock(clock.clock_fn())
+        .with_approval_values(Arc::clone(&approval_values));
+    gateway
+        .register_endpoint(WebhookEndpoint::new(
+            default_webhook_config("wh-dyn-canary"),
+            gw_secret.clone(),
+        ))
+        .expect("register");
+
+    let redacted_diag = gateway.redact_text(&format!("diag canary={canary} sec={gw_secret_str}"));
+    assert!(!redacted_diag.contains(canary));
+    assert!(!redacted_diag.contains(gw_secret_str));
+
+    let req = make_signed_webhook_request(
+        "wh-dyn-canary",
+        &gw_secret,
+        "1764624000",
+        b"{}",
+        Some(canary),
+    );
+    let decision = gateway.verify_delivery(&req).unwrap();
+    assert_eq!(decision.verdict, WebhookIngressVerdict::Accepted);
+    assert!(
+        !decision
+            .delivery_id
+            .as_deref()
+            .unwrap_or("")
+            .contains(canary),
+        "decision delivery_id must redact registered canary"
+    );
+
+    drop(reg);
+    let view_after_drop =
+        share_svc.render_redacted_view(&verified, &format!("After unregister {canary}"), &[]);
+    assert!(view_after_drop.title.contains(canary));
+}
+
+#[test]
+fn guest_share_sqlite_persistence_across_restart_and_0600_permissions() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("gateway").join("state.sqlite");
+    let clock = FakeClock::new(1_764_624_000_000);
+    let key = test_signing_key(0xAA);
+    let thread_id = ThreadId::from("thr-persist");
+
+    let (active_tok, active_rec, revoked_tok, revoked_rec) = {
+        let svc =
+            GuestShareService::open_sqlite_with_clock(&db_path, key.clone(), clock.clock_fn())
+                .expect("open sqlite");
+        let (t1, r1) = svc
+            .issue(GuestShareCreateInput {
+                thread_id: thread_id.clone(),
+                scope: GuestShareScope::ThreadReadOnly,
+                ttl_seconds: 600,
+                snapshot_seq: None,
+                label: Some("Active share".to_owned()),
+            })
+            .expect("issue active");
+        let (t2, r2) = svc
+            .issue(GuestShareCreateInput {
+                thread_id: thread_id.clone(),
+                scope: GuestShareScope::ThreadSnapshot,
+                ttl_seconds: 600,
+                snapshot_seq: Some(7),
+                label: Some("Revoked share".to_owned()),
+            })
+            .expect("issue revoked");
+        svc.revoke(&r2.share_id).expect("revoke");
+        (t1, r1, t2, r2)
+    };
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(&db_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "sqlite DB must be 0600, got {:o}", mode);
+        for suffix in ["-wal", "-shm"] {
+            let mut os = db_path.as_os_str().to_os_string();
+            os.push(suffix);
+            let sidecar = std::path::PathBuf::from(os);
+            if sidecar.exists() {
+                let smode = std::fs::metadata(&sidecar).unwrap().permissions().mode() & 0o777;
+                assert_eq!(
+                    smode, 0o600,
+                    "sidecar {suffix} must be 0600, got {:o}",
+                    smode
+                );
+            }
+        }
+
+        // Symlinked DB path must be refused fail-closed.
+        let link_path = dir.path().join("gateway-link.sqlite");
+        std::os::unix::fs::symlink(&db_path, &link_path).unwrap();
+        assert!(GatewayStore::open(&link_path).is_err());
+    }
+
+    // Reopen from same SQLite path after restart: active verifies, revoked stays Revoked.
+    let reopened = GuestShareService::open_sqlite_with_clock(&db_path, key, clock.clock_fn())
+        .expect("reopen sqlite");
+    let verified = reopened
+        .verify(active_tok.as_str(), &thread_id)
+        .expect("active token must survive restart");
+    assert_eq!(verified.share_id, active_rec.share_id);
+    assert_eq!(
+        reopened.verify(revoked_tok.as_str(), &thread_id),
+        Err(ShareLinkError::Revoked)
+    );
+    let listed = reopened.list_for_thread(&thread_id);
+    assert_eq!(listed.len(), 2);
+    assert!(
+        listed
+            .iter()
+            .any(|r| r.share_id == revoked_rec.share_id && r.status == GuestShareStatus::Revoked)
+    );
+}
+
+#[test]
+fn webhook_sqlite_persistence_across_restart_retains_endpoints_hold_and_replay_nonces() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("gateway").join("webhooks.sqlite");
+    let clock = FakeClock::new(1_764_624_000_000);
+
+    let std_secret = WebhookSecret::new(b"persist_std_secret").expect("secret");
+    let gh_secret = WebhookSecret::new(b"persist_gh_secret").expect("secret");
+    let slack_secret = WebhookSecret::new(b"persist_slack_secret").expect("secret");
+
+    let ts = "1764624000";
+    let std_req = make_signed_webhook_request(
+        "wh-persist-std",
+        &std_secret,
+        ts,
+        br#"{"k":"std"}"#,
+        Some("dlv-persist-std-1"),
+    );
+
+    let gh_body = br#"{"k":"gh"}"#;
+    let mut gh_headers = BTreeMap::new();
+    gh_headers.insert(
+        "X-Hub-Signature-256".to_owned(),
+        compute_github_signature(&gh_secret, gh_body),
+    );
+    gh_headers.insert("X-GitHub-Delivery".to_owned(), "gh-persist-1".to_owned());
+    let gh_req = InboundWebhookRequest::new("wh-persist-gh", gh_headers, gh_body.to_vec());
+
+    let slack_body = br#"{"k":"slack"}"#;
+    let mut slack_headers = BTreeMap::new();
+    slack_headers.insert("X-Slack-Request-Timestamp".to_owned(), ts.to_owned());
+    slack_headers.insert(
+        "X-Slack-Signature".to_owned(),
+        compute_slack_signature(&slack_secret, ts, slack_body),
+    );
+    let slack_req =
+        InboundWebhookRequest::new("wh-persist-slack", slack_headers, slack_body.to_vec());
+
+    // First run: register all three schemes, accept std + gh, hold slack.
+    {
+        let gw = WebhookIngressGateway::open_sqlite_with_clock(&db_path, clock.clock_fn())
+            .expect("open webhook sqlite");
+        gw.register_endpoint(WebhookEndpoint::new(
+            default_webhook_config("wh-persist-std"),
+            std_secret.clone(),
+        ))
+        .expect("register std");
+        gw.register_endpoint(WebhookEndpoint::github("wh-persist-gh", gh_secret.clone()))
+            .expect("register gh");
+        gw.register_endpoint(WebhookEndpoint::slack(
+            "wh-persist-slack",
+            slack_secret.clone(),
+        ))
+        .expect("register slack");
+        gw.set_held("wh-persist-slack", true).expect("hold slack");
+
+        assert_eq!(
+            gw.verify_delivery(&std_req).unwrap().verdict,
+            WebhookIngressVerdict::Accepted
+        );
+        assert_eq!(
+            gw.verify_delivery(&gh_req).unwrap().verdict,
+            WebhookIngressVerdict::Accepted
+        );
+        assert_eq!(
+            gw.verify_delivery(&slack_req).unwrap().verdict,
+            WebhookIngressVerdict::RejectedHold
+        );
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(&db_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            mode, 0o600,
+            "webhook sqlite DB must be 0600, got {:o}",
+            mode
+        );
+    }
+
+    // Second run (restart): endpoints, schemes, held state, and replay nonces all survive!
+    let reopened = WebhookIngressGateway::open_sqlite_with_clock(&db_path, clock.clock_fn())
+        .expect("reopen webhook sqlite");
+    assert_eq!(
+        reopened.get_scheme("wh-persist-std"),
+        Some(WebhookAuthScheme::Standard)
+    );
+    assert_eq!(
+        reopened.get_scheme("wh-persist-gh"),
+        Some(WebhookAuthScheme::GitHub)
+    );
+    assert_eq!(
+        reopened.get_scheme("wh-persist-slack"),
+        Some(WebhookAuthScheme::Slack)
+    );
+    assert!(reopened.get_config("wh-persist-slack").unwrap().held);
+
+    // Replaying previously accepted deliveries MUST still be rejected after restart!
+    assert_eq!(
+        reopened.verify_delivery(&std_req).unwrap().verdict,
+        WebhookIngressVerdict::RejectedReplay
+    );
+    assert_eq!(
+        reopened.verify_delivery(&gh_req).unwrap().verdict,
+        WebhookIngressVerdict::RejectedReplay
+    );
+    // Held Slack endpoint remains held after restart; unholding lets it succeed.
+    assert_eq!(
+        reopened.verify_delivery(&slack_req).unwrap().verdict,
+        WebhookIngressVerdict::RejectedHold
+    );
+    reopened
+        .set_held("wh-persist-slack", false)
+        .expect("unhold slack");
+    assert_eq!(
+        reopened.verify_delivery(&slack_req).unwrap().verdict,
+        WebhookIngressVerdict::Accepted
     );
 }

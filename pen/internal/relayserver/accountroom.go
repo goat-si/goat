@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"errors"
 	"net/http"
 	"regexp"
 	"strings"
@@ -62,15 +63,17 @@ type acctRoom struct {
 }
 
 type acctPeer struct {
-	ws      *websocket.Conn
-	pubKey  string
-	budget  *budget
-	acct    *account
-	mu      sync.Mutex
-	closed  bool
-	out     chan acctOutMsg
-	closeCh chan struct{}
-	once    sync.Once
+	ws        *websocket.Conn
+	pubKey    string
+	ent       *Entitlement
+	budget    *budget
+	acct      *account
+	mu        sync.Mutex
+	closed    bool
+	closeCode uint16
+	out       chan acctOutMsg
+	closeCh   chan struct{}
+	once      sync.Once
 }
 
 type acctOutMsg struct {
@@ -108,17 +111,17 @@ func (p *acctPeer) closeNow() {
 		p.closed = true
 		p.mu.Unlock()
 		close(p.closeCh)
-		p.ws.CloseNow()
 	})
+	p.ws.CloseNow()
 }
 
 func (p *acctPeer) closeWith(code uint16) {
 	p.once.Do(func() {
 		p.mu.Lock()
 		p.closed = true
+		p.closeCode = code
 		p.mu.Unlock()
 		close(p.closeCh)
-		p.ws.Close(websocket.StatusCode(code), "")
 	})
 }
 
@@ -213,6 +216,7 @@ func (s *Server) serveAccountRoom(w http.ResponseWriter, r *http.Request, accoun
 	peer := &acctPeer{
 		ws:      ws,
 		pubKey:  string(signPub),
+		ent:     ent,
 		budget:  k.budget,
 		acct:    acct,
 		out:     make(chan acctOutMsg, accountRoomPeerQueue),
@@ -247,6 +251,11 @@ func (s *Server) serveAccountRoom(w http.ResponseWriter, r *http.Request, accoun
 		peer.closeNow()
 		s.leaveAccountRoom(rm, peer)
 	}()
+	// Re-check revocation after joining rm.peers so a concurrent RevokeEntitlement cannot slip between upgrade and join.
+	if ent != nil && s.Entitlements != nil && s.Entitlements.isRevokedAt(ent, s.entitlementNow()) {
+		ws.Close(websocket.StatusCode(wire.CodeRelayAuth), "")
+		return
+	}
 
 	// Writer goroutine with WriteTimeout; releases every queued item's budget after write or on exit.
 	writerDone := make(chan struct{})
@@ -265,13 +274,25 @@ func (s *Server) serveAccountRoom(w http.ResponseWriter, r *http.Request, accoun
 					return
 				}
 			case <-peer.closeCh:
+				peer.mu.Lock()
+				code := peer.closeCode
+				peer.mu.Unlock()
+				if code != 0 {
+					_ = ws.Close(websocket.StatusCode(code), "")
+				}
 				return
 			}
 		}
 	}()
 	defer func() {
-		peer.closeNow()
+		peer.mu.Lock()
+		graceful := peer.closeCode != 0
+		peer.mu.Unlock()
+		if !graceful {
+			peer.closeNow()
+		}
 		<-writerDone
+		peer.closeNow()
 	}()
 
 	// Replay cached encrypted presence frames to the new subscriber.
@@ -325,13 +346,22 @@ func (s *Server) checkAccountRoomEntitlement(r *http.Request, accountID string) 
 	}
 	ent, err := s.verifyEntitlementToken(r, token)
 	if err != nil {
+		if errors.Is(err, ErrEntitlementRevoked) {
+			return nil, http.StatusForbidden, "relay entitlement revoked"
+		}
 		return nil, http.StatusForbidden, "invalid relay entitlement"
 	}
 	if !ent.CanRelay() {
 		return nil, http.StatusForbidden, "relay disabled for entitlement"
 	}
+	if !ent.AllowsScope("relay", "account_room", "account-room", "relay:account_room") {
+		return nil, http.StatusForbidden, "entitlement scope denied"
+	}
 	if ent.AccountID != accountID {
 		return nil, http.StatusForbidden, "entitlement account mismatch"
+	}
+	if ent.Room != "" && ent.Room != accountID {
+		return nil, http.StatusForbidden, "entitlement room mismatch"
 	}
 	return ent, 0, ""
 }
@@ -444,6 +474,25 @@ func (s *Server) broadcastAccountRoom(rm *acctRoom, sender *acctPeer, data []byt
 		}
 	}
 	return true
+}
+
+func (s *Server) kickAccountRoomEntitlements(match func(*Entitlement) bool) int {
+	s.acctMu.Lock()
+	var peers []*acctPeer
+	for _, rm := range s.acctRooms {
+		rm.mu.Lock()
+		for p := range rm.peers {
+			if p.ent != nil && match(p.ent) {
+				peers = append(peers, p)
+			}
+		}
+		rm.mu.Unlock()
+	}
+	s.acctMu.Unlock()
+	for _, p := range peers {
+		p.closeWith(wire.CodeRelayAuth)
+	}
+	return len(peers)
 }
 
 func (s *Server) closeAccountRooms() {

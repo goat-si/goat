@@ -10,6 +10,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -241,8 +242,13 @@ func TestEntitlementVerifierChecksSignatureClaimsAndRejections(t *testing.T) {
 	}
 
 	// ExpectedAudience enforcement.
-	vAud := *v
-	vAud.ExpectedAudience = "wss://relay.example"
+	vAud := &EntitlementVerifier{
+		Keys:             v.Keys,
+		Issuer:           v.Issuer,
+		Skew:             v.Skew,
+		Now:              v.Now,
+		ExpectedAudience: "wss://relay.example",
+	}
 	if _, err := vAud.Verify(tok); !errors.Is(err, ErrEntitlementAudience) {
 		t.Fatalf("missing aud: got %v, want ErrEntitlementAudience", err)
 	}
@@ -912,5 +918,436 @@ func TestAccountRoomReplayAboveOldQueueCapAndPerIPLimit(t *testing.T) {
 	})
 	if err == nil || resp2 == nil || resp2.StatusCode != http.StatusTooManyRequests {
 		t.Fatalf("second account-room socket with MaxPerIP=1: err=%v resp=%v, want 429", err, resp2)
+	}
+}
+
+func TestEntitlementDefaultClockSkewFiveMinutesBoundaries(t *testing.T) {
+	if DefaultEntitlementSkew != 5*time.Minute {
+		t.Fatalf("DefaultEntitlementSkew = %v, want 5m", DefaultEntitlementSkew)
+	}
+	pub, priv := genEd25519(t)
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+
+	// Skew == 0 uses DefaultEntitlementSkew (±5m).
+	v := &EntitlementVerifier{
+		Keys:   map[string]ed25519.PublicKey{"k1": pub},
+		Issuer: "https://auth.example",
+		Now:    func() time.Time { return now },
+	}
+	base := Entitlement{
+		AccountID:    "acct_skew_01",
+		Tier:         "pro",
+		RelayAllowed: true,
+		IssuedAt:     now.Unix(),
+		NotBefore:    now.Unix(),
+		ExpiresAt:    now.Add(time.Hour).Unix(),
+		Issuer:       "https://auth.example",
+	}
+
+	sign := func(e Entitlement) string {
+		t.Helper()
+		tok, err := SignEntitlement(priv, "k1", e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tok
+	}
+
+	// exp: -4m59s accepted, -5m01s rejected.
+	expInside := base
+	expInside.ExpiresAt = now.Add(-(4*time.Minute + 59*time.Second)).Unix()
+	if _, err := v.Verify(sign(expInside)); err != nil {
+		t.Fatalf("exp -4m59s rejected: %v", err)
+	}
+	expOutside := base
+	expOutside.ExpiresAt = now.Add(-(5*time.Minute + 1*time.Second)).Unix()
+	if _, err := v.Verify(sign(expOutside)); !errors.Is(err, ErrEntitlementExpired) {
+		t.Fatalf("exp -5m01s: got %v, want ErrEntitlementExpired", err)
+	}
+
+	// nbf: +4m59s accepted, +5m01s rejected.
+	nbfInside := base
+	nbfInside.NotBefore = now.Add(4*time.Minute + 59*time.Second).Unix()
+	if _, err := v.Verify(sign(nbfInside)); err != nil {
+		t.Fatalf("nbf +4m59s rejected: %v", err)
+	}
+	nbfOutside := base
+	nbfOutside.NotBefore = now.Add(5*time.Minute + 1*time.Second).Unix()
+	if _, err := v.Verify(sign(nbfOutside)); !errors.Is(err, ErrEntitlementExpired) {
+		t.Fatalf("nbf +5m01s: got %v, want ErrEntitlementExpired", err)
+	}
+
+	// iat: +4m59s accepted, +5m01s rejected.
+	iatInside := base
+	iatInside.IssuedAt = now.Add(4*time.Minute + 59*time.Second).Unix()
+	if _, err := v.Verify(sign(iatInside)); err != nil {
+		t.Fatalf("iat +4m59s rejected: %v", err)
+	}
+	iatOutside := base
+	iatOutside.IssuedAt = now.Add(5*time.Minute + 1*time.Second).Unix()
+	if _, err := v.Verify(sign(iatOutside)); !errors.Is(err, ErrEntitlementExpired) {
+		t.Fatalf("iat +5m01s: got %v, want ErrEntitlementExpired", err)
+	}
+}
+
+func TestEntitlementJTIRoomScopesVMValidationAndEnforcement(t *testing.T) {
+	pub, priv := genEd25519(t)
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+
+	v := &EntitlementVerifier{
+		Keys:   map[string]ed25519.PublicKey{"k1": pub},
+		Issuer: "https://auth.example",
+		Now:    func() time.Time { return now },
+	}
+	good := Entitlement{
+		AccountID:    "acct_claims_01",
+		JTI:          "jti_01JABC-xyz:1",
+		Room:         "room_alpha.1",
+		Scopes:       []string{"relay", "uplink", "account_room", "vm:exec"},
+		VM:           "vm-us-east-01",
+		Tier:         "pro",
+		RelayAllowed: true,
+		ExpiresAt:    now.Add(time.Hour).Unix(),
+		Issuer:       "https://auth.example",
+	}
+	tok, err := SignEntitlement(priv, "k1", good)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := v.Verify(tok)
+	if err != nil {
+		t.Fatalf("valid extended claims rejected: %v", err)
+	}
+	if got.JTI != good.JTI || got.Room != good.Room || got.VM != good.VM || len(got.Scopes) != 4 {
+		t.Fatalf("parsed extended claims mismatch: got %+v", got)
+	}
+	if !got.HasScope("uplink") || !got.HasScope("vm:exec") || got.HasScope("admin") {
+		t.Fatalf("HasScope unexpected results on %v", got.Scopes)
+	}
+
+	// Wildcard scope grants any scope.
+	wild := good
+	wild.Scopes = []string{"*"}
+	if !wild.HasScope("uplink") || !wild.AllowsScope("account_room") {
+		t.Fatal("wildcard scope did not grant requested scope")
+	}
+	// Empty scopes stays backward-compatible via AllowsScope while HasScope returns false.
+	legacy := good
+	legacy.Scopes = nil
+	if legacy.HasScope("relay") || !legacy.AllowsScope("relay") {
+		t.Fatal("legacy empty scopes unexpected behavior")
+	}
+
+	// Malformed jti, room, vm, scopes are all rejected fail-closed with ErrEntitlementMalformed.
+	tooManyScopes := make([]string, maxEntitlementScopes+1)
+	for i := range tooManyScopes {
+		tooManyScopes[i] = "s" + string(rune('a'+i%26)) + string(rune('0'+i/26))
+	}
+	badCases := map[string]Entitlement{
+		"jti traversal":     {AccountID: "acct_1", JTI: "jti..bad", ExpiresAt: now.Add(time.Hour).Unix(), Issuer: v.Issuer},
+		"jti whitespace":    {AccountID: "acct_1", JTI: "jti bad", ExpiresAt: now.Add(time.Hour).Unix(), Issuer: v.Issuer},
+		"jti control":       {AccountID: "acct_1", JTI: "jti\nbad", ExpiresAt: now.Add(time.Hour).Unix(), Issuer: v.Issuer},
+		"jti too long":      {AccountID: "acct_1", JTI: strings.Repeat("j", 129), ExpiresAt: now.Add(time.Hour).Unix(), Issuer: v.Issuer},
+		"room traversal":    {AccountID: "acct_1", Room: "room..bad", ExpiresAt: now.Add(time.Hour).Unix(), Issuer: v.Issuer},
+		"room slash":        {AccountID: "acct_1", Room: "room/bad", ExpiresAt: now.Add(time.Hour).Unix(), Issuer: v.Issuer},
+		"room leading dash": {AccountID: "acct_1", Room: "-room", ExpiresAt: now.Add(time.Hour).Unix(), Issuer: v.Issuer},
+		"room too long":     {AccountID: "acct_1", Room: strings.Repeat("r", 129), ExpiresAt: now.Add(time.Hour).Unix(), Issuer: v.Issuer},
+		"vm traversal":      {AccountID: "acct_1", VM: "vm..bad", ExpiresAt: now.Add(time.Hour).Unix(), Issuer: v.Issuer},
+		"vm control":        {AccountID: "acct_1", VM: "vm\t1", ExpiresAt: now.Add(time.Hour).Unix(), Issuer: v.Issuer},
+		"vm too long":       {AccountID: "acct_1", VM: strings.Repeat("v", 129), ExpiresAt: now.Add(time.Hour).Unix(), Issuer: v.Issuer},
+		"empty scope":       {AccountID: "acct_1", Scopes: []string{""}, ExpiresAt: now.Add(time.Hour).Unix(), Issuer: v.Issuer},
+		"space scope":       {AccountID: "acct_1", Scopes: []string{"relay "}, ExpiresAt: now.Add(time.Hour).Unix(), Issuer: v.Issuer},
+		"duplicate scope":   {AccountID: "acct_1", Scopes: []string{"relay", "relay"}, ExpiresAt: now.Add(time.Hour).Unix(), Issuer: v.Issuer},
+		"scope too long":    {AccountID: "acct_1", Scopes: []string{strings.Repeat("s", 65)}, ExpiresAt: now.Add(time.Hour).Unix(), Issuer: v.Issuer},
+		"too many scopes":   {AccountID: "acct_1", Scopes: tooManyScopes, ExpiresAt: now.Add(time.Hour).Unix(), Issuer: v.Issuer},
+	}
+	for name, bad := range badCases {
+		bt, err := SignEntitlement(priv, "k1", bad)
+		if err != nil {
+			t.Fatalf("%s sign: %v", name, err)
+		}
+		if _, err := v.Verify(bt); !errors.Is(err, ErrEntitlementMalformed) {
+			t.Fatalf("%s: got %v, want ErrEntitlementMalformed", name, err)
+		}
+	}
+
+	// Server-side room & scope enforcement on /v1/node/<nodeID> and /v1/account-room/<accountID>.
+	lv, clk := meterLive(t, 1<<20)
+	lv.s.Entitlements = &EntitlementVerifier{
+		Keys:   map[string]ed25519.PublicKey{"k1": pub},
+		Issuer: "https://auth.example",
+	}
+	lv.s.RequireEntitlement = true
+	id := newID(t)
+	accountID := "acct_scope_room_01"
+
+	dialStatus := func(path, token string) int {
+		t.Helper()
+		u, _ := wire.WebSocketURL(lv.url, path)
+		ws, resp, err := websocket.Dial(context.Background(), u, &websocket.DialOptions{
+			HTTPHeader: http.Header{"Authorization": []string{"Bearer " + token}},
+		})
+		if err == nil {
+			ws.CloseNow()
+			return http.StatusSwitchingProtocols
+		}
+		if resp == nil {
+			t.Fatalf("dial %s error without response: %v", path, err)
+		}
+		return resp.StatusCode
+	}
+
+	// Node uplink: mismatched room -> 403; mismatched scope -> 403; matching room+scope -> 101.
+	badRoomNodeTok, _ := SignEntitlement(priv, "k1", Entitlement{
+		AccountID: accountID, NodeID: id.NodeID(), Room: "wrong_room",
+		Scopes: []string{"uplink"}, RelayAllowed: true, ExpiresAt: clk.Now().Add(time.Hour).Unix(), Issuer: "https://auth.example",
+	})
+	if st := dialStatus("/v1/node/"+id.NodeID(), badRoomNodeTok); st != http.StatusForbidden {
+		t.Fatalf("node uplink room mismatch: status=%d, want 403", st)
+	}
+	badScopeNodeTok, _ := SignEntitlement(priv, "k1", Entitlement{
+		AccountID: accountID, NodeID: id.NodeID(), Room: id.NodeID(),
+		Scopes: []string{"account_room"}, RelayAllowed: true, ExpiresAt: clk.Now().Add(time.Hour).Unix(), Issuer: "https://auth.example",
+	})
+	if st := dialStatus("/v1/node/"+id.NodeID(), badScopeNodeTok); st != http.StatusForbidden {
+		t.Fatalf("node uplink scope mismatch: status=%d, want 403", st)
+	}
+	goodNodeTok, _ := SignEntitlement(priv, "k1", Entitlement{
+		AccountID: accountID, NodeID: id.NodeID(), Room: id.NodeID(), VM: "vm-01",
+		Scopes: []string{"uplink"}, RelayAllowed: true, ExpiresAt: clk.Now().Add(time.Hour).Unix(), Issuer: "https://auth.example",
+	})
+	if st := dialStatus("/v1/node/"+id.NodeID(), goodNodeTok); st != http.StatusSwitchingProtocols {
+		t.Fatalf("node uplink matching room+scope: status=%d, want 101", st)
+	}
+
+	// Account room: mismatched room -> 403; mismatched scope -> 403; matching room+scope -> 101.
+	badRoomAcctTok, _ := SignEntitlement(priv, "k1", Entitlement{
+		AccountID: accountID, Room: "other_room",
+		Scopes: []string{"account_room"}, RelayAllowed: true, ExpiresAt: clk.Now().Add(time.Hour).Unix(), Issuer: "https://auth.example",
+	})
+	if st := dialStatus("/v1/account-room/"+accountID, badRoomAcctTok); st != http.StatusForbidden {
+		t.Fatalf("account-room room mismatch: status=%d, want 403", st)
+	}
+	badScopeAcctTok, _ := SignEntitlement(priv, "k1", Entitlement{
+		AccountID: accountID, Room: accountID,
+		Scopes: []string{"uplink"}, RelayAllowed: true, ExpiresAt: clk.Now().Add(time.Hour).Unix(), Issuer: "https://auth.example",
+	})
+	if st := dialStatus("/v1/account-room/"+accountID, badScopeAcctTok); st != http.StatusForbidden {
+		t.Fatalf("account-room scope mismatch: status=%d, want 403", st)
+	}
+	goodAcctTok, _ := SignEntitlement(priv, "k1", Entitlement{
+		AccountID: accountID, Room: accountID,
+		Scopes: []string{"account_room"}, RelayAllowed: true, ExpiresAt: clk.Now().Add(time.Hour).Unix(), Issuer: "https://auth.example",
+	})
+	if st := dialStatus("/v1/account-room/"+accountID, goodAcctTok); st != http.StatusSwitchingProtocols {
+		t.Fatalf("account-room matching room+scope: status=%d, want 101", st)
+	}
+}
+
+func TestEntitlementInstantRevocationRejectsNewAndKicksLiveConnections(t *testing.T) {
+	pub, priv := genEd25519(t)
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	curNow := now
+	var clockMu sync.Mutex
+	getNow := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return curNow
+	}
+
+	// 1. Unit-level revocation set + pruning + pluggable IsRevoked callback.
+	var callbackRevoked bool
+	v := &EntitlementVerifier{
+		Keys:   map[string]ed25519.PublicKey{"k1": pub},
+		Issuer: "https://auth.example",
+		Now:    getNow,
+		IsRevoked: func(e *Entitlement) bool {
+			return callbackRevoked && e.JTI == "jti_cb_1"
+		},
+	}
+	tok1, _ := SignEntitlement(priv, "k1", Entitlement{
+		AccountID: "acct_rev_1", JTI: "jti_mem_1", RelayAllowed: true,
+		ExpiresAt: now.Add(time.Hour).Unix(), Issuer: "https://auth.example",
+	})
+	tokCB, _ := SignEntitlement(priv, "k1", Entitlement{
+		AccountID: "acct_rev_1", JTI: "jti_cb_1", RelayAllowed: true,
+		ExpiresAt: now.Add(time.Hour).Unix(), Issuer: "https://auth.example",
+	})
+	if _, err := v.Verify(tok1); err != nil {
+		t.Fatalf("tok1 before revoke: %v", err)
+	}
+	v.RevokeJTI("jti_mem_1", now.Add(10*time.Minute))
+	if !v.IsJTIRevoked("jti_mem_1") {
+		t.Fatal("IsJTIRevoked = false after RevokeJTI")
+	}
+	if _, err := v.Verify(tok1); !errors.Is(err, ErrEntitlementRevoked) {
+		t.Fatalf("tok1 after RevokeJTI: got %v, want ErrEntitlementRevoked", err)
+	}
+	// Pluggable callback revocation.
+	callbackRevoked = true
+	if _, err := v.Verify(tokCB); !errors.Is(err, ErrEntitlementRevoked) {
+		t.Fatalf("tokCB with IsRevoked callback: got %v, want ErrEntitlementRevoked", err)
+	}
+	callbackRevoked = false
+
+	// Automatic pruning once now >= until.
+	clockMu.Lock()
+	curNow = now.Add(11 * time.Minute)
+	clockMu.Unlock()
+	if v.IsJTIRevoked("jti_mem_1") {
+		t.Fatal("expired jti revocation was not pruned")
+	}
+	if _, err := v.Verify(tok1); err != nil {
+		t.Fatalf("tok1 after revocation expiry: %v", err)
+	}
+
+	// Concurrent RevokeJTI + Verify under -race.
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Add(2)
+		go func(idx int) {
+			defer wg.Done()
+			for range 25 {
+				v.RevokeJTI("jti_race_other", getNow().Add(time.Minute))
+			}
+		}(i)
+		go func() {
+			defer wg.Done()
+			for range 25 {
+				_, _ = v.Verify(tokCB)
+			}
+		}()
+	}
+	wg.Wait()
+
+	// 2. End-to-end relayserver.Server instant revocation:
+	//    kicks active uplink AND active account-room peer matching jti, leaves other jti alive,
+	//    and returns HTTP 403 on subsequent upgrade attempts!
+	lv, clk := meterLive(t, 1<<20)
+	lv.s.Entitlements = &EntitlementVerifier{
+		Keys:   map[string]ed25519.PublicKey{"k1": pub},
+		Issuer: "https://auth.example",
+	}
+	lv.s.RequireEntitlement = true
+
+	idRevoked, idKeep := newID(t), newID(t)
+	accountID := "acct_live_kick_01"
+	const revokedJTI = "jti_kick_live_01"
+	const keepJTI = "jti_keep_live_02"
+
+	revokedNodeTok, _ := SignEntitlement(priv, "k1", Entitlement{
+		AccountID: accountID, NodeID: idRevoked.NodeID(), JTI: revokedJTI,
+		RelayAllowed: true, ExpiresAt: clk.Now().Add(time.Hour).Unix(), Issuer: "https://auth.example",
+	})
+	keepNodeTok, _ := SignEntitlement(priv, "k1", Entitlement{
+		AccountID: accountID, NodeID: idKeep.NodeID(), JTI: keepJTI,
+		RelayAllowed: true, ExpiresAt: clk.Now().Add(time.Hour).Unix(), Issuer: "https://auth.example",
+	})
+	revokedRoomTok, _ := SignEntitlement(priv, "k1", Entitlement{
+		AccountID: accountID, JTI: revokedJTI,
+		RelayAllowed: true, ExpiresAt: clk.Now().Add(time.Hour).Unix(), Issuer: "https://auth.example",
+	})
+	keepRoomTok, _ := SignEntitlement(priv, "k1", Entitlement{
+		AccountID: accountID, JTI: keepJTI,
+		RelayAllowed: true, ExpiresAt: clk.Now().Add(time.Hour).Unix(), Issuer: "https://auth.example",
+	})
+
+	nRevoked := lv.uplinkWithAuth(t, idRevoked, "Authorization", "Bearer "+revokedNodeTok, "")
+	nKeep := lv.uplinkWithAuth(t, idKeep, "Authorization", "Bearer "+keepNodeTok, "")
+
+	dialAcctRoom := func(tok string) *websocket.Conn {
+		t.Helper()
+		u, _ := wire.WebSocketURL(lv.url, "/v1/account-room/"+accountID)
+		origin, _ := wire.RelayOrigin(lv.url)
+		ctx, cancel := context.WithTimeout(context.Background(), failsafe)
+		defer cancel()
+		ws, _, err := websocket.Dial(ctx, u, &websocket.DialOptions{
+			HTTPHeader: http.Header{"Authorization": []string{"Bearer " + tok}},
+		})
+		if err != nil {
+			t.Fatalf("dial account-room: %v", err)
+		}
+		t.Cleanup(func() { ws.CloseNow() })
+		_, ch, err := ws.Read(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		peerID := newID(t)
+		tag := make([]byte, 32)
+		tag[0] = 0x55
+		sig := ed25519.Sign(peerID.SignPriv, AccountRoomChallengeMessage(origin, accountID, ch))
+		ans := append(append([]byte(nil), peerID.SignPub...), sig...)
+		ans = append(ans, tag...)
+		if err := ws.Write(ctx, websocket.MessageBinary, ans); err != nil {
+			t.Fatal(err)
+		}
+		// Ping/pong proves peer joined the room before revocation runs.
+		if err := ws.Write(ctx, websocket.MessageText, []byte("ping")); err != nil {
+			t.Fatal(err)
+		}
+		if _, pong, err := ws.Read(ctx); err != nil || string(pong) != "pong" {
+			t.Fatalf("account-room ready pong: %q %v", pong, err)
+		}
+		return ws
+	}
+
+	roomRevoked := dialAcctRoom(revokedRoomTok)
+	roomKeep := dialAcctRoom(keepRoomTok)
+
+	// Revoke revokedJTI -> MUST kick nRevoked AND roomRevoked (2 connections) immediately!
+	kicked := lv.s.RevokeEntitlement(revokedJTI, clk.Now().Add(time.Hour))
+	if kicked != 2 {
+		t.Fatalf("RevokeEntitlement kicked %d connections, want 2", kicked)
+	}
+
+	select {
+	case err := <-nRevoked.end:
+		if got := websocket.CloseStatus(err); got != websocket.StatusCode(wire.CodeRelayAuth) {
+			t.Fatalf("revoked uplink closed %d (%v), want %d", got, err, wire.CodeRelayAuth)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for revoked uplink to close")
+	}
+
+	rctx, rcancel := context.WithTimeout(context.Background(), 3*time.Second)
+	_, _, roomErr := roomRevoked.Read(rctx)
+	rcancel()
+	if roomErr == nil || websocket.CloseStatus(roomErr) != websocket.StatusCode(wire.CodeRelayAuth) {
+		t.Fatalf("revoked account-room closed %v (status %d), want %d", roomErr, websocket.CloseStatus(roomErr), wire.CodeRelayAuth)
+	}
+
+	// Unaffected connections with keepJTI stay alive and answer pings.
+	if !lv.s.Online(idKeep.NodeID()) {
+		t.Fatal("unrelated uplink with different jti was disconnected")
+	}
+	pctx, pcancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer pcancel()
+	if err := roomKeep.Write(pctx, websocket.MessageText, []byte("ping")); err != nil {
+		t.Fatalf("keep account-room ping write: %v", err)
+	}
+	if _, pong, err := roomKeep.Read(pctx); err != nil || string(pong) != "pong" {
+		t.Fatalf("keep account-room ping read: %q %v", pong, err)
+	}
+	_ = nKeep
+
+	// Subsequent HTTP upgrade attempts with revokedJTI receive 403 Forbidden immediately.
+	for _, tc := range []struct {
+		path string
+		tok  string
+	}{
+		{"/v1/node/" + idRevoked.NodeID(), revokedNodeTok},
+		{"/v1/account-room/" + accountID, revokedRoomTok},
+	} {
+		u, _ := wire.WebSocketURL(lv.url, tc.path)
+		ws, resp, err := websocket.Dial(context.Background(), u, &websocket.DialOptions{
+			HTTPHeader: http.Header{"Authorization": []string{"Bearer " + tc.tok}},
+		})
+		if err == nil {
+			ws.CloseNow()
+			t.Fatalf("revoked token accepted on %s", tc.path)
+		}
+		if resp == nil || resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("revoked token on %s: err=%v resp=%v, want 403", tc.path, err, resp)
+		}
 	}
 }

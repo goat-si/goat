@@ -14,8 +14,9 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::{
     BotProfile, ChannelAttentionEvent, ClientFrame, CommandError, CommandValue, FleetSnapshot,
-    HostFrame, HostSettings, MachineRef, ModelSelection, PhoneRow, ProviderConfigPatch,
-    ProviderInstanceId, ServerProviderEntry, UsageLedgerSnapshot, UsageLedgerWindow,
+    HostFrame, HostSettings, MachineRef, ModelSelection, PhoneInvite, PhoneRow,
+    ProviderConfigPatch, ProviderInstanceId, ServerProviderEntry, UsageLedgerSnapshot,
+    UsageLedgerWindow,
 };
 use serde_json::{Map, Value, json};
 use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
@@ -648,6 +649,23 @@ impl HostClient {
                     "goat2-host returned an empty usage ledger response",
                 )
             })
+    }
+
+    /// Creates a new Pen phone-pairing invite via `create_phone_invite` on the local host socket.
+    pub async fn create_phone_invite(&mut self) -> Result<PhoneInvite, CliOutcome> {
+        let req_id = self.next_id("phone-invite");
+        let client_request_id = self.next_id("req");
+        let frame = ClientFrame::CreatePhoneInvite {
+            req_id: req_id.clone(),
+            client_request_id,
+        };
+        let value = self.send_command(&req_id, &frame, COMMAND_TIMEOUT).await?;
+        value.and_then(|v| v.phone_invite).ok_or_else(|| {
+            CliOutcome::error(
+                "protocol_error",
+                "goat2-host returned an empty phone invite response",
+            )
+        })
     }
 
     /// Gracefully closes the WebSocket connection.

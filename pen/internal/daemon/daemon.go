@@ -117,11 +117,12 @@ type Options struct {
 	// InterfaceAddrs, when set, replaces this machine's interface addresses where the addrs record looks for Tailscale
 	// ones (tests).
 	InterfaceAddrs func() []IfaceAddr
-	// OnPushRevoke, when set, is called during DeleteAccountCascade step 2 to revoke push device
+	// OnPushRevoke, when set, is called with no daemon locks held during account deletion, logout,
+	// member/device revocation, node leave, and dropped service clients to revoke push device
 	// registrations remotely.
 	OnPushRevoke func(ctx context.Context, accountID string, deviceIDs []string) error
-	// ZeroRelayAnonymous disconnects relay uplinks when an account is deleted so anonymous mode
-	// holds zero relay uplinks.
+	// ZeroRelayAnonymous gates relay uplinks so anonymous nodes (no active local account or
+	// entitlement) open zero relay uplinks at boot and after logout or account deletion.
 	ZeroRelayAnonymous bool
 	// MDNSDisabled turns off LAN mDNS advertising and browsing (tests).
 	MDNSDisabled bool
@@ -452,7 +453,9 @@ func (d *Daemon) now() time.Time { return d.opt.Now() }
 func (d *Daemon) Run(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	d.upMu.Lock()
 	d.runCtx = ctx
+	d.upMu.Unlock()
 	unlock, err := d.lockDaemon()
 	if err != nil {
 		return err
@@ -563,19 +566,34 @@ func (sl *uplinkSlot) setRTT(rtt time.Duration, at time.Time) {
 	sl.mu.Unlock()
 }
 
-// startUplinks (re)connects one uplink per relay.
+// startUplinks (re)connects one uplink per relay, unless ZeroRelayAnonymous gates anonymous mode.
 func (d *Daemon) startUplinks() {
 	d.relaysMu.Lock()
 	defer d.relaysMu.Unlock()
+	allowed := d.allowRelayUplinks()
 	d.upMu.Lock()
+	if d.runCtx == nil || d.halted == "stopped" || d.halted == "left" {
+		d.upMu.Unlock()
+		return
+	}
 	for _, sl := range d.slots {
 		sl.cancel()
+	}
+	if !allowed {
+		d.slots = nil
+		if d.halted == "" {
+			d.halted = "anonymous"
+		}
+		d.upMu.Unlock()
+		d.publishRelaysLocked()
+		return
 	}
 	d.slots, d.halted = nil, ""
 	for _, url := range d.relays() {
 		ctx, cancel := context.WithCancel(d.runCtx)
 		sl := &uplinkSlot{url: url, cancel: cancel, state: "connecting"}
 		sl.up = relay.NewUplinkInto(url, d.id, d.accept)
+		sl.up.Entitlement = d.entitlementToken
 		sl.up.Logf = func(format string, args ...any) { d.opt.Logf(url+": "+format, args...) }
 		sl.up.OnState = func(up bool) { d.onUplink(sl, up) }
 		sl.up.OnPong = func(rtt time.Duration) { sl.setRTT(rtt, d.now()) }
@@ -591,6 +609,34 @@ func (d *Daemon) startUplinks() {
 	}
 	d.upMu.Unlock()
 	d.publishRelaysLocked()
+}
+
+// reconcileAccountUplinks aligns active uplinks with the current account/entitlement state.
+// Must be called with no daemon locks held (preserves relaysMu -> upMu -> d.mu order).
+func (d *Daemon) reconcileAccountUplinks(entChanged bool) {
+	allowed := d.allowRelayUplinks()
+	d.upMu.Lock()
+	running := d.runCtx != nil
+	halted := d.halted
+	hasSlots := len(d.slots) > 0
+	d.upMu.Unlock()
+	if !running || halted == "stopped" || halted == "left" {
+		return
+	}
+	if !allowed {
+		d.relaysMu.Lock()
+		d.stopUplinks("anonymous")
+		d.publishRelaysLocked()
+		d.relaysMu.Unlock()
+		return
+	}
+	if !hasSlots || halted != "" {
+		d.startUplinks()
+		return
+	}
+	if entChanged {
+		d.redialUplinks()
+	}
 }
 
 // setUplinkState sets one uplink's state and publishes the relays, in one step (contract "Snapshot watch").

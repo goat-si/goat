@@ -34,7 +34,12 @@ const PEN_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const PEN_READ_TIMEOUT: Duration = Duration::from_secs(5);
 const PEN_INVITE_TIMEOUT: Duration = Duration::from_secs(10);
 const PEN_MUTATION_TIMEOUT: Duration = Duration::from_secs(60);
+const PEN_LOGIN_WAIT_TIMEOUT: Duration = Duration::from_secs(600);
 const PEN_ANSWER_CAP: u64 = 256 * 1024;
+
+/// Mandatory single-line credential-rotation warning appended to `ConnectRevokeResult::message`
+/// when `--compromised` is set.
+const COMPROMISED_ROTATION_WARNING: &str = "ACTION REQUIRED: Rotate SSH keys, provider API tokens/secrets, webhook signing secrets, and re-issue guest share links or credentials exposed to this node; review linked account sessions.";
 
 /// Returns the Pen control-socket request/reply timeout for a given control op.
 pub fn timeout_for_op(op: &str) -> Duration {
@@ -47,12 +52,25 @@ pub fn timeout_for_op(op: &str) -> Duration {
     }
 }
 
+/// Returns the Pen control-socket request/reply timeout for a full JSON control request.
+///
+/// Blocking `account.login` (`wait: true`) waits for browser/device approval and therefore gets
+/// [`PEN_LOGIN_WAIT_TIMEOUT`] (600s) instead of the shorter mutation timeout.
+pub fn timeout_for_request(request: &Value) -> Duration {
+    let op = request.get("op").and_then(Value::as_str).unwrap_or("");
+    if op == "account.login" && request.get("wait").and_then(Value::as_bool) == Some(true) {
+        return PEN_LOGIN_WAIT_TIMEOUT;
+    }
+    timeout_for_op(op)
+}
+
 /// Parsed `goat2 connect` subcommand.
 #[derive(Clone, PartialEq, Eq)]
 pub enum ConnectCommand {
     Status,
     Invite {
         ttl_secs: u64,
+        phone: bool,
     },
     Join {
         token: String,
@@ -61,6 +79,7 @@ pub enum ConnectCommand {
     Login {
         provider: AccountProvider,
         login_url: Option<String>,
+        wait: bool,
     },
     Logout {
         delete_account: bool,
@@ -72,6 +91,7 @@ pub enum ConnectCommand {
     },
     Revoke {
         target_id: String,
+        compromised: bool,
     },
 }
 
@@ -79,9 +99,10 @@ impl fmt::Debug for ConnectCommand {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Status => f.write_str("Status"),
-            Self::Invite { ttl_secs } => f
+            Self::Invite { ttl_secs, phone } => f
                 .debug_struct("Invite")
                 .field("ttl_secs", ttl_secs)
+                .field("phone", phone)
                 .finish(),
             Self::Join { name, .. } => f
                 .debug_struct("Join")
@@ -91,10 +112,12 @@ impl fmt::Debug for ConnectCommand {
             Self::Login {
                 provider,
                 login_url,
+                wait,
             } => f
                 .debug_struct("Login")
                 .field("provider", provider)
                 .field("login_url", login_url)
+                .field("wait", wait)
                 .finish(),
             Self::Logout {
                 delete_account,
@@ -106,9 +129,13 @@ impl fmt::Debug for ConnectCommand {
                 .finish(),
             Self::Unbind => f.write_str("Unbind"),
             Self::Leave { force } => f.debug_struct("Leave").field("force", force).finish(),
-            Self::Revoke { target_id } => f
+            Self::Revoke {
+                target_id,
+                compromised,
+            } => f
                 .debug_struct("Revoke")
                 .field("target_id", target_id)
+                .field("compromised", compromised)
                 .finish(),
         }
     }
@@ -176,7 +203,7 @@ async fn call_pen_socket(
         .map_err(|e| PenControlError::NotRunning(e.to_string()))?;
 
     let sock_path = node.socket_path();
-    let op_timeout = timeout_for_op(request.get("op").and_then(Value::as_str).unwrap_or(""));
+    let op_timeout = timeout_for_request(&request);
     let stream = tokio::time::timeout(
         PEN_CONNECT_TIMEOUT,
         tokio::net::UnixStream::connect(&sock_path),
@@ -426,23 +453,31 @@ pub async fn execute_with_transport(
 ) -> CliOutcome {
     match command {
         ConnectCommand::Status => execute_status(data_dir, transport).await,
-        ConnectCommand::Invite { ttl_secs } => execute_invite(*ttl_secs, transport).await,
+        ConnectCommand::Invite { ttl_secs, phone } => {
+            if *phone {
+                execute_phone_invite(data_dir, *ttl_secs).await
+            } else {
+                execute_invite(*ttl_secs, transport).await
+            }
+        }
         ConnectCommand::Join { token, name } => {
             execute_join(token, name.as_deref(), transport).await
         }
         ConnectCommand::Login {
             provider,
             login_url,
-        } => execute_login(data_dir, *provider, login_url.as_deref(), transport).await,
+            wait,
+        } => execute_login(data_dir, *provider, login_url.as_deref(), *wait, transport).await,
         ConnectCommand::Logout {
             delete_account,
             confirm_delete,
         } => execute_logout(data_dir, *delete_account, *confirm_delete, transport).await,
         ConnectCommand::Unbind => execute_unbind(data_dir, transport).await,
         ConnectCommand::Leave { force } => execute_leave(data_dir, *force, transport).await,
-        ConnectCommand::Revoke { target_id } => {
-            execute_revoke(data_dir, target_id, transport).await
-        }
+        ConnectCommand::Revoke {
+            target_id,
+            compromised,
+        } => execute_revoke(data_dir, target_id, *compromised, transport).await,
     }
 }
 
@@ -1115,6 +1150,42 @@ async fn execute_status(data_dir: &Path, transport: &dyn PenControlTransport) ->
     }
 }
 
+async fn execute_phone_invite(data_dir: &Path, ttl_secs: u64) -> CliOutcome {
+    if !(MIN_INVITE_TTL_SECS..=MAX_INVITE_TTL_SECS).contains(&ttl_secs) {
+        return CliOutcome::error(
+            "invalid_arguments",
+            format!(
+                "--ttl must be between {MIN_INVITE_TTL_SECS} and {MAX_INVITE_TTL_SECS} seconds"
+            ),
+        );
+    }
+
+    let mut client = match crate::cli::client::HostClient::connect(data_dir).await {
+        Ok(c) => c,
+        Err(err) => return err,
+    };
+    let res = client.create_phone_invite().await;
+    client.close().await;
+
+    let phone_invite = match res {
+        Ok(inv) => inv,
+        Err(err) => return err,
+    };
+
+    let now = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
+    CliOutcome::Applied(json!({
+        "inviteId": phone_invite.invite_id,
+        "kind": "phone",
+        "qr": phone_invite.qr,
+        "code": phone_invite.qr,
+        "uri": phone_invite.qr,
+        "createdAt": now,
+        "expiresAt": phone_invite.expires_at,
+        "singleUse": true,
+        "status": ConnectInviteStatus::Active,
+    }))
+}
+
 async fn execute_invite(ttl_secs: u64, transport: &dyn PenControlTransport) -> CliOutcome {
     if !(MIN_INVITE_TTL_SECS..=MAX_INVITE_TTL_SECS).contains(&ttl_secs) {
         return CliOutcome::error(
@@ -1311,6 +1382,7 @@ async fn execute_login(
     data_dir: &Path,
     provider: AccountProvider,
     login_url_override: Option<&str>,
+    wait: bool,
     transport: &dyn PenControlTransport,
 ) -> CliOutcome {
     let env_url = std::env::var("GOAT2_LOGIN_URL").ok();
@@ -1325,6 +1397,7 @@ async fn execute_login(
             "op": "account.login",
             "provider": provider.as_str(),
             "loginUrl": login_url,
+            "wait": wait,
         }))
         .await;
 
@@ -1699,9 +1772,41 @@ async fn execute_leave(
     serialize_outcome(&result)
 }
 
+fn sanitize_single_line_message(raw: &str) -> String {
+    raw.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}'))
+        .collect()
+}
+
+fn format_compromised_revoke_message(base: &str) -> String {
+    const MAX_MESSAGE_CHARS: usize = 512;
+    let clean_base = sanitize_single_line_message(base);
+    let suffix = COMPROMISED_ROTATION_WARNING;
+    if clean_base.is_empty() {
+        return suffix.to_owned();
+    }
+    let sep = " ";
+    let combined = format!("{clean_base}{sep}{suffix}");
+    if combined.chars().count() <= MAX_MESSAGE_CHARS {
+        return combined;
+    }
+    let budget = MAX_MESSAGE_CHARS.saturating_sub(suffix.chars().count() + sep.len() + 3);
+    let truncated: String = clean_base.chars().take(budget).collect();
+    let truncated = truncated.trim_end();
+    if truncated.is_empty() {
+        suffix.to_owned()
+    } else {
+        format!("{truncated}...{sep}{suffix}")
+    }
+}
+
 async fn execute_revoke(
     data_dir: &Path,
     raw_target: &str,
+    compromised: bool,
     transport: &dyn PenControlTransport,
 ) -> CliOutcome {
     let target_id = match validate_target_id(raw_target) {
@@ -1709,27 +1814,45 @@ async fn execute_revoke(
         Err(msg) => return CliOutcome::error("invalid_target_id", msg),
     };
 
-    // Resolve nodeId -> signPub when Pen's `ls` lists the target as a mesh member.
+    // Resolve nodeId -> signPub when Pen's `ls` lists the target as a mesh member (or as an
+    // already-revoked/departed member when `--compromised` is set).
     let mut subject = target_id.clone();
     let mut target_kind = "member".to_owned();
-    if let Ok(ls) = transport.call(json!({ "op": "ls" })).await
-        && let Some(members) = ls.get("members").and_then(Value::as_array)
-    {
-        for member in members {
-            let node_id = member.get("nodeId").and_then(Value::as_str);
-            let sign_pub = member.get("signPub").and_then(Value::as_str);
-            let is_self = member.get("self").and_then(Value::as_bool) == Some(true);
-            if node_id == Some(target_id.as_str()) || sign_pub == Some(target_id.as_str()) {
-                if is_self {
-                    return CliOutcome::error(
-                        "cannot_revoke_self",
-                        "cannot revoke this machine's own node; use `goat2 connect leave` instead",
-                    );
+    if let Ok(ls) = transport.call(json!({ "op": "ls" })).await {
+        let mut matched = false;
+        if let Some(members) = ls.get("members").and_then(Value::as_array) {
+            for member in members {
+                let node_id = member.get("nodeId").and_then(Value::as_str);
+                let sign_pub = member.get("signPub").and_then(Value::as_str);
+                let is_self = member.get("self").and_then(Value::as_bool) == Some(true);
+                if node_id == Some(target_id.as_str()) || sign_pub == Some(target_id.as_str()) {
+                    if is_self {
+                        return CliOutcome::error(
+                            "cannot_revoke_self",
+                            "cannot revoke this machine's own node; use `goat2 connect leave` instead",
+                        );
+                    }
+                    if let Some(sp) = sign_pub.filter(|s| !s.is_empty()) {
+                        subject = sp.to_owned();
+                    }
+                    matched = true;
+                    break;
                 }
-                if let Some(sp) = sign_pub.filter(|s| !s.is_empty()) {
-                    subject = sp.to_owned();
+            }
+        }
+        if !matched
+            && compromised
+            && let Some(revoked_list) = ls.get("revoked").and_then(Value::as_array)
+        {
+            for member in revoked_list {
+                let node_id = member.get("nodeId").and_then(Value::as_str);
+                let sign_pub = member.get("signPub").and_then(Value::as_str);
+                if node_id == Some(target_id.as_str()) || sign_pub == Some(target_id.as_str()) {
+                    if let Some(sp) = sign_pub.filter(|s| !s.is_empty()) {
+                        subject = sp.to_owned();
+                    }
+                    break;
                 }
-                break;
             }
         }
     }
@@ -1749,21 +1872,32 @@ async fn execute_revoke(
         target_kind = "device".to_owned();
     }
 
-    let reply = match transport
-        .call(json!({ "op": "revoke", "subject": subject }))
-        .await
-    {
+    let mut req = json!({ "op": "revoke", "subject": subject });
+    if compromised {
+        req["compromised"] = Value::Bool(true);
+    }
+    let reply = match transport.call(req).await {
         Ok(val) => val,
         Err(err) => return map_pen_error(err, &[]),
     };
 
-    let message = reply
+    let base_message = reply
         .get("message")
         .and_then(Value::as_str)
-        .map(str::trim)
+        .map(sanitize_single_line_message)
         .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .unwrap_or_else(|| format!("Revoked {target_kind} {target_id}."));
+        .unwrap_or_else(|| {
+            if compromised {
+                format!("Revoked compromised {target_kind} {target_id} and any keys it admitted.")
+            } else {
+                format!("Revoked {target_kind} {target_id}.")
+            }
+        });
+    let message = if compromised {
+        format_compromised_revoke_message(&base_message)
+    } else {
+        base_message
+    };
 
     let result = ConnectRevokeResult {
         target_id,
@@ -2192,16 +2326,25 @@ mod tests {
             }))
         });
 
-        let bad_low =
-            execute_with_transport(dir.path(), &ConnectCommand::Invite { ttl_secs: 10 }, &pen)
-                .await;
+        let bad_low = execute_with_transport(
+            dir.path(),
+            &ConnectCommand::Invite {
+                ttl_secs: 10,
+                phone: false,
+            },
+            &pen,
+        )
+        .await;
         assert!(
             matches!(bad_low, CliOutcome::Error { ref code, .. } if code == "invalid_arguments")
         );
 
         let bad_high = execute_with_transport(
             dir.path(),
-            &ConnectCommand::Invite { ttl_secs: 99_999 },
+            &ConnectCommand::Invite {
+                ttl_secs: 99_999,
+                phone: false,
+            },
             &pen,
         )
         .await;
@@ -2210,9 +2353,15 @@ mod tests {
         );
         assert!(seen.lock().unwrap().is_empty());
 
-        let ok =
-            execute_with_transport(dir.path(), &ConnectCommand::Invite { ttl_secs: 900 }, &pen)
-                .await;
+        let ok = execute_with_transport(
+            dir.path(),
+            &ConnectCommand::Invite {
+                ttl_secs: 900,
+                phone: false,
+            },
+            &pen,
+        )
+        .await;
         let CliOutcome::Applied(val) = ok else {
             panic!("expected Applied, got {ok:?}");
         };
@@ -2296,6 +2445,7 @@ mod tests {
             let (pen, seen) = MockPen::new(move |req| {
                 assert_eq!(req["op"], "account.login");
                 assert_eq!(req["provider"], provider.as_str());
+                assert_eq!(req["wait"], true);
                 Ok(json!({
                     "verificationUri": "https://accounts.example.com/device",
                     "userCode": "GOAT-9876",
@@ -2315,6 +2465,7 @@ mod tests {
                 &ConnectCommand::Login {
                     provider,
                     login_url: Some("https://accounts.example.com".into()),
+                    wait: true,
                 },
                 &pen,
             )
@@ -2378,6 +2529,7 @@ mod tests {
                 &ConnectCommand::Login {
                     provider: AccountProvider::Google,
                     login_url: None,
+                    wait: true,
                 },
                 &pen,
             )
@@ -2400,6 +2552,7 @@ mod tests {
             &ConnectCommand::Login {
                 provider: AccountProvider::Github,
                 login_url: Some("https://login.example.com".into()),
+                wait: false,
             },
             &unsupported_pen,
         )
@@ -2676,6 +2829,18 @@ mod tests {
         ] {
             assert_eq!(timeout_for_op(op), Duration::from_secs(60), "op={op}");
         }
+        assert_eq!(
+            timeout_for_request(&json!({"op": "account.login", "wait": true})),
+            Duration::from_secs(600)
+        );
+        assert_eq!(
+            timeout_for_request(&json!({"op": "account.login", "wait": false})),
+            Duration::from_secs(60)
+        );
+        assert_eq!(
+            timeout_for_request(&json!({"op": "account.login"})),
+            Duration::from_secs(60)
+        );
     }
 
     #[cfg(unix)]
@@ -2736,6 +2901,7 @@ mod tests {
             dir.path(),
             &ConnectCommand::Revoke {
                 target_id: "aaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+                compromised: false,
             },
             &pen,
         )
@@ -2749,6 +2915,7 @@ mod tests {
             dir.path(),
             &ConnectCommand::Revoke {
                 target_id: "bbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+                compromised: false,
             },
             &pen,
         )
@@ -2760,6 +2927,209 @@ mod tests {
         assert_eq!(rev.target_id, "bbbbbbbbbbbbbbbbbbbbbbbbbb");
         assert!(rev.revoked);
         assert!(seen.lock().unwrap().iter().any(|r| r["op"] == "revoke"));
+    }
+
+    #[tokio::test]
+    async fn login_wait_and_no_wait_flags_pass_wait_field_to_pen() {
+        let dir = tempfile::tempdir().unwrap();
+        let (pen, seen) = MockPen::new(|req| {
+            assert_eq!(req["op"], "account.login");
+            Ok(json!({
+                "verificationUri": "https://accounts.example.com/device",
+                "userCode": "WAIT-1234",
+                "account": {
+                    "bound": req["wait"].as_bool().unwrap_or(false),
+                    "accountId": if req["wait"].as_bool() == Some(true) { Value::String("acct-wait".into()) } else { Value::Null }
+                }
+            }))
+        });
+
+        let blocking = execute_with_transport(
+            dir.path(),
+            &ConnectCommand::Login {
+                provider: AccountProvider::Google,
+                login_url: Some("https://accounts.example.com".into()),
+                wait: true,
+            },
+            &pen,
+        )
+        .await;
+        assert!(matches!(blocking, CliOutcome::Applied(_)));
+
+        let non_blocking = execute_with_transport(
+            dir.path(),
+            &ConnectCommand::Login {
+                provider: AccountProvider::Google,
+                login_url: Some("https://accounts.example.com".into()),
+                wait: false,
+            },
+            &pen,
+        )
+        .await;
+        assert!(matches!(non_blocking, CliOutcome::Applied(_)));
+
+        let calls = seen.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0]["wait"], true);
+        assert_eq!(calls[1]["wait"], false);
+    }
+
+    #[tokio::test]
+    async fn revoke_compromised_resolves_revoked_member_passes_flag_and_warns_within_512_chars() {
+        let dir = tempfile::tempdir().unwrap();
+        let (pen, seen) = MockPen::new(|req| match req["op"].as_str() {
+            Some("ls") => Ok(json!({
+                "self": "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "meshId": "mesh-abc",
+                "members": [
+                    {"nodeId": "aaaaaaaaaaaaaaaaaaaaaaaaaa", "signPub": "self-pub", "self": true}
+                ],
+                "revoked": [
+                    {"nodeId": "cccccccccccccccccccccccccc", "signPub": "departed-pub"}
+                ]
+            })),
+            Some("revoke") => {
+                assert_eq!(req["subject"], "departed-pub");
+                assert_eq!(req["compromised"], true);
+                Ok(json!({
+                    "results": [],
+                    "message": "Revoked departed node and cascaded admissions."
+                }))
+            }
+            other => panic!("unexpected op {other:?}"),
+        });
+
+        let out = execute_with_transport(
+            dir.path(),
+            &ConnectCommand::Revoke {
+                target_id: "cccccccccccccccccccccccccc".into(),
+                compromised: true,
+            },
+            &pen,
+        )
+        .await;
+        let CliOutcome::Applied(val) = out else {
+            panic!("expected Applied, got {out:?}");
+        };
+        let rev: ConnectRevokeResult = serde_json::from_value(val).unwrap();
+        assert_eq!(rev.target_id, "cccccccccccccccccccccccccc");
+        assert!(rev.revoked);
+        assert!(rev.message.chars().count() <= 512);
+        assert!(rev.message.contains("ACTION REQUIRED"));
+        assert!(rev.message.contains("Rotate SSH keys"));
+        assert!(rev.message.contains("webhook signing secrets"));
+        assert!(rev.message.contains("guest share links"));
+        assert!(
+            seen.lock()
+                .unwrap()
+                .iter()
+                .any(|r| r["op"] == "revoke" && r["compromised"] == true)
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn invite_phone_round_trips_create_phone_invite_over_verified_host_ws() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        use axum::extract::ws::Message as AxumWsMsg;
+        use axum::{Router, extract::WebSocketUpgrade, http::HeaderMap, routing::get};
+        use goat2_contracts::{ClientFrame, CommandValue, HostFrame, PhoneInvite};
+
+        let dir = tempfile::tempdir().unwrap();
+        let data = std::fs::canonicalize(dir.path()).unwrap();
+        let data_str = data.display().to_string();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let expected_token = "host-phone-invite-test-token";
+        let record = crate::server::HostJson {
+            pid: std::process::id(),
+            port,
+            instance: "inst-phone-inv".into(),
+            version: "0.2.0".into(),
+            token: Some(expected_token.into()),
+            data_dir: data_str.clone(),
+            ..Default::default()
+        };
+        let host_json_path = data.join("host.json");
+        std::fs::write(&host_json_path, serde_json::to_vec(&record).unwrap()).unwrap();
+        std::fs::set_permissions(&host_json_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        let health_dir = data_str.clone();
+        let app = Router::new()
+            .route(
+                "/health",
+                get(move || {
+                    let health_dir = health_dir.clone();
+                    async move {
+                        axum::Json(json!({
+                            "pid": std::process::id(),
+                            "instance": "inst-phone-inv",
+                            "dataDir": health_dir
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/ws",
+                get(move |headers: HeaderMap, ws: WebSocketUpgrade| async move {
+                    let auth = headers
+                        .get("authorization")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
+                    assert_eq!(auth, format!("Bearer {expected_token}"));
+                    ws.on_upgrade(|mut socket| async move {
+                        if let Some(Ok(AxumWsMsg::Text(text))) = socket.recv().await {
+                            let frame: ClientFrame = serde_json::from_str(&text).unwrap();
+                            let ClientFrame::CreatePhoneInvite { req_id, .. } = frame else {
+                                panic!("expected CreatePhoneInvite, got {frame:?}");
+                            };
+                            let reply = HostFrame::CommandResult {
+                                req_id,
+                                ok: true,
+                                value: Some(CommandValue {
+                                    phone_invite: Some(PhoneInvite {
+                                        invite_id: "_AbCdEfGhIjKlMnO".into(),
+                                        qr: "goat://pair?p=v1_test_phone_qr_payload".into(),
+                                        expires_at: "2026-12-02T13:10:00Z".into(),
+                                    }),
+                                    ..Default::default()
+                                }),
+                                error: None,
+                            };
+                            let _ = socket
+                                .send(AxumWsMsg::Text(
+                                    serde_json::to_string(&reply).unwrap().into(),
+                                ))
+                                .await;
+                        }
+                    })
+                }),
+            );
+
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let outcome = execute(
+            &data,
+            &ConnectCommand::Invite {
+                ttl_secs: DEFAULT_INVITE_TTL_SECS,
+                phone: true,
+            },
+        )
+        .await;
+        server.abort();
+
+        let CliOutcome::Applied(val) = outcome else {
+            panic!("expected Applied, got {outcome:?}");
+        };
+        assert_eq!(val["inviteId"], "_AbCdEfGhIjKlMnO");
+        assert_eq!(val["kind"], "phone");
+        assert_eq!(val["qr"], "goat://pair?p=v1_test_phone_qr_payload");
+        assert_eq!(val["expiresAt"], "2026-12-02T13:10:00Z");
+        assert_eq!(val["status"], "active");
     }
 
     #[cfg(unix)]

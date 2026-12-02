@@ -2,13 +2,19 @@ package daemon
 
 import (
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
 	"os"
 	"runtime"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -737,19 +743,71 @@ func (d *Daemon) syncLocalAccountFromBinding(acct *mesh.Account) {
 	if err := d.persistLocalAccountState(&snapshot); err != nil {
 		d.opt.Logf("%s: %v", accountStateFile, err)
 	}
+	d.reconcileAccountUplinks(false)
+}
+
+// entitlementToken returns the current in-memory signed entitlement JWT, or "" when none is set.
+func (d *Daemon) entitlementToken() string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.localAcct == nil || len(d.localAcct.EntitlementRaw) == 0 {
+		return ""
+	}
+	return strings.TrimSpace(string(d.localAcct.EntitlementRaw))
+}
+
+// allowRelayUplinks reports whether the daemon is permitted to open relay uplinks.
+// When ZeroRelayAnonymous is true, anonymous mode (no active local account or entitlement) holds
+// zero relay uplinks at boot and after logout or account deletion.
+func (d *Daemon) allowRelayUplinks() bool {
+	if !d.opt.ZeroRelayAnonymous {
+		return true
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.localAcct == nil {
+		return false
+	}
+	return strings.TrimSpace(d.localAcct.AccountID) != "" || len(d.localAcct.EntitlementRaw) > 0
+}
+
+// SetEntitlementToken replaces the daemon's in-memory signed entitlement JWT (zeroing any prior
+// bytes) and reconciles or redials relay uplinks immediately so the updated header takes effect.
+func (d *Daemon) SetEntitlementToken(token string) {
+	token = strings.TrimSpace(token)
+	var entBytes []byte
+	if token != "" {
+		entBytes = []byte(token)
+	}
+	d.mu.Lock()
+	var prevTok string
+	if d.localAcct != nil {
+		prevTok = strings.TrimSpace(string(d.localAcct.EntitlementRaw))
+		zeroSecretBytes(d.localAcct.EntitlementRaw)
+		d.localAcct.EntitlementRaw = entBytes
+	} else if len(entBytes) > 0 {
+		d.localAcct = &LocalAccountState{EntitlementRaw: entBytes}
+	}
+	d.mu.Unlock()
+	d.reconcileAccountUplinks(prevTok != token)
 }
 
 // SetLocalAccountState replaces the daemon's cached local account state, explicitly zeroing any
 // previously cached secret buffers and persisting non-secret metadata to account_state.json (0600).
+// When the daemon is running, uplinks are reconciled or redialed immediately to reflect the change.
 func (d *Daemon) SetLocalAccountState(st *LocalAccountState) {
 	d.mu.Lock()
+	var prevTok string
 	if prev := d.localAcct; prev != nil {
+		prevTok = strings.TrimSpace(string(prev.EntitlementRaw))
 		zeroSecretBytes(prev.EntitlementRaw)
 		zeroSecretBytes(prev.RoomKey)
 	}
 	d.localAcct = st
+	var nextTok string
 	var snapshot *LocalAccountState
 	if st != nil {
+		nextTok = strings.TrimSpace(string(st.EntitlementRaw))
 		cp := *st
 		cp.Identities = slices.Clone(st.Identities)
 		cp.PushDeviceIDs = slices.Clone(st.PushDeviceIDs)
@@ -761,6 +819,7 @@ func (d *Daemon) SetLocalAccountState(st *LocalAccountState) {
 	if err := d.persistLocalAccountState(snapshot); err != nil {
 		d.opt.Logf("%s: %v", accountStateFile, err)
 	}
+	d.reconcileAccountUplinks(prevTok != nextTok)
 }
 
 // AccountStatus summarizes the daemon's current account binding and local account state.
@@ -969,10 +1028,22 @@ type AccountLogoutResult struct {
 }
 
 // AccountLogout clears local cached account state and secrets, removes account_state.json,
-// reconciles uplinks in zero-relay anonymous mode, and reports truthful mesh/relay state.
+// notifies OnPushRevoke for any cached push devices, reconciles uplinks in zero-relay anonymous
+// mode, and reports truthful mesh/relay state.
 func (d *Daemon) AccountLogout() (AccountLogoutResult, error) {
+	return d.AccountLogoutContext(context.Background())
+}
+
+// AccountLogoutContext is AccountLogout bound to ctx for remote push revocation callbacks.
+func (d *Daemon) AccountLogoutContext(ctx context.Context) (AccountLogoutResult, error) {
+	var accountID string
+	var pushDevices []string
+	var hadEnt bool
 	d.mu.Lock()
 	if prev := d.localAcct; prev != nil {
+		accountID = prev.AccountID
+		pushDevices = slices.Clone(prev.PushDeviceIDs)
+		hadEnt = len(prev.EntitlementRaw) > 0
 		zeroSecretBytes(prev.EntitlementRaw)
 		zeroSecretBytes(prev.RoomKey)
 		prev.Identities = nil
@@ -983,6 +1054,23 @@ func (d *Daemon) AccountLogout() (AccountLogoutResult, error) {
 	if err := d.persistLocalAccountState(nil); err != nil {
 		return AccountLogoutResult{}, err
 	}
+	if len(pushDevices) > 0 && d.opt.OnPushRevoke != nil {
+		if accountID == "" {
+			if v := d.view(); v != nil && v.Account != nil {
+				if v.Account.AccountID != "" {
+					accountID = v.Account.AccountID
+				} else {
+					accountID = v.Account.Sub
+				}
+			}
+		}
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		if err := d.opt.OnPushRevoke(ctx, accountID, pushDevices); err != nil {
+			d.opt.Logf("push revoke on logout: %v", err)
+		}
+	}
 	relayMode := "relay-active"
 	if d.opt.ZeroRelayAnonymous {
 		relayMode = "zero-relay-anonymous"
@@ -990,6 +1078,8 @@ func (d *Daemon) AccountLogout() (AccountLogoutResult, error) {
 		d.stopUplinks("signed-out")
 		d.publishRelaysLocked()
 		d.relaysMu.Unlock()
+	} else if hadEnt {
+		d.redialUplinks()
 	}
 	return AccountLogoutResult{
 		SignedOut: true,
@@ -1392,4 +1482,170 @@ func (d *Daemon) revokeAllServiceClients() (clientsRevoked, sessionsClosed int) 
 	d.closeAndWait(mine, waits)
 	closeHandshakes(unconfirmed, handshakes)
 	return clientsRevoked, len(waits)
+}
+
+// notifyPushRevokeForDevices removes deviceIDs from cached local PushDeviceIDs (persisting
+// account_state.json when changed) and invokes d.opt.OnPushRevoke with no daemon locks held.
+func (d *Daemon) notifyPushRevokeForDevices(ctx context.Context, deviceIDs []string) {
+	if len(deviceIDs) == 0 {
+		return
+	}
+	var unique []string
+	for _, id := range deviceIDs {
+		id = strings.TrimSpace(id)
+		if id != "" && !slices.Contains(unique, id) {
+			unique = append(unique, id)
+		}
+	}
+	if len(unique) == 0 {
+		return
+	}
+	var accountID string
+	var snapshot *LocalAccountState
+	d.mu.Lock()
+	if st := d.localAcct; st != nil {
+		accountID = st.AccountID
+		if len(st.PushDeviceIDs) > 0 {
+			kept := make([]string, 0, len(st.PushDeviceIDs))
+			changed := false
+			for _, dev := range st.PushDeviceIDs {
+				if slices.Contains(unique, dev) {
+					changed = true
+					continue
+				}
+				kept = append(kept, dev)
+			}
+			if changed {
+				st.PushDeviceIDs = kept
+				cp := *st
+				cp.Identities = slices.Clone(st.Identities)
+				cp.PushDeviceIDs = slices.Clone(st.PushDeviceIDs)
+				cp.EntitlementRaw = nil
+				cp.RoomKey = nil
+				snapshot = &cp
+			}
+		}
+	}
+	d.mu.Unlock()
+	if snapshot != nil {
+		if err := d.persistLocalAccountState(snapshot); err != nil {
+			d.opt.Logf("%s: %v", accountStateFile, err)
+		}
+	}
+	if accountID == "" {
+		if v := d.view(); v != nil && v.Account != nil {
+			if v.Account.AccountID != "" {
+				accountID = v.Account.AccountID
+			} else {
+				accountID = v.Account.Sub
+			}
+		}
+	}
+	if d.opt.OnPushRevoke == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := d.opt.OnPushRevoke(ctx, accountID, unique); err != nil {
+		d.opt.Logf("push revoke (%v): %v", unique, err)
+	}
+}
+
+func validPushDeviceID(id string) bool {
+	if len(id) < 1 || len(id) > 128 || strings.Contains(id, "..") {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		ok := (c >= 'a' && c <= 'z') ||
+			(c >= 'A' && c <= 'Z') ||
+			(c >= '0' && c <= '9') ||
+			c == '_' || c == '-' || c == '.' || c == ':'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func validPushGatewayURL(raw string) (string, error) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return "", fmt.Errorf("daemon: invalid push url: %w", err)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if (scheme != "http" && scheme != "https") || u.Host == "" {
+		return "", errors.New("daemon: push url must be https (or http for loopback)")
+	}
+	if scheme == "http" {
+		host := u.Hostname()
+		ip := net.ParseIP(host)
+		loopback := strings.EqualFold(host, "localhost") || (ip != nil && ip.IsLoopback())
+		if !loopback {
+			return "", errors.New("daemon: plain http push url is only allowed for loopback hosts")
+		}
+	}
+	return strings.TrimRight(u.String(), "/"), nil
+}
+
+// NewHTTPPushRevoker builds an Options.OnPushRevoke callback that sends Ed25519-signed
+// DELETE /v1/push/devices/{deviceId} requests to baseURL (HTTPS, or HTTP for loopback only).
+// HTTP 200, 204, and 404 succeed idempotently.
+func NewHTTPPushRevoker(baseURL string, id *ident.Identity, now func() time.Time) (func(ctx context.Context, accountID string, deviceIDs []string) error, error) {
+	if id == nil {
+		return nil, errors.New("daemon: identity is required for push revoker")
+	}
+	base, err := validPushGatewayURL(baseURL)
+	if err != nil {
+		return nil, err
+	}
+	if now == nil {
+		now = time.Now
+	}
+	hc := &http.Client{Timeout: 15 * time.Second}
+	signPubB64 := ident.B64.EncodeToString(id.SignPub)
+	return func(ctx context.Context, accountID string, deviceIDs []string) error {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		var errs []error
+		for _, devID := range deviceIDs {
+			if !validPushDeviceID(devID) {
+				errs = append(errs, fmt.Errorf("invalid push device id %q", devID))
+				continue
+			}
+			tsMs := now().UnixMilli()
+			var msg strings.Builder
+			msg.WriteString("pen-push/1 unregister\x00")
+			msg.WriteString(devID)
+			msg.WriteByte(0)
+			msg.WriteString(accountID)
+			msg.WriteByte(0)
+			msg.WriteString(strconv.FormatInt(tsMs, 10))
+			sig := ed25519.Sign(id.SignPriv, []byte(msg.String()))
+
+			endpoint := base + "/v1/push/devices/" + url.PathEscape(devID)
+			req, err := http.NewRequestWithContext(ctx, http.MethodDelete, endpoint, nil)
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			req.Header.Set("X-Pen-Account-Id", accountID)
+			req.Header.Set("X-Pen-Timestamp", strconv.FormatInt(tsMs, 10))
+			req.Header.Set("X-Pen-Signature", ident.B64.EncodeToString(sig))
+			req.Header.Set("X-Pen-Sign-Pub", signPubB64)
+			resp, err := hc.Do(req)
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusNotFound {
+				errs = append(errs, fmt.Errorf("push unregister %s answered %d: %s", devID, resp.StatusCode, strings.TrimSpace(string(body))))
+			}
+		}
+		return errors.Join(errs...)
+	}, nil
 }

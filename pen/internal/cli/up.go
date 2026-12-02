@@ -33,6 +33,7 @@ func RunUp(args []string, stdout, stderr io.Writer) int {
 	noService := fs.Bool("no-service", false, "never install a service (systemd, launchd or a Windows logon task)")
 	spawnDaemon := fs.Bool("spawn-daemon", false, "internal: start the daemon detached, print its pid and exit")
 	supervise := fs.Bool("supervise", false, "internal: the Windows logon task's action; runs the daemon and restarts it after a crash")
+	zeroRelayAnon := fs.Bool("zero-relay-anonymous", false, "open zero relay uplinks while anonymous (until signed in)")
 	if _, err := parse(fs, args); err != nil {
 		return 2
 	}
@@ -127,7 +128,7 @@ func RunUp(args []string, stdout, stderr io.Writer) int {
 		return runSupervised(st, stderr, req)
 	}
 	if *foreground {
-		return runForeground(st, stderr)
+		return runForeground(st, stderr, *zeroRelayAnon)
 	}
 	var s daemon.Status
 	if err := daemon.CallWithin(st, daemon.Request{Op: "status"}, &s, probeTimeout); err == nil {
@@ -142,7 +143,7 @@ func RunUp(args []string, stdout, stderr io.Writer) int {
 	}
 	mode := serviceMode(*noService, st)
 	if mode == "none" {
-		err = startDetached(st)
+		err = startDetachedWithZeroRelay(st, *zeroRelayAnon)
 	} else {
 		err = startService(mode, st)
 	}
@@ -175,10 +176,13 @@ func printStatus(w io.Writer, s daemon.Status) {
 	fmt.Fprintf(w, "mesh         %s, %d member(s)\n", s.MeshID, s.Members)
 }
 
-func runForeground(st *state.Store, stderr io.Writer) int {
+func runForeground(st *state.Store, stderr io.Writer, zeroRelayAnon bool) int {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	opt := daemonOptions(st)
+	if zeroRelayAnon {
+		opt.ZeroRelayAnonymous = true
+	}
 	if ready := readyFile(); ready != nil {
 		opt.Ready = func() {
 			ready.WriteString("ready\n")
@@ -208,6 +212,10 @@ func readyFile() *os.File {
 // daemon is owned by init from the start and a kill of this command's process tree does not reach it.
 // The ready pipe passes through to the daemon.
 func startDetached(st *state.Store) error {
+	return startDetachedWithZeroRelay(st, false)
+}
+
+func startDetachedWithZeroRelay(st *state.Store, zeroRelayAnon bool) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
@@ -225,7 +233,11 @@ func startDetached(st *state.Store) error {
 	var out []byte
 	err = startDetachedCmd(func() *exec.Cmd {
 		cmd := exec.Command(exe, "up", "--spawn-daemon")
-		cmd.Env = append(os.Environ(), state.HomeEnv()+"="+st.Dir)
+		env := append(os.Environ(), state.HomeEnv()+"="+st.Dir)
+		if zeroRelayAnon {
+			env = append(env, state.Env("ZERO_RELAY_ANONYMOUS")+"=1")
+		}
+		cmd.Env = env
 		cmd.Stderr = logf
 		return cmd
 	}, w, func(cmd *exec.Cmd) (err error) {
