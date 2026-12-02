@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { hasGoat2ConfirmedClientRequestId } from "@goat/client-runtime/goat2/thread-confirmation";
 import type { MessageId } from "@goat/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
 
@@ -16,8 +17,6 @@ import {
 
 /** Bounded wait for a host refresh over Pen relays or mobile cellular networks. */
 export const DEFAULT_CHECK_SETTLE_TIMEOUT_MS = 8_000;
-/** Tolerance for clock skew between mobile device and host when matching host-assigned InputIds. */
-const HOST_CLOCK_SKEW_TOLERANCE_MS = 30_000;
 
 export interface CheckUncertainQueuedMessageOptions {
   readonly timeoutMs?: number;
@@ -95,90 +94,6 @@ function findQueuedMessage(messageId: MessageId): QueuedThreadMessage | null {
   return null;
 }
 
-function toTimestampMs(value: unknown): number | null {
-  if (typeof value === "string") {
-    const parsed = Date.parse(value);
-    return Number.isNaN(parsed) ? null : parsed;
-  }
-  if (typeof value === "number") {
-    return Number.isFinite(value) ? value : null;
-  }
-  if (value instanceof Date) {
-    const time = value.getTime();
-    return Number.isNaN(time) ? null : time;
-  }
-  if (
-    typeof value === "object" &&
-    value !== null &&
-    "epochMillis" in value &&
-    typeof value.epochMillis === "number" &&
-    Number.isFinite(value.epochMillis)
-  ) {
-    return value.epochMillis;
-  }
-  return null;
-}
-
-function attachmentSignatures(
-  attachments: ReadonlyArray<{ readonly name?: unknown; readonly mimeType?: unknown }>,
-): Array<string> {
-  return attachments
-    .map((attachment) => {
-      const name = typeof attachment.name === "string" ? attachment.name.trim() : "";
-      const mimeType = typeof attachment.mimeType === "string" ? attachment.mimeType.trim() : "";
-      return `${name}\u0000${mimeType}`;
-    })
-    .sort();
-}
-
-function isHostMessageMatchingQueuedMessage(
-  entry: {
-    readonly id: string;
-    readonly role?: unknown;
-    readonly text?: unknown;
-    readonly attachments?: ReadonlyArray<{ readonly name?: unknown; readonly mimeType?: unknown }>;
-    readonly createdAt?: unknown;
-  },
-  message: QueuedThreadMessage,
-): boolean {
-  // Exact ID match (GOAT 1 or hosts echoing the client messageId).
-  if (entry.id === message.messageId) {
-    return true;
-  }
-  // GOAT 2 assigns a host InputId to projected user messages instead of echoing the mobile messageId.
-  if (entry.role !== "user") {
-    return false;
-  }
-  if (typeof entry.text !== "string") {
-    return false;
-  }
-  const entryText = entry.text.trim();
-  const queuedText = message.text.trim();
-  const textMatches =
-    entryText === queuedText ||
-    (message.context !== undefined && queuedText.length > 0 && entryText.includes(queuedText));
-  if (!textMatches) {
-    return false;
-  }
-  const entryAttachments = Array.isArray(entry.attachments) ? entry.attachments : [];
-  if (entryAttachments.length !== message.attachments.length) {
-    return false;
-  }
-  if (message.attachments.length > 0) {
-    const expected = attachmentSignatures(message.attachments);
-    const actual = attachmentSignatures(entryAttachments);
-    if (!expected.every((signature, index) => signature === actual[index])) {
-      return false;
-    }
-  }
-  const queuedMs = toTimestampMs(message.createdAt);
-  const entryMs = toTimestampMs(entry.createdAt);
-  if (queuedMs === null || entryMs === null) {
-    return false;
-  }
-  return entryMs >= queuedMs - HOST_CLOCK_SKEW_TOLERANCE_MS;
-}
-
 function isMessageConfirmedOnHost(message: QueuedThreadMessage): boolean {
   const detail = appAtomRegistry.get(
     environmentThreadDetails.threadAtom({
@@ -186,13 +101,24 @@ function isMessageConfirmedOnHost(message: QueuedThreadMessage): boolean {
       threadId: message.threadId,
     }),
   );
+  // 1. Exact ID match (GOAT 1 or hosts echoing the client messageId).
+  if (detail?.projection.messages.some((entry) => entry.id === message.messageId)) {
+    return true;
+  }
+  // 2. Exact GOAT 2 `input.accepted` clientRequestId (= mobile outbox commandId) match.
+  // Never fall back to fuzzy text/timestamp heuristics: a false positive deletes an unsent
+  // message, whereas returning "still-uncertain" is safe because Resend reuses `commandId`.
   if (
-    detail?.projection.messages.some((entry) =>
-      isHostMessageMatchingQueuedMessage(entry, message),
-    )
+    hasGoat2ConfirmedClientRequestId({
+      environmentId: message.environmentId,
+      threadId: message.threadId,
+      projection: detail?.projection,
+      clientRequestId: message.commandId,
+    })
   ) {
     return true;
   }
+  // 3. Queued thread creation: confirm once the newly created thread shell appears on the host.
   if (message.creation !== undefined) {
     const shells = appAtomRegistry.get(environmentThreadShells.threadShellsAtom);
     if (

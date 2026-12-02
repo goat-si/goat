@@ -47,8 +47,9 @@ pub const PHONE_VOICE_PREWARM_PATH: &str = "/api/voice/prewarm";
 /// HTTP voice transcription path mounted on the paired-phone Pen router.
 pub const PHONE_VOICE_TRANSCRIBE_PATH: &str = "/api/voice/transcribe";
 
-/// Hard request body size cap for `POST /api/voice/transcribe` (16 MiB).
-pub const VOICE_TRANSCRIBE_MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
+/// Hard request body size cap for `POST /api/voice/transcribe` (22 MiB, matching GOAT 1
+/// `VOICE_TRANSCRIPTION_MAX_REQUEST_BYTES` in `packages/v1/contracts/src/voice.ts:14`).
+pub const VOICE_TRANSCRIBE_MAX_BODY_BYTES: usize = 22 * 1024 * 1024;
 
 /// The phone wire protocol range this host speaks (`phone_hello.hello.protocolVersion`,
 /// `minProtocolVersion`), matching `ws/peer.rs` (`MESH_PROTOCOL` / `MESH_MIN_PROTOCOL`).
@@ -73,16 +74,20 @@ pub fn phone_mesh_hello() -> MeshHello {
     }
 }
 
-/// Builds [MeshHello] advertising the tunnel/media capabilities mounted on this phone router.
+/// Builds [MeshHello] advertising the tunnel/media/command capabilities mounted on this phone router.
 pub fn phone_mesh_hello_for(services: &PhoneServices) -> MeshHello {
-    let mut capabilities = Vec::new();
+    let mut capabilities = vec!["secret_requests".to_owned()];
     if services.assets.is_some() || services.uploads.is_some() || services.speech.is_some() {
         capabilities.push("http_tunnel".to_owned());
     }
     if services.assets.is_some() && services.uploads.is_some() {
         capabilities.push("attachments".to_owned());
     }
-    if services.speech.is_some() {
+    if services
+        .speech
+        .as_ref()
+        .is_some_and(|speech| speech.is_backend_attached())
+    {
         capabilities.push("speech".to_owned());
     }
     MeshHello {
@@ -90,6 +95,14 @@ pub fn phone_mesh_hello_for(services: &PhoneServices) -> MeshHello {
         min_protocol_version: PHONE_MIN_PROTOCOL,
         capabilities,
         host_version: crate::server::version(),
+    }
+}
+
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 
@@ -518,18 +531,16 @@ async fn phone_speech_upgrade(
         .on_upgrade(move |mut socket| async move {
             let (cancel_rx, watcher) =
                 spawn_phone_cancel_watcher(phones.clone(), &gate, client.clone());
+            let _watcher_guard = AbortOnDrop(watcher);
             if *cancel_rx.borrow() {
-                watcher.abort();
                 let _ = tokio::time::timeout(Duration::from_secs(1), socket.close()).await;
                 return;
             }
             let Some(_phone_guard) = phones.connect(&client.id, &client.noise_pub) else {
-                watcher.abort();
                 let _ = tokio::time::timeout(Duration::from_secs(1), socket.close()).await;
                 return;
             };
             let Some(backend) = service.current_backend() else {
-                watcher.abort();
                 let _ = tokio::time::timeout(Duration::from_secs(1), socket.close()).await;
                 return;
             };
@@ -542,7 +553,6 @@ async fn phone_speech_upgrade(
                 Some(cancel_rx),
             )
             .await;
-            watcher.abort();
         })
 }
 
@@ -699,8 +709,8 @@ async fn phone_voice_transcribe(
 
     let (cancel_rx, watcher) =
         spawn_phone_cancel_watcher(app.phones.clone(), &app.gate, client.clone());
+    let _watcher_guard = AbortOnDrop(watcher);
     if *cancel_rx.borrow() {
-        watcher.abort();
         return voice_json_error(
             StatusCode::SERVICE_UNAVAILABLE,
             "Phone session is no longer active.",
@@ -708,7 +718,6 @@ async fn phone_voice_transcribe(
     }
     let session_id = format!("phone-http-{}", uuid::Uuid::new_v4().simple());
     let Some(_session_guard) = service.try_register_session(session_id.clone()) else {
-        watcher.abort();
         return voice_json_error(
             StatusCode::SERVICE_UNAVAILABLE,
             "Speech transcription backend is not available.",
@@ -726,7 +735,6 @@ async fn phone_voice_transcribe(
         Some(cancel_rx),
     )
     .await;
-    watcher.abort();
 
     match outcome {
         Ok(text) => (StatusCode::OK, axum::Json(json!({ "text": text }))).into_response(),
@@ -2040,5 +2048,132 @@ mod tests {
             transcribe["message"],
             "Speech transcription backend is not available."
         );
+    }
+
+    #[tokio::test]
+    async fn phone_mesh_hello_for_advertises_secret_requests_and_gates_speech_on_attached_backend()
+    {
+        let h_unattached = start_phone_harness(false).await;
+        let unattached_speech =
+            SpeechService::new(h_unattached._dir.path().to_path_buf(), "t".into());
+        let hello_unattached = phone_mesh_hello_for(&PhoneServices {
+            assets: Some(h_unattached.assets.clone()),
+            uploads: Some(h_unattached.uploads.clone()),
+            speech: Some(unattached_speech),
+        });
+        assert!(
+            hello_unattached
+                .capabilities
+                .contains(&"secret_requests".to_owned()),
+            "paired phones must advertise secret_requests"
+        );
+        assert!(
+            hello_unattached
+                .capabilities
+                .contains(&"http_tunnel".to_owned())
+        );
+        assert!(
+            hello_unattached
+                .capabilities
+                .contains(&"attachments".to_owned())
+        );
+        assert!(
+            !hello_unattached.capabilities.contains(&"speech".to_owned()),
+            "speech capability must not be advertised when backend is unattached"
+        );
+
+        let attached_speech = SpeechService::with_components(
+            h_unattached._dir.path().to_path_buf(),
+            "t".into(),
+            Arc::new(crate::speech::LocalRelaySpeechBackend),
+            AccelerationStateMachine::new(AccelerationPreference::Cpu, false, "cpu"),
+        );
+        let hello_attached = phone_mesh_hello_for(&PhoneServices {
+            assets: Some(h_unattached.assets.clone()),
+            uploads: Some(h_unattached.uploads.clone()),
+            speech: Some(attached_speech),
+        });
+        assert!(
+            hello_attached
+                .capabilities
+                .contains(&"secret_requests".to_owned())
+        );
+        assert!(hello_attached.capabilities.contains(&"speech".to_owned()));
+    }
+
+    #[tokio::test]
+    async fn dropping_oneshot_transcribe_future_cancels_backend_session() {
+        struct SlowCancelBackend {
+            started: Arc<tokio::sync::Notify>,
+            cancelled: Arc<tokio::sync::Notify>,
+        }
+
+        #[async_trait::async_trait]
+        impl SpeechBackend for SlowCancelBackend {
+            async fn transcribe_chunk(
+                &self,
+                _session_id: &str,
+                _config: &SpeechSessionConfig,
+                _pcm16: &[u8],
+                _accelerator: &ActiveAccelerator,
+            ) -> Result<Option<String>, SpeechBackendError> {
+                self.started.notify_one();
+                std::future::pending::<()>().await;
+                Ok(None)
+            }
+
+            async fn finish_session(
+                &self,
+                _session_id: &str,
+                _config: &SpeechSessionConfig,
+                _total_bytes: u64,
+                _accelerator: &ActiveAccelerator,
+            ) -> Result<String, SpeechBackendError> {
+                Ok(String::new())
+            }
+
+            async fn cancel_session(&self, _session_id: &str) {
+                self.cancelled.notify_one();
+            }
+        }
+
+        let started = Arc::new(tokio::sync::Notify::new());
+        let cancelled = Arc::new(tokio::sync::Notify::new());
+        let backend = Arc::new(SlowCancelBackend {
+            started: started.clone(),
+            cancelled: cancelled.clone(),
+        });
+        let tmp = tempfile::tempdir().unwrap();
+        let service = SpeechService::with_components(
+            tmp.path().to_path_buf(),
+            "tok".into(),
+            backend,
+            AccelerationStateMachine::new(AccelerationPreference::Cpu, false, "cpu"),
+        );
+        let config = SpeechSessionConfig {
+            sample_rate_hz: 16_000,
+            locale: None,
+        };
+        let handle = tokio::spawn({
+            let service = service.clone();
+            async move {
+                let _ = crate::speech::relay::transcribe_pcm16_oneshot(
+                    &service,
+                    "drop-sess-1",
+                    &config,
+                    &[1, 0, 2, 0],
+                    None,
+                )
+                .await;
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(5), started.notified())
+            .await
+            .expect("backend transcribe_chunk must start");
+        handle.abort();
+        let _ = handle.await;
+        tokio::time::timeout(Duration::from_secs(5), cancelled.notified())
+            .await
+            .expect("dropping transcribe_pcm16_oneshot must invoke cancel_session");
     }
 }

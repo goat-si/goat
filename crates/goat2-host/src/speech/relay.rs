@@ -1583,6 +1583,43 @@ pub(crate) fn parse_pcm16_wav(bytes: &[u8]) -> Result<(u32, &[u8]), &'static str
     Ok((rate, data))
 }
 
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+struct CancelSessionOnDrop {
+    service: Arc<SpeechService>,
+    session_id: String,
+    armed: bool,
+}
+
+impl CancelSessionOnDrop {
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for CancelSessionOnDrop {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let service = self.service.clone();
+        let session_id = std::mem::take(&mut self.session_id);
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                if let Some(backend) = service.current_backend() {
+                    backend.cancel_session(&session_id).await;
+                }
+            });
+        }
+    }
+}
+
 /// Runs a one-shot HTTP transcription over a registered [`SpeechService`] session, chunking
 /// PCM16 payloads and applying the same GPU-to-CPU fallback and cancellation semantics as
 /// `/ws/speech/{session_id}`.
@@ -1601,7 +1638,7 @@ pub(crate) async fn transcribe_pcm16_oneshot(
     let (cancel_tx, mut cancel_rx) = watch::channel(false);
     let mut shutdown_rx = service.subscribe_shutdown();
     let mut extra_rx = extra_cancel;
-    let cancel_bridge = tokio::spawn(async move {
+    let _cancel_bridge_guard = AbortOnDrop(tokio::spawn(async move {
         tokio::select! {
             biased;
             () = wait_true(&mut shutdown_rx) => {
@@ -1611,7 +1648,12 @@ pub(crate) async fn transcribe_pcm16_oneshot(
                 let _ = cancel_tx.send(true);
             }
         }
-    });
+    }));
+    let mut cancel_session_guard = CancelSessionOnDrop {
+        service: service.clone(),
+        session_id: session_id.to_owned(),
+        armed: true,
+    };
 
     let (out_tx, _out_rx) = mpsc::unbounded_channel::<SpeechServerEvent>();
     let mut total_bytes: u64 = 0;
@@ -1632,19 +1674,19 @@ pub(crate) async fn transcribe_pcm16_oneshot(
                 total_bytes = total_bytes.saturating_add(chunk.len() as u64);
             }
             Err(ConsumerStop::Cancelled) => {
-                cancel_bridge.abort();
+                cancel_session_guard.disarm();
                 backend.cancel_session(session_id).await;
                 return Err(OneshotTranscribeError::Cancelled);
             }
             Err(ConsumerStop::Error(msg)) => {
-                cancel_bridge.abort();
+                cancel_session_guard.disarm();
                 backend.cancel_session(session_id).await;
                 return Err(OneshotTranscribeError::Failed(msg));
             }
         }
     }
 
-    let result = match finish_with_fallback(
+    match finish_with_fallback(
         service,
         backend.as_ref(),
         session_id,
@@ -1655,16 +1697,19 @@ pub(crate) async fn transcribe_pcm16_oneshot(
     )
     .await
     {
-        Ok((text, _accel)) => Ok(text),
+        Ok((text, _accel)) => {
+            cancel_session_guard.disarm();
+            Ok(text)
+        }
         Err(ConsumerStop::Cancelled) => {
+            cancel_session_guard.disarm();
             backend.cancel_session(session_id).await;
             Err(OneshotTranscribeError::Cancelled)
         }
         Err(ConsumerStop::Error(msg)) => {
+            cancel_session_guard.disarm();
             backend.cancel_session(session_id).await;
             Err(OneshotTranscribeError::Failed(msg))
         }
-    };
-    cancel_bridge.abort();
-    result
+    }
 }

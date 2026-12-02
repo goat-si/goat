@@ -1062,4 +1062,83 @@ describe("Goat2ThreadState reducers and projectGoat2Thread", () => {
     expect(afterEviction.runtimeRequests).toEqual([]);
     expect(afterEviction.runs).toEqual([]);
   });
+
+  it("records accepted non-cancelled input clientRequestIds on the projection and omits cancelled inputs", async () => {
+    const { clearGoat2ConfirmedClientRequestIdsForTests, hasGoat2ConfirmedClientRequestId } =
+      await import("./threadConfirmation.ts");
+    clearGoat2ConfirmedClientRequestIdsForTests();
+
+    let state = emptyThreadState("t-confirm");
+    state = applyThreadEvent(state, {
+      type: "thread_event",
+      subId: "s",
+      threadId: "t-confirm",
+      line: makeLine(1, {
+        type: "input.accepted",
+        inputId: "in-ok",
+        from: { kind: "user" },
+        mode: "followup",
+        text: "continue",
+        clientRequestId: "cmd-accepted-1",
+        v: 1,
+        seq: 1,
+        at: AT2,
+      }),
+    });
+    state = applyThreadEvent(state, {
+      type: "thread_event",
+      subId: "s",
+      threadId: "t-confirm",
+      line: makeLine(2, {
+        type: "input.accepted",
+        inputId: "in-cancel",
+        from: { kind: "user" },
+        mode: "followup",
+        text: "cancel me",
+        clientRequestId: "cmd-cancelled-2",
+        v: 1,
+        seq: 2,
+        at: AT2,
+      }),
+    });
+    state = applyThreadEvent(state, {
+      type: "thread_event",
+      subId: "s",
+      threadId: "t-confirm",
+      line: makeLine(3, {
+        type: "input.changed",
+        inputId: "in-cancel",
+        cancelled: true,
+        v: 1,
+        seq: 3,
+        at: AT2,
+      }),
+    });
+
+    const projection = projectGoat2Thread(state, { environmentId: "env-confirm" });
+    expect(
+      hasGoat2ConfirmedClientRequestId({
+        environmentId: "env-confirm",
+        threadId: "t-confirm",
+        projection,
+        clientRequestId: "cmd-accepted-1",
+      }),
+    ).toBe(true);
+    expect(
+      hasGoat2ConfirmedClientRequestId({
+        environmentId: "env-confirm",
+        threadId: "t-confirm",
+        projection,
+        clientRequestId: "cmd-cancelled-2",
+      }),
+    ).toBe(false);
+    expect(
+      hasGoat2ConfirmedClientRequestId({
+        environmentId: "env-confirm",
+        threadId: "t-confirm",
+        projection,
+        clientRequestId: "cmd-never-sent",
+      }),
+    ).toBe(false);
+  });
 });

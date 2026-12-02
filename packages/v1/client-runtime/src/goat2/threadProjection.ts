@@ -28,6 +28,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type { FrameOf, HostFrame } from "./frames.ts";
 import { deriveThreadAttribution, projectLaunchLineage } from "./shellProjection.ts";
+import { recordGoat2ProjectionClientRequestIds } from "./threadConfirmation.ts";
 import {
   buildSpecialRequestCard,
   projectCheckpoints,
@@ -668,7 +669,7 @@ interface RunDraft {
   status: OrchestrationV2RunStatus; requestedAt: DateTime.Utc; startedAt: DateTime.Utc | null; completedAt: DateTime.Utc | null;
 }
 interface InputDraft {
-  readonly seq: number; readonly inputId: string; text: string; readonly at: DateTime.Utc;
+  readonly seq: number; readonly inputId: string; readonly clientRequestId: string; text: string; readonly at: DateTime.Utc;
   readonly createdBy: string; readonly creationSource: string; readonly senderThreadId?: string;
   readonly attachments: Array<ChatAttachment>; cancelled: boolean; runId: string | null;
 }
@@ -761,7 +762,7 @@ export function projectGoat2Thread(
       case "input.accepted": {
         const sender = optStr(line.senderThreadId) ?? (line.from.kind === "child" ? optStr(line.from.threadId) : undefined);
         inputs.set(line.inputId, {
-          seq: line.seq, inputId: line.inputId, text: line.text, at,
+          seq: line.seq, inputId: line.inputId, clientRequestId: line.clientRequestId, text: line.text, at,
           createdBy: line.createdBy !== undefined && ACTORS.has(line.createdBy) ? line.createdBy : line.from.kind === "system" ? "system" : line.from.kind === "child" ? "agent" : "user",
           creationSource: line.creationSource !== undefined && SOURCES.has(line.creationSource) ? line.creationSource : "web",
           ...(sender !== undefined ? { senderThreadId: sender } : {}), attachments: sanitizeAttachments(line.attachments), cancelled: false, runId: null,
@@ -998,7 +999,7 @@ export function projectGoat2Thread(
     parent: meta.parentThreadId !== null ? { threadId: meta.parentThreadId } : null,
   });
 
-  return Schema.decodeUnknownSync(OrchestrationV2ThreadProjection)({
+  const projection = Schema.decodeUnknownSync(OrchestrationV2ThreadProjection)({
     thread: compact({
       createdBy: attribution.createdBy, creationSource: attribution.creationSource, id: threadId, projectId: meta.projectId ?? `${FOLDER_PREFIX}${meta.cwd}`,
       title: meta.title, providerInstanceId: meta.providerInstanceId, modelSelection: meta.modelSelection,
@@ -1024,4 +1025,15 @@ export function projectGoat2Thread(
     visibleTurnItems: projectedItems.map((e, position) => ({ position, visibility: e.synthetic ? "synthetic" : "local", sourceThreadId: threadId, sourceItemId: e.item.id, item: e.item })),
     updatedAt: effectiveUpdatedAt,
   });
+  const confirmedClientRequestIds = new Set<string>();
+  for (const input of inputs.values()) {
+    if (!input.cancelled && input.clientRequestId.length > 0) {
+      confirmedClientRequestIds.add(input.clientRequestId);
+    }
+  }
+  recordGoat2ProjectionClientRequestIds(projection, projection.messages, confirmedClientRequestIds, {
+    environmentId: options?.environmentId,
+    threadId,
+  });
+  return projection;
 }

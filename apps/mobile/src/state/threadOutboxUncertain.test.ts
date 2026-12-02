@@ -1,4 +1,8 @@
 import {
+  clearGoat2ConfirmedClientRequestIdsForTests,
+  recordGoat2ProjectionClientRequestIds,
+} from "@goat/client-runtime/goat2/thread-confirmation";
+import {
   CommandId,
   EnvironmentId,
   MessageId,
@@ -114,6 +118,7 @@ const sampleMessage: QueuedThreadMessage = {
 describe("Goat2ResultUnknownError outbox handling", () => {
   beforeEach(() => {
     clearAllUncertainQueuedMessages();
+    clearGoat2ConfirmedClientRequestIdsForTests();
     harness.queues = { [`${ENV_ID}:${THREAD_ID}`]: [sampleMessage as unknown as Record<string, unknown>] };
     appAtomRegistry.set(
       threadOutboxManager.queuedMessagesByThreadKeyAtom as unknown as Atom.Writable<unknown>,
@@ -181,23 +186,26 @@ describe("Goat2ResultUnknownError outbox handling", () => {
     expect(appAtomRegistry.get(uncertainQueuedMessageIdsAtom)[MSG_ID]).toBe(true);
   });
 
-  it("confirms GOAT 2 host-assigned InputId messages by user role, text, attachments, and timestamp", async () => {
+  it("confirms GOAT 2 host-assigned InputId messages via exact input.accepted clientRequestId (= commandId)", async () => {
     markQueuedMessageDeliveryUncertain(MSG_ID);
+    const projection = {
+      messages: [
+        {
+          id: "inp_host_assigned_99",
+          role: "user",
+          text: "Ship it",
+          attachments: [],
+          createdAt: { epochMillis: Date.parse("2026-12-01T00:00:02.000Z") },
+        },
+      ],
+    };
+    recordGoat2ProjectionClientRequestIds(projection, projection.messages, new Set([CMD_ID]), {
+      environmentId: ENV_ID,
+      threadId: THREAD_ID,
+    });
     appAtomRegistry.set(
       environmentThreadDetails.threadAtom({ environmentId: ENV_ID, threadId: THREAD_ID }) as unknown as Atom.Writable<unknown>,
-      {
-        projection: {
-          messages: [
-            {
-              id: "inp_host_assigned_99",
-              role: "user",
-              text: "Ship it",
-              attachments: [],
-              createdAt: { epochMillis: Date.parse("2026-12-01T00:00:02.000Z") },
-            },
-          ],
-        },
-      },
+      { projection },
     );
 
     const result = await checkUncertainQueuedMessage(MSG_ID, { timeoutMs: 30 });
@@ -207,23 +215,40 @@ describe("Goat2ResultUnknownError outbox handling", () => {
     expect(appAtomRegistry.get(uncertainQueuedMessageIdsAtom)[MSG_ID]).toBeUndefined();
   });
 
-  it("does not falsely confirm an older identical user message from an earlier turn", async () => {
+  it("never falsely confirms a repeated identical reply from 20s earlier with a different clientRequestId", async () => {
+    const repeatedMessage: QueuedThreadMessage = {
+      ...sampleMessage,
+      text: "continue",
+      createdAt: "2026-12-01T00:00:20.000Z",
+    };
+    harness.queues = {
+      [`${ENV_ID}:${THREAD_ID}`]: [repeatedMessage as unknown as Record<string, unknown>],
+    };
+    appAtomRegistry.set(
+      threadOutboxManager.queuedMessagesByThreadKeyAtom as unknown as Atom.Writable<unknown>,
+      harness.queues,
+    );
     markQueuedMessageDeliveryUncertain(MSG_ID);
+    const projection = {
+      messages: [
+        {
+          id: "inp_earlier_continue_1",
+          role: "user",
+          text: "continue",
+          attachments: [],
+          createdAt: "2026-12-01T00:00:00.000Z",
+        },
+      ],
+    };
+    recordGoat2ProjectionClientRequestIds(
+      projection,
+      projection.messages,
+      new Set(["cmd-earlier-turn"]),
+      { environmentId: ENV_ID, threadId: THREAD_ID },
+    );
     appAtomRegistry.set(
       environmentThreadDetails.threadAtom({ environmentId: ENV_ID, threadId: THREAD_ID }) as unknown as Atom.Writable<unknown>,
-      {
-        projection: {
-          messages: [
-            {
-              id: "inp_older_turn_1",
-              role: "user",
-              text: "Ship it",
-              attachments: [],
-              createdAt: "2026-11-30T23:50:00.000Z",
-            },
-          ],
-        },
-      },
+      { projection },
     );
 
     const result = await checkUncertainQueuedMessage(MSG_ID, { timeoutMs: 30 });
@@ -232,7 +257,50 @@ describe("Goat2ResultUnknownError outbox handling", () => {
     expect(appAtomRegistry.get(uncertainQueuedMessageIdsAtom)[MSG_ID]).toBe(true);
   });
 
-  it("waits past 400ms for a slow relay refresh and confirms when host message arrives", async () => {
+  it("never falsely confirms a substring match when context is attached and clientRequestId does not match", async () => {
+    const shortWithContext: QueuedThreadMessage = {
+      ...sampleMessage,
+      text: "ok",
+      context: { kind: "review" } as unknown as QueuedThreadMessage["context"],
+      createdAt: "2026-12-01T00:00:10.000Z",
+    };
+    harness.queues = {
+      [`${ENV_ID}:${THREAD_ID}`]: [shortWithContext as unknown as Record<string, unknown>],
+    };
+    appAtomRegistry.set(
+      threadOutboxManager.queuedMessagesByThreadKeyAtom as unknown as Atom.Writable<unknown>,
+      harness.queues,
+    );
+    markQueuedMessageDeliveryUncertain(MSG_ID);
+    const projection = {
+      messages: [
+        {
+          id: "inp_unrelated_2",
+          role: "user",
+          text: "look at the token",
+          attachments: [],
+          createdAt: "2026-12-01T00:00:05.000Z",
+        },
+      ],
+    };
+    recordGoat2ProjectionClientRequestIds(
+      projection,
+      projection.messages,
+      new Set(["cmd-other"]),
+      { environmentId: ENV_ID, threadId: THREAD_ID },
+    );
+    appAtomRegistry.set(
+      environmentThreadDetails.threadAtom({ environmentId: ENV_ID, threadId: THREAD_ID }) as unknown as Atom.Writable<unknown>,
+      { projection },
+    );
+
+    const result = await checkUncertainQueuedMessage(MSG_ID, { timeoutMs: 30 });
+    expect(result).toBe("still-uncertain");
+    expect(harness.removedMessages).toEqual([]);
+    expect(appAtomRegistry.get(uncertainQueuedMessageIdsAtom)[MSG_ID]).toBe(true);
+  });
+
+  it("waits past 400ms for a slow relay refresh and confirms when host message arrives with matching clientRequestId", async () => {
     vi.useFakeTimers();
     expect(DEFAULT_CHECK_SETTLE_TIMEOUT_MS).toBeGreaterThan(400);
     markQueuedMessageDeliveryUncertain(MSG_ID);
@@ -243,21 +311,24 @@ describe("Goat2ResultUnknownError outbox handling", () => {
     await vi.advanceTimersByTimeAsync(1_200);
     expect(harness.removedMessages).toEqual([]);
 
+    const projection = {
+      messages: [
+        {
+          id: "inp_delayed_relay_2",
+          role: "user",
+          text: "Ship it",
+          attachments: [],
+          createdAt: "2026-12-01T00:00:01.000Z",
+        },
+      ],
+    };
+    recordGoat2ProjectionClientRequestIds(projection, projection.messages, new Set([CMD_ID]), {
+      environmentId: ENV_ID,
+      threadId: THREAD_ID,
+    });
     appAtomRegistry.set(
       environmentThreadDetails.threadAtom({ environmentId: ENV_ID, threadId: THREAD_ID }) as unknown as Atom.Writable<unknown>,
-      {
-        projection: {
-          messages: [
-            {
-              id: "inp_delayed_relay_2",
-              role: "user",
-              text: "Ship it",
-              attachments: [],
-              createdAt: "2026-12-01T00:00:01.000Z",
-            },
-          ],
-        },
-      },
+      { projection },
     );
 
     await expect(pending).resolves.toBe("confirmed");

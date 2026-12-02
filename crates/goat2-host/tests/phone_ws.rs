@@ -324,7 +324,7 @@ async fn paired_phone_end_to_end_hello_cards_start_thread_subscribe_and_presence
     assert_eq!(first["hello"]["minProtocolVersion"], PHONE_MIN_PROTOCOL);
     assert_eq!(
         first["hello"]["capabilities"],
-        json!(["http_tunnel", "attachments"])
+        json!(["secret_requests", "http_tunnel", "attachments"])
     );
     assert_eq!(first["hello"]["hostVersion"], goat2_host::server::version());
 
