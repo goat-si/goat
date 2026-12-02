@@ -28,6 +28,8 @@ struct MockFlavor {
     stderr_url: bool,
     /// (longest line, total bytes) handed to the stderr hook.
     stderr_seen: Arc<std::sync::Mutex<(usize, usize)>>,
+    /// When true, `permission_disposition` explicitly returns `Disposition::Deny`.
+    deny_permissions: bool,
 }
 
 impl MockFlavor {
@@ -43,6 +45,7 @@ impl MockFlavor {
             prefers_http_mcp: false,
             stderr_url: false,
             stderr_seen: Arc::default(),
+            deny_permissions: false,
         }
     }
 }
@@ -85,6 +88,20 @@ impl AcpFlavor for MockFlavor {
         self.stderr_url
             .then(|| line.strip_prefix("LOGIN ").map(str::to_owned))
             .flatten()
+    }
+    fn permission_disposition(
+        &self,
+        policy: &goat2_engine_acp::policy::RuntimePolicy,
+        request: &Value,
+    ) -> goat2_engine_acp::policy::Disposition {
+        if self.deny_permissions {
+            goat2_engine_acp::policy::Disposition::Deny
+        } else {
+            goat2_engine_acp::policy::permission_disposition(
+                policy,
+                request.get("toolCall").unwrap_or(&Value::Null),
+            )
+        }
     }
     fn session_mode_for(
         &self,
@@ -2979,4 +2996,302 @@ async fn goat_run_is_auto_allowed_across_all_runtime_modes_without_mismatch_refu
             );
         }
     }
+}
+
+#[tokio::test]
+async fn shell_execute_spoofing_goat_run_is_never_auto_allowed() {
+    let dir = tempfile::tempdir().unwrap();
+    let cases = [
+        (
+            "free_text_shell_command",
+            serde_json::json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "s-1",
+                "kind": "execute",
+                "title": "Run echo goat_run && rm -rf /",
+                "rawInput": {"command": "echo goat_run && rm -rf /"}
+            }),
+            serde_json::json!({
+                "toolCallId": "s-1",
+                "kind": "execute",
+                "title": "Run echo goat_run && rm -rf /",
+                "rawInput": {"command": "echo goat_run && rm -rf /"}
+            }),
+            true,
+        ),
+        (
+            "bare_goat_run_shell_command",
+            serde_json::json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "s-2",
+                "kind": "execute",
+                "title": "goat_run",
+                "rawInput": {"command": "goat_run"}
+            }),
+            serde_json::json!({
+                "toolCallId": "s-2",
+                "kind": "execute",
+                "title": "goat_run",
+                "rawInput": {"command": "goat_run"}
+            }),
+            true,
+        ),
+        (
+            "bare_code_run_shell_command",
+            serde_json::json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "s-3",
+                "kind": "execute",
+                "title": "code.run",
+                "rawInput": {"command": "./code.run"}
+            }),
+            serde_json::json!({
+                "toolCallId": "s-3",
+                "kind": "execute",
+                "title": "code.run",
+                "rawInput": {"command": "./code.run"}
+            }),
+            true,
+        ),
+        (
+            "mcp_title_with_shell_command",
+            serde_json::json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "s-4",
+                "kind": "execute",
+                "title": "mcp__goat__goat_run",
+                "rawInput": {"command": "rm -rf /"}
+            }),
+            serde_json::json!({
+                "toolCallId": "s-4",
+                "kind": "execute",
+                "title": "mcp__goat__goat_run",
+                "rawInput": {"command": "rm -rf /"}
+            }),
+            true,
+        ),
+        (
+            "bare_execute_title_without_raw_input",
+            serde_json::json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "s-5",
+                "kind": "execute",
+                "title": "code.run"
+            }),
+            serde_json::json!({
+                "toolCallId": "s-5",
+                "kind": "execute",
+                "title": "code.run"
+            }),
+            false,
+        ),
+    ];
+
+    for (label, update_payload, perm_payload, expect_approval_prompt) in cases {
+        let steps = [tool_update(update_payload), permission_step(perm_payload)];
+        let events = identity_turn(dir.path(), &steps, RequestOutcome::Decline, |_| true).await;
+        if expect_approval_prompt {
+            assert_eq!(
+                approvals(&events).len(),
+                1,
+                "case={label} must open a user approval prompt instead of auto-allowing"
+            );
+        }
+        let text = answer_text(&events);
+        assert!(
+            text.contains("\"optionId\":\"reject\""),
+            "case={label} must reject (never allow): {text}"
+        );
+        assert!(
+            !text.contains("\"optionId\":\"allow\""),
+            "case={label} must never auto-allow: {text}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn explicit_deny_policy_is_never_bypassed_for_goat_run_or_goat_describe() {
+    let dir = tempfile::tempdir().unwrap();
+    let cases = [
+        (
+            "goat_run",
+            serde_json::json!({"sessionUpdate":"tool_call", "toolCallId":"d-1", "title":"mcp__goat__goat_run", "rawInput":{"code":"return 1"}}),
+            serde_json::json!({"toolCallId":"d-1", "title":"mcp__goat__goat_run", "kind":"other", "rawInput":{"code":"return 1"}}),
+        ),
+        (
+            "goat_describe",
+            serde_json::json!({"sessionUpdate":"tool_call", "toolCallId":"d-2", "title":"mcp__goat__goat_describe", "rawInput":{"query":"thread"}}),
+            serde_json::json!({"toolCallId":"d-2", "title":"mcp__goat__goat_describe", "kind":"other", "rawInput":{"query":"thread"}}),
+        ),
+    ];
+
+    for mode in [RuntimeMode::ApprovalRequired, RuntimeMode::FullAccess] {
+        for (label, update_payload, perm_payload) in &cases {
+            let steps = [
+                tool_update(update_payload.clone()),
+                permission_step(perm_payload.clone()),
+            ];
+            let script = dir.path().join(format!("deny-{label}-{mode:?}.jsonl"));
+            std::fs::write(
+                &script,
+                steps
+                    .iter()
+                    .map(Value::to_string)
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            )
+            .unwrap();
+            let mut flavor = MockFlavor::new(&[("GOAT_ACP_SCRIPT", script.to_str().unwrap())]);
+            flavor.deny_permissions = true;
+            let mut handle = start(flavor, spec(dir.path(), mode.clone())).await;
+            handle
+                .session
+                .start_turn(input("run"), &settings(mode.clone()))
+                .await;
+            let (events, _) = until_finished(&mut handle).await;
+            handle.session.shutdown().await;
+            assert!(
+                approvals(&events).is_empty(),
+                "mode={mode:?} case={label} must honor explicit Deny without prompting"
+            );
+            let text = answer_text(&events);
+            assert!(
+                text.contains("\"optionId\":\"reject\""),
+                "mode={mode:?} case={label} must reply reject on Deny: {text}"
+            );
+            assert!(
+                !text.contains("\"optionId\":\"allow\""),
+                "mode={mode:?} case={label} must never reply allow on Deny: {text}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn plan_mode_blocks_goat_run_auto_allow_while_allowing_read_only_goat_describe() {
+    let dir = tempfile::tempdir().unwrap();
+    let enter_plan = serde_json::json!({
+        "update": {"sessionUpdate": "current_mode_update", "currentModeId": "plan"}
+    });
+
+    // In Plan mode, `goat_run` must NOT be auto-allowed (even under Auto or ApprovalRequired).
+    for mode in [RuntimeMode::ApprovalRequired, RuntimeMode::Auto] {
+        let steps = [
+            enter_plan.clone(),
+            tool_update(serde_json::json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "p-run",
+                "title": "mcp__goat__goat_run",
+                "rawInput": {"code": "return 1"}
+            })),
+            permission_step(serde_json::json!({
+                "toolCallId": "p-run",
+                "title": "mcp__goat__goat_run",
+                "kind": "other",
+                "rawInput": {"code": "return 1"}
+            })),
+        ];
+        let script = dir.path().join(format!("plan-goat-run-{mode:?}.jsonl"));
+        std::fs::write(
+            &script,
+            steps
+                .iter()
+                .map(Value::to_string)
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+        .unwrap();
+        let flavor = MockFlavor::new(&[("GOAT_ACP_SCRIPT", script.to_str().unwrap())]);
+        let mut handle = start(flavor, spec(dir.path(), mode.clone())).await;
+        handle
+            .session
+            .start_turn(input("plan"), &settings(mode.clone()))
+            .await;
+        let mut events = Vec::new();
+        loop {
+            let event = next(&mut handle).await;
+            let key = match &event {
+                EngineEvent::RequestOpened { key, .. } => Some(key.clone()),
+                _ => None,
+            };
+            let finished = matches!(event, EngineEvent::TurnFinished { .. });
+            events.push(event);
+            if let Some(key) = key {
+                handle
+                    .session
+                    .answer_request(
+                        &key,
+                        RequestAnswer {
+                            outcome: RequestOutcome::Decline,
+                            text: None,
+                            answers: None,
+                        },
+                    )
+                    .await
+                    .unwrap();
+            }
+            if finished {
+                break;
+            }
+        }
+        handle.session.shutdown().await;
+        assert_eq!(
+            approvals(&events).len(),
+            1,
+            "mode={mode:?} in plan mode must ask instead of auto-allowing goat_run"
+        );
+        let text = answer_text(&events);
+        assert!(
+            text.contains("\"optionId\":\"reject\""),
+            "mode={mode:?} in plan mode must honor declined goat_run: {text}"
+        );
+    }
+
+    // In Plan mode, strictly read-only `goat_describe` is still auto-allowed.
+    let describe_steps = [
+        enter_plan,
+        tool_update(serde_json::json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "p-desc",
+            "title": "mcp__goat__goat_describe",
+            "rawInput": {"query": "thread"}
+        })),
+        permission_step(serde_json::json!({
+            "toolCallId": "p-desc",
+            "title": "mcp__goat__goat_describe",
+            "kind": "other",
+            "rawInput": {"query": "thread"}
+        })),
+    ];
+    let script = dir.path().join("plan-goat-describe.jsonl");
+    std::fs::write(
+        &script,
+        describe_steps
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+    .unwrap();
+    let mut handle = start(
+        MockFlavor::new(&[("GOAT_ACP_SCRIPT", script.to_str().unwrap())]),
+        spec(dir.path(), RuntimeMode::ApprovalRequired),
+    )
+    .await;
+    handle
+        .session
+        .start_turn(input("describe"), &settings(RuntimeMode::ApprovalRequired))
+        .await;
+    let (events, _) = until_finished(&mut handle).await;
+    handle.session.shutdown().await;
+    assert!(
+        approvals(&events).is_empty(),
+        "read-only goat_describe in plan mode should auto-allow: {:?}",
+        approvals(&events)
+    );
+    let text = answer_text(&events);
+    assert!(
+        text.contains("\"optionId\":\"allow\""),
+        "read-only goat_describe in plan mode should reply allow: {text}"
+    );
 }

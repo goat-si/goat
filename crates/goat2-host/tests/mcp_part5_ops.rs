@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use goat2_contracts::{
-    BotFace, ClientFrame, InputId, InputMode, ModelSelection, ProjectId, RuntimeMode, ThreadId,
-    ThreadKind, ThreadStatus,
+    BotFace, ClientFrame, InputId, InputMode, ModelSelection, ProjectId, RequestOutcome,
+    RuntimeMode, ThreadId, ThreadKind, ThreadStatus,
 };
 use goat2_host::api::{McpHost, WsHost};
 use goat2_host::core::{Host, HostOptions};
@@ -265,6 +265,26 @@ async fn goat_describe(url: &str, token: &str, args: Value) -> Value {
     mcp_tool(url, token, "goat_describe", args).await
 }
 
+async fn resolve_approval_request(
+    host: &Host,
+    thread_id: &ThreadId,
+    request_id: &str,
+    outcome: RequestOutcome,
+) {
+    host.command(ClientFrame::ResolveRequest {
+        req_id: format!("resolve-{request_id}"),
+        client_request_id: format!("resolve-{request_id}"),
+        thread_id: thread_id.clone(),
+        request_id: request_id.into(),
+        outcome,
+        text: None,
+        answers: None,
+        option_id: None,
+    })
+    .await
+    .unwrap();
+}
+
 async fn wait_until_idle(host: &Host, tid: &ThreadId) {
     let deadline = Instant::now();
     loop {
@@ -315,6 +335,22 @@ async fn part5_catalog_examples_describe_validate_and_route_to_real_handlers() {
         .find(|e| e["path"] == "project.delete")
         .expect("project.delete entry");
     assert_eq!(delete_entry["capability"], "settings.write");
+    assert_eq!(delete_entry["idempotency"], "domain");
+    assert_eq!(delete_entry["keyRequired"], true);
+    assert_eq!(delete_entry["reconcile"], "project.list");
+    assert!(
+        delete_entry["idempotencyReason"]
+            .as_str()
+            .is_some_and(|r| r.contains("approval"))
+    );
+
+    let promote_entry = catalog
+        .iter()
+        .find(|e| e["path"] == "queue.promote_to_steer")
+        .expect("queue.promote_to_steer entry");
+    assert_ne!(promote_entry["capability"], "none");
+    assert_eq!(promote_entry["capability"], "threads.launch");
+    assert!(promote_entry.get("capabilityReason").is_none());
 
     for entry in &catalog {
         let path = entry["path"].as_str().unwrap();
@@ -324,6 +360,9 @@ async fn part5_catalog_examples_describe_validate_and_route_to_real_handlers() {
             "describe failed for {path}: {described}"
         );
         assert_eq!(described["value"]["entry"]["path"], path);
+        if path == "queue.promote_to_steer" {
+            assert_eq!(described["value"]["entry"]["requiresApproval"], true);
+        }
 
         let example_args = entry["examples"][0]["args"].clone();
         if path == "project.clone" {
@@ -1058,7 +1097,56 @@ async fn project_clone_auth_containment_and_project_delete_force_and_key_release
     assert_eq!(unconfirmed["status"], "error");
     assert_eq!(unconfirmed["error"]["reason"], "invalid_params");
 
-    // Empty project deletes cleanly with default `force: false` (omitted).
+    // Empty project STILL requires single-call human confirmation even in FullAccess!
+    let del_empty_pending = goat_call(
+        &env.mcp_url,
+        &bot_token,
+        "project.delete",
+        json!({
+            "projectId": project_2_id,
+            "confirm": true,
+            "clientRequestId": "del-empty-ok"
+        }),
+    )
+    .await;
+    assert_eq!(
+        del_empty_pending["status"], "needs_human",
+        "{del_empty_pending}"
+    );
+    assert_eq!(del_empty_pending["handoff"]["kind"], "approval");
+    assert_eq!(del_empty_pending["handoff"]["state"], "pending");
+    assert_eq!(del_empty_pending["handoff"]["targetPath"], "project.delete");
+    let empty_handoff_id = del_empty_pending["handoff"]["handoffId"]
+        .as_str()
+        .expect("handoffId")
+        .to_owned();
+
+    // Polling before approval returns the same pending handoff without deleting the project.
+    let del_empty_pending_again = goat_call(
+        &env.mcp_url,
+        &bot_token,
+        "project.delete",
+        json!({
+            "projectId": project_2_id,
+            "confirm": true,
+            "clientRequestId": "del-empty-ok"
+        }),
+    )
+    .await;
+    assert_eq!(del_empty_pending_again["status"], "needs_human");
+    assert_eq!(
+        del_empty_pending_again["handoff"]["handoffId"],
+        empty_handoff_id
+    );
+
+    // Person approves that exact single call -> retry with the same clientRequestId succeeds!
+    resolve_approval_request(
+        &env.host,
+        &bot_tid,
+        &empty_handoff_id,
+        RequestOutcome::Accept,
+    )
+    .await;
     let del_empty = goat_call(
         &env.mcp_url,
         &bot_token,
@@ -1145,7 +1233,35 @@ async fn project_clone_auth_containment_and_project_delete_force_and_key_release
     assert_eq!(non_empty["error"]["details"]["threadCount"], 1);
 
     // Retry AGAIN with the SAME `clientRequestId: "reusable-del-key"` and `force: true`:
-    // MUST succeed (proving `project_not_empty` ALSO did NOT burn the key)!
+    // MUST request fresh single-call human confirmation (proving `project_not_empty` did NOT burn
+    // the key AND the earlier `del-empty-ok` approval did NOT carry over!).
+    let pending_force = goat_call(
+        &env.mcp_url,
+        &bot_token,
+        "project.delete",
+        json!({
+            "projectId": project_1_id,
+            "confirm": true,
+            "force": true,
+            "clientRequestId": "reusable-del-key"
+        }),
+    )
+    .await;
+    assert_eq!(pending_force["status"], "needs_human", "{pending_force}");
+    let force_handoff_id = pending_force["handoff"]["handoffId"]
+        .as_str()
+        .expect("force handoffId")
+        .to_owned();
+    assert_ne!(force_handoff_id, empty_handoff_id);
+
+    // Person approves this exact single call -> retry executes and succeeds!
+    resolve_approval_request(
+        &env.host,
+        &bot_tid,
+        &force_handoff_id,
+        RequestOutcome::Accept,
+    )
+    .await;
     let deleted = goat_call(
         &env.mcp_url,
         &bot_token,
@@ -1510,6 +1626,429 @@ async fn queue_promote_to_steer_promotes_pending_input_and_rejects_unknown_id() 
         _ => false,
     });
     assert!(steered, "FakeEngine should have received Steer call");
+
+    env.shutdown().await;
+}
+
+#[tokio::test]
+async fn project_delete_requires_single_call_human_confirmation_refuses_bot_threads_and_replays_across_restart()
+ {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let data = base.join("data");
+    let proj_dir_decline = base.join("proj-decline");
+    let proj_dir_bot = base.join("proj-bot");
+    let proj_dir_restart = base.join("proj-restart");
+    let proj_dir_second = base.join("proj-second");
+    for d in [
+        &proj_dir_decline,
+        &proj_dir_bot,
+        &proj_dir_restart,
+        &proj_dir_second,
+    ] {
+        init_repo(d);
+    }
+
+    let env = TestEnv::start(&data, false).await;
+    let bot_tid = start_thread_with_kind(
+        &env.host,
+        "del-auth-bot",
+        &base,
+        ThreadKind::Bot,
+        RuntimeMode::FullAccess,
+        None,
+        None,
+    )
+    .await;
+    let bot_token = live_token(&env.host, &env.fake, &bot_tid).await;
+
+    let create_proj = |title: &str, root: &Path, key: &str| {
+        let url = env.mcp_url.clone();
+        let tok = bot_token.clone();
+        let title = title.to_owned();
+        let root = root.display().to_string();
+        let key = key.to_owned();
+        async move {
+            let res = goat_call(
+                &url,
+                &tok,
+                "project.create",
+                json!({
+                    "title": title,
+                    "workspaceRoot": root,
+                    "clientRequestId": key
+                }),
+            )
+            .await;
+            assert_eq!(res["status"], "ok", "{res}");
+            res["value"]["id"].as_str().unwrap().to_owned()
+        }
+    };
+
+    let proj_decline = create_proj("Decline Me", &proj_dir_decline, "mk-decline").await;
+    let proj_bot = create_proj("Has Bot Thread", &proj_dir_bot, "mk-bot").await;
+    let proj_restart = create_proj("Restart Replay", &proj_dir_restart, "mk-restart").await;
+    let proj_second = create_proj("Second Call", &proj_dir_second, "mk-second").await;
+
+    // 1. Human decline refuses project.delete even in FullAccess and leaves project intact.
+    let pending_decline = goat_call(
+        &env.mcp_url,
+        &bot_token,
+        "project.delete",
+        json!({
+            "projectId": proj_decline,
+            "confirm": true,
+            "clientRequestId": "del-decline-1"
+        }),
+    )
+    .await;
+    assert_eq!(
+        pending_decline["status"], "needs_human",
+        "{pending_decline}"
+    );
+    let decline_handoff_id = pending_decline["handoff"]["handoffId"]
+        .as_str()
+        .expect("decline handoffId")
+        .to_owned();
+    resolve_approval_request(
+        &env.host,
+        &bot_tid,
+        &decline_handoff_id,
+        RequestOutcome::Decline,
+    )
+    .await;
+
+    let declined = goat_call(
+        &env.mcp_url,
+        &bot_token,
+        "project.delete",
+        json!({
+            "projectId": proj_decline,
+            "confirm": true,
+            "clientRequestId": "del-decline-1"
+        }),
+    )
+    .await;
+    assert_eq!(declined["status"], "error", "{declined}");
+    assert_eq!(declined["error"]["code"], "permission_denied");
+    assert_eq!(declined["error"]["reason"], "capability_denied");
+
+    let list_check = goat_call(&env.mcp_url, &bot_token, "project.list", json!({})).await;
+    assert!(
+        list_check["value"]["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["id"] == proj_decline),
+        "declined project must remain live"
+    );
+
+    // 2. Project with an idle ThreadKind::Bot thread (and an idle User thread) MUST refuse even
+    //    when force: true, leaving the project and all its threads intact.
+    let proj_bot_thread = start_thread_with_kind(
+        &env.host,
+        "idle-bot-in-proj",
+        &proj_dir_bot,
+        ThreadKind::Bot,
+        RuntimeMode::FullAccess,
+        Some(ProjectId::new(&proj_bot)),
+        None,
+    )
+    .await;
+    let _ = live_token(&env.host, &env.fake, &proj_bot_thread).await;
+    assert!(env.fake.finish_turn(&proj_bot_thread, "bot idle"));
+    wait_until_idle(&env.host, &proj_bot_thread).await;
+
+    let proj_user_thread = start_thread(
+        &env.host,
+        "idle-user-in-bot-proj",
+        &proj_dir_bot,
+        RuntimeMode::FullAccess,
+        Some(ProjectId::new(&proj_bot)),
+    )
+    .await;
+    let _ = live_token(&env.host, &env.fake, &proj_user_thread).await;
+    assert!(env.fake.finish_turn(&proj_user_thread, "user idle"));
+    wait_until_idle(&env.host, &proj_user_thread).await;
+
+    let bot_refused = goat_call(
+        &env.mcp_url,
+        &bot_token,
+        "project.delete",
+        json!({
+            "projectId": proj_bot,
+            "confirm": true,
+            "force": true,
+            "clientRequestId": "del-bot-proj-1"
+        }),
+    )
+    .await;
+    assert_eq!(bot_refused["status"], "error", "{bot_refused}");
+    assert_eq!(bot_refused["error"]["code"], "failed_precondition");
+    assert_eq!(bot_refused["error"]["reason"], "project_has_bot_threads");
+    assert!(
+        bot_refused["error"]["details"]["botThreadIds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|id| id == proj_bot_thread.as_str()),
+        "details must list blocking bot thread id: {bot_refused}"
+    );
+    assert!(
+        env.host.store().card(&proj_bot_thread).is_some(),
+        "bot thread must remain intact after refused project.delete"
+    );
+    assert!(
+        env.host.store().card(&proj_user_thread).is_some(),
+        "sibling user thread must remain intact after refused project.delete"
+    );
+
+    // 3. Approve & delete `proj_restart` (with 1 idle non-bot thread), verify a second distinct
+    //    call (`proj_second`) in the SAME run still requires fresh confirmation.
+    let restart_user_tid = start_thread(
+        &env.host,
+        "idle-user-restart",
+        &proj_dir_restart,
+        RuntimeMode::FullAccess,
+        Some(ProjectId::new(&proj_restart)),
+    )
+    .await;
+    let _ = live_token(&env.host, &env.fake, &restart_user_tid).await;
+    assert!(env.fake.finish_turn(&restart_user_tid, "done"));
+    wait_until_idle(&env.host, &restart_user_tid).await;
+
+    let restart_del_args = json!({
+        "projectId": proj_restart,
+        "confirm": true,
+        "force": true,
+        "clientRequestId": "del-restart-key"
+    });
+    let pending_restart = goat_call(
+        &env.mcp_url,
+        &bot_token,
+        "project.delete",
+        restart_del_args.clone(),
+    )
+    .await;
+    assert_eq!(
+        pending_restart["status"], "needs_human",
+        "{pending_restart}"
+    );
+    let restart_handoff_id = pending_restart["handoff"]["handoffId"]
+        .as_str()
+        .expect("restart handoffId")
+        .to_owned();
+    resolve_approval_request(
+        &env.host,
+        &bot_tid,
+        &restart_handoff_id,
+        RequestOutcome::Accept,
+    )
+    .await;
+
+    let deleted_before_restart = goat_call(
+        &env.mcp_url,
+        &bot_token,
+        "project.delete",
+        restart_del_args.clone(),
+    )
+    .await;
+    assert_eq!(
+        deleted_before_restart["status"], "ok",
+        "{deleted_before_restart}"
+    );
+    assert_eq!(deleted_before_restart["value"]["deleted"], true);
+    assert_eq!(deleted_before_restart["value"]["deletedThreadCount"], 1);
+
+    // Second distinct call in the SAME run MUST require fresh confirmation.
+    let pending_second = goat_call(
+        &env.mcp_url,
+        &bot_token,
+        "project.delete",
+        json!({
+            "projectId": proj_second,
+            "confirm": true,
+            "clientRequestId": "del-second-key"
+        }),
+    )
+    .await;
+    assert_eq!(pending_second["status"], "needs_human", "{pending_second}");
+    assert_ne!(pending_second["handoff"]["handoffId"], restart_handoff_id);
+
+    // Finish bot's turn cleanly, shut down host, and restart on the SAME `data` directory.
+    assert!(env.fake.finish_turn(&bot_tid, "before restart"));
+    wait_until_idle(&env.host, &bot_tid).await;
+    env.shutdown().await;
+
+    let env2 = TestEnv::start(&data, false).await;
+    env2.host
+        .command(ClientFrame::SendInput {
+            req_id: "bot-after-restart".into(),
+            client_request_id: "bot-after-restart-key".into(),
+            thread_id: bot_tid.clone(),
+            text: "replay delete after restart".into(),
+            mode: InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+        })
+        .await
+        .unwrap();
+    let bot_token_after = live_token(&env2.host, &env2.fake, &bot_tid).await;
+
+    // 4. Cross-restart replay with identical clientRequestId + payload MUST return the exact
+    //    completed OK response without re-prompting or failing `project_not_found`!
+    let replayed_after_restart = goat_call(
+        &env2.mcp_url,
+        &bot_token_after,
+        "project.delete",
+        restart_del_args,
+    )
+    .await;
+    assert_eq!(
+        replayed_after_restart, deleted_before_restart,
+        "cross-restart replay must match original delete outcome"
+    );
+
+    // Mismatched payload with the same clientRequestId after restart MUST fail with Conflict!
+    let mismatch_after_restart = goat_call(
+        &env2.mcp_url,
+        &bot_token_after,
+        "project.delete",
+        json!({
+            "projectId": proj_restart,
+            "confirm": true,
+            "force": false,
+            "clientRequestId": "del-restart-key"
+        }),
+    )
+    .await;
+    assert_eq!(
+        mismatch_after_restart["status"], "error",
+        "{mismatch_after_restart}"
+    );
+    assert_eq!(mismatch_after_restart["error"]["code"], "conflict");
+    assert_eq!(
+        mismatch_after_restart["error"]["reason"],
+        "idempotency_mismatch"
+    );
+
+    env2.shutdown().await;
+}
+
+#[tokio::test]
+async fn queue_promote_to_steer_gates_approval_required_and_preserves_key_and_allows_auto() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let data = base.join("data");
+    let repo = base.join("repo");
+    init_repo(&repo);
+
+    let env = TestEnv::start(&data, false).await;
+
+    // 1. Thread in `RuntimeMode::ApprovalRequired` MUST be gated (cannot silently steer!).
+    let approval_tid = start_thread(
+        &env.host,
+        "steer-approval-required",
+        &repo,
+        RuntimeMode::ApprovalRequired,
+        None,
+    )
+    .await;
+    let approval_token = live_token(&env.host, &env.fake, &approval_tid).await;
+
+    let queued_reply = env
+        .host
+        .command(ClientFrame::SendInput {
+            req_id: "q-approval-1".into(),
+            client_request_id: "queue-approval-followup-1".into(),
+            thread_id: approval_tid.clone(),
+            text: "Must not steer silently under ApprovalRequired".into(),
+            mode: InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+        })
+        .await
+        .unwrap();
+    let queued_id: InputId = queued_reply.input_id.expect("queued inputId");
+
+    let denied = goat_call(
+        &env.mcp_url,
+        &approval_token,
+        "queue.promote_to_steer",
+        json!({
+            "queuedRunId": queued_id,
+            "clientRequestId": "promote-gated-key"
+        }),
+    )
+    .await;
+    assert_eq!(denied["status"], "error", "{denied}");
+    assert_eq!(denied["error"]["code"], "permission_denied");
+    assert_eq!(denied["error"]["reason"], "not_allowed");
+
+    // Retrying with the same key and different args still returns `not_allowed` (key not burned).
+    let denied_again = goat_call(
+        &env.mcp_url,
+        &approval_token,
+        "queue.promote_to_steer",
+        json!({
+            "queuedRunId": "inp_other",
+            "clientRequestId": "promote-gated-key"
+        }),
+    )
+    .await;
+    assert_eq!(denied_again["status"], "error", "{denied_again}");
+    assert_eq!(denied_again["error"]["reason"], "not_allowed");
+
+    // Verify no Steer was sent and the queued input is still pending.
+    assert!(
+        !env.fake.calls().into_iter().any(|c| matches!(
+            c,
+            FakeCall::Steer { thread_id, .. } if thread_id == approval_tid
+        )),
+        "ApprovalRequired thread must never silently execute Steer"
+    );
+    let listed = goat_call(&env.mcp_url, &approval_token, "queue.list", json!({})).await;
+    assert!(
+        listed["value"]["queuedRuns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|q| q["inputId"] == queued_id.as_str()),
+        "queued input must stay pending after refused promote_to_steer: {listed}"
+    );
+
+    // 2. Thread in `RuntimeMode::Auto` is permitted to promote its pending queued input.
+    let auto_tid = start_thread(&env.host, "steer-auto", &repo, RuntimeMode::Auto, None).await;
+    let auto_token = live_token(&env.host, &env.fake, &auto_tid).await;
+
+    let auto_queued = env
+        .host
+        .command(ClientFrame::SendInput {
+            req_id: "q-auto-1".into(),
+            client_request_id: "queue-auto-followup-1".into(),
+            thread_id: auto_tid.clone(),
+            text: "Steer in Auto mode".into(),
+            mode: InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+        })
+        .await
+        .unwrap();
+    let auto_queued_id: InputId = auto_queued.input_id.expect("auto queued inputId");
+
+    let promoted = goat_call(
+        &env.mcp_url,
+        &auto_token,
+        "queue.promote_to_steer",
+        json!({
+            "queuedRunId": auto_queued_id,
+            "clientRequestId": "promote-auto-ok"
+        }),
+    )
+    .await;
+    assert_eq!(promoted["status"], "ok", "{promoted}");
+    assert_eq!(promoted["value"]["promoted"], true);
+    assert_eq!(promoted["value"]["mode"], "steer");
 
     env.shutdown().await;
 }

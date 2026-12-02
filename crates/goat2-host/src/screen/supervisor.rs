@@ -779,6 +779,140 @@ mod tests {
         );
         assert!(invalid.possibly_landed_call_ids.is_empty());
     }
+
+    #[tokio::test]
+    async fn screen_cursor_multi_run_collision_returns_honest_enabled_and_restores_on_finish() {
+        use crate::cursor::{ScreenCursorPhases, ScreenTargetKind, ScreenTargetRef};
+        use crate::screen::app_port::fake::FakeApp;
+        use goat2_contracts::{AgentCursorPoint, ThreadId};
+
+        let app = Arc::new(FakeApp::new());
+        let phases = ScreenCursorPhases::new(|_| {});
+        let s = Supervisor::with_app_engine(path(), Some(app.clone()))
+            .with_cursor_phases(Some(phases.clone()));
+
+        let run_cell = |thread: &str, run_id: &str, id: &str, code: &str| {
+            let s = &s;
+            let thread = thread.to_owned();
+            let run_id = run_id.to_owned();
+            let id = id.to_owned();
+            let code = code.to_owned();
+            async move {
+                let mut req = request(&id, &code, false);
+                req.run_id = &run_id;
+                s.run(s.admit(&thread).unwrap(), req).await.unwrap()
+            }
+        };
+
+        let target_a = ScreenTargetRef {
+            thread_id: ThreadId::new("t-a"),
+            id: "win-a".into(),
+            kind: ScreenTargetKind::App,
+            environment_id: "t-a".into(),
+            run_id: "run-a".into(),
+            turn_id: "turn".into(),
+            generation: 1,
+        };
+        let target_b = ScreenTargetRef {
+            thread_id: ThreadId::new("t-b"),
+            id: "win-b".into(),
+            kind: ScreenTargetKind::App,
+            environment_id: "t-b".into(),
+            run_id: "run-b".into(),
+            turn_id: "turn".into(),
+            generation: 1,
+        };
+        let _ga = phases.track(&target_a, "a-1".into());
+        let _gb = phases.track(&target_b, "b-1".into());
+        phases.pointed(&target_a, AgentCursorPoint { fx: 0.25, fy: 0.25 }, true);
+        phases.pointed(&target_b, AgentCursorPoint { fx: 0.75, fy: 0.75 }, true);
+
+        // Run A disables the shared native cursor overlay.
+        let a_off = run_cell(
+            "t-a",
+            "run-a",
+            "a1",
+            "return await screen.cursor.setEnabled(false)",
+        )
+        .await;
+        assert_eq!(
+            a_off.frame["value"],
+            json!({"enabled": false, "visible": false}),
+            "{}",
+            a_off.frame
+        );
+        assert!(!phases.native_overlay_enabled());
+        assert!(!app.agent_cursor_enabled());
+
+        // Run B requests setEnabled(true) and checks state(): overlay MUST remain disabled while
+        // Run A suppresses it, and Run B MUST receive honest { enabled: false, visible: false }.
+        let b_blocked = run_cell(
+            "t-b",
+            "run-b",
+            "b1",
+            "const setRes = await screen.cursor.setEnabled(true); const stateRes = await screen.cursor.state(); return { setRes, stateRes }",
+        )
+        .await;
+        assert_eq!(
+            b_blocked.frame["value"],
+            json!({
+                "setRes": {"enabled": false, "visible": false},
+                "stateRes": {"enabled": false, "visible": false},
+            }),
+            "{}",
+            b_blocked.frame
+        );
+        assert!(!phases.native_overlay_enabled());
+        assert!(
+            !app.agent_cursor_enabled(),
+            "Run B must not overwrite Run A's native overlay disable"
+        );
+
+        // Once Run A finishes, the shared overlay restores cleanly and Run B sees enabled=true.
+        phases.finish_run("run-a");
+        assert!(phases.native_overlay_enabled());
+        let restored = s
+            .set_agent_cursor_enabled(phases.native_overlay_enabled())
+            .await;
+        assert!(restored);
+        assert!(app.agent_cursor_enabled());
+
+        let b_restored = run_cell(
+            "t-b",
+            "run-b",
+            "b2",
+            "const stateRes = await screen.cursor.state(); const setRes = await screen.cursor.setEnabled(true); return { stateRes, setRes }",
+        )
+        .await;
+        assert_eq!(
+            b_restored.frame["value"],
+            json!({
+                "stateRes": {"enabled": true, "visible": true},
+                "setRes": {"enabled": true, "visible": true},
+            }),
+            "{}",
+            b_restored.frame
+        );
+
+        // Host ceiling showAgentCursor=false keeps enabled=false even when no run disables it.
+        app.set_host_cursor_allowed(false);
+        let b_ceiling = run_cell(
+            "t-b",
+            "run-b",
+            "b3",
+            "const setRes = await screen.cursor.setEnabled(true); const stateRes = await screen.cursor.state(); return { setRes, stateRes }",
+        )
+        .await;
+        assert_eq!(
+            b_ceiling.frame["value"],
+            json!({
+                "setRes": {"enabled": false, "visible": false},
+                "stateRes": {"enabled": false, "visible": false},
+            }),
+            "{}",
+            b_ceiling.frame
+        );
+    }
 }
 
 pub struct CellResult {

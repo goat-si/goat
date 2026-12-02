@@ -17516,6 +17516,10 @@
           "description": "True while a desktop adapter is attached to this host's screen relay, so screen cells\ncan drive its tabs (P3-S). Meaningful only together with `screenRelay`: the host sends\nit only when both hold, and a client ignores it without `screenRelay`. Omitted when\nfalse (no desktop attached, or the relay off), as a host before this field sends; tab\ncalls then answer browser_unavailable with a next step.",
           "type": "boolean"
         },
+        "secrets": {
+          "description": "True when this host serves metadata-only managed secrets WS commands (`list_secrets`,\n`create_secret`, `rotate_secret`, `revoke_secret`). Omitted when false.",
+          "type": "boolean"
+        },
         "subId": {
           "type": "string"
         },

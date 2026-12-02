@@ -793,6 +793,9 @@ impl ApprovalDesk for HostDesk {
             .and_then(|host| host.store().card(thread))
             .is_some_and(|card| {
                 card.engine.runtime_mode == goat2_contracts::RuntimeMode::FullAccess
+                    && card.kind == ThreadKind::User
+                    && card.parent.is_none()
+                    && card.bot_id.is_none()
             })
     }
 
@@ -2434,5 +2437,178 @@ mod tests {
             .await
             .expect_err("emergency stopped");
         assert_eq!(stopped_err.code(), "computer_use_emergency_stopped");
+    }
+
+    #[tokio::test]
+    async fn full_access_desk_denies_bot_or_child_threads_and_honors_same_run_decline() {
+        use crate::api::WsHost;
+        use crate::core::HostOptions;
+        use crate::cua::engine::CuaAppEngine;
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::screen::app_port::{AppCallCtx, AppEngine, AppLimits, AppMethod};
+        use crate::stall::StallRecorder;
+        use crate::store::LaneAStore;
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let desk = Arc::new(HostDesk::default());
+        let mut opts = HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into());
+        opts.cua_desk = Some(desk.clone());
+        let host = Host::open(
+            opts,
+            Arc::new(store),
+            Arc::new(FakeEngine::new(FakeScript {
+                auto_finish: false,
+                ..FakeScript::default()
+            })),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.start(&[]).await.unwrap();
+        let cmd = |v: serde_json::Value| serde_json::from_value(v).unwrap();
+
+        // Top-level FullAccess user thread.
+        let user_thread = host
+            .command(cmd(serde_json::json!({
+                "type": "start_thread",
+                "reqId": "s-user",
+                "clientRequestId": "start-user-fa",
+                "kind": "user",
+                "title": "user-fa",
+                "runtimeMode": "full-access",
+                "modelSelection": {"instanceId": "codex", "model": "m"}
+            })))
+            .await
+            .unwrap()
+            .thread_id
+            .unwrap();
+        host.command(cmd(serde_json::json!({
+            "type": "send_input",
+            "reqId": "in-user",
+            "clientRequestId": "send-user-fa",
+            "threadId": user_thread,
+            "text": "open textedit",
+            "mode": "followup"
+        })))
+        .await
+        .unwrap();
+        let user_run = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let lines = host.store().read_after(&user_thread, 0).unwrap();
+                if let Some(run) = lines.iter().find_map(|l| match &l.event {
+                    LogEvent::RunStarted(s) => Some(s.run_id.clone()),
+                    _ => None,
+                }) && host
+                    .runtime_of(&user_thread)
+                    .and_then(|rt| rt.active_run)
+                    .is_some()
+                {
+                    return run;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("user run started");
+
+        // Child/worker thread in FullAccess must NOT qualify for HostDesk::full_access().
+        let worker_thread = host
+            .command(cmd(serde_json::json!({
+                "type": "start_thread",
+                "reqId": "s-worker",
+                "clientRequestId": "start-worker-fa",
+                "kind": "worker",
+                "parent": user_thread,
+                "title": "worker-fa",
+                "runtimeMode": "full-access",
+                "modelSelection": {"instanceId": "codex", "model": "m"}
+            })))
+            .await
+            .unwrap()
+            .thread_id
+            .unwrap();
+        host.command(cmd(serde_json::json!({
+            "type": "send_input",
+            "reqId": "in-worker",
+            "clientRequestId": "send-worker-fa",
+            "threadId": worker_thread,
+            "text": "do background task",
+            "mode": "followup"
+        })))
+        .await
+        .unwrap();
+        let worker_run = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let lines = host.store().read_after(&worker_thread, 0).unwrap();
+                if let Some(run) = lines.iter().find_map(|l| match &l.event {
+                    LogEvent::RunStarted(s) => Some(s.run_id.clone()),
+                    _ => None,
+                }) && host
+                    .runtime_of(&worker_thread)
+                    .and_then(|rt| rt.active_run)
+                    .is_some()
+                {
+                    return run;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("worker run started");
+
+        assert!(desk.full_access(&user_thread).await);
+        assert!(!desk.full_access(&worker_thread).await);
+
+        let engine = CuaAppEngine::new(None, None, desk.clone());
+        let mk_ctx = |thread: &ThreadId, run: &RunId| AppCallCtx {
+            thread: thread.clone(),
+            run_id: run.clone(),
+            turn_id: "turn-1".into(),
+            cell_id: "cell-1".into(),
+            call_id: 1,
+            binding: None,
+            target_ref: None,
+            limits: AppLimits::default(),
+            deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
+        };
+
+        // Worker thread in FullAccess must ask for human approval, never silently auto-admit.
+        let worker_err = engine
+            .call(
+                mk_ctx(&worker_thread, &worker_run),
+                AppMethod::LaunchApp,
+                serde_json::json!({"bundle_id": "com.apple.TextEdit"}),
+            )
+            .await
+            .expect_err("worker must require approval");
+        assert_eq!(worker_err.code(), "app_needs_approval");
+
+        // Record an explicit same-run Decline on the FullAccess user thread -> engine must return
+        // app_denied instead of auto-admitting.
+        desk.ask(&user_thread, &user_run, "com.apple.TextEdit")
+            .await
+            .unwrap();
+        let req_id = request_id(&user_thread, &user_run, "com.apple.TextEdit");
+        host.command(cmd(serde_json::json!({
+            "type": "resolve_request",
+            "reqId": "res-deny-fa",
+            "clientRequestId": "res-deny-fa-key",
+            "threadId": user_thread,
+            "requestId": req_id,
+            "outcome": "decline"
+        })))
+        .await
+        .unwrap();
+
+        let denied_err = engine
+            .call(
+                mk_ctx(&user_thread, &user_run),
+                AppMethod::LaunchApp,
+                serde_json::json!({"bundle_id": "com.apple.TextEdit"}),
+            )
+            .await
+            .expect_err("same-run decline must beat FullAccess");
+        assert_eq!(denied_err.code(), "app_denied");
     }
 }

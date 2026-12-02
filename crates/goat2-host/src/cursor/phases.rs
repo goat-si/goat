@@ -447,6 +447,9 @@ impl PhaseState {
         }
         // Tell the native overlay at once, with each live target's current snapshot (no new
         // sequence, nothing for the surfaces): it hides or draws again where the cursor is.
+        // Carry the effective shared native overlay state (`enabled && disabled_runs.is_empty()`)
+        // so another active run's disable is never overridden by an overlay-only listener.
+        let effective_overlay_enabled = enabled && self.disabled_runs.is_empty();
         self.targets
             .values()
             .filter(|s| s.owner.run_id == run_id && !s.ended)
@@ -470,7 +473,7 @@ impl PhaseState {
                         needs_you: None,
                     },
                     hide_reason: None,
-                    overlay_enabled: enabled,
+                    overlay_enabled: effective_overlay_enabled,
                     overlay_only: true,
                 })
             })
@@ -1398,5 +1401,49 @@ mod tests {
         assert_eq!(final_state.phase, AgentCursorPhase::Thinking);
         assert!(yielded.snapshot.identity.generation > hidden.snapshot.identity.generation);
         assert!(final_state.identity.generation > yielded.snapshot.identity.generation);
+    }
+
+    #[test]
+    fn multi_run_overlay_disable_holds_until_disabling_run_finishes() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink = events.clone();
+        let p = ScreenCursorPhases::new(move |e| sink.lock().unwrap().push(e));
+        let run_a = ScreenTargetRef {
+            run_id: "run-a".into(),
+            ..target("win-a", 1)
+        };
+        let run_b = ScreenTargetRef {
+            run_id: "run-b".into(),
+            ..target("win-b", 1)
+        };
+        let _ga = p.track(&run_a, 1.into());
+        let _gb = p.track(&run_b, 2.into());
+        p.pointed(&run_a, AgentCursorPoint { fx: 0.2, fy: 0.2 }, false);
+        p.pointed(&run_b, AgentCursorPoint { fx: 0.8, fy: 0.8 }, false);
+
+        assert!(p.native_overlay_enabled());
+        p.set_enabled("run-a", false);
+        assert!(!p.native_overlay_enabled());
+
+        // Run B toggling off then on while Run A still suppresses the overlay must never emit
+        // an overlay_only event claiming overlay_enabled=true.
+        p.set_enabled("run-b", false);
+        p.set_enabled("run-b", true);
+        assert!(!p.native_overlay_enabled());
+        let overlay_only_events: Vec<bool> = events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| e.overlay_only)
+            .map(|e| e.overlay_enabled)
+            .collect();
+        assert!(
+            overlay_only_events.iter().all(|enabled| !*enabled),
+            "no overlay_only event may advertise overlay_enabled=true while run-a is disabled: {overlay_only_events:?}"
+        );
+
+        // Once Run A finishes, native_overlay_enabled restores to true cleanly.
+        p.finish_run("run-a");
+        assert!(p.native_overlay_enabled());
     }
 }

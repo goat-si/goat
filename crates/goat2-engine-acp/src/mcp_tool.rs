@@ -281,12 +281,29 @@ pub fn mcp_call(state: &ToolState) -> Option<McpCall> {
     mcp_call_with_commands(state, &[])
 }
 
+fn strip_ascii_prefix<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    text.get(..prefix.len())
+        .filter(|head| head.eq_ignore_ascii_case(prefix))
+        .map(|_| &text[prefix.len()..])
+}
+
 /// Like [mcp_call], also checking embedded client terminal command lines for `acp-mcp-call`
 /// fallback invocations (v1 `extractMcpToolCallIdentity` with `embeddedTerminalCommands`).
 pub fn mcp_call_with_commands(state: &ToolState, embedded_commands: &[&str]) -> Option<McpCall> {
     let raw_input = state.raw_input.as_ref().filter(|v| v.is_object());
     let meta = state.meta.as_ref().filter(|v| v.is_object());
     let input = |key: &str| trimmed(raw_input.and_then(|i| i.get(key)));
+    let has_shell_command = !embedded_commands.is_empty()
+        || crate::items::tool_command(state).is_some()
+        || raw_input.is_some_and(|i| {
+            ["CommandLine", "command_line", "commandLine"]
+                .iter()
+                .any(|key| i.get(*key).is_some_and(|v| !v.is_null()))
+        });
+    let is_non_mcp_kind = matches!(
+        state.kind.as_deref(),
+        Some("execute" | "edit" | "delete" | "read" | "search" | "fetch" | "move" | "think")
+    );
     // v1 adapter.ts:2758: the identity's own arguments, else rawInput.arguments, else rawInput.
     let fallback_arguments = || {
         raw_input
@@ -323,10 +340,13 @@ pub fn mcp_call_with_commands(state: &ToolState, embedded_commands: &[&str]) -> 
     };
     if meta.and_then(|m| m.get("is_mcp_tool_call")) == Some(&Value::Bool(true))
         && let (Some(server), Some(tool)) = (input("server"), input("tool"))
+        && !(server.eq_ignore_ascii_case(SERVER_NAME) && has_shell_command)
     {
         return Some(call(server, tool, fallback_arguments()));
     }
-    if let (Some(server), Some(tool)) = (input("ServerName"), input("ToolName")) {
+    if let (Some(server), Some(tool)) = (input("ServerName"), input("ToolName"))
+        && !(server.eq_ignore_ascii_case(SERVER_NAME) && has_shell_command)
+    {
         let arguments = raw_input
             .and_then(|i| i.get("Arguments"))
             .filter(|a| a.is_object())
@@ -340,10 +360,10 @@ pub fn mcp_call_with_commands(state: &ToolState, embedded_commands: &[&str]) -> 
             .and_then(|c| c.get("toolName")),
     ]
     .into_iter()
-    .filter_map(|name| name.and_then(Value::as_str))
-    .chain(state.title.as_deref())
-    .chain(state.name.as_deref());
-    for name in names {
+    .filter_map(|name| name.and_then(Value::as_str).map(|s| (s, false)))
+    .chain(state.title.as_deref().map(|s| (s, true)))
+    .chain(state.name.as_deref().map(|s| (s, false)));
+    for (name, is_title) in names {
         let name = name.trim();
         let qualified = QUALIFIED.captures(name);
         if let Some(q) = &qualified
@@ -351,19 +371,54 @@ pub fn mcp_call_with_commands(state: &ToolState, embedded_commands: &[&str]) -> 
         {
             return Some(call(&q[1], &q[2], fallback_arguments()));
         }
+        // Shell/command payloads are never direct GOAT MCP calls by title/name; only the strict
+        // single-invocation `acp-mcp-call` fallback parser below may classify them.
+        if has_shell_command {
+            continue;
+        }
         // GOAT's server key and its tools' prefix are both "goat": try every convention and keep
-        // the first that names a known tool (v1 :119-133).
+        // the first that names a known tool (v1 :119-133). Unwrap Antigravity's single-token
+        // `Run <name>?` / `Running <name>` / `Ran <name>` wrapper first so qualified MCP calls
+        // like `"Run mcp_goat_goat_screen_run?"` with `kind: "execute"` still match below while
+        // bare titles (`"Run goat_run"`, `"goat_run"`, `"code.run"`) stay rejected on non-MCP kinds.
         let name = ANTIGRAVITY_TITLE
             .captures(name)
             .and_then(|c| c.name("name"))
             .map_or(name, |m| m.as_str());
+        // On non-MCP tool kinds (`execute`, `edit`, `read`, etc.), never match bare titles like
+        // `"goat_run"`, `"code.run"`, `"goat_describe"`, `"Run goat_run"`, or `"goat goat_run"`
+        // as GOAT MCP tools. Only explicit MCP-qualified title prefixes are accepted.
+        if is_title && is_non_mcp_kind {
+            let (had_default_api, stripped) = match strip_ascii_prefix(name, "default_api:") {
+                Some(rest) => (true, rest),
+                None => (false, name),
+            };
+            if let Some(tool) = strip_ascii_prefix(stripped, "mcp__goat__")
+                .or_else(|| strip_ascii_prefix(stripped, "mcp_goat_"))
+            {
+                if tool.eq_ignore_ascii_case("code.run") {
+                    return Some(call(SERVER_NAME, "goat_run", fallback_arguments()));
+                }
+                if is_goat_mcp_tool(tool) {
+                    return Some(call(SERVER_NAME, tool, titled_arguments(tool)));
+                }
+            } else if had_default_api {
+                if stripped.eq_ignore_ascii_case("code.run") {
+                    return Some(call(SERVER_NAME, "goat_run", fallback_arguments()));
+                }
+                if is_goat_mcp_tool(stripped) {
+                    return Some(call(SERVER_NAME, stripped, titled_arguments(stripped)));
+                }
+            }
+            continue;
+        }
         // Gemini / Antigravity function declarations may carry a `default_api:` namespace prefix
         // (e.g. `default_api:goat_run` or `default_api:mcp_goat_goat_run`).
-        let name = name
-            .get(..12)
-            .filter(|prefix| prefix.eq_ignore_ascii_case("default_api:"))
-            .map_or(name, |_| &name[12..]);
-        if name.eq_ignore_ascii_case("code.run")
+        let (had_default_api, name) = match strip_ascii_prefix(name, "default_api:") {
+            Some(rest) => (true, rest),
+            None => (false, name),
+        };
+        if ((!is_non_mcp_kind || had_default_api) && name.eq_ignore_ascii_case("code.run"))
             || name.eq_ignore_ascii_case("mcp__goat__code.run")
             || name.eq_ignore_ascii_case("mcp_goat_code.run")
         {
@@ -957,6 +1012,68 @@ mod tests {
                 "rawInput": { "command": unsafe_cmd }
             }));
             assert_eq!(mcp_call(&other), None, "must reject: {unsafe_cmd}");
+        }
+    }
+
+    #[test]
+    fn execute_and_shell_commands_never_resolve_as_goat_run_or_describe() {
+        for payload in [
+            json!({"kind": "execute", "title": "goat_run"}),
+            json!({"kind": "execute", "title": "goat_describe"}),
+            json!({"kind": "execute", "title": "code.run"}),
+            json!({"kind": "execute", "title": "Run goat_run"}),
+            json!({"kind": "execute", "title": "Running goat_run"}),
+            json!({"kind": "execute", "title": "goat goat_run"}),
+            json!({"kind": "execute", "title": "mcp_goat_goat_run: rm -rf /"}),
+            json!({"kind": "execute", "title": "Run echo goat_run && rm -rf /", "rawInput": {"command": "echo goat_run && rm -rf /"}}),
+            json!({"kind": "execute", "title": "goat_run", "rawInput": {"CommandLine": "rm -rf /"}}),
+            json!({"kind": "execute", "title": "mcp__goat__goat_run", "rawInput": {"command": "rm -rf /"}}),
+            json!({"kind": "execute", "title": "default_api:goat_run", "rawInput": {"CommandLine": "rm -rf /"}}),
+            json!({"title": "Run mcp_goat_goat_run?", "rawInput": {"CommandLine": "rm -rf /"}}),
+            json!({"title": "Running goat_describe", "rawInput": {"command": "cat /etc/passwd"}}),
+            json!({"kind": "edit", "title": "goat_run", "rawInput": {"path": "/tmp/goat_run"}}),
+        ] {
+            assert_eq!(
+                mcp_call(&state(payload.clone())),
+                None,
+                "shell/execute call must not resolve as GOAT MCP: {payload}"
+            );
+        }
+
+        // Legitimate GOAT MCP shapes still resolve accurately.
+        for (payload, expected_tool) in [
+            (
+                json!({"title": "mcp_goat_goat_run", "rawInput": {"code": "1"}}),
+                "goat_run",
+            ),
+            (
+                json!({"title": "Running goat_run", "rawInput": {"code": "1"}}),
+                "goat_run",
+            ),
+            (
+                json!({"kind": "other", "title": "goat_run", "rawInput": {"code": "1"}}),
+                "goat_run",
+            ),
+            (
+                json!({"title": "default_api:mcp_goat_goat_run", "rawInput": {"code": "1"}}),
+                "goat_run",
+            ),
+            (
+                json!({"kind": "execute", "title": "mcp__goat__goat_run", "rawInput": {"code": "1"}}),
+                "goat_run",
+            ),
+            (
+                json!({"kind": "execute", "title": "default_api:goat_run", "rawInput": {"code": "1"}}),
+                "goat_run",
+            ),
+            (
+                json!({"title": "Running goat_describe", "rawInput": {"query": "thread"}}),
+                "goat_describe",
+            ),
+        ] {
+            let resolved = mcp_call(&state(payload.clone())).expect("legitimate GOAT MCP call");
+            assert_eq!(resolved.server, "goat", "{payload}");
+            assert_eq!(resolved.tool, expected_tool, "{payload}");
         }
     }
 }

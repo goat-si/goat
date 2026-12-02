@@ -129,3 +129,25 @@ fn secret_plaintext_non_string_error_never_echoes_input() {
             .to_string();
     assert!(!err.contains("canary-super-secret-value-9f8e7d6c"), "{err}");
 }
+
+#[test]
+fn host_status_omits_secrets_when_false_and_emits_true_when_enabled() {
+    let validator =
+        jsonschema::validator_for(&goat2_contracts::codegen::schema_value::<HostFrame>()).unwrap();
+    let mut base_status: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/host_frame/host_status.json")).unwrap();
+    let status_off: HostFrame = serde_json::from_value(base_status.clone()).unwrap();
+    let off_wire = serde_json::to_value(&status_off).unwrap();
+    assert!(off_wire.get("secrets").is_none());
+    assert!(validator.is_valid(&off_wire));
+
+    base_status["secrets"] = json!(true);
+    assert!(validator.is_valid(&base_status));
+    let status_on: HostFrame = serde_json::from_value(base_status).unwrap();
+    let HostFrame::HostStatus { secrets, .. } = &status_on else {
+        panic!("expected HostStatus");
+    };
+    assert!(*secrets);
+    let on_wire = serde_json::to_value(&status_on).unwrap();
+    assert_eq!(on_wire["secrets"], json!(true));
+}

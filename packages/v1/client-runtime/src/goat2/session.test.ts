@@ -973,3 +973,121 @@ it("deduplicates subscribe_providers to a single stream across initialConfig and
     result.events2[1]?.type === "providerStatuses" ? result.events2[1].payload.providers[0]?.version : null,
   ).toBe("2.0.0");
 });
+
+it("streams computer_use_state pushes and routes stop/resume computer-use RPCs", async () => {
+  const { Fiber, Stream } = await import("effect");
+  const { WS_METHODS } = await import("@goat/contracts");
+  const { GOAT2_COMPUTER_USE_STATES_METHOD } = await import("./session.ts");
+  const host = makeHostDouble({
+    command(frame) {
+      if (frame.type === "stop_computer_use") {
+        return {
+          type: "command_result",
+          ok: true,
+          value: {
+            computerUseState: {
+              emergencyStopped: true,
+              reason: frame.reason ?? "phone_stop",
+              stoppedAt: 1733132500000,
+            },
+          },
+        };
+      }
+      if (frame.type === "resume_computer_use") {
+        return {
+          type: "command_result",
+          ok: true,
+          value: {
+            computerUseState: {
+              emergencyStopped: false,
+            },
+          },
+        };
+      }
+      return { type: "command_result", ok: true };
+    },
+  });
+  const target = new Goat2PenConnectionTarget({
+    environmentId: EnvironmentId.make("machine"),
+    label: "Machine",
+    connectionId: "pen",
+    nodeId: "node",
+    noisePub: "key",
+    relays: [],
+    phoneKeyRef: "ref",
+  });
+  const prepared = {
+    environmentId: target.environmentId,
+    label: target.label,
+    target,
+    httpBaseUrl: "http://pen.invalid",
+    socketUrl: "ws://pen.invalid/ws",
+    httpAuthorization: null,
+  };
+
+  const outcome = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const session = yield* makeGoat2RpcSession(prepared, host.socket, {
+          recordIdentity: false,
+          subscribeProvidersOnConnect: false,
+        });
+        yield* session.ready;
+        host.push({ type: "computer_use_state", emergencyStopped: false });
+
+        const changesFiber = yield* Effect.forkChild(
+          Stream.runCollect(
+            session.client[WS_METHODS.computerUseStatusChanges]({}).pipe(Stream.take(3)),
+          ),
+        );
+        const statesFiber = yield* Effect.forkChild(
+          Stream.runCollect(
+            (
+              session.client as unknown as Record<
+                string,
+                (input: unknown) => import("effect/Stream").Stream<unknown, unknown>
+              >
+            )[GOAT2_COMPUTER_USE_STATES_METHOD]!({}).pipe(Stream.take(3)),
+          ),
+        );
+        yield* Effect.yieldNow;
+
+        const stopRes = yield* session.client[WS_METHODS.computerUseStopAll]({});
+        host.push({
+          type: "computer_use_state",
+          emergencyStopped: true,
+          reason: "phone_stop",
+          stoppedAt: 1733132500000,
+        });
+        const resumeRes = yield* session.client[WS_METHODS.computerUseResume]({});
+        host.push({ type: "computer_use_state", emergencyStopped: false });
+
+        const [changes, states] = yield* Effect.all([
+          Fiber.join(changesFiber),
+          Fiber.join(statesFiber),
+        ]);
+        return {
+          stopRes,
+          resumeRes,
+          changes: Array.from(changes),
+          states: Array.from(states),
+        };
+      }),
+    ),
+  );
+
+  expect(outcome.stopRes).toEqual({ stopped: 1 });
+  expect(outcome.resumeRes).toEqual({});
+  expect(outcome.changes).toEqual([{ revision: 1 }, { revision: 2 }, { revision: 3 }]);
+  expect(outcome.states).toEqual([
+    { type: "computer_use_state", emergencyStopped: false },
+    {
+      type: "computer_use_state",
+      emergencyStopped: true,
+      reason: "phone_stop",
+      stoppedAt: 1733132500000,
+    },
+    { type: "computer_use_state", emergencyStopped: false },
+  ]);
+  expect(host.sent.map((f) => f.type)).toEqual(["stop_computer_use", "resume_computer_use"]);
+});

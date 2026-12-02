@@ -843,6 +843,32 @@ fn can_fast_settle_from_transcript(
     Some(policy)
 }
 
+fn mode_key_is_plan(text: &str) -> bool {
+    let key: String = text
+        .rsplit(['#', '/'])
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    key.contains("plan")
+}
+
+fn is_plan_session_mode(modes: Option<&ModeState>, config_options: &[Value]) -> bool {
+    let (choices, current) = crate::registry::modes::mode_choices(modes, config_options);
+    let Some(current_id) = current.as_deref() else {
+        return false;
+    };
+    if mode_key_is_plan(current_id) {
+        return true;
+    }
+    choices
+        .iter()
+        .find(|(id, _)| id == current_id)
+        .is_some_and(|(_, name)| mode_key_is_plan(name))
+}
+
 impl Shared {
     fn conn(&self) -> Result<&Conn, EngineError> {
         self.conn
@@ -1647,7 +1673,7 @@ impl Shared {
         // v1 adapter.ts:5148-5175 with autoAcceptPolicyRequest (autoAcceptEdits.ts:148-160): policy
         // reads every path this call's updates named, not only the request's (final review
         // finding 2). Tracked calls are the root session's.
-        let policy_request = {
+        let (policy_request, session_in_plan_mode) = {
             let state = self.state.lock().expect("state");
             let session = text_field(&params, "sessionId");
             let own = session
@@ -1663,19 +1689,48 @@ impl Shared {
                     .unread_tool_calls
                     .has(session.as_deref().unwrap_or_default(), id)
             });
-            auto_accept_policy_request(&params, kind.as_deref(), paths.as_ref(), unread)
+            let plan = is_plan_session_mode(state.modes.as_ref(), &state.config_options);
+            (
+                auto_accept_policy_request(&params, kind.as_deref(), paths.as_ref(), unread),
+                plan,
+            )
         };
-        // Owner policy: `goat_run` (sandboxed Code Mode outer runner — individual gated calls
-        // inside the script enforce policy on the host) and `goat_describe` (read-only catalog
-        // lookup) are auto-allowed in ALL runtime modes once `approval_identity::resolve` has
-        // verified their identity across all sources.
-        let disposition = if identity
-            .as_ref()
-            .is_some_and(|id| id.is_code_run() || id.is_describe())
-        {
-            Disposition::Allow
+        let has_plan_bypass_option = options.iter().any(|opt| {
+            opt.get("optionId")
+                .and_then(Value::as_str)
+                .is_some_and(mode_key_is_plan)
+        });
+        let is_unknown_mode = matches!(
+            policy.runtime_mode,
+            goat2_contracts::RuntimeMode::Unknown(_)
+        );
+        let in_plan_mode = session_in_plan_mode
+            || has_plan_bypass_option
+            || matches!(
+                &policy.runtime_mode,
+                goat2_contracts::RuntimeMode::Unknown(mode) if mode_key_is_plan(mode)
+            );
+        // Always evaluate flavor/policy disposition first so explicit `Deny` rules are never
+        // bypassed. In non-plan known runtime modes, verified `goat_run` (sandboxed Code Mode
+        // outer runner — individual gated calls inside the script enforce policy on the host) and
+        // `goat_describe` (strictly read-only catalog lookup) are auto-allowed when policy does
+        // not deny them. In plan mode, only read-only `goat_describe` may be auto-allowed;
+        // `goat_run` must not bypass plan-mode restrictions.
+        let policy_disposition = self.flavor.permission_disposition(&policy, &policy_request);
+        let disposition = if policy_disposition == Disposition::Deny {
+            Disposition::Deny
+        } else if let Some(id) = identity.as_ref() {
+            let allow_describe = id.is_describe() && !is_unknown_mode;
+            let allow_code_run = id.is_code_run() && !in_plan_mode && !is_unknown_mode;
+            if allow_describe || allow_code_run {
+                Disposition::Allow
+            } else if id.is_code_run() && in_plan_mode {
+                Disposition::Ask
+            } else {
+                policy_disposition
+            }
         } else {
-            self.flavor.permission_disposition(&policy, &policy_request)
+            policy_disposition
         };
         match disposition {
             Disposition::Allow => {

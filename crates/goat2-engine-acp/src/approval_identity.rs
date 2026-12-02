@@ -199,7 +199,11 @@ pub fn claim_of(state: &ToolState) -> Claim {
         } else {
             &call.arguments
         };
-        claim.screen |= goat2_contracts::is_screen_tool_call(Some(&call.tool_name()), classified);
+        claim.screen |= goat2_contracts::is_screen_tool_call(Some(&call.tool_name()), classified)
+            || matches!(
+                call.tool.as_str(),
+                "goat_screen_run" | "goat_run" | "goat_code_run"
+            );
         claim.full = Some((call.server, call.tool, target));
         return claim;
     }

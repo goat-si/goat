@@ -160,6 +160,9 @@ final class AgentOverlay {
     panel.ignoresMouseEvents = true
     panel.hidesOnDeactivate = false
     panel.isReleasedWhenClosed = false
+    // Screen captures (ScreenCaptureKit / CGWindowListCreateImage) must never capture GOAT's own
+    // overlay panel (border or status badge), even if a capture races with a hide.
+    panel.sharingType = .none
     // No fade: a hide must be off screen before its ack so captures taken immediately after
     // never contain the border.
     panel.animationBehavior = .none

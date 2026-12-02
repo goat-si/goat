@@ -6034,6 +6034,9 @@ impl WsHost for Host {
     fn serves_forge(&self) -> bool {
         self.inner.forge.serves_forge()
     }
+    fn serves_secrets(&self) -> bool {
+        Host::serves_secrets(self)
+    }
     fn memory(&self) -> Option<Arc<crate::memory::MemoryService>> {
         Some(self.inner.memory.clone())
     }

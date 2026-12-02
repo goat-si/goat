@@ -2006,6 +2006,8 @@ async fn host_status(
                     screen_relay_ready: value.screen_relay_ready,
                     // P3-G: forge/PR capability switch (true when this host has a forge service).
                     forge: host.serves_forge(),
+                    // CORE-P6-SECRETS-FIX: managed secrets vault capability switch.
+                    secrets: host.serves_secrets(),
                 },
             );
             last = Some(value);
@@ -11788,6 +11790,60 @@ mod tests {
         assert_eq!(
             clear_frame["appearance"]["machineColor"]["color"],
             "#0169cc"
+        );
+
+        drop(ws);
+        server.abort();
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn live_host_status_advertises_secrets_capability() {
+        let dir = tempfile::tempdir().unwrap();
+        let store: Arc<dyn ThreadStore> =
+            Arc::new(crate::store::LaneAStore::open(dir.path()).unwrap().0);
+        let opts = crate::core::HostOptions::new(
+            dir.path().to_path_buf(),
+            1,
+            "secret".into(),
+            dir.path().display().to_string(),
+        );
+        let host = Arc::new(
+            crate::core::Host::open_with_factories(
+                opts,
+                store,
+                std::collections::BTreeMap::new(),
+                crate::stall::StallRecorder::open(dir.path()).unwrap(),
+            )
+            .unwrap(),
+        );
+        assert!(host.serves_secrets());
+        assert!(WsHost::serves_secrets(host.as_ref()));
+
+        let listener = super::test_listener();
+        let addr = listener.local_addr().unwrap();
+        let router = router(host.clone());
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let url = format!("ws://{addr}/ws");
+        let mut ws = connect(&url).await;
+
+        assert_eq!(read(&mut ws).await["type"], "computer_use_state");
+
+        write(
+            &mut ws,
+            json!({
+                "type": "subscribe_host_status",
+                "subId": "sub-secrets-cap"
+            }),
+        )
+        .await;
+        let status_frame = read(&mut ws).await;
+        assert_eq!(status_frame["type"], "host_status", "{status_frame}");
+        assert_eq!(status_frame["subId"], "sub-secrets-cap");
+        assert_eq!(
+            status_frame["secrets"],
+            json!(true),
+            "live host must advertise secrets: true in host_status: {status_frame}"
         );
 
         drop(ws);

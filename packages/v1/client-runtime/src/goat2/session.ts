@@ -44,6 +44,9 @@ type Wire = Effect.Success<ReturnType<typeof makeGoat2Wire>>;
 
 export const GOAT2_OPEN_MACHINE_METHOD = "goat2.openMachine" as const;
 export const GOAT2_SET_MACHINE_INTEREST_METHOD = "goat2.setMachineInterest" as const;
+export const GOAT2_COMPUTER_USE_STATES_METHOD = "goat2.computerUseStates" as const;
+export const GOAT2_STOP_COMPUTER_USE_METHOD = "goat2.stopComputerUse" as const;
+export const GOAT2_RESUME_COMPUTER_USE_METHOD = "goat2.resumeComputerUse" as const;
 
 export type Goat2MachineInterestLevel = "visible" | "focus" | "summary" | MachineInterest;
 
@@ -72,6 +75,53 @@ export function setGoat2MachineInterest(wire: Wire, input: SetGoat2MachineIntere
   );
 }
 
+export interface StopGoat2ComputerUseInput {
+  readonly reason?: string;
+  readonly clientRequestId?: string;
+}
+
+export interface ResumeGoat2ComputerUseInput {
+  readonly clientRequestId?: string;
+}
+
+export function stopGoat2ComputerUse(wire: Wire, input: StopGoat2ComputerUseInput = {}) {
+  return wire.command(
+    {
+      type: "stop_computer_use",
+      ...(input.reason !== undefined ? { reason: input.reason } : {}),
+    },
+    input.clientRequestId !== undefined ? { clientRequestId: input.clientRequestId } : undefined,
+  );
+}
+
+export function resumeGoat2ComputerUse(wire: Wire, input: ResumeGoat2ComputerUseInput = {}) {
+  return wire.command(
+    { type: "resume_computer_use" },
+    input.clientRequestId !== undefined ? { clientRequestId: input.clientRequestId } : undefined,
+  );
+}
+
+export const registerGoat2ComputerUseMethods = () => ({
+  [GOAT2_COMPUTER_USE_STATES_METHOD]: (wire: Wire) => wire.computerUseStates,
+  [GOAT2_STOP_COMPUTER_USE_METHOD]: (wire: Wire, input: unknown) =>
+    stopGoat2ComputerUse(wire, (input ?? {}) as StopGoat2ComputerUseInput),
+  [GOAT2_RESUME_COMPUTER_USE_METHOD]: (wire: Wire, input: unknown) =>
+    resumeGoat2ComputerUse(wire, (input ?? {}) as ResumeGoat2ComputerUseInput),
+  [WS_METHODS.computerUseStatusChanges]: (wire: Wire) =>
+    Stream.suspend(() => {
+      let revision = 0;
+      return wire.computerUseStates.pipe(Stream.map(() => ({ revision: ++revision })));
+    }),
+  [WS_METHODS.computerUseStopAll]: (wire: Wire, input: unknown) =>
+    stopGoat2ComputerUse(wire, (input ?? {}) as StopGoat2ComputerUseInput).pipe(
+      Effect.map((value) => ({
+        stopped: value?.computerUseState?.emergencyStopped === false ? 0 : 1,
+      })),
+    ),
+  [WS_METHODS.computerUseResume]: (wire: Wire, input: unknown) =>
+    resumeGoat2ComputerUse(wire, (input ?? {}) as ResumeGoat2ComputerUseInput).pipe(Effect.as({})),
+});
+
 export const registerGoat2MachineMethods = () => ({
   [GOAT2_OPEN_MACHINE_METHOD]: (wire: Wire, input: unknown) =>
     openGoat2Machine(wire, input as OpenGoat2MachineInput),
@@ -86,6 +136,7 @@ export const goat2Methods: Record<
   Object.create(null),
   registerGoat2Methods(),
   registerGoat2MachineMethods(),
+  registerGoat2ComputerUseMethods(),
   registerGoat2UsageMethods(),
   registerGoat2WorkspaceMethods(),
   registerGoat2TerminalMethods(),

@@ -7,7 +7,7 @@ import { fakeWorktreeInventory, fakeRemoveWorktree } from "./fakeWorktreeInvento
 import type { WorktreeInventory } from "@goat2/contracts-rs";
 import type { ConnectionState, Transport } from "./transport.ts";
 import { ATTACHMENT_UPLOAD_URL_TTL_MS, ATTACHMENT_IMAGE_MAX_BYTES, ATTACHMENT_FILE_MAX_BYTES, isKnownTurnItem } from "@goat2/contracts-rs";
-import type { AgentCursorSnapshot, AttachmentUploadRequest, ChatAttachment, ClientAppearanceSettings, ComputerUsePermissions, EnvironmentThemeRecord, FleetSnapshot, PhoneInvite, PhoneRow, Project, ThreadWorkspace, WorkspaceStrategy } from "@goat2/contracts-rs";
+import type { AgentCursorSnapshot, AttachmentUploadRequest, ChatAttachment, ClientAppearanceSettings, ComputerUsePermissions, EnvironmentThemeRecord, FleetSnapshot, ManagedSecretEntry, PhoneInvite, PhoneRow, Project, ThreadWorkspace, WorkspaceStrategy } from "@goat2/contracts-rs";
 import { installFakeUploadXhr } from "./fakeUploadXhr.ts";
 import type { FakeProviders } from "./fakeProviders.ts";
 import { FakeTerminals } from "./fakeTerminals.ts";
@@ -116,6 +116,7 @@ export function redactFrame(frame: ClientFrame): ClientFrame {
         : { ...frame.server, headers: redactEntries(frame.server.headers) };
     return { ...frame, server };
   }
+  if (frame.type === "create_secret" || frame.type === "rotate_secret") return { ...frame, value: "<redacted>" };
   return frame;
 }
 
@@ -337,7 +338,18 @@ export class FakeHost implements Transport {
       ...(this.computerUsePermissionsFixture !== null ? { computerUsePermissions: true } : {}),
       ...(this.computerUseAppsByThread !== null ? { computerUseApps: true } : {}),
       ...(this.desktopAppsListing !== null ? { desktopApps: true } : {}),
-      ...(this.appearanceSyncSupported ? { appearanceSync: true } : {}) } as HostFrame);
+      ...(this.appearanceSyncSupported ? { appearanceSync: true } : {}),
+      ...(this.managedSecrets !== null ? { secrets: true } : {}) } as HostFrame);
+  }
+  private managedSecrets: ManagedSecretEntry[] | null = null;
+  private managedSecretSeq = 0;
+  enableSecretsScene(entries: readonly ManagedSecretEntry[] = []) {
+    this.managedSecrets = entries.map((e) => ({ ...e }));
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+  }
+  disableSecretsScene() {
+    this.managedSecrets = null;
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
   }
   private keepAwakeSupported = false;
   setKeepAwakeSupported(supported: boolean) {
@@ -2163,10 +2175,61 @@ export class FakeHost implements Transport {
       case "run_scheduled_task":
         return this.unavailable("not_available", "unavailable", "Scheduled tasks are not available on the demo host.");
       case "list_secrets":
-      case "create_secret":
-      case "rotate_secret":
-      case "revoke_secret":
-        return this.unavailable("not_available", "unavailable", "Secrets vault is not available on this host yet.");
+        if (this.managedSecrets === null) {
+          return this.unavailable("not_available", "unavailable", "Secrets vault is not available on this host yet.");
+        }
+        return this.ok({ secrets: this.managedSecrets.map((e) => ({ ...e })) });
+      case "create_secret": {
+        if (this.managedSecrets === null) {
+          return this.unavailable("not_available", "unavailable", "Secrets vault is not available on this host yet.");
+        }
+        const name = frame.name.trim();
+        if (!name || !frame.value) {
+          return this.fail("invalid_request", "Secret name and value are required.");
+        }
+        if (this.managedSecrets.some((e) => e.name === name && e.scope === frame.scope)) {
+          return {
+            type: "command_result",
+            ok: false,
+            error: {
+              code: "conflict",
+              reason: "already_exists",
+              message: `Secret "${name}" already exists in scope "${frame.scope}".`,
+              retryable: false,
+            },
+          };
+        }
+        const entry: ManagedSecretEntry = {
+          id: `sec_fake_${++this.managedSecretSeq}`,
+          name,
+          scope: frame.scope,
+          ...(frame.domain ? { domain: frame.domain } : {}),
+          ...(frame.description ? { description: frame.description } : {}),
+          source: "local_vault",
+          createdAt: this.opts.now(),
+        };
+        this.managedSecrets.push(entry);
+        return this.ok({ secret: { ...entry } });
+      }
+      case "rotate_secret": {
+        if (this.managedSecrets === null) {
+          return this.unavailable("not_available", "unavailable", "Secrets vault is not available on this host yet.");
+        }
+        const idx = this.managedSecrets.findIndex((e) => e.id === frame.id);
+        if (idx === -1) return this.unavailable("not_found", "not_found", `Secret "${frame.id}" not found.`);
+        const updated: ManagedSecretEntry = { ...this.managedSecrets[idx]!, rotatedAt: this.opts.now() };
+        this.managedSecrets[idx] = updated;
+        return this.ok({ secret: { ...updated } });
+      }
+      case "revoke_secret": {
+        if (this.managedSecrets === null) {
+          return this.unavailable("not_available", "unavailable", "Secrets vault is not available on this host yet.");
+        }
+        const idx = this.managedSecrets.findIndex((e) => e.id === frame.id);
+        if (idx === -1) return this.unavailable("not_found", "not_found", `Secret "${frame.id}" not found.`);
+        this.managedSecrets.splice(idx, 1);
+        return this.ok({ revokedSecretId: frame.id });
+      }
     }
   }
 

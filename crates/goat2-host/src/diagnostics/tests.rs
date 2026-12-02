@@ -1704,3 +1704,105 @@ fn storage_consent_tickets_fail_closed_and_rollback_when_persistence_fails() {
     assert!(revoked.revoked);
     assert!(!revoked.consumed);
 }
+
+#[tokio::test]
+async fn host_storage_consent_ticket_survives_restart_across_host_generations() {
+    let dir = tempfile::tempdir().unwrap();
+    seed_data_dir(dir.path());
+
+    // Generation 1: open host, scan storage, issue and approve a consent ticket.
+    let store1: Arc<dyn crate::store::ThreadStore> =
+        Arc::new(crate::store::LaneAStore::open(dir.path()).unwrap().0);
+    let opts1 = crate::core::HostOptions::new(
+        dir.path().to_path_buf(),
+        1,
+        "secret".into(),
+        dir.path().display().to_string(),
+    );
+    let host1 = crate::core::Host::open_with_factories(
+        opts1,
+        store1,
+        std::collections::BTreeMap::new(),
+        crate::stall::StallRecorder::open(dir.path()).unwrap(),
+    )
+    .unwrap();
+    let guard1 = host1
+        .diagnostics()
+        .expect("host1 diagnostics must initialize")
+        .storage()
+        .clone();
+    let report1 = guard1.scan();
+    let rotated = report1
+        .items
+        .iter()
+        .find(|i| i.id == "rotated_logs:logs/host.jsonl.1")
+        .expect("seeded rotated log must be found")
+        .clone();
+    let selection = vec![StorageCleanSelection {
+        id: rotated.id.clone(),
+        token: rotated.token.clone(),
+    }];
+    let ticket =
+        match guard1.request_or_execute(false, Some(selection.clone()), None, "agent", None) {
+            StorageCompactionOutcome::NeedsConsent { ticket } => ticket,
+            other => panic!("expected NeedsConsent, got {other:?}"),
+        };
+    assert!(
+        !ticket.environment_id.starts_with("local-gen-"),
+        "diagnostics environment_id must be persistent, not generation-ephemeral: {}",
+        ticket.environment_id
+    );
+    let persisted_env_id = goat2_fleet::identity::device_id(dir.path(), || {
+        panic!("environment-id must already exist")
+    })
+    .unwrap();
+    assert_eq!(ticket.environment_id, persisted_env_id);
+    guard1.approve_ticket(&ticket.approval_id).unwrap();
+
+    // Shutdown & drop generation 1.
+    drop(guard1);
+    host1.shutdown().await;
+    drop(host1);
+
+    // Generation 2: reopen host on the same data_dir with a different host_generation.
+    let store2: Arc<dyn crate::store::ThreadStore> =
+        Arc::new(crate::store::LaneAStore::open(dir.path()).unwrap().0);
+    let opts2 = crate::core::HostOptions::new(
+        dir.path().to_path_buf(),
+        2,
+        "secret".into(),
+        dir.path().display().to_string(),
+    );
+    let host2 = crate::core::Host::open_with_factories(
+        opts2,
+        store2,
+        std::collections::BTreeMap::new(),
+        crate::stall::StallRecorder::open(dir.path()).unwrap(),
+    )
+    .unwrap();
+    let guard2 = host2
+        .diagnostics()
+        .expect("host2 diagnostics must initialize")
+        .storage()
+        .clone();
+
+    // Persisted approved ticket from generation 1 must validate and execute in generation 2.
+    let outcome = guard2.request_or_execute(
+        false,
+        Some(selection),
+        Some(&ticket.approval_id),
+        "agent",
+        None,
+    );
+    assert!(
+        matches!(outcome, StorageCompactionOutcome::Executed { .. }),
+        "persisted ticket must succeed after host restart across generations, got: {outcome:?}"
+    );
+    assert!(
+        !dir.path().join("logs/host.jsonl.1").exists(),
+        "approved rotated log should be deleted after execution"
+    );
+
+    drop(guard2);
+    host2.shutdown().await;
+}

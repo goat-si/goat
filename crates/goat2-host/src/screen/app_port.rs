@@ -428,6 +428,12 @@ pub trait AppEngine: Send + Sync {
         true
     }
 
+    /// Whether the native agent cursor is currently effectively enabled on this engine
+    /// (accounting for both host `showAgentCursor` ceiling and agent/multi-run overlay state).
+    fn effective_cursor_enabled(&self) -> bool {
+        self.host_cursor_allowed()
+    }
+
     /// Current host-wide computer-use emergency stop control state.
     fn control_state(&self) -> goat2_contracts::ComputerUseControlState {
         goat2_contracts::ComputerUseControlState::default()
@@ -576,6 +582,11 @@ pub mod fake {
 
         fn host_cursor_allowed(&self) -> bool {
             self.state.lock().unwrap().host_cursor_allowed
+        }
+
+        fn effective_cursor_enabled(&self) -> bool {
+            let state = self.state.lock().unwrap();
+            state.host_cursor_allowed && state.agent_cursor_enabled
         }
 
         async fn set_agent_cursor_enabled(&self, enabled: bool) -> bool {

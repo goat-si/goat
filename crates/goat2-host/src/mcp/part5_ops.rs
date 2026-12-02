@@ -9,15 +9,23 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use goat2_contracts::{
-    InputId, KeyedClientRequestId, ProjectCloneInput, ProjectId, ProjectText, RuntimeMode,
-    ThreadCard, ThreadId, ThreadKind, ThreadStatus, WorkspaceStrategy, WorktreePreparation,
+    ApprovalDecision, ApprovalOption, InputId, ItemId, KeyedClientRequestId, LogEvent, Project,
+    ProjectCloneInput, ProjectId, ProjectReceiptToolKnown, ProjectText, ProviderRequestKind,
+    RequestId, RequestKind, RequestOpened, RequestOrigin, RequestOutcome, RunId, RuntimeMode,
+    ThreadCard, ThreadId, ThreadKind, ThreadStatus, TurnItem, TurnItemBody, TurnItemStatus,
+    WorkspaceStrategy, WorktreePreparation,
+    limits::{NEEDS_YOU_SUMMARY_MAX_CHARS, REQUEST_CONTEXT_MAX_CHARS},
     project_args_digest,
+    text::clamp_chars,
 };
+use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::api::{Caller, Command, ErrorCode, SurfaceError, SurfaceResult, WsHost};
+use crate::api::{
+    Caller, Command, ErrorCode, Handoff, NextCall, SurfaceError, SurfaceResult, WsHost,
+};
 use crate::checkpoint::{
     capture::is_work_tree,
     diff::{
@@ -28,7 +36,7 @@ use crate::checkpoint::{
 };
 use crate::core::Host;
 use crate::projects::{
-    ProjectCreate, ProjectKey,
+    ProjectCreate, ProjectKey, ProjectThreads,
     clone::{CloneOptions, clone_repository},
     frames::{HostThreads, project_error},
     infer_project_title_from_path,
@@ -80,6 +88,41 @@ impl Drop for HandoffGuard {
             set.lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&self.thread_id);
+        }
+    }
+}
+
+/// Per-key in-flight fence preventing concurrent approved `project.delete` calls from racing.
+static PROJECT_DELETE_IN_FLIGHT: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+
+struct ProjectDeleteGuard {
+    key: String,
+}
+
+impl ProjectDeleteGuard {
+    fn acquire(key: &str) -> Result<Self, Box<SurfaceError>> {
+        let set = PROJECT_DELETE_IN_FLIGHT.get_or_init(|| Mutex::new(HashSet::new()));
+        let mut guard = set.lock().unwrap_or_else(|e| e.into_inner());
+        if !guard.insert(key.to_owned()) {
+            return Err(Box::new(SurfaceError::new(
+                ErrorCode::Conflict,
+                "in_progress",
+                "A project.delete call with this clientRequestId is already in progress.",
+                true,
+            )));
+        }
+        Ok(Self {
+            key: key.to_owned(),
+        })
+    }
+}
+
+impl Drop for ProjectDeleteGuard {
+    fn drop(&mut self) {
+        if let Some(set) = PROJECT_DELETE_IN_FLIGHT.get() {
+            set.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&self.key);
         }
     }
 }
@@ -699,12 +742,20 @@ pub(crate) async fn authorize_host(
                     false,
                 )
             })?;
+            // If this `(caller, "project.delete", clientRequestId)` already has a durable record
+            // (completed replay or mismatch from this start or before a host restart), let
+            // `handle_project_delete` answer it directly instead of failing `project_not_found`.
+            if lookup_project_delete_replay(host, caller, projects, &decoded)
+                .await
+                .is_some()
+            {
+                return Ok(());
+            }
             check_project_delete_preconditions(
                 host,
                 projects,
                 &decoded.project_id,
                 decoded.force.unwrap_or(false),
-                true,
             )
             .map_err(|e| *e)?;
             Ok(())
@@ -770,6 +821,8 @@ pub(crate) async fn authorize_host(
                         false,
                     )
                 })?;
+            require_not_approval_required(host, caller, "Promoting a queued run to steer")
+                .map_err(|e| *e)?;
             resolve_thread_target(host, caller, decoded.thread_id.as_ref()).map_err(|e| *e)?;
             Ok(())
         }
@@ -923,6 +976,33 @@ fn require_full_access(
             ErrorCode::PermissionDenied,
             "not_allowed",
             format!("{action} requires full-access runtime mode."),
+            false,
+        )));
+    }
+    Ok(())
+}
+
+fn require_not_approval_required(
+    host: &Host,
+    caller: &Caller,
+    action: &str,
+) -> Result<(), Box<SurfaceError>> {
+    let card = host.store().card(&caller.thread_id).ok_or_else(|| {
+        Box::new(SurfaceError::new(
+            ErrorCode::NotFound,
+            "thread_not_found",
+            "Calling thread not found.",
+            false,
+        ))
+    })?;
+    if matches!(
+        card.engine.runtime_mode,
+        RuntimeMode::ApprovalRequired | RuntimeMode::Unknown(_)
+    ) {
+        return Err(Box::new(SurfaceError::new(
+            ErrorCode::PermissionDenied,
+            "not_allowed",
+            format!("{action} is not allowed in approval-required runtime mode."),
             false,
         )));
     }
@@ -1653,28 +1733,577 @@ async fn handle_project_clone(host: &Host, caller: &Caller, args: Value) -> Surf
 
 // ------------------------------------------------------------------ 4. project.delete
 
+const PROJECT_DELETE_GRANT_PREFIX: &str = "grant_";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum DeleteApprovalStanding {
+    Allowed,
+    Declined,
+    Pending(RequestId),
+    Ask(RequestId),
+}
+
+fn project_delete_approval_scope(
+    client_request_id: &str,
+    project_id: &ProjectId,
+    force: bool,
+    active_code_cell: Option<&crate::api::ActiveCodeCellCall>,
+) -> String {
+    let mut scope = format!("project.delete:{client_request_id}:{project_id}:force={force}");
+    if let Some(ctx) = active_code_cell {
+        scope.push_str(&format!(
+            ":codecell:{}:{}:{}",
+            ctx.lineage_id, ctx.step_index, ctx.fingerprint
+        ));
+    }
+    scope
+}
+
+fn project_delete_request_id(thread: &ThreadId, run: &RunId, scope: &str) -> RequestId {
+    RequestId::new(format!(
+        "{PROJECT_DELETE_GRANT_PREFIX}{}",
+        crate::util::stable_id(&[thread.as_str(), "grant", scope, run.as_str()])
+    ))
+}
+
+fn grant_attempt_of(base: &RequestId, id: &RequestId) -> Option<u32> {
+    let rest = id.as_str().strip_prefix(base.as_str())?;
+    if rest.is_empty() {
+        Some(0)
+    } else {
+        let digits = rest.strip_prefix('_')?;
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        digits.parse::<u32>().ok().filter(|&n| n > 0)
+    }
+}
+
+fn grant_attempt_id(base: &RequestId, attempt: u32) -> RequestId {
+    if attempt == 0 {
+        base.clone()
+    } else {
+        RequestId::new(format!("{base}_{attempt}"))
+    }
+}
+
+fn delete_approval_standing_in(
+    events: &[&LogEvent],
+    thread: &ThreadId,
+    run: &RunId,
+    scope: &str,
+) -> DeleteApprovalStanding {
+    let base = project_delete_request_id(thread, run, scope);
+    let mut open_ids: HashSet<RequestId> = HashSet::new();
+    let mut resolved_ids: HashSet<RequestId> = HashSet::new();
+    let mut latest: Option<(u32, DeleteApprovalStanding)> = None;
+
+    for event in events {
+        match event {
+            LogEvent::RequestOpened(opened)
+                if opened.origin == Some(RequestOrigin::Engine)
+                    && opened.kind == RequestKind::Approval
+                    && crate::grants::is_grant_request(&opened.request_id) =>
+            {
+                if resolved_ids.contains(&opened.request_id) {
+                    continue;
+                }
+                if let Some(n) = grant_attempt_of(&base, &opened.request_id) {
+                    open_ids.insert(opened.request_id.clone());
+                    if latest.as_ref().is_none_or(|(m, _)| n > *m) {
+                        latest = Some((
+                            n,
+                            DeleteApprovalStanding::Pending(opened.request_id.clone()),
+                        ));
+                    }
+                }
+            }
+            LogEvent::RequestResolved(resolved) => {
+                if !open_ids.remove(&resolved.request_id) {
+                    continue;
+                }
+                resolved_ids.insert(resolved.request_id.clone());
+                if let Some(n) = grant_attempt_of(&base, &resolved.request_id)
+                    && latest.as_ref().is_some_and(|(m, _)| *m == n)
+                {
+                    // Strictly single-call confirmation: only explicit `Accept` approves this
+                    // exact call; `AcceptForSession` is never offered and never accepted.
+                    let state = match resolved.outcome {
+                        RequestOutcome::Accept => DeleteApprovalStanding::Allowed,
+                        RequestOutcome::Decline => DeleteApprovalStanding::Declined,
+                        _ => DeleteApprovalStanding::Ask(grant_attempt_id(
+                            &base,
+                            n.saturating_add(1),
+                        )),
+                    };
+                    latest = Some((n, state));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    match latest {
+        Some((_, state)) => state,
+        None => DeleteApprovalStanding::Ask(base),
+    }
+}
+
+fn caller_live_for_approval(host: &Host, caller: &Caller) -> bool {
+    !host.is_shutting_down()
+        && host.runtime_of(&caller.thread_id).is_some_and(|rt| {
+            rt.active_run.as_ref() == Some(&caller.run_id)
+                && rt.process_generation == caller.process_generation
+                && !rt.stopping
+                && rt.fenced.is_none()
+        })
+}
+
+/// Require an explicit single-call person-only approval card on the caller's thread before
+/// `project.delete` executes, regardless of runtime mode (including `RuntimeMode::FullAccess`).
+#[allow(clippy::result_large_err)]
+async fn ensure_project_delete_human_approval(
+    host: &Host,
+    caller: &Caller,
+    project: &Project,
+    force: bool,
+    idle_thread_count: usize,
+    client_request_id: &str,
+) -> Result<(), SurfaceResult> {
+    let active_code_cell = super::code_run::current_active_code_cell();
+    let scope = project_delete_approval_scope(
+        client_request_id,
+        &project.id,
+        force,
+        active_code_cell.as_ref(),
+    );
+    let summary = clamp_chars(
+        &format!("Delete project '{}'?", project.title.as_str()),
+        NEEDS_YOU_SUMMARY_MAX_CHARS,
+    );
+    let thread_clause = if force && idle_thread_count > 0 {
+        format!(
+            " This has force:true and will also delete {idle_thread_count} idle non-bot thread(s)."
+        )
+    } else {
+        String::new()
+    };
+    let reason = clamp_chars(
+        &format!(
+            "The agent wants to soft-delete project '{}' ({}, workspace '{}') via project.delete (clientRequestId '{}').{thread_clause} Approve: this exact single delete call only. Decline: refuse this delete.",
+            project.title.as_str(),
+            project.id,
+            project.workspace_root.as_str(),
+            client_request_id,
+        ),
+        REQUEST_CONTEXT_MAX_CHARS,
+    );
+    let handoff_title = format!(
+        "Deleting project '{}' ({}) always requires a person's explicit single-call approval. GOAT asked them on the needs-you card; call again once they answer.",
+        project.title.as_str(),
+        project.id,
+    );
+
+    let _fenced = host.fence_lock(&caller.thread_id).lock_owned().await;
+    if !caller_live_for_approval(host, caller) {
+        return Err(SurfaceResult::err(
+            ErrorCode::FailedPrecondition,
+            "no_active_run",
+            "the calling run has ended, so nothing was written",
+            false,
+        ));
+    }
+
+    let cloned_host = host.clone();
+    let thread = caller.thread_id.clone();
+    let run = caller.run_id.clone();
+    let summary_for_task = summary.clone();
+    let reason_for_task = reason.clone();
+    let standing = tokio::task::spawn_blocking(move || {
+        let lines = cloned_host.store().read_after(&thread, 0).map_err(|_| ())?;
+        let events: Vec<&LogEvent> = lines.iter().map(|l| &l.event).collect();
+        let standing = delete_approval_standing_in(&events, &thread, &run, &scope);
+        let DeleteApprovalStanding::Ask(id) = standing else {
+            return Ok(standing);
+        };
+        let code_cell_approval = active_code_cell
+            .as_ref()
+            .map(|ctx| Box::new(cloned_host.code_cell_approval_for_request(&thread, &id, ctx)));
+        let options = vec![
+            ApprovalOption {
+                decision: ApprovalDecision::Accept,
+                label: "Approve".to_owned(),
+                warning: None,
+            },
+            ApprovalOption {
+                decision: ApprovalDecision::Decline,
+                label: "Decline".to_owned(),
+                warning: None,
+            },
+        ];
+        let now = crate::util::now_rfc3339();
+        let item = TurnItem {
+            id: ItemId::new(id.to_string()),
+            thread_id: thread.clone(),
+            run_id: Some(run.clone()),
+            provider_thread_id: None,
+            provider_turn_id: None,
+            native_item_ref: None,
+            parent_item_id: None,
+            ordinal: 0,
+            status: TurnItemStatus::Waiting,
+            title: Some(summary_for_task.clone()),
+            started_at: Some(now.clone()),
+            completed_at: None,
+            updated_at: now,
+            body: TurnItemBody::ApprovalRequest {
+                request_id: id.clone(),
+                request_kind: ProviderRequestKind::Permission,
+                prompt: Some(summary_for_task.clone()),
+                reason: Some(reason_for_task.clone()),
+                options: Some(options),
+            },
+        };
+        let opened = RequestOpened {
+            opened_at: None,
+            computer_use_app: None,
+            request_id: id.clone(),
+            run_id: Some(run.clone()),
+            item_id: None,
+            kind: RequestKind::Approval,
+            summary: summary_for_task,
+            context: Some(reason_for_task),
+            options: None,
+            recommended: None,
+            item: Some(Box::new(item)),
+            origin: Some(RequestOrigin::Engine),
+            expires_at: None,
+            secret: None,
+            handoff: None,
+            code_cell_approval,
+        };
+        cloned_host
+            .append(&thread, vec![LogEvent::RequestOpened(opened)])
+            .map_err(|e| {
+                tracing::warn!(
+                    target: "goat2_host::mcp",
+                    "project.delete approval request not opened: {e}"
+                );
+            })?;
+        Ok(DeleteApprovalStanding::Pending(id))
+    })
+    .await
+    .map_err(|_| {
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "unavailable",
+            "Project deletion approval could not be checked; nothing ran. Try again.",
+            true,
+        )
+    })?
+    .map_err(|_: ()| {
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "unavailable",
+            "Project deletion approval could not be checked; nothing ran. Try again.",
+            true,
+        )
+    })?;
+
+    match standing {
+        DeleteApprovalStanding::Allowed => Ok(()),
+        DeleteApprovalStanding::Declined => Err(SurfaceResult::err(
+            ErrorCode::PermissionDenied,
+            "capability_denied",
+            "A person declined project.delete for this call.",
+            false,
+        )),
+        DeleteApprovalStanding::Pending(id) | DeleteApprovalStanding::Ask(id) => {
+            Err(SurfaceResult::NeedsHuman {
+                handoff: Handoff {
+                    handoff_id: id.to_string(),
+                    kind: "approval".to_owned(),
+                    title: handoff_title,
+                    state: "pending".to_owned(),
+                    expires_at: None,
+                    target_path: "project.delete".to_owned(),
+                },
+                next: Some(NextCall {
+                    after: "approval".to_owned(),
+                    path: "project.delete".to_owned(),
+                    args: None,
+                }),
+                cell_abort: None,
+            })
+        }
+    }
+}
+
+/// Defense-in-depth `ProjectThreads` wrapper that refuses deleting any `ThreadKind::Bot` thread
+/// even under `force: true`.
+struct NonBotProjectThreads {
+    host: Host,
+    inner: HostThreads,
+}
+
+impl NonBotProjectThreads {
+    fn new(host: Host) -> Self {
+        let inner = HostThreads::new(host.clone());
+        Self { host, inner }
+    }
+}
+
+impl ProjectThreads for NonBotProjectThreads {
+    fn thread_ids(&self, project_id: &ProjectId) -> Result<Vec<ThreadId>, String> {
+        let ids = self.inner.thread_ids(project_id)?;
+        let mut bot_ids: Vec<String> = ids
+            .iter()
+            .filter(|id| {
+                self.host
+                    .store()
+                    .card(id)
+                    .is_some_and(|c| c.kind == ThreadKind::Bot)
+            })
+            .map(ToString::to_string)
+            .collect();
+        if !bot_ids.is_empty() {
+            bot_ids.sort();
+            return Err(format!(
+                "Cannot delete project '{project_id}': bot thread(s) belong to it: {}.",
+                bot_ids.join(", ")
+            ));
+        }
+        Ok(ids)
+    }
+
+    fn delete_thread(&self, thread_id: &ThreadId) -> Result<(), String> {
+        if self
+            .host
+            .store()
+            .card(thread_id)
+            .is_some_and(|c| c.kind == ThreadKind::Bot)
+        {
+            return Err(format!(
+                "Cannot delete bot thread '{thread_id}' during project deletion."
+            ));
+        }
+        self.inner.delete_thread(thread_id)
+    }
+}
+
+fn canonical_project_delete_payload(args: &ProjectDeleteArgs) -> Value {
+    json!({
+        "projectId": args.project_id,
+        "confirm": args.confirm,
+        "force": args.force.unwrap_or(false),
+        "clientRequestId": args.client_request_id,
+    })
+}
+
+fn project_delete_idempotency_key(
+    caller: &Caller,
+    args: &ProjectDeleteArgs,
+) -> Result<(String, ProjectKey), Box<SurfaceResult>> {
+    let force = args.force.unwrap_or(false);
+    let key_str = mcp_command_key(caller, "project.delete", &args.client_request_id);
+    let project_key = make_project_key(
+        &key_str,
+        &json!({
+            "projectId": args.project_id,
+            "confirm": args.confirm,
+            "force": force,
+        }),
+    )?;
+    Ok((key_str, project_key))
+}
+
+fn project_delete_ok_result(
+    project: &Project,
+    force: bool,
+    deleted_thread_count: usize,
+) -> SurfaceResult {
+    let notes = if force && deleted_thread_count > 0 {
+        format!(
+            "Project soft-deleted and {deleted_thread_count} idle thread(s) deleted; thread state/worktrees may be removed per host retention policy. The project workspace root directory was not directly removed."
+        )
+    } else {
+        "Empty project soft-deleted; zero threads were deleted and the project workspace root directory was not directly removed.".to_owned()
+    };
+    SurfaceResult::ok(json!({
+        "deleted": true,
+        "projectId": project.id,
+        "deletedAt": project.deleted_at,
+        "workspaceRoot": project.workspace_root,
+        "force": force,
+        "deletedThreadCount": deleted_thread_count,
+        "notes": notes,
+    }))
+}
+
+async fn lookup_projects_delete_receipt(
+    caller: &Caller,
+    projects: &Arc<crate::projects::Projects>,
+    args: &ProjectDeleteArgs,
+) -> Option<SurfaceResult> {
+    let (_, project_key) = match project_delete_idempotency_key(caller, args) {
+        Ok(pair) => pair,
+        Err(res) => return Some(*res),
+    };
+    let projects = projects.clone();
+    let project_id = args.project_id.clone();
+    let force = args.force.unwrap_or(false);
+    match tokio::task::spawn_blocking(move || {
+        projects.replayed(&project_key, ProjectReceiptToolKnown::Delete, &project_id)
+    })
+    .await
+    {
+        Ok(Some(Ok(project))) => Some(project_delete_ok_result(&project, force, 0)),
+        Ok(Some(Err(err))) => {
+            let cmd_err = project_error(err);
+            Some(
+                SurfaceError {
+                    code: cmd_err.code,
+                    reason: cmd_err.reason,
+                    message: cmd_err.message,
+                    retryable: cmd_err.retryable,
+                    details: cmd_err.details,
+                }
+                .into(),
+            )
+        }
+        Ok(None) => None,
+        Err(err) => Some(SurfaceResult::err(
+            ErrorCode::Internal,
+            "internal",
+            err.to_string(),
+            false,
+        )),
+    }
+}
+
+enum DeleteKeyLookup {
+    None,
+    Replay(Box<SurfaceResult>),
+    Mismatch,
+    InProgress,
+    Unknown,
+}
+
+async fn lookup_project_delete_replay(
+    host: &Host,
+    caller: &Caller,
+    projects: &Arc<crate::projects::Projects>,
+    args: &ProjectDeleteArgs,
+) -> Option<SurfaceResult> {
+    let keys = host.keys();
+    if matches!(keys.0, super::keys::Keys::Unavailable) {
+        return Some(SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "storage_failed",
+            "The call could not be recorded, so nothing ran",
+            true,
+        ));
+    }
+    if let Some(store) = keys.durable().cloned() {
+        let key = super::keys::key_for(
+            caller.thread_id.as_str(),
+            "project.delete",
+            &args.client_request_id,
+        );
+        let payload = canonical_project_delete_payload(args);
+        let now = super::keys::now_ms();
+        let lookup = tokio::task::spawn_blocking(move || {
+            let digest = store.digest(&payload);
+            let boot = store.boot().to_owned();
+            store.with_db(|db| {
+                let row: Option<(String, String, Option<String>, String, i64)> = db
+                    .query_row(
+                        "SELECT args_digest, state, result, boot, expires_at FROM mcp_keys
+                         WHERE thread_id = ?1 AND path = ?2 AND client_request_id = ?3",
+                        params![key.0, key.1, key.2],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                    )
+                    .optional()?;
+                let Some((stored_digest, state, result, row_boot, expires_at)) = row else {
+                    return Ok(DeleteKeyLookup::None);
+                };
+                if state == "completed" && expires_at <= now {
+                    return Ok(DeleteKeyLookup::None);
+                }
+                if stored_digest != digest {
+                    return Ok(DeleteKeyLookup::Mismatch);
+                }
+                if state == "completed" {
+                    return Ok(match result.and_then(|s| serde_json::from_str(&s).ok()) {
+                        Some(res) => DeleteKeyLookup::Replay(Box::new(res)),
+                        None => DeleteKeyLookup::Unknown,
+                    });
+                }
+                if state == "running" && row_boot == boot {
+                    return Ok(DeleteKeyLookup::InProgress);
+                }
+                Ok(DeleteKeyLookup::Unknown)
+            })
+        })
+        .await;
+        match lookup {
+            Ok(Ok(DeleteKeyLookup::Replay(res))) => return Some(*res),
+            Ok(Ok(DeleteKeyLookup::Mismatch)) => {
+                return Some(SurfaceResult::err(
+                    ErrorCode::Conflict,
+                    "idempotency_mismatch",
+                    "Key already used with different arguments",
+                    false,
+                ));
+            }
+            Ok(Ok(DeleteKeyLookup::InProgress)) => {
+                return Some(SurfaceResult::err(
+                    ErrorCode::Conflict,
+                    "in_progress",
+                    "A project.delete call with this clientRequestId is already in progress.",
+                    true,
+                ));
+            }
+            Ok(Ok(DeleteKeyLookup::Unknown)) => {
+                if let Some(res) = lookup_projects_delete_receipt(caller, projects, args).await {
+                    return Some(res);
+                }
+                return Some(SurfaceResult::err(
+                    ErrorCode::UnknownOutcome,
+                    "outcome_unknown",
+                    "The original call did not complete",
+                    false,
+                ));
+            }
+            Ok(Ok(DeleteKeyLookup::None)) => {}
+            Ok(Err(_)) | Err(_) => {
+                return Some(SurfaceResult::err(
+                    ErrorCode::Unavailable,
+                    "storage_failed",
+                    "The call could not be recorded, so nothing ran",
+                    true,
+                ));
+            }
+        }
+    }
+
+    lookup_projects_delete_receipt(caller, projects, args).await
+}
+
 fn check_project_delete_preconditions(
     host: &Host,
     projects: &Arc<crate::projects::Projects>,
     project_id: &ProjectId,
     force: bool,
-    allow_already_deleted_for_replay: bool,
-) -> Result<usize, Box<SurfaceError>> {
-    if projects.get(project_id, false).is_none() {
-        if allow_already_deleted_for_replay
-            && projects
-                .get(project_id, true)
-                .is_some_and(|p| p.deleted_at.is_some())
-        {
-            return Ok(0);
-        }
+) -> Result<(Project, usize), Box<SurfaceError>> {
+    let Some(project) = projects.get(project_id, false) else {
         return Err(Box::new(SurfaceError::new(
             ErrorCode::NotFound,
             "project_not_found",
             format!("Project '{project_id}' was not found."),
             false,
         )));
-    }
+    };
 
     let project_cards: Vec<ThreadCard> = host
         .store()
@@ -1728,6 +2357,29 @@ fn check_project_delete_preconditions(
         return Err(Box::new(error));
     }
 
+    let mut bot_threads: Vec<String> = project_cards
+        .iter()
+        .filter(|card| card.kind == ThreadKind::Bot)
+        .map(|card| card.id.to_string())
+        .collect();
+    bot_threads.sort();
+    if !bot_threads.is_empty() {
+        let mut error = SurfaceError::new(
+            ErrorCode::FailedPrecondition,
+            "project_has_bot_threads",
+            format!(
+                "Cannot delete project '{project_id}': bot thread(s) belong to it and cannot be deleted via project.delete (even with force: true): {}.",
+                bot_threads.join(", ")
+            ),
+            false,
+        );
+        error.details = Some(json!({
+            "projectId": project_id,
+            "botThreadIds": bot_threads,
+        }));
+        return Err(Box::new(error));
+    }
+
     let mut all_thread_ids: Vec<String> = project_cards.iter().map(|c| c.id.to_string()).collect();
     all_thread_ids.sort();
     if !all_thread_ids.is_empty() && !force {
@@ -1748,7 +2400,7 @@ fn check_project_delete_preconditions(
         return Err(Box::new(error));
     }
 
-    Ok(all_thread_ids.len())
+    Ok((project, all_thread_ids.len()))
 }
 
 async fn handle_project_delete(host: &Host, caller: &Caller, args: Value) -> SurfaceResult {
@@ -1765,9 +2417,6 @@ async fn handle_project_delete(host: &Host, caller: &Caller, args: Value) -> Sur
     if let Err(err) = require_full_access(host, caller, "Project deletion") {
         return (*err).into();
     }
-    if let Err(e) = host.fence(caller).await {
-        return *e;
-    }
 
     let projects = match &host.inner.projects {
         Ok(p) => p.clone(),
@@ -1781,52 +2430,130 @@ async fn handle_project_delete(host: &Host, caller: &Caller, args: Value) -> Sur
         }
     };
 
+    // 1. Cross-restart durable replay check FIRST so replaying an already-completed
+    //    `clientRequestId` succeeds without re-prompting the human or failing `project_not_found`.
+    if let Some(replayed) = lookup_project_delete_replay(host, caller, &projects, &args).await {
+        return replayed;
+    }
+
     let force = args.force.unwrap_or(false);
-    let idle_thread_count =
-        match check_project_delete_preconditions(host, &projects, &args.project_id, force, false) {
-            Ok(count) => count,
+
+    // 2. Check preconditions before opening any human confirmation card (never burns the key).
+    let (project, idle_thread_count) =
+        match check_project_delete_preconditions(host, &projects, &args.project_id, force) {
+            Ok(pair) => pair,
             Err(err) => return (*err).into(),
         };
 
-    let key_str = mcp_command_key(caller, "project.delete", &args.client_request_id);
-    let project_key = match make_project_key(
-        &key_str,
-        &json!({
-            "projectId": args.project_id,
-            "confirm": args.confirm,
-            "force": force,
-        }),
-    ) {
-        Ok(k) => k,
+    // 3. Single-call person-only confirmation is ALWAYS required (even in `RuntimeMode::FullAccess`)
+    //    and never burns `clientRequestId` while pending.
+    if let Err(needs_or_denied) = ensure_project_delete_human_approval(
+        host,
+        caller,
+        &project,
+        force,
+        idle_thread_count,
+        &args.client_request_id,
+    )
+    .await
+    {
+        return needs_or_denied;
+    }
+
+    let (key_str, project_key) = match project_delete_idempotency_key(caller, &args) {
+        Ok(pair) => pair,
         Err(res) => return *res,
     };
 
+    // 4. Serialize concurrent approved executions for the same key.
+    let _delete_guard = match ProjectDeleteGuard::acquire(&key_str) {
+        Ok(g) => g,
+        Err(err) => return (*err).into(),
+    };
+
+    // Re-check durable replay under the per-key guard.
+    if let Some(replayed) = lookup_project_delete_replay(host, caller, &projects, &args).await {
+        return replayed;
+    }
+
+    if let Err(e) = host.fence(caller).await {
+        return *e;
+    }
+
+    let (_, idle_thread_count) =
+        match check_project_delete_preconditions(host, &projects, &args.project_id, force) {
+            Ok(pair) => pair,
+            Err(err) => return (*err).into(),
+        };
+
+    // 5. Reserve the durable MCP key now that authorization, preconditions, and human approval
+    //    have all succeeded.
+    let keys = host.keys();
+    if matches!(keys.0, super::keys::Keys::Unavailable) {
+        return SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "storage_failed",
+            "The call could not be recorded, so nothing ran",
+            true,
+        );
+    }
+    let durable_store = keys.durable().cloned();
+    let mcp_key = super::keys::key_for(
+        caller.thread_id.as_str(),
+        "project.delete",
+        &args.client_request_id,
+    );
+    if let Some(store) = durable_store.clone() {
+        let k = mcp_key.clone();
+        let payload = canonical_project_delete_payload(&args);
+        let reserved =
+            tokio::task::spawn_blocking(move || store.reserve(&k, &payload, super::keys::now_ms()))
+                .await;
+        match reserved {
+            Ok(Ok(super::keys::Found::Reserved)) => {}
+            Ok(Ok(super::keys::Found::Replay(res))) => return *res,
+            Ok(Ok(super::keys::Found::Mismatch)) => {
+                return SurfaceResult::err(
+                    ErrorCode::Conflict,
+                    "idempotency_mismatch",
+                    "Key already used with different arguments",
+                    false,
+                );
+            }
+            Ok(Ok(super::keys::Found::Unknown)) => {
+                if let Some(res) = lookup_projects_delete_receipt(caller, &projects, &args).await {
+                    return res;
+                }
+                return SurfaceResult::err(
+                    ErrorCode::UnknownOutcome,
+                    "outcome_unknown",
+                    "The original call did not complete",
+                    false,
+                );
+            }
+            Ok(Err(_)) | Err(_) => {
+                return SurfaceResult::err(
+                    ErrorCode::Unavailable,
+                    "storage_failed",
+                    "The call could not be recorded, so nothing ran",
+                    true,
+                );
+            }
+        }
+    }
+
     let project_id = args.project_id.clone();
-    let threads = HostThreads::new(host.clone());
+    let threads = NonBotProjectThreads::new(host.clone());
+    let projects_for_delete = projects.clone();
     let deleted = tokio::task::spawn_blocking(move || {
-        projects.delete(&project_id, force, Some(&project_key), &threads)
+        projects_for_delete.delete(&project_id, force, Some(&project_key), &threads)
     })
     .await;
 
-    match deleted {
+    let result = match deleted {
         Ok(Ok(project)) => {
             let deleted_thread_count = if force { idle_thread_count } else { 0 };
-            let notes = if force && deleted_thread_count > 0 {
-                format!(
-                    "Project soft-deleted and {deleted_thread_count} idle thread(s) deleted; thread state/worktrees may be removed per host retention policy. The project workspace root directory was not directly removed."
-                )
-            } else {
-                "Empty project soft-deleted; zero threads were deleted and the project workspace root directory was not directly removed.".to_owned()
-            };
-            SurfaceResult::ok(json!({
-                "deleted": true,
-                "projectId": project.id,
-                "deletedAt": project.deleted_at,
-                "workspaceRoot": project.workspace_root,
-                "force": force,
-                "deletedThreadCount": deleted_thread_count,
-                "notes": notes,
-            }))
+            project_delete_ok_result(&project, force, deleted_thread_count)
         }
         Ok(Err(err)) => {
             let cmd_err = project_error(err);
@@ -1840,7 +2567,48 @@ async fn handle_project_delete(host: &Host, caller: &Caller, args: Value) -> Sur
             .into()
         }
         Err(err) => SurfaceResult::err(ErrorCode::Internal, "internal", err.to_string(), false),
+    };
+
+    if let Some(store) = durable_store {
+        let k = mcp_key;
+        let r = result.clone();
+        let (settle_release, settle_unknown) = match &r {
+            SurfaceResult::Error { error } => {
+                let fc = super::failure_classes::class_of(&error.reason)
+                    .unwrap_or_else(|| super::failure_classes::c(error.code));
+                let transient = matches!(
+                    fc.code,
+                    ErrorCode::Unavailable
+                        | ErrorCode::Timeout
+                        | ErrorCode::ResourceExhausted
+                        | ErrorCode::Internal
+                );
+                let unknown = error.code == ErrorCode::UnknownOutcome
+                    || fc.code == ErrorCode::UnknownOutcome
+                    || (transient && !fc.nothing_ran);
+                let release = !unknown
+                    && if transient {
+                        fc.nothing_ran
+                    } else {
+                        fc.releases_key
+                    };
+                (release, unknown)
+            }
+            _ => (false, false),
+        };
+        let _ = tokio::task::spawn_blocking(move || {
+            if settle_release {
+                store.release(&k)
+            } else if settle_unknown {
+                store.unknown(&k)
+            } else {
+                store.complete(&k, &r, super::keys::now_ms())
+            }
+        })
+        .await;
     }
+
+    result
 }
 
 // ------------------------------------------------------------------ 5. thread.diff
@@ -2327,6 +3095,10 @@ async fn handle_queue_promote_to_steer(host: &Host, caller: &Caller, args: Value
         Ok(v) => v,
         Err(err) => return invalid_params(err.to_string()),
     };
+    if let Err(err) = require_not_approval_required(host, caller, "Promoting a queued run to steer")
+    {
+        return (*err).into();
+    }
     let card = match resolve_thread_target(host, caller, args.thread_id.as_ref()) {
         Ok(c) => c,
         Err(err) => return (*err).into(),
@@ -2640,5 +3412,99 @@ mod tests {
         );
 
         host.shutdown().await;
+    }
+
+    #[test]
+    fn project_delete_approval_standing_is_strictly_single_call_and_rejects_session_grants() {
+        let thread = ThreadId::new("thr_bot");
+        let run = RunId::new("run_1");
+        let p1 = ProjectId::new("proj_1");
+        let p2 = ProjectId::new("proj_2");
+
+        let scope1 = project_delete_approval_scope("del-1", &p1, false, None);
+        let scope1_force = project_delete_approval_scope("del-1", &p1, true, None);
+        let scope2 = project_delete_approval_scope("del-2", &p1, false, None);
+        let scope_p2 = project_delete_approval_scope("del-1", &p2, false, None);
+
+        let id1 = project_delete_request_id(&thread, &run, &scope1);
+        assert!(crate::grants::is_grant_request(&id1));
+        assert_ne!(id1, project_delete_request_id(&thread, &run, &scope1_force));
+        assert_ne!(id1, project_delete_request_id(&thread, &run, &scope2));
+        assert_ne!(id1, project_delete_request_id(&thread, &run, &scope_p2));
+
+        let open_ev = |rid: &RequestId| {
+            LogEvent::RequestOpened(RequestOpened {
+                opened_at: None,
+                computer_use_app: None,
+                request_id: rid.clone(),
+                run_id: Some(run.clone()),
+                item_id: None,
+                kind: RequestKind::Approval,
+                summary: "Delete project?".to_owned(),
+                context: None,
+                options: None,
+                recommended: None,
+                item: None,
+                origin: Some(RequestOrigin::Engine),
+                expires_at: None,
+                secret: None,
+                handoff: None,
+                code_cell_approval: None,
+            })
+        };
+        let resolve_ev = |rid: &RequestId, outcome: RequestOutcome| {
+            LogEvent::RequestResolved(goat2_contracts::RequestResolved {
+                request_id: rid.clone(),
+                outcome,
+                option_id: None,
+                text: None,
+                answers: None,
+            })
+        };
+
+        // 1. Fresh scope -> Ask(id1).
+        assert_eq!(
+            delete_approval_standing_in(&[], &thread, &run, &scope1),
+            DeleteApprovalStanding::Ask(id1.clone())
+        );
+
+        // 2. AcceptForSession is NOT treated as approval; requires a fresh attempt.
+        let session_events = [
+            open_ev(&id1),
+            resolve_ev(&id1, RequestOutcome::AcceptForSession),
+        ];
+        let refs: Vec<&LogEvent> = session_events.iter().collect();
+        assert_eq!(
+            delete_approval_standing_in(&refs, &thread, &run, &scope1),
+            DeleteApprovalStanding::Ask(grant_attempt_id(&id1, 1))
+        );
+
+        // 3. Explicit Accept approves ONLY scope1 — NOT scope2, scope1_force, or scope_p2.
+        let accept_events = [open_ev(&id1), resolve_ev(&id1, RequestOutcome::Accept)];
+        let refs: Vec<&LogEvent> = accept_events.iter().collect();
+        assert_eq!(
+            delete_approval_standing_in(&refs, &thread, &run, &scope1),
+            DeleteApprovalStanding::Allowed
+        );
+        assert!(matches!(
+            delete_approval_standing_in(&refs, &thread, &run, &scope2),
+            DeleteApprovalStanding::Ask(_)
+        ));
+        assert!(matches!(
+            delete_approval_standing_in(&refs, &thread, &run, &scope1_force),
+            DeleteApprovalStanding::Ask(_)
+        ));
+        assert!(matches!(
+            delete_approval_standing_in(&refs, &thread, &run, &scope_p2),
+            DeleteApprovalStanding::Ask(_)
+        ));
+
+        // 4. Decline refuses this call.
+        let decline_events = [open_ev(&id1), resolve_ev(&id1, RequestOutcome::Decline)];
+        let refs: Vec<&LogEvent> = decline_events.iter().collect();
+        assert_eq!(
+            delete_approval_standing_in(&refs, &thread, &run, &scope1),
+            DeleteApprovalStanding::Declined
+        );
     }
 }

@@ -1831,7 +1831,10 @@ async fn handle_cursor_call(
             }
             let view = cursor_phases.map(|phases| phases.view(run_id));
             let agent_enabled = view.is_none_or(|v| v.enabled);
-            let enabled = host_allowed && agent_enabled;
+            let overlay_enabled =
+                cursor_phases.is_none_or(|phases| phases.native_overlay_enabled());
+            let engine_effective = engine.is_none_or(|e| e.effective_cursor_enabled());
+            let enabled = host_allowed && agent_enabled && overlay_enabled && engine_effective;
             let visible = enabled && view.is_some_and(|v| v.visible);
             json!({
                 "result": {
@@ -1867,9 +1870,10 @@ async fn handle_cursor_call(
             } else {
                 overlay_enabled
             };
+            let host_allowed = engine.is_none_or(|e| e.host_cursor_allowed());
             let view = cursor_phases.map(|phases| phases.view(run_id));
             let agent_enabled = view.map_or(requested, |v| v.enabled);
-            let enabled = host_allowed && agent_enabled && (!overlay_enabled || engine_effective);
+            let enabled = host_allowed && agent_enabled && overlay_enabled && engine_effective;
             let visible = enabled && view.is_some_and(|v| v.visible);
             json!({
                 "result": {

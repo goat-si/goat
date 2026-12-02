@@ -605,6 +605,12 @@ pub trait WsHost: Send + Sync + 'static {
     fn serves_forge(&self) -> bool {
         false
     }
+    /// True when this host serves metadata-only managed secrets WS commands (`list_secrets`,
+    /// `create_secret`, `rotate_secret`, `revoke_secret`): sent as `host_status.secrets`.
+    /// Live hosts back the managed secrets vault under their internal data directory.
+    fn serves_secrets(&self) -> bool {
+        self.files_internal_dir().is_some()
+    }
     /// Thread files for frames and the URLs that serve them (P3-R asset service); none in hosts
     /// built without it (test doubles).
     fn assets(&self) -> Option<Arc<crate::assets::AssetService>> {

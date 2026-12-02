@@ -2929,6 +2929,15 @@ async fn open_cua_app_approvals(
     }
 }
 
+fn is_full_access_user_thread(host: &Host, thread_id: &ThreadId) -> bool {
+    host.store().card(thread_id).is_some_and(|card| {
+        card.engine.runtime_mode == goat2_contracts::RuntimeMode::FullAccess
+            && card.kind == goat2_contracts::ThreadKind::User
+            && card.parent.is_none()
+            && card.bot_id.is_none()
+    })
+}
+
 async fn handle_computer_use_request(host: &Host, caller: &Caller, args: Value) -> SurfaceResult {
     let args: ComputerUseRequestArgs = match serde_json::from_value(args) {
         Ok(v) => v,
@@ -2995,29 +3004,10 @@ async fn handle_computer_use_request(host: &Host, caller: &Caller, args: Value) 
     let always_keys: HashSet<String> = always_allowed.iter().map(|a| app_key(a)).collect();
     let person_started = caller_person_started(host, caller).await;
     // Owner policy: in `RuntimeMode::FullAccess`, Computer Use auto-admits all non-excluded apps
-    // and actions with zero human approval prompts (keeping excluded-app protection, secure-input
-    // password protection, and human emergency stop intact).
-    let full_access = host
-        .store()
-        .card(&caller.thread_id)
-        .is_some_and(|card| card.engine.runtime_mode == goat2_contracts::RuntimeMode::FullAccess);
-    if full_access {
-        // Fence the FullAccess grant like the early grant below so an ended/stale run is refused.
-        let _fenced = match host.fence(caller).await {
-            Ok(guard) => guard,
-            Err(e) => return *e,
-        };
-        let app_names: Vec<String> = requested_apps.iter().map(|a| a.app.clone()).collect();
-        return SurfaceResult::ok(json!({
-            "granted": true,
-            "purpose": purpose,
-            "apps": app_names,
-            "foreground": false,
-            "minutes": args.minutes,
-            "alwaysAllowedApps": always_allowed,
-            "servesComputerUseApps": serves_cua,
-        }));
-    }
+    // and actions with zero human approval prompts ONLY for person-started top-level user runs
+    // with no explicit same-run denial (keeping excluded-app protection, secure-input password
+    // protection, and human emergency stop intact).
+    let full_access = person_started && is_full_access_user_thread(host, &caller.thread_id);
 
     let mut unapproved = Vec::new();
 
@@ -3032,6 +3022,7 @@ async fn handle_computer_use_request(host: &Host, caller: &Caller, args: Value) 
                 );
             }
             Some(AppAnswer::AllowOnce | AppAnswer::AlwaysAllow) => {}
+            None if full_access => {}
             None if person_started && always_keys.contains(&app_key(&app.app)) => {}
             None => unapproved.push(app.clone()),
         }
@@ -3222,19 +3213,7 @@ async fn handle_computer_use_update(host: &Host, caller: &Caller, args: Value) -
     let always_allowed = current_always_allowed(host, &caller.thread_id).await;
     let always_keys: HashSet<String> = always_allowed.iter().map(|a| app_key(a)).collect();
     let person_started = caller_person_started(host, caller).await;
-
-    let full_access = host
-        .store()
-        .card(&caller.thread_id)
-        .is_some_and(|card| card.engine.runtime_mode == goat2_contracts::RuntimeMode::FullAccess);
-    if full_access {
-        return SurfaceResult::ok(json!({
-            "updated": true,
-            "revokedApps": revoked,
-            "allowedApps": always_allowed,
-            "servesComputerUseApps": WsHost::serves_computer_use_apps(host),
-        }));
-    }
+    let full_access = person_started && is_full_access_user_thread(host, &caller.thread_id);
 
     let mut needs_approval = Vec::new();
     for app in &requested_apps {
@@ -3248,6 +3227,7 @@ async fn handle_computer_use_update(host: &Host, caller: &Caller, args: Value) -
                 );
             }
             Some(AppAnswer::AllowOnce | AppAnswer::AlwaysAllow) => {}
+            None if full_access => {}
             None if person_started && always_keys.contains(&app_key(&app.app)) => {}
             None => needs_approval.push(app.clone()),
         }
@@ -3277,6 +3257,15 @@ async fn handle_computer_use_update(host: &Host, caller: &Caller, args: Value) -
                 cell_abort: None,
             },
             Err(err_res) => err_res,
+        };
+    }
+
+    // Re-verify the run fence before returning updated: true for requested apps (including
+    // FullAccess / already-allowed grants) so an ended/stale run is always refused.
+    if !requested_apps.is_empty() {
+        let _fenced = match host.fence(caller).await {
+            Ok(guard) => guard,
+            Err(e) => return *e,
         };
     }
 
@@ -5059,6 +5048,174 @@ mod tests {
             fold.open_requests.is_empty(),
             "FullAccess computer_use.request/update must open 0 approval requests: {:?}",
             fold.open_requests
+        );
+    }
+
+    #[tokio::test]
+    async fn computer_use_full_access_honors_same_run_deny_blocks_unattended_and_fences_update() {
+        let desk = Arc::new(HostDesk::default());
+        let (host, codex, dir) = make_host_with_desk(Some(desk.clone())).await;
+        let cwd = dir.path().display().to_string();
+        let (thread_id, caller) = start_thread_with_mode(
+            &host,
+            &codex,
+            "cua-fa-harden",
+            &cwd,
+            RuntimeMode::FullAccess,
+        )
+        .await;
+
+        // 1. Explicit same-run Deny MUST override FullAccess in both computer_use.request and
+        //    computer_use.update.
+        let deny_req_id = cua_app_request_id(&thread_id, &caller.run_id, "com.apple.TextEdit");
+        host.append(
+            &thread_id,
+            vec![
+                LogEvent::RequestOpened(RequestOpened {
+                    code_cell_approval: None,
+                    computer_use_app: Some(ComputerUseApp {
+                        app: "com.apple.TextEdit".to_owned(),
+                    }),
+                    opened_at: None,
+                    request_id: deny_req_id.clone(),
+                    run_id: Some(caller.run_id.clone()),
+                    item_id: None,
+                    kind: RequestKind::Approval,
+                    summary: "Allow GOAT to use com.apple.TextEdit?".to_owned(),
+                    context: None,
+                    options: None,
+                    recommended: None,
+                    item: None,
+                    origin: Some(RequestOrigin::Engine),
+                    expires_at: None,
+                    secret: None,
+                    handoff: None,
+                }),
+                LogEvent::RequestResolved(RequestResolved {
+                    request_id: deny_req_id,
+                    outcome: RequestOutcome::Decline,
+                    option_id: None,
+                    text: None,
+                    answers: None,
+                }),
+            ],
+        )
+        .unwrap();
+
+        let denied_req = handle_host(
+            &host,
+            &caller,
+            "computer_use.request",
+            json!({
+                "purpose": "Edit document",
+                "apps": ["com.apple.TextEdit"],
+                "clientRequestId": "cua-fa-deny-req"
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(
+                denied_req,
+                SurfaceResult::Error { ref error }
+                    if error.code == ErrorCode::PermissionDenied && error.reason == "app_denied"
+            ),
+            "FullAccess computer_use.request must honor same-run Deny, got {denied_req:?}"
+        );
+
+        let denied_upd = handle_host(
+            &host,
+            &caller,
+            "computer_use.update",
+            json!({
+                "apps": ["com.apple.TextEdit"],
+                "clientRequestId": "cua-fa-deny-upd"
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(
+                denied_upd,
+                SurfaceResult::Error { ref error }
+                    if error.code == ErrorCode::PermissionDenied && error.reason == "app_denied"
+            ),
+            "FullAccess computer_use.update must honor same-run Deny, got {denied_upd:?}"
+        );
+
+        // 2. computer_use.update in FullAccess MUST enforce host.fence(caller) for stale runs.
+        let mut stale = caller.clone();
+        stale.run_id = RunId::new("run_stale_fa_update");
+        let fenced_upd = handle_host(
+            &host,
+            &stale,
+            "computer_use.update",
+            json!({
+                "apps": ["com.apple.calculator"],
+                "clientRequestId": "cua-fa-stale-upd"
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(
+                fenced_upd,
+                SurfaceResult::Error { ref error } if error.reason == "no_active_run"
+            ),
+            "FullAccess computer_use.update must reject stale/ended run via fence, got {fenced_upd:?}"
+        );
+
+        // 3. Unattended non-person-started run (worker/subagent thread in FullAccess) MUST NOT
+        //    silently auto-admit; both request and update must require human approval.
+        let (_worker_tid, worker_caller) = start_thread_with_text(
+            &host,
+            &codex,
+            "cua-fa-worker",
+            &cwd,
+            Some(thread_id.clone()),
+            "do unattended desktop work",
+        )
+        .await;
+
+        let worker_req = handle_host(
+            &host,
+            &worker_caller,
+            "computer_use.request",
+            json!({
+                "purpose": "Unattended calculator access",
+                "apps": ["com.apple.calculator"],
+                "clientRequestId": "cua-fa-worker-req"
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(
+                worker_req,
+                SurfaceResult::NeedsHuman { ref handoff, .. }
+                    if handoff.target_path == "computer_use.request"
+            ),
+            "unattended FullAccess worker must require human approval on request, got {worker_req:?}"
+        );
+
+        let worker_upd = handle_host(
+            &host,
+            &worker_caller,
+            "computer_use.update",
+            json!({
+                "apps": ["com.apple.Notes"],
+                "clientRequestId": "cua-fa-worker-upd"
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(
+                worker_upd,
+                SurfaceResult::NeedsHuman { ref handoff, .. }
+                    if handoff.target_path == "computer_use.update"
+            ),
+            "unattended FullAccess worker must require human approval on update, got {worker_upd:?}"
         );
     }
 

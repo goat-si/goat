@@ -1119,7 +1119,7 @@ impl CuaAppEngine {
                     *engine.ready.lock().expect("ready cache") = None;
                 }
                 if now_enabled && cursor_changed {
-                    engine.sync_cursor_if_running().await;
+                    let _ = engine.sync_cursor_if_running().await;
                 }
                 was_enabled = now_enabled;
             }
@@ -1141,22 +1141,27 @@ impl CuaAppEngine {
         {
             cfg.apply_host_settings(&rx.borrow());
         }
+        if let Some(phases) = self.cursor_phases() {
+            cfg.agent_cursor_enabled = phases.native_overlay_enabled();
+        }
         cfg
     }
 
     /// Updates the agent-requested cursor visibility within the host's `showAgentCursor` ceiling.
     /// Agents can never override the host-pinned cursor theme or motion policy.
     pub async fn set_agent_cursor_enabled(&self, enabled: bool) -> bool {
+        let resolved = self
+            .cursor_phases()
+            .map_or(enabled, |phases| phases.native_overlay_enabled());
         {
             let mut cfg = self
                 .cursor_config
                 .write()
                 .unwrap_or_else(|e| e.into_inner());
-            cfg.agent_cursor_enabled = enabled;
+            cfg.agent_cursor_enabled = resolved;
         }
-        let effective = self.cursor_config().effective_enabled();
-        self.sync_cursor_if_running().await;
-        effective
+        let synced = self.sync_cursor_if_running().await;
+        synced && self.cursor_config().effective_enabled()
     }
 
     /// Shows (or hides when `cursor_window_border` is disabled) the native window border +
@@ -1170,7 +1175,7 @@ impl CuaAppEngine {
         phase: &'static str,
         tool: Option<&str>,
     ) {
-        if self.pause().is_paused() {
+        if self.is_emergency_stopped() || self.pause().is_paused() {
             driver.send_overlay(json!({"op": "hide"}));
             return;
         }
@@ -1196,7 +1201,7 @@ impl CuaAppEngine {
     pub async fn update_cursor_badge(&self, active_bots: usize, waiting_for_user: bool) {
         let changed = self.set_cursor_badge_fields(active_bots, waiting_for_user);
         if changed {
-            self.sync_cursor_if_running().await;
+            let _ = self.sync_cursor_if_running().await;
         }
     }
 
@@ -1244,30 +1249,44 @@ impl CuaAppEngine {
     }
 
     /// Pushes the latest host cursor settings to a currently running driver, if one is active.
-    async fn sync_cursor_if_running(&self) {
-        let desired = self.cursor_config();
+    /// Reads `cursor_config()` under `self.inner` so concurrent callers cannot reorder stale state.
+    /// Returns `true` when no driver is active or the latest config synced cleanly.
+    async fn sync_cursor_if_running(&self) -> bool {
         let Ok(mut inner) = tokio::time::timeout(Duration::from_secs(2), self.inner.lock()).await
         else {
-            return;
+            return false;
         };
-        let key = (inner.generation, desired.clone());
-        if inner.cursor_synced.as_ref() == Some(&key) {
-            return;
-        }
-        if let Some(driver) = inner.driver.as_ref() {
+        for _ in 0..2 {
+            let desired = self.cursor_config();
+            let key = (inner.generation, desired.clone());
+            if inner.cursor_synced.as_ref() == Some(&key) {
+                return true;
+            }
+            let Some(driver) = inner.driver.as_ref() else {
+                return true;
+            };
             let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
             let outcome = sync_driver_cursor(driver, &desired, deadline).await;
             if outcome.transport_lost {
                 self.handle_driver_drop_locked(&mut inner).await;
+                return false;
+            }
+            if !desired.cursor_window_border {
+                driver.send_overlay(json!({"op": "hide"}));
+            }
+            if outcome.enabled_ok {
+                inner.cursor_synced = Some(key);
             } else {
-                if !desired.cursor_window_border {
-                    driver.send_overlay(json!({"op": "hide"}));
-                }
-                if outcome.enabled_ok {
-                    inner.cursor_synced = Some(key);
-                }
+                return false;
+            }
+            if self.cursor_config() == desired {
+                return true;
             }
         }
+        inner
+            .cursor_synced
+            .as_ref()
+            .is_some_and(|(_, cfg)| *cfg == self.cursor_config())
     }
 
     /// Stops any active driver and human-input monitor when Computer Use is disabled.
@@ -1729,15 +1748,6 @@ impl CuaAppEngine {
             ));
         }
         let pending_key = (ctx.thread.clone(), app_key(app));
-        // Owner policy: `RuntimeMode::FullAccess` auto-admits all non-excluded Computer Use apps
-        // and actions with zero human approval prompts (secure-input password protection and
-        // human emergency stop remain enforced).
-        if self.desk.full_access(&ctx.thread).await {
-            if inner.pending_approvals.remove(&pending_key) {
-                self.refresh_cursor_badge_locked(inner, ctx.deadline).await;
-            }
-            return Ok(());
-        }
         let run_key = (ctx.thread.clone(), ctx.run_id.clone());
         let person = match inner.person_runs.get(&run_key) {
             Some(person) => *person,
@@ -1779,6 +1789,26 @@ impl CuaAppEngine {
             }
             AppVerdict::Ask => {}
         }
+        // Always consult any explicit same-run answer on the desk before FullAccess or Always
+        // allow so an explicit same-run Deny is never bypassed.
+        if let Some(answer) = self.desk.answer(&ctx.thread, &ctx.run_id, app).await
+            && inner
+                .approvals
+                .answer(&ctx.thread, &ctx.run_id, app, answer)
+                .is_ok()
+        {
+            return Box::pin(self.approved(inner, ctx, app)).await;
+        }
+        // Owner policy: `RuntimeMode::FullAccess` auto-admits non-excluded Computer Use apps and
+        // actions with zero human approval prompts ONLY for person-started runs with no explicit
+        // same-run denial (unattended bot/schedule/subagent runs still require explicit approval;
+        // secure-input password protection and human emergency stop remain enforced).
+        if person && self.desk.full_access(&ctx.thread).await {
+            if inner.pending_approvals.remove(&pending_key) {
+                self.refresh_cursor_badge_locked(inner, ctx.deadline).await;
+            }
+            return Ok(());
+        }
         // An earlier run's Always allow (persisted in the thread's log, unless revoked since)
         // holds for this run too when a person started it, unless this run denied it.
         if person
@@ -1786,14 +1816,6 @@ impl CuaAppEngine {
             && inner
                 .approvals
                 .answer(&ctx.thread, &ctx.run_id, app, AppAnswer::AlwaysAllow)
-                .is_ok()
-        {
-            return Box::pin(self.approved(inner, ctx, app)).await;
-        }
-        if let Some(answer) = self.desk.answer(&ctx.thread, &ctx.run_id, app).await
-            && inner
-                .approvals
-                .answer(&ctx.thread, &ctx.run_id, app, answer)
                 .is_ok()
         {
             return Box::pin(self.approved(inner, ctx, app)).await;
@@ -3585,6 +3607,10 @@ impl AppEngine for CuaAppEngine {
         self.cursor_config().show_agent_cursor
     }
 
+    fn effective_cursor_enabled(&self) -> bool {
+        self.cursor_config().effective_enabled()
+    }
+
     fn control_state(&self) -> goat2_contracts::ComputerUseControlState {
         CuaAppEngine::control_state(self)
     }
@@ -3747,12 +3773,17 @@ mod tests {
         always: std::sync::atomic::AtomicBool,
         /// The run was not started by a person (a bot, schedule or agent started it).
         not_person: std::sync::atomic::AtomicBool,
+        /// Whether the thread is configured in `RuntimeMode::FullAccess`.
+        full_access: std::sync::atomic::AtomicBool,
         /// Revokes waiting for the engine.
         revoked: std::sync::Mutex<Vec<(ThreadId, String)>>,
     }
 
     #[async_trait]
     impl ApprovalDesk for Desk {
+        async fn full_access(&self, _: &ThreadId) -> bool {
+            self.full_access.load(std::sync::atomic::Ordering::SeqCst)
+        }
         async fn ask(&self, _: &ThreadId, _: &RunId, app: &str) -> Result<(), ()> {
             self.asked.lock().unwrap().push(app.to_owned());
             Ok(())
@@ -7071,6 +7102,175 @@ for raw in sys.stdin:
         assert!(
             enabled_seq.ends_with(&[true, false, true]),
             "cursor must be enabled, hidden during screenshot, and restored to true: {enabled_seq:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn full_access_honors_explicit_same_run_deny_and_refuses_unattended_non_person_runs() {
+        // 1. Explicit same-run Deny beats FullAccess even on a person-started run.
+        let desk = Arc::new(Desk::default());
+        desk.full_access
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        *desk.answer.lock().unwrap() = Some(AppAnswer::Deny);
+        let engine = CuaAppEngine::new(None, None, desk.clone());
+        let err = engine
+            .call(
+                ctx(None, None),
+                AppMethod::LaunchApp,
+                json!({"bundle_id": "com.apple.TextEdit"}),
+            )
+            .await
+            .expect_err("explicit same-run Deny must hold in FullAccess");
+        assert_eq!(err.code(), "app_denied");
+        assert!(err.nothing_sent());
+
+        // Cached denial persists for the rest of the run even if desk.answer clears.
+        *desk.answer.lock().unwrap() = None;
+        let err_cached = engine
+            .call(
+                ctx(None, None),
+                AppMethod::LaunchApp,
+                json!({"bundle_id": "com.apple.TextEdit"}),
+            )
+            .await
+            .expect_err("cached same-run Deny must persist in FullAccess");
+        assert_eq!(err_cached.code(), "app_denied");
+
+        // 2. Non-person-started run (bot/schedule/subagent) in FullAccess must NOT silently
+        //    auto-admit; it must fall through to normal human approval.
+        let bot_desk = Arc::new(Desk::default());
+        bot_desk
+            .full_access
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        bot_desk
+            .not_person
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let bot_engine = CuaAppEngine::new(None, None, bot_desk.clone());
+        let err_unattended = bot_engine
+            .call(
+                ctx(None, None),
+                AppMethod::LaunchApp,
+                json!({"bundle_id": "com.apple.TextEdit"}),
+            )
+            .await
+            .expect_err("unattended FullAccess run must ask for approval");
+        assert_eq!(err_unattended.code(), "app_needs_approval");
+        assert!(err_unattended.nothing_sent());
+        assert_eq!(
+            *bot_desk.asked.lock().unwrap(),
+            vec!["com.apple.TextEdit".to_owned()]
+        );
+
+        // Once explicitly approved in this run, the non-person run progresses past approval.
+        *bot_desk.answer.lock().unwrap() = Some(AppAnswer::AllowOnce);
+        let err_driver = bot_engine
+            .call(
+                ctx(None, None),
+                AppMethod::LaunchApp,
+                json!({"bundle_id": "com.apple.TextEdit"}),
+            )
+            .await
+            .expect_err("no driver attached");
+        assert_eq!(err_driver.code(), "computer_use_driver_missing");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn show_overlay_for_sends_hide_when_emergency_stopped_even_if_not_paused() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("calls.jsonl");
+        let overlay_dir = dir.path().join("overlays");
+        std::fs::create_dir_all(&overlay_dir).unwrap();
+        let extra = format!(
+            r#"
+        if not hasattr(log_event, "_overlay_started"):
+            log_event._overlay_started = True
+            import threading
+            def watch_overlay():
+                try:
+                    per_pid_log = os.path.join({overlay_dir:?}, f"overlay-{{os.getpid()}}.jsonl")
+                    with os.fdopen(os.dup(3), "r", buffering=1) as ov:
+                        for ov_line in ov:
+                            with open(per_pid_log, "a") as of:
+                                of.write(ov_line)
+                                of.flush()
+                except Exception:
+                    pass
+            threading.Thread(target=watch_overlay, daemon=True).start()
+"#,
+            overlay_dir = overlay_dir.display().to_string(),
+        );
+        let bundle_id = "si.goat.goat2.dev.computer-use";
+        let script = fake_mcp_driver_script(
+            super::super::pin::DRIVER_VERSION,
+            Some(bundle_id),
+            &log,
+            &extra,
+        );
+        let exe = write_fake_mcp_executable(dir.path(), "fake-helper-estop-overlay", &script);
+        let helper = super::super::driver::HelperApp {
+            app: dir.path().join("FakeHelper.app"),
+            executable: exe,
+            bundle_id: bundle_id.to_owned(),
+            source: super::super::helper::HelperSource::Bundled,
+        };
+        let launch = DriverLaunch::through(helper, dir.path().join("cua"));
+        let desk = Arc::new(Desk::default());
+        *desk.answer.lock().unwrap() = Some(AppAnswer::AllowOnce);
+        let engine = CuaAppEngine::new(Some(launch), None, desk);
+
+        // Bind a window so a live driver with fd 3 overlay channel is running.
+        let _ = engine
+            .call(
+                ctx(None, None),
+                AppMethod::BindApp,
+                json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
+            )
+            .await
+            .expect("bind_app");
+
+        // Trigger emergency stop WITHOUT setting human-input pause.
+        engine
+            .pause()
+            .emergency_stop(now_ms(), "test emergency stop");
+        assert!(engine.is_emergency_stopped());
+        assert!(!engine.pause().is_paused());
+
+        // show_overlay_for must send `hide` and NEVER `show` while emergency-stopped.
+        {
+            let inner = engine.inner.lock().await;
+            let driver = inner.driver.as_ref().expect("driver still active");
+            engine.show_overlay_for(driver, 7, 42, "com.apple.TextEdit", "acting", Some("click"));
+        }
+
+        let overlay_cmds = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Ok(entries) = std::fs::read_dir(&overlay_dir) {
+                    for entry in entries.flatten() {
+                        let Ok(raw) = std::fs::read_to_string(entry.path()) else {
+                            continue;
+                        };
+                        let parsed: Vec<Value> = raw
+                            .lines()
+                            .filter_map(|l| serde_json::from_str(l).ok())
+                            .collect();
+                        // bind(show) + emergency-stopped show_overlay_for(hide) = 2
+                        if parsed.len() >= 2 {
+                            return parsed;
+                        }
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("overlay commands logged over fd 3");
+
+        assert_eq!(overlay_cmds[0]["command"]["op"], json!("show"));
+        assert_eq!(
+            overlay_cmds[1]["command"]["op"],
+            json!("hide"),
+            "emergency-stopped engine must send hide instead of show: {overlay_cmds:?}"
         );
     }
 }

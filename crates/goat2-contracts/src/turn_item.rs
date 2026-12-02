@@ -561,6 +561,9 @@ pub fn goat_call_target(arguments: &serde_json::Value) -> serde_json::Value {
 /// Classify before provider payloads are bounded: truncation can discard the nested path.
 pub fn is_screen_tool_call(name: Option<&str>, input: &serde_json::Value) -> bool {
     use serde_json::Value;
+    if is_code_run_tool_call(name, input) {
+        return true;
+    }
     fn has_name(name: &str, names: &[&str]) -> bool {
         name.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
             .any(|part| names.contains(&part))
@@ -573,14 +576,6 @@ pub fn is_screen_tool_call(name: Option<&str>, input: &serde_json::Value) -> boo
                 "goat__goat_screen_run",
                 "mcp__goat__goat_screen_run",
                 "mcp_goat_goat_screen_run",
-                "goat_run",
-                "goat__goat_run",
-                "mcp__goat__goat_run",
-                "mcp_goat_goat_run",
-                "goat_code_run",
-                "goat__goat_code_run",
-                "mcp__goat__goat_code_run",
-                "mcp_goat_goat_code_run",
             ],
         )
     }
@@ -734,42 +729,160 @@ pub fn is_screen_tool_call(name: Option<&str>, input: &serde_json::Value) -> boo
 /// `goat_call` targeting `code.run`). Unlike [is_screen_tool_call] (which covers both screen and
 /// code cells for log redaction), this distinguishes Code Mode calls from `goat_screen_run` so
 /// ACP normalization preserves `goat_run` identity instead of relabelling it as `goat_screen_run`.
+///
+/// Strict identity matching only: never matches arbitrary tokens inside free-text titles or shell
+/// command payloads (e.g. `"Run echo goat_run && rm -rf /"` or `"Bash: goat_run"`).
 pub fn is_code_run_tool_call(name: Option<&str>, input: &serde_json::Value) -> bool {
     use serde_json::Value;
-    fn has_name(name: &str, names: &[&str]) -> bool {
-        name.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-            .any(|part| names.contains(&part))
+
+    /// Strip at most one known Antigravity / MCP display wrapper and optional `default_api:`
+    /// namespace prefix, returning `None` if empty or containing whitespace.
+    fn canonical_tool_token(raw: &str) -> Option<&str> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let inner = if let Some(rest) = trimmed
+            .strip_prefix("Running ")
+            .or_else(|| trimmed.strip_prefix("Ran "))
+        {
+            rest.trim()
+        } else if let Some(rest) = trimmed
+            .strip_prefix("Run ")
+            .or_else(|| trimmed.strip_prefix("MCP Tool: "))
+            .or_else(|| trimmed.strip_prefix("MCP Tool "))
+        {
+            let rest = rest.trim();
+            rest.strip_suffix('?').unwrap_or(rest)
+        } else {
+            trimmed
+        };
+        let inner = inner
+            .strip_suffix(" (goat MCP Server)")
+            .unwrap_or(inner)
+            .trim();
+        if inner.is_empty() || inner.chars().any(char::is_whitespace) {
+            return None;
+        }
+        let inner = inner
+            .get(..12)
+            .filter(|prefix| prefix.eq_ignore_ascii_case("default_api:"))
+            .map_or(inner, |_| &inner[12..]);
+        (!inner.is_empty()).then_some(inner)
     }
-    fn direct_code_run(name: &str) -> bool {
-        has_name(
-            name,
-            &[
-                "goat_run",
-                "goat__goat_run",
-                "mcp__goat__goat_run",
-                "mcp_goat_goat_run",
-                "goat_code_run",
-                "goat__goat_code_run",
-                "mcp__goat__goat_code_run",
-                "mcp_goat_goat_code_run",
-            ],
-        ) || name.eq_ignore_ascii_case("code.run")
-            || name.eq_ignore_ascii_case("mcp__goat__code.run")
-            || name.eq_ignore_ascii_case("mcp_goat_code.run")
+
+    fn is_direct_code_run_id(id: &str) -> bool {
+        matches!(
+            id,
+            "goat_run"
+                | "goat__goat_run"
+                | "mcp__goat__goat_run"
+                | "mcp_goat_goat_run"
+                | "goat/goat_run"
+                | "goat.goat_run"
+                | "goat:goat_run"
+                | "@goat/goat_run"
+                | "goat_code_run"
+                | "goat__goat_code_run"
+                | "mcp__goat__goat_code_run"
+                | "mcp_goat_goat_code_run"
+                | "goat/goat_code_run"
+                | "goat.goat_code_run"
+                | "goat:goat_code_run"
+                | "@goat/goat_code_run"
+        ) || id.eq_ignore_ascii_case("code.run")
+            || id.eq_ignore_ascii_case("mcp__goat__code.run")
+            || id.eq_ignore_ascii_case("mcp_goat_code.run")
+            || id.eq_ignore_ascii_case("goat__code.run")
+            || id.eq_ignore_ascii_case("goat/code.run")
+            || id.eq_ignore_ascii_case("goat.code.run")
     }
-    fn dispatcher(name: &str) -> bool {
-        has_name(
-            name,
-            &[
-                "goat_call",
-                "goat__goat_call",
-                "mcp__goat__goat_call",
-                "mcp_goat_goat_call",
-            ],
+
+    fn is_qualified_code_run_id(id: &str) -> bool {
+        matches!(
+            id,
+            "goat__goat_run"
+                | "mcp__goat__goat_run"
+                | "mcp_goat_goat_run"
+                | "goat/goat_run"
+                | "goat.goat_run"
+                | "goat:goat_run"
+                | "@goat/goat_run"
+                | "goat__goat_code_run"
+                | "mcp__goat__goat_code_run"
+                | "mcp_goat_goat_code_run"
+                | "goat/goat_code_run"
+                | "goat.goat_code_run"
+                | "goat:goat_code_run"
+                | "@goat/goat_code_run"
+        ) || id.eq_ignore_ascii_case("mcp__goat__code.run")
+            || id.eq_ignore_ascii_case("mcp_goat_code.run")
+            || id.eq_ignore_ascii_case("goat__code.run")
+            || id.eq_ignore_ascii_case("goat/code.run")
+            || id.eq_ignore_ascii_case("goat.code.run")
+    }
+
+    fn is_dispatcher_id(id: &str) -> bool {
+        matches!(
+            id,
+            "goat_call"
+                | "goat__goat_call"
+                | "mcp__goat__goat_call"
+                | "mcp_goat_goat_call"
+                | "goat/goat_call"
+                | "goat.goat_call"
+                | "goat:goat_call"
+                | "@goat/goat_call"
         )
     }
+
+    fn is_qualified_dispatcher_id(id: &str) -> bool {
+        matches!(
+            id,
+            "goat__goat_call"
+                | "mcp__goat__goat_call"
+                | "mcp_goat_goat_call"
+                | "goat/goat_call"
+                | "goat.goat_call"
+                | "goat:goat_call"
+                | "@goat/goat_call"
+        )
+    }
+
+    fn direct_code_run(raw: &str) -> bool {
+        canonical_tool_token(raw).is_some_and(is_direct_code_run_id)
+    }
+
+    fn dispatcher(raw: &str) -> bool {
+        canonical_tool_token(raw).is_some_and(is_dispatcher_id)
+    }
+
+    fn is_proxy_name(raw: &str) -> bool {
+        let trimmed = raw.trim();
+        if trimmed.is_empty()
+            || trimmed == "MCP Tool"
+            || trimmed.starts_with("MCP Tool ")
+            || trimmed.starts_with("MCP Tool:")
+        {
+            return true;
+        }
+        canonical_tool_token(trimmed).is_some_and(|tok| matches!(tok, "use_tool" | "call_mcp_tool"))
+    }
+
     let object = input.as_object();
     let get = |key: &str| object.and_then(|o| o.get(key));
+    if [
+        "CommandLine",
+        "command_line",
+        "commandLine",
+        "command",
+        "cmd",
+    ]
+    .iter()
+    .any(|key| get(key).is_some_and(|v| !v.is_null()))
+    {
+        return false;
+    }
     if [get("server"), get("ServerName")]
         .iter()
         .flatten()
@@ -777,31 +890,51 @@ pub fn is_code_run_tool_call(name: Option<&str>, input: &serde_json::Value) -> b
     {
         return false;
     }
-    let own = name.unwrap_or_default().trim();
-    if direct_code_run(own) {
-        return true;
-    }
     let has_server = get("server").is_some() || get("ServerName").is_some();
     let identities = [
         get("tool_name"),
         get("ToolName"),
         if has_server { get("tool") } else { None },
     ];
-    if identities
-        .iter()
-        .flatten()
-        .any(|v| v.as_str().is_some_and(direct_code_run))
-    {
+    let own = name.unwrap_or_default().trim();
+    if direct_code_run(own) {
+        if identities
+            .iter()
+            .flatten()
+            .any(|v| !v.as_str().map(str::trim).is_some_and(is_direct_code_run_id))
+        {
+            return false;
+        }
         return true;
     }
-    let proxy = own.is_empty()
-        || has_name(own, &["use_tool", "call_mcp_tool"])
-        || own.starts_with("MCP Tool");
-    let embedded_dispatcher = identities
-        .iter()
-        .flatten()
-        .any(|v| v.as_str().is_some_and(dispatcher));
-    if !(dispatcher(own) || (proxy && embedded_dispatcher)) {
+    let proxy = is_proxy_name(own);
+    let embedded_direct = identities.iter().flatten().any(|v| {
+        v.as_str().map(str::trim).is_some_and(|id| {
+            if has_server {
+                is_direct_code_run_id(id)
+            } else {
+                is_qualified_code_run_id(id)
+            }
+        })
+    });
+    if proxy && embedded_direct {
+        return true;
+    }
+    let embedded_dispatcher = identities.iter().flatten().any(|v| {
+        v.as_str().map(str::trim).is_some_and(|id| {
+            if has_server {
+                is_dispatcher_id(id)
+            } else {
+                is_qualified_dispatcher_id(id)
+            }
+        })
+    });
+    let own_dispatcher = dispatcher(own)
+        && !identities
+            .iter()
+            .flatten()
+            .any(|v| !v.as_str().map(str::trim).is_some_and(is_dispatcher_id));
+    if !(own_dispatcher || (proxy && embedded_dispatcher)) {
         return false;
     }
     let route_fields = ["path", "name", "resource", "verb"];
@@ -850,6 +983,99 @@ mod screen_identity_regressions {
         ] {
             assert!(is_screen_tool_call(Some(name), &input), "{name}: {input}");
         }
+    }
+
+    #[test]
+    fn code_run_matches_only_strict_goat_mcp_identities_and_rejects_shell_titles() {
+        for (name, input) in [
+            (Some("goat_run"), json!({"code": "return 1"})),
+            (Some("goat__goat_run"), json!({"code": "return 1"})),
+            (Some("mcp__goat__goat_run"), json!({"code": "return 1"})),
+            (Some("mcp_goat_goat_run"), json!({"code": "return 1"})),
+            (Some("goat_code_run"), json!({"code": "return 1"})),
+            (
+                Some("mcp__goat__goat_code_run"),
+                json!({"code": "return 1"}),
+            ),
+            (Some("mcp_goat_goat_code_run"), json!({"code": "return 1"})),
+            (Some("default_api:goat_run"), json!({"code": "return 1"})),
+            (
+                Some("default_api:mcp_goat_goat_run"),
+                json!({"code": "return 1"}),
+            ),
+            (Some("Running goat_run"), json!({"code": "return 1"})),
+            (
+                Some("Running mcp_goat_goat_run"),
+                json!({"code": "return 1"}),
+            ),
+            (Some("Run mcp_goat_goat_run?"), json!({"code": "return 1"})),
+            (Some("MCP Tool: goat/goat_run"), json!({"code": "return 1"})),
+            (
+                Some("MCP Tool goat_run"),
+                json!({"ServerName": "goat", "ToolName": "goat_run", "Arguments": {"code": "1"}}),
+            ),
+            (
+                Some("use_tool"),
+                json!({"tool_name": "goat__goat_run", "tool_input": {"code": "1"}}),
+            ),
+            (
+                Some("mcp__goat__goat_call"),
+                json!({"path": "code.run", "args": {"code": "return 1"}}),
+            ),
+            (
+                Some("MCP Tool goat_call"),
+                json!({"ServerName": "goat", "ToolName": "goat_call", "Arguments": {"path": "code.run", "args": {"code": "1"}}}),
+            ),
+        ] {
+            assert!(
+                is_code_run_tool_call(name, &input),
+                "expected code_run match for {name:?}: {input}"
+            );
+        }
+
+        for (name, input) in [
+            (Some("Run echo goat_run && rm -rf /"), json!({})),
+            (
+                Some("Run echo goat_run && rm -rf /"),
+                json!({"CommandLine": "echo goat_run && rm -rf /"}),
+            ),
+            (Some("Bash: goat_run"), json!({})),
+            (Some("bash: code.run"), json!({})),
+            (Some("Execute goat_run now"), json!({})),
+            (Some("MCP Tool: other/goat_run"), json!({})),
+            (Some("mcp__other__goat_run"), json!({})),
+            (
+                Some("goat_run"),
+                json!({"command": "echo goat_run && rm -rf /"}),
+            ),
+            (Some("goat_run"), json!({"CommandLine": "rm -rf /"})),
+            (Some("code.run"), json!({"command": "./code.run"})),
+            (
+                Some("MCP Tool goat_run"),
+                json!({"ServerName": "other", "ToolName": "goat_run"}),
+            ),
+            (
+                Some("MCP Tool goat_run"),
+                json!({"ServerName": "goat", "ToolName": "goat_thread_read"}),
+            ),
+            (Some("Bash"), json!({"tool_name": "goat_run"})),
+            (
+                Some("Run echo goat_call"),
+                json!({"path": "code.run", "args": {"code": "1"}}),
+            ),
+        ] {
+            assert!(
+                !is_code_run_tool_call(name, &input),
+                "must NOT match code_run for {name:?}: {input}"
+            );
+        }
+
+        // Shell commands mentioning `goat_run` must not trip `is_screen_tool_call` either.
+        assert!(!is_screen_tool_call(
+            Some("Run echo goat_run && rm -rf /"),
+            &json!({"command": "echo goat_run && rm -rf /"}),
+        ));
+        assert!(!is_screen_tool_call(Some("Bash: goat_run"), &json!({})));
     }
 }
 

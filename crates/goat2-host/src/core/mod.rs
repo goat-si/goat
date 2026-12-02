@@ -882,12 +882,13 @@ impl Host {
         let settings = crate::settings::SettingsStore::open(&opts.data_dir);
         let appearance = Arc::new(crate::appearance::AppearanceStore::open(&opts.data_dir));
         let initial_settings = settings.get();
-        let memory_device_id =
+        let _ = std::fs::create_dir_all(&opts.data_dir);
+        let persistent_environment_id =
             goat2_fleet::identity::device_id(&opts.data_dir, || uuid::Uuid::new_v4().to_string())
                 .unwrap_or_else(|_| format!("host-{}", opts.host_generation));
         let memory = crate::memory::MemoryService::open(
             opts.data_dir.clone(),
-            memory_device_id,
+            persistent_environment_id.clone(),
             initial_settings.memory_enabled,
             initial_settings.memory_sync_enabled,
         )
@@ -939,24 +940,10 @@ impl Host {
         let mut terminal_token_secret = [0u8; 32];
         rand::RngCore::fill_bytes(&mut rand::rng(), &mut terminal_token_secret);
         let cursor = crate::cursor::CursorHub::new();
-        let cursor_phases = if let Some(engine) = app_engine.clone() {
-            let hub = cursor.clone();
-            crate::cursor::ScreenCursorPhases::new(move |event: crate::cursor::CursorPhaseEvent| {
-                if event.overlay_only {
-                    let enabled = event.overlay_enabled;
-                    let engine = engine.clone();
-                    if let Ok(rt) = tokio::runtime::Handle::try_current() {
-                        rt.spawn(async move {
-                            let _ = engine.set_agent_cursor_enabled(enabled).await;
-                        });
-                    }
-                } else {
-                    hub.publish(event.thread_id, event.snapshot);
-                }
-            })
-        } else {
-            cursor.phases()
-        };
+        // `screen/child.rs`, `Host::set_agent_cursor_enabled`, and `Host::finish_cursor_run`
+        // sync `cursor_phases.native_overlay_enabled()` to `app_engine` directly; avoid spawning
+        // a duplicate/racy async `set_agent_cursor_enabled` task from the `overlay_only` sink.
+        let cursor_phases = cursor.phases();
         if let Some(engine) = &app_engine {
             engine.set_cursor_phases(cursor_phases.clone());
         }
@@ -982,7 +969,7 @@ impl Host {
         ));
         let diagnostics = crate::diagnostics::HostDiagnostics::open(
             opts.data_dir.clone(),
-            format!("local-gen-{}", opts.host_generation),
+            persistent_environment_id,
         )
         .ok();
         if let Some(ref diag) = diagnostics {
@@ -1191,6 +1178,13 @@ impl Host {
         self.inner.opts.serves_desktop_apps.unwrap_or_else(|| {
             crate::cua::desktop_apps::serves() || self.inner.opts.desktop_apps_provider.is_some()
         })
+    }
+
+    /// True when this host serves metadata-only managed secrets WS commands (`list_secrets`,
+    /// `create_secret`, `rotate_secret`, `revoke_secret`) via `ManagedSecretsVault` under
+    /// `<data_dir>/secrets` (`host_status.secrets`).
+    pub fn serves_secrets(&self) -> bool {
+        true
     }
 
     /// Optional pluggable desktop-apps discovery provider (tests inject a deterministic snapshot).
@@ -3294,10 +3288,12 @@ impl Host {
     /// publication or the thread fence lock).
     pub fn finish_cursor_run(&self, run_id: &str) {
         self.inner.cursor_phases.finish_run(run_id);
-        let overlay_enabled = self.inner.cursor_phases.native_overlay_enabled();
         let host = self.clone();
         if let Ok(rt) = tokio::runtime::Handle::try_current() {
             rt.spawn(async move {
+                // Re-read the live multi-run overlay state inside the task so a delayed run-end
+                // cleanup cannot clobber a newer `setEnabled(false)` from another active run.
+                let overlay_enabled = host.inner.cursor_phases.native_overlay_enabled();
                 let _ = host
                     .inner
                     .screen

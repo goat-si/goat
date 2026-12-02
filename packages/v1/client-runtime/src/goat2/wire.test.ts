@@ -116,4 +116,59 @@ describe("phone wire", () => {
     const e = await run(scoped((_h, w) => Effect.flip(w.send({ type: "terminal_input", terminalId: "x", data: "x".repeat(8 * 1024 * 1024) }))));
     expect(e).toBeInstanceOf(Goat2WireError);
   });
+  it("registers and dispatches unscoped computer_use_state pushes without dropping early or live frames", async () => {
+    const result = await run(scoped((h, w) => Effect.gen(function*() {
+      yield* w.hello;
+      // Push initial state before any watcher or stream subscribes (as host does on connect).
+      h.push({ type: "computer_use_state", emergencyStopped: false });
+      expect(w.computerUseState).toEqual({ type: "computer_use_state", emergencyStopped: false });
+
+      const callbackFrames: Array<{ emergencyStopped: boolean; reason?: string; stoppedAt?: number }> = [];
+      const stop = w.onComputerUseState(frame => {
+        callbackFrames.push({
+          emergencyStopped: frame.emergencyStopped,
+          ...(frame.reason !== undefined ? { reason: frame.reason } : {}),
+          ...(frame.stoppedAt !== undefined ? { stoppedAt: frame.stoppedAt } : {}),
+        });
+      });
+
+      const streamFiber = yield* Effect.forkChild(
+        Stream.runCollect(w.computerUseStates.pipe(Stream.take(3))),
+      );
+      yield* Effect.yieldNow;
+
+      // Live emergency stop and resume transitions (unscoped: no reqId, no subId).
+      h.push({ type: "computer_use_state", emergencyStopped: true, reason: "phone_emergency_stop", stoppedAt: 1733132500000 });
+      h.push({ type: "computer_use_state", emergencyStopped: false });
+
+      const streamFrames = Array.from(yield* Fiber.join(streamFiber));
+      stop();
+
+      // After unsubscribe, callback receives no further frames, while latest snapshot still updates.
+      h.push({ type: "computer_use_state", emergencyStopped: true, reason: "later" });
+      return { callbackFrames, streamFrames, latest: w.computerUseState };
+    })));
+
+    expect(result.callbackFrames).toEqual([
+      { emergencyStopped: false },
+      { emergencyStopped: true, reason: "phone_emergency_stop", stoppedAt: 1733132500000 },
+      { emergencyStopped: false },
+    ]);
+    expect(result.streamFrames).toEqual([
+      { type: "computer_use_state", emergencyStopped: false },
+      { type: "computer_use_state", emergencyStopped: true, reason: "phone_emergency_stop", stoppedAt: 1733132500000 },
+      { type: "computer_use_state", emergencyStopped: false },
+    ]);
+    expect(result.latest).toEqual({ type: "computer_use_state", emergencyStopped: true, reason: "later" });
+  });
+  it("fails active computerUseStates stream when the wire closes", async () => {
+    const error = await run(scoped((h, w) => Effect.gen(function*() {
+      yield* w.hello;
+      const fiber = yield* Effect.forkChild(Effect.flip(Stream.runCollect(w.computerUseStates)));
+      yield* Effect.yieldNow;
+      h.drop(4001, "gone");
+      return yield* Fiber.join(fiber);
+    })));
+    expect(error).toMatchObject({ code: 4001, reason: "gone" });
+  });
 });

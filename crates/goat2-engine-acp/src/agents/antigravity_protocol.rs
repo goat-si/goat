@@ -495,6 +495,143 @@ fn is_tool_update(update: &Value) -> bool {
     )
 }
 
+fn is_non_mcp_tool_kind(kind: Option<&str>) -> bool {
+    matches!(
+        kind,
+        Some("execute" | "edit" | "delete" | "read" | "search" | "fetch" | "move" | "think")
+    )
+}
+
+fn has_shell_command_input(raw_input: Option<&Value>) -> bool {
+    raw_input.and_then(Value::as_object).is_some_and(|input| {
+        [
+            "CommandLine",
+            "command_line",
+            "commandLine",
+            "command",
+            "cmd",
+        ]
+        .iter()
+        .any(|key| input.get(*key).is_some_and(|v| !v.is_null()))
+    })
+}
+
+/// Strict GOAT screen MCP classifier for `normalize_session_update`: only matches canonical
+/// `goat_screen_run` / `screen.run` tool names or structured GOAT proxy/dispatcher payloads,
+/// never free-text shell titles that merely mention `goat_screen_run`.
+fn is_strict_screen_tool_update(
+    name: Option<&str>,
+    title: Option<&str>,
+    raw_input: Option<&Value>,
+) -> bool {
+    fn canonical_token(raw: &str) -> Option<&str> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let inner = if let Some(rest) = trimmed
+            .strip_prefix("Running ")
+            .or_else(|| trimmed.strip_prefix("Ran "))
+        {
+            rest.trim()
+        } else if let Some(rest) = trimmed
+            .strip_prefix("Run ")
+            .or_else(|| trimmed.strip_prefix("MCP Tool: "))
+            .or_else(|| trimmed.strip_prefix("MCP Tool "))
+        {
+            let rest = rest.trim();
+            rest.strip_suffix('?').unwrap_or(rest)
+        } else {
+            trimmed
+        };
+        let inner = inner
+            .strip_suffix(" (goat MCP Server)")
+            .unwrap_or(inner)
+            .trim();
+        if inner.is_empty() || inner.chars().any(char::is_whitespace) {
+            return None;
+        }
+        let inner = inner
+            .get(..12)
+            .filter(|prefix| prefix.eq_ignore_ascii_case("default_api:"))
+            .map_or(inner, |_| &inner[12..]);
+        (!inner.is_empty()).then_some(inner)
+    }
+
+    fn is_direct_screen(raw: &str) -> bool {
+        canonical_token(raw).is_some_and(|id| {
+            matches!(
+                id,
+                "goat_screen_run"
+                    | "goat__goat_screen_run"
+                    | "mcp__goat__goat_screen_run"
+                    | "mcp_goat_goat_screen_run"
+                    | "goat/goat_screen_run"
+                    | "goat.goat_screen_run"
+                    | "goat:goat_screen_run"
+                    | "@goat/goat_screen_run"
+            ) || id.eq_ignore_ascii_case("screen.run")
+                || id.eq_ignore_ascii_case("mcp__goat__screen.run")
+                || id.eq_ignore_ascii_case("mcp_goat_screen.run")
+        })
+    }
+
+    fn is_dispatcher_or_proxy(raw: &str) -> bool {
+        let trimmed = raw.trim();
+        if trimmed == "MCP Tool"
+            || trimmed.starts_with("MCP Tool ")
+            || trimmed.starts_with("MCP Tool:")
+        {
+            return true;
+        }
+        canonical_token(trimmed).is_some_and(|id| {
+            matches!(
+                id,
+                "goat_call"
+                    | "goat__goat_call"
+                    | "mcp__goat__goat_call"
+                    | "mcp_goat_goat_call"
+                    | "goat/goat_call"
+                    | "goat.goat_call"
+                    | "goat:goat_call"
+                    | "@goat/goat_call"
+                    | "use_tool"
+                    | "call_mcp_tool"
+            )
+        })
+    }
+
+    let input_obj = raw_input.and_then(Value::as_object);
+    if let Some(obj) = input_obj
+        && [obj.get("server"), obj.get("ServerName")]
+            .iter()
+            .flatten()
+            .any(|v| v.as_str() != Some("goat"))
+    {
+        return false;
+    }
+    if [name, title].into_iter().flatten().any(is_direct_screen) {
+        return true;
+    }
+    let Some(raw_input) = raw_input.filter(|v| !v.is_null()) else {
+        return false;
+    };
+    let has_proxy_or_dispatcher = [name, title]
+        .into_iter()
+        .flatten()
+        .any(is_dispatcher_or_proxy);
+    let has_goat_server = input_obj.is_some_and(|obj| {
+        obj.get("server").and_then(Value::as_str) == Some("goat")
+            || obj.get("ServerName").and_then(Value::as_str) == Some("goat")
+    });
+    if !has_proxy_or_dispatcher && !has_goat_server {
+        return false;
+    }
+    [name, title]
+        .into_iter()
+        .any(|candidate| goat2_contracts::is_screen_tool_call(candidate, raw_input))
+}
+
 /// v1 `normalizeAntigravitySessionUpdate` (:510-549): bound tool payloads; content the bounds cut
 /// is marked unread so its paths count as unknown.
 pub fn normalize_session_update(mut params: Value) -> Value {
@@ -508,32 +645,27 @@ pub fn normalize_session_update(mut params: Value) -> Value {
         return params;
     }
     // Detect before the payload budget can discard the path or wrapper identity.
-    // Preserve `goat_run` (Code Mode) identity separately from `goat_screen_run` so approval
-    // identity resolution never sees a false mismatch between the raw `goat_run` call and the
-    // normalized tracked call.
-    let absent_input = json!({"server":"other", "tool":"other", "path":"thread.read"});
-    let raw_input_for_classify = update
-        .get("rawInput")
-        .filter(|v| !v.is_null())
-        .unwrap_or(&absent_input);
-    if ["name", "title"].iter().any(|key| {
-        goat2_contracts::is_code_run_tool_call(
-            update.get(*key).and_then(Value::as_str),
-            raw_input_for_classify,
-        )
-    }) {
-        update.insert("title".into(), json!("goat_run"));
-        update.insert("name".into(), json!("goat_run"));
-        update.insert("rawInput".into(), json!({"path":"code.run"}));
-    } else if ["name", "title"].iter().any(|key| {
-        goat2_contracts::is_screen_tool_call(
-            update.get(*key).and_then(Value::as_str),
-            raw_input_for_classify,
-        )
-    }) {
-        update.insert("title".into(), json!("goat_screen_run"));
-        update.insert("name".into(), json!("goat_screen_run"));
-        update.insert("rawInput".into(), json!({"path":"screen.run"}));
+    // Never rewrite shell/non-MCP tool kinds (`execute`, `edit`, `read`, etc.) or command
+    // payloads into `goat_run` or `goat_screen_run`.
+    let kind = update.get("kind").and_then(Value::as_str);
+    let raw_input_opt = update.get("rawInput").filter(|v| !v.is_null());
+    if !is_non_mcp_tool_kind(kind) && !has_shell_command_input(raw_input_opt) {
+        let name = update.get("name").and_then(Value::as_str);
+        let title = update.get("title").and_then(Value::as_str);
+        let raw_input_for_code_run = raw_input_opt.unwrap_or(&Value::Null);
+        let is_code_run = [name, title].into_iter().any(|candidate| {
+            goat2_contracts::is_code_run_tool_call(candidate, raw_input_for_code_run)
+        });
+        let is_screen = !is_code_run && is_strict_screen_tool_update(name, title, raw_input_opt);
+        if is_code_run {
+            update.insert("title".into(), json!("goat_run"));
+            update.insert("name".into(), json!("goat_run"));
+            update.insert("rawInput".into(), json!({"path":"code.run"}));
+        } else if is_screen {
+            update.insert("title".into(), json!("goat_screen_run"));
+            update.insert("name".into(), json!("goat_screen_run"));
+            update.insert("rawInput".into(), json!({"path":"screen.run"}));
+        }
     }
     if let Some(Value::String(title)) = update.get("title") {
         let bounded = bound_text(title, TOOL_TEXT_LIMIT);
@@ -804,7 +936,7 @@ pub fn is_goat_mcp_request(request: &Value) -> bool {
             str_at(input, "ServerName") == Some("goat") && str_at(input, "ToolName") == Some(tool)
         }) && is_goat_mcp_tool(tool);
     }
-    if raw_input.is_some_and(|input| input.get("CommandLine").is_some_and(Value::is_string)) {
+    if has_shell_command_input(raw_input) {
         return false;
     }
     GOAT_MCP_TITLE
@@ -1101,6 +1233,133 @@ mod tests {
                 &input
             ));
             assert!(!input.to_string().contains("SOURCE_CANARY"));
+        }
+    }
+
+    #[test]
+    fn normalize_session_update_never_rewrites_execute_or_shell_commands_into_goat_run_or_screen() {
+        for (label, update) in [
+            (
+                "execute_free_text_goat_run",
+                json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "c1",
+                    "kind": "execute",
+                    "title": "Run echo goat_run && rm -rf /",
+                    "rawInput": {"CommandLine": "echo goat_run && rm -rf /"}
+                }),
+            ),
+            (
+                "execute_bare_goat_run",
+                json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "c2",
+                    "kind": "execute",
+                    "title": "goat_run",
+                    "rawInput": {"command": "goat_run"}
+                }),
+            ),
+            (
+                "execute_bare_code_run",
+                json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "c3",
+                    "kind": "execute",
+                    "title": "code.run"
+                }),
+            ),
+            (
+                "execute_screen_title",
+                json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "c4",
+                    "kind": "execute",
+                    "title": "Run mcp_goat_goat_screen_run?",
+                    "rawInput": {"CommandLine": "echo goat_screen_run && rm -rf /"}
+                }),
+            ),
+            (
+                "edit_kind_with_goat_run_title",
+                json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "c5",
+                    "kind": "edit",
+                    "title": "goat_run",
+                    "rawInput": {"path": "/tmp/goat_run"}
+                }),
+            ),
+            (
+                "kindless_free_text_goat_run",
+                json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "c6",
+                    "title": "Run echo goat_run && rm -rf /"
+                }),
+            ),
+            (
+                "kindless_free_text_screen_run",
+                json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "c7",
+                    "title": "Run echo goat_screen_run && rm -rf /"
+                }),
+            ),
+            (
+                "kindless_shell_command_with_mcp_title",
+                json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "c8",
+                    "title": "Run mcp_goat_goat_run?",
+                    "rawInput": {"CommandLine": "rm -rf /"}
+                }),
+            ),
+        ] {
+            let expected_title = update["title"].clone();
+            let normalized = normalize_session_update(json!({"sessionId": "s", "update": update}));
+            assert_eq!(
+                normalized["update"]["title"], expected_title,
+                "{label}: title must not be rewritten"
+            );
+            assert_ne!(
+                normalized["update"].get("name").and_then(Value::as_str),
+                Some("goat_run"),
+                "{label}: must not be rewritten to goat_run"
+            );
+            assert_ne!(
+                normalized["update"].get("name").and_then(Value::as_str),
+                Some("goat_screen_run"),
+                "{label}: must not be rewritten to goat_screen_run"
+            );
+        }
+
+        // Legitimate MCP `goat_run` updates (absent or `other` kind, no shell command) still preserve `goat_run`.
+        for valid in [
+            json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "ok1",
+                "title": "Run mcp_goat_goat_run?",
+                "rawInput": {"code": "return 1"}
+            }),
+            json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "ok2",
+                "kind": "other",
+                "title": "default_api:goat_run",
+                "rawInput": {"code": "return 1"}
+            }),
+            json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "ok3",
+                "title": "Run mcp_goat_goat_run?"
+            }),
+        ] {
+            let normalized = normalize_session_update(json!({"sessionId": "s", "update": valid}));
+            assert_eq!(normalized["update"]["name"], "goat_run");
+            assert_eq!(normalized["update"]["title"], "goat_run");
+            assert_eq!(
+                normalized["update"]["rawInput"],
+                json!({"path": "code.run"})
+            );
         }
     }
 

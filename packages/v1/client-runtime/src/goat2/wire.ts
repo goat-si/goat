@@ -16,10 +16,12 @@ export class Goat2SubscriptionError extends Data.TaggedError("Goat2SubscriptionE
 export class Goat2ReadError extends Data.TaggedError("Goat2ReadError")<{ code: string; message: string }> {}
 
 // Recognized host variants; unknown types are counted but never dispatched.
-const HOST_TYPES: ReadonlySet<string> = new Set(["agent_cursor", "attention", "bot_changed", "bot_removed", "card_changed", "card_removed", "cards_caught_up", "cards_reset", "command_result", "error", "fleet", "host_status", "inbox", "item_started", "mesh_hello", "page", "phone_pairing", "phone_pairing_ended", "phones", "ping", "projects", "providers", "pull_request_changed", "screen_tab_request", "settings", "terminal_exited", "terminal_output", "text_append", "thread_caught_up", "thread_event", "thread_reset", "thread_usage", "vcs_diff", "vcs_patch", "workspace_changed", "workspace_watching"] satisfies HostFrame["type"][]);
+const HOST_TYPES: ReadonlySet<string> = new Set(["agent_cursor", "appearance_updated", "attention", "bot_changed", "bot_removed", "card_changed", "card_removed", "cards_caught_up", "cards_reset", "close_permission_guide", "command_result", "computer_use_state", "error", "fleet", "fleet_delta", "fleet_summary", "host_status", "inbox", "item_started", "memory_status", "mesh_hello", "page", "phone_pairing", "phone_pairing_ended", "phones", "ping", "projects", "providers", "pull_request_changed", "screen_tab_request", "settings", "show_permission_guide", "storage_cleanup_report", "terminal_exited", "terminal_output", "text_append", "thread_caught_up", "thread_event", "thread_reset", "thread_usage", "usage", "vcs_diff", "vcs_patch", "workspace_changed", "workspace_watching"] satisfies HostFrame["type"][]);
+export type ComputerUseStateFrame = Extract<HostFrame, { type: "computer_use_state" }>;
 type Failure = Goat2WireError | Goat2WireClosedError;
 type Request = { receive: (frame: HostFrame) => void; close: (error: Goat2WireClosedError) => void };
 type Subscriber = { receive: (frame: HostFrame) => void; close: (error: Goat2WireClosedError) => void };
+type ComputerUseStateWatcher = { receive: (frame: ComputerUseStateFrame) => void; close: (error: Goat2WireClosedError) => void };
 // Hermes has no global crypto; the mobile session passes expo-crypto's randomUUID as newId.
 const uuid = () => {
   if (typeof globalThis.crypto?.randomUUID === "function") return globalThis.crypto.randomUUID();
@@ -37,9 +39,11 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
   const newId = options.newId ?? uuid;
   const requests = new Map<string, Request>();
   const subscriptions = new Map<string, Subscriber>();
+  const computerUseStateWatchers = new Set<ComputerUseStateWatcher>();
   const helloWaiters = new Set<(value: PhoneHello | Failure) => void>();
   const closeWaiters = new Set<(value: Goat2WireClosedError) => void>();
   let greeting: PhoneHello | undefined;
+  let latestComputerUseState: ComputerUseStateFrame | undefined;
   let closedError: Goat2WireClosedError | undefined;
   let firstError: Goat2WireError | undefined;
   let count = 0;
@@ -61,7 +65,8 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     for (const cb of closeWaiters) cb(error);
     for (const p of requests.values()) p.close(error);
     for (const s of subscriptions.values()) s.close(error);
-    requests.clear(); subscriptions.clear(); helloWaiters.clear(); closeWaiters.clear();
+    for (const w of computerUseStateWatchers) w.close(error);
+    requests.clear(); subscriptions.clear(); computerUseStateWatchers.clear(); helloWaiters.clear(); closeWaiters.clear();
   };
   const fail = (message: string, kind: "protocol" | "unsupported_version" = "protocol") => {
     firstError = new Goat2WireError({ message, kind });
@@ -98,6 +103,11 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     if (!HOST_TYPES.has(obj.type as string)) return;
     const frame = raw as HostFrame;
     if (frame.type === "ping") { const error = sendNow({ type: "pong", at: frame.at }); if (error) fail("Could not send pong"); return; }
+    if (frame.type === "computer_use_state") {
+      latestComputerUseState = frame;
+      for (const watcher of computerUseStateWatchers) watcher.receive(frame);
+      return;
+    }
     if ("reqId" in frame && typeof frame.reqId === "string") requests.get(frame.reqId)?.receive(frame);
     if ("subId" in frame && typeof frame.subId === "string") subscriptions.get(frame.subId)?.receive(frame);
   };
@@ -151,7 +161,29 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     const e = sendNow({ ...body, subId } as ClientFrame);
     if (e) return yield* Effect.fail(e);
   }), { bufferSize: Infinity });
-  return { hello, closed, command, read, subscribe, send, get inboundFrames() { return count; }, get responsive() { return !closedError && lastInbound > 0 && Date.now() - lastInbound < silenceTimeoutMs; }, dispose: () => {
+  const onComputerUseState = (listener: (frame: ComputerUseStateFrame) => void): (() => void) => {
+    if (latestComputerUseState) listener(latestComputerUseState);
+    if (closedError) return () => {};
+    const watcher: ComputerUseStateWatcher = { receive: listener, close: () => {} };
+    computerUseStateWatchers.add(watcher);
+    return () => { computerUseStateWatchers.delete(watcher); };
+  };
+  const computerUseStates = Stream.callback<ComputerUseStateFrame, Failure>(queue => Effect.gen(function*() {
+    yield* hello;
+    if (closedError) return yield* Effect.fail(firstError ?? closedError);
+    const watcher: ComputerUseStateWatcher = {
+      receive: frame => { Queue.offerUnsafe(queue, frame); },
+      close: e => { Queue.failCauseUnsafe(queue, Cause.fail(e)); },
+    };
+    yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        computerUseStateWatchers.add(watcher);
+        if (latestComputerUseState) Queue.offerUnsafe(queue, latestComputerUseState);
+      }),
+      () => Effect.sync(() => { computerUseStateWatchers.delete(watcher); }),
+    );
+  }), { bufferSize: Infinity });
+  return { hello, closed, command, read, subscribe, send, onComputerUseState, computerUseStates, get computerUseState() { return latestComputerUseState; }, get inboundFrames() { return count; }, get responsive() { return !closedError && lastInbound > 0 && Date.now() - lastInbound < silenceTimeoutMs; }, dispose: () => {
     finish(new Goat2WireClosedError({ code: 1000, reason: "Scope closed" }));
     socket.removeEventListener("message", onMessage); socket.removeEventListener("close", onClose); socket.removeEventListener("error", onError); socket.close(1000);
   } };

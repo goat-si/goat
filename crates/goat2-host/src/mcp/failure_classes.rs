@@ -371,6 +371,7 @@ pub(crate) fn class_of(reason: &str) -> Option<FailureClass> {
         // callers can fix the condition and retry with the same key.
         "already_bound" => fixable(Conflict),
         "project_has_active_runs" => fixable(FailedPrecondition),
+        "project_has_bot_threads" => fixable(FailedPrecondition),
         "project_not_empty" => fixable(FailedPrecondition),
         // Once git clone starts, partial files may exist on disk, so do not release the key.
         "clone_failed" => c(FailedPrecondition),
