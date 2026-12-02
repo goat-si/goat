@@ -201,7 +201,8 @@ export async function serveRequest(port: AutomationPort, id: string, request: Re
         return receiptOutcome(await port.closeAgentTab(id, tabRef, { deadlineAt: deadline }));
       case "navigate": {
         if (typeof url !== "string") return refused("params_not_allowed");
-        const before = typeof port.tabStatus === "function" ? await captureActionSnapshot(port, tabRef, { deadline, now }) : null;
+        const canVerify = typeof port.actionProbe === "function" || typeof port.tabStatus === "function";
+        const before = canVerify ? await captureActionSnapshot(port, tabRef, { deadline, now }) : null;
         const outcome = receiptOutcome(await port.navigate(id, tabRef, url, { deadlineAt: deadline }));
         if (outcome.kind !== "ok" || !before) return outcome;
         const after = await captureActionSnapshot(port, tabRef, { deadline, now });
@@ -210,7 +211,8 @@ export async function serveRequest(port: AutomationPort, id: string, request: Re
       case "history": {
         const direction = request["direction"];
         if (direction !== "back" && direction !== "forward") return refused("params_not_allowed");
-        const before = typeof port.tabStatus === "function" ? await captureActionSnapshot(port, tabRef, { deadline, now }) : null;
+        const canVerify = typeof port.actionProbe === "function" || typeof port.tabStatus === "function";
+        const before = canVerify ? await captureActionSnapshot(port, tabRef, { deadline, now }) : null;
         const outcome = receiptOutcome(await port.history(id, tabRef, direction, { deadlineAt: deadline }));
         if (outcome.kind !== "ok" || !before) return outcome;
         const after = await captureActionSnapshot(port, tabRef, { deadline, now });

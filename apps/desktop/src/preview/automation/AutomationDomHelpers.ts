@@ -147,6 +147,16 @@ export interface DomFillOutcome {
   readonly filledFields: ReadonlyArray<string>;
 }
 
+export interface DomElementProbe {
+  readonly exists: boolean;
+  readonly checked?: boolean;
+  readonly filled?: boolean;
+  readonly selectedHash?: string;
+  readonly states?: ReadonlyArray<string>;
+  readonly textHash?: string;
+  readonly valueHash?: string;
+}
+
 export function createAutomationDomHelpers(sessionFor: SessionLookup) {
   return {
     async querySelector(
@@ -535,59 +545,142 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
       }
     },
 
+    async probeElementState(
+      tabId: string,
+      backendNodeId: number,
+    ): Promise<DomElementProbe | "devtools_open" | "unavailable" | null> {
+      const found = await sessionFor(tabId);
+      if (found === null || typeof found === "string") return found;
+      let objectId: string | null = null;
+      try {
+        objectId = await resolveNodeOrActiveObject(found, backendNodeId, "null");
+        if (!objectId) return { exists: false };
+        const fn = `function() {
+          const el = this;
+          if (!el || el.nodeType !== 1 || !el.isConnected) return { exists: false };
+          const hashStr = (s) => {
+            let h1 = 0x811c9dc5 >>> 0;
+            let h2 = 0x01000193 >>> 0;
+            for (let i = 0; i < s.length; i += 1) {
+              const c = s.charCodeAt(i);
+              h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+              h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b) >>> 0;
+            }
+            return h1.toString(16).padStart(8, "0") + h2.toString(16).padStart(8, "0");
+          };
+          const tag = (el.tagName || "").toUpperCase();
+          const type = tag === "INPUT" ? (el.type || "text").toLowerCase() : "";
+          const ac = (el.getAttribute && (el.getAttribute("autocomplete") || "") || "").toLowerCase();
+          const meta = ((el.name || "") + " " + (el.id || "")).toLowerCase();
+          const sensitive =
+            type === "password" ||
+            ac.includes("password") ||
+            ac.includes("cc-") ||
+            ac === "one-time-code" ||
+            /pass|secret|token|otp|cvv|cvc|ssn/.test(meta);
+          const states = [];
+          if (el.disabled || el.getAttribute("aria-disabled") === "true") states.push("disabled");
+          if (el.checked === true || el.getAttribute("aria-checked") === "true") states.push("checked");
+          if (el.getAttribute("aria-selected") === "true" || el.selected === true) states.push("selected");
+          if (el.getAttribute("aria-expanded") === "true") states.push("expanded");
+          if (el.getAttribute("aria-pressed") === "true") states.push("pressed");
+          if (el.ownerDocument && el.ownerDocument.activeElement === el) states.push("focused");
+          const out = { exists: true, states };
+          if (type === "checkbox" || type === "radio" || el.getAttribute("aria-checked") !== null) {
+            out.checked = el.checked === true || el.getAttribute("aria-checked") === "true";
+          }
+          if (tag === "INPUT" || tag === "TEXTAREA") {
+            const val = typeof el.value === "string" ? el.value : "";
+            out.filled = val.length > 0;
+            if (!sensitive) out.valueHash = hashStr(val);
+          } else if (tag === "SELECT") {
+            const sel = Array.from(el.options || []).filter((o) => o.selected).map((o) => String(o.index) + ":" + String(o.value));
+            out.filled = sel.length > 0;
+            if (!sensitive) out.selectedHash = hashStr(sel.join("|"));
+          } else if (el.isContentEditable) {
+            const txt = (el.textContent || "").trim();
+            out.filled = txt.length > 0;
+            if (!sensitive) out.textHash = hashStr(txt);
+          } else if (!sensitive) {
+            const txt = ((el.textContent || "").trim()).slice(0, 1024);
+            const aria = el.getAttribute("aria-label") || "";
+            out.textHash = hashStr(txt + "\\u0000" + aria);
+          }
+          return out;
+        }`;
+        const response = (await found.send("Runtime.callFunctionOn", {
+          objectId,
+          functionDeclaration: fn,
+          arguments: [],
+          returnByValue: true,
+        })) as { result?: { value?: DomElementProbe } };
+        const val = response.result?.value;
+        return val && typeof val === "object" && typeof val.exists === "boolean" ? val : { exists: false };
+      } catch {
+        return mapSessionError(found);
+      } finally {
+        await RELEASE_OBJECT(found, objectId);
+      }
+    },
+
     async fillSecretField(
       tabId: string,
       backendNodeId: number | undefined,
       value: string,
-    ): Promise<"ok" | "field_mismatch" | "devtools_open" | "unavailable" | null> {
+      expectedOrigin: string,
+      kind: "secret" | "one_time_code" = "secret",
+    ): Promise<"ok" | "field_mismatch" | "origin_mismatch" | "devtools_open" | "unavailable" | null> {
       const found = await sessionFor(tabId);
       if (found === null || typeof found === "string") return found;
       let objectId: string | null = null;
       try {
         objectId = await resolveNodeOrActiveObject(found, backendNodeId, "document.activeElement");
         if (!objectId) return "field_mismatch";
-        const fn = `function(secretVal) {
+        const fn = `function(secretVal, boundOrigin, fillKind) {
           const el = this;
           if (!el || el.nodeType !== 1) return "mismatch";
+          const docOrigin = (el.ownerDocument && el.ownerDocument.defaultView && el.ownerDocument.defaultView.location)
+            ? el.ownerDocument.defaultView.location.origin
+            : window.location.origin;
+          if (!docOrigin || docOrigin === "null" || docOrigin !== boundOrigin) return "origin_mismatch";
           if (el.disabled || el.readOnly) return "mismatch";
           const tag = (el.tagName || "").toUpperCase();
-          const nonEditableTypes = new Set(["button", "submit", "reset", "file", "checkbox", "radio", "image", "hidden"]);
-          if (tag === "INPUT") {
-            const type = (el.type || "text").toLowerCase();
-            if (nonEditableTypes.has(type)) return "mismatch";
-            if (typeof el.focus === "function") el.focus();
-            const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
-            if (setter) setter.call(el, secretVal);
-            else el.value = secretVal;
-            el.dispatchEvent(new Event("input", { bubbles: true }));
-            el.dispatchEvent(new Event("change", { bubbles: true }));
-            return "ok";
+          if (tag !== "INPUT") return "mismatch";
+          const type = (el.type || "text").toLowerCase();
+          if (fillKind === "one_time_code") {
+            const ac = (el.getAttribute("autocomplete") || "").toLowerCase();
+            const im = (el.getAttribute("inputmode") || el.inputMode || "").toLowerCase();
+            const meta = [el.name || "", el.id || "", el.placeholder || "", el.getAttribute("aria-label") || ""].join(" ");
+            const maxLen = typeof el.maxLength === "number" ? el.maxLength : -1;
+            const okOtp =
+              type === "password" ||
+              type === "tel" ||
+              type === "number" ||
+              ac === "one-time-code" ||
+              im === "numeric" ||
+              (type === "text" && (/otp|code|2fa|mfa|totp|pin|token|verif/i.test(meta) || (maxLen > 0 && maxLen <= 10)));
+            if (!okOtp) return "mismatch";
+          } else if (type !== "password") {
+            return "mismatch";
           }
-          if (tag === "TEXTAREA") {
-            if (typeof el.focus === "function") el.focus();
-            const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")?.set;
-            if (setter) setter.call(el, secretVal);
-            else el.value = secretVal;
-            el.dispatchEvent(new Event("input", { bubbles: true }));
-            el.dispatchEvent(new Event("change", { bubbles: true }));
-            return "ok";
-          }
-          if (el.isContentEditable) {
-            if (typeof el.focus === "function") el.focus();
-            el.textContent = secretVal;
-            el.dispatchEvent(new Event("input", { bubbles: true }));
-            el.dispatchEvent(new Event("change", { bubbles: true }));
-            return "ok";
-          }
-          return "mismatch";
+          if (typeof el.focus === "function") el.focus();
+          const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
+          if (setter) setter.call(el, secretVal);
+          else el.value = secretVal;
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+          el.dispatchEvent(new Event("change", { bubbles: true }));
+          return "ok";
         }`;
         const response = (await found.send("Runtime.callFunctionOn", {
           objectId,
           functionDeclaration: fn,
-          arguments: [{ value }],
+          arguments: [{ value }, { value: expectedOrigin }, { value: kind }],
           returnByValue: true,
         })) as { result?: { value?: unknown } };
-        return response.result?.value === "ok" ? "ok" : "field_mismatch";
+        const outcome = response.result?.value;
+        if (outcome === "ok") return "ok";
+        if (outcome === "origin_mismatch") return "origin_mismatch";
+        return "field_mismatch";
       } catch {
         return mapSessionError(found);
       } finally {
@@ -599,16 +692,27 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
       tabId: string,
       backendNodeId: number | undefined,
       credentials: { readonly username?: string; readonly password?: string },
-    ): Promise<DomFillOutcome | "devtools_open" | "unavailable" | null> {
+      expectedOrigin: string,
+    ): Promise<DomFillOutcome | "field_mismatch" | "origin_mismatch" | "devtools_open" | "unavailable" | null> {
       const found = await sessionFor(tabId);
       if (found === null || typeof found === "string") return found;
       let objectId: string | null = null;
       try {
         objectId = await resolveNodeOrActiveObject(found, backendNodeId, "document.activeElement || document.body");
         if (!objectId) return { delivery: "none", filledFields: [] };
-        const fn = `function(username, password) {
-          const scope = (this && typeof this.closest === "function" && this.closest("form")) || document;
-          const isEditable = (el) => el && el.tagName === "INPUT" && !el.disabled && !el.readOnly;
+        const fn = `function(username, password, boundOrigin, hasTarget) {
+          const docOrigin = (this && this.ownerDocument && this.ownerDocument.defaultView && this.ownerDocument.defaultView.location)
+            ? this.ownerDocument.defaultView.location.origin
+            : window.location.origin;
+          if (!docOrigin || docOrigin === "null" || docOrigin !== boundOrigin) return "origin_mismatch";
+          const isInput = (el) => el && (el.tagName || "").toUpperCase() === "INPUT" && !el.disabled && !el.readOnly;
+          const isPass = (el) => isInput(el) && (el.type || "").toLowerCase() === "password";
+          if (hasTarget && this && this.nodeType === 1) {
+            const tag = (this.tagName || "").toUpperCase();
+            if (tag === "TEXTAREA" || this.isContentEditable) return "field_mismatch";
+            if (password !== null && username === null && !isPass(this)) return "field_mismatch";
+          }
+          const scope = (this && typeof this.closest === "function" && this.closest("form")) || (this && this.ownerDocument) || document;
           const setVal = (el, val) => {
             if (typeof el.focus === "function") el.focus();
             const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
@@ -617,13 +721,12 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
             el.dispatchEvent(new Event("input", { bubbles: true }));
             el.dispatchEvent(new Event("change", { bubbles: true }));
           };
-          const inputs = Array.from(scope.querySelectorAll("input")).filter(isEditable);
-          let passEl = (isEditable(this) && (this.type || "").toLowerCase() === "password")
-            ? this
-            : inputs.find((i) => (i.type || "").toLowerCase() === "password") || null;
+          const inputs = Array.from(scope.querySelectorAll("input")).filter(isInput);
+          const passEl = isPass(this) ? this : (inputs.find(isPass) || null);
+          if (password !== null && !passEl && username === null) return "field_mismatch";
           const userMeta = (i) => ((i.getAttribute("autocomplete") || "") + " " + (i.name || "") + " " + (i.id || "") + " " + (i.placeholder || "")).toLowerCase();
           const nonUserTypes = new Set(["password", "hidden", "submit", "button", "checkbox", "radio", "file", "reset", "image"]);
-          let userEl = (isEditable(this) && !nonUserTypes.has((this.type || "text").toLowerCase())) ? this : null;
+          let userEl = (isInput(this) && !nonUserTypes.has((this.type || "text").toLowerCase())) ? this : null;
           if (!userEl) {
             userEl = inputs.find((i) => !nonUserTypes.has((i.type || "text").toLowerCase()) && (
               (i.type || "").toLowerCase() === "email" ||
@@ -646,10 +749,18 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
         const response = (await found.send("Runtime.callFunctionOn", {
           objectId,
           functionDeclaration: fn,
-          arguments: [{ value: credentials.username ?? null }, { value: credentials.password ?? null }],
+          arguments: [
+            { value: credentials.username ?? null },
+            { value: credentials.password ?? null },
+            { value: expectedOrigin },
+            { value: backendNodeId !== undefined },
+          ],
           returnByValue: true,
-        })) as { result?: { value?: { delivery?: unknown; filledFields?: unknown } } };
-        const val = response.result?.value;
+        })) as { result?: { value?: unknown } };
+        const rawVal = response.result?.value;
+        if (rawVal === "origin_mismatch") return "origin_mismatch";
+        if (rawVal === "field_mismatch") return "field_mismatch";
+        const val = rawVal as { delivery?: unknown; filledFields?: unknown } | undefined;
         const delivery = val?.delivery === "complete" || val?.delivery === "partial" || val?.delivery === "none" ? val.delivery : "none";
         const filledFields = Array.isArray(val?.filledFields)
           ? val.filledFields.filter((f): f is string => typeof f === "string")
@@ -666,33 +777,34 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
       tabId: string,
       backendNodeId: number | undefined,
       card: { readonly number?: string; readonly expMonth?: string; readonly expYear?: string; readonly cvc?: string; readonly name?: string },
-    ): Promise<DomFillOutcome | "devtools_open" | "unavailable" | null> {
+      expectedOrigin: string,
+    ): Promise<DomFillOutcome | "field_mismatch" | "origin_mismatch" | "devtools_open" | "unavailable" | null> {
       const found = await sessionFor(tabId);
       if (found === null || typeof found === "string") return found;
       let objectId: string | null = null;
       try {
         objectId = await resolveNodeOrActiveObject(found, backendNodeId, "document.activeElement || document.body");
         if (!objectId) return { delivery: "none", filledFields: [] };
-        const fn = `function(num, expMonth, expYear, cvc, name) {
-          const scope = (this && typeof this.closest === "function" && this.closest("form")) || document;
-          const controls = Array.from(scope.querySelectorAll("input, select")).filter((el) => !el.disabled && !el.readOnly);
+        const fn = `function(num, expMonth, expYear, cvc, name, boundOrigin, hasTarget) {
+          const docOrigin = (this && this.ownerDocument && this.ownerDocument.defaultView && this.ownerDocument.defaultView.location)
+            ? this.ownerDocument.defaultView.location.origin
+            : window.location.origin;
+          if (!docOrigin || docOrigin === "null" || docOrigin !== boundOrigin) return "origin_mismatch";
+          if (hasTarget && this && this.nodeType === 1) {
+            const tag = (this.tagName || "").toUpperCase();
+            if (tag === "TEXTAREA" || this.isContentEditable) return "field_mismatch";
+          }
+          const scope = (this && typeof this.closest === "function" && this.closest("form")) || (this && this.ownerDocument) || document;
+          const nonFillTypes = new Set(["hidden", "submit", "button", "checkbox", "radio", "file", "reset", "image"]);
+          const controls = Array.from(scope.querySelectorAll("input")).filter(
+            (el) => !el.disabled && !el.readOnly && !nonFillTypes.has((el.type || "text").toLowerCase()),
+          );
           const meta = (el) => [el.getAttribute("autocomplete") || "", el.name || "", el.id || "", el.placeholder || "", el.getAttribute("aria-label") || ""].join(" ").toLowerCase();
           const setControl = (el, val) => {
-            if (el.tagName === "SELECT") {
-              const opts = Array.from(el.options || []);
-              const target = String(val).trim();
-              const noZero = target.replace(/^0+/, "");
-              const twoDigit = target.length === 4 ? target.slice(-2) : target;
-              const opt = opts.find((o) => o.value === target || o.value === noZero || o.value === twoDigit || (o.textContent || "").trim() === target);
-              if (!opt) return false;
-              opt.selected = true;
-              el.value = opt.value;
-            } else {
-              if (typeof el.focus === "function") el.focus();
-              const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
-              if (setter) setter.call(el, val);
-              else el.value = val;
-            }
+            if (typeof el.focus === "function") el.focus();
+            const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set;
+            if (setter) setter.call(el, val);
+            else el.value = val;
             el.dispatchEvent(new Event("input", { bubbles: true }));
             el.dispatchEvent(new Event("change", { bubbles: true }));
             return true;
@@ -744,10 +856,15 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
             { value: card.expYear ?? null },
             { value: card.cvc ?? null },
             { value: card.name ?? null },
+            { value: expectedOrigin },
+            { value: backendNodeId !== undefined },
           ],
           returnByValue: true,
-        })) as { result?: { value?: { delivery?: unknown; filledFields?: unknown } } };
-        const val = response.result?.value;
+        })) as { result?: { value?: unknown } };
+        const rawVal = response.result?.value;
+        if (rawVal === "origin_mismatch") return "origin_mismatch";
+        if (rawVal === "field_mismatch") return "field_mismatch";
+        const val = rawVal as { delivery?: unknown; filledFields?: unknown } | undefined;
         const delivery = val?.delivery === "complete" || val?.delivery === "partial" || val?.delivery === "none" ? val.delivery : "none";
         const filledFields = Array.isArray(val?.filledFields)
           ? val.filledFields.filter((f): f is string => typeof f === "string")

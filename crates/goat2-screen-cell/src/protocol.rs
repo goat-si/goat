@@ -1554,7 +1554,15 @@ fn evaluate(
         engine.slice_tripped.set(false);
         OUTPUT_DEADLINE.with(|deadline| deadline.set(None));
         engine.tracked.borrow_mut().clear();
+        // Temporarily clear `aborted` under a short bounded deadline so reading the trusted
+        // `__screenResults` array is not immediately interrupted by the abort flag, then restore.
+        engine.aborted.set(false);
+        engine
+            .deadline
+            .set(Some(Instant::now() + Duration::from_millis(200)));
         let partial = read_partial_results(engine);
+        engine.deadline.set(None);
+        engine.aborted.set(true);
         let mut b = engine.bridge.borrow_mut();
         let unawaited: Vec<u64> = b.pending.keys().copied().collect();
         let mut aborted_result = json!({
@@ -2333,6 +2341,59 @@ mod tests {
             out4["journal"],
             json!([{"callId": 3, "method": "list_tabs", "ok": false, "errorCode": "unknown_outcome", "mayHaveLanded": true}]),
             "{out4}"
+        );
+    }
+
+    #[test]
+    fn aborted_cell_preserves_partial_receipts_and_poisoned() {
+        let mut engine = Engine::new(0).unwrap();
+        let limits = Limits::parse(&json!({}), CellMode::Screen).unwrap();
+        let tab_ref = json!({
+            "kind": "tab",
+            "environmentId": "env",
+            "runId": "r1",
+            "turnId": "t1",
+            "id": "target-1",
+            "generation": 1
+        });
+        let replies = format!(
+            "{}\n{}\n{}\n",
+            json!({"t":"reply","cellId":"c-abort","callId":1,"result":{"v":{"targetRef":tab_ref}}}),
+            json!({"t":"reply","cellId":"c-abort","callId":2,"result":{"v":{"targetRef":tab_ref,"observationId":"obs1","mode":"full","indexedText":"[1] button \"Go\"","elements":[{"index":1,"role":"button","name":"Go","ref":{"targetId":"target-1","observationId":"obs1","backendNodeId":1}}]}}}),
+            json!({"t":"abort","cellId":"c-abort","callId":3,"reason":"needs_human"}),
+        );
+        let mut input = Input::from_bytes(replies.into_bytes());
+        let frame = json!({
+            "runId": "r1",
+            "turnId": "t1",
+            "cellId": "c-abort",
+            "code": "const t = await screen.openTab({url:'http://localhost:3000'}); await t.observe(); await t.click('#go'); return 'never';",
+            "deadlineMs": now_ms() + 5000
+        });
+        let out = evaluate(
+            &mut engine,
+            &mut input,
+            &frame,
+            limits,
+            Instant::now() + Duration::from_secs(5),
+        );
+        assert_eq!(out["status"], "aborted", "{out}");
+        assert_eq!(out["poisoned"], true, "{out}");
+        assert_eq!(out["abortReason"], "needs_human", "{out}");
+        assert_eq!(out["abortCallId"], 3, "{out}");
+        assert!(engine.aborted.get(), "aborted flag must remain restored");
+        let partial = out["partial"]
+            .as_array()
+            .expect("aborted cell must preserve partial receipts");
+        assert_eq!(partial.len(), 1, "{out}");
+        assert_eq!(partial[0]["call"], "observe");
+        assert_eq!(
+            out["journal"],
+            json!([
+                {"callId": 1, "method": "open_tab", "ok": true},
+                {"callId": 2, "method": "observe", "ok": true}
+            ]),
+            "{out}"
         );
     }
 }

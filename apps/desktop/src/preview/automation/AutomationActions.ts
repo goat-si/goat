@@ -11,6 +11,7 @@ import {
   deadlineClock,
   refusal,
   toAutomationNavState,
+  type ActionProbeResult,
   type AgentTabRef,
   type AgentTabSummary,
   type AutomationController,
@@ -18,13 +19,13 @@ import {
   type AutomationReceipt,
   type AutomationRefusal,
   type CapturePngResult,
-  type FillDeliveryResult,
   type TabFetchResult,
 } from "./AutomationPort.ts";
 import type { createDeliverySessions } from "./DeliverySession.ts";
 import { DEFAULT_OBSERVATION_LIMITS, maskAndCapSlots, type Slot } from "./Observation.ts";
 import { buildObservationDraft } from "./ObservationDraftBuilder.ts";
 import type { AutomationTabSource } from "./AutomationPorts.ts";
+import { createSecretFillActions, liveOriginOf, type SecretFence } from "./AutomationSecretFence.ts";
 
 const MAX_EVALUATE_CHARS = 16_384;
 const MAX_EVALUATE_TIMEOUT_MS = 5_000;
@@ -39,22 +40,6 @@ const MAX_KEEP_REASON_CHARS = 256;
 const MAX_SELECT_VALUES = 64;
 const MAX_FETCH_TIMEOUT_MS = 15_000;
 const CONTROL_CHAR_PATTERN = /[\x00-\x1f\x7f]/;
-
-const hashSecret = (parts: ReadonlyArray<string>): string =>
-  createHash("sha256").update(parts.join("\u0000")).digest("hex");
-
-function checkLiveOrigin(state: DesktopPreviewTabState, fallbackUrl: string | null, expectedOrigin: string): AutomationRefusal | null {
-  const liveUrl = state.navStatus.kind === "Idle" ? (fallbackUrl ?? "") : state.navStatus.url;
-  try {
-    const actualOrigin = new URL(liveUrl).origin;
-    if (actualOrigin === "null" || actualOrigin !== expectedOrigin) {
-      return refusal("origin_mismatch", "The live tab origin does not match the requested origin.");
-    }
-    return null;
-  } catch {
-    return refusal("origin_mismatch", "The live tab origin does not match the requested origin.");
-  }
-}
 
 export interface ActionTabRecord {
   readonly threadKey: string;
@@ -81,6 +66,7 @@ export interface ActionContext {
   readonly tabs: AutomationTabSource;
   readonly agentTabs: ReadonlyMap<string, ActionTabRecord>;
   readonly sessions: ReturnType<typeof createDeliverySessions>;
+  readonly fence: SecretFence;
   readonly now: () => number;
   readonly isDisposed: () => boolean;
   readonly refOf: (runtimeTabId: string, tab: ActionTabRecord) => AgentTabRef;
@@ -255,6 +241,7 @@ export function createAutomationActions(ctx: ActionContext): Pick<
   | "evaluate"
   | "fetchInTab"
   | "matchElementValue"
+  | "actionProbe"
   | "fillSecret"
   | "fillLogin"
   | "fillCard"
@@ -292,6 +279,9 @@ export function createAutomationActions(ctx: ActionContext): Pick<
   ): Promise<CapturePngResult | AutomationRefusal> => {
     const checked = ctx.live(ref);
     if ("kind" in checked) return checked;
+    if (ctx.fence.isFenced(ref.tabId, ctx.threadKey, liveOriginOf(checked.state, checked.tab.url), checked.tab.surfaceGeneration)) {
+      return refusal("redaction_refused", "Screenshots are unavailable after filling a secret until the page navigates.");
+    }
     if (options?.region !== undefined) {
       const { x, y, width, height } = options.region;
       if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(width) || !Number.isFinite(height) || x < 0 || y < 0 || width <= 0 || height <= 0) {
@@ -310,12 +300,14 @@ export function createAutomationActions(ctx: ActionContext): Pick<
     if (!ctx.tabs.captureRedactedPng) {
       return refusal("unavailable", "Redacted screenshot capture is not wired on this desktop build.");
     }
+    const filledSecrets = ctx.fence.secretsForThread(ctx.threadKey);
     const captureOpts =
-      options?.region !== undefined || options?.format !== undefined || options?.quality !== undefined
+      options?.region !== undefined || options?.format !== undefined || options?.quality !== undefined || filledSecrets.length > 0
         ? {
-            ...(options.region !== undefined ? { region: options.region } : {}),
-            ...(options.format !== undefined ? { format: options.format } : {}),
-            ...(options.quality !== undefined ? { quality: options.quality } : {}),
+            ...(options?.region !== undefined ? { region: options.region } : {}),
+            ...(options?.format !== undefined ? { format: options.format } : {}),
+            ...(options?.quality !== undefined ? { quality: options.quality } : {}),
+            ...(filledSecrets.length > 0 ? { filledSecrets } : {}),
           }
         : undefined;
     const captured = await ctx.tabs.captureRedactedPng(ref.tabId, captureOpts);
@@ -669,6 +661,9 @@ export function createAutomationActions(ctx: ActionContext): Pick<
     async evaluate(requestId, ref, expression, options) {
       const checked = ctx.live(ref);
       if ("kind" in checked) return { receipt: checked };
+      if (ctx.fence.isFenced(ref.tabId, ctx.threadKey, liveOriginOf(checked.state, checked.tab.url), checked.tab.surfaceGeneration)) {
+        return { receipt: refusal("redaction_refused", "evaluate is unavailable after filling a secret until the page navigates.") };
+      }
       if (typeof expression !== "string" || expression.length === 0 || expression.length > MAX_EVALUATE_CHARS) {
         return { receipt: refusal("params_not_allowed", "evaluate expression must be 1..16384 characters.") };
       }
@@ -691,6 +686,9 @@ export function createAutomationActions(ctx: ActionContext): Pick<
       }
       const rechecked = ctx.live(ref);
       if ("kind" in rechecked) return { receipt: ctx.ledger().settle(requestId, rechecked) };
+      if (ctx.fence.isFenced(ref.tabId, ctx.threadKey, liveOriginOf(rechecked.state, rechecked.tab.url), rechecked.tab.surfaceGeneration)) {
+        return { receipt: ctx.ledger().settle(requestId, refusal("redaction_refused", "evaluate is unavailable after filling a secret until the page navigates.")) };
+      }
       const requestedTimeout = Math.min(Math.max(100, Math.floor(options?.timeoutMs ?? MAX_EVALUATE_TIMEOUT_MS)), MAX_EVALUATE_TIMEOUT_MS);
       const remainingMs = options?.deadlineAt !== undefined ? Math.max(100, Math.floor(options.deadlineAt - deadlineClock())) : requestedTimeout;
       const effectiveTimeoutMs = Math.min(requestedTimeout, remainingMs);
@@ -797,126 +795,25 @@ export function createAutomationActions(ctx: ActionContext): Pick<
       return res;
     },
 
-    async fillSecret(requestId, ref, target, value) {
+    async actionProbe(ref, options): Promise<ActionProbeResult | AutomationRefusal> {
       const checked = ctx.live(ref);
       if ("kind" in checked) return checked;
-      if (
-        typeof target.origin !== "string" ||
-        target.origin.length === 0 ||
-        typeof value !== "string" ||
-        value.length === 0 ||
-        (target.backendNodeId !== undefined && (!Number.isSafeInteger(target.backendNodeId) || target.backendNodeId <= 0))
-      ) {
-        return refusal("params_not_allowed", "fill_secret requires a valid origin, non-empty secret value, and optional target.");
+      const raw = rawNavUrlAndTitle(checked.state, checked.tab.url);
+      const urlHash = createHash("sha256").update(raw.url).digest("hex").slice(0, 16);
+      const navPhase = toAutomationNavState(checked.state.navStatus, checked.state).phase;
+      let target: ActionProbeResult["target"];
+      if (options?.backendNodeId !== undefined && Number.isSafeInteger(options.backendNodeId) && options.backendNodeId > 0 && ctx.tabs.probeElementState) {
+        const probed = await ctx.tabs.probeElementState(ref.tabId, options.backendNodeId);
+        if (probed !== null && typeof probed === "object") target = probed;
       }
-      const originError = checkLiveOrigin(checked.state, checked.tab.url, target.origin);
-      if (originError) return originError;
-      if (!ctx.tabs.fillSecretField) return refusal("unavailable", "fill_secret is not wired on this desktop build.");
-      if (!ctx.sessions.remember(ctx.threadKey, [value], [])) {
-        return refusal("redaction_history_lost", "The masking memory for this thread exceeded its bounds.");
-      }
-      const fingerprint = `fill_secret|${ref.tabId}|${target.origin}|${target.backendNodeId ?? "active"}|${hashSecret([value])}`;
-      const reservation = ctx.ledger().reserve(requestId, fingerprint);
-      if (reservation.kind !== "new") return reservation.receipt;
-      if (target.deadlineAt !== undefined && deadlineClock() >= target.deadlineAt) {
-        return ctx.ledger().settle(requestId, refusal("expired", "The deadline passed before the browser acted."));
-      }
-      const rechecked = ctx.live(ref);
-      if ("kind" in rechecked) return ctx.ledger().settle(requestId, rechecked);
-      const recheckOrigin = checkLiveOrigin(rechecked.state, rechecked.tab.url, target.origin);
-      if (recheckOrigin) return ctx.ledger().settle(requestId, recheckOrigin);
-      try {
-        const status = await ctx.tabs.fillSecretField(ref.tabId, target.backendNodeId, value);
-        const mapped = mapDomStatus(status, ref.tabId);
-        if (mapped) return ctx.ledger().settle(requestId, mapped);
-        return ctx.ledger().settle(requestId, { kind: "dispatched", requestId, ref, at: ctx.now() });
-      } catch {
-        return ctx.ledger().settle(requestId, { kind: "unknown", requestId, ref, at: ctx.now(), reason: "lost_channel" });
-      }
+      return {
+        urlHash,
+        surfaceGeneration: checked.tab.surfaceGeneration,
+        navPhase,
+        ...(target !== undefined ? { target } : {}),
+      };
     },
 
-    async fillLogin(requestId, ref, target, credentials): Promise<FillDeliveryResult> {
-      const checked = ctx.live(ref);
-      if ("kind" in checked) return { receipt: checked };
-      const hasUser = typeof credentials.username === "string" && credentials.username.length > 0;
-      const hasPass = typeof credentials.password === "string" && credentials.password.length > 0;
-      if (
-        typeof target.origin !== "string" ||
-        target.origin.length === 0 ||
-        (!hasUser && !hasPass) ||
-        (target.backendNodeId !== undefined && (!Number.isSafeInteger(target.backendNodeId) || target.backendNodeId <= 0))
-      ) {
-        return { receipt: refusal("params_not_allowed", "fill_login requires an origin and at least username or password.") };
-      }
-      const originError = checkLiveOrigin(checked.state, checked.tab.url, target.origin);
-      if (originError) return { receipt: originError };
-      if (!ctx.tabs.fillLoginFields) return { receipt: refusal("unavailable", "fill_login is not wired on this desktop build.") };
-      if (hasPass && credentials.password && !ctx.sessions.remember(ctx.threadKey, [credentials.password], [])) {
-        return { receipt: refusal("redaction_history_lost", "The masking memory for this thread exceeded its bounds.") };
-      }
-      const fingerprint = `fill_login|${ref.tabId}|${target.origin}|${target.backendNodeId ?? "active"}|${hashSecret([credentials.username ?? "", credentials.password ?? ""])}`;
-      const reservation = ctx.ledger().reserve(requestId, fingerprint);
-      if (reservation.kind !== "new") return { receipt: reservation.receipt };
-      if (target.deadlineAt !== undefined && deadlineClock() >= target.deadlineAt) {
-        return { receipt: ctx.ledger().settle(requestId, refusal("expired", "The deadline passed before the browser acted.")) };
-      }
-      const rechecked = ctx.live(ref);
-      if ("kind" in rechecked) return { receipt: ctx.ledger().settle(requestId, rechecked) };
-      const recheckOrigin = checkLiveOrigin(rechecked.state, rechecked.tab.url, target.origin);
-      if (recheckOrigin) return { receipt: ctx.ledger().settle(requestId, recheckOrigin) };
-      try {
-        const res = await ctx.tabs.fillLoginFields(ref.tabId, target.backendNodeId, credentials);
-        if (res === "devtools_open") return { receipt: ctx.ledger().settle(requestId, refusal("devtools_open", "DevTools holds this tab's debugger.")) };
-        if (res === "unavailable") return { receipt: ctx.ledger().settle(requestId, refusal("unavailable", "fill_login could not be completed.")) };
-        if (res === null) return { receipt: ctx.ledger().settle(requestId, refusal("tab_closed", `Tab ${ref.tabId} has no live page.`)) };
-        const receipt = ctx.ledger().settle(requestId, { kind: "dispatched", requestId, ref, at: ctx.now() });
-        return { receipt, delivery: res.delivery, filledFields: res.filledFields };
-      } catch {
-        return { receipt: ctx.ledger().settle(requestId, { kind: "unknown", requestId, ref, at: ctx.now(), reason: "lost_channel" }) };
-      }
-    },
-
-    async fillCard(requestId, ref, target, card): Promise<FillDeliveryResult> {
-      const checked = ctx.live(ref);
-      if ("kind" in checked) return { receipt: checked };
-      const entries = [card.number, card.expMonth, card.expYear, card.cvc, card.name].filter(
-        (v): v is string => typeof v === "string" && v.length > 0,
-      );
-      if (
-        typeof target.origin !== "string" ||
-        target.origin.length === 0 ||
-        entries.length === 0 ||
-        (target.backendNodeId !== undefined && (!Number.isSafeInteger(target.backendNodeId) || target.backendNodeId <= 0))
-      ) {
-        return { receipt: refusal("params_not_allowed", "fill_card requires an origin and at least one card field.") };
-      }
-      const originError = checkLiveOrigin(checked.state, checked.tab.url, target.origin);
-      if (originError) return { receipt: originError };
-      if (!ctx.tabs.fillCardFields) return { receipt: refusal("unavailable", "fill_card is not wired on this desktop build.") };
-      const secrets = [card.number, card.cvc].filter((v): v is string => typeof v === "string" && v.length > 0);
-      if (secrets.length > 0 && !ctx.sessions.remember(ctx.threadKey, secrets, [])) {
-        return { receipt: refusal("redaction_history_lost", "The masking memory for this thread exceeded its bounds.") };
-      }
-      const fingerprint = `fill_card|${ref.tabId}|${target.origin}|${target.backendNodeId ?? "active"}|${hashSecret([card.number ?? "", card.expMonth ?? "", card.expYear ?? "", card.cvc ?? "", card.name ?? ""])}`;
-      const reservation = ctx.ledger().reserve(requestId, fingerprint);
-      if (reservation.kind !== "new") return { receipt: reservation.receipt };
-      if (target.deadlineAt !== undefined && deadlineClock() >= target.deadlineAt) {
-        return { receipt: ctx.ledger().settle(requestId, refusal("expired", "The deadline passed before the browser acted.")) };
-      }
-      const rechecked = ctx.live(ref);
-      if ("kind" in rechecked) return { receipt: ctx.ledger().settle(requestId, rechecked) };
-      const recheckOrigin = checkLiveOrigin(rechecked.state, rechecked.tab.url, target.origin);
-      if (recheckOrigin) return { receipt: ctx.ledger().settle(requestId, recheckOrigin) };
-      try {
-        const res = await ctx.tabs.fillCardFields(ref.tabId, target.backendNodeId, card);
-        if (res === "devtools_open") return { receipt: ctx.ledger().settle(requestId, refusal("devtools_open", "DevTools holds this tab's debugger.")) };
-        if (res === "unavailable") return { receipt: ctx.ledger().settle(requestId, refusal("unavailable", "fill_card could not be completed.")) };
-        if (res === null) return { receipt: ctx.ledger().settle(requestId, refusal("tab_closed", `Tab ${ref.tabId} has no live page.`)) };
-        const receipt = ctx.ledger().settle(requestId, { kind: "dispatched", requestId, ref, at: ctx.now() });
-        return { receipt, delivery: res.delivery, filledFields: res.filledFields };
-      } catch {
-        return { receipt: ctx.ledger().settle(requestId, { kind: "unknown", requestId, ref, at: ctx.now(), reason: "lost_channel" }) };
-      }
-    },
+    ...createSecretFillActions(ctx),
   };
 }

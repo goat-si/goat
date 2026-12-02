@@ -190,6 +190,14 @@ export interface FillDeliveryResult {
   readonly delivery?: "complete" | "partial" | "none";
   readonly filledFields?: ReadonlyArray<string>;
 }
+export interface ActionProbeResult {
+  readonly urlHash: string; readonly surfaceGeneration: number; readonly navPhase: AutomationNavState["phase"];
+  readonly dialogOpen?: boolean;
+  readonly target?: {
+    readonly exists: boolean; readonly checked?: boolean; readonly filled?: boolean;
+    readonly selectedHash?: string; readonly states?: ReadonlyArray<string>; readonly textHash?: string; readonly valueHash?: string;
+  };
+}
 
 export interface AgentTabSummary {
   readonly tabId: string;
@@ -321,8 +329,10 @@ export interface AutomationPort {
   fetchInTab?(ref: AgentTabRef, url: string, options?: { readonly format?: "markdown" | "text"; readonly maxChars?: number; readonly deadlineAt?: number }): Promise<TabFetchResult | AutomationRefusal>;
   /** Checks whether a non-sensitive element's current value matches expectedValue without returning the value. */
   matchElementValue?(ref: AgentTabRef, backendNodeId: number, expectedValue: string): Promise<{ readonly matches: boolean } | AutomationRefusal>;
+  /** Lightweight, non-admitting state probe for post-action verification (hashes/booleans only, never enters DeliverySession). */
+  actionProbe?(ref: AgentTabRef, options?: { readonly backendNodeId?: number; readonly readDialog?: boolean }): Promise<ActionProbeResult | AutomationRefusal>;
   /** The value is a call argument only: never persisted, logged, emitted or returned. */
-  fillSecret(requestId: string, ref: AgentTabRef, target: { readonly origin: string; readonly backendNodeId?: number; readonly deadlineAt?: number }, value: string): Promise<AutomationReceipt>;
+  fillSecret(requestId: string, ref: AgentTabRef, target: { readonly origin: string; readonly backendNodeId?: number; readonly kind?: "secret" | "one_time_code"; readonly deadlineAt?: number }, value: string): Promise<AutomationReceipt>;
   /** Host-only login form fill; returns only value-free delivery metadata. */
   fillLogin?(requestId: string, ref: AgentTabRef, target: { readonly origin: string; readonly backendNodeId?: number; readonly deadlineAt?: number }, credentials: { readonly username?: string; readonly password?: string }): Promise<FillDeliveryResult>;
   /** Host-only payment card form fill; returns only value-free delivery metadata. */

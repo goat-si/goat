@@ -70,6 +70,7 @@ struct StoredTabObservation {
     frame_list: Option<Value>,
     rows: Vec<StoredTabObservationRow>,
     next_index: usize,
+    truncated: bool,
 }
 
 /// A tab targetRef the host minted for an open or select, and the desktop tab it names.
@@ -1415,6 +1416,9 @@ fn build_observation(
                 {
                     reset_reason = Some("base_observation_mismatch");
                     None
+                } else if prev.truncated {
+                    reset_reason = Some("base_truncated");
+                    None
                 } else if prev.surface_generation != current_surface_gen
                     || current_surface_gen.is_none()
                 {
@@ -1603,8 +1607,9 @@ fn build_observation(
         scope: meta.scope.clone(),
         frames: current_frames,
         frame_list: current_frame_list,
-        rows: stored_rows,
+        rows: if truncated { Vec::new() } else { stored_rows },
         next_index,
+        truncated,
     };
     (shown, lines, snapshot)
 }
@@ -1875,22 +1880,25 @@ async fn handle_secret_fill(
 
     match method {
         TabMethod::FillSecret => {
-            let secret = match secrets
-                .consume_for_origin(&secret_ref, thread, &origin)
+            let value = match secrets
+                .consume_for_origin_if(&secret_ref, thread, &origin, |raw| {
+                    ScreenRelaySecretValue::new(raw).ok_or(())
+                })
                 .await
             {
-                Ok(secret) => secret,
-                Err(err) => return (map_secret_error(&err), false),
-            };
-            let Some(value) = ScreenRelaySecretValue::new(secret.into_inner()) else {
-                return (
-                    refused(
-                        "credential_unavailable",
-                        "Stored credential could not be sent to the browser; nothing was sent.",
-                        "Ask the person for the credential again with goat_handoff_create.",
-                    ),
-                    false,
-                );
+                Ok(value) => value,
+                Err(crate::secrets::UseError::Secret(err)) => {
+                    return (map_secret_error(&err), false);
+                }
+                Err(crate::secrets::UseError::Fill(())) => {
+                    return (
+                        invalid_arg(
+                            "Stored secret cannot be sent to the browser (empty, over 8192 characters, or contains disallowed control characters); nothing was sent.",
+                            "Use a valid credential value or enter it manually.",
+                        ),
+                        false,
+                    );
+                }
             };
             let req = ScreenTabRequest::FillSecret {
                 tab_ref,
@@ -2796,16 +2804,16 @@ pub(super) async fn call(
                                     false,
                                 );
                             };
-                            let (Some(x), Some(y), Ok(Some(width)), Ok(Some(height))) = (
-                                obj.get("x").and_then(parse_i32_coord),
-                                obj.get("y").and_then(parse_i32_coord),
+                            let (Ok(Some(x)), Ok(Some(y)), Ok(Some(width)), Ok(Some(height))) = (
+                                parse_u32_opt(obj.get("x")),
+                                parse_u32_opt(obj.get("y")),
                                 parse_u32_opt(obj.get("width")),
                                 parse_u32_opt(obj.get("height")),
                             ) else {
                                 return (
                                     invalid_arg(
-                                        "region requires finite x, y and positive integer width, height; nothing was sent.",
-                                        "Pass region: { x, y, width, height } with width > 0 and height > 0.",
+                                        "region requires non-negative integer x, y and positive integer width, height; nothing was sent.",
+                                        "Pass region: { x, y, width, height } with x >= 0, y >= 0, width > 0, and height > 0.",
                                     ),
                                     false,
                                 );
@@ -3402,7 +3410,7 @@ pub(super) async fn call(
                 want_diff: false,
                 base_observation_id: None,
             });
-            let (mut obs, lines, snapshot) = build_observation(
+            let (mut obs, lines, mut snapshot) = build_observation(
                 &ok.value,
                 &minted,
                 tab.generation,
@@ -3446,6 +3454,10 @@ pub(super) async fn call(
                 obs["indexedText"] = json!(lines.join("\n"));
             }
             let _ = truncate_observation_to_fit(&mut obs, &lines, max_obs_bytes);
+            if obs["truncated"] == true {
+                snapshot.truncated = true;
+                snapshot.rows.clear();
+            }
             if let Some(id) = minted_id.as_deref()
                 && let Some(stored) = tabs.lock().unwrap().tabs.get_mut(id)
             {
@@ -5921,6 +5933,8 @@ mod tests {
                         const t = await screen.openTab({url: 'http://localhost:3000'});
                         const bad = [];
                         for (const opts of [
+                            { region: { x: -1, y: 0, width: 10, height: 10 } },
+                            { region: { x: 0, y: -5, width: 10, height: 10 } },
                             { region: { x: 0, y: 0, width: 0, height: 10 } },
                             { quality: 0 },
                             { quality: 101 },
@@ -5949,6 +5963,8 @@ mod tests {
         assert_eq!(
             res.frame["value"]["bad"],
             json!([
+                ["invalid_argument", true],
+                ["invalid_argument", true],
                 ["invalid_argument", true],
                 ["invalid_argument", true],
                 ["invalid_argument", true],
@@ -6047,6 +6063,282 @@ mod tests {
             }),
             "{}",
             res.frame
+        );
+    }
+
+    /// R1-P2-2: when either the desktop or host truncates an observation, it must not be used as
+    /// a diff base; the next `observe({ diff: true })` returns `"mode": "full"` with
+    /// `"resetReason": "base_truncated"`.
+    #[tokio::test]
+    async fn tab_observe_resets_to_full_with_base_truncated_after_host_or_desktop_truncation() {
+        // Case A: desktop-reported truncation (`truncated: true` in payload).
+        {
+            let relay = relay();
+            let step = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let step_c = step.clone();
+            let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+                ScreenTabRequest::Observe { .. } => {
+                    let n = step_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let truncated = n == 0;
+                    Some(ok(Some(json!({
+                        "version": 1,
+                        "surfaceGeneration": 10,
+                        "url": "https://app.example/",
+                        "title": "App",
+                        "frames": [],
+                        "elements": [
+                            {"frameId": "f", "backendNodeId": 10, "role": "button", "name": "Keep"}
+                        ],
+                        "truncated": truncated,
+                        "omitted": {"total": 0, "byReason": {}}
+                    }))))
+                }
+                other => desktop(other),
+            });
+            let s = supervisor(&relay, None);
+            let res = cell(
+                &s,
+                "turn-trunc-desk",
+                "c-trunc-desk",
+                r#"
+                const t = await screen.openTab({url: 'https://app.example/'});
+                const o1 = await t.observe();
+                const o2 = await t.observe({ diff: true });
+                return {
+                    o1Truncated: o1.truncated,
+                    o2Mode: o2.mode,
+                    o2ResetReason: o2.resetReason
+                };
+                "#,
+            )
+            .await;
+            assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+            assert_eq!(
+                res.frame["value"],
+                json!({
+                    "o1Truncated": true,
+                    "o2Mode": "full",
+                    "o2ResetReason": "base_truncated"
+                }),
+                "{}",
+                res.frame
+            );
+        }
+
+        // Case B: host-side truncation (`truncate_observation_to_fit` cuts payload to fit returnBytes).
+        {
+            let relay = relay();
+            let step = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let step_c = step.clone();
+            let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+                ScreenTabRequest::Observe { .. } => {
+                    let n = step_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let elements = if n == 0 {
+                        json!([
+                            {"frameId": "f", "backendNodeId": 10, "role": "button", "name": "Keep"},
+                            {"frameId": "f", "backendNodeId": 20, "role": "article", "name": "Huge", "text": "x".repeat(4000)}
+                        ])
+                    } else {
+                        json!([
+                            {"frameId": "f", "backendNodeId": 10, "role": "button", "name": "Keep"}
+                        ])
+                    };
+                    Some(ok(Some(json!({
+                        "version": 1,
+                        "surfaceGeneration": 10,
+                        "url": "https://app.example/",
+                        "title": "App",
+                        "frames": [],
+                        "elements": elements,
+                        "truncated": false,
+                        "omitted": {"total": 0, "byReason": {}}
+                    }))))
+                }
+                other => desktop(other),
+            });
+            let s = supervisor(&relay, None);
+            let res = cell_with_limits(
+                &s,
+                "turn-trunc-host",
+                "c-trunc-host",
+                r#"
+                const t = await screen.openTab({url: 'https://app.example/'});
+                const o1 = await t.observe();
+                const o2 = await t.observe({ diff: true });
+                return {
+                    o1Truncated: o1.truncated,
+                    o2Mode: o2.mode,
+                    o2ResetReason: o2.resetReason
+                };
+                "#,
+                json!({"returnBytes": 1024}),
+            )
+            .await;
+            assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+            assert_eq!(
+                res.frame["value"],
+                json!({
+                    "o1Truncated": true,
+                    "o2Mode": "full",
+                    "o2ResetReason": "base_truncated"
+                }),
+                "{}",
+                res.frame
+            );
+        }
+    }
+
+    /// R1-P3-2: invalid `ScreenRelaySecretValue` (>8192 chars or disallowed control characters)
+    /// must fail with `invalid_argument` and `effectStarted: false` WITHOUT consuming the one-use
+    /// secret ref.
+    #[tokio::test]
+    async fn tab_fill_secret_validation_failure_does_not_burn_one_use_ref() {
+        use crate::secrets::{
+            FileSecretStore, LedgerError, LedgerRequest, SecretRequestLedger, SecretRequests,
+            system_clock,
+        };
+        use goat2_contracts::{
+            RequestId, SecretRequest, SecretRequestAnswer, SecretRequestAnswerInput,
+            SecretRequestKind, SecretRequestStatus, ThreadId,
+        };
+
+        struct MemLedger(std::sync::Mutex<std::collections::HashMap<String, SecretRequest>>);
+        #[async_trait::async_trait]
+        impl SecretRequestLedger for MemLedger {
+            async fn load(
+                &self,
+                _thread_id: &ThreadId,
+                request_id: &RequestId,
+            ) -> Result<Option<LedgerRequest>, LedgerError> {
+                Ok(self
+                    .0
+                    .lock()
+                    .unwrap()
+                    .get(request_id.as_str())
+                    .cloned()
+                    .map(|request| LedgerRequest {
+                        request,
+                        asker_active: true,
+                    }))
+            }
+            async fn scope(&self, _thread_id: &ThreadId) -> Result<String, LedgerError> {
+                Ok("proj-1".into())
+            }
+            async fn record(
+                &self,
+                _thread_id: &ThreadId,
+                request: &SecretRequest,
+            ) -> Result<(), LedgerError> {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .insert(request.request_id.as_str().to_owned(), request.clone());
+                Ok(())
+            }
+        }
+
+        let scratch = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
+            .join(".cache/goat2/scratch/w2c");
+        std::fs::create_dir_all(&scratch).unwrap();
+        let dir = tempfile::tempdir_in(&scratch).unwrap();
+        let store = Arc::new(FileSecretStore::open(dir.path()).unwrap());
+        let ledger = Arc::new(MemLedger(std::sync::Mutex::new(
+            std::collections::HashMap::new(),
+        )));
+        let secrets =
+            Arc::new(SecretRequests::new(store, ledger.clone(), None, system_clock()).unwrap());
+        let tid = ThreadId::new("t");
+
+        let save_bad = async |id: &str, secret: String| {
+            ledger.0.lock().unwrap().insert(
+                id.to_owned(),
+                SecretRequest {
+                    request_id: RequestId::from(id),
+                    kind: SecretRequestKind::Secret,
+                    label: "cred".into(),
+                    reason: "login".into(),
+                    placeholder: None,
+                    delivery: None,
+                    status: SecretRequestStatus::Pending,
+                    site_origin: Some("https://app.example".into()),
+                    requested_by: tid.clone(),
+                    device: None,
+                },
+            );
+            secrets
+                .answer(SecretRequestAnswerInput {
+                    thread_id: tid.clone(),
+                    request_id: RequestId::from(id),
+                    answer: SecretRequestAnswer::Save { secret },
+                })
+                .await
+                .unwrap();
+            secrets.saved_ref(&tid, &RequestId::from(id)).unwrap()
+        };
+
+        let oversized_ref = save_bad("req-oversized", "x".repeat(8193)).await;
+        let ctrl_ref = save_bad("req-ctrl", "bad\x00secret".into()).await;
+
+        let fill_sent = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let fill_sent_c = fill_sent.clone();
+        let relay = relay();
+        let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+            ScreenTabRequest::Status { .. } => Some(ok(Some(
+                json!({"url": "https://app.example/login", "title": "Login", "phase": "loaded"}),
+            ))),
+            ScreenTabRequest::FillSecret { .. } => {
+                fill_sent_c.store(true, std::sync::atomic::Ordering::SeqCst);
+                Some(ok(Some(json!({"filled": true, "delivery": "complete"}))))
+            }
+            other => desktop(other),
+        });
+        let s = supervisor(&relay, None).with_secret_requests(Some(secrets.clone()));
+
+        let res = cell(
+            &s,
+            "turn-bad-sec",
+            "c-bad-sec",
+            &format!(
+                r#"
+                const t = await screen.openTab({{url: 'https://app.example/login'}});
+                const out = [];
+                for (const ref of ['{}', '{}']) {{
+                    try {{ await t.fillSecret('#pw', ref); out.push('ok'); }}
+                    catch (e) {{ out.push([e.code, e.nothingSent, e.effectStarted]); }}
+                }}
+                return out;
+                "#,
+                oversized_ref.as_str(),
+                ctrl_ref.as_str(),
+            ),
+        )
+        .await;
+        assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+        assert_eq!(
+            res.frame["value"],
+            json!([
+                ["invalid_argument", true, false],
+                ["invalid_argument", true, false]
+            ]),
+            "{}",
+            res.frame
+        );
+        assert!(
+            !fill_sent.load(std::sync::atomic::Ordering::SeqCst),
+            "invalid secret must never be dispatched to desktop"
+        );
+        // Both one-use refs must remain intact in the store.
+        assert!(
+            secrets
+                .saved_ref(&tid, &RequestId::from("req-oversized"))
+                .is_some(),
+            "oversized secret ref must not be burned on validation failure"
+        );
+        assert!(
+            secrets
+                .saved_ref(&tid, &RequestId::from("req-ctrl"))
+                .is_some(),
+            "control-char secret ref must not be burned on validation failure"
         );
     }
 }

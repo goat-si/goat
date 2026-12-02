@@ -12851,11 +12851,15 @@
           "type": "integer"
         },
         "x": {
-          "format": "int32",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
           "type": "integer"
         },
         "y": {
-          "format": "int32",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
           "type": "integer"
         }
       },

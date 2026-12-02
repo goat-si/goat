@@ -45,13 +45,17 @@ export interface BrowserActionTargetSnapshot {
   readonly checked?: boolean;
   readonly filled?: boolean;
   readonly selected?: ReadonlyArray<string>;
+  readonly selectedHash?: string;
   readonly states?: ReadonlyArray<string>;
   readonly text?: string;
+  readonly textHash?: string;
+  readonly valueHash?: string;
   readonly name?: string;
 }
 
 export interface BrowserActionSnapshot {
   readonly url?: string;
+  readonly urlHash?: string;
   readonly surfaceGeneration?: number;
   readonly navPhase?: string;
   readonly scrollX?: number;
@@ -285,6 +289,8 @@ export function findElementForTarget(
   );
 }
 
+// Note: Playwright's "load", "domContentLoaded", and "networkIdle" currently map to navPhase === "loaded"
+// on AutomationNavState (which exposes coarse idle/loading/loaded/failed phases).
 function loadStateMet(navPhase: string, expected: ScreenTabLoadState): boolean {
   if (expected === "load" || expected === "domContentLoaded" || expected === "networkIdle") {
     return navPhase === "loaded";
@@ -410,7 +416,10 @@ export function classifyBrowserActionOutcome(
 ): BrowserActionVerification {
   if (!before || !after) return { verdict: "unverifiable", evidence: [] };
   const evidence: string[] = [];
-  if (before.url !== undefined && after.url !== undefined && before.url !== after.url) {
+  if (
+    (before.url !== undefined && after.url !== undefined && before.url !== after.url) ||
+    (before.urlHash !== undefined && after.urlHash !== undefined && before.urlHash !== after.urlHash)
+  ) {
     evidence.push("observed:url_changed");
   }
   if (
@@ -445,11 +454,23 @@ export function classifyBrowserActionOutcome(
       }
       if (
         before.target.filled !== after.target.filled ||
-        !sameStringList(before.target.selected, after.target.selected)
+        !sameStringList(before.target.selected, after.target.selected) ||
+        (before.target.selectedHash !== undefined &&
+          after.target.selectedHash !== undefined &&
+          before.target.selectedHash !== after.target.selectedHash) ||
+        (before.target.valueHash !== undefined &&
+          after.target.valueHash !== undefined &&
+          before.target.valueHash !== after.target.valueHash)
       ) {
         evidence.push("observed:value_changed");
       }
-      if (before.target.text !== after.target.text || before.target.name !== after.target.name) {
+      if (
+        before.target.text !== after.target.text ||
+        before.target.name !== after.target.name ||
+        (before.target.textHash !== undefined &&
+          after.target.textHash !== undefined &&
+          before.target.textHash !== after.target.textHash)
+      ) {
         evidence.push("observed:dom_changed");
       }
     }
@@ -457,21 +478,10 @@ export function classifyBrowserActionOutcome(
   return evidence.length > 0 ? { verdict: "confirmed", evidence } : { verdict: "unverifiable", evidence: [] };
 }
 
-function targetSnapshotFromObs(obs: Observation, backendNodeId: number): BrowserActionTargetSnapshot | null {
-  const el = obs.elements.find((item) => item.backendNodeId === backendNodeId);
-  if (!el) return null;
-  return {
-    backendNodeId: el.backendNodeId,
-    ...(el.field?.checked !== undefined ? { checked: el.field.checked } : {}),
-    ...(el.field?.filled !== undefined ? { filled: el.field.filled } : {}),
-    ...(el.field?.selected !== undefined ? { selected: el.field.selected } : {}),
-    ...(el.states !== undefined ? { states: el.states } : {}),
-    ...(el.omitted === undefined && el.text !== undefined ? { text: el.text } : {}),
-    ...(el.omitted === undefined && el.name !== undefined ? { name: el.name } : {}),
-  };
-}
-
-/** Best-effort lightweight snapshot for S2-19 verification; never throws and never fails a dispatched action. */
+/**
+ * Best-effort lightweight snapshot for S2-19 verification; never throws, never fails a dispatched action,
+ * and NEVER calls port.observe() (avoids admitting page text into DeliverySession on every action).
+ */
 export async function captureActionSnapshot(
   port: AutomationPort,
   tabRef: AgentTabRef,
@@ -484,11 +494,47 @@ export async function captureActionSnapshot(
     readonly now?: () => number;
   },
 ): Promise<BrowserActionSnapshot | null> {
-  if (typeof port.tabStatus !== "function") return null;
+  const hasProbe = typeof port.actionProbe === "function";
+  const hasStatus = typeof port.tabStatus === "function";
+  if (!hasProbe && !hasStatus) return null;
   if (options?.deadline !== undefined && options.now && options.now() >= options.deadline) return null;
   try {
-    const status = await port.tabStatus(tabRef);
-    if (isRefusal(status)) return null;
+    let url: string | undefined;
+    let urlHash: string | undefined;
+    let surfaceGeneration: number | undefined;
+    let navPhase: string | undefined;
+    let dialogOpen: boolean | undefined;
+    let target: BrowserActionTargetSnapshot | null | undefined;
+    if (hasProbe && port.actionProbe) {
+      const probed = await port.actionProbe(tabRef, {
+        ...(options?.targetBackendNodeId !== undefined ? { backendNodeId: options.targetBackendNodeId } : {}),
+        ...(options?.readDialog ? { readDialog: true } : {}),
+      });
+      if (isRefusal(probed)) return null;
+      urlHash = probed.urlHash;
+      surfaceGeneration = probed.surfaceGeneration;
+      navPhase = probed.navPhase;
+      dialogOpen = probed.dialogOpen;
+      if (options?.targetBackendNodeId !== undefined && probed.target !== undefined) {
+        target = probed.target.exists
+          ? {
+              backendNodeId: options.targetBackendNodeId,
+              ...(probed.target.checked !== undefined ? { checked: probed.target.checked } : {}),
+              ...(probed.target.filled !== undefined ? { filled: probed.target.filled } : {}),
+              ...(probed.target.selectedHash !== undefined ? { selectedHash: probed.target.selectedHash } : {}),
+              ...(probed.target.states !== undefined ? { states: probed.target.states } : {}),
+              ...(probed.target.textHash !== undefined ? { textHash: probed.target.textHash } : {}),
+              ...(probed.target.valueHash !== undefined ? { valueHash: probed.target.valueHash } : {}),
+            }
+          : null;
+      }
+    } else if (hasStatus) {
+      const status = await port.tabStatus(tabRef);
+      if (isRefusal(status)) return null;
+      url = status.url;
+      surfaceGeneration = status.surfaceGeneration;
+      navPhase = status.navPhase;
+    }
     let scrollX: number | undefined;
     let scrollY: number | undefined;
     if (options?.readScroll && options.lease) {
@@ -499,23 +545,11 @@ export async function captureActionSnapshot(
         if (typeof vp?.["pageY"] === "number") scrollY = vp["pageY"];
       }
     }
-    let dialogOpen: boolean | undefined;
-    let target: BrowserActionTargetSnapshot | null | undefined;
-    if ((options?.targetBackendNodeId !== undefined || options?.readDialog) && typeof port.observe === "function") {
-      if (options.deadline === undefined || !options.now || options.now() < options.deadline) {
-        const obs = await port.observe(tabRef);
-        if (!isRefusal(obs)) {
-          if (options.readDialog) dialogOpen = obs.dialog !== undefined;
-          if (options.targetBackendNodeId !== undefined) {
-            target = targetSnapshotFromObs(obs, options.targetBackendNodeId);
-          }
-        }
-      }
-    }
     return {
-      url: status.url,
-      surfaceGeneration: status.surfaceGeneration,
-      navPhase: status.navPhase,
+      ...(url !== undefined ? { url } : {}),
+      ...(urlHash !== undefined ? { urlHash } : {}),
+      ...(surfaceGeneration !== undefined ? { surfaceGeneration } : {}),
+      ...(navPhase !== undefined ? { navPhase } : {}),
       ...(scrollX !== undefined ? { scrollX } : {}),
       ...(scrollY !== undefined ? { scrollY } : {}),
       ...(dialogOpen !== undefined ? { dialogOpen } : {}),

@@ -542,8 +542,8 @@ pub enum ScreenTabImageFormat {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ScreenTabScreenshotRegion {
-    pub x: i32,
-    pub y: i32,
+    pub x: u32,
+    pub y: u32,
     pub width: u32,
     pub height: u32,
 }
@@ -1710,5 +1710,17 @@ mod tests {
         assert!(ScreenRelaySecretValue::new("bad\x00null").is_none());
         assert!(ScreenRelayThreadKey::new("a:\u{feff}b").is_none());
         assert!(ScreenRelayThreadKey::new("a:b").is_some());
+        assert!(
+            serde_json::from_value::<ScreenTabScreenshotRegion>(
+                json!({"x": -1, "y": 0, "width": 10, "height": 10})
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<ScreenTabScreenshotRegion>(
+                json!({"x": 0, "y": -1, "width": 10, "height": 10})
+            )
+            .is_err()
+        );
     }
 }

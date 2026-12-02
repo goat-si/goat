@@ -72,6 +72,7 @@ export interface RedactedCaptureOptions {
   readonly region?: { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
   readonly format?: "png" | "jpeg";
   readonly quality?: number;
+  readonly filledSecrets?: ReadonlyArray<string>;
 }
 
 /** Reads width/height from a valid PNG's IHDR chunk (bytes 16..24, big-endian uint32), or null. */
@@ -394,7 +395,7 @@ export const createScreencast = (deps: {
   /** Runs the full redacted capture pipeline (caller holds withCaptureLock(tabId)). */
   const captureRedactedUnlocked = async (
     tabId: string,
-    options?: { readonly readLayoutMetrics?: boolean },
+    options?: { readonly readLayoutMetrics?: boolean; readonly filledSecrets?: ReadonlyArray<string> },
   ): Promise<{
     readonly wc: Electron.WebContents;
     readonly image: CapturedImage;
@@ -418,6 +419,7 @@ export const createScreencast = (deps: {
         tabId,
         webContentsId: wc.id,
         log: port.log,
+        ...(options?.filledSecrets ? { filledSecrets: options.filledSecrets } : {}),
       });
       try {
         const [confirmed] = await Promise.all([
@@ -471,6 +473,7 @@ export const createScreencast = (deps: {
     withCaptureLock(tabId, async () => {
       const { image, cssWidth: metricsCssWidth, cssHeight: metricsCssHeight } = await captureRedactedUnlocked(tabId, {
         readLayoutMetrics: true,
+        ...(options?.filledSecrets ? { filledSecrets: options.filledSecrets } : {}),
       });
       let workingImage = image;
       let cssWidth = metricsCssWidth ?? 0;

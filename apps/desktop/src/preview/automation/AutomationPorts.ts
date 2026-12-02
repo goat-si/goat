@@ -24,7 +24,8 @@
 // Not yet (refused method_not_allowed until their slice): capture / fillSecret / requestHandoff (I4).
 import type { DesktopPreviewTabState } from "../previewContracts.ts";
 import type { RedactedCaptureOptions } from "../Screencast.ts";
-import type { DomFetchError, DomFetchOk, DomFillOutcome } from "./AutomationDomHelpers.ts";
+import type { DomElementProbe, DomFetchError, DomFetchOk, DomFillOutcome } from "./AutomationDomHelpers.ts";
+import { createSecretFence, filterDraftElements } from "./AutomationSecretFence.ts";
 import { normalizePreviewUrl } from "../previewUrl.ts";
 import { isSensitiveField, redactText, REDACTION_REPLACEMENT } from "@goat2/secret-redaction";
 import { createDeliverySessions } from "./DeliverySession.ts";
@@ -166,21 +167,29 @@ export interface AutomationTabSource {
     backendNodeId: number,
     expectedValue: string,
   ): Promise<{ readonly matches: boolean } | "devtools_open" | "unavailable" | null>;
+  probeElementState?(
+    runtimeTabId: string,
+    backendNodeId: number,
+  ): Promise<DomElementProbe | "devtools_open" | "unavailable" | null>;
   fillSecretField?(
     runtimeTabId: string,
     backendNodeId: number | undefined,
     value: string,
-  ): Promise<"ok" | "field_mismatch" | "devtools_open" | "unavailable" | null>;
+    expectedOrigin: string,
+    kind?: "secret" | "one_time_code",
+  ): Promise<"ok" | "field_mismatch" | "origin_mismatch" | "devtools_open" | "unavailable" | null>;
   fillLoginFields?(
     runtimeTabId: string,
     backendNodeId: number | undefined,
     credentials: { readonly username?: string; readonly password?: string },
-  ): Promise<DomFillOutcome | "devtools_open" | "unavailable" | null>;
+    expectedOrigin: string,
+  ): Promise<DomFillOutcome | "field_mismatch" | "origin_mismatch" | "devtools_open" | "unavailable" | null>;
   fillCardFields?(
     runtimeTabId: string,
     backendNodeId: number | undefined,
     card: { readonly number?: string; readonly expMonth?: string; readonly expYear?: string; readonly cvc?: string; readonly name?: string },
-  ): Promise<DomFillOutcome | "devtools_open" | "unavailable" | null>;
+    expectedOrigin: string,
+  ): Promise<DomFillOutcome | "field_mismatch" | "origin_mismatch" | "devtools_open" | "unavailable" | null>;
 }
 
 /** The scoped thread key's parts, or null (the same split as the web's parseScopedThreadKey). */
@@ -242,89 +251,6 @@ function consoleText(params: unknown): string {
   );
 }
 
-const INTERACTIVE_ROLES: ReadonlySet<string> = new Set([
-  "button",
-  "link",
-  "textbox",
-  "searchbox",
-  "combobox",
-  "checkbox",
-  "radio",
-  "switch",
-  "slider",
-  "spinbutton",
-  "tab",
-  "menuitem",
-  "menuitemcheckbox",
-  "menuitemradio",
-  "option",
-  "treeitem",
-  "gridcell",
-]);
-
-function filterDraftElements<
-  T extends {
-    readonly backendNodeId: number;
-    readonly parentBackendNodeId: number | null;
-    readonly role: string;
-    readonly field?: unknown;
-    readonly href?: string;
-    readonly states?: ReadonlyArray<string>;
-    readonly sensitive?: boolean;
-    readonly omitted?: string;
-  },
->(
-  elements: ReadonlyArray<T>,
-  opts: { readonly scopeNodeId?: number | null; readonly interactiveOnly?: boolean; readonly fullPage?: boolean },
-): ReadonlyArray<T> {
-  let out = elements;
-  if (opts.scopeNodeId !== undefined) {
-    if (opts.scopeNodeId === null) {
-      out = [];
-    } else {
-      const childrenByParent = new Map<number, number[]>();
-      for (const el of out) {
-        if (el.parentBackendNodeId !== null) {
-          const list = childrenByParent.get(el.parentBackendNodeId);
-          if (list) list.push(el.backendNodeId);
-          else childrenByParent.set(el.parentBackendNodeId, [el.backendNodeId]);
-        }
-      }
-      const allowed = new Set<number>([opts.scopeNodeId]);
-      const stack = [opts.scopeNodeId];
-      while (stack.length > 0) {
-        const current = stack.pop();
-        if (current === undefined) continue;
-        const children = childrenByParent.get(current);
-        if (!children) continue;
-        for (const childId of children) {
-          if (!allowed.has(childId)) {
-            allowed.add(childId);
-            stack.push(childId);
-          }
-        }
-      }
-      out = out.filter((el) => allowed.has(el.backendNodeId));
-    }
-  }
-  if (opts.interactiveOnly === true) {
-    out = out.filter(
-      (el) =>
-        el.sensitive === true ||
-        el.omitted === "sensitive" ||
-        INTERACTIVE_ROLES.has(el.role) ||
-        el.field !== undefined ||
-        el.href !== undefined ||
-        (el.states?.includes("pointer") ?? false) ||
-        (el.states?.includes("focused") ?? false),
-    );
-  }
-  if (opts.fullPage === false) {
-    out = out.filter((el) => !(el.states?.includes("offscreen") ?? false));
-  }
-  return out;
-}
-
 const LOG_TIMESTAMP_THRESHOLD_MS = 1_000_000_000_000;
 
 interface AgentTab {
@@ -362,6 +288,8 @@ export function createAutomationPorts(deps: {
   const ledger = createReceiptLedger(epoch);
   /** The redaction delivery sessions, one per thread (DeliverySession.ts); memory only (owner decision A). */
   const sessions = createDeliverySessions({ redactText, replacement: REDACTION_REPLACEMENT });
+  /** Post-fill fence (R1-P1-1): blocks evaluate/screenshots after secret fills until navigation. */
+  const fence = createSecretFence();
 
   /** Starts (or keeps) an agent tab's log collector on its debugger; otherwise why it could not. */
   const startLogs = async (runtimeTabId: string, tab: AgentTab): Promise<true | "devtools_open" | "unavailable"> => {
@@ -463,6 +391,7 @@ export function createAutomationPorts(deps: {
     // A closed tab is gone from the store; its last event is the closed one.
     if (deps.tabs.state(runtimeTabId) === null) {
       tab.closed = true;
+      fence.onTabReset(runtimeTabId);
       tab.logs?.stop();
       tab.logs = undefined;
       pendingLogs.delete(runtimeTabId);
@@ -481,6 +410,7 @@ export function createAutomationPorts(deps: {
       if (tab.webContentsId !== null) {
         tab.generation += 1;
         reset = "guest_replaced";
+        fence.onTabReset(runtimeTabId);
         // A new guest: a new collector (the old one's entries belong to the old page).
         tab.logs?.stop();
         tab.logs = undefined;
@@ -493,6 +423,7 @@ export function createAutomationPorts(deps: {
     if (reset === undefined && url !== null && url !== tab.url && state.navStatus.kind === "Loading") {
       tab.surfaceGeneration += 1;
       reset = "navigated";
+      fence.onTabReset(runtimeTabId);
     }
     tab.url = url;
     emit(runtimeTabId, tab, state, reset);
@@ -583,6 +514,7 @@ export function createAutomationPorts(deps: {
       tabs: deps.tabs,
       agentTabs,
       sessions,
+      fence,
       now,
       isDisposed: () => disposed || destroyed,
       refOf,
@@ -925,6 +857,7 @@ export function createAutomationPorts(deps: {
     /** App quit: stop following tab state; every port answers disconnected and waiting opens settle. */
     destroy(): void {
       destroyed = true;
+      fence.clear();
       for (const endLease of [...allLeases]) endLease("disconnected");
       for (const tab of agentTabs.values()) {
         tab.logs?.stop();

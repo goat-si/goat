@@ -367,7 +367,7 @@ test("S2-01: fill_secret, fill_login, fill_card enforce origin_mismatch, remembe
   const replay = await serveRequest(
     port,
     reqId(12),
-    { op: "fill_secret", tabRef: ref, origin: "https://app.example.test", value: "otp-99887766" },
+    { op: "fill_secret", tabRef: ref, origin: "https://app.example.test", kind: "one_time_code", value: "otp-99887766" },
     60_000,
     () => 0,
   );
@@ -405,9 +405,20 @@ test("S2-01: fill_secret, fill_login, fill_card enforce origin_mismatch, remembe
   assert.deepEqual(cardRes.value, { filled: true, delivery: "partial", filledFields: ["number", "cvc"] });
   assert.ok(!JSON.stringify(cardRes).includes("4242424242424242"));
 
-  // Echoing any previously filled secret in evaluate() is masked because sessions.remember() ran BEFORE filling!
+  // R1-P1-1: evaluate is fenced immediately after filling secrets until navigation!
   echoedEval = { otp: "otp-99887766", pw: "login-pw-secret-5555", card: "4242424242424242" };
-  const evalAfter = await serveRequest(port, reqId(15), { op: "evaluate", tabRef: ref, expression: "echo()" }, 60_000, () => 0);
+  const fencedEval = await serveRequest(port, reqId(15), { op: "evaluate", tabRef: ref, expression: "echo()" }, 60_000, () => 0);
+  assert.deepEqual(fencedEval, { kind: "refused", reason: "redaction_refused" });
+
+  // After navigation lifts the fence, echoing any previously filled secret in evaluate() is still masked by DeliverySession!
+  const nextState = makeFakeState(ref.tabId, { navStatus: { kind: "Loading", url: "https://app.example.test/done", title: "Done" } });
+  states.set(ref.tabId, nextState);
+  for (const l of subs) l(ref.tabId, nextState);
+  const loadedState = makeFakeState(ref.tabId, { navStatus: { kind: "Success", url: "https://app.example.test/done", title: "Done" } });
+  states.set(ref.tabId, loadedState);
+  for (const l of subs) l(ref.tabId, loadedState);
+
+  const evalAfter = await serveRequest(port, reqId(16), { op: "evaluate", tabRef: ref, expression: "echo()" }, 60_000, () => 0);
   assert.equal(evalAfter.kind, "ok");
   const evalStr = JSON.stringify(evalAfter.value);
   assert.ok(!evalStr.includes("otp-99887766"));

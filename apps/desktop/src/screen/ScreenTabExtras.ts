@@ -319,7 +319,12 @@ export async function serveFillSecretOp(input: ExtraOpInput): Promise<ScreenTabO
   const receipt = await port.fillSecret(
     id,
     tabRef,
-    { origin, ...(node.backendNodeId !== undefined ? { backendNodeId: node.backendNodeId } : {}), deadlineAt: deadline },
+    {
+      origin,
+      ...(node.backendNodeId !== undefined ? { backendNodeId: node.backendNodeId } : {}),
+      ...(fillKind !== undefined ? { kind: fillKind } : {}),
+      deadlineAt: deadline,
+    },
     value,
   );
   const base = receiptToOutcome(receipt);
