@@ -174,7 +174,7 @@ export function PreviewAnnotationChips({
             ) : null}
             <span className="flex min-w-0 items-center gap-1">
               {subtitle ? (
-                <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
+                <span className="shrink-0 font-mono text-xs text-muted-foreground">
                   {subtitle}
                 </span>
               ) : null}

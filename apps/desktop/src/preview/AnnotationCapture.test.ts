@@ -22,6 +22,7 @@ import { calls, flush, makeSourcePng } from "../test-fixtures/previewTestkit.ts"
 
 const makeGuestHarness = (options?: {
   readonly id?: number;
+  readonly url?: string;
   readonly capturePage?: (rect?: unknown) => Promise<{ toPNG(): Uint8Array }>;
   readonly cdp?: ReturnType<typeof makeFakeCdp>;
   readonly host?: unknown;
@@ -50,6 +51,7 @@ const makeGuestHarness = (options?: {
     map.get(key)?.delete(fn);
   };
   const wc = Object.assign(base.wc, {
+    ...(options?.url !== undefined ? { getURL: () => options.url! } : {}),
     isDestroyed: () => destroyed,
     on: mock.fn((event: string, fn: (...args: unknown[]) => void) => add(eventListeners, event, fn)),
     once: mock.fn((event: string, fn: (...args: unknown[]) => void) => {
@@ -281,6 +283,58 @@ describe("AnnotationCapture", () => {
     assert.equal(event.annotation.comment, "Check header layout");
     assert.equal(event.annotation.elements.length, 1);
     assert.ok(event.annotation.screenshot !== null);
+
+    await kit.manager.destroy();
+  });
+
+  it("downgrades guest send when sendEnabled is false, prefers and redacts wc.getURL(), and clears pick on render-process-gone", async () => {
+    const kit = makeManager();
+    const guest = makeGuestHarness({
+      url: "https://alice:topsecret@example.com/app?page=2&token=tok_live_123#access_token=jwt_abc",
+    });
+    kit.setFromId((id) => (id === guest.wc.id ? guest.wc : null));
+    await kit.manager.createTab("tab_hardened");
+    await kit.manager.registerWebview("tab_hardened", guest.wc.id);
+    await flush();
+
+    const captured: DesktopPreviewAnnotationCapturedEvent[] = [];
+    kit.manager.subscribeAnnotationCaptured((event) => captured.push(event));
+
+    await kit.manager.startPick("tab_hardened", { theme: "light", sendEnabled: false });
+    guest.emitIpc(
+      ANNOTATION_CAPTURED_CHANNEL,
+      { senderFrame: guest.wc.mainFrame },
+      {
+        submission: "send",
+        comment: "Inspect button",
+        rect: { x: 10, y: 10, width: 60, height: 24 },
+        element: {
+          pageUrl: "https://spoofed.evil.test/",
+          tagName: "button",
+          selector: "button.ok",
+          htmlPreview: "<button>OK</button>",
+          styles: "",
+        },
+      },
+    );
+
+    await flush(80);
+    assert.equal(captured.length, 1);
+    assert.equal(captured[0]!.submission, "attach");
+    const pageUrl = captured[0]!.annotation.pageUrl;
+    assert.ok(pageUrl.startsWith("https://example.com/app"));
+    assert.ok(!pageUrl.includes("spoofed.evil.test"));
+    assert.ok(!pageUrl.includes("alice"));
+    assert.ok(!pageUrl.includes("topsecret"));
+    assert.ok(!pageUrl.includes("tok_live_123"));
+    assert.ok(!pageUrl.includes("jwt_abc"));
+    assert.ok(pageUrl.includes("page=2"));
+
+    // render-process-gone clears active pick state cleanly.
+    await kit.manager.startPick("tab_hardened", { theme: "dark", sendEnabled: false });
+    assert.equal(kit.manager.isPicking("tab_hardened"), true);
+    guest.emitEvent("render-process-gone", {});
+    assert.equal(kit.manager.isPicking("tab_hardened"), false);
 
     await kit.manager.destroy();
   });

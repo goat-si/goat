@@ -37,13 +37,14 @@ interface FakeDomElement {
   textContent: string;
   parentElement: FakeDomElement | null;
   shadowRoot: FakeDomElement | null;
+  shadowMode: string | null;
   removed: boolean;
   readonly setAttribute: (name: string, val: string) => void;
   readonly getAttribute: (name: string) => string | null;
   readonly hasAttribute: (name: string) => boolean;
   readonly append: (...nodes: FakeDomElement[]) => void;
   readonly remove: () => void;
-  readonly attachShadow: () => FakeDomElement;
+  readonly attachShadow: (init?: { readonly mode?: string }) => FakeDomElement;
   readonly addEventListener: (type: string, fn: (event: Record<string, unknown>) => void) => void;
   readonly dispatch: (type: string, event?: Record<string, unknown>) => void;
   readonly focus: () => void;
@@ -70,6 +71,7 @@ function makeFakeElement(tag: string, attrs: Record<string, string> = {}, rect =
     textContent: "",
     parentElement: null,
     shadowRoot: null,
+    shadowMode: null,
     removed: false,
     setAttribute(name: string, val: string) {
       attributes.set(name, val);
@@ -95,9 +97,10 @@ function makeFakeElement(tag: string, attrs: Record<string, string> = {}, rect =
         el.parentElement = null;
       }
     },
-    attachShadow() {
+    attachShadow(init?: { readonly mode?: string }) {
       const shadow = makeFakeElement("shadow-root");
       el.shadowRoot = shadow;
+      el.shadowMode = init?.mode ?? null;
       return shadow;
     },
     addEventListener(type: string, fn: (event: Record<string, unknown>) => void) {
@@ -107,8 +110,10 @@ function makeFakeElement(tag: string, attrs: Record<string, string> = {}, rect =
     },
     dispatch(type: string, event: Record<string, unknown> = {}) {
       const evt = {
+        isTrusted: true,
         preventDefault: () => undefined,
         stopPropagation: () => undefined,
+        stopImmediatePropagation: () => undefined,
         ...event,
       };
       for (const fn of listeners.get(type) ?? []) fn(evt);
@@ -561,21 +566,58 @@ describe("guestPreload", () => {
     const host = harness.overlayHosts()[0]!;
     assert.equal(host.getAttribute("data-theme"), "dark");
 
-    // Click selects the hovered form and opens the Shadow-DOM popover.
+    // Closed shadow root prevents hostile page JS from inspecting or tampering with the overlay.
+    assert.equal(host.shadowMode, "closed");
+
+    // Untrusted synthetic clicks from page scripts are ignored.
     harness.dispatchWindow("click", {
+      isTrusted: false,
       clientX: 40,
       clientY: 50,
       target: form,
       preventDefault: () => undefined,
       stopPropagation: () => undefined,
+      stopImmediatePropagation: () => undefined,
     });
     const shadow = host.shadowRoot!;
     const pop = shadow.children.find((child) => child.className === "pop")!;
+    assert.notEqual(pop.style["display"], "flex");
+
+    // Trusted click selects the hovered form and opens the Shadow-DOM popover.
+    harness.dispatchWindow("click", {
+      isTrusted: true,
+      clientX: 40,
+      clientY: 50,
+      target: form,
+      preventDefault: () => undefined,
+      stopPropagation: () => undefined,
+      stopImmediatePropagation: () => undefined,
+    });
     const textarea = pop.children.find((child) => child.tagName === "TEXTAREA")!;
     textarea.value = "Align the submit button";
+
+    // Enter during IME composition must not submit the annotation early.
+    textarea.dispatch("keydown", {
+      isTrusted: true,
+      key: "Enter",
+      code: "Enter",
+      keyCode: 229,
+      isComposing: true,
+    });
+    assert.equal(harness.overlayHosts().length, 1);
+    assert.equal(
+      harness.sent.some((msg) => msg.channel === GuestProtocol.ANNOTATION_CAPTURED_CHANNEL),
+      false,
+    );
+
     const row = pop.children.find((child) => child.className === "pop-row")!;
     const attachBtn = row.children.find((child) => child.textContent === "Attach")!;
-    attachBtn.dispatch("click");
+    // Untrusted synthetic click on Attach button is ignored.
+    attachBtn.dispatch("click", { isTrusted: false });
+    assert.equal(harness.overlayHosts().length, 1);
+
+    // Trusted click submits cleanly.
+    attachBtn.dispatch("click", { isTrusted: true });
 
     // Overlay is completely removed before sending the annotation capture IPC.
     assert.equal(harness.overlayHosts().length, 0);

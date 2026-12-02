@@ -157,6 +157,46 @@ const sanitizeStackFrame = (raw: unknown): DesktopPreviewPickedElementStackFrame
   };
 };
 
+const SENSITIVE_URL_PARAM_RE =
+  /(?:^|[_-])(?:token|access_token|refresh_token|id_token|secret|password|passwd|pwd|auth|authorization|apikey|api_key|key|sig|signature|session|session_id|jwt|code|credential)$/iu;
+
+const sanitizeAnnotationPageUrl = (rawUrl: string): string => {
+  const trimmed = rawUrl.trim();
+  if (trimmed.length === 0) return "";
+  let sanitized = trimmed;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.username.length > 0 || parsed.password.length > 0) {
+      parsed.username = "";
+      parsed.password = "";
+    }
+    const keys = [...parsed.searchParams.keys()];
+    for (const key of keys) {
+      if (SENSITIVE_URL_PARAM_RE.test(key)) {
+        parsed.searchParams.set(key, "[REDACTED]");
+      }
+    }
+    if (parsed.hash.length > 1) {
+      const hashBody = parsed.hash.slice(1);
+      if (/[=&]/u.test(hashBody)) {
+        const hashParams = new URLSearchParams(hashBody);
+        let touched = false;
+        for (const key of [...hashParams.keys()]) {
+          if (SENSITIVE_URL_PARAM_RE.test(key)) {
+            hashParams.set(key, "[REDACTED]");
+            touched = true;
+          }
+        }
+        if (touched) parsed.hash = `#${hashParams.toString()}`;
+      }
+    }
+    sanitized = parsed.toString();
+  } catch {
+    // Non-URL strings still pass through redactText below.
+  }
+  return clampString(redactText(sanitized), MAX_URL_LENGTH);
+};
+
 const sanitizePickedElement = (
   raw: unknown,
   fallback: { readonly pageUrl: string; readonly pageTitle: string | null; readonly pickedAt: string },
@@ -165,8 +205,14 @@ const sanitizePickedElement = (
   const rawTag = typeof raw["tagName"] === "string" ? raw["tagName"].trim().toLowerCase() : "";
   const tagName = clampString(rawTag.replace(/[^a-z0-9:_-]/gu, ""), MAX_TAG_NAME_LENGTH);
   if (tagName.length === 0) return null;
-  const rawUrl = typeof raw["pageUrl"] === "string" && raw["pageUrl"].trim().length > 0 ? raw["pageUrl"].trim() : fallback.pageUrl;
-  const pageUrl = clampString(rawUrl, MAX_URL_LENGTH);
+  // Prefer the authoritative main-process URL over guest-reported location.href.
+  const rawUrl =
+    fallback.pageUrl.length > 0
+      ? fallback.pageUrl
+      : typeof raw["pageUrl"] === "string"
+        ? raw["pageUrl"]
+        : "";
+  const pageUrl = sanitizeAnnotationPageUrl(rawUrl);
   if (pageUrl.length === 0) return null;
   const pageTitle = sanitizeNullableTextField(raw["pageTitle"], MAX_PAGE_TITLE_LENGTH) ?? fallback.pageTitle;
   const selector = sanitizeNullableTextField(raw["selector"], MAX_SELECTOR_LENGTH);
@@ -368,6 +414,7 @@ export const createAnnotationCapture = (deps: AnnotationCaptureDeps) => {
     wc: Electron.WebContents,
     raw: unknown,
     fromElementChannel: boolean,
+    sendEnabled: boolean,
   ): {
     readonly annotation: DesktopPreviewAnnotationPayload;
     readonly submission: DesktopPreviewAnnotationSubmission;
@@ -375,10 +422,11 @@ export const createAnnotationCapture = (deps: AnnotationCaptureDeps) => {
   } | null => {
     if (!isRecord(raw)) return null;
     const nowIso = store.nowIso();
-    const fallbackUrl = wc.isDestroyed() ? "" : clampString(wc.getURL(), MAX_URL_LENGTH);
+    const fallbackUrl = wc.isDestroyed() ? "" : sanitizeAnnotationPageUrl(wc.getURL());
     const fallbackTitle = wc.isDestroyed() ? null : sanitizeNullableTextField(wc.getTitle(), MAX_PAGE_TITLE_LENGTH);
     const fallback = { pageUrl: fallbackUrl, pageTitle: fallbackTitle, pickedAt: nowIso };
-    const submission: DesktopPreviewAnnotationSubmission = raw["submission"] === "send" ? "send" : "attach";
+    const submission: DesktopPreviewAnnotationSubmission =
+      raw["submission"] === "send" && sendEnabled ? "send" : "attach";
     const elements: DesktopPreviewAnnotationElementTarget[] = [];
 
     if (fromElementChannel) {
@@ -424,10 +472,12 @@ export const createAnnotationCapture = (deps: AnnotationCaptureDeps) => {
     }
 
     const comment = sanitizeTextField(source["comment"] ?? raw["comment"], MAX_COMMENT_LENGTH).trim();
+    // Prefer authoritative webContents URL (already redacted), falling back to sanitized payload URL.
     const pageUrl =
-      (typeof source["pageUrl"] === "string" && source["pageUrl"].trim().length > 0
-        ? clampString(source["pageUrl"].trim(), MAX_URL_LENGTH)
-        : elements[0]?.element.pageUrl) ?? fallbackUrl;
+      fallbackUrl.length > 0
+        ? fallbackUrl
+        : elements[0]?.element.pageUrl ||
+          (typeof source["pageUrl"] === "string" ? sanitizeAnnotationPageUrl(source["pageUrl"]) : "");
     if (pageUrl.length === 0 && elements.length === 0 && comment.length === 0) return null;
     const pageTitle =
       sanitizeNullableTextField(source["pageTitle"], MAX_PAGE_TITLE_LENGTH) ??
@@ -469,7 +519,7 @@ export const createAnnotationCapture = (deps: AnnotationCaptureDeps) => {
     if (!active || active.webContentsId !== wc.id) return;
     if (store.get().get(tabId)?.webContentsId !== wc.id) return;
 
-    const parsed = buildAnnotationFromGuestPayload(wc, raw, fromElementChannel);
+    const parsed = buildAnnotationFromGuestPayload(wc, raw, fromElementChannel, active.sendEnabled);
     // Picking ends as soon as the guest submits; clear state and detach listeners before awaiting screenshot capture.
     activePicks.delete(tabId);
     detachGuest(tabId);
@@ -533,6 +583,7 @@ export const createAnnotationCapture = (deps: AnnotationCaptureDeps) => {
     wc.ipc.on(CANCEL_PICK_CHANNEL, onGuestCancel);
     wc.on("did-start-navigation", onStartNavigation);
     wc.on("did-navigate", onDidNavigate);
+    wc.on("render-process-gone", onDestroyed);
     wc.once("destroyed", onDestroyed);
 
     attachments.set(tabId, {
@@ -544,6 +595,7 @@ export const createAnnotationCapture = (deps: AnnotationCaptureDeps) => {
           wc.ipc.off(CANCEL_PICK_CHANNEL, onGuestCancel);
           wc.off("did-start-navigation", onStartNavigation);
           wc.off("did-navigate", onDidNavigate);
+          wc.off("render-process-gone", onDestroyed);
           wc.off("destroyed", onDestroyed);
         } catch {
           // Ignore errors detaching from an already destroyed WebContents.
@@ -636,7 +688,7 @@ export const createAnnotationCapture = (deps: AnnotationCaptureDeps) => {
       throw new PreviewWebContentsNotFoundError({ tabId, webContentsId: wc.id });
     }
     const nowIso = store.nowIso();
-    const pageUrl = clampString(wc.getURL(), MAX_URL_LENGTH);
+    const pageUrl = sanitizeAnnotationPageUrl(wc.getURL());
     const pageTitle = sanitizeNullableTextField(wc.getTitle(), MAX_PAGE_TITLE_LENGTH);
     const rect = options?.rect ? sanitizeRect(options.rect) : null;
     const elements: DesktopPreviewAnnotationElementTarget[] = [];

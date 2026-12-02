@@ -238,6 +238,11 @@ describe("V1BrowserTab element picker & page annotation flow", () => {
       await Promise.resolve();
     });
     act(() => {
+      // Real desktop AnnotationCapture emits pickState(false) as soon as the guest submits,
+      // before awaiting redacted screenshot capture and emitting onCaptured.
+      for (const listener of pickStateListeners) {
+        listener({ tabId: runtimeTabId, active: false });
+      }
       for (const listener of capturedListeners) {
         // Ignored event for a different tab.
         listener({
@@ -258,6 +263,23 @@ describe("V1BrowserTab element picker & page annotation flow", () => {
     const draft = useComposerDraftStore.getState().getComposerDraft(threadAnnotationTarget(THREAD));
     expect(draft?.previewAnnotations.map((a) => a.id)).toEqual(["ann-picked-1"]);
     expect(draft?.previewAnnotations[0]?.comment).toBe("Make header sticky");
+
+    // A delayed capture from an earlier pick must not turn off a newly started pick.
+    await act(async () => {
+      pickButton()!.click();
+      await Promise.resolve();
+    });
+    expect(pickButton()!.getAttribute("aria-pressed")).toBe("true");
+    act(() => {
+      for (const listener of capturedListeners) {
+        listener({
+          tabId: runtimeTabId,
+          annotation: makeSampleAnnotation("ann-delayed-2"),
+          submission: "attach",
+        });
+      }
+    });
+    expect(pickButton()!.getAttribute("aria-pressed")).toBe("true");
   });
 
   it("syncs Escape cancellation from guest and cancels active pick when tab becomes hidden or unreachable", async () => {

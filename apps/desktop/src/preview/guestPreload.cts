@@ -405,11 +405,6 @@ const unmountPickerOverlay = (): void => {
   popoverLabel = null;
   popoverTextarea = null;
   popoverSendBtn = null;
-  window.removeEventListener?.("pointermove", onPickPointerMove, true);
-  window.removeEventListener?.("pointerdown", onPickPointerBlock, true);
-  window.removeEventListener?.("mousedown", onPickPointerBlock, true);
-  window.removeEventListener?.("click", onPickClick, true);
-  window.removeEventListener?.("keydown", onPickKeyDown, true);
 };
 
 const submitPickedAnnotation = (submission: "attach" | "send"): void => {
@@ -468,20 +463,22 @@ const resolveHoverTarget = (event: PointerEvent | MouseEvent): Element | null =>
 };
 
 const onPickPointerMove = (event: PointerEvent): void => {
-  if (!pickActive || selectedElement !== null) return;
+  if (!pickActive || !event.isTrusted || selectedElement !== null) return;
   if (isEventInsideOverlay(event)) return;
   updateHighlight(resolveHoverTarget(event));
 };
 
 const onPickPointerBlock = (event: Event): void => {
-  if (!pickActive || isEventInsideOverlay(event)) return;
+  if (!pickActive || !event.isTrusted || isEventInsideOverlay(event)) return;
   event.preventDefault();
+  event.stopImmediatePropagation?.();
   event.stopPropagation();
 };
 
 const onPickClick = (event: MouseEvent): void => {
-  if (!pickActive || isEventInsideOverlay(event)) return;
+  if (!pickActive || !event.isTrusted || isEventInsideOverlay(event)) return;
   event.preventDefault();
+  event.stopImmediatePropagation?.();
   event.stopPropagation();
   if (selectedElement !== null) return;
   const target = resolveHoverTarget(event);
@@ -490,14 +487,29 @@ const onPickClick = (event: MouseEvent): void => {
 };
 
 const onPickKeyDown = (event: KeyboardEvent): void => {
-  if (!pickActive) return;
+  if (!pickActive || !event.isTrusted) return;
   if (event.key === "Escape") {
     event.preventDefault();
+    event.stopImmediatePropagation?.();
     event.stopPropagation();
     unmountPickerOverlay();
     ipcRenderer.send(CANCEL_PICK_CHANNEL);
+    return;
+  }
+  if (!isEventInsideOverlay(event)) {
+    event.preventDefault();
+    event.stopImmediatePropagation?.();
+    event.stopPropagation();
   }
 };
+
+// Register capture-phase listeners at preload init (before any page script) so the picker intercepts
+// clicks and Escape before page handlers while active.
+window.addEventListener("pointermove", onPickPointerMove, true);
+window.addEventListener("pointerdown", onPickPointerBlock, true);
+window.addEventListener("mousedown", onPickPointerBlock, true);
+window.addEventListener("click", onPickClick, true);
+window.addEventListener("keydown", onPickKeyDown, true);
 
 const mountPickerOverlay = (): void => {
   unmountPickerOverlay();
@@ -509,19 +521,19 @@ const mountPickerOverlay = (): void => {
     host.style.cssText =
       "all:initial;position:fixed;inset:0;pointer-events:none;z-index:2147483647;";
     if (typeof host.attachShadow === "function") {
-      const shadow = host.attachShadow({ mode: "open" });
+      const shadow = host.attachShadow({ mode: "closed" });
       const style = document.createElement("style");
       style.textContent = [
         ":host{--bg:#ffffff;--fg:#111827;--muted:#6b7280;--border:rgba(17,24,39,.14);--accent:#2563eb;--accent-soft:rgba(37,99,235,.14);--shadow:0 10px 28px rgba(0,0,0,.18);}",
         ':host([data-theme="dark"]){--bg:#18181b;--fg:#f4f4f5;--muted:#a1a1aa;--border:rgba(255,255,255,.16);--accent:#60a5fa;--accent-soft:rgba(96,165,250,.18);--shadow:0 12px 32px rgba(0,0,0,.5);}',
         ".hl{position:fixed;display:none;pointer-events:none;box-sizing:border-box;border:2px solid var(--accent);background:var(--accent-soft);border-radius:4px;}",
-        ".badge{position:fixed;display:none;pointer-events:none;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:2px 7px;border-radius:5px;font:600 11px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--accent);color:#fff;box-shadow:0 2px 8px rgba(0,0,0,.22);}",
+        ".badge{position:fixed;display:none;pointer-events:none;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:2px 7px;border-radius:5px;font:600 12px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--accent);color:#fff;box-shadow:0 2px 8px rgba(0,0,0,.22);}",
         ".pop{position:fixed;display:none;flex-direction:column;gap:8px;width:280px;padding:10px;border-radius:10px;pointer-events:auto;box-sizing:border-box;background:var(--bg);color:var(--fg);border:1px solid var(--border);box-shadow:var(--shadow);font:12px/1.4 -apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;}",
-        ".pop-lbl{font:600 11px/1.3 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}",
+        ".pop-lbl{font:600 12px/1.3 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}",
         ".pop-in{width:100%;min-height:48px;resize:none;box-sizing:border-box;padding:6px 8px;border-radius:6px;border:1px solid var(--border);background:transparent;color:var(--fg);font:12px/1.4 inherit;outline:none;}",
         ".pop-in:focus{border-color:var(--accent);}",
         ".pop-row{display:flex;justify-content:flex-end;gap:6px;}",
-        ".btn{display:inline-flex;align-items:center;justify-content:center;padding:4px 10px;border-radius:6px;border:1px solid var(--border);background:transparent;color:var(--fg);font:500 11px/1.4 inherit;cursor:pointer;}",
+        ".btn{display:inline-flex;align-items:center;justify-content:center;padding:4px 10px;border-radius:6px;border:1px solid var(--border);background:transparent;color:var(--fg);font:500 12px/1.4 inherit;cursor:pointer;}",
         ".btn-pri{background:var(--accent);border-color:var(--accent);color:#fff;}",
       ].join("");
 
@@ -531,22 +543,29 @@ const mountPickerOverlay = (): void => {
       badge.className = "badge";
       const pop = document.createElement("div");
       pop.className = "pop";
+      const stopBubble = (event: Event): void => {
+        event.stopPropagation();
+      };
+      pop.addEventListener("keydown", stopBubble);
+      pop.addEventListener("keyup", stopBubble);
+      pop.addEventListener("keypress", stopBubble);
       const lbl = document.createElement("div");
       lbl.className = "pop-lbl";
       const textarea = document.createElement("textarea");
       textarea.className = "pop-in";
       textarea.placeholder = "Add a note about this element (optional)…";
       textarea.addEventListener("keydown", (event) => {
+        if (!event.isTrusted) return;
+        event.stopPropagation();
+        if (isComposingKeyEvent(event)) return;
         if (event.key === "Escape") {
           event.preventDefault();
-          event.stopPropagation();
           unmountPickerOverlay();
           ipcRenderer.send(CANCEL_PICK_CHANNEL);
           return;
         }
         if (event.key === "Enter" && !event.shiftKey) {
           event.preventDefault();
-          event.stopPropagation();
           submitPickedAnnotation(pickSendEnabled && (event.metaKey || event.ctrlKey) ? "send" : "attach");
         }
       });
@@ -558,6 +577,7 @@ const mountPickerOverlay = (): void => {
       cancelBtn.className = "btn";
       cancelBtn.textContent = "Cancel";
       cancelBtn.addEventListener("click", (event) => {
+        if (!event.isTrusted) return;
         event.preventDefault();
         event.stopPropagation();
         unmountPickerOverlay();
@@ -568,6 +588,7 @@ const mountPickerOverlay = (): void => {
       attachBtn.className = "btn btn-pri";
       attachBtn.textContent = "Attach";
       attachBtn.addEventListener("click", (event) => {
+        if (!event.isTrusted) return;
         event.preventDefault();
         event.stopPropagation();
         submitPickedAnnotation("attach");
@@ -578,6 +599,7 @@ const mountPickerOverlay = (): void => {
       sendBtn.textContent = "Send";
       sendBtn.style.display = pickSendEnabled ? "inline-flex" : "none";
       sendBtn.addEventListener("click", (event) => {
+        if (!event.isTrusted) return;
         event.preventDefault();
         event.stopPropagation();
         submitPickedAnnotation("send");
@@ -596,11 +618,6 @@ const mountPickerOverlay = (): void => {
       document.documentElement.append(host);
     }
   }
-  window.addEventListener("pointermove", onPickPointerMove, true);
-  window.addEventListener("pointerdown", onPickPointerBlock, true);
-  window.addEventListener("mousedown", onPickPointerBlock, true);
-  window.addEventListener("click", onPickClick, true);
-  window.addEventListener("keydown", onPickKeyDown, true);
 };
 
 ipcRenderer.on(START_PICK_CHANNEL, (_event, options: unknown) => {

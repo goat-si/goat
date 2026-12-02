@@ -155,6 +155,7 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
   const [pickActive, setPickActive] = useState(false);
   const pickActiveRef = useRef(false);
   pickActiveRef.current = pickActive;
+  const pickSeqRef = useRef(0);
   const annotationBridge = previewBridge?.annotation;
   const canPick = Boolean(annotationBridge && tabId);
   const pickDisabled =
@@ -268,6 +269,7 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
     handlePreviewCapture({ bridge: previewBridge, runtimeTabId, tabId, threadRef, recordingRuntimeTabId }, record);
   const handleTogglePickElement = () => {
     if (!annotationBridge || !runtimeTabId || pickDisabled) return;
+    const seq = ++pickSeqRef.current;
     if (pickActive) {
       setPickActive(false);
       void annotationBridge.cancelPick(runtimeTabId).catch(() => undefined);
@@ -280,9 +282,10 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
     void annotationBridge
       .startPick(runtimeTabId, { theme, sendEnabled: false })
       .then(() => {
-        setPickActive(true);
+        if (pickSeqRef.current === seq) setPickActive(true);
       })
       .catch(() => {
+        if (pickSeqRef.current !== seq) return;
         setPickActive(false);
         toastManager.add({
           type: "error",
@@ -292,17 +295,17 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
   };
   const onAnnotationCaptured = useEffectEvent((event: Goat2PreviewAnnotationCapturedEvent) => {
     if (event.tabId !== runtimeTabId) return;
-    setPickActive(false);
     addThreadPreviewAnnotation(threadRef.threadId, event.annotation);
     toastManager.add({
       type: "success",
       title: event.screenshotFailed
-        ? "Annotation attached (without screenshot)"
+        ? "Element attached (preview thumbnail unavailable)"
         : "Annotation attached to composer",
     });
   });
   const onPickStateChange = useEffectEvent((event: Goat2PreviewPickStateEvent) => {
     if (event.tabId !== runtimeTabId) return;
+    pickSeqRef.current += 1;
     setPickActive(event.active);
   });
   // ratchet-allow react-effect-hooks -- subscribes to desktop element picker state and captured annotations for the active runtime tab
