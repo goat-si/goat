@@ -145,6 +145,8 @@ export function createMobileSocketGovernor(
   let homeSlot: ActiveSlotEntry | null = null;
   let directSlot: ActiveSlotEntry | null = null;
   let directCloseTimer: ReturnType<typeof setTimeout> | null = null;
+  let directTimerReason: "idle" | "switch-grace" | "background" | null = null;
+  let directLastActivityAtMs = 0;
   let appState: MobileAppForegroundState = "active";
 
   const clearDirectTimer = () => {
@@ -152,6 +154,7 @@ export function createMobileSocketGovernor(
       clearTimeout(directCloseTimer);
       directCloseTimer = null;
     }
+    directTimerReason = null;
   };
 
   const closeSlot = (
@@ -186,12 +189,23 @@ export function createMobileSocketGovernor(
     clearDirectTimer();
     if (directSlot === null) return;
     const targetSocketId = directSlot.socketId;
-    directCloseTimer = setTimeout(() => {
-      directCloseTimer = null;
-      if (directSlot !== null && directSlot.socketId === targetSocketId) {
+    directTimerReason = reason;
+    directLastActivityAtMs = nowFn();
+    const arm = (waitMs: number) => {
+      directCloseTimer = setTimeout(() => {
+        directCloseTimer = null;
+        if (directSlot === null || directSlot.socketId !== targetSocketId) return;
+        if (reason === "idle") {
+          const remaining = directLastActivityAtMs + delayMs - nowFn();
+          if (remaining > 0) {
+            arm(remaining);
+            return;
+          }
+        }
         closeSlot("direct", reason);
-      }
-    }, delayMs);
+      }, waitMs);
+    };
+    arm(delayMs);
   };
 
   const armDirectIdleTimer = () => {
@@ -282,9 +296,21 @@ export function createMobileSocketGovernor(
       }
 
       const touch = () => {
-        if (slot === "direct" && directSlot !== null && directSlot.socketId === input.socketId) {
-          armDirectIdleTimer();
+        if (slot !== "direct" || directSlot === null || directSlot.socketId !== input.socketId) {
+          return;
         }
+        // Coalesce idle-timer touches to an O(1) timestamp bump when the idle timer is already
+        // armed, avoiding clearTimeout+setTimeout churn on every inbound/outbound stream frame.
+        if (
+          appState !== "background" &&
+          (focusedMachine === null || focusedMachine.nodeId === directSlot.nodeId) &&
+          directTimerReason === "idle" &&
+          directCloseTimer !== null
+        ) {
+          directLastActivityAtMs = nowFn();
+          return;
+        }
+        armDirectIdleTimer();
       };
 
       const release = () => {

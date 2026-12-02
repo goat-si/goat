@@ -1,16 +1,19 @@
+import { useAtomValue } from "@effect/atom-react";
+import { hasRelayRoute } from "@goat/client-runtime/connection";
 import { useMemo } from "react";
-import { useEnvironments } from "../../state/environments";
+
+import { environmentCatalog } from "../../connection/catalog";
 import { useStoredHubEnvironment } from "../connection/useStoredHubEnvironment";
 import { mobileEnvironmentHueKey, mobileEnvironmentHuesFromKey } from "./environmentHues";
 
 export function useEnvironmentHues() {
-  const { environments } = useEnvironments();
+  const catalog = useAtomValue(environmentCatalog.catalogValueAtom);
   const { storedHubId, loaded } = useStoredHubEnvironment();
   const key = loaded
     ? mobileEnvironmentHueKey(
-        environments.map(({ environmentId, relayManaged }) => ({
+        [...catalog.entries.entries()].map(([environmentId, entry]) => ({
           environmentId,
-          isRelayManaged: relayManaged,
+          isRelayManaged: hasRelayRoute(entry),
         })),
         storedHubId,
       )

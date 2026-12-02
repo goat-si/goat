@@ -21,6 +21,7 @@ import {
   allowedRelays,
   cancelOpen,
   closeSocket,
+  closedSocketHistorySize,
   fetchToSink,
   getSocketBackpressure,
   isMachineSocketCapEnforced,
@@ -307,5 +308,38 @@ describe("Pen native wrapper", () => {
     } finally {
       mock.sendText.mockReset().mockResolvedValue(undefined);
     }
+  });
+
+  it("delivers batched onSocketMessages frames in order and stops mid-batch if socket closes", () => {
+    const received: string[] = [];
+    const sub = onSocketMessage("batch-sock", (event) => {
+      received.push(event.text);
+      if (event.text === "stop") {
+        mock.listeners.get("onSocketClose")!({
+          socketId: "batch-sock",
+          code: 1000,
+          reason: "done",
+          clean: true,
+        });
+      }
+    });
+    mock.listeners.get("onSocketMessages")!({
+      socketId: "batch-sock",
+      texts: ["f1", "stop", "after-close"],
+    });
+    expect(received).toEqual(["f1", "stop"]);
+    sub.remove();
+  });
+
+  it("bounds closed socket history size so long-lived sessions never leak memory", () => {
+    for (let i = 0; i < 320; i++) {
+      mock.listeners.get("onSocketClose")!({
+        socketId: `bounded-close-${i}`,
+        code: 1000,
+        reason: "",
+        clean: true,
+      });
+    }
+    expect(closedSocketHistorySize()).toBeLessThanOrEqual(256);
   });
 });

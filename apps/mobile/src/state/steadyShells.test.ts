@@ -215,7 +215,7 @@ describe("scoped steadyShells (MAX_LIVE_MACHINES = 3)", () => {
     }
   });
 
-  it("keeps cached threads from all 30 enabled environments visible while capping liveMachineIdsAtom to 3", () => {
+  it("keeps cached threads from all 30 enabled environments visible without waking live streams or invalidating sleeping peers on live ticks", () => {
     const registry = AtomRegistry.make();
     const catalogAtom = Atom.make(makeCatalog(30));
     const focusedAndPinned = Atom.make<ReadonlyArray<EnvironmentId>>([
@@ -224,7 +224,16 @@ describe("scoped steadyShells (MAX_LIVE_MACHINES = 3)", () => {
       makeEnvironmentId(2),
     ]);
 
-    const snapshotAtoms = new Map<
+    const liveSnapshotReads = new Map<EnvironmentId, number>();
+    const liveSnapshotSourceAtoms = new Map<
+      EnvironmentId,
+      Atom.Writable<OrchestrationV2ShellSnapshot | null>
+    >();
+    const liveSnapshotAtoms = new Map<
+      EnvironmentId,
+      Atom.Atom<OrchestrationV2ShellSnapshot | null>
+    >();
+    const cachedSnapshotAtoms = new Map<
       EnvironmentId,
       Atom.Writable<OrchestrationV2ShellSnapshot | null>
     >();
@@ -237,7 +246,16 @@ describe("scoped steadyShells (MAX_LIVE_MACHINES = 3)", () => {
 
     for (let index = 0; index < 30; index += 1) {
       const id = makeEnvironmentId(index);
-      snapshotAtoms.set(id, Atom.make<OrchestrationV2ShellSnapshot | null>(makeSnapshot(1, index)));
+      const source = Atom.make<OrchestrationV2ShellSnapshot | null>(makeSnapshot(1, index));
+      liveSnapshotSourceAtoms.set(id, source);
+      liveSnapshotAtoms.set(
+        id,
+        Atom.make((get) => {
+          liveSnapshotReads.set(id, (liveSnapshotReads.get(id) ?? 0) + 1);
+          return get(source);
+        }),
+      );
+      cachedSnapshotAtoms.set(id, Atom.make<OrchestrationV2ShellSnapshot | null>(makeSnapshot(1, index)));
       shellStateAtoms.set(
         id,
         Atom.make<EnvironmentShellState>({
@@ -258,7 +276,8 @@ describe("scoped steadyShells (MAX_LIVE_MACHINES = 3)", () => {
     const steady = createScopedSteadyShellAtoms({
       catalogValueAtom: catalogAtom,
       liveEnvironmentIdsAtom: focusedAndPinned,
-      snapshotAtom: (id) => snapshotAtoms.get(id)!,
+      snapshotAtom: (id) => liveSnapshotAtoms.get(id)!,
+      cachedSnapshotAtom: (id) => cachedSnapshotAtoms.get(id)!,
       shellStateAtom: (id) => shellStateAtoms.get(id)!,
       rowActionsAtom: (id) => rowActionAtoms.get(id)!,
       connectionStateAtom: (id) => connStateAtoms.get(id)!,
@@ -268,6 +287,15 @@ describe("scoped steadyShells (MAX_LIVE_MACHINES = 3)", () => {
       catalogValueAtom: catalogAtom,
       snapshotAtom: steady.snapshotAtom,
     }).navigationThreadShellsAtom;
+
+    let sleepingNotifications = 0;
+    const stopSleeping = registry.subscribe(steady.snapshotAtom(makeEnvironmentId(17)), () => {
+      sleepingNotifications += 1;
+    });
+    let peer1Notifications = 0;
+    const stopPeer1 = registry.subscribe(steady.snapshotAtom(makeEnvironmentId(1)), () => {
+      peer1Notifications += 1;
+    });
 
     try {
       expect(registry.get(steady.liveMachineIdsAtom)).toHaveLength(3);
@@ -279,7 +307,49 @@ describe("scoped steadyShells (MAX_LIVE_MACHINES = 3)", () => {
       expect(
         visibleThreads.some((thread) => thread.environmentId === makeEnvironmentId(29)),
       ).toBe(true);
+
+      // Sleeping peers 3..29 must NEVER wake live `input.snapshotAtom`.
+      for (let index = 3; index < 30; index += 1) {
+        expect(liveSnapshotReads.get(makeEnvironmentId(index)) ?? 0).toBe(0);
+      }
+
+      // Tick live machine #0 repeatedly: sleeping peer #17 and unchanged live peer #1 must NOT invalidate.
+      const beforeSleepNotifs = sleepingNotifications;
+      const beforePeer1Notifs = peer1Notifications;
+      registry.set(liveSnapshotSourceAtoms.get(makeEnvironmentId(0))!, makeSnapshot(2, 0));
+      registry.set(liveSnapshotSourceAtoms.get(makeEnvironmentId(0))!, makeSnapshot(3, 0));
+      expect(sleepingNotifications).toBe(beforeSleepNotifs);
+      expect(peer1Notifications).toBe(beforePeer1Notifs);
+      for (let index = 3; index < 30; index += 1) {
+        expect(liveSnapshotReads.get(makeEnvironmentId(index)) ?? 0).toBe(0);
+      }
+
+      // Rotating live machine #0 out of the live window retains its freshest in-session snapshot
+      // (seq 3, not the older cold-boot cached seq 1) without keeping its live stream active.
+      registry.set(focusedAndPinned, [
+        makeEnvironmentId(17),
+        makeEnvironmentId(1),
+        makeEnvironmentId(2),
+      ]);
+      expect(registry.get(steady.snapshotAtom(makeEnvironmentId(0)))?.snapshotSequence).toBe(3);
+
+      // Resetting a live machine's snapshot to null clears its cached last-shown entry (no stale rows).
+      registry.set(liveSnapshotSourceAtoms.get(makeEnvironmentId(1))!, null);
+      registry.set(shellStateAtoms.get(makeEnvironmentId(1))!, {
+        ...EMPTY_SHELL_STATE,
+        status: "live",
+        generation: 2,
+      });
+      expect(registry.get(steady.snapshotAtom(makeEnvironmentId(1)))).toBeNull();
+      registry.set(focusedAndPinned, [
+        makeEnvironmentId(17),
+        makeEnvironmentId(2),
+        makeEnvironmentId(5),
+      ]);
+      expect(registry.get(steady.snapshotAtom(makeEnvironmentId(1)))).toBeNull();
     } finally {
+      stopSleeping();
+      stopPeer1();
       registry.dispose();
     }
   });

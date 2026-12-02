@@ -20,10 +20,10 @@ import (
 // maxMessageBytes matches crates/goat2-contracts/src/limits.rs WS_MAX_CLIENT_MESSAGE_BYTES: the most the phone sends.
 const maxMessageBytes = 8 * 1024 * 1024
 
-// maxReceiveBytes bounds one host frame. The host caps few of its own frames (a read_page of 500 lines of up to 64 KiB
-// each is ~32 MB), so the phone takes what v1's phone socket took, 128 MiB (v1 apps/mobile/modules/goat-websocket/ios/
-// GoatWebSocketModule.swift:48 @ 916b5ccc1b2), until the contracts define a host-to-client bound the host enforces.
-const maxReceiveBytes = 128 * 1024 * 1024
+// maxReceiveBytes matches crates/goat2-contracts/src/limits.rs HOST_FRAME_MAX_BYTES (8 MiB, C5-28):
+// the host enforces this upper bound on every serialized host-to-client frame, and JS wire.ts
+// rejects anything larger immediately, so capping here prevents unbounded Go allocations.
+const maxReceiveBytes = 8 * 1024 * 1024
 
 // defaultWriteTimeout bounds any single WebSocket write so a stalled cellular link fails cleanly instead of freezing
 // socket ops forever.
@@ -91,6 +91,7 @@ func (a dummyAddr) String() string  { return string(a) }
 // Socket is a text-only WebSocket over a Pen stream.
 type Socket struct {
 	conn         *websocket.Conn
+	stream       io.ReadWriteCloser
 	writeTimeout time.Duration
 
 	writeCtx    context.Context
@@ -101,17 +102,29 @@ type Socket struct {
 	writeStateMu sync.Mutex
 	writeErr     error
 
+	localCloseMu     sync.Mutex
+	localClosed      bool
+	localCloseCode   int
+	localCloseReason string
+
 	closeOnce sync.Once
 	closeErr  error
 }
 
-func newSocket(c *websocket.Conn, writeTimeout time.Duration) *Socket {
+func (s *Socket) localClose() (bool, int, string) {
+	s.localCloseMu.Lock()
+	defer s.localCloseMu.Unlock()
+	return s.localClosed, s.localCloseCode, s.localCloseReason
+}
+
+func newSocket(c *websocket.Conn, stream io.ReadWriteCloser, writeTimeout time.Duration) *Socket {
 	if writeTimeout <= 0 {
 		writeTimeout = defaultWriteTimeout
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Socket{
 		conn:         c,
+		stream:       stream,
 		writeTimeout: writeTimeout,
 		writeCtx:     ctx,
 		writeCancel:  cancel,
@@ -246,7 +259,7 @@ func openSocketWithTimeout(ctx context.Context, stream io.ReadWriteCloser, host,
 		return nil, fmt.Errorf("penbridge: websocket handshake: %w", err)
 	}
 	c.SetReadLimit(maxReceiveBytes)
-	return newSocket(c, writeTimeout), nil
+	return newSocket(c, stream, writeTimeout), nil
 }
 
 func (s *Socket) enqueueWrite(text string) (<-chan error, error) {
@@ -306,6 +319,9 @@ func (s *Socket) RecvText() (string, error) {
 		if mobile.IsOverCap(err) {
 			return "", fmt.Errorf("closed:%d:%s", mobile.RelayCloseCodeOverCap, mobile.OverCapErrorCode)
 		}
+		if closed, code, reason := s.localClose(); closed {
+			return "", fmt.Errorf("closed:%d:%s", code, reason)
+		}
 		return "", fmt.Errorf("broken: %w", err)
 	}
 	if typ != websocket.MessageText {
@@ -317,12 +333,56 @@ func (s *Socket) RecvText() (string, error) {
 	return string(b), nil
 }
 
-// Close sends a close frame; repeated calls return the original result.
+const closeHandshakeTimeout = 250 * time.Millisecond
+
+func isWireCloseCode(code int) bool {
+	if code < 1000 || code > 4999 {
+		return false
+	}
+	return code != 1005 && code != 1006 && code != 1015
+}
+
+// Close records the caller's close code/reason so RecvText reports a clean local close instead
+// of 1006, sends a best-effort WebSocket close frame bounded by closeHandshakeTimeout so healthy
+// peers log an accurate close code, and falls back to CloseNow() + stream.Close() so stalled
+// peers (e.g. a full 512 KiB Pen stream window) never hang teardown.
 func (s *Socket) Close(code int, reason string) error {
 	s.closeOnce.Do(func() {
+		s.localCloseMu.Lock()
+		s.localClosed = true
+		s.localCloseCode = code
+		s.localCloseReason = reason
+		s.localCloseMu.Unlock()
 		s.abortWrites(errSocketClosed)
 		<-s.writerDone
-		s.closeErr = s.conn.Close(websocket.StatusCode(code), reason)
+		var err error
+		if isWireCloseCode(code) {
+			done := make(chan error, 1)
+			go func() {
+				done <- s.conn.Close(websocket.StatusCode(code), reason)
+			}()
+			select {
+			case err = <-done:
+				if err != nil {
+					_ = s.conn.CloseNow()
+				}
+			case <-time.After(closeHandshakeTimeout):
+				err = s.conn.CloseNow()
+				if s.stream != nil {
+					_ = s.stream.Close()
+				}
+				<-done
+			}
+		} else {
+			err = s.conn.CloseNow()
+		}
+		if s.stream != nil {
+			_ = s.stream.Close()
+		}
+		if errors.Is(err, net.ErrClosed) || errors.Is(err, io.ErrClosedPipe) {
+			err = nil
+		}
+		s.closeErr = err
 	})
 	return s.closeErr
 }

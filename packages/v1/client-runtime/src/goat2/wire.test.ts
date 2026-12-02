@@ -1,4 +1,4 @@
-import { describe, it, expect } from "@effect/vitest";
+import { describe, it, expect, vi } from "@effect/vitest";
 import { Effect, Fiber, Stream } from "effect";
 import { makeHostDouble } from "./testing/hostDouble.ts";
 import { HOST_TYPES, makeGoat2Wire, Goat2WireError, Goat2ResultUnknownError, Goat2CommandError, Goat2ReadError, Goat2SubscriptionError, HOST_SILENCE_TIMEOUT_MS } from "./wire.ts";
@@ -242,5 +242,27 @@ describe("phone wire", () => {
     expect(outcome.duringPendingSub).toBe(true);
     expect(outcome.afterSubReply).toBe(false);
     expect(outcome.received[0]?.type).toBe("thread_event_batch");
+  });
+  it("coalesces watchdog timers across inbound bursts without calling setTimeout/clearTimeout per frame", async () => {
+    const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
+    const clearTimeoutSpy = vi.spyOn(globalThis, "clearTimeout");
+    try {
+      const host = makeHostDouble();
+      await run(Effect.scoped(Effect.gen(function* () {
+        const wire = yield* makeGoat2Wire(host.socket, { silenceTimeoutMs: 5_000 });
+        yield* wire.hello;
+        const setBefore = setTimeoutSpy.mock.calls.length;
+        const clearBefore = clearTimeoutSpy.mock.calls.length;
+        for (let i = 0; i < 50; i++) {
+          host.push({ type: "future" });
+        }
+        expect(wire.inboundFrames).toBe(51);
+        expect(setTimeoutSpy.mock.calls.length - setBefore).toBe(0);
+        expect(clearTimeoutSpy.mock.calls.length - clearBefore).toBe(0);
+      })));
+    } finally {
+      setTimeoutSpy.mockRestore();
+      clearTimeoutSpy.mockRestore();
+    }
   });
 });

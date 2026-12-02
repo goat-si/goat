@@ -170,4 +170,31 @@ describe("iOS URLSession WebSocket constructor", () => {
       }),
     ),
   );
+
+  it.effect("delivers batched onMessages frames in order through layerWebSocketConstructor", () =>
+    testEffect(
+      Effect.gen(function* () {
+        native.setup();
+        const construct = yield* Socket.WebSocketConstructor;
+        const socket = construct("wss://tailscale.example.test/ws", ["v1"]);
+        const id = native.lastId();
+        const received: Array<unknown> = [];
+        socket.addEventListener("message", (event) => {
+          received.push(event.data);
+        });
+
+        native.emit("onOpen", { id });
+        native.emit("onMessage", { id, data: "single", binary: false });
+        native.emit("onMessages", {
+          id,
+          frames: [
+            { data: "batch-1", binary: false },
+            { data: "batch-2", binary: false },
+          ],
+        });
+
+        expect(received).toEqual(["single", "batch-1", "batch-2"]);
+      }),
+    ),
+  );
 });

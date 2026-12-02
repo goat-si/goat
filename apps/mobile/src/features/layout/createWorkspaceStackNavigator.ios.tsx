@@ -501,8 +501,6 @@ function WorkspaceStackView(props: ViewProps & { readonly nativeColumns: boolean
   });
   // Detail-only histories must stay single-stack: placeholder descriptors cannot own sidebar actions or setOptions.
   const primaryRoute = projection.primary;
-  if (!primaryRoute) return <V5StackView {...props} />;
-  const primaryDescriptor = props.descriptors[primaryRoute.key]!;
   const overlays = partitionStackPresentations(projection.overlays, (route) => {
     const presentation = props.descriptors[route.key]?.options.presentation;
     return presentation !== undefined && presentation !== "card";
@@ -512,7 +510,62 @@ function WorkspaceStackView(props: ViewProps & { readonly nativeColumns: boolean
   const presentationVisible = mobileGoatBotWorkspaceVisible(
     overlays.map((group) => props.descriptors[group[0]!.key]?.options.presentation),
   );
-  const descriptors = props.descriptors;
+  const usesSplitView = layout.usesSplitView;
+  const detailRoutes = projection.detail;
+  const renderWorkspaceTab = (
+    slotWorkspace: NonNullable<ReturnType<typeof useWorkspaceTabs>>,
+    prewarming: boolean,
+  ) => {
+    if (!primaryRoute) return null;
+    const usesColumns = workspaceUsesColumns(
+      slotWorkspace.state.selectedTab,
+      slotWorkspace.settingsOpen,
+    );
+    const destination = slotWorkspace.settingsOpen
+      ? "settings"
+      : slotWorkspace.state.selectedTab;
+    const page = prewarming
+      ? workspaceTabPage(
+          { routes: [primaryRoute] },
+          destination,
+          currentWorkspaceSelections(),
+          {
+            columns: usesSplitView,
+            check: workspaceSelectionCheck,
+            seedPullRequest: withKnownPullRequestSummary,
+          },
+        )
+      : undefined;
+    const detail = prewarming ? (page ? [page] : []) : detailRoutes;
+    const slotDescriptors =
+      page && !props.descriptors[page.key]
+        ? { ...props.descriptors, [page.key]: props.describe(page, true) }
+        : props.descriptors;
+    return props.nativeColumns && usesColumns ? (
+      <WorkspaceColumns
+        {...props}
+        descriptors={slotDescriptors}
+        primary={primaryRoute}
+        detail={detail}
+        presentationVisible={presentationVisible && !prewarming}
+      />
+    ) : (
+      <V5CardStackView
+        {...props}
+        onRootVisibilityChange={setPrimaryVisible}
+        onNativePopChange={setNativelyPoppingWorkspaceRoute}
+        descriptors={slotDescriptors}
+        state={{
+          ...props.state,
+          routes: [primaryRoute, ...detail],
+          index: detail.length,
+          preloadedRoutes: [],
+        }}
+      />
+    );
+  };
+  if (!primaryRoute) return <V5StackView {...props} />;
+  const primaryDescriptor = props.descriptors[primaryRoute.key]!;
   const baseRoute = { key: `${props.state.key}:workspace`, name: "Workspace" };
   const visibleRoute = projection.detail.at(-1) ?? primaryRoute;
   const baseDescriptor: Descriptor = {
@@ -530,54 +583,7 @@ function WorkspaceStackView(props: ViewProps & { readonly nativeColumns: boolean
           (metrics?.verticalBarEdge ?? "none") === "none"
         }
       >
-        {(slotWorkspace, prewarming) => {
-          const usesColumns = workspaceUsesColumns(
-            slotWorkspace.state.selectedTab,
-            slotWorkspace.settingsOpen,
-          );
-          const destination = slotWorkspace.settingsOpen
-            ? "settings"
-            : slotWorkspace.state.selectedTab;
-          const page = prewarming
-            ? workspaceTabPage(
-                { routes: [primaryRoute] },
-                destination,
-                currentWorkspaceSelections(),
-                {
-                  columns: layout.usesSplitView,
-                  check: workspaceSelectionCheck,
-                  seedPullRequest: withKnownPullRequestSummary,
-                },
-              )
-            : undefined;
-          const detail = prewarming ? (page ? [page] : []) : projection.detail;
-          const slotDescriptors =
-            page && !descriptors[page.key]
-              ? { ...descriptors, [page.key]: props.describe(page, true) }
-              : descriptors;
-          return props.nativeColumns && usesColumns ? (
-            <WorkspaceColumns
-              {...props}
-              descriptors={slotDescriptors}
-              primary={primaryRoute}
-              detail={detail}
-              presentationVisible={presentationVisible && !prewarming}
-            />
-          ) : (
-            <V5CardStackView
-              {...props}
-              onRootVisibilityChange={setPrimaryVisible}
-              onNativePopChange={setNativelyPoppingWorkspaceRoute}
-              descriptors={slotDescriptors}
-              state={{
-                ...props.state,
-                routes: [primaryRoute, ...detail],
-                index: detail.length,
-                preloadedRoutes: [],
-              }}
-            />
-          );
-        }}
+        {renderWorkspaceTab}
       </WorkspaceNativeTabs>
     ),
   };

@@ -43,6 +43,7 @@ export interface UploadResult {
   body: string;
 }
 export interface SocketMessage { socketId: string; text: string }
+export interface SocketMessages { socketId: string; texts: ReadonlyArray<string> }
 export interface SocketClose { socketId: string; code: number; reason: string; clean: boolean; error?: string }
 type Subscription = { remove(): void };
 interface NativeSocketOptions extends NodeOptions { path: string }
@@ -60,6 +61,7 @@ interface NativePen {
   fetchToSink(options: FetchToSinkOptions): Promise<FetchToSinkResult>;
   upload(options: UploadOptions): Promise<UploadResult>;
   addListener(event: "onSocketMessage", listener: (value: SocketMessage) => void): Subscription;
+  addListener(event: "onSocketMessages", listener: (value: SocketMessages) => void): Subscription;
   addListener(event: "onSocketClose", listener: (value: SocketClose) => void): Subscription;
 }
 const native = requireNativeModule<NativePen>("GoatPen");
@@ -349,9 +351,27 @@ const messageListeners = new Map<string, Set<(event: SocketMessage) => void>>();
 const closeListeners = new Map<string, Set<(event: SocketClose) => void>>();
 const pendingMessages = new Map<string, { events: SocketMessage[]; bytes: number }>();
 const pendingCloses = new Map<string, SocketClose>();
+const MAX_CLOSED_HISTORY = 256;
 const closed = new Set<string>();
 // Bounded 8 MiB per-socket receive queue (UTF-8 byte cap, 64 KiB backpressure watermark).
 const maxQueuedBytes = MAX_QUEUED_CHARS;
+
+function markClosed(id: string): void {
+  if (closed.has(id)) return;
+  closed.add(id);
+  if (closed.size > MAX_CLOSED_HISTORY) {
+    for (const candidate of closed) {
+      if (closed.size <= MAX_CLOSED_HISTORY) break;
+      // Never evict an entry whose close event has not yet been delivered to a listener.
+      if (pendingCloses.has(candidate)) continue;
+      closed.delete(candidate);
+    }
+  }
+}
+
+export function closedSocketHistorySize(): number {
+  return closed.size;
+}
 
 function flushClose(id: string): void {
   const event = pendingCloses.get(id);
@@ -363,7 +383,7 @@ function flushClose(id: string): void {
 }
 function deliverClose(event: SocketClose): void {
   if (closed.has(event.socketId)) return;
-  closed.add(event.socketId);
+  markClosed(event.socketId);
   activeSockets.delete(event.socketId);
   activePairingSockets.delete(event.socketId);
   outboundQueuedBytes.delete(event.socketId);
@@ -372,10 +392,13 @@ function deliverClose(event: SocketClose): void {
   flushClose(event.socketId);
 }
 
-native.addListener("onSocketMessage", (event) => {
+function deliverMessage(event: SocketMessage): void {
   if (closed.has(event.socketId)) return;
   const listeners = messageListeners.get(event.socketId);
-  if (listeners?.size && !pendingMessages.get(event.socketId)?.events.length) { listeners.forEach((listener) => listener(event)); return; }
+  if (listeners?.size && !pendingMessages.get(event.socketId)?.events.length) {
+    listeners.forEach((listener) => listener(event));
+    return;
+  }
   const queue = pendingMessages.get(event.socketId) ?? { events: [], bytes: 0 };
   const byteLength = utf8Length(event.text);
   if (queue.bytes + byteLength > maxQueuedBytes) {
@@ -384,7 +407,7 @@ native.addListener("onSocketMessage", (event) => {
     activePairingSockets.delete(event.socketId);
     const failure: SocketClose = { socketId: event.socketId, code: 1009, reason: "", clean: false, error: "socket message queue exceeded limit" };
     // Mark closed first so the native close that follows is not a second event; report once the close request settles.
-    closed.add(event.socketId);
+    markClosed(event.socketId);
     const report = (detail?: string) => {
       pendingCloses.set(event.socketId, detail ? { ...failure, error: `${failure.error}: ${detail}` } : failure);
       flushClose(event.socketId);
@@ -394,6 +417,15 @@ native.addListener("onSocketMessage", (event) => {
   }
   queue.events.push(event); queue.bytes += byteLength;
   pendingMessages.set(event.socketId, queue);
+}
+
+native.addListener("onSocketMessage", (event) => deliverMessage(event));
+native.addListener("onSocketMessages", (batch) => {
+  if (!batch || !Array.isArray(batch.texts) || closed.has(batch.socketId)) return;
+  for (const text of batch.texts) {
+    if (closed.has(batch.socketId)) break;
+    deliverMessage({ socketId: batch.socketId, text });
+  }
 });
 native.addListener("onSocketClose", (event) => deliverClose(event));
 

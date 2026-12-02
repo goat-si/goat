@@ -35,6 +35,7 @@ export interface PenSocketOptions {
 
 let nextRequest = 0;
 const requestPrefix = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+const GOVERNOR_TOUCH_THROTTLE_MS = 1_000;
 const ungovernedNodeBackoffs = new Map<string, ReconnectBackoffController>();
 const ungovernedOverCapUntilByNode = new Map<string, number>();
 
@@ -121,6 +122,7 @@ export class PenSocket implements Socket.WebSocketLike {
   private opening = false;
   private native: typeof PenModule | undefined;
   private governorLease: MobileSocketLease | undefined;
+  private lastGovernorTouchMs = 0;
 
   constructor(private readonly options: PenSocketOptions) {
     this.backoff = options.backoff ?? getPenSocketBackoff(options.nodeId, options.governor);
@@ -229,8 +231,11 @@ export class PenSocket implements Socket.WebSocketLike {
       throw new Error("INVALID_STATE_ERR");
     }
     const text = typeof data === "string" ? data : new TextDecoder("utf-8", { fatal: true }).decode(data);
-    this.governorLease?.touch();
-    void this.native.sendText(this.socketId, text).catch((error: unknown) => this.fail(error));
+    this.touchGovernorLease();
+    void this.native.sendText(this.socketId, text).catch((error: unknown) => {
+      // Suppress send rejections caused by a concurrent app-initiated close().
+      if (this.readyState < 2) this.fail(error);
+    });
   }
 
   close(code = 1000, reason = ""): void {
@@ -282,11 +287,11 @@ export class PenSocket implements Socket.WebSocketLike {
       this.socketId = socketId;
       this.readyState = 1;
       this.backoff.onConnected(this.options.now?.());
-      this.governorLease?.touch();
+      this.touchGovernorLease(true);
       this.dispatch("open", { type: "open" });
       // Native queues early messages and close until listeners attach. Register message first.
       const message = Pen.onSocketMessage(socketId, (event) => {
-        this.governorLease?.touch();
+        this.touchGovernorLease();
         this.dispatch("message", { type: "message", data: event.text });
       });
       this.subscriptions.push(message);
@@ -296,6 +301,15 @@ export class PenSocket implements Socket.WebSocketLike {
       this.opening = false;
       if (this.readyState !== 3) this.fail(error);
     }
+  }
+
+  private touchGovernorLease(force = false): void {
+    const lease = this.governorLease;
+    if (lease === undefined) return;
+    const now = this.options.now?.() ?? Date.now();
+    if (!force && now - this.lastGovernorTouchMs < GOVERNOR_TOUCH_THROTTLE_MS) return;
+    this.lastGovernorTouchMs = now;
+    lease.touch();
   }
 
   private fail(error: unknown): void {

@@ -23,6 +23,7 @@ import {
   ProjectId,
   ProviderInstanceId,
   ThreadId,
+  type OrchestrationV2ShellSnapshot,
   type OrchestrationV2ThreadShell,
 } from "@goat/contracts";
 import * as DateTime from "effect/DateTime";
@@ -30,10 +31,13 @@ import * as Option from "effect/Option";
 import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
 
 import { environmentCatalog } from "../connection/catalog";
+import {
+  defaultCoalescedCursorKvStore,
+  registerAppBackgroundFlushHook,
+} from "../connection/cursor-persistence";
 import type { GovernedMachineRef } from "../connection/mobile-socket-governor";
 import * as ConnectionRuntime from "../connection/runtime";
 import {
-  defaultHotShellKvStore,
   HOT_SHELL_MAX_MACHINES,
   HOT_SHELL_SCHEMA_VERSION,
   readHotShellSnapshotSync,
@@ -72,7 +76,7 @@ export {
   togglePinnedMachine,
 };
 
-export const HOT_SHELL_PERSIST_THROTTLE_MS = 500;
+export const HOT_SHELL_PERSIST_THROTTLE_MS = 5_000;
 
 export const shellEnvironment = createShellEnvironmentAtoms(
   ConnectionRuntime.connectionAtomRuntime,
@@ -268,7 +272,7 @@ export function hotShellCursorForEnvironment(
 /** Reads the persisted structured wire shell cursor for an environment from synchronous KV storage. */
 export function readPersistedShellWireCursorSync(
   environmentId: EnvironmentId,
-  kv: HotShellKvStore = defaultHotShellKvStore,
+  kv: HotShellKvStore = defaultCoalescedCursorKvStore,
 ): PersistedShellWireCursor | null {
   try {
     const raw = kv.getStringSync(`${GOAT2_SHELL_CURSOR_KEY_PREFIX}${environmentId}`);
@@ -328,7 +332,7 @@ export function seedShellCursorFromHotShell(
   },
 ): SeededShellCursor {
   const registry = options?.registry ?? appAtomRegistry;
-  const kv = options?.kv ?? defaultHotShellKvStore;
+  const kv = options?.kv ?? defaultCoalescedCursorKvStore;
   const persistedWireCursor = readPersistedShellWireCursorSync(environmentId, kv);
   const hotShellCursor = hotShellCursorForEnvironment(environmentId, registry);
   return {
@@ -620,23 +624,71 @@ export const liveMachineIdsAtom = Atom.make((get): ReadonlyArray<EnvironmentId> 
   });
 }).pipe(Atom.withLabel("mobile-live-machine-ids"));
 
-const hotShellPersistenceTriggerAtom = Atom.make((get) => {
+function fnv1aHash32(text: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i += 1) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(36);
+}
+
+function hotShellThreadTriggerPart(thread: OrchestrationV2ShellSnapshot["threads"][number]): string {
+  const isRunning =
+    thread.activeRunId !== null ||
+    thread.status === "running" ||
+    thread.activityRunStatus === "running" ||
+    thread.activityRunStatus === "starting" ||
+    thread.activityRunStatus === "preparing";
+  const isWaiting =
+    thread.pendingRuntimeRequest !== null ||
+    thread.hasActionableProposedPlan ||
+    thread.activityRunStatus === "waiting";
+  // Ignore streaming-only fields (`updatedAt`, `itemCount`, `visibleItemCount`,
+  // `latestVisibleMessage`, `snapshotSequence`) while a thread is actively running so active
+  // runs never trigger synchronous SQLite writes on the JS thread during streaming.
+  const idleStamp = isRunning ? "" : String(DateTime.toEpochMillis(thread.updatedAt));
+  return `${thread.id}:${thread.title}:${isRunning ? 1 : 0}:${isWaiting ? 1 : 0}:${thread.pinnedAt ? 1 : 0}:${thread.settledOverride ?? ""}:${thread.lastVisitedAt ? DateTime.toEpochMillis(thread.lastVisitedAt) : ""}:${idleStamp}`;
+}
+
+const hotShellPersistenceTriggerAtom = Atom.make((get): string => {
   const catalog = get(environmentCatalog.catalogValueAtom);
   const focused = get(focusedMachineIdAtom);
   const liveIds = get(liveMachineIdsAtom);
   const drafts = get(composerDraftsAtom);
   const outbox = get(threadOutboxManager.queuedMessagesByThreadKeyAtom);
-  const shells = liveIds.map((environmentId) => {
+  const parts: string[] = [
+    `ready=${catalog.isReady ? 1 : 0}`,
+    `focus=${focused ?? ""}`,
+    `live=${liveIds.join(",")}`,
+  ];
+  for (const [envId, entry] of catalog.entries) {
+    parts.push(`c:${envId}:${entry.enabled ? 1 : 0}:${entry.target.label}`);
+  }
+  for (const [key, draft] of Object.entries(drafts)) {
+    if (draft.text.length > 0) parts.push(`d:${key}=${draft.text.length}:${fnv1aHash32(draft.text)}`);
+  }
+  for (const [key, queue] of Object.entries(outbox)) {
+    if (queue.length > 0) parts.push(`o:${key}=${queue.length}`);
+  }
+  for (const environmentId of liveIds) {
     const shell = get(environmentShell.stateValueAtom(environmentId));
-    const conn = get(environmentCatalog.stateAtom(environmentId));
-    return {
-      environmentId,
-      status: shell.status,
-      snapshot: Option.getOrNull(shell.snapshot),
-      conn,
-    };
-  });
-  return { catalogIsReady: catalog.isReady, focused, liveIds, drafts, outbox, shells };
+    const conn = AsyncResult.getOrElse(
+      get(environmentCatalog.stateAtom(environmentId)),
+      () => AVAILABLE_CONNECTION_STATE,
+    );
+    const phase = mapConnectionPhaseToMachineStatus(conn, shell);
+    const snapshot = Option.getOrNull(shell.snapshot);
+    const threadParts: string[] = [];
+    if (snapshot !== null) {
+      for (const thread of snapshot.threads) {
+        if (thread.archivedAt !== null || thread.deletedAt !== null) continue;
+        threadParts.push(hotShellThreadTriggerPart(thread));
+      }
+    }
+    parts.push(`s:${environmentId}:${shell.status}:${phase}:${threadParts.join(",")}`);
+  }
+  return parts.join("|");
 }).pipe(Atom.withLabel("mobile-hot-shell-persistence-trigger"));
 
 /**
@@ -731,6 +783,14 @@ export function installHotShellPersistence(
     syncVisibleMachines();
     scheduleWrite();
   });
+  const unregisterBackgroundFlush = registerAppBackgroundFlushHook(() => {
+    if (disposed || !registry.get(environmentCatalog.catalogValueAtom).isReady) return;
+    if (pendingTimer !== null) {
+      clearTimeout(pendingTimer);
+      pendingTimer = null;
+      flush();
+    }
+  });
 
   return () => {
     disposed = true;
@@ -738,6 +798,7 @@ export function installHotShellPersistence(
       clearTimeout(pendingTimer);
       pendingTimer = null;
     }
+    unregisterBackgroundFlush();
     unsubscribe();
   };
 }

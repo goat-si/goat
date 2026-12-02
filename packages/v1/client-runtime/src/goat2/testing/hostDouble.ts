@@ -16,6 +16,9 @@ type SubHandler<K extends SubType> =
 type Options = {
   hello?: unknown;
   command?: (frame: Extract<ClientFrame, { clientRequestId: string }>) => Omit<Result, "reqId"> | undefined;
+  queryUsage?: (
+    frame: Extract<ClientFrame, { type: "query_usage" }>,
+  ) => Omit<Result, "reqId"> | { type: "error"; code: string; message: string } | undefined;
   subscriptions?: { [K in SubType]?: SubHandler<K> };
   read?: (frame: ClientFrame) => HostFrame | undefined;
   onSend?: (frame: ClientFrame, helpers: { push: (frame: unknown) => void; drop: (code?: number, reason?: string) => void }) => void;
@@ -73,13 +76,30 @@ export function makeHostDouble(options: Options = {}) {
       if (state !== 1) return;
       const frame = JSON.parse(typeof data === "string" ? data : new TextDecoder().decode(data)) as ClientFrame;
       sent.push(frame);
-      options.onSend?.(frame, { push, drop });
+      let pushedInOnSend = false;
+      const trackingPush = (reply: unknown) => {
+        pushedInOnSend = true;
+        push(reply);
+      };
+      options.onSend?.(frame, { push: trackingPush, drop });
       if ("clientRequestId" in frame) {
         const { reqId, clientRequestId, ...body } = frame;
         const key = canonical(body);
         const prior = cache.get(clientRequestId);
         const result: Omit<Result, "reqId"> | undefined = prior ? prior.body === key ? prior.result : { type: "command_result", ok: false, error: { code: "conflict", reason: "idempotency_conflict", message: "Different arguments", retryable: false } } : options.command ? options.command(frame) : { type: "command_result", ok: true };
         if (result) { if (!prior) cache.set(clientRequestId, { body: key, result }); push({ ...result, reqId }); }
+      } else if (frame.type === "query_usage") {
+        if (options.queryUsage) {
+          const answer = options.queryUsage(frame);
+          if (answer) push({ ...answer, reqId: frame.reqId });
+        } else if (!pushedInOnSend) {
+          push({
+            type: "error",
+            reqId: frame.reqId,
+            code: "not_available",
+            message: "usage ledger not configured in host double",
+          });
+        }
       } else if (
         frame.type === "subscribe_cards" ||
         frame.type === "subscribe_thread" ||

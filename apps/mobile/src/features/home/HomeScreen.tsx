@@ -50,7 +50,10 @@ import type { WorkspaceEnvironment, WorkspaceState } from "../../state/workspace
 import type { SavedRemoteConnection } from "../../lib/connection";
 import { scopedProjectKey, scopedThreadKey } from "../../lib/scopedEntities";
 import { markInteractive } from "../../lib/startupMetrics";
-import { NativePrimaryColumnContext } from "../../native/v5-workspace-context";
+import {
+  NativePrimaryColumnContext,
+  NativeWorkspaceTabActivityContext,
+} from "../../native/v5-workspace-context";
 import { ThreadListPaneVisibleContext } from "../threads/thread-list-pane-clock";
 import { nativeHeaderScrollEdgeEffects } from "../../native/scrollEdgeEffects";
 import {
@@ -126,6 +129,7 @@ interface HomeScreenProps {
   readonly selectedProjectKey: string | null;
   readonly projectSortOrder: HomeProjectSortOrder;
   readonly projectGroupingMode: SidebarProjectGroupingMode;
+  readonly projectOptions?: ReturnType<typeof homeProjectFilterOptions>;
   readonly onSearchQueryChange: (query: string) => void;
   readonly onEnvironmentChange: (environmentId: EnvironmentId | null) => void;
   readonly onProjectChange: (projectKey: string | null) => void;
@@ -331,13 +335,13 @@ export function HomeScreen(props: HomeScreenProps) {
     [projects, selectedEnvironmentId, projectGroupingMode],
   );
   const hasSearchQuery = props.searchQuery.trim().length > 0;
-  const projectByKey = (() => {
+  const projectByKey = useMemo(() => {
     const map = new Map<string, EnvironmentProject>();
     for (const project of props.projects) {
       map.set(scopedProjectKey(project.environmentId, project.id), project);
     }
     return map;
-  })();
+  }, [props.projects]);
 
   const v2ProjectScopeKey = props.selectedProjectKey;
   // An archived project's filter reads as all projects, matching the filter menu.
@@ -353,13 +357,20 @@ export function HomeScreen(props: HomeScreenProps) {
       : { projectIds: v2ScopedProjectGroup.projectRefs.map((ref) => ref.projectId) },
   );
   const threadSearchMatchByKey = useThreadListSearchMatches(props.threads, threadSearch);
-  const v2ProjectTitleByProjectKey = new Map(
-    projectScopes.flatMap((scope) =>
-      scope.projectRefs.map(
-        (projectRef) =>
-          [scopedProjectKey(projectRef.environmentId, projectRef.projectId), scope.title] as const,
+  const v2ProjectTitleByProjectKey = useMemo(
+    () =>
+      new Map(
+        projectScopes.flatMap((scope) =>
+          scope.projectRefs.map(
+            (projectRef) =>
+              [
+                scopedProjectKey(projectRef.environmentId, projectRef.projectId),
+                scope.title,
+              ] as const,
+          ),
+        ),
       ),
-    ),
+    [projectScopes],
   );
   const handleSettleThread = props.onSettleThread;
   const handleSnoozeThread = props.onSnoozeThread;
@@ -674,18 +685,39 @@ export function HomeScreen(props: HomeScreenProps) {
   const v2KeyExtractor = (item: ThreadListV2ListItem) => item.key;
 
   // extraData changes invalidate every visible row; put the minute clock on items to limit updates.
-  const v2ExtraData = {
-    activeNewTask,
-    projectByKey,
-    projectTitleByProjectKey: v2ProjectTitleByProjectKey,
-    listEnvironments,
-    environmentHues,
-    savedConnectionsById: props.savedConnectionsById,
-    searchQuery: props.searchQuery,
-    selectedThreadKey,
-    threadSearchMatchByKey,
-    workingShelfEnabled,
-  };
+  const v2ExtraData = useMemo(
+    () => ({
+      activeNewTask,
+      projectByKey,
+      projectTitleByProjectKey: v2ProjectTitleByProjectKey,
+      listEnvironments,
+      environmentHues,
+      savedConnectionsById: props.savedConnectionsById,
+      searchQuery: props.searchQuery,
+      selectedThreadKey,
+      threadSearchMatchByKey,
+      workingShelfEnabled,
+    }),
+    [
+      activeNewTask,
+      projectByKey,
+      v2ProjectTitleByProjectKey,
+      listEnvironments,
+      environmentHues,
+      props.savedConnectionsById,
+      props.searchQuery,
+      selectedThreadKey,
+      threadSearchMatchByKey,
+      workingShelfEnabled,
+    ],
+  );
+  const tabActive = use(NativeWorkspaceTabActivityContext)?.active ?? true;
+  const paneVisible =
+    primaryColumn !== null ? tabActive && primaryColumn.presented : props.visible !== false;
+  const projectOptions = useMemo(
+    () => props.projectOptions ?? homeProjectFilterOptions(projectScopes, props.threads),
+    [props.projectOptions, projectScopes, props.threads],
+  );
 
   const hasAnyThreads =
     props.threads.some((thread) => thread.archivedAt === null) ||
@@ -765,10 +797,6 @@ export function HomeScreen(props: HomeScreenProps) {
     );
   }
 
-  const projectOptions = useMemo(
-    () => homeProjectFilterOptions(projectScopes, props.threads),
-    [projectScopes, props.threads],
-  );
   const listHeader = Platform.OS === "ios" ? undefined : <HomeTopContentSpacer />;
   const showNonBlockingSyncStrip =
     props.catalogState.hasSyncingConnectedEnvironment ||
@@ -856,8 +884,8 @@ export function HomeScreen(props: HomeScreenProps) {
           enabled={swipeEnabled}
           activation={swipeRowActivation}
         >
-          {/* As the iPad primary column, the list stays on screen while a thread holds focus. */}
-          <ThreadListPaneVisibleContext value={primaryColumn?.presented}>
+          {/* Stop 1Hz duration timers when the list tab or column is hidden. */}
+          <ThreadListPaneVisibleContext value={paneVisible}>
             <GestureDetector gesture={homeScrollGesture}>
               <AnimatedLegendList
                 itemLayoutAnimation={THREAD_SIDEBAR_ROW_LAYOUT}

@@ -48,11 +48,29 @@ private func decodeHeadersJSON(_ json: String) -> [String: String] {
 }
 
 public class GoatPenModule: Module {
+  private static let batchWindowNs: UInt64 = 8_000_000
+  private static let maxBatchFrames = 64
+  private static let maxBatchBytes = 256 * 1024
+
   private let lock = NSLock()
+  private let ioQueue = DispatchQueue(label: "si.goat.mobile.pen.io", qos: .utility, attributes: .concurrent)
+  private let batchQueue = DispatchQueue(label: "si.goat.mobile.pen.batch", qos: .utility)
   private var sockets: [String: PenbridgeSocket] = [:]
+  private var sendQueues: [String: DispatchQueue] = [:]
   private var pairings: [String: PenbridgePairing] = [:]
   private var opens: [String: PenbridgeOp] = [:]
   private var destroyed = false
+
+  // Inbound frame coalescing state; only accessed on `batchQueue`.
+  private var pendingTextsById: [String: [String]] = [:]
+  private var pendingBytesById: [String: Int] = [:]
+  private var flushWorkById: [String: DispatchWorkItem] = [:]
+  private var lastEmitNsById: [String: UInt64] = [:]
+
+  private func isDestroyed() -> Bool {
+    lock.lock(); defer { lock.unlock() }
+    return destroyed
+  }
 
   private func node(_ options: [String: Any]) throws -> (MobileIdentity, MobileNode, String, Int) {
     guard let secret = options["noiseKey"] as? String, let nodeId = options["nodeId"] as? String,
@@ -66,7 +84,7 @@ public class GoatPenModule: Module {
 
   public func definition() -> ModuleDefinition {
     Name("GoatPen")
-    Events("onSocketMessage", "onSocketClose")
+    Events("onSocketMessage", "onSocketMessages", "onSocketClose")
     AsyncFunction("allowedRelays") { () -> [String] in
       MobileAllowedRelays().split(separator: "\n").map(String.init)
     }
@@ -88,7 +106,7 @@ public class GoatPenModule: Module {
       self.lock.lock(); let refused = self.destroyed || self.opens[requestId] != nil
       if !refused { self.opens[requestId] = op }; self.lock.unlock()
       if refused { promise.reject(failed()); return }
-      DispatchQueue.global(qos: .utility).async {
+      self.ioQueue.async {
         defer { self.lock.lock(); if self.opens[requestId] === op { self.opens.removeValue(forKey: requestId) }; self.lock.unlock() }
         do {
           let (identity, target, service, timeout) = try self.node(options)
@@ -108,15 +126,29 @@ public class GoatPenModule: Module {
         }
       }
     }
-    AsyncFunction("pairRequest") { (id: String, method: String, path: String, body: String, timeout: Int) throws -> [String: Any] in
+    AsyncFunction("pairRequest") { (id: String, method: String, path: String, body: String, timeout: Int, promise: Promise) in
       self.lock.lock(); let pairing = self.pairings[id]; self.lock.unlock()
-      guard let pairing else { throw failed() }
-      let response = try pairing.request(method, path: path, jsonBody: body, timeoutMs: timeout)
-      return ["status": response.status(), "body": response.body()]
+      guard let pairing else { promise.reject(failed()); return }
+      self.ioQueue.async {
+        do {
+          let response = try pairing.request(method, path: path, jsonBody: body, timeoutMs: timeout)
+          promise.resolve(["status": response.status(), "body": response.body()])
+        } catch {
+          promise.reject("ERR_PEN_PAIR_REQUEST", error.localizedDescription)
+        }
+      }
     }
-    AsyncFunction("closePairing") { (id: String) throws in
+    AsyncFunction("closePairing") { (id: String, promise: Promise) in
       self.lock.lock(); let stream = self.pairings.removeValue(forKey: id); self.lock.unlock()
-      if let stream { try stream.close() }
+      guard let stream else { promise.resolve(nil); return }
+      self.ioQueue.async {
+        do {
+          try stream.close()
+          promise.resolve(nil)
+        } catch {
+          promise.reject("ERR_PEN_CLOSE_PAIRING", error.localizedDescription)
+        }
+      }
     }
     AsyncFunction("openSocket") { (options: [String: Any], promise: Promise) in
       guard let requestId = options["requestId"] as? String, !requestId.isEmpty else { promise.reject(failed()); return }
@@ -124,16 +156,28 @@ public class GoatPenModule: Module {
       self.lock.lock(); let refused = self.destroyed || self.opens[requestId] != nil
       if !refused { self.opens[requestId] = op }; self.lock.unlock()
       if refused { promise.reject(failed()); return }
-      DispatchQueue.global(qos: .utility).async {
+      self.ioQueue.async {
         defer { self.lock.lock(); if self.opens[requestId] === op { self.opens.removeValue(forKey: requestId) }; self.lock.unlock() }
         do {
           let (identity, target, service, timeout) = try self.node(options)
           guard let path = options["path"] as? String else { throw failed() }
           let socket = try op.openSocket(identity, node: target, service: service, path: path, timeoutMs: timeout)
           let id = UUID().uuidString
-          self.lock.lock(); let dead = self.destroyed; if !dead { self.sockets[id] = socket }; self.lock.unlock()
+          let sendQueue = DispatchQueue(label: "si.goat.mobile.pen.send.\(id)", qos: .utility)
+          self.lock.lock(); let dead = self.destroyed
+          if !dead {
+            self.sockets[id] = socket
+            self.sendQueues[id] = sendQueue
+          }
+          self.lock.unlock()
           if dead { try? socket.close(1000, reason: "destroyed"); throw failed() }
-          DispatchQueue.global(qos: .utility).async { self.read(socket, id: id) }
+          // Dedicated OS thread so blocking recvText loops never park GCD cooperative pool threads.
+          let reader = Thread { [weak self] in
+            self?.read(socket, id: id)
+          }
+          reader.name = "si.goat.mobile.pen.read.\(id)"
+          reader.qualityOfService = .utility
+          reader.start()
           self.lock.lock(); if self.opens[requestId] === op { self.opens.removeValue(forKey: requestId) }; self.lock.unlock()
           promise.resolve(id)
         } catch {
@@ -144,19 +188,33 @@ public class GoatPenModule: Module {
       }
     }
     AsyncFunction("sendText") { (id: String, text: String, promise: Promise) in
-      self.lock.lock(); let socket = self.sockets[id]; self.lock.unlock()
-      guard let socket else { promise.reject(failed()); return }
-      DispatchQueue.global(qos: .utility).async {
-        do { try socket.sendText(text); promise.resolve(nil) }
-        catch { promise.reject("ERR_PEN_SEND", error.localizedDescription) }
+      self.lock.lock()
+      let socket = self.sockets[id]
+      let sendQueue = self.sendQueues[id]
+      self.lock.unlock()
+      guard let socket, let sendQueue else { promise.reject(failed()); return }
+      sendQueue.async {
+        do {
+          try socket.sendText(text)
+          promise.resolve(nil)
+        } catch {
+          promise.reject("ERR_PEN_SEND", error.localizedDescription)
+        }
       }
     }
     AsyncFunction("closeSocket") { (id: String, code: Int, reason: String, promise: Promise) in
-      self.lock.lock(); let socket = self.sockets[id]; self.lock.unlock()
+      self.lock.lock()
+      let socket = self.sockets.removeValue(forKey: id)
+      self.sendQueues.removeValue(forKey: id)
+      self.lock.unlock()
       guard let socket else { promise.resolve(nil); return }
-      DispatchQueue.global(qos: .utility).async {
-        do { try socket.close(code, reason: reason); promise.resolve(nil) }
-        catch { promise.reject("ERR_PEN_CLOSE", error.localizedDescription) }
+      self.ioQueue.async {
+        do {
+          try socket.close(code, reason: reason)
+          promise.resolve(nil)
+        } catch {
+          promise.reject("ERR_PEN_CLOSE", error.localizedDescription)
+        }
       }
     }
     AsyncFunction("fetchToSink") { (options: [String: Any], promise: Promise) in
@@ -165,7 +223,7 @@ public class GoatPenModule: Module {
       self.lock.lock(); let refused = self.destroyed || self.opens[requestId] != nil
       if !refused { self.opens[requestId] = op }; self.lock.unlock()
       if refused { promise.reject(failed()); return }
-      DispatchQueue.global(qos: .utility).async {
+      self.ioQueue.async {
         defer { self.lock.lock(); if self.opens[requestId] === op { self.opens.removeValue(forKey: requestId) }; self.lock.unlock() }
         do {
           let (identity, target, service, timeout) = try self.node(options)
@@ -195,7 +253,7 @@ public class GoatPenModule: Module {
       self.lock.lock(); let refused = self.destroyed || self.opens[requestId] != nil
       if !refused { self.opens[requestId] = op }; self.lock.unlock()
       if refused { promise.reject(failed()); return }
-      DispatchQueue.global(qos: .utility).async {
+      self.ioQueue.async {
         defer { self.lock.lock(); if self.opens[requestId] === op { self.opens.removeValue(forKey: requestId) }; self.lock.unlock() }
         do {
           let (identity, target, service, timeout) = try self.node(options)
@@ -233,29 +291,100 @@ public class GoatPenModule: Module {
       }
     }
     OnDestroy {
-      self.lock.lock(); self.destroyed = true; let opens = Array(self.opens.values); self.opens.removeAll(); let sockets = Array(self.sockets.values); let pairings = Array(self.pairings.values); self.sockets.removeAll(); self.pairings.removeAll(); self.lock.unlock()
+      self.lock.lock()
+      self.destroyed = true
+      let opens = Array(self.opens.values); self.opens.removeAll()
+      let sockets = Array(self.sockets.values); self.sockets.removeAll()
+      self.sendQueues.removeAll()
+      let pairings = Array(self.pairings.values); self.pairings.removeAll()
+      self.lock.unlock()
+      self.batchQueue.async {
+        for work in self.flushWorkById.values { work.cancel() }
+        self.flushWorkById.removeAll()
+        self.pendingTextsById.removeAll()
+        self.pendingBytesById.removeAll()
+        self.lastEmitNsById.removeAll()
+      }
       for op in opens { op.cancel() }
-      DispatchQueue.global(qos: .utility).async {
+      self.ioQueue.async {
         for socket in sockets { try? socket.close(1001, reason: "module destroyed") }
         for stream in pairings { try? stream.close() }
       }
     }
   }
+
+  // Coalesces rapid inbound bursts within 8ms / 64 frames / 256 KiB; single idle frames pass through immediately.
+  private func enqueueMessage(id: String, text: String) {
+    let byteCount = text.utf8.count
+    batchQueue.async { [weak self] in
+      guard let self, !self.isDestroyed() else { return }
+      let nowNs = DispatchTime.now().uptimeNanoseconds
+      let lastNs = self.lastEmitNsById[id] ?? 0
+      if self.pendingTextsById[id] == nil && (lastNs == 0 || nowNs - lastNs >= Self.batchWindowNs) {
+        self.lastEmitNsById[id] = nowNs
+        self.sendEvent("onSocketMessage", ["socketId": id, "text": text])
+        return
+      }
+      var texts = self.pendingTextsById[id] ?? []
+      texts.append(text)
+      let nextBytes = (self.pendingBytesById[id] ?? 0) + byteCount
+      self.pendingTextsById[id] = texts
+      self.pendingBytesById[id] = nextBytes
+      if texts.count >= Self.maxBatchFrames || nextBytes >= Self.maxBatchBytes {
+        self.flushPendingLocked(id: id)
+        return
+      }
+      if self.flushWorkById[id] == nil {
+        let work = DispatchWorkItem { [weak self] in
+          self?.flushPendingLocked(id: id)
+        }
+        self.flushWorkById[id] = work
+        self.batchQueue.asyncAfter(deadline: .now() + .milliseconds(8), execute: work)
+      }
+    }
+  }
+
+  // Must be called on `batchQueue`.
+  private func flushPendingLocked(id: String) {
+    flushWorkById.removeValue(forKey: id)?.cancel()
+    pendingBytesById.removeValue(forKey: id)
+    guard let texts = pendingTextsById.removeValue(forKey: id), !texts.isEmpty else { return }
+    guard !isDestroyed() else { return }
+    lastEmitNsById[id] = DispatchTime.now().uptimeNanoseconds
+    if texts.count == 1, let single = texts.first {
+      sendEvent("onSocketMessage", ["socketId": id, "text": single])
+    } else {
+      sendEvent("onSocketMessages", ["socketId": id, "texts": texts])
+    }
+  }
+
+  private func flushAndClearBatch(id: String) {
+    batchQueue.sync {
+      self.flushPendingLocked(id: id)
+      self.lastEmitNsById.removeValue(forKey: id)
+    }
+  }
+
   private func read(_ socket: PenbridgeSocket, id: String) {
     do {
       while true {
         var error: NSError?
         let text = socket.recvText(&error)
         if let error { throw error }
-        sendEvent("onSocketMessage", ["socketId": id, "text": text])
+        enqueueMessage(id: id, text: text)
       }
     } catch {
+      flushAndClearBatch(id: id)
       let message = error.localizedDescription
       let fields = message.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
       let clean = fields.count == 3 && fields[0] == "closed" && Int(fields[1]) != nil
       var event: [String: Any] = ["socketId": id, "code": clean ? Int(fields[1])! : 1006, "reason": clean ? String(fields[2]) : "", "clean": clean]
       if !clean { event["error"] = message }
-      lock.lock(); sockets.removeValue(forKey: id); let dead = destroyed; lock.unlock()
+      lock.lock()
+      sockets.removeValue(forKey: id)
+      sendQueues.removeValue(forKey: id)
+      let dead = destroyed
+      lock.unlock()
       if !dead { sendEvent("onSocketClose", event) }
     }
   }

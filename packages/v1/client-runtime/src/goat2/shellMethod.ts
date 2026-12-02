@@ -119,6 +119,24 @@ export function clearDefaultGoat2ShellCursorStoreForTests(): void {
   defaultShellCursorStore.clear();
 }
 
+/**
+ * Returns local (non-remote) thread cards already cached in the live shell cursor store for
+ * `environmentId`, or `null` when no live shell baseline has been established yet.
+ */
+export function readCachedGoat2LocalCards(
+  environmentId: string,
+  cursorStore: Goat2ShellCursorStore = defaultShellCursorStore,
+): Readonly<Record<string, ThreadCard>> | null {
+  const entry = cursorStore.get(environmentId);
+  if (entry === undefined || entry.cursor === null) return null;
+  const local: Record<string, ThreadCard> = {};
+  for (const card of entry.cards.values()) {
+    if (card.machine) continue;
+    local[card.id] = card;
+  }
+  return local;
+}
+
 export const REMOTE_MACHINE_ID_PREFIX = "goat2-remote:";
 
 export function encodeRemoteMachineThreadId(nodeId: string, threadId: string): string {

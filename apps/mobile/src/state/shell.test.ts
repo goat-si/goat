@@ -668,4 +668,111 @@ describe("shell L1 hot-shell persistence and focus propagation", () => {
       registry.dispose();
     }
   });
+
+  it("skips synchronous hot-shell SQLite writes during streaming-only updates on running threads and writes on completion", () => {
+    vi.useFakeTimers();
+    const registry = AtomRegistry.make();
+    const envA = EnvironmentId.make("stream-machine");
+    const catalogEntries = new Map([
+      [
+        envA,
+        {
+          target: new PrimaryConnectionTarget({
+            environmentId: envA,
+            label: "Mac Studio",
+            httpBaseUrl: "https://a.example.test",
+            wsBaseUrl: "wss://a.example.test",
+          }),
+          enabled: true,
+          profile: Option.none(),
+        },
+      ],
+    ]);
+
+    let nowMs = 1_700_000_000_000;
+    const dispose = installHotShellPersistence(registry, {
+      throttleMs: 500,
+      now: () => nowMs,
+    });
+
+    try {
+      registry.set(mocks.catalogAtom!, { isReady: true, entries: catalogEntries });
+      setFocusedMachine(registry, envA);
+
+      const baseSnap = makeShellSnapshot(envA, 1, false);
+      const runningThread = {
+        ...baseSnap.threads[0]!,
+        status: "running" as const,
+        activeRunId: "run-1" as never,
+      };
+      const shellA = mocks.shellStateAtoms.get(envA)!;
+      registry.set(shellA, {
+        ...EMPTY_SHELL_STATE,
+        status: "live",
+        snapshot: Option.some({ ...baseSnap, snapshotSequence: 1, threads: [runningThread] }),
+      });
+      nowMs += 600;
+      vi.advanceTimersByTime(600);
+      const savedAfterStart = readHotShellSnapshotSync()?.savedAt;
+      expect(savedAfterStart).toBeDefined();
+
+      // Emit streaming-only updates (updatedAt, itemCount, visibleItemCount, latestVisibleMessage, seq).
+      for (let seq = 2; seq <= 6; seq += 1) {
+        nowMs += 600;
+        const tickAt = DateTime.makeUnsafe(nowMs);
+        registry.set(shellA, {
+          ...EMPTY_SHELL_STATE,
+          status: "live",
+          snapshot: Option.some({
+            ...baseSnap,
+            snapshotSequence: seq,
+            threads: [
+              {
+                ...runningThread,
+                updatedAt: tickAt,
+                itemCount: seq,
+                visibleItemCount: seq,
+                latestVisibleMessage: {
+                  id: `msg-${seq}` as never,
+                  role: "assistant" as const,
+                  text: `Streaming token chunk ${seq}`,
+                  updatedAt: tickAt,
+                },
+              },
+            ],
+          }),
+        });
+        vi.advanceTimersByTime(600);
+      }
+
+      // No synchronous SQLite rewrite should have fired during active streaming.
+      expect(readHotShellSnapshotSync()?.savedAt).toBe(savedAfterStart);
+
+      // Once the run completes (status -> idle, activeRunId -> null), persistence DOES flush.
+      nowMs += 600;
+      const doneAt = DateTime.makeUnsafe(nowMs);
+      registry.set(shellA, {
+        ...EMPTY_SHELL_STATE,
+        status: "live",
+        snapshot: Option.some({
+          ...baseSnap,
+          snapshotSequence: 7,
+          threads: [
+            {
+              ...runningThread,
+              status: "idle" as const,
+              activeRunId: null,
+              updatedAt: doneAt,
+            },
+          ],
+        }),
+      });
+      vi.advanceTimersByTime(600);
+      expect(readHotShellSnapshotSync()?.savedAt).toBeGreaterThan(savedAfterStart!);
+      expect(readHotShellSnapshotSync()?.cursors[envA]).toBe("7");
+    } finally {
+      dispose();
+      registry.dispose();
+    }
+  });
 });

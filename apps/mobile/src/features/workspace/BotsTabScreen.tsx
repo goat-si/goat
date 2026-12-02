@@ -4,7 +4,7 @@ import { isThreadWorking } from "@goat/client-runtime/state/thread-inbox";
 import type { EnvironmentId } from "@goat/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
-import { useState } from "react";
+import { use, useState } from "react";
 import { ScrollView, Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -13,8 +13,10 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { GlassSurface } from "../../components/ui/GlassSurface";
 import { useSafeGT } from "../../i18n/safeGT";
 import { useNowMinuteMs } from "../../lib/clock";
+import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
 import { decisionInbox, steadyNavigationThreadShellsAtom } from "../../state/threads";
 import { useWorkspaceState } from "../../state/workspace";
+import { useAtomValueWhileVisible } from "../home/home-route-visibility";
 import {
   selectFleetMachine,
   togglePinFleetMachine,
@@ -31,7 +33,6 @@ import {
   isMobilePreviewDemoAllowed,
   useMobilePreviewDemoState,
   type DemoBotItem,
-  type DemoNowCard,
 } from "../showcase/mobilePreviewDemo";
 import { AccountAvatarButton } from "./AccountMenuPopover";
 import { useSelectWorkspaceDetail } from "./useSelectWorkspaceDetail";
@@ -232,8 +233,9 @@ export function BotsTabScreen(props: {
   const fleetUi = useFleetUiState();
   const roster = useMobileBotRoster();
   const mainFace = useMobileGoatBotFace(null);
+  const tabActive = use(NativeWorkspaceTabActivityContext)?.active ?? true;
   const inboxState = useAtomValue(decisionInbox.itemsAtom);
-  const threads = useAtomValue(steadyNavigationThreadShellsAtom);
+  const threads = useAtomValueWhileVisible(steadyNavigationThreadShellsAtom, tabActive);
   const demo = useMobilePreviewDemoState();
   const demoEnabled = demo.enabled && isMobilePreviewDemoAllowed();
   const nowMs = useNowMinuteMs();

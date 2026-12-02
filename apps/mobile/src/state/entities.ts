@@ -181,6 +181,17 @@ export function useThreadShells(): ReadonlyArray<EnvironmentThreadShell> {
   return useAtomValue(environmentThreadShells.threadShellsAtom);
 }
 
+const EMPTY_QUIET_THREAD_SHELLS_ATOM = Atom.make<ReadonlyArray<EnvironmentThreadShell>>(
+  Object.freeze([]),
+).pipe(Atom.withLabel("mobile-quiet-thread-shells:empty"));
+
+/** Thread shells that hold identity across streaming timestamps, counts, and latest message ticks. */
+export function useQuietThreadShells(enabled = true): ReadonlyArray<EnvironmentThreadShell> {
+  return useAtomValue(
+    enabled ? environmentThreadShells.quietThreadShellsAtom : EMPTY_QUIET_THREAD_SHELLS_ATOM,
+  );
+}
+
 /** The threads lists arrange; rows wait while their environment synchronizes. */
 export function useNavigationThreadShells(): ReadonlyArray<EnvironmentThreadShell> {
   return useAtomValue(steadyNavigationThreadShellsAtom);

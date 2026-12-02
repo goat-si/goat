@@ -36,12 +36,12 @@ import {
   drainNodeIo,
   PING_TIMEOUT,
   SOCKET_SILENCE_TIMEOUT,
-  WsRpcGroup,
   makeWsRpcSocketProtocol,
+  WsRpcGroup,
   type WsRpcProtocolClient,
 } from "./protocol.ts";
 
-const STREAM_RPC_TAGS = new Set<string>(
+const STREAM_RPC_TAGS: ReadonlySet<string> = new Set(
   Array.from(WsRpcGroup.requests.entries(), ([tag, rpc]) =>
     RpcSchema.isStreamSchema(rpc.successSchema) ? tag : null,
   ).filter((tag): tag is string => tag !== null),
@@ -79,6 +79,7 @@ export interface RpcSession {
   readonly probe: Effect.Effect<void, ConnectionAttemptError>;
   readonly inboundFrames: Effect.Effect<number>;
   readonly awaitingReply?: Effect.Effect<boolean>;
+  readonly pingInterval?: Duration.Input;
   readonly closed: Effect.Effect<never, ConnectionAttemptError>;
 }
 
@@ -578,6 +579,7 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
       awaitingReply: Effect.sync(
         () => !Deferred.isDoneUnsafe(disconnected) && pendingRequests.size > 0,
       ),
+      ...(options.pingInterval === undefined ? {} : { pingInterval: options.pingInterval }),
       closed: Effect.raceFirst(
         Deferred.await(disconnected),
         Deferred.await(configSubscriptionClosed),

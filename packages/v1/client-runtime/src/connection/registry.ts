@@ -43,6 +43,7 @@ import * as ConnectionDriver from "./driver.ts";
 import * as ConnectionWakeups from "./wakeups.ts";
 import { makeKnownAddressCheck, unsupportedState } from "./registryPairing.ts";
 import { makeLeaseLock } from "./registryLeaseLock.ts";
+import { tryPreserveConnectedScope } from "./registryRoutePreservation.ts";
 import { withRoutes } from "./registryRoutes.ts";
 import {
   EMPTY_ACTIVE_CONNECTION_DEMAND,
@@ -472,7 +473,10 @@ export const makeWithOptions = (options: EnvironmentRegistryOptions = {}) =>
 
   const installEntryLocked = Effect.fn("EnvironmentRegistry.installEntryLocked")(function* (
     entry: ConnectionCatalogEntry,
-    options?: { readonly retainEquivalentRuntime?: boolean },
+    options?: {
+      readonly retainEquivalentRuntime?: boolean;
+      readonly preserveConnectedRouteIdNotEqual?: string;
+    },
   ) {
     const target = entry.target;
     const previous = (yield* SubscriptionRef.get(entries)).get(target.environmentId);
@@ -486,6 +490,16 @@ export const makeWithOptions = (options: EnvironmentRegistryOptions = {}) =>
     ) {
       return;
     }
+
+    const preserved = yield* tryPreserveConnectedScope({
+      previous,
+      entry,
+      existingScope,
+      registeredRouteId: options?.preserveConnectedRouteIdNotEqual,
+      serviceScopes,
+      entries,
+    });
+    if (preserved) return;
 
     yield* closeServiceScope(target.environmentId);
     yield* SubscriptionRef.update(entries, (current) => {
@@ -551,7 +565,9 @@ export const makeWithOptions = (options: EnvironmentRegistryOptions = {}) =>
         yield* Ref.update(persistedEnvironmentIds, (current) =>
           new Set(current).add(environmentId),
         );
-        yield* installEntryLocked(entry);
+        yield* installEntryLocked(entry, {
+          preserveConnectedRouteIdNotEqual: connectionRouteId(route.target),
+        });
         return true;
       }),
     );

@@ -30,6 +30,7 @@ import {
   MOBILE_HYBRID_SOCKET_CAP_ENABLED,
   mobileSocketGovernor,
 } from "./governor-instance";
+import { flushGoat2CursorPersistenceSync } from "./cursor-persistence";
 import type { MobileSocketGovernor } from "./mobile-socket-governor";
 import * as ConnectionStorage from "./storage";
 import { layerEnvironmentOwnedDataCleanup } from "./environment-owned-data-cleanup";
@@ -180,6 +181,9 @@ const layerWakeups = Wakeups.layer({
             return AppState.addEventListener("change", (state) => {
               if (MOBILE_HYBRID_SOCKET_CAP_ENABLED) {
                 mobileSocketGovernor.onAppStateChange(state === "active" ? "active" : "background");
+              }
+              if (state !== "active") {
+                flushGoat2CursorPersistenceSync();
               }
               if (state === "background") {
                 backgroundedAtMs = Date.now();
