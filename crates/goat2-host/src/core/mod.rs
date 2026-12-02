@@ -868,19 +868,6 @@ impl crate::memory::DreamTurnSource for HostDreamTurnSource {
                             )
                         })
                     }
-                    LogEvent::ItemCompleted(done) => match done.item.body {
-                        goat2_contracts::TurnItemBody::AssistantMessage { text, .. } => {
-                            let trimmed = text.trim();
-                            (!trimmed.is_empty()).then(|| {
-                                (
-                                    done.item.id.as_str().to_owned(),
-                                    crate::memory::DreamTurnRole::Assistant,
-                                    trimmed.to_owned(),
-                                )
-                            })
-                        }
-                        _ => None,
-                    },
                     _ => None,
                 };
                 let Some((turn_id, role, mut text)) = extracted else {

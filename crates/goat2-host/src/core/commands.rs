@@ -1271,24 +1271,21 @@ async fn handle_merge_back_inner(
     {
         let thread_id = thread_id.clone();
         let request_id = request_id.clone();
-        // Run takeover outside `command_lock` so any desktop tab relay round-trip never stalls
-        // unrelated commands; re-acquire the lock to reserve the key without evicting existing entries.
-        drop(guard);
-        let reply = handoff_take_over(host, &thread_id, &request_id).await;
-        let _guard = host.inner.command_lock.lock().await;
-        let mut dedupe = host.inner.dedupe.lock().expect("dedupe");
-        // Only a new reservation may evict: an identical repeat never changes eviction order
-        // beyond the LRU touch above.
-        dedupe.insert_if_absent(
+        // Reserve the clientRequestId BEFORE dropping `command_lock` so any concurrent command
+        // reusing this key with different arguments is rejected as `idempotency_conflict` while
+        // a desktop tab relay round-trip is in flight. `rerun: true` ensures repeats always
+        // re-execute state-free and `insert_if_absent` never evicts existing entries on repeat.
+        host.inner.dedupe.lock().expect("dedupe").insert_if_absent(
             key,
             DedupeEntry {
                 args: Some(args),
                 rebuilt: None,
-                reply: reply.clone(),
+                reply: Ok(CommandValue::default()),
                 rerun: true,
             },
         );
-        return reply;
+        drop(guard);
+        return handoff_take_over(host, &thread_id, &request_id).await;
     }
     // External work runs outside the lock so other commands can proceed.
     let unlocked = matches!(
@@ -4846,38 +4843,214 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
             item_id,
             request,
             ..
-        } => execute_mcp_app_request(host, thread_id, item_id, request).await,
+        } => Box::pin(execute_mcp_app_request(host, thread_id, item_id, request)).await,
         _ => Err(command_error(Reason::InvalidRequest, "not a command frame").into()),
     }
 }
 
-/// Stored MCP App model context per `(data_dir, conversation_thread_id, source_thread_id, item_id)`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct StoredMcpAppModelContext {
-    pub(crate) server: String,
-    pub(crate) tool: String,
-    pub(crate) content: Option<Vec<Value>>,
-    pub(crate) structured_content: Option<serde_json::Map<String, Value>>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct McpAppModelContextKey {
-    data_dir: std::path::PathBuf,
-    conversation_thread_id: ThreadId,
-    source_thread_id: ThreadId,
-    item_id: ItemId,
-}
-
-static MCP_APP_MODEL_CONTEXTS: std::sync::OnceLock<
-    std::sync::Mutex<HashMap<McpAppModelContextKey, StoredMcpAppModelContext>>,
-> = std::sync::OnceLock::new();
-
-const MCP_APP_MODEL_CONTEXT_MAX_ENTRIES: usize = 512;
+/// Maximum size (16 KiB) of rendered MCP App model context text (GOAT 1 parity).
+const MCP_APP_MODEL_CONTEXT_MAX_BYTES: usize = 16 * 1024;
+const MCP_APP_MODEL_CONTEXT_MAX_ENTRIES_PER_CONVERSATION: i64 = 32;
+const MCP_APP_MODEL_CONTEXT_DB: &str = "mcp-app-context.sqlite";
 const MCP_APP_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
-fn mcp_app_context_store()
--> &'static std::sync::Mutex<HashMap<McpAppModelContextKey, StoredMcpAppModelContext>> {
-    MCP_APP_MODEL_CONTEXTS.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+fn open_mcp_app_context_db(data_dir: &std::path::Path) -> Result<rusqlite::Connection, String> {
+    std::fs::create_dir_all(data_dir).map_err(|e| e.to_string())?;
+    let path = data_dir.join(MCP_APP_MODEL_CONTEXT_DB);
+    let conn = rusqlite::Connection::open(&path).map_err(|e| e.to_string())?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))
+        .map_err(|e| e.to_string())?;
+    conn.execute_batch(
+        "PRAGMA journal_mode = WAL;
+         CREATE TABLE IF NOT EXISTS mcp_app_model_contexts (
+             conversation_thread_id TEXT NOT NULL,
+             source_thread_id TEXT NOT NULL,
+             item_id TEXT NOT NULL,
+             server TEXT NOT NULL,
+             tool TEXT NOT NULL,
+             text TEXT NOT NULL,
+             updated_at INTEGER NOT NULL,
+             PRIMARY KEY (conversation_thread_id, source_thread_id, item_id)
+         );
+         CREATE INDEX IF NOT EXISTS idx_mcp_app_ctx_conv
+             ON mcp_app_model_contexts (conversation_thread_id, updated_at);",
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(conn)
+}
+
+fn upsert_mcp_app_model_context_blocking(
+    data_dir: &std::path::Path,
+    conversation_thread_id: &ThreadId,
+    source_thread_id: &ThreadId,
+    item_id: &ItemId,
+    server: &str,
+    tool: &str,
+    rendered_text: Option<&str>,
+) -> Result<(), String> {
+    let db_path = data_dir.join(MCP_APP_MODEL_CONTEXT_DB);
+    if rendered_text.is_none() && !db_path.exists() {
+        return Ok(());
+    }
+    let conn = open_mcp_app_context_db(data_dir)?;
+    match rendered_text {
+        None => {
+            conn.execute(
+                "DELETE FROM mcp_app_model_contexts
+                 WHERE conversation_thread_id = ?1
+                   AND source_thread_id = ?2
+                   AND item_id = ?3",
+                rusqlite::params![
+                    conversation_thread_id.as_str(),
+                    source_thread_id.as_str(),
+                    item_id.as_str(),
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        Some(text) => {
+            let now_ms = chrono::Utc::now().timestamp_millis();
+            conn.execute(
+                "INSERT INTO mcp_app_model_contexts (
+                     conversation_thread_id, source_thread_id, item_id, server, tool, text, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT(conversation_thread_id, source_thread_id, item_id)
+                 DO UPDATE SET server = excluded.server,
+                               tool = excluded.tool,
+                               text = excluded.text,
+                               updated_at = excluded.updated_at",
+                rusqlite::params![
+                    conversation_thread_id.as_str(),
+                    source_thread_id.as_str(),
+                    item_id.as_str(),
+                    server,
+                    tool,
+                    text,
+                    now_ms,
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+            conn.execute(
+                "DELETE FROM mcp_app_model_contexts
+                 WHERE conversation_thread_id = ?1
+                   AND rowid NOT IN (
+                       SELECT rowid FROM mcp_app_model_contexts
+                       WHERE conversation_thread_id = ?1
+                       ORDER BY updated_at DESC, rowid DESC
+                       LIMIT ?2
+                   )",
+                rusqlite::params![
+                    conversation_thread_id.as_str(),
+                    MCP_APP_MODEL_CONTEXT_MAX_ENTRIES_PER_CONVERSATION,
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+/// Reads persisted MCP App model contexts for `conversation_thread_id` and formats a bounded
+/// `<mcp_app_model_context>` block (capped at 16 KiB) for provider turn/steer delivery.
+pub(crate) fn mcp_app_model_context_for_provider(
+    data_dir: &std::path::Path,
+    conversation_thread_id: &ThreadId,
+) -> Option<String> {
+    let db_path = data_dir.join(MCP_APP_MODEL_CONTEXT_DB);
+    if !db_path.exists() {
+        return None;
+    }
+    let conn = open_mcp_app_context_db(data_dir).ok()?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT server, tool, item_id, text
+             FROM mcp_app_model_contexts
+             WHERE conversation_thread_id = ?1
+             ORDER BY updated_at ASC, rowid ASC",
+        )
+        .ok()?;
+    let rows = stmt
+        .query_map(rusqlite::params![conversation_thread_id.as_str()], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })
+        .ok()?;
+
+    let mut sections = Vec::new();
+    for row in rows.flatten() {
+        let (server, tool, item_id, text) = row;
+        if text.trim().is_empty() {
+            continue;
+        }
+        sections.push(format!(
+            "[MCP App: {server}/{tool} (item {item_id})]\n{text}"
+        ));
+    }
+    if sections.is_empty() {
+        return None;
+    }
+    let mut body = sections.join("\n\n");
+    if body.len() > MCP_APP_MODEL_CONTEXT_MAX_BYTES {
+        let mut end = MCP_APP_MODEL_CONTEXT_MAX_BYTES;
+        while end > 0 && !body.is_char_boundary(end) {
+            end -= 1;
+        }
+        body.truncate(end);
+    }
+    Some(format!(
+        "<mcp_app_model_context>\n{body}\n</mcp_app_model_context>"
+    ))
+}
+
+/// Prepends persisted MCP App model context to the first engine input of a turn or steer.
+pub(crate) fn prepend_mcp_app_model_context(
+    context_block: &str,
+    inputs: &mut [crate::engine::EngineInput],
+) {
+    if context_block.is_empty() {
+        return;
+    }
+    if let Some(first) = inputs.first_mut() {
+        if first.text.is_empty() {
+            first.text = context_block.to_owned();
+        } else {
+            first.text = format!("{context_block}\n\n{}", first.text);
+        }
+    }
+}
+
+/// Returns `true` when `conversation_thread_id` is `source_thread_id` itself or descends from it
+/// through fork lineage (`ThreadCard::forked_from`).
+fn is_in_fork_lineage(
+    store: &Arc<dyn ThreadStore>,
+    conversation_thread_id: &ThreadId,
+    source_thread_id: &ThreadId,
+) -> bool {
+    if conversation_thread_id == source_thread_id {
+        return true;
+    }
+    let mut visited = std::collections::HashSet::new();
+    let mut current = conversation_thread_id.clone();
+    for _ in 0..64 {
+        if !visited.insert(current.clone()) {
+            break;
+        }
+        let Some(card) = store.card(&current) else {
+            break;
+        };
+        let Some(forked) = card.forked_from else {
+            break;
+        };
+        if forked.thread_id == *source_thread_id {
+            return true;
+        }
+        current = forked.thread_id;
+    }
+    false
 }
 
 fn mcp_app_refusal(
@@ -4974,11 +5147,12 @@ fn find_mcp_app_reference_blocking(
 }
 
 #[allow(clippy::result_large_err)]
-fn validate_mcp_app_model_context(
+fn render_mcp_app_model_context(
     content: Option<&Vec<Value>>,
     structured_content: Option<&serde_json::Map<String, Value>>,
-) -> Result<(), Refused> {
+) -> Result<Option<String>, Refused> {
     use goat2_contracts::McpAppRequestErrorReason;
+    let mut parts: Vec<String> = Vec::new();
     if let Some(blocks) = content {
         for block in blocks {
             let Some(obj) = block.as_object() else {
@@ -4995,18 +5169,36 @@ fn validate_mcp_app_model_context(
                     "Only text and structured content are supported.",
                 ));
             }
+            if let Some(text) = obj.get("text").and_then(Value::as_str) {
+                let trimmed = text.trim();
+                if !trimmed.is_empty() {
+                    parts.push(trimmed.to_owned());
+                }
+            }
         }
     }
-    let payload_bytes = serde_json::to_vec(&(content, structured_content))
-        .map(|b| b.len())
-        .unwrap_or(usize::MAX);
-    if payload_bytes > BLOB_THRESHOLD_BYTES {
+    if let Some(structured) = structured_content
+        && !structured.is_empty()
+    {
+        let json_text = serde_json::to_string_pretty(structured).map_err(|_| {
+            mcp_app_refusal(
+                McpAppRequestErrorReason::RequestFailed,
+                "Failed to serialize structured model context.",
+            )
+        })?;
+        parts.push(format!("Structured context:\n{json_text}"));
+    }
+    if parts.is_empty() {
+        return Ok(None);
+    }
+    let rendered = parts.join("\n\n");
+    if rendered.len() > MCP_APP_MODEL_CONTEXT_MAX_BYTES {
         return Err(mcp_app_refusal(
-            McpAppRequestErrorReason::UnsupportedContent,
-            "Model context exceeds the maximum allowed size.",
+            McpAppRequestErrorReason::RequestFailed,
+            "Model context exceeds the 16 KiB limit.",
         ));
     }
-    Ok(())
+    Ok(Some(rendered))
 }
 
 fn mcp_app_tool_info_from_json(tool: &Value) -> goat2_contracts::McpAppToolInfo {
@@ -5252,7 +5444,7 @@ async fn run_mcp_app_stdio_op(
     outcome
 }
 
-async fn post_loopback_mcp_jsonrpc(
+async fn post_http_mcp_jsonrpc(
     url: &url::Url,
     headers: &std::collections::BTreeMap<String, String>,
     session_id: Option<&str>,
@@ -5285,23 +5477,33 @@ async fn post_loopback_mcp_jsonrpc(
     .map_err(|_| fail("The app's MCP server request failed."))?;
 
     let payload = serde_json::to_vec(body).map_err(|_| fail("Failed to encode MCP request."))?;
-    let path = if url.path().is_empty() {
+    let base_path = if url.path().is_empty() {
         "/"
     } else {
         url.path()
+    };
+    let target_path = match url.query() {
+        Some(q) => format!("{base_path}?{q}"),
+        None => base_path.to_owned(),
     };
     let host_header = match url.port() {
         Some(p) => format!("{host}:{p}"),
         None => host.to_owned(),
     };
     let mut req = format!(
-        "POST {path} HTTP/1.1\r\nHost: {host_header}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n",
+        "POST {target_path} HTTP/1.1\r\nHost: {host_header}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n",
         payload.len()
     );
     if let Some(sid) = session_id {
+        if sid.contains('\r') || sid.contains('\n') {
+            return Err(fail("Invalid MCP session header."));
+        }
         req.push_str(&format!("Mcp-Session-Id: {sid}\r\n"));
     }
     for (k, v) in headers {
+        if k.contains('\r') || k.contains('\n') || v.contains('\r') || v.contains('\n') {
+            return Err(fail("Invalid MCP request header."));
+        }
         if !k.eq_ignore_ascii_case("host")
             && !k.eq_ignore_ascii_case("content-length")
             && !k.eq_ignore_ascii_case("connection")
@@ -5383,17 +5585,43 @@ async fn post_loopback_mcp_jsonrpc(
     }
     let body_text =
         std::str::from_utf8(&body_bytes).map_err(|_| fail("Invalid UTF-8 MCP response."))?;
+    let expected_id = body.get("id");
     if content_type.contains("text/event-stream") {
-        let mut last_json: Option<Value> = None;
-        for line in body_text.lines() {
-            if let Some(data) = line.strip_prefix("data:") {
-                let trimmed = data.trim();
-                if let Ok(parsed) = serde_json::from_str::<Value>(trimmed) {
-                    last_json = Some(parsed);
+        let mut matched: Option<Value> = None;
+        let mut fallback_response: Option<Value> = None;
+        let mut event_data: Vec<&str> = Vec::new();
+        let mut flush_event = |data_lines: &mut Vec<&str>| {
+            if data_lines.is_empty() {
+                return;
+            }
+            let joined = data_lines.join("\n");
+            data_lines.clear();
+            let trimmed = joined.trim();
+            if let Ok(parsed) = serde_json::from_str::<Value>(trimmed) {
+                if let Some(exp) = expected_id {
+                    if parsed.get("id") == Some(exp) {
+                        matched = Some(parsed);
+                    }
+                } else if parsed.get("result").is_some() || parsed.get("error").is_some() {
+                    fallback_response = Some(parsed);
                 }
             }
+        };
+        for raw_line in body_text.lines() {
+            let line = raw_line.trim_end_matches('\r');
+            if line.is_empty() {
+                flush_event(&mut event_data);
+            } else if let Some(data) = line.strip_prefix("data:") {
+                event_data.push(data.trim_start());
+            }
         }
-        Ok((next_session_id, last_json))
+        flush_event(&mut event_data);
+        let chosen = if expected_id.is_some() {
+            matched
+        } else {
+            fallback_response
+        };
+        Ok((next_session_id, chosen))
     } else {
         let parsed: Value = serde_json::from_str(body_text)
             .map_err(|_| fail("Invalid JSON response from MCP server."))?;
@@ -5439,7 +5667,7 @@ async fn list_http_mcp_tools(
             Some(c) => serde_json::json!({ "cursor": c }),
             None => serde_json::json!({}),
         };
-        let (_, resp) = post_loopback_mcp_jsonrpc(
+        let (_, resp) = post_http_mcp_jsonrpc(
             parsed_url,
             headers,
             session_id,
@@ -5486,7 +5714,7 @@ async fn run_mcp_app_http_op(
         )
     };
     let parsed_url = url::Url::parse(raw_url).map_err(|_| fail())?;
-    let (session_id, init_resp) = post_loopback_mcp_jsonrpc(
+    let (session_id, init_resp) = post_http_mcp_jsonrpc(
         &parsed_url,
         headers,
         None,
@@ -5505,7 +5733,7 @@ async fn run_mcp_app_http_op(
     if init_resp.as_ref().and_then(|v| v.get("error")).is_some() {
         return Err(fail());
     }
-    let _ = post_loopback_mcp_jsonrpc(
+    let _ = post_http_mcp_jsonrpc(
         &parsed_url,
         headers,
         session_id.as_deref(),
@@ -5546,7 +5774,7 @@ async fn run_mcp_app_http_op(
                     "This app cannot call that tool.",
                 ));
             }
-            let (_, resp) = post_loopback_mcp_jsonrpc(
+            let (_, resp) = post_http_mcp_jsonrpc(
                 &parsed_url,
                 headers,
                 session_id.as_deref(),
@@ -5582,7 +5810,7 @@ async fn run_mcp_app_http_op(
             }))
         }
         McpAppServerOp::ReadResource { uri } => {
-            let (_, resp) = post_loopback_mcp_jsonrpc(
+            let (_, resp) = post_http_mcp_jsonrpc(
                 &parsed_url,
                 headers,
                 session_id.as_deref(),
@@ -5639,8 +5867,7 @@ async fn execute_mcp_app_request(
         }
         McpAppRequestBody::UpdateModelContext {
             conversation_thread_id,
-            content,
-            structured_content,
+            ..
         } => {
             if host.inner.store.card(conversation_thread_id).is_none() {
                 return Err(Refused::passing(
@@ -5648,7 +5875,6 @@ async fn execute_mcp_app_request(
                     "conversation thread not found",
                 ));
             }
-            validate_mcp_app_model_context(content.as_ref(), structured_content.as_ref())?;
         }
     }
 
@@ -5673,45 +5899,51 @@ async fn execute_mcp_app_request(
                 )
             })?;
 
-    // 3. Handle UpdateModelContext directly against host-scoped conversation context storage.
+    // 3. Handle UpdateModelContext: enforce fork lineage first, validate/render within 16 KiB,
+    //    and persist in SQLite so provider turns and steers receive the context across restarts.
     if let McpAppRequestBody::UpdateModelContext {
         conversation_thread_id,
         content,
         structured_content,
     } = request
     {
-        let key = McpAppModelContextKey {
-            data_dir: host.inner.opts.data_dir.clone(),
-            conversation_thread_id,
-            source_thread_id: thread_id,
-            item_id,
-        };
-        let is_empty = content.as_ref().is_none_or(Vec::is_empty)
-            && structured_content
-                .as_ref()
-                .is_none_or(serde_json::Map::is_empty);
-        let mut contexts = mcp_app_context_store()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if is_empty {
-            contexts.remove(&key);
-        } else {
-            if !contexts.contains_key(&key)
-                && contexts.len() >= MCP_APP_MODEL_CONTEXT_MAX_ENTRIES
-                && let Some(evict) = contexts.keys().next().cloned()
-            {
-                contexts.remove(&evict);
-            }
-            contexts.insert(
-                key,
-                StoredMcpAppModelContext {
-                    server: mcp_app.server,
-                    tool: mcp_app.tool,
-                    content,
-                    structured_content,
-                },
-            );
+        if !is_in_fork_lineage(&host.inner.store, &conversation_thread_id, &thread_id) {
+            return Err(mcp_app_refusal(
+                McpAppRequestErrorReason::NotAnApp,
+                "This app does not belong to that conversation thread.",
+            ));
         }
+        let rendered = render_mcp_app_model_context(content.as_ref(), structured_content.as_ref())?;
+        let data_dir = host.inner.opts.data_dir.clone();
+        let conv_tid = conversation_thread_id;
+        let src_tid = thread_id;
+        let iid = item_id;
+        let server = mcp_app.server;
+        let tool = mcp_app.tool;
+        tokio::task::spawn_blocking(move || {
+            upsert_mcp_app_model_context_blocking(
+                &data_dir,
+                &conv_tid,
+                &src_tid,
+                &iid,
+                &server,
+                &tool,
+                rendered.as_deref(),
+            )
+        })
+        .await
+        .map_err(|_| {
+            mcp_app_refusal(
+                McpAppRequestErrorReason::RequestFailed,
+                "Failed to persist MCP app model context.",
+            )
+        })?
+        .map_err(|_| {
+            mcp_app_refusal(
+                McpAppRequestErrorReason::RequestFailed,
+                "Failed to persist MCP app model context.",
+            )
+        })?;
         return Ok(CommandValue::default());
     }
 
@@ -5801,10 +6033,10 @@ async fn execute_mcp_app_request(
     let cwd = (!card.engine.cwd.is_empty()).then(|| std::path::PathBuf::from(&card.engine.cwd));
     let answer = match &resolved.transport {
         goat2_engine_api::ExternalMcpTransport::Stdio { command, args, env } => {
-            run_mcp_app_stdio_op(command, args, env, cwd.as_deref(), op).await?
+            Box::pin(run_mcp_app_stdio_op(command, args, env, cwd.as_deref(), op)).await?
         }
         goat2_engine_api::ExternalMcpTransport::Http { url, headers } => {
-            run_mcp_app_http_op(url, headers, op).await?
+            Box::pin(run_mcp_app_http_op(url, headers, op)).await?
         }
     };
 

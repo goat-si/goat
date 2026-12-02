@@ -2139,6 +2139,17 @@ impl Actor {
         if q.source.is_human() {
             crate::bot::frame_steer(&self.host, &self.id, &mut inputs);
         }
+        let mcp_ctx_dir = self.host.inner.opts.data_dir.clone();
+        let mcp_ctx_tid = self.id.clone();
+        if let Some(app_context) = tokio::task::spawn_blocking(move || {
+            super::commands::mcp_app_model_context_for_provider(&mcp_ctx_dir, &mcp_ctx_tid)
+        })
+        .await
+        .ok()
+        .flatten()
+        {
+            super::commands::prepend_mcp_app_model_context(&app_context, &mut inputs);
+        }
         // Bound before the engine can answer for it (the steer window).
         let one = std::slice::from_ref(&q.input_id);
         crate::bot::inputs_bound(&self.host, &run_id, one);
@@ -4080,6 +4091,17 @@ impl Actor {
             && let Some(prompt_context) = &fallback_handoff_prompt
         {
             super::handoff::prepend_handoff_context(prompt_context, &mut inputs);
+        }
+        let mcp_ctx_dir = self.host.inner.opts.data_dir.clone();
+        let mcp_ctx_tid = self.id.clone();
+        if let Some(app_context) = tokio::task::spawn_blocking(move || {
+            super::commands::mcp_app_model_context_for_provider(&mcp_ctx_dir, &mcp_ctx_tid)
+        })
+        .await
+        .ok()
+        .flatten()
+        {
+            super::commands::prepend_mcp_app_model_context(&app_context, &mut inputs);
         }
         // Bound before the engine can call goat_send_to_user or memory.* MCP tools (the start window).
         crate::bot::inputs_bound(&self.host, &run_id, &input_ids);

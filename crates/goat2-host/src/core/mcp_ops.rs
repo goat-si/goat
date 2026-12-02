@@ -3521,6 +3521,22 @@ impl McpHost for Host {
             .title
             .clone()
             .unwrap_or_else(|| clamp_chars(args.task.lines().next().unwrap_or("Task").trim(), 80));
+        let scheduled_depth = match self
+            .inner
+            .scheduled_tasks
+            .scheduled_task_origin_depth(self, &caller.thread_id, &caller.run_id)
+            .await
+        {
+            Ok(depth) => depth,
+            Err(()) => {
+                return SurfaceResult::err(
+                    ErrorCode::Unavailable,
+                    "unavailable",
+                    "Could not verify scheduled-task origin; starting child thread aborted.",
+                    true,
+                );
+            }
+        };
         let child = match create_thread(
             self,
             child_id,
@@ -3568,22 +3584,6 @@ impl McpHost for Host {
         ) {
             return internal(e);
         }
-        let scheduled_depth = match self
-            .inner
-            .scheduled_tasks
-            .scheduled_task_origin_depth(self, &caller.thread_id, &caller.run_id)
-            .await
-        {
-            Ok(depth) => depth,
-            Err(()) => {
-                return SurfaceResult::err(
-                    ErrorCode::Unavailable,
-                    "unavailable",
-                    "Could not verify scheduled-task origin; starting child thread aborted.",
-                    true,
-                );
-            }
-        };
         if let Some(depth) = scheduled_depth
             && self
                 .inner

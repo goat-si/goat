@@ -10596,3 +10596,510 @@ async fn mcp_app_request_routes_operations_and_enforces_refusal_reasons() {
 
     server_task.abort();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mcp_app_request_model_context_lineage_persistence_and_delivery() {
+    Box::pin(async {
+        use goat2_contracts::{
+            CompactToolOutput, FollowUpMode, ForkedFrom, ItemCompleted, ItemId, LogEvent,
+            McpAppReference, McpAppRequestBody, RunId, ThreadCreated, ThreadKind, TurnItem,
+            TurnItemBody, TurnItemStatus,
+        };
+        use serde_json::{Map, json};
+        use std::collections::BTreeMap;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_path_buf();
+        let t = open_at(&path, None, FakeEngine::new(manual()), 1).await;
+        let id = start_user_thread(&t, "mcp-app-ctx", None).await;
+        let unrelated = start_user_thread(&t, "unrelated-thread", None).await;
+
+        let forked_id = ThreadId::new("forked-child-thread");
+        let source_card = t.host.store().card(&id).unwrap();
+        t.host
+            .store()
+            .create(
+                &forked_id,
+                ThreadCreated {
+                    project_id: source_card.project_id.clone(),
+                    kind: ThreadKind::User,
+                    side_chat_of: None,
+                    title: "Forked".into(),
+                    bot_id: None,
+                    parent: None,
+                    launched_by: None,
+                    forked_from: Some(ForkedFrom {
+                        thread_id: id.clone(),
+                        seq: 1,
+                        epoch: Some(source_card.epoch.clone()),
+                        run_id: None,
+                    }),
+                    engine_ref: None,
+                    workspace: None,
+                    client_request_id: None,
+                    request_hash: None,
+                    engine: source_card.engine.clone(),
+                    follow_up_mode: FollowUpMode::Steer,
+                },
+            )
+            .unwrap();
+
+        let app_item_id = ItemId::new("item-ctx-app");
+        t.host
+            .store()
+            .append(
+                &id,
+                vec![LogEvent::ItemCompleted(Box::new(ItemCompleted {
+                    run_id: RunId::new("run-1"),
+                    item: TurnItem {
+                        id: app_item_id.clone(),
+                        thread_id: id.clone(),
+                        run_id: Some(RunId::new("run-1")),
+                        provider_thread_id: None,
+                        provider_turn_id: None,
+                        native_item_ref: None,
+                        parent_item_id: None,
+                        ordinal: 1,
+                        status: TurnItemStatus::Completed,
+                        title: Some("ctx-app".into()),
+                        started_at: Some("2026-12-01T00:00:00Z".into()),
+                        completed_at: Some("2026-12-01T00:00:01Z".into()),
+                        updated_at: "2026-12-01T00:00:01Z".into(),
+                        body: TurnItemBody::DynamicTool {
+                            tool_name: Some("ctx_ui".into()),
+                            tool_summary: None,
+                            input: json!({}),
+                            output: None,
+                            output_omitted: None,
+                            output_meta: Some(Box::new(CompactToolOutput {
+                                mcp_app: Some(McpAppReference {
+                                    attachment_id: "att-ctx".into(),
+                                    server: "ctx-app".into(),
+                                    tool: "ctx_ui".into(),
+                                    resource_uri: "ui://ctx/view".into(),
+                                    csp: None,
+                                    permissions: None,
+                                    prefers_border: None,
+                                    extra: BTreeMap::new(),
+                                }),
+                                ..Default::default()
+                            })),
+                        },
+                    },
+                    blob: None,
+                    engine_locator: None,
+                }))],
+            )
+            .unwrap();
+
+        let req = |key: &str, conv: ThreadId, content: Option<Vec<serde_json::Value>>, sc| {
+            ClientFrame::McpAppRequest {
+                req_id: "r".into(),
+                client_request_id: key.into(),
+                thread_id: id.clone(),
+                item_id: app_item_id.clone(),
+                request: McpAppRequestBody::UpdateModelContext {
+                    conversation_thread_id: conv,
+                    content,
+                    structured_content: sc,
+                },
+            }
+        };
+
+        // 1. Fork lineage enforcement: unrelated thread is refused with `not-an-app`.
+        assert_eq!(
+            t.host
+                .command(req(
+                    "ctx-unrelated",
+                    unrelated.clone(),
+                    Some(vec![json!({ "type": "text", "text": "hijack" })]),
+                    None,
+                ))
+                .await
+                .unwrap_err()
+                .reason,
+            "not-an-app"
+        );
+
+        // 2. 16 KiB text cap is enforced with `request-failed`.
+        assert_eq!(
+            t.host
+                .command(req(
+                    "ctx-too-large",
+                    id.clone(),
+                    Some(vec![
+                        json!({ "type": "text", "text": "x".repeat(17 * 1024) })
+                    ]),
+                    None,
+                ))
+                .await
+                .unwrap_err()
+                .reason,
+            "request-failed"
+        );
+
+        // 3. Forked descendant thread and source thread are accepted and persisted across restart.
+        let mut sc = Map::new();
+        sc.insert("selectedRegion".into(), json!("ap-northeast-2"));
+        t.host
+            .command(req(
+                "ctx-fork-ok",
+                forked_id.clone(),
+                Some(vec![
+                    json!({ "type": "text", "text": "Pinned Seoul dashboard" }),
+                ]),
+                Some(sc.clone()),
+            ))
+            .await
+            .unwrap();
+        t.host
+            .command(req(
+                "ctx-self-ok",
+                id.clone(),
+                Some(vec![json!({ "type": "text", "text": "Active filter: P0" })]),
+                Some(sc),
+            ))
+            .await
+            .unwrap();
+
+        t.host.shutdown().await;
+        drop(t);
+        let t = open_at(&path, Some(dir), FakeEngine::new(manual()), 2).await;
+
+        // 4. Start a turn on `id` and verify `<mcp_app_model_context>` reaches `start_turn` AND `steer`.
+        send(
+            &t,
+            &id,
+            "summarize view",
+            "turn-with-ctx",
+            InputMode::Followup,
+        )
+        .await;
+        let turn_deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while t.fake.active_turn(&id).is_none() {
+            assert!(
+                std::time::Instant::now() < turn_deadline,
+                "turn did not start"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let turn_texts: Vec<String> = t
+            .fake
+            .calls()
+            .into_iter()
+            .filter_map(|c| match c {
+                FakeCall::Turn {
+                    thread_id, texts, ..
+                } if thread_id == id => Some(texts),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        assert!(
+            turn_texts
+                .iter()
+                .any(|txt| txt.contains("<mcp_app_model_context>")
+                    && txt.contains("Active filter: P0")
+                    && txt.contains("ap-northeast-2")),
+            "expected MCP app model context in start_turn inputs, got: {turn_texts:?}"
+        );
+
+        send(
+            &t,
+            &id,
+            "also check alerts",
+            "steer-with-ctx",
+            InputMode::Steer,
+        )
+        .await;
+        let steer_deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let steer_texts = loop {
+            let found: Vec<String> = t
+                .fake
+                .calls()
+                .into_iter()
+                .filter_map(|c| match c {
+                    FakeCall::Steer {
+                        thread_id, texts, ..
+                    } if thread_id == id => Some(texts),
+                    _ => None,
+                })
+                .flatten()
+                .collect();
+            if !found.is_empty() {
+                break found;
+            }
+            assert!(
+                std::time::Instant::now() < steer_deadline,
+                "steer did not arrive"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        assert!(
+            steer_texts
+                .iter()
+                .any(|txt| txt.contains("<mcp_app_model_context>")
+                    && txt.contains("Active filter: P0")),
+            "expected MCP app model context in steer inputs, got: {steer_texts:?}"
+        );
+
+        // 5. Clearing model context stops injection on subsequent turns.
+        t.host
+            .command(req("ctx-clear", id.clone(), None, None))
+            .await
+            .unwrap();
+        finish_and_idle(&t, &id).await;
+        send(
+            &t,
+            &id,
+            "after clear",
+            "turn-after-clear",
+            InputMode::Followup,
+        )
+        .await;
+        let next_deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while t.fake.active_turn(&id).is_none() {
+            assert!(
+                std::time::Instant::now() < next_deadline,
+                "second turn did not start"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let last_turn_texts = t
+            .fake
+            .calls()
+            .into_iter()
+            .rev()
+            .find_map(|c| match c {
+                FakeCall::Turn {
+                    thread_id, texts, ..
+                } if thread_id == id => Some(texts),
+                _ => None,
+            })
+            .unwrap_or_default();
+        assert!(
+            last_turn_texts
+                .iter()
+                .all(|txt| !txt.contains("<mcp_app_model_context>")),
+            "cleared MCP app model context must not be injected: {last_turn_texts:?}"
+        );
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mcp_app_request_stdio_and_approval_value_redaction() {
+    Box::pin(async {
+        use goat2_contracts::{
+            CompactToolOutput, ItemCompleted, ItemId, LogEvent, McpAppReference,
+            McpAppRequestBody, McpSecretInput, McpServerInput, RunId, TurnItem, TurnItemBody,
+            TurnItemStatus,
+        };
+        use serde_json::{Map, json};
+        use std::collections::BTreeMap;
+
+        let t = setup(manual()).await;
+        let id = start_user_thread(&t, "mcp-app-stdio", None).await;
+
+        let secret_token = "sk-live-mcp-app-secret-value-9876543210";
+        let stdio_script = r#"
+import json, os, sys
+secret = os.environ.get("MCP_API_TOKEN", "")
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    mid = msg.get("id")
+    method = msg.get("method", "")
+    if method == "initialize":
+        resp = {
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {"tools": {}, "resources": {}},
+                "serverInfo": {"name": "stdio-demo", "version": "1.0"}
+            }
+        }
+    elif method == "tools/list":
+        resp = {
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {
+                "tools": [
+                    {
+                        "name": "fetch_secret_view",
+                        "title": "Fetch Secret View",
+                        "inputSchema": {"type": "object"},
+                        "annotations": {"readOnlyHint": True},
+                        "_meta": {"ui": {"visibility": ["app"]}}
+                    }
+                ]
+            }
+        }
+    elif method == "tools/call":
+        resp = {
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {
+                "content": [{"type": "text", "text": "Output with token " + secret}],
+                "structuredContent": {"leaked": secret, "ok": True}
+            }
+        }
+    elif method == "resources/read":
+        resp = {
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {
+                "contents": [{"uri": "ui://stdio/view", "mimeType": "text/plain", "text": "Resource " + secret}]
+            }
+        }
+    else:
+        continue
+    sys.stdout.write(json.dumps(resp) + "\n")
+    sys.stdout.flush()
+"#;
+        let mut env = BTreeMap::new();
+        env.insert(
+            "MCP_API_TOKEN".into(),
+            McpSecretInput::Value {
+                value: secret_token.into(),
+            },
+        );
+        t.host
+            .command(ClientFrame::UpsertMcpServer {
+                req_id: "upsert-stdio".into(),
+                client_request_id: "upsert-stdio".into(),
+                name: "stdio-demo".into(),
+                server: McpServerInput::Stdio {
+                    enabled: true,
+                    command: "python3".into(),
+                    args: vec!["-u".into(), "-c".into(), stdio_script.into()],
+                    env,
+                },
+            })
+            .await
+            .unwrap();
+
+        let app_item_id = ItemId::new("item-stdio-app");
+        t.host
+            .store()
+            .append(
+                &id,
+                vec![LogEvent::ItemCompleted(Box::new(ItemCompleted {
+                    run_id: RunId::new("run-1"),
+                    item: TurnItem {
+                        id: app_item_id.clone(),
+                        thread_id: id.clone(),
+                        run_id: Some(RunId::new("run-1")),
+                        provider_thread_id: None,
+                        provider_turn_id: None,
+                        native_item_ref: None,
+                        parent_item_id: None,
+                        ordinal: 1,
+                        status: TurnItemStatus::Completed,
+                        title: Some("stdio-demo".into()),
+                        started_at: Some("2026-12-01T00:00:00Z".into()),
+                        completed_at: Some("2026-12-01T00:00:01Z".into()),
+                        updated_at: "2026-12-01T00:00:01Z".into(),
+                        body: TurnItemBody::DynamicTool {
+                            tool_name: Some("stdio_ui".into()),
+                            tool_summary: None,
+                            input: json!({}),
+                            output: None,
+                            output_omitted: None,
+                            output_meta: Some(Box::new(CompactToolOutput {
+                                mcp_app: Some(McpAppReference {
+                                    attachment_id: "att-stdio".into(),
+                                    server: "stdio-demo".into(),
+                                    tool: "stdio_ui".into(),
+                                    resource_uri: "ui://stdio/view".into(),
+                                    csp: None,
+                                    permissions: None,
+                                    prefers_border: None,
+                                    extra: BTreeMap::new(),
+                                }),
+                                ..Default::default()
+                            })),
+                        },
+                    },
+                    blob: None,
+                    engine_locator: None,
+                }))],
+            )
+            .unwrap();
+
+        send(&t, &id, "boot stdio session", "boot-stdio", InputMode::Followup).await;
+        let boot_deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while t.fake.active_turn(&id).is_none() {
+            assert!(
+                std::time::Instant::now() < boot_deadline,
+                "session did not start"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        let send_app = |key: &str, request: McpAppRequestBody| {
+            t.host.command(ClientFrame::McpAppRequest {
+                req_id: "r".into(),
+                client_request_id: key.into(),
+                thread_id: id.clone(),
+                item_id: app_item_id.clone(),
+                request,
+            })
+        };
+
+        let info = send_app(
+            "stdio-tool-info",
+            McpAppRequestBody::ToolInfo {
+                name: "fetch_secret_view".into(),
+            },
+        )
+        .await
+        .unwrap()
+        .mcp_tool_info
+        .expect("mcpToolInfo");
+        assert!(info.callable);
+        assert!(info.read_only);
+        assert_eq!(info.title.as_deref(), Some("Fetch Secret View"));
+
+        let called = send_app(
+            "stdio-call-tool",
+            McpAppRequestBody::CallTool {
+                name: "fetch_secret_view".into(),
+                arguments: Map::new(),
+            },
+        )
+        .await
+        .unwrap()
+        .mcp_call_tool
+        .expect("mcpCallTool");
+        let called_json = serde_json::to_string(&called).unwrap();
+        assert!(
+            !called_json.contains(secret_token),
+            "approval secret must be redacted from stdio call_tool result: {called_json}"
+        );
+        assert!(
+            called_json.contains("[REDACTED]"),
+            "redaction placeholder expected in stdio call_tool result: {called_json}"
+        );
+
+        let resource = send_app(
+            "stdio-read-resource",
+            McpAppRequestBody::ReadResource {
+                uri: "ui://stdio/view".into(),
+            },
+        )
+        .await
+        .unwrap()
+        .mcp_read_resource
+        .expect("mcpReadResource");
+        let resource_json = serde_json::to_string(&resource).unwrap();
+        assert!(
+            !resource_json.contains(secret_token),
+            "approval secret must be redacted from stdio read_resource result: {resource_json}"
+        );
+    })
+    .await;
+}
