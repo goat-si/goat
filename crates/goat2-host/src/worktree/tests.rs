@@ -7463,6 +7463,138 @@ mod worktree_safety_tests {
         );
         host.shutdown().await;
     }
+
+    #[tokio::test]
+    async fn upgrade_from_pre_hotfix_empty_store_backfills_existing_goat_json_projects_once() {
+        use crate::projects::{ProjectCreate, Projects, ProjectsOptions};
+        use crate::worktree::setup_script::seed_existing_project_approvals_once;
+        use goat2_contracts::{ProjectId, ProjectText};
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let data_dir = dir.path().join("data");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        let root_existing = repo(dir.path(), "upgrade-goat-json");
+        let marker_existing = dir.path().join("upgrade-goat-json-ran");
+        std::fs::write(
+            root_existing.join("goat.json"),
+            serde_json::json!({
+                "scripts": [{
+                    "name": "Setup",
+                    "command": format!("echo ok > '{}'", marker_existing.display()),
+                    "runOnWorktreeCreate": true,
+                    "async": false
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        sh(&root_existing, &["add", "goat.json"]);
+        sh(&root_existing, &["commit", "-qm", "add goat.json setup"]);
+
+        // Existing pre-hotfix approved-setup-scripts.json (v1, empty, no goatJsonSeeded marker):
+        // simulates a host that ran 8568d031/b7e541df before this hotfix.
+        std::fs::write(
+            data_dir.join(APPROVED_SETUP_SCRIPTS_FILE),
+            "{\n  \"version\": 1\n}\n",
+        )
+        .unwrap();
+
+        let projects = Projects::open(ProjectsOptions::for_data_dir(&data_dir)).unwrap();
+        projects
+            .create(ProjectCreate {
+                project_id: ProjectId::new("proj-upgrade"),
+                title: ProjectText::parse("Upgrade Repo").unwrap(),
+                workspace_root: root_existing.display().to_string(),
+                create_workspace_root_if_missing: false,
+                scripts: None,
+                key: None,
+            })
+            .unwrap();
+
+        let mk_req = |root: &Path, branch: &str| PrepareRequest {
+            project_title: "project".into(),
+            project_root: root.to_path_buf(),
+            strategy: serde_json::from_value(serde_json::json!({
+                "type": "worktree",
+                "baseRef": "main",
+                "branch": branch,
+                "startFromOrigin": false
+            }))
+            .unwrap(),
+            default_dir: data_dir.join("worktrees"),
+            worktrees_directory: String::new(),
+            home: Some(home.clone()),
+            shell: PathBuf::from("/bin/sh"),
+            extras: PrepareExtras::default(),
+            resume: None,
+            planned_branch: None,
+        };
+
+        // Before upgrade migration runs, preparation is refused fail-closed.
+        let before = prepare(&Git::default(), &mk_req(&root_existing, "before-upgrade"))
+            .await
+            .unwrap_err();
+        assert!(before.error.contains("not approved"), "{}", before.error);
+
+        // Upgrade startup runs seed_existing_project_approvals_once -> backfills goat.json ONCE.
+        let seeded =
+            seed_existing_project_approvals_once(&data_dir, &projects.list(false)).unwrap();
+        assert_eq!(
+            seeded, 1,
+            "upgrade must backfill existing goat.json-only project"
+        );
+
+        prepare(&Git::default(), &mk_req(&root_existing, "after-upgrade-ok"))
+            .await
+            .expect("existing goat.json project must prepare cleanly after upgrade");
+        assert!(marker_existing.exists());
+
+        // Later project added (e.g. by Bot MCP) must NOT be seeded on subsequent restarts.
+        let root_later = repo(dir.path(), "later-goat-json");
+        let marker_later = dir.path().join("later-goat-json-ran");
+        std::fs::write(
+            root_later.join("goat.json"),
+            serde_json::json!({
+                "scripts": [{
+                    "name": "Setup",
+                    "command": format!("echo later > '{}'", marker_later.display()),
+                    "runOnWorktreeCreate": true,
+                    "async": false
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        sh(&root_later, &["add", "goat.json"]);
+        sh(&root_later, &["commit", "-qm", "add later goat.json"]);
+        projects
+            .create(ProjectCreate {
+                project_id: ProjectId::new("proj-later"),
+                title: ProjectText::parse("Later Repo").unwrap(),
+                workspace_root: root_later.display().to_string(),
+                create_workspace_root_if_missing: false,
+                scripts: None,
+                key: None,
+            })
+            .unwrap();
+
+        let seeded_again =
+            seed_existing_project_approvals_once(&data_dir, &projects.list(false)).unwrap();
+        assert_eq!(seeded_again, 0, "backfill must run strictly once per host");
+
+        let later_refused = prepare(&Git::default(), &mk_req(&root_later, "later-refused"))
+            .await
+            .unwrap_err();
+        assert!(
+            later_refused.error.contains("not approved"),
+            "subsequent restart must never auto-approve later-added goat.json projects: {}",
+            later_refused.error
+        );
+        assert!(!marker_later.exists());
+    }
 }
 
 mod symlink_directories_and_build_outputs {

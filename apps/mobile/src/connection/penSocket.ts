@@ -110,6 +110,7 @@ export class PenSocket implements Socket.WebSocketLike {
   readyState = 0;
   /** The native error that failed this socket (e.g. a CodedError with code ERR_PEN_REFUSED for a 4401 at dial). */
   failure: unknown;
+  isOverCap = false;
   private readonly requestId = `${requestPrefix}-${++nextRequest}`;
   private readonly listeners = new Map<EventType, Set<{ listener: Listener; once: boolean }>>();
   private readonly backoff: ReconnectBackoffController;
@@ -153,6 +154,7 @@ export class PenSocket implements Socket.WebSocketLike {
   }
 
   private recordOverCap(): void {
+    this.isOverCap = true;
     if (this.options.governor !== undefined) {
       this.options.governor.recordOverCap(this.options.nodeId, PEN_OVER_CAP_BACKOFF_MS);
     } else {

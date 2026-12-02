@@ -50,6 +50,7 @@ interface Goat2PenSocketLike extends Socket.WebSocketLike {
   readonly peekReconnectDelayMs?: () => number | null;
   readonly getReconnectDelayMs?: () => number;
   readonly failure?: unknown;
+  readonly isOverCap?: boolean;
 }
 
 const isOverCapMessage = (value: unknown): boolean =>
@@ -62,6 +63,7 @@ const isOverCapSocketFailure = (
   socket: Goat2PenSocketLike,
   error: { readonly code?: number; readonly reason?: string; readonly message?: string },
 ): boolean => {
+  if (socket.isOverCap === true) return true;
   if (error.code === PEN_OVER_CAP_CLOSE_CODE) return true;
   if (isOverCapMessage(error.reason) || isOverCapMessage(error.message)) return true;
   const failure = socket.failure;
@@ -484,7 +486,9 @@ export const makeGoat2RpcSession = (
           Effect.suspend(() => {
             if (!wire.responsive || socket.readyState >= 2) {
               const retryAfterMillis =
-                socket.readyState >= 2 ? resolveRetryAfterMillis(penSocket, {}) : undefined;
+                socket.readyState >= 2 && isOverCapSocketFailure(penSocket, {})
+                  ? resolveRetryAfterMillis(penSocket, {})
+                  : undefined;
               return Effect.fail(
                 new ConnectionTransientError({
                   reason: "transport",

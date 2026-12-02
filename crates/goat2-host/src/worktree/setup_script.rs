@@ -758,6 +758,8 @@ impl std::error::Error for ScriptDigestError {}
 #[serde(rename_all = "camelCase")]
 struct ApprovedScriptDigestsFile {
     version: u32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    goat_json_seeded: bool,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     projects: BTreeMap<String, BTreeMap<String, String>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -768,6 +770,7 @@ struct ApprovedScriptDigestsFile {
 /// `(project_root_key, script_name)` so approvals never collide across projects.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ApprovedScriptDigests {
+    goat_json_seeded: bool,
     projects: BTreeMap<String, BTreeMap<String, String>>,
     scripts: BTreeMap<String, String>,
 }
@@ -937,7 +940,11 @@ impl ApprovedScriptDigests {
             }
             scripts.insert(name, normalized);
         }
-        Ok(Some(Self { projects, scripts }))
+        Ok(Some(Self {
+            goat_json_seeded: parsed.goat_json_seeded,
+            projects,
+            scripts,
+        }))
     }
 
     /// Loads `<data_dir>/approved-setup-scripts.json`. A missing file yields an empty approval
@@ -958,6 +965,7 @@ impl ApprovedScriptDigests {
         ));
         let payload = ApprovedScriptDigestsFile {
             version: APPROVED_SETUP_SCRIPTS_VERSION,
+            goat_json_seeded: self.goat_json_seeded,
             projects: self.projects.clone(),
             scripts: self.scripts.clone(),
         };
@@ -1212,9 +1220,17 @@ pub fn sync_project_setup_script_approval(
     Ok(None)
 }
 
-/// One-time startup migration: if `<data_dir>/approved-setup-scripts.json` does not exist yet,
-/// seeds approvals for already-persisted live projects in `projects.json` using the unified
-/// [`resolve_setup_script`] resolution (`project.scripts` with `goat.json` fallback).
+/// One-time startup migration:
+/// - If `<data_dir>/approved-setup-scripts.json` does not exist yet, seeds approvals for all
+///   already-persisted live projects in `projects.json` using the unified
+///   [`resolve_setup_script`] resolution (`project.scripts` with `goat.json` fallback) and marks
+///   `goat_json_seeded = true`.
+/// - If `<data_dir>/approved-setup-scripts.json` already exists from a pre-hotfix build where
+///   `goat_json_seeded` is `false`, performs a one-time backfill ONLY for live projects with empty
+///   `project.scripts` and no existing setup-script approval (never overwriting an existing or
+///   mismatched digest and never touching `project.scripts`), then marks `goat_json_seeded = true`.
+/// - Once `goat_json_seeded` is `true`, returns `Ok(0)` immediately on every later restart so
+///   Bot MCP callers can never get auto-approved across restarts.
 pub fn seed_existing_project_approvals_once(
     data_dir: &Path,
     projects: &[goat2_contracts::Project],
@@ -1222,10 +1238,12 @@ pub fn seed_existing_project_approvals_once(
     let _guard = APPROVAL_STORE_LOCK
         .lock()
         .unwrap_or_else(|p| p.into_inner());
-    if ApprovedScriptDigests::load_from_data_dir_optional(data_dir)?.is_some() {
-        return Ok(0);
-    }
-    let mut approved = ApprovedScriptDigests::new();
+    let (mut approved, upgrade_goat_json_only) =
+        match ApprovedScriptDigests::load_from_data_dir_optional(data_dir)? {
+            Some(existing) if existing.goat_json_seeded => return Ok(0),
+            Some(existing) => (existing, true),
+            None => (ApprovedScriptDigests::new(), false),
+        };
     let mut seeded = 0usize;
     for project in projects {
         if project.deleted_at.is_some() || project.archived_at.is_some() {
@@ -1235,16 +1253,27 @@ pub fn seed_existing_project_approvals_once(
         if !root.is_dir() {
             continue;
         }
-        let Some(setup) = resolve_setup_script(&project.scripts, root) else {
+        let setup = if upgrade_goat_json_only {
+            if !project.scripts.is_empty()
+                || has_project_setup_script_approval_in_memory(&approved, root)
+            {
+                continue;
+            }
+            goat_json_setup_script(root)
+        } else {
+            resolve_setup_script(&project.scripts, root)
+        };
+        let Some(setup) = setup else {
             continue;
         };
         if approved.approve_project_script(root, root, &setup).is_ok() {
             seeded += 1;
         }
     }
-    // Always persist the store on the first run (even when `seeded == 0`) so the one-time
-    // migration never re-runs on later restarts and can never approve scripts written later by
-    // Bot MCP callers into `projects.json`.
+    // Always persist the store with `goat_json_seeded = true` (even when `seeded == 0`) so
+    // neither the initial migration nor the one-time `goat.json` upgrade backfill can re-run on
+    // later restarts or approve scripts written later by Bot MCP callers into `projects.json`.
+    approved.goat_json_seeded = true;
     approved
         .save_to_data_dir(data_dir)
         .map_err(|err| ScriptDigestError::StoreUnreadable {
