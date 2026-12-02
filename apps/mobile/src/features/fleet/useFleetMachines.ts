@@ -1,4 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
+import {
+  getMobileFleetSnapshots,
+  subscribeMobileFleetSnapshots,
+  type MobileFleetSnapshot,
+} from "@goat/client-runtime/goat2/fleet-interest";
+import { useSyncExternalStore } from "react";
 import { presentThreadShell } from "@goat/client-runtime/state/models";
 import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
 import type {
@@ -18,11 +24,13 @@ import * as ThreadsState from "../../state/threads";
 import { useWorkspaceState } from "../../state/workspace";
 import {
   buildFleetMachineSummaries,
+  mergeFleetEnvironmentInputs,
   type FleetActivityInput,
   type FleetEnvironmentInput,
   type FleetMachineSummary,
   type FleetThreadActivityLike,
 } from "./fleetModel";
+import { remoteMachineKey } from "./threadMachine";
 
 interface InboxSummaryLike {
   readonly count?: number;
@@ -242,6 +250,30 @@ export interface UseFleetMachinesOptions {
   readonly hotShellSnapshot?: HotShellSnapshot | null;
 }
 
+export function fleetSnapshotEnvironments(
+  environments: ReadonlyArray<FleetEnvironmentInput>,
+  fleetSnapshots: ReadonlyArray<MobileFleetSnapshot>,
+): ReadonlyArray<FleetEnvironmentInput> {
+  const remoteEnvironments: FleetEnvironmentInput[] = [];
+  for (const snapshot of fleetSnapshots) {
+    const transport = environments.find((env) => String(env.environmentId) === snapshot.environmentId);
+    if (!transport) continue;
+    for (const { status } of snapshot.machines) {
+      if (status.machine.nodeId === snapshot.localNodeId) continue;
+      remoteEnvironments.push({
+        environmentId: remoteMachineKey(transport.environmentId, status.machine.nodeId),
+        label: status.machine.name,
+        connectionState: status.state === "online" ? "connected" : "disconnected",
+        isEnabled: transport.isEnabled,
+      });
+    }
+  }
+  const fleetById = new Map(remoteEnvironments.map((env) => [env.environmentId, env]));
+  return mergeFleetEnvironmentInputs([environments, remoteEnvironments]).map(
+    (env) => fleetById.get(env.environmentId) ?? env,
+  );
+}
+
 /**
  * Reusable Fleet Machine summary hook computing bounded `waitingCount` and `runningCount`
  * from `decisionInbox.summaryAtom`, `<= MAX_LIVE_MACHINES` per-machine thread indexes, and
@@ -253,6 +285,11 @@ export function useFleetMachines(
   const workspace = useWorkspaceState();
   const source = useFleetActivitySource();
   const reactiveHotShellSnapshot = useAtomValue(resolveHotShellSnapshotAtom());
+  const fleetSnapshots = useSyncExternalStore(
+    subscribeMobileFleetSnapshots,
+    getMobileFleetSnapshots,
+    getMobileFleetSnapshots,
+  );
 
   const environments: ReadonlyArray<FleetEnvironmentInput> =
     options?.environments ??
@@ -274,7 +311,10 @@ export function useFleetMachines(
     offlineEnvironmentIds: options?.offlineEnvironmentIds,
   };
 
-  const baseSummaries = buildFleetMachineSummaries(environments, activity);
+  const baseSummaries = buildFleetMachineSummaries(
+    fleetSnapshotEnvironments(environments, fleetSnapshots),
+    activity,
+  );
   const liveMachineIdSet = new Set<string>(source.liveMachineIds.map(String));
   const hotShellSnapshot =
     options?.hotShellSnapshot !== undefined

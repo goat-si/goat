@@ -1,8 +1,9 @@
 import type { EnvironmentThreadShell } from "@goat/client-runtime/state/shell";
 import { isThreadWorking } from "@goat/client-runtime/state/thread-inbox";
+import { selectMobileFleetMachine } from "@goat/client-runtime/goat2/fleet-interest";
 import type { EnvironmentId } from "@goat/contracts";
 import { useSyncExternalStore } from "react";
-import { machineTransportId, threadMachineKey } from "./threadMachine";
+import { machineTransportId, parseRemoteMachineKey, threadMachineKey } from "./threadMachine";
 
 import { defaultHotShellKvStore, type HotShellKvStore } from "../../persistence/hot-shell-store";
 import { appAtomRegistry } from "../../state/atom-registry";
@@ -421,6 +422,7 @@ export function buildFleetMachineSummaries(
     const machine = thread.source?.remoteMachine;
     if (!machine) continue;
     const key = threadMachineKey(thread);
+    if (environments.some((env) => env.environmentId === key)) continue;
     const transport = environments.find((env) => env.environmentId === thread.environmentId);
     if (!transport) continue;
     remoteEnvironments.set(key, {
@@ -560,6 +562,9 @@ function emitFleetUiState(
   options?: { readonly persist?: boolean; readonly syncSteadyShells?: boolean },
 ) {
   currentFleetUiState = next;
+  selectMobileFleetMachine(
+    next.selectedEnvironmentId === null ? null : parseRemoteMachineKey(next.selectedEnvironmentId),
+  );
   if (options?.persist) {
     persistFleetUiState(next);
   }

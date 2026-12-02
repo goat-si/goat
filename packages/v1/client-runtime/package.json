@@ -799,6 +799,10 @@
       "types": "./src/modelTraits.ts",
       "default": "./src/modelTraits.ts"
     },
+    "./goat2/fleet-interest": {
+      "types": "./src/goat2/fleetInterest.ts",
+      "default": "./src/goat2/fleetInterest.ts"
+    },
     "./goat2/machine-identity": {
       "types": "./src/goat2/machineIdentity.ts",
       "default": "./src/goat2/machineIdentity.ts"
