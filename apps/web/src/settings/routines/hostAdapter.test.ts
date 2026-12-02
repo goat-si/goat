@@ -5,8 +5,37 @@ import type {
   ScheduledTaskView,
 } from "@goat2/contracts-rs";
 import type { HostClient } from "../../host/client.ts";
+import type { HostStatus } from "../../host/hostStatus.ts";
 import type { CommandBody, CommandResult } from "../../host/wire.ts";
-import { createHostRoutinesStore } from "./hostAdapter.ts";
+import { createHostRoutinesStore, probeRoutinesHostAvailability } from "./hostAdapter.ts";
+
+function makeRealisticHostStatus(): HostStatus {
+  return {
+    type: "host_status",
+    subId: "sub-host-status-1",
+    pressure: {
+      level: "ok",
+      since: "2026-12-01T00:00:00.000Z",
+      reasons: [],
+      loadPerCore: 0.4,
+      eventLoopDelayMs: 1,
+    },
+    disk: {
+      level: "ok",
+      since: "2026-12-01T00:00:00.000Z",
+      availableBytes: 120_000_000_000,
+      totalBytes: 500_000_000_000,
+    },
+    admission: {
+      running: 0,
+      waiting: 0,
+      waitingThreadIds: [],
+      maxRuns: 4,
+    },
+    forge: true,
+    phones: { max: 5 },
+  };
+}
 
 function makeTaskView(overrides: Partial<ScheduledTaskView> = {}): ScheduledTaskView {
   return {
@@ -54,11 +83,20 @@ function makeClient(
     const partial = await commandImpl(body);
     return { type: "command_result", reqId: "req-1", ...partial };
   });
+  const watchHostStatus = vi.fn((cb: (status: HostStatus | null) => void) => {
+    if (connection === "open") {
+      cb(makeRealisticHostStatus());
+    } else {
+      cb(null);
+    }
+    return () => {};
+  });
   const client = {
     getSnapshot: () => ({ connection }),
+    watchHostStatus,
     command,
   } as unknown as HostClient;
-  return { client, command };
+  return { client, command, watchHostStatus };
 }
 
 describe("createHostRoutinesStore", () => {
@@ -353,5 +391,226 @@ describe("createHostRoutinesStore", () => {
       ok: false,
       kind: "unavailable",
     });
+
+    const { client: internalErrClient, command: internalErrCmd } = makeClient(async () => ({
+      ok: false,
+      error: {
+        code: "internal",
+        reason: "db_locked",
+        retryable: true,
+        message: "Scheduler database temporarily busy",
+      },
+    }));
+    expect(await createHostRoutinesStore(internalErrClient).listRoutines()).toEqual({
+      ok: false,
+      kind: "error",
+      message: "Scheduler database temporarily busy",
+    });
+    expect(internalErrCmd).toHaveBeenCalledTimes(1);
+    expect(internalErrCmd).toHaveBeenCalledWith({ type: "list_scheduled_tasks" });
+  });
+
+  it("works against a live HostFrame::HostStatus (no scheduledTasks/routines field) and calls list_scheduled_tasks once", async () => {
+    const task = makeTaskView({ scheduledTaskId: "task-live-1", title: "Live morning brief" });
+    const runResult: ScheduledTaskRunResult = {
+      scheduledTaskId: "task-live-1",
+      firingId: "fire-live-1",
+      threadId: "thread-live-1",
+      link: null,
+      runId: "run-live-1",
+      dispatchStatus: "dispatched",
+      task: makeTaskView({ scheduledTaskId: "task-live-1", lastRunStatus: "running" }),
+    };
+
+    const { client, command, watchHostStatus } = makeClient(async (body) => {
+      switch (body.type) {
+        case "list_scheduled_tasks":
+          return { ok: true, value: { scheduledTasks: [task] } };
+        case "create_scheduled_task":
+          return { ok: true, value: { scheduledTask: task } };
+        case "update_scheduled_task":
+          return { ok: true, value: { scheduledTask: makeTaskView({ scheduledTaskId: "task-live-1", enabled: false }) } };
+        case "run_scheduled_task":
+          return { ok: true, value: { scheduledTaskRun: runResult } };
+        case "delete_scheduled_task":
+          return { ok: true, value: { scheduledTaskDeleted: true } };
+        default:
+          return {
+            ok: false,
+            error: { code: "invalid_request", reason: "bad_frame", retryable: false, message: "unexpected" },
+          };
+      }
+    });
+
+    const store = createHostRoutinesStore(client);
+
+    const listed = await store.listRoutines();
+    expect(listed.ok).toBe(true);
+    if (listed.ok) {
+      expect(listed.routines.map((item) => item.id)).toEqual(["task-live-1"]);
+    }
+    expect(command).toHaveBeenCalledTimes(1);
+    expect(command).toHaveBeenNthCalledWith(1, { type: "list_scheduled_tasks" });
+
+    const created = await store.createRoutine({
+      title: "Live morning brief",
+      prompt: "Summarize overnight activity",
+      enabled: true,
+      schedule: { type: "interval", everyMs: 600_000 },
+      notificationPolicy: "important_updates",
+    });
+    expect(created.ok).toBe(true);
+    expect(command).toHaveBeenCalledTimes(2);
+    expect(command).toHaveBeenNthCalledWith(2, expect.objectContaining({ type: "create_scheduled_task" }));
+
+    const toggled = await store.setRoutineEnabled("task-live-1", false);
+    expect(toggled.ok).toBe(true);
+    expect(command).toHaveBeenCalledTimes(3);
+    expect(command).toHaveBeenNthCalledWith(3, {
+      type: "update_scheduled_task",
+      scheduledTaskId: "task-live-1",
+      enabled: false,
+    });
+
+    const ran = await store.runRoutineNow("task-live-1");
+    expect(ran.ok).toBe(true);
+    expect(command).toHaveBeenCalledTimes(4);
+    expect(command).toHaveBeenNthCalledWith(4, {
+      type: "run_scheduled_task",
+      scheduledTaskId: "task-live-1",
+    });
+
+    const deleted = await store.deleteRoutine("task-live-1");
+    expect(deleted).toEqual({ ok: true });
+    expect(command).toHaveBeenCalledTimes(5);
+    expect(command).toHaveBeenNthCalledWith(5, {
+      type: "delete_scheduled_task",
+      scheduledTaskId: "task-live-1",
+    });
+
+    expect(watchHostStatus).not.toHaveBeenCalled();
+  });
+});
+
+describe("probeRoutinesHostAvailability", () => {
+  it("returns available against realistic HostFrame::HostStatus when list_scheduled_tasks succeeds", async () => {
+    const { client, command, watchHostStatus } = makeClient(async () => ({
+      ok: true,
+      value: { scheduledTasks: [] },
+    }));
+
+    expect(await probeRoutinesHostAvailability(client)).toBe("available");
+    expect(command).toHaveBeenCalledTimes(1);
+    expect(command).toHaveBeenCalledWith({ type: "list_scheduled_tasks" });
+    expect(watchHostStatus).not.toHaveBeenCalled();
+  });
+
+  it("returns disconnected for null, non-open, or not_connected responses", async () => {
+    expect(await probeRoutinesHostAvailability(null)).toBe("disconnected");
+
+    const { client: closedClient, command: closedCmd } = makeClient(async () => ({
+      ok: true,
+      value: { scheduledTasks: [] },
+    }), "closed");
+    expect(await probeRoutinesHostAvailability(closedClient)).toBe("disconnected");
+    expect(closedCmd).not.toHaveBeenCalled();
+
+    const { client: connectingClient } = makeClient(async () => ({
+      ok: true,
+      value: { scheduledTasks: [] },
+    }), "connecting");
+    expect(await probeRoutinesHostAvailability(connectingClient)).toBe("disconnected");
+
+    const { client: notConnectedClient } = makeClient(async () => ({
+      ok: false,
+      error: {
+        code: "internal",
+        reason: "not_connected",
+        retryable: true,
+        message: "Host socket closed",
+      },
+    }));
+    expect(await probeRoutinesHostAvailability(notConnectedClient)).toBe("disconnected");
+  });
+
+  it("returns unavailable for unsupported command errors, malformed payloads, and rejected promises", async () => {
+    const unsupportedCases: Array<Omit<CommandResult, "type" | "reqId">> = [
+      {
+        ok: false,
+        error: {
+          code: "bad_frame" as unknown as NonNullable<CommandResult["error"]>["code"],
+          reason: "bad_frame",
+          retryable: false,
+          message: "not a valid list_scheduled_tasks frame",
+        },
+      },
+      {
+        ok: false,
+        error: {
+          code: "invalid_request",
+          reason: "unsupported_command",
+          retryable: false,
+          message: "unsupported command",
+        },
+      },
+      {
+        ok: false,
+        error: {
+          code: "invalid_request",
+          reason: "not_available",
+          retryable: false,
+          message: "scheduled tasks are disabled",
+        },
+      },
+      {
+        ok: false,
+        error: {
+          code: "invalid_request",
+          reason: "unimplemented",
+          retryable: false,
+          message: "unimplemented",
+        },
+      },
+      {
+        ok: false,
+        error: {
+          code: "invalid_request",
+          reason: "parse_error",
+          retryable: false,
+          message: "unknown variant `list_scheduled_tasks`, expected one of ...",
+        },
+      },
+      {
+        ok: true,
+        value: {},
+      },
+    ];
+
+    for (const response of unsupportedCases) {
+      const { client } = makeClient(async () => response);
+      expect(await probeRoutinesHostAvailability(client)).toBe("unavailable");
+    }
+
+    const rejectingClient = {
+      getSnapshot: () => ({ connection: "open" as const }),
+      watchHostStatus: vi.fn((cb: (status: HostStatus | null) => void) => {
+        cb(makeRealisticHostStatus());
+        return () => {};
+      }),
+      command: vi.fn(async () => {
+        throw new Error("transport exploded");
+      }),
+    } as unknown as HostClient;
+    expect(await probeRoutinesHostAvailability(rejectingClient)).toBe("unavailable");
+
+    let currentConnection: "open" | "closed" = "open";
+    const disconnectRejectingClient = {
+      getSnapshot: () => ({ connection: currentConnection }),
+      command: vi.fn(async () => {
+        currentConnection = "closed";
+        throw new Error("socket closed mid-flight");
+      }),
+    } as unknown as HostClient;
+    expect(await probeRoutinesHostAvailability(disconnectRejectingClient)).toBe("disconnected");
   });
 });

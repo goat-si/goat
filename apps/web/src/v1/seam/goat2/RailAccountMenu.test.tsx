@@ -847,4 +847,64 @@ describe("U-26: RailAccountMenu honest local account header", () => {
     });
     expect(onOpen).toHaveBeenCalledWith("/settings/account");
   });
+
+  it("resolves non-zero-index local machine when remote peer is at index 0 and falls back to Local host on remote-only snapshots", async () => {
+    installMatchMediaMock(false);
+    const transport = new MockTransport("open");
+    const { host } = renderMenuWithHost(transport);
+
+    await openMenu(host);
+    const fleetSub = transport.sent.find(
+      (f): f is Extract<ClientFrame, { type: "subscribe_fleet" }> => f.type === "subscribe_fleet",
+    );
+    expect(fleetSub).toBeDefined();
+
+    const remoteMachine: FleetMachine = {
+      status: {
+        machine: { nodeId: "node-remote-0", name: "Remote Build Box" },
+        state: "online",
+        path: "direct",
+        directRoute: null,
+        lastSeenAt: "2026-12-01T12:00:00.000Z",
+        version: "0.2.0",
+      },
+      sample: null,
+    };
+    const localMachine: FleetMachine = {
+      status: {
+        machine: { nodeId: "node-local-1", name: "My Local Mac" },
+        state: "online",
+        path: null,
+        directRoute: null,
+        lastSeenAt: null,
+        version: "0.2.0",
+      },
+      sample: null,
+    };
+
+    // Index 0 is a remote peer, index 1 is the local machine -> must pick "My Local Mac".
+    await act(async () => {
+      if (fleetSub) {
+        transport.emitFrame({
+          type: "fleet",
+          subId: fleetSub.subId,
+          snapshot: { machines: [remoteMachine, localMachine] },
+        } as unknown as HostFrame);
+      }
+    });
+    expect(document.body.querySelector("[data-rail-account-name]")?.textContent).toBe("My Local Mac");
+
+    // Snapshot containing ONLY remote peers -> clears stale local name and falls back to "Local host".
+    await act(async () => {
+      if (fleetSub) {
+        transport.emitFrame({
+          type: "fleet",
+          subId: fleetSub.subId,
+          snapshot: { machines: [remoteMachine] },
+        } as unknown as HostFrame);
+      }
+    });
+    expect(document.body.querySelector("[data-rail-account-name]")?.textContent).toBe("Local host");
+    expect(document.body.querySelector("[data-rail-account-subtitle]")?.textContent).toBe("Connected");
+  });
 });

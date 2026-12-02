@@ -5,6 +5,7 @@
 // Settings mode.
 import { useState, useSyncExternalStore } from "react";
 import type { FleetMachine } from "@goat2/contracts-rs";
+import { findLocalFleetMachine } from "../../../fleet/localMachine";
 import type { HostClient } from "../../../host/client";
 import { useOptionalHostClient } from "../../../host/HostProvider";
 import type { ConnectionState } from "../../../host/transport";
@@ -119,8 +120,9 @@ function getFleetClientStore(client: HostClient): FleetClientStore {
       store.listeners.add(onStoreChange);
       if (store.stopWatch === null) {
         store.stopWatch = client.watchFleet((feed) => {
-          const next = feed.snapshot?.machines[0] ?? null;
-          if (next !== null && store.localMachine !== next) {
+          if (feed.snapshot === null) return;
+          const next = findLocalFleetMachine(feed.snapshot);
+          if (store.localMachine !== next) {
             store.localMachine = next;
             for (const listener of [...store.listeners]) listener();
           }
@@ -372,7 +374,7 @@ export function RailAccountMenu({
           <MenuSeparator />
 
           <MenuGroup>
-            <MenuGroupLabel className="flex items-center justify-between px-2 pt-1 pb-1 text-[11px] font-medium text-muted-foreground">
+            <MenuGroupLabel className="flex items-center justify-between px-2 pt-1 pb-1 text-xs font-medium text-muted-foreground">
               <span>{translate("rail.account.themeLabel")}</span>
               <span data-rail-account-theme-status="" className="font-normal text-muted-foreground">
                 {themeStatusLabel}

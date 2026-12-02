@@ -822,7 +822,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
               />
             } />
         : ui.settingsPath === SETTINGS_ACCOUNT_PATH
-          ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<AccountSettingsMain onOpenMachines={() => setUi({ settingsPath: SETTINGS_MACHINES_PATH, settingsSearch: {} })} />} />
+          ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<AccountSettingsMain cloudAuthEnabled={false} onOpenMachines={() => setUi({ settingsPath: SETTINGS_MACHINES_PATH, settingsSearch: {} })} />} />
         : ui.settingsPath === SETTINGS_APPEARANCE_PATH
           ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<AppearanceSettingsMain />} />
         : ui.settingsPath === SETTINGS_COMPUTER_USE_PATH

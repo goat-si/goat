@@ -589,32 +589,34 @@ describe("RoutinesSettingsPage", () => {
     expect(attr?.querySelector("button")).toBeNull();
   });
 
-  it("never dispatches unsupported WS routine frames when host_status omits scheduledTasks capability", async () => {
-    const command = vi.fn();
-    const unsupportedClient = {
-      getSnapshot: () => ({ connection: "open" as const }),
-      watchHostStatus: (cb: (status: Record<string, unknown> | null) => void) => {
-        cb({ type: "host_status", subId: "h-1", forge: true });
-        return () => {};
+  it("lists routines live against realistic host_status without scheduledTasks bit and degrades unsupported commands to unavailable", async () => {
+    const realisticHostStatus = {
+      type: "host_status" as const,
+      subId: "h-live",
+      pressure: {
+        level: "ok" as const,
+        since: "2026-12-01T00:00:00.000Z",
+        reasons: [],
+        loadPerCore: 0.25,
+        eventLoopDelayMs: 1,
       },
-      command,
+      disk: {
+        level: "ok" as const,
+        since: "2026-12-01T00:00:00.000Z",
+        availableBytes: 120_000_000_000,
+        totalBytes: 500_000_000_000,
+      },
+      admission: {
+        running: 0,
+        waiting: 0,
+        waitingThreadIds: [],
+        maxRuns: 4,
+      },
+      forge: true,
+      phones: { max: 5 },
     };
 
-    const store = createHostRoutinesStore(unsupportedClient as never);
-    const listed = await store.listRoutines();
-    expect(listed).toEqual({ ok: false, kind: "unavailable" });
-    const created = await store.createRoutine({
-      title: "Check",
-      prompt: "Run checks",
-      enabled: true,
-      schedule: { type: "interval", everyMs: 60_000 },
-      notificationPolicy: "important_updates",
-    });
-    expect(created.ok).toBe(false);
-    if (!created.ok) expect(created.code).toBe("unavailable");
-    expect(command).not.toHaveBeenCalled();
-
-    const supportedCommand = vi.fn(async () => ({
+    const liveCommand = vi.fn(async () => ({
       type: "command_result" as const,
       reqId: "r-ok",
       ok: true as const,
@@ -632,22 +634,66 @@ describe("RoutinesSettingsPage", () => {
         ],
       },
     }));
-    const supportedClient = {
+    const liveClient = {
       getSnapshot: () => ({ connection: "open" as const }),
       watchHostStatus: (cb: (status: Record<string, unknown> | null) => void) => {
-        cb({ type: "host_status", subId: "h-2", scheduledTasks: true });
+        cb(realisticHostStatus);
         return () => {};
       },
-      command: supportedCommand,
+      command: liveCommand,
     };
 
-    const supportedStore = createHostRoutinesStore(supportedClient as never);
-    const okListed = await supportedStore.listRoutines();
+    const liveStore = createHostRoutinesStore(liveClient as never);
+    const okListed = await liveStore.listRoutines();
     expect(okListed.ok).toBe(true);
     if (okListed.ok) {
       expect(okListed.routines.map((r) => r.title)).toEqual(["Morning digest"]);
     }
-    expect(supportedCommand).toHaveBeenCalledWith({ type: "list_scheduled_tasks" });
+    expect(liveCommand).toHaveBeenCalledTimes(1);
+    expect(liveCommand).toHaveBeenCalledWith({ type: "list_scheduled_tasks" });
+
+    const unsupportedCommand = vi.fn(async (body: { type: string }) => ({
+      type: "command_result" as const,
+      reqId: "r-unsupported",
+      ok: false as const,
+      error: {
+        code: "invalid_request",
+        reason: "unsupported_command",
+        retryable: false,
+        message: `unsupported command ${body.type}`,
+      },
+    }));
+    const unsupportedClient = {
+      getSnapshot: () => ({ connection: "open" as const }),
+      watchHostStatus: (cb: (status: Record<string, unknown> | null) => void) => {
+        cb(realisticHostStatus);
+        return () => {};
+      },
+      command: unsupportedCommand,
+    };
+
+    const unsupportedStore = createHostRoutinesStore(unsupportedClient as never);
+    const listed = await unsupportedStore.listRoutines();
+    expect(listed).toEqual({
+      ok: false,
+      kind: "unavailable",
+      message: "unsupported command list_scheduled_tasks",
+    });
+    const created = await unsupportedStore.createRoutine({
+      title: "Check",
+      prompt: "Run checks",
+      enabled: true,
+      schedule: { type: "interval", everyMs: 60_000 },
+      notificationPolicy: "important_updates",
+    });
+    expect(created.ok).toBe(false);
+    if (!created.ok) expect(created.code).toBe("unavailable");
+    expect(unsupportedCommand).toHaveBeenCalledTimes(2);
+    expect(unsupportedCommand).toHaveBeenNthCalledWith(1, { type: "list_scheduled_tasks" });
+    expect(unsupportedCommand).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ type: "create_scheduled_task" }),
+    );
   });
 
   it("renders RoutinesGlobalSettingsMain strictly for global defaults with Open Routines link and propagates defaults to RoutineCreatePanel", async () => {

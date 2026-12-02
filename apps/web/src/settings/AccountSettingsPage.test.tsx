@@ -107,12 +107,24 @@ function mountAccount(props: AccountSettingsPageProps = {}): {
   };
 }
 
-function makeMachine(nodeId: string, name: string, state: FleetMachine["status"]["state"] = "online"): FleetMachine {
+function makeMachine(
+  nodeId: string,
+  name: string,
+  state: FleetMachine["status"]["state"] = "online",
+  overrides: {
+    readonly path?: FleetMachine["status"]["path"];
+    readonly lastSeenAt?: string | null;
+    readonly version?: string | null;
+  } = {},
+): FleetMachine {
   return {
     status: {
       machine: { nodeId, name },
       state,
-      version: "2.1.0",
+      path: overrides.path ?? null,
+      directRoute: null,
+      lastSeenAt: overrides.lastSeenAt === undefined ? null : overrides.lastSeenAt,
+      version: overrides.version === undefined ? "2.1.0" : overrides.version,
     },
     sample: null,
   };
@@ -210,9 +222,9 @@ describe("AccountSettingsPage states and interactions", () => {
     expect(container.textContent).toContain("Pro");
     expect(container.querySelector("[data-account-entitlements]")?.textContent).toContain("Remote sync");
     expect(container.querySelector("[data-account-entitlements]")?.textContent).toContain("Mobile pairing");
-    expect(container.querySelector("[data-account-machines-count]")?.textContent).toContain("2 machines");
+    expect(container.querySelector("[data-account-machines-count]")?.textContent).toContain("Linked machines · 2");
     expect(container.textContent).toContain("1 online right now");
-    expect(container.querySelector("[data-account-phones-count]")?.textContent).toContain("1 device");
+    expect(container.querySelector("[data-account-phones-count]")?.textContent).toContain("Paired devices · 1");
 
     // Avatar image sets referrerPolicy="no-referrer" and falls back to initials circle on load error.
     const avatarImg = container.querySelector<HTMLImageElement>("[data-account-avatar-image]");
@@ -373,7 +385,43 @@ describe("AccountSettingsPage states and interactions", () => {
       },
       onOpenExternalUrl,
     });
+    expect(container.querySelector("[data-account-sign-in-sheet]")).not.toBeNull();
     expect(container.querySelector("[data-account-open-browser]")).toBeNull();
+  });
+
+  it("opens AccountSignInSheet inline when onStartSignIn returns a flow and closes it on cancel", async () => {
+    const onCancelSignIn = vi.fn();
+    const onStartSignIn = vi.fn().mockResolvedValue({
+      mode: "device_code" as const,
+      userCode: "GOAT-9090",
+      verificationUrl: "https://example.com/activate",
+      expiresAt: "in 5 minutes",
+    });
+
+    const { container } = mountAccount({
+      session: { status: "signed_out", localOnly: false },
+      onStartSignIn,
+      onCancelSignIn,
+    });
+
+    const signInBtn = container.querySelector<HTMLButtonElement>("[data-account-sign-in]");
+    act(() => {
+      signInBtn?.click();
+    });
+    await flush();
+
+    expect(container.querySelector("[data-account-sign-in-sheet]")).not.toBeNull();
+    expect(container.querySelector("[data-account-device-code]")?.textContent).toBe("GOAT-9090");
+
+    const cancelBtn = container.querySelector<HTMLButtonElement>("[data-account-cancel-sign-in]");
+    act(() => {
+      cancelBtn?.click();
+    });
+    await flush();
+
+    expect(onCancelSignIn).toHaveBeenCalledTimes(1);
+    expect(container.querySelector("[data-account-sign-in-sheet]")).toBeNull();
+    expect(container.querySelector("[data-account-sign-in]")).not.toBeNull();
   });
 
   it("gates local-only controls behind onContinueLocalOnly, persists only after callback resolves, supports turning off, and clears on sign-in", async () => {
@@ -513,24 +561,30 @@ describe("AccountSettingsPage states and interactions", () => {
     await flush();
     expect(container.textContent).toContain("Host disconnected");
 
-    // When open: unavailable (host without Part 10 auth adapter; zero local-only stub card) + live fleet & phone subscriptions.
+    // When open without session: shows honest Cloud sign-in Planned card (NOT "Unavailable" dead end!) + live This machine card.
     act(() => {
       transport.open();
     });
     await flush();
-    expect(container.textContent).toContain("Unavailable");
+    expect(container.querySelector("[data-account-cloud-planned]")).not.toBeNull();
+    expect(container.textContent).toContain("Cloud sign-in");
+    expect(container.textContent).toContain("Planned");
+    expect(container.textContent).not.toContain("Unavailable");
     expect(container.querySelector("[data-account-local-mode-card]")).toBeNull();
     expect(container.querySelector("[data-account-continue-local]")).toBeNull();
+    expect(container.querySelector("[data-account-machine-name]")?.textContent).toBe("Local host");
+    expect(container.querySelector("[data-account-machine-status]")?.textContent).toContain("Connected");
 
     const fleetSub = transport.sent
       .filter((f): f is Extract<ClientFrame, { type: "subscribe_fleet" }> => f.type === "subscribe_fleet")
       .at(-1);
     expect(fleetSub).toBeDefined();
+    // Place remote peer at index 0 and local host at index 1 to prove findLocalFleetMachine is used.
     const fleetSnapshot: FleetSnapshot = {
       machines: [
-        makeMachine("node-1", "Mac Studio", "online"),
-        makeMachine("node-2", "Linux Box", "offline"),
-        makeMachine("node-3", "Work Laptop", "online"),
+        makeMachine("node-remote", "Linux Box", "offline", { path: "direct", lastSeenAt: "2026-12-01T11:00:00.000Z" }),
+        makeMachine("node-local", "Mac Studio", "online", { path: null, lastSeenAt: null, version: "2.4.0" }),
+        makeMachine("node-peer", "Work Laptop", "online", { path: "relay", lastSeenAt: "2026-12-01T11:59:00.000Z" }),
       ],
     };
     act(() => {
@@ -538,8 +592,33 @@ describe("AccountSettingsPage states and interactions", () => {
         transport.emit({ type: "fleet", subId: fleetSub.subId, snapshot: fleetSnapshot });
       }
     });
-    expect(container.querySelector("[data-account-machines-count]")?.textContent).toContain("3 machines");
+    expect(container.querySelector("[data-account-machine-name]")?.textContent).toBe("Mac Studio");
+    expect(container.querySelector("[data-account-machine-version]")?.textContent).toContain("2.4.0");
+    expect(container.querySelector("[data-account-machines-count]")?.textContent).toContain("Linked machines · 3");
     expect(container.textContent).toContain("2 online right now");
+
+    // Local machine attention states reflect on the This machine status pill.
+    act(() => {
+      if (fleetSub) {
+        transport.emit({
+          type: "fleet",
+          subId: fleetSub.subId,
+          snapshot: { machines: [makeMachine("node-local", "Mac Studio", "blocked")] },
+        });
+      }
+    });
+    expect(container.querySelector("[data-account-machine-status]")?.textContent).toContain("Needs attention");
+
+    act(() => {
+      if (fleetSub) {
+        transport.emit({
+          type: "fleet",
+          subId: fleetSub.subId,
+          snapshot: { machines: [makeMachine("node-local", "Mac Studio", "update_needed")] },
+        });
+      }
+    });
+    expect(container.querySelector("[data-account-machine-status]")?.textContent).toContain("Update available");
 
     const statusSub = transport.sent
       .filter(
@@ -592,7 +671,7 @@ describe("AccountSettingsPage states and interactions", () => {
         transport.emit({ type: "phones", subId: phonesSub.subId, phones: phoneRows });
       }
     });
-    expect(container.querySelector("[data-account-phones-count]")?.textContent).toContain("2 devices");
+    expect(container.querySelector("[data-account-phones-count]")?.textContent).toContain("Paired devices · 2");
 
     // Manage machines button navigates via onOpenMachines.
     const openMachinesBtn = container.querySelector<HTMLButtonElement>("[data-account-open-machines]");
@@ -603,9 +682,22 @@ describe("AccountSettingsPage states and interactions", () => {
     expect(onOpenMachines).toHaveBeenCalledTimes(1);
   });
 
+  it("renders honest Local mode + Cloud sign-in Planned state without dead buttons when mounted standalone", () => {
+    const { container } = mountAccount({ cloudAuthEnabled: false });
+
+    expect(container.querySelector("[data-account-machine-card]")).not.toBeNull();
+    expect(container.querySelector("[data-account-machine-name]")?.textContent).toBe("Local mode");
+    expect(container.querySelector("[data-account-machine-status]")?.textContent).toContain("Local mode");
+    expect(container.querySelector("[data-account-cloud-planned]")).not.toBeNull();
+    expect(container.textContent).toContain("Cloud sign-in");
+    expect(container.textContent).toContain("Planned");
+    expect(container.textContent).not.toContain("Unavailable");
+    expect(container.querySelectorAll("button").length).toBe(0);
+  });
+
   it("localizes cleanly in Korean and keeps interactive buttons keyboard-focusable", () => {
     setWebLocaleForTest("ko");
-    const { container } = mountAccount({
+    const { container, rerender } = mountAccount({
       session: { status: "signed_in", profile: makeProfile() },
       linkedMachinesCount: 1,
       onlineMachinesCount: 1,
@@ -615,9 +707,10 @@ describe("AccountSettingsPage states and interactions", () => {
     });
 
     expect(container.querySelector("h1")?.textContent).toBe("계정");
+    expect(container.textContent).toContain("이 기기");
     expect(container.textContent).toContain("로그인됨");
-    expect(container.textContent).toContain("기기 1대");
-    expect(container.textContent).toContain("모바일 기기 1대");
+    expect(container.textContent).toContain("연결된 기기 · 1");
+    expect(container.textContent).toContain("페어링된 기기 · 1");
     expect(container.textContent).toContain("기기 관리");
 
     const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>("button"));
@@ -626,5 +719,9 @@ describe("AccountSettingsPage states and interactions", () => {
       expect(button.type).toBe("button");
       expect(button.tabIndex).toBeGreaterThanOrEqual(0);
     }
+
+    rerender({ cloudAuthEnabled: false, onOpenMachines: vi.fn() });
+    expect(container.textContent).toContain("클라우드 로그인");
+    expect(container.textContent).toContain("예정됨");
   });
 });

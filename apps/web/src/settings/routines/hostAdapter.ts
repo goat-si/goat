@@ -168,8 +168,6 @@ function parseRoutineEntry(raw: unknown): RoutineEntry | null {
   };
 }
 
-const CAPABILITY_PROBE_TIMEOUT_MS = 1_200;
-
 function isUnsupportedCommand(result: CommandResult): boolean {
   const code = String(result.error?.code ?? "");
   const reason = result.error?.reason ?? "";
@@ -177,68 +175,57 @@ function isUnsupportedCommand(result: CommandResult): boolean {
   return (
     code === "bad_frame" ||
     code === "unsupported" ||
+    code === "unsupported_command" ||
+    code === "not_available" ||
+    code === "unimplemented" ||
     reason === "unsupported" ||
     reason === "unsupported_command" ||
     reason === "not_available" ||
+    reason === "unimplemented" ||
     reason === "bad_frame" ||
     /not a valid [a-z0-9_]+ frame/i.test(message) ||
     /unsupported command/i.test(message) ||
-    /unknown command/i.test(message)
+    /unknown command/i.test(message) ||
+    /unknown variant/i.test(message)
   );
 }
 
 function isDisconnectedResult(result: CommandResult): boolean {
+  const code = String(result.error?.code ?? "");
   const reason = result.error?.reason ?? "";
-  return reason === "not_connected" || reason === "disconnected";
-}
-
-/**
- * Capability gate: scheduled-task WS commands are enabled only when the connected host
- * advertises `scheduledTasks: true` or `routines: true` in `host_status`. Hosts that only
- * expose `schedule.*` on the agent MCP surface degrade cleanly without receiving unsupported
- * WS frames.
- */
-function probeHostRoutinesSupport(client: HostClient): Promise<boolean> {
-  const maybeWatch = (
-    client as unknown as {
-      watchHostStatus?: (cb: (status: Record<string, unknown> | null) => void) => () => void;
-    }
-  ).watchHostStatus;
-  if (typeof maybeWatch !== "function") {
-    return Promise.resolve(true);
-  }
-  return new Promise<boolean>((resolve) => {
-    let settled = false;
-    let unsubscribe: (() => void) | null = null;
-    const finish = (supported: boolean) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      if (unsubscribe) {
-        const stop = unsubscribe;
-        unsubscribe = null;
-        stop();
-      }
-      resolve(supported);
-    };
-    const timer = setTimeout(() => finish(false), CAPABILITY_PROBE_TIMEOUT_MS);
-    try {
-      unsubscribe = maybeWatch.call(client, (status) => {
-        if (status === null) return;
-        finish(status.scheduledTasks === true || status.routines === true);
-      });
-      if (settled && unsubscribe) {
-        const stop = unsubscribe;
-        unsubscribe = null;
-        stop();
-      }
-    } catch {
-      finish(false);
-    }
-  });
+  return (
+    code === "not_connected" ||
+    code === "disconnected" ||
+    reason === "not_connected" ||
+    reason === "disconnected"
+  );
 }
 
 export type RoutinesHostAvailability = "disconnected" | "available" | "unavailable";
+
+/**
+ * Probes scheduled-task command availability directly via `list_scheduled_tasks`.
+ * Live hosts implement scheduled-task WS commands unconditionally without advertising a
+ * separate `host_status` capability bit, while older or restricted hosts reject the frame
+ * with an explicit unsupported/bad_frame error.
+ */
+async function probeHostRoutinesSupport(client: HostClient): Promise<RoutinesHostAvailability> {
+  if (client.getSnapshot().connection !== "open") {
+    return "disconnected";
+  }
+  try {
+    const result = await sendRoutineCommand(client, { type: "list_scheduled_tasks" });
+    if (!result.ok) {
+      if (isDisconnectedResult(result)) return "disconnected";
+      if (isUnsupportedCommand(result)) return "unavailable";
+      return "unavailable";
+    }
+    const valueRecord = asCommandPayload(result.value);
+    return valueRecord && Array.isArray(valueRecord.scheduledTasks) ? "available" : "unavailable";
+  } catch {
+    return client.getSnapshot().connection === "open" ? "unavailable" : "disconnected";
+  }
+}
 
 export async function probeRoutinesHostAvailability(
   client: HostClient | null,
@@ -246,8 +233,7 @@ export async function probeRoutinesHostAvailability(
   if (!client || client.getSnapshot().connection !== "open") {
     return "disconnected";
   }
-  const supported = await probeHostRoutinesSupport(client);
-  return supported ? "available" : "unavailable";
+  return probeHostRoutinesSupport(client);
 }
 
 function mutationErrorCode(
@@ -268,18 +254,14 @@ function sendRoutineCommand(
 
 /**
  * Host-backed RoutinesStorePort adapter.
- * Probes host_status capability before sending scheduled-task WS commands so hosts
- * that only expose schedule tools via MCP degrade cleanly to an explicit unavailable
- * state without dispatching unsupported WS frames or hanging.
+ * Dispatches scheduled-task WS commands directly when connected and maps disconnected,
+ * unsupported-command, and malformed-payload responses cleanly to explicit store states.
  */
 export function createHostRoutinesStore(client: HostClient | null): RoutinesStorePort {
   return {
     async listRoutines(): Promise<RoutinesListResult> {
       if (!client || client.getSnapshot().connection !== "open") {
         return { ok: false, kind: "disconnected" };
-      }
-      if (!(await probeHostRoutinesSupport(client))) {
-        return { ok: false, kind: "unavailable" };
       }
       const result = await sendRoutineCommand(client, { type: "list_scheduled_tasks" });
       if (!result.ok) {
@@ -317,13 +299,6 @@ export function createHostRoutinesStore(client: HostClient | null): RoutinesStor
       if (!client || client.getSnapshot().connection !== "open") {
         return { ok: false, message: "Not connected to the host.", code: "unavailable" };
       }
-      if (!(await probeHostRoutinesSupport(client))) {
-        return {
-          ok: false,
-          message: "Scheduled tasks are unavailable over WebSocket on this host.",
-          code: "unavailable",
-        };
-      }
       const result = await sendRoutineCommand(client, {
         type: "create_scheduled_task",
         title: input.title,
@@ -354,13 +329,6 @@ export function createHostRoutinesStore(client: HostClient | null): RoutinesStor
       if (!client || client.getSnapshot().connection !== "open") {
         return { ok: false, message: "Not connected to the host.", code: "unavailable" };
       }
-      if (!(await probeHostRoutinesSupport(client))) {
-        return {
-          ok: false,
-          message: "Scheduled tasks are unavailable over WebSocket on this host.",
-          code: "unavailable",
-        };
-      }
       const result = await sendRoutineCommand(client, {
         type: "update_scheduled_task",
         scheduledTaskId: id,
@@ -381,13 +349,6 @@ export function createHostRoutinesStore(client: HostClient | null): RoutinesStor
     async runRoutineNow(id: string): Promise<RoutinesMutationResult<RoutineEntry>> {
       if (!client || client.getSnapshot().connection !== "open") {
         return { ok: false, message: "Not connected to the host.", code: "unavailable" };
-      }
-      if (!(await probeHostRoutinesSupport(client))) {
-        return {
-          ok: false,
-          message: "Scheduled tasks are unavailable over WebSocket on this host.",
-          code: "unavailable",
-        };
       }
       const result = await sendRoutineCommand(client, {
         type: "run_scheduled_task",
@@ -419,13 +380,6 @@ export function createHostRoutinesStore(client: HostClient | null): RoutinesStor
     async deleteRoutine(id: string): Promise<RoutinesMutationResult> {
       if (!client || client.getSnapshot().connection !== "open") {
         return { ok: false, message: "Not connected to the host.", code: "unavailable" };
-      }
-      if (!(await probeHostRoutinesSupport(client))) {
-        return {
-          ok: false,
-          message: "Scheduled tasks are unavailable over WebSocket on this host.",
-          code: "unavailable",
-        };
       }
       const result = await sendRoutineCommand(client, {
         type: "delete_scheduled_task",
