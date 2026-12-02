@@ -1120,3 +1120,113 @@ it("falls back to thread snapshots when an older host rejects query_usage with p
   expect(summary.buckets[0]?.totals.uncachedInputTokens).toBe(1_500);
   expect(host.sent.some((frame) => frame.type === "subscribe_cards")).toBe(true);
 });
+
+it("honors omitProviders: true by skipping subscribe_providers on fallback summary and provider refresh", async () => {
+  const card = makeCard(
+    "thr_omit",
+    "codex",
+    "gpt-5.4",
+    { usedTokens: 500, totalProcessedTokens: 500, inputTokens: 300, outputTokens: 200 },
+    { cardSeq: 1 },
+  );
+  const host = makeHostDouble({
+    onSend(frame, { push }) {
+      if (frame.type === "subscribe_cards") {
+        push({ type: "card_changed", subId: frame.subId, card });
+        push({
+          type: "cards_caught_up",
+          subId: frame.subId,
+          cursor: { epoch: "epoch-1", cardSeq: 1 },
+        });
+      }
+    },
+  });
+
+  const summary = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const session = yield* makeGoat2RpcSession(makePrepared(), host.socket, {
+          recordIdentity: false,
+          subscribeProvidersOnConnect: false,
+        });
+        const usage = yield* (
+          session.client[WS_METHODS.serverGetUsageSummary] as (
+            input: Record<string, unknown>,
+          ) => Effect.Effect<UsageSummary, UsageReadError>
+        )({
+          ...DEFAULT_USAGE_INPUT,
+          omitProviders: true,
+        });
+        yield* session.client[WS_METHODS.serverRefreshProviders]({
+          omitProviders: true,
+        });
+        return usage;
+      }),
+    ),
+  );
+
+  expect(summary.buckets).toHaveLength(1);
+  expect(host.sent.some((frame) => frame.type === "subscribe_providers")).toBe(false);
+  expect(host.sent.some((frame) => frame.type === "refresh_providers")).toBe(true);
+});
+
+it("selects quarter90d and applies modelFilter on buildUsageSummaryFromLedgerSnapshot", () => {
+  const mkAgg = (tokens: number, events = 1) => ({
+    eventCount: events,
+    inputTokens: Math.floor(tokens * 0.7),
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    outputTokens: tokens - Math.floor(tokens * 0.7),
+    reasoningTokens: 0,
+    totalTokens: tokens,
+    cacheHitRate: 0,
+    estimatedCostUsd: tokens / 1_000,
+    effectiveCostUsd: tokens / 1_000,
+    pricedEventCount: events,
+    unpricedEventCount: 0,
+  });
+  const emptyAgg = mkAgg(0, 0);
+  const q90Bucket = {
+    window: "quarter90d" as const,
+    totals: mkAgg(5_000, 5),
+    byProvider: [{ provider: "claude" as const, aggregate: mkAgg(5_000, 5) }],
+    byModel: [
+      { provider: "claude" as const, model: "claude-opus-4-6", aggregate: mkAgg(3_000, 3) },
+      { provider: "claude" as const, model: "claude-sonnet-4-6", aggregate: mkAgg(2_000, 2) },
+    ],
+    byDay: [
+      { day: "2026-09-10", provider: "claude" as const, aggregate: mkAgg(2_000, 2) },
+      { day: "2026-12-01", provider: "claude" as const, aggregate: mkAgg(3_000, 3) },
+    ],
+    bySession: [],
+  };
+  const snapshot: UsageLedgerSnapshot = {
+    generatedAt: "2026-12-01T12:00:00.000Z",
+    today: { window: "today", totals: emptyAgg, byProvider: [], byModel: [], byDay: [], bySession: [] },
+    week7d: { window: "week7d", totals: emptyAgg, byProvider: [], byModel: [], byDay: [], bySession: [] },
+    month30d: { window: "month30d", totals: emptyAgg, byProvider: [], byModel: [], byDay: [], bySession: [] },
+    quarter90d: q90Bucket,
+    all: { ...q90Bucket, window: "all" },
+  };
+  const now = Date.parse("2026-12-01T12:00:00.000Z");
+
+  const filtered = buildUsageSummaryFromLedgerSnapshot({
+    snapshot,
+    hostId: "machine",
+    now,
+    timeZone: "UTC",
+    sinceDay: "2026-09-03",
+    untilDay: "2026-12-01",
+    resolution: "day",
+    modelFilter: {
+      include: [{ provider: "claude", model: "claude-opus-4-6" }],
+    },
+  });
+
+  expect(filtered.buckets).toHaveLength(1);
+  expect(filtered.buckets[0]?.model).toBe("claude-opus-4-6");
+  expect(filtered.buckets[0]?.totals.uncachedInputTokens).toBe(2_100);
+  expect(filtered.modelFilter).toEqual({
+    include: [{ provider: "claude", model: "claude-opus-4-6" }],
+  });
+});

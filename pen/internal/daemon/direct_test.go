@@ -25,6 +25,7 @@ import (
 	"github.com/goat-si/goat/apps/pen/internal/mesh"
 	"github.com/goat-si/goat/apps/pen/internal/relay"
 	"github.com/goat-si/goat/apps/pen/internal/relaytest"
+	"github.com/goat-si/goat/apps/pen/internal/state"
 	"github.com/goat-si/goat/apps/pen/internal/stream"
 	"github.com/goat-si/goat/apps/pen/internal/wire"
 )
@@ -936,5 +937,158 @@ func TestAddrsSavedByAnotherKeyDoNotCount(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatalf("this key never published %s; another key's saved list held it back", listen)
 		}
+	}
+}
+
+func TestZeroRelayDaemonStartsCleanlyAndCommunicatesDirectly(t *testing.T) {
+	dialLoopback.Store(true)
+	t.Cleanup(func() { dialLoopback.Store(false) })
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	stA := shortDir(t)
+	idA := identity(t, stA, "", "a")
+	storeA, err := mesh.FoundWithOwner(stA, idA, "a", "Alice", 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	stB := shortDir(t)
+	idB := identity(t, stB, "", "b")
+	nonce := make([]byte, 16)
+	nonce[0] = 7
+	cardB, err := mesh.MakeCard(idB, storeA.MeshID, idA.NodeID(), ident.B64.EncodeToString(nonce), "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := storeA.Append(idA, mesh.TypeAdmit, 1001, mesh.Fields{Card: cardB}); err != nil {
+		t.Fatal(err)
+	}
+	storeB, err := mesh.FromJoin(stB, storeA.MeshID, storeA.Records())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := storeB.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	startDirectOnly := func(st *state.Store) *Daemon {
+		ready := make(chan struct{})
+		d, err := New(Options{
+			Store:          st,
+			Logf:           t.Logf,
+			HostKeyGlob:    "none",
+			KnownHosts:     "none",
+			SSHUser:        "none",
+			DirectListen:   "127.0.0.1:0",
+			DirectAddrs:    []string{"127.0.0.1"},
+			InterfaceAddrs: noInterfaces,
+			Ready:          func() { close(ready) },
+		})
+		if err != nil {
+			t.Fatalf("New zero-relay daemon: %v", err)
+		}
+		done := make(chan error, 1)
+		go func() { done <- d.Run(ctx) }()
+		<-ready
+		t.Cleanup(func() {
+			d.Stop()
+			if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
+				t.Errorf("daemon stop: %v", err)
+			}
+		})
+		return d
+	}
+
+	dA := startDirectOnly(stA)
+	dB := startDirectOnly(stB)
+
+	var st Status
+	if err := Call(stA, Request{Op: "status"}, &st); err != nil {
+		t.Fatalf("status on zero-relay daemon: %v", err)
+	}
+	if st.Relay != "" || len(st.Relays) != 0 {
+		t.Fatalf("zero-relay status relays = %q / %+v, want empty", st.Relay, st.Relays)
+	}
+	var ls LsReply
+	if err := Call(stA, Request{Op: "ls"}, &ls); err != nil {
+		t.Fatalf("ls on zero-relay daemon: %v", err)
+	}
+	if ls.Relay != "" || !ls.Locked {
+		t.Fatalf("zero-relay ls: relay=%q locked=%v, want empty and true", ls.Relay, ls.Locked)
+	}
+
+	// Invite without any relay returns a clean error instead of panicking.
+	var inv InviteReply
+	if err := Call(stA, Request{Op: "invite"}, &inv); err == nil {
+		t.Fatal("invite with zero relays succeeded, want clean error")
+	}
+
+	// Wait for dA to publish its direct address, merge into dB, then verify direct TCP stream with nil relays.
+	var addrA string
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if m, ok := dA.view().MemberByNodeID(idA.NodeID()); ok && len(m.Addrs) > 0 {
+			addrA = m.Addrs[0]
+			break
+		}
+	}
+	if addrA == "" {
+		t.Fatal("zero-relay daemon never published its direct address")
+	}
+	if _, err := dB.mesh().Merge(dA.mesh().Records()); err != nil {
+		t.Fatal(err)
+	}
+	dB.viewChanged()
+	memberA, ok := dB.view().MemberByNodeID(idA.NodeID())
+	if !ok {
+		t.Fatal("member a not found in b's view")
+	}
+	sec, used, err := OpenTCPVia(ctx, nil, idB, memberA, echoServer(t))
+	if err != nil {
+		t.Fatalf("OpenTCPVia with zero relays failed: %v", err)
+	}
+	defer sec.Close(wire.CodeNormal)
+	if used != relay.DirectLabel {
+		t.Fatalf("zero-relay direct stream used %q, want %q", used, relay.DirectLabel)
+	}
+	payload := []byte("hello zero-relay tailscale mode")
+	var got bytes.Buffer
+	if err := stream.Splice(ctx, sec, bytes.NewReader(payload), &got, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got.Bytes(), payload) {
+		t.Fatalf("echoed %q, want %q", got.Bytes(), payload)
+	}
+}
+
+func TestReconnectKeepsUplinksWhenConfigMissingAndClearsOnExplicitEmptyConfig(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+
+	a := founder(t, ctx, rs, "a", nil)
+	if err := os.Remove(a.st.Path("config.json")); err != nil {
+		t.Fatal(err)
+	}
+
+	// Missing config.json must not wipe the running daemon's relays on reconnect.
+	var st Status
+	if err := Call(a.st, Request{Op: "reconnect"}, &st); err != nil {
+		t.Fatalf("reconnect with missing config.json: %v", err)
+	}
+	if st.Relay != rs.URL || len(st.Relays) != 1 || st.Relays[0].URL != rs.URL {
+		t.Fatalf("reconnect with missing config.json dropped relays: %+v", st)
+	}
+
+	// Explicit config.json with an empty relay list clears uplinks cleanly.
+	if err := a.st.SaveConfig(state.Config{Name: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := Call(a.st, Request{Op: "reconnect"}, &st); err != nil {
+		t.Fatalf("reconnect with explicit empty relays: %v", err)
+	}
+	if st.Relay != "" || len(st.Relays) != 0 {
+		t.Fatalf("reconnect with explicit empty relays kept uplinks: %+v", st)
 	}
 }

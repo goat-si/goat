@@ -66,6 +66,14 @@ const mocks = vi.hoisted(() => ({
     connected: boolean;
     supported: boolean;
   }>,
+  hostMemoryMounts: [] as Array<{
+    environmentId: string;
+    machineLabel: string;
+    connected: boolean;
+    supported?: boolean;
+    searchQuery: string;
+  }>,
+  phoneCapabilitiesById: new Map<string, ReadonlyArray<string>>(),
 }));
 
 vi.mock("react-native", () => ({
@@ -159,6 +167,14 @@ vi.mock("../../state/environments", () => ({
     presentationById: mocks.presentationById,
   }),
 }));
+vi.mock("../../state/goat2PhoneCapabilities", () => ({
+  GOAT2_PHONE_CAPABILITY_HOST_MEMORY: "host_memory",
+  hasGoat2PhoneCapability: (caps: ReadonlyArray<string>, cap: string) => caps.includes(cap),
+  useGoat2PhoneCapabilities: (envId: string | null) => ({
+    loaded: true,
+    capabilities: envId ? (mocks.phoneCapabilitiesById.get(envId) ?? []) : [],
+  }),
+}));
 vi.mock("@effect/atom-react", () => ({
   useAtomValue: (atom: symbol) => {
     if (atom === mocks.threadShellsAtom) return mocks.threads;
@@ -190,6 +206,17 @@ vi.mock("../goat-bot/MobileBotMemory", () => ({
   }) => {
     mocks.botMemoryMounts.push(props);
     return <div data-testid="mobile-bot-memory">{String(props.environmentId)}</div>;
+  },
+}));
+vi.mock("../library/HostMemoryBrowser", () => ({
+  HostMemoryBrowser: (props: {
+    environmentId: string;
+    machineLabel: string;
+    connected: boolean;
+    searchQuery: string;
+  }) => {
+    mocks.hostMemoryMounts.push(props);
+    return <div data-testid="host-memory-browser">{String(props.environmentId)}</div>;
   },
 }));
 vi.mock("../goat-bot/useMobileBotRoster", () => ({
@@ -247,9 +274,11 @@ describe("LibraryTabScreen live production data", () => {
     mocks.threads = [];
     mocks.botLibraryMounts = [];
     mocks.botMemoryMounts = [];
+    mocks.hostMemoryMounts = [];
+    mocks.phoneCapabilitiesById.clear();
   });
 
-  it("renders real projects with thread counts, filters via inline search, and opens ThreadFiles or draft Thread", () => {
+  it("renders real projects with thread counts, filters via inline search, and opens ProjectFiles for all projects including 0-thread projects", () => {
     mocks.workspace.environments = [
       { environmentId: "env-mac", environmentLabel: "Mac Studio", connectionState: "connected" },
       { environmentId: "env-linux", environmentLabel: "Linux Box", connectionState: "connected" },
@@ -318,17 +347,19 @@ describe("LibraryTabScreen live production data", () => {
     expect(text).not.toContain("episodic");
     expect(host.querySelector('[data-testid="mobile-bot-library"]')).toBeNull();
 
-    // Clicking project with existing thread navigates to ThreadFiles
+    // Clicking project with existing threads navigates to ProjectFiles (project-scoped)
     const goatRow = host.querySelector('button[aria-label="Browse goat2"]') as HTMLButtonElement;
     act(() => {
       goatRow.click();
     });
-    expect(mocks.navigate).toHaveBeenCalledWith("ThreadFiles", {
+    expect(mocks.navigate).toHaveBeenCalledWith("ProjectFiles", {
       environmentId: "env-mac",
-      threadId: "t-1",
+      projectId: "proj-goat",
+      cwd: "/Users/jun/Developer/goat2",
+      projectName: "goat2",
     });
 
-    // Clicking project with 0 threads opens a Thread draft (NOT SettingsEnvironments!)
+    // Clicking project with 0 threads ALSO opens ProjectFiles (NEVER redirects to a Thread draft!)
     mocks.navigate.mockReset();
     const handbookRow = host.querySelector(
       'button[aria-label="Browse handbook"]',
@@ -337,14 +368,13 @@ describe("LibraryTabScreen live production data", () => {
       handbookRow.click();
     });
     expect(mocks.openSettings).not.toHaveBeenCalled();
-    expect(mocks.navigate).toHaveBeenCalledWith("Thread", {
-      draft: {
-        requestId: "draft-req-1",
-        environmentId: "env-mac",
-        projectId: "proj-notes",
-        title: "handbook",
-      },
+    expect(mocks.navigate).toHaveBeenCalledWith("ProjectFiles", {
+      environmentId: "env-mac",
+      projectId: "proj-notes",
+      cwd: "/Users/jun/Documents/handbook",
+      projectName: "handbook",
     });
+    expect(mocks.navigate).not.toHaveBeenCalledWith("Thread", expect.anything());
 
     // Top-right button toggles inline filter search (does NOT open SettingsEnvironments)
     const filterButton = host.querySelector(
@@ -391,44 +421,86 @@ describe("LibraryTabScreen live production data", () => {
     unmount();
   });
 
-  it("shows calm memory fallback without coming-soon stub and switches machines via FleetSwitcherSheet", () => {
+  it("shows honest unavailable card with Browse files when host does not advertise host_memory", () => {
+    mocks.workspace.environments = [
+      { environmentId: "env-restricted", environmentLabel: "Mac Studio", connectionState: "connected" },
+    ];
+    mocks.presentationById.set("env-restricted", {
+      serverConfig: { environment: { capabilities: { goatBotNotes: false } } },
+    });
+    mocks.phoneCapabilitiesById.set("env-restricted", []);
+    mocks.projects = [
+      {
+        environmentId: "env-restricted",
+        id: "proj-goat",
+        title: "goat2",
+        workspaceRoot: "/Users/jun/Developer/goat2",
+      },
+    ];
+
+    const { host, unmount } = renderLibrary();
+
+    expect(host.querySelector('[data-testid="host-memory-browser"]')).toBeNull();
+    expect(host.querySelector('[data-testid="host-memory-unavailable"]')).not.toBeNull();
+    expect(host.textContent).toContain("Memory is managed on Mac Studio");
+    expect(host.textContent).toContain(
+      "Remote memory browsing is not enabled on this host. Switch to Files to inspect workspace folders.",
+    );
+
+    const browseFilesBtn = host.querySelector(
+      'button[aria-label="Browse files"]',
+    ) as HTMLButtonElement | null;
+    expect(browseFilesBtn).not.toBeNull();
+    act(() => {
+      browseFilesBtn?.click();
+    });
+    expect(host.textContent).toContain("goat2");
+    expect(host.textContent).toContain("/Users/jun/Developer/goat2");
+
+    unmount();
+  });
+
+  it("mounts HostMemoryBrowser when host advertises host_memory and switches machines via FleetSwitcherSheet", () => {
     mocks.workspace.environments = [
       { environmentId: "env-goat2", environmentLabel: "Mac Studio", connectionState: "connected" },
-      { environmentId: "env-v1", environmentLabel: "Legacy Host", connectionState: "connected" },
+      { environmentId: "env-notes", environmentLabel: "Secondary Host", connectionState: "connected" },
     ];
     mocks.presentationById.set("env-goat2", {
       serverConfig: { environment: { capabilities: { goatBotNotes: false } } },
     });
-    mocks.presentationById.set("env-v1", {
+    mocks.presentationById.set("env-notes", {
       serverConfig: { environment: { capabilities: { goatBotNotes: true } } },
     });
+    mocks.phoneCapabilitiesById.set("env-goat2", ["host_memory"]);
+    mocks.phoneCapabilitiesById.set("env-notes", ["host_memory"]);
 
     const { host, unmount } = renderLibrary();
 
     const text = host.textContent ?? "";
+    expect(host.querySelector('[data-testid="host-memory-browser"]')?.textContent).toBe("env-goat2");
     expect(host.querySelector('[data-testid="mobile-bot-memory"]')).toBeNull();
     expect(text).toContain("~/.goat2/memory");
     expect(text.toLowerCase()).not.toContain("coming soon");
-    expect(text).not.toContain("episodic");
-    expect(text).not.toContain("USER.md");
+    expect(text).not.toContain("Remote memory browsing is not enabled");
 
-    // Switch machine to env-v1 via Machine Pill -> Fleet Switcher Sheet -> MobileBotMemory mounts with env-v1
+    // Switch machine to env-notes via Machine Pill -> Fleet Switcher Sheet -> mounts both host memory & MobileBotMemory
     const machinePill = host.querySelector(
       '[data-testid="library-machine-pill"]',
     ) as HTMLButtonElement;
     act(() => {
       machinePill.click();
     });
-    const legacyOption = host.querySelector(
-      '[data-testid="fleet-machine-env-v1"]',
+    const secondaryOption = host.querySelector(
+      '[data-testid="fleet-machine-env-notes"]',
     ) as HTMLButtonElement;
-    expect(legacyOption).not.toBeNull();
+    expect(secondaryOption).not.toBeNull();
     act(() => {
-      legacyOption.click();
+      secondaryOption.click();
     });
-    expect(host.querySelector('[data-testid="mobile-bot-memory"]')?.textContent).toBe("env-v1");
+    expect(host.querySelector('[data-testid="host-memory-browser"]')?.textContent).toBe("env-notes");
+    expect(host.querySelector('[data-testid="mobile-bot-memory"]')?.textContent).toBe("env-notes");
     expect(mocks.botMemoryMounts.at(-1)).toMatchObject({
-      environmentId: "env-v1",
+      environmentId: "env-notes",
       connected: true,
       supported: true,
     });

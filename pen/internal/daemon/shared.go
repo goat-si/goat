@@ -160,11 +160,14 @@ func (d *Daemon) downloadRelay() string {
 	return DownloadRelayOf(cfg)
 }
 
-// setRelays saves a new relay list and reconnects the uplinks (op "relays").
+// setRelays saves a new relay list and reconnects the uplinks (op "relays"). An empty list
+// switches the node to direct / Tailscale-only mode without relay uplinks.
 func (d *Daemon) setRelays(list []string) (Status, error) {
 	list = CleanRelays(list)
-	if err := ValidRelays(list); err != nil {
-		return Status{}, err
+	if len(list) > 0 {
+		if err := ValidRelays(list); err != nil {
+			return Status{}, err
+		}
 	}
 	d.cfgMu.Lock()
 	changed := !slices.Equal(d.cfg.RelayList(), list)
@@ -185,12 +188,14 @@ type ConfigError struct{ Reason string }
 
 func (e *ConfigError) Error() string { return e.Reason }
 
-// CheckConfig is the daemon's start check of config.json.
+// CheckConfig is the daemon's start check of config.json. An empty relay list is allowed for
+// direct / Tailscale-only operation; any configured relay URLs are validated by ValidRelays.
 func CheckConfig(cfg state.Config) error {
-	if cfg.Relay == "" {
-		return &ConfigError{"no relay configured; run goat2-pen up --relay URL"}
+	relays := cfg.RelayList()
+	if len(relays) == 0 {
+		return nil
 	}
-	if err := ValidRelays(cfg.RelayList()); err != nil {
+	if err := ValidRelays(relays); err != nil {
 		return &ConfigError{fmt.Sprintf("the relays in config.json cannot be used (%v); replace them with goat2-pen up --relay <https URL> (repeat --relay for more; goat2-pen relay ls lists them)", err)}
 	}
 	return nil

@@ -21,9 +21,12 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/goat-si/goat/apps/pen/internal/daemon"
 	"github.com/goat-si/goat/apps/pen/internal/ident"
+	"github.com/goat-si/goat/apps/pen/internal/mesh"
 	"github.com/goat-si/goat/apps/pen/internal/relay"
 	"github.com/goat-si/goat/apps/pen/internal/relayserver"
+	"github.com/goat-si/goat/apps/pen/internal/relaytest"
 	"github.com/goat-si/goat/apps/pen/internal/state"
 	"github.com/goat-si/goat/apps/pen/internal/wire"
 )
@@ -219,7 +222,7 @@ func TestRelayEditChecksLockedConfig(t *testing.T) {
 	}{
 		{"already added", "add", "https://b.example", "already a relay", []string{"https://a.example"}, []string{"https://a.example", "https://b.example"}, []string{"https://a.example", "https://b.example"}, 0},
 		{"already removed", "rm", "https://b.example", "not one of this node's relays", []string{"https://a.example", "https://b.example"}, []string{"https://a.example"}, []string{"https://a.example"}, 1},
-		{"last relay", "rm", "https://b.example", "needs at least one relay", []string{"https://a.example", "https://b.example"}, []string{"https://b.example"}, []string{"https://b.example"}, 1},
+		{"last relay", "rm", "https://b.example", "direct / Tailscale mode", []string{"https://a.example", "https://b.example"}, []string{"https://b.example"}, nil, 0},
 		{"invalid duplicate origin", "add", "wss://B.example:443", "", []string{"https://a.example"}, []string{"https://a.example", "https://b.example"}, []string{"https://a.example", "https://b.example"}, 1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -258,13 +261,12 @@ func TestRelayEditChecksLockedConfig(t *testing.T) {
 	}
 }
 
-// An offline edit that changes nothing (already a relay, not a relay, the last one, invalid) leaves
+// An offline edit that changes nothing (already a relay, not a relay, invalid) leaves
 // config.json exactly as it was, including fields this binary does not know.
 func TestARefusedOfflineRelayEditLeavesTheConfigUntouched(t *testing.T) {
 	for _, args := range [][]string{
 		{"add", "https://a.example"},
 		{"rm", "https://x.example"},
-		{"rm", "https://a.example"},
 		{"add", "wss://A.example:443"},
 	} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
@@ -291,7 +293,7 @@ func TestARefusedOfflineRelayEditLeavesTheConfigUntouched(t *testing.T) {
 	}
 }
 
-func TestRelayAddRmEditTheConfigAndKeepAtLeastOne(t *testing.T) {
+func TestRelayAddRmEditTheConfigAndAllowZeroRelay(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("GOAT2_PEN_HOME", dir)
 	st, _ := state.OpenDir(dir)
@@ -311,12 +313,95 @@ func TestRelayAddRmEditTheConfigAndKeepAtLeastOne(t *testing.T) {
 	if code := RunRelay([]string{"rm", "https://a.example"}, &out, &errOut); code != 0 {
 		t.Fatalf("rm: %d %s", code, errOut.String())
 	}
-	if code := RunRelay([]string{"rm", "https://b.example"}, &out, &errOut); code == 0 {
-		t.Fatal("removed the last relay")
+	out.Reset()
+	errOut.Reset()
+	if code := RunRelay([]string{"rm", "https://b.example"}, &out, &errOut); code != 0 {
+		t.Fatalf("rm last relay: %d %s", code, errOut.String())
+	}
+	if !strings.Contains(out.String(), "direct / Tailscale mode") {
+		t.Fatalf("rm last relay stdout = %q, want direct / Tailscale mode note", out.String())
 	}
 	got, _ := st.LoadConfig()
-	if strings.Join(got.RelayList(), ",") != "https://b.example" || got.Relay != "https://b.example" {
-		t.Fatalf("config %+v", got)
+	if len(got.RelayList()) != 0 || got.Relay != "" {
+		t.Fatalf("config after removing last relay: %+v, want empty relays", got)
+	}
+}
+
+func TestRelayRmLastRelaySwitchesRunningDaemonToZeroRelayMode(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+
+	dir, err := os.MkdirTemp(tmpRoot(), "penrelayrm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	t.Setenv("GOAT2_PEN_HOME", dir)
+
+	st, err := state.OpenDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, _, err := st.EnsureIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := state.Config{Name: "a"}
+	cfg.SetRelays([]string{rs.URL})
+	if err := st.SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mesh.FoundWithOwner(st, id, "a", "Owner", time.Now().UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+
+	ready := make(chan struct{})
+	d, err := daemon.New(daemon.Options{
+		Store:       st,
+		Logf:        t.Logf,
+		HostKeyGlob: "none",
+		KnownHosts:  "none",
+		SSHUser:     "none",
+		Ready:       func() { close(ready) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- d.Run(ctx) }()
+	select {
+	case <-ready:
+	case err := <-done:
+		t.Fatalf("daemon exited before ready: %v", err)
+	}
+	t.Cleanup(func() {
+		d.Stop()
+		<-done
+	})
+
+	if err := rs.WaitOnline(ctx, d.NodeID()); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errOut bytes.Buffer
+	if code := RunRelay([]string{"rm", rs.URL}, &out, &errOut); code != 0 {
+		t.Fatalf("relay rm last relay on running daemon: %d %s", code, errOut.String())
+	}
+	var status daemon.Status
+	if err := daemon.Call(st, daemon.Request{Op: "status"}, &status); err != nil {
+		t.Fatal(err)
+	}
+	if status.Relay != "" || len(status.Relays) != 0 {
+		t.Fatalf("running daemon status after rm last relay: %+v, want empty relays", status)
+	}
+	saved, err := st.LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(saved.RelayList()) != 0 || saved.Relay != "" {
+		t.Fatalf("saved config after rm last relay: %+v, want empty relays", saved)
 	}
 }
 

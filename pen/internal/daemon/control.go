@@ -325,16 +325,22 @@ func (d *Daemon) do(ctx context.Context, req Request) (any, error) {
 		}
 		return d.status(), nil
 	case "reconnect":
-		cfg, err := d.st.LoadConfig()
+		cfg, found, err := d.st.LoadConfigFound()
 		if err != nil {
 			return nil, err
 		}
-		d.cfgMu.Lock()
-		changed := len(cfg.RelayList()) > 0 && !slices.Equal(cfg.RelayList(), d.cfg.RelayList())
-		if changed {
-			d.cfg.SetRelays(cfg.RelayList())
+		var changed bool
+		if found {
+			if err := CheckConfig(cfg); err != nil {
+				return nil, err
+			}
+			d.cfgMu.Lock()
+			changed = !slices.Equal(cfg.RelayList(), d.cfg.RelayList())
+			if changed {
+				d.cfg.SetRelays(cfg.RelayList())
+			}
+			d.cfgMu.Unlock()
 		}
-		d.cfgMu.Unlock()
 		if changed || d.anyReplaced() {
 			d.startUplinks()
 		}
@@ -526,6 +532,16 @@ type InviteReply struct {
 	MintID string `json:"mintId,omitempty"`
 }
 
+var errNoRelaysForInvite = errors.New("no relay configured; invite tokens require at least one relay")
+
+func (d *Daemon) requireRelaysForInvite() ([]string, error) {
+	relays := d.relays()
+	if len(relays) == 0 {
+		return nil, errNoRelaysForInvite
+	}
+	return relays, nil
+}
+
 func (d *Daemon) createInvite(ttlMs int64) (InviteReply, string, error) {
 	return d.createInviteNotify(d.inviteBook(), ttlMs, nil)
 }
@@ -533,6 +549,10 @@ func (d *Daemon) createInvite(ttlMs int64) (InviteReply, string, error) {
 func (d *Daemon) createInviteNotify(book *mesh.Invites, ttlMs int64, sig *mesh.Signals) (InviteReply, string, error) {
 	if d.isAccountDeleting() {
 		return InviteReply{}, "", errors.New("account deletion is in progress")
+	}
+	relays, err := d.requireRelaysForInvite()
+	if err != nil {
+		return InviteReply{}, "", err
 	}
 	ttl := time.Duration(ttlMs) * time.Millisecond
 	if ttl <= 0 {
@@ -542,14 +562,21 @@ func (d *Daemon) createInviteNotify(book *mesh.Invites, ttlMs int64, sig *mesh.S
 	if err != nil {
 		return InviteReply{}, "", err
 	}
-	return d.inviteReply(inv), inv.ID, nil
+	r, err := d.inviteReply(inv, relays)
+	if err != nil {
+		return InviteReply{}, "", err
+	}
+	return r, inv.ID, nil
 }
 
-func (d *Daemon) inviteReply(inv mesh.Invite) InviteReply {
-	tok := mesh.Token{SignPub: d.id.SignPub, NoisePub: d.id.NoisePub, Secret: inv.Secret, Relays: d.relays()}
+func (d *Daemon) inviteReply(inv mesh.Invite, relays []string) (InviteReply, error) {
+	if len(relays) == 0 {
+		return InviteReply{}, errNoRelaysForInvite
+	}
+	tok := mesh.Token{SignPub: d.id.SignPub, NoisePub: d.id.NoisePub, Secret: inv.Secret, Relays: relays}
 	s := tok.String()
-	return InviteReply{Token: s, Relay: tok.Relays[0], ExpiresAt: inv.ExpiresAt, Command: InstallCommand(d.downloadRelay(), s),
-		WindowsCommand: InstallCommandWindows(d.downloadRelay(), s)}
+	return InviteReply{Token: s, Relay: relays[0], ExpiresAt: inv.ExpiresAt, Command: InstallCommand(d.downloadRelay(), s),
+		WindowsCommand: InstallCommandWindows(d.downloadRelay(), s)}, nil
 }
 
 func (d *Daemon) controlInvite(ctx context.Context, c net.Conn, req Request, reply func(any), fail func(error)) {

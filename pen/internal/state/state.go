@@ -385,10 +385,16 @@ func (c *Config) SetRelays(relays []string) {
 	}
 }
 
+// LoadConfigFound reads config.json and reports whether the file existed.
+func (s *Store) LoadConfigFound() (Config, bool, error) {
+	var c Config
+	found, err := s.ReadJSON("config.json", &c)
+	return c, found, err
+}
+
 // LoadConfig reads config.json (zero value when absent).
 func (s *Store) LoadConfig() (Config, error) {
-	var c Config
-	_, err := s.ReadJSON("config.json", &c)
+	c, _, err := s.LoadConfigFound()
 	return c, err
 }
 

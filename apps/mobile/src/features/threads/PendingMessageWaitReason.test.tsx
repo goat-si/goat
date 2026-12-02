@@ -1,13 +1,15 @@
 // @vitest-environment jsdom
-import { MessageId } from "@goat/contracts";
+import { CommandId, EnvironmentId, MessageId, ThreadId } from "@goat/contracts";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";
+import type { QueuedThreadMessage } from "../../state/thread-outbox-model";
 
 const harness = vi.hoisted(() => ({
   uncertain: true,
   checking: false,
   reason: undefined as string | undefined,
+  conflict: null as QueuedThreadMessage | null,
   onCheck: vi.fn(async (_id: MessageId) => "still-uncertain" as const),
   onResend: vi.fn((_id: MessageId) => {}),
   onDiscard: vi.fn(async (_id: MessageId) => true),
@@ -50,6 +52,14 @@ vi.mock("../../components/ui/Button", () => ({
     <button onClick={props.onPress}>{props.label}</button>
   ),
 }));
+vi.mock("../../state/threadOutboxConflicts", () => ({
+  useQueuedMessageConflict: () => harness.conflict,
+}));
+vi.mock("./ThreadOutboxConflictBanner", () => ({
+  ThreadOutboxConflictBanner: (props: { readonly message: QueuedThreadMessage }) => (
+    <div data-testid="outbox-conflict-banner">{props.message.conflict?.reason ?? "conflict"}</div>
+  ),
+}));
 vi.mock("../../state/threadOutboxWaitReasons", () => ({
   useQueuedMessageWaitReason: () => harness.reason,
 }));
@@ -74,6 +84,7 @@ describe("PendingMessageWaitReason", () => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     harness.uncertain = true;
     harness.checking = false;
+    harness.conflict = null;
     harness.onCheck.mockClear();
     harness.onResend.mockClear();
     harness.onDiscard.mockClear();
@@ -111,6 +122,40 @@ describe("PendingMessageWaitReason", () => {
       );
       expect(harness.onDiscard).toHaveBeenCalledWith(MSG_ID);
     } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it("renders the conflict banner with priority over the uncertain pill when a conflict exists", async () => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    harness.uncertain = true;
+    harness.checking = false;
+    harness.conflict = {
+      environmentId: EnvironmentId.make("env-1"),
+      threadId: ThreadId.make("thr-1"),
+      messageId: MSG_ID,
+      commandId: CommandId.make("cmd-1"),
+      text: "hello",
+      attachments: [],
+      createdAt: "2026-12-01T12:00:00.000Z",
+      outboxState: "conflict",
+      conflict: {
+        reason: "Idempotency conflict on host.",
+        detectedAt: "2026-12-01T12:00:05.000Z",
+        code: "idempotency_conflict",
+      },
+    };
+
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(<PendingMessageWaitReason messageId={MSG_ID} />));
+      expect(container.querySelector('[data-testid="outbox-conflict-banner"]')?.textContent).toBe(
+        "Idempotency conflict on host.",
+      );
+      expect(container.textContent).not.toContain("Delivery uncertain");
+    } finally {
+      harness.conflict = null;
       await act(async () => root.unmount());
     }
   });

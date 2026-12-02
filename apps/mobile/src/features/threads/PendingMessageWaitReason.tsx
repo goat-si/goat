@@ -5,6 +5,7 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { useSafeGT } from "../../i18n/safeGT";
+import { useQueuedMessageConflict } from "../../state/threadOutboxConflicts";
 import { useQueuedMessageWaitReason } from "../../state/threadOutboxWaitReasons";
 import {
   retryQueuedMessage,
@@ -17,6 +18,7 @@ import {
   useQueuedMessageDeliveryChecking,
   useQueuedMessageDeliveryUncertain,
 } from "../../state/threadOutboxUncertain";
+import { ThreadOutboxConflictBanner } from "./ThreadOutboxConflictBanner";
 
 function PillAction(props: {
   readonly label: string;
@@ -46,14 +48,20 @@ function PillAction(props: {
 }
 
 /**
- * The server's reason a pending message is still waiting, or an inline muted pill
- * when delivery outcome is uncertain (`Goat2ResultUnknownError`) offering Check / Resend / Discard.
+ * The server's reason a pending message is still waiting, an inline muted pill
+ * when delivery outcome is uncertain (`Goat2ResultUnknownError`) offering Check / Resend / Discard,
+ * or a conflict resolution banner when the outbox item entered `conflict` state.
  */
 export function PendingMessageWaitReason(props: { readonly messageId: MessageId }) {
   const gt = useSafeGT();
+  const conflictMessage = useQueuedMessageConflict(props.messageId);
   const uncertain = useQueuedMessageDeliveryUncertain(props.messageId);
   const checking = useQueuedMessageDeliveryChecking(props.messageId);
   const reason = useQueuedMessageWaitReason(props.messageId);
+
+  if (conflictMessage !== null) {
+    return <ThreadOutboxConflictBanner message={conflictMessage} />;
+  }
 
   if (uncertain) {
     return (

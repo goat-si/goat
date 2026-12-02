@@ -911,6 +911,14 @@ const RootStackConfig = createWorkspaceStackNavigator({
         sheetGrabberVisible: Platform.OS !== "android",
       },
     }),
+    ProjectFiles: createNativeStackScreen({
+      screen: ThreadFilesTreeScreen,
+      linking: "projects/:environmentId/:projectId/files",
+      options: {
+        ...GLASS_HEADER_OPTIONS,
+        title: "Files",
+      },
+    }),
     ThreadFiles: createNativeStackScreen({
       screen: ThreadFilesTreeScreen,
       linking: `${THREAD_LINKING_PREFIX}/files`,

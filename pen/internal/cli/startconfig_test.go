@@ -48,3 +48,39 @@ func TestAStartKeepsARelayChangeMadeWhileItRan(t *testing.T) {
 		t.Fatalf("config after the start: name %q relays %v, want b and both relays", got.Name, got.RelayList())
 	}
 }
+
+func TestStartConfigAllowsZeroRelayAndRejectsInvalidRelays(t *testing.T) {
+	st, err := state.OpenDir(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := startConfig(st, nil, "direct-node")
+	if err != nil {
+		t.Fatalf("startConfig with zero relays failed: %v", err)
+	}
+	if cfg.Name != "direct-node" || cfg.Relay != "" || len(cfg.RelayList()) != 0 {
+		t.Fatalf("zero-relay config = %+v, want name direct-node and no relays", cfg)
+	}
+	loaded, err := st.LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Name != "direct-node" || loaded.Relay != "" || len(loaded.RelayList()) != 0 {
+		t.Fatalf("loaded zero-relay config = %+v, want name direct-node and no relays", loaded)
+	}
+
+	if _, err := startConfig(st, []string{"http://relay.example"}, "direct-node"); err == nil {
+		t.Fatal("startConfig accepted insecure non-loopback relay")
+	}
+	if _, err := startConfig(st, []string{"ftp://relay.example"}, "direct-node"); err == nil {
+		t.Fatal("startConfig accepted ftp relay")
+	}
+
+	cfg, err = startConfig(st, []string{"https://relay.example/"}, "direct-node")
+	if err != nil {
+		t.Fatalf("startConfig with valid relay failed: %v", err)
+	}
+	if !slices.Equal(cfg.RelayList(), []string{"https://relay.example"}) {
+		t.Fatalf("configured relays = %v, want [https://relay.example]", cfg.RelayList())
+	}
+}

@@ -265,4 +265,151 @@ describe("phone wire", () => {
       clearTimeoutSpy.mockRestore();
     }
   });
+  it("dispatches usage, memory_status, and storage_cleanup_report subscription frames", async () => {
+    const emptyAggregate = {
+      eventCount: 0,
+      inputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      outputTokens: 0,
+      reasoningTokens: 0,
+      totalTokens: 0,
+      cacheHitRate: 0,
+      estimatedCostUsd: 0,
+      effectiveCostUsd: 0,
+      pricedEventCount: 0,
+      unpricedEventCount: 0,
+    };
+    const emptyBucket = (window: "today" | "week7d" | "month30d" | "quarter90d" | "all") => ({
+      window,
+      totals: emptyAggregate,
+      byProvider: [],
+      byModel: [],
+      byDay: [],
+      bySession: [],
+    });
+    const host = makeHostDouble({
+      subscriptions: {
+        subscribe_usage: [
+          {
+            type: "usage",
+            snapshot: {
+              generatedAt: "2026-12-01T12:00:00.000Z",
+              today: emptyBucket("today"),
+              week7d: emptyBucket("week7d"),
+              month30d: emptyBucket("month30d"),
+              quarter90d: emptyBucket("quarter90d"),
+              all: emptyBucket("all"),
+            },
+          },
+        ],
+        subscribe_memory: [
+          {
+            type: "memory_status",
+            status: {
+              enabled: true,
+              syncEnabled: false,
+              deviceId: "dev-1",
+              fileCount: 2,
+              conflictCount: 0,
+              tombstoneCount: 0,
+              indexState: "ready",
+              budget: {
+                filesBytes: 1024,
+                filesTargetBytes: 10_000,
+                filesHardBytes: 20_000,
+                historyBytes: 0,
+                indexBytes: 0,
+                syncJournalBytes: 0,
+                syncJournalTargetBytes: 10_000,
+                syncJournalHardBytes: 20_000,
+                inboxOps: 0,
+                inboxBytes: 0,
+                overTarget: false,
+                overHardCap: false,
+              },
+              sync: {
+                enabled: false,
+                protocolVersion: 1,
+                localSeq: 0,
+                journalOps: 0,
+                journalBytes: 0,
+                inboxOps: 0,
+                snapshotNeeded: false,
+                peers: [],
+              },
+              updatedAt: "2026-12-01T12:00:00.000Z",
+            },
+          },
+        ],
+        subscribe_storage_cleanup: [{ type: "storage_cleanup_report" }],
+      },
+    });
+    const frames = await run(scoped((_h, w) => Effect.gen(function*() {
+      const usage = yield* Stream.runCollect(w.subscribe({ type: "subscribe_usage" }).pipe(Stream.take(1)));
+      const memory = yield* Stream.runCollect(w.subscribe({ type: "subscribe_memory" }).pipe(Stream.take(1)));
+      const cleanup = yield* Stream.runCollect(w.subscribe({ type: "subscribe_storage_cleanup" }).pipe(Stream.take(1)));
+      return {
+        usage: Array.from(usage)[0],
+        memory: Array.from(memory)[0],
+        cleanup: Array.from(cleanup)[0],
+      };
+    }), host));
+    expect(frames.usage?.type).toBe("usage");
+    expect(frames.memory?.type).toBe("memory_status");
+    expect(frames.cleanup?.type).toBe("storage_cleanup_report");
+  });
+  it("queries usage ledger snapshots via queryUsage and surfaces errors as Goat2CommandError", async () => {
+    const emptyAggregate = {
+      eventCount: 0,
+      inputTokens: 0,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      outputTokens: 0,
+      reasoningTokens: 0,
+      totalTokens: 0,
+      cacheHitRate: 0,
+      estimatedCostUsd: 0,
+      effectiveCostUsd: 0,
+      pricedEventCount: 0,
+      unpricedEventCount: 0,
+    };
+    const emptyBucket = (window: "today" | "week7d" | "month30d" | "all") => ({
+      window,
+      totals: emptyAggregate,
+      byProvider: [],
+      byModel: [],
+      byDay: [],
+      bySession: [],
+    });
+    const okHost = makeHostDouble({
+      queryUsage: () => ({
+        type: "command_result",
+        ok: true,
+        value: {
+          usageLedger: {
+            generatedAt: "2026-12-01T12:00:00.000Z",
+            today: emptyBucket("today"),
+            week7d: emptyBucket("week7d"),
+            month30d: emptyBucket("month30d"),
+            all: emptyBucket("all"),
+          },
+        },
+      }),
+    });
+    const snapshot = await run(scoped((_h, w) => w.queryUsage({ refresh: true }), okHost));
+    expect(snapshot?.generatedAt).toBe("2026-12-01T12:00:00.000Z");
+
+    const failHost = makeHostDouble({
+      queryUsage: () => ({
+        type: "command_result",
+        ok: false,
+        error: { code: "permission_denied", reason: "not_authorized", message: "denied", retryable: false },
+      }),
+    });
+    const err = await run(scoped((_h, w) => Effect.flip(w.queryUsage({ refresh: false })), failHost));
+    expect(err).toBeInstanceOf(Goat2CommandError);
+    expect((err as Goat2CommandError).code).toBe("permission_denied");
+    expect((err as Goat2CommandError).reason).toBe("not_authorized");
+  });
 });

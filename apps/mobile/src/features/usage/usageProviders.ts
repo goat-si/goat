@@ -1,5 +1,5 @@
 import type { UsageProviderKind } from "@goat/contracts";
-import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
+import { useUniwindTheme } from "../../lib/useUniwindTheme";
 
 export const PROVIDER_ORDER: readonly UsageProviderKind[] = [
   "codex",
@@ -31,31 +31,30 @@ export const PROVIDER_LABEL: Record<UsageProviderKind, string> = {
 };
 
 export function useProviderColors(): Record<UsageProviderKind, string> {
-  const { themeAppearance: scheme } = useAppearancePreferences();
+  const theme = useUniwindTheme();
   return {
-    claude: "#d97757",
-    codex: scheme === "dark" ? "#e6e6e6" : "#3c3c43",
-    grok: scheme === "dark" ? "#a1a1aa" : "#52525b",
-    cursor: "#8b8b8b",
-    opencode: "#5b9bbd",
-    antigravity: "#8c7bd1",
-    pi: "#4d9f8a",
-    omo: "#d48745",
-    muse: "#0866ff",
+    claude: theme["--color-attention"],
+    codex: theme["--color-foreground"],
+    grok: theme["--color-foreground-secondary"],
+    cursor: theme["--color-foreground-muted"],
+    opencode: theme["--color-update-foreground"],
+    antigravity: theme["--color-pr-merged"],
+    pi: theme["--color-status-online"],
+    omo: theme["--color-warning-foreground"],
+    muse: theme["--color-focus"],
   };
 }
 
 export function useUsageMixColors() {
-  const { themeAppearance: scheme } = useAppearancePreferences();
-  const dark = scheme === "dark";
+  const theme = useUniwindTheme();
   return {
-    input: dark ? "#737373" : "#848484",
-    cacheRead: dark ? "#282828" : "#c0c0c0",
-    cacheWrite: dark ? "#949494" : "#6d6d6d",
-    output: dark ? "#e6e6e6" : "#3c3c43",
-    other: dark ? "#494949" : "#a3a3a3",
-    standard: dark ? "#313131" : "#b8b8b8",
-    fast: dark ? "#838383" : "#797979",
-    ultrafast: dark ? "#e6e6e6" : "#3c3c43",
+    input: theme["--color-foreground-muted"],
+    cacheRead: theme["--color-subtle-strong"],
+    cacheWrite: theme["--color-foreground-secondary"],
+    output: theme["--color-foreground"],
+    other: theme["--color-foreground-tertiary"],
+    standard: theme["--color-border"],
+    fast: theme["--color-attention"],
+    ultrafast: theme["--color-danger-foreground"],
   };
 }

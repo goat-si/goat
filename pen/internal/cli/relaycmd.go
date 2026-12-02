@@ -85,10 +85,10 @@ func runRelayEdit(verb string, args []string, stdout, stderr io.Writer) int {
 			if !slices.Contains(list, u) {
 				return nil, false, fmt.Errorf("%s is not one of this node's relays", u)
 			}
-			if len(list) == 1 {
-				return nil, false, errors.New("a node needs at least one relay; add another first")
-			}
 			list = slices.DeleteFunc(list, func(x string) bool { return x == u })
+		}
+		if len(list) == 0 {
+			return list, false, nil
 		}
 		return list, false, daemon.ValidRelays(list)
 	}
@@ -140,6 +140,10 @@ func runRelayEdit(verb string, args []string, stdout, stderr io.Writer) int {
 	}
 	if already {
 		fmt.Fprintf(stdout, "%s is already a relay\n", u)
+		return 0
+	}
+	if len(list) == 0 {
+		fmt.Fprintln(stdout, "none (direct / Tailscale mode)")
 		return 0
 	}
 	for _, r := range list {

@@ -66,3 +66,26 @@ func TestASingleRelayFollowsTheInviteSchemeRule(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckConfigAllowsZeroRelayAndValidatesConfiguredRelays(t *testing.T) {
+	for _, ok := range []state.Config{
+		{Name: "a"},
+		{Name: "a", Relays: []string{}},
+		{Name: "a", Relay: "https://relay.example"},
+		{Name: "a", Relays: []string{"https://one.example", "https://two.example"}},
+	} {
+		if err := CheckConfig(ok); err != nil {
+			t.Fatalf("CheckConfig(%+v) = %v, want nil", ok, err)
+		}
+	}
+	for _, bad := range []state.Config{
+		{Name: "a", Relay: "http://relay.example"},
+		{Name: "a", Relays: []string{"http://relay.example"}},
+		{Name: "a", Relays: []string{""}},
+		{Name: "a", Relays: []string{"https://dup.example", "https://dup.example"}},
+	} {
+		if err := CheckConfig(bad); err == nil {
+			t.Fatalf("CheckConfig(%+v) = nil, want ConfigError", bad)
+		}
+	}
+}

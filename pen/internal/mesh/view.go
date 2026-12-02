@@ -40,8 +40,11 @@ type View struct {
 	Order     []string
 	Effective map[string]bool
 	// Account is the mesh's binding (nil when unbound); Locked is lock mode.
-	Account *Account
-	Locked  bool
+	// ExplicitLock reports whether an effective lock-on record is currently in effect (false
+	// when locked only by the fail-closed default with no lock-on record).
+	Account      *Account
+	Locked       bool
+	ExplicitLock bool
 	// Owner is the mesh's owner metadata (nil when unset; Pen 2 / EpochShared).
 	Owner       *Owner
 	ownerRecord *Record
@@ -366,7 +369,8 @@ func compute(meshID string, recs []*Record, bare map[string]bool, direct bool) *
 	}
 	// The binding is the last account record whose signer was not revoked as compromised.
 	if acc := kept(accounts); len(acc) > 0 {
-		v.Account, _ = accountOf(&order[acc[len(acc)-1]].B)
+		rec := order[acc[len(acc)-1]]
+		v.Account, _ = accountOf(&rec.B, rec.Body)
 	}
 	// The owner is the winning non-compromised owner record under ownerBetter.
 	if keptOwners := kept(owners); len(keptOwners) > 0 {
@@ -379,24 +383,23 @@ func compute(meshID string, recs []*Record, bare map[string]bool, direct bool) *
 		v.ownerRecord = best
 		v.Owner = ownerFromRecord(best)
 	}
-	// Locked unless an unlock has every lock in its past. A compromised key's locks keep effect
-	// (revoking a stolen machine must not reopen auto-admission); only its unlocks are dropped.
-	on := locksOn
-	if len(on) > 0 {
-		v.Locked = true
-		for _, off := range kept(locksOff) {
-			all := true
-			for _, j := range on {
-				if anc[off][j/64]&(1<<(j%64)) == 0 {
-					all = false
-					break
-				}
-			}
-			if all {
-				v.Locked = false
+	// Fail closed: locked unless a non-compromised unlock exists and has every lock in its past.
+	// A compromised key's locks keep effect (revoking a stolen machine must not reopen
+	// auto-admission); only its unlocks are dropped.
+	v.Locked = true
+	for _, off := range kept(locksOff) {
+		all := true
+		for _, j := range locksOn {
+			if anc[off][j/64]&(1<<(j%64)) == 0 {
+				all = false
 				break
 			}
 		}
+		if all {
+			v.Locked = false
+			break
+		}
 	}
+	v.ExplicitLock = v.Locked && len(locksOn) > 0
 	return v
 }

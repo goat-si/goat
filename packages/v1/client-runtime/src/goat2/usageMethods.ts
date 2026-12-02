@@ -10,6 +10,7 @@ import {
   type ServerProviderUpdatedPayload,
   type UsageBucket,
   type UsageCostSource,
+  type UsageModelFilter,
   type UsagePricing as UsagePricingType,
   type UsageProviderKind,
   type UsageResolution,
@@ -48,6 +49,7 @@ export const DEFAULT_QUERY_USAGE_TIMEOUT_MS = 3_000;
 export const DEFAULT_QUERY_USAGE_REFRESH_TIMEOUT_MS = 10_000;
 export const DEFAULT_PROVIDERS_TIMEOUT_MS = 3_000;
 export const DEFAULT_CARDS_TIMEOUT_MS = 5_000;
+export const GOAT2_LEDGER_PRICING_SOURCE = "goat2:usage-ledger";
 
 export interface Goat2UsageSummaryOptions {
   readonly queryUsageTimeoutMs?: number;
@@ -56,9 +58,14 @@ export interface Goat2UsageSummaryOptions {
   readonly cardsTimeoutMs?: number;
 }
 
+export interface Goat2UsageSummaryInput extends Partial<UsageSummaryInput> {
+  readonly omitProviders?: boolean;
+}
+
 interface RefreshProvidersInput {
   readonly instanceId?: string;
   readonly refreshModels?: boolean;
+  readonly omitProviders?: boolean;
 }
 
 const decodeUsageSummary = Schema.decodeUnknownSync(UsageSummary);
@@ -295,6 +302,26 @@ function isQueryUsageUnsupportedError(error: Goat2CommandError): boolean {
   );
 }
 
+function matchesModelFilter(
+  provider: UsageProviderKind,
+  model: string,
+  filter: UsageModelFilter | undefined,
+): boolean {
+  if (!filter) return true;
+  const matchesSelector = (selector: {
+    readonly provider?: string | undefined;
+    readonly model: string;
+  }) =>
+    (selector.provider === undefined || selector.provider === provider) && selector.model === model;
+  if (filter.include && filter.include.length > 0 && !filter.include.some(matchesSelector)) {
+    return false;
+  }
+  if (filter.exclude && filter.exclude.length > 0 && filter.exclude.some(matchesSelector)) {
+    return false;
+  }
+  return true;
+}
+
 /**
  * Projects a GOAT 2 host `UsageLedgerSnapshot` (returned by `query_usage`) into a v1
  * `UsageSummary` without re-streaming `subscribe_cards` or `subscribe_providers`.
@@ -314,6 +341,7 @@ export function buildUsageSummaryFromLedgerSnapshot(input: {
   readonly sinceDay?: string;
   readonly untilDay?: string;
   readonly resolution?: UsageResolution;
+  readonly modelFilter?: UsageModelFilter;
   readonly partialMessage?: string;
 }): UsageSummaryType {
   const { timeZone, formatter } = resolveUsageTimeZone(input.timeZone);
@@ -448,6 +476,7 @@ export function buildUsageSummaryFromLedgerSnapshot(input: {
       const day = Number.isFinite(parsedMs) ? formatDayInZone(parsedMs, formatter) : fallbackDay;
       if (!inRange(day)) continue;
       const model = session.models[0]?.trim() || "Unknown model";
+      if (!matchesModelFilter(provider, model, input.modelFilter)) continue;
       addRow(day, provider, model, session.aggregate, 1);
     }
   } else {
@@ -479,15 +508,18 @@ export function buildUsageSummaryFromLedgerSnapshot(input: {
           allProviderDayRows.length === 0 &&
           modelRows.length > 0
         ) {
-          for (let i = 0; i < modelRows.length; i++) {
-            const modelRow = modelRows[i]!;
+          let assignedSessions = false;
+          for (const modelRow of modelRows) {
+            const modelName = modelRow.model.trim() || "Unknown model";
+            if (!matchesModelFilter(provider, modelName, input.modelFilter)) continue;
             addRow(
               fallbackDay,
               provider,
-              modelRow.model.trim() || "Unknown model",
+              modelName,
               modelRow.aggregate,
-              i === 0 ? providerSessions : 0,
+              assignedSessions ? 0 : providerSessions,
             );
+            assignedSessions = true;
           }
         }
         continue;
@@ -495,6 +527,7 @@ export function buildUsageSummaryFromLedgerSnapshot(input: {
       if (modelRows.length === 1) {
         // Single-model provider: host `byDay` gives exact per-day breakdown with zero invention.
         const onlyModel = modelRows[0]!.model.trim() || "Unknown model";
+        if (!matchesModelFilter(provider, onlyModel, input.modelFilter)) continue;
         for (let i = 0; i < dayRows.length; i++) {
           const dayRow = dayRows[i]!;
           addRow(
@@ -519,17 +552,28 @@ export function buildUsageSummaryFromLedgerSnapshot(input: {
           // Exact window ending today with zero out-of-range days: preserve the real `byModel`
           // split on the latest in-range day without leaking tokens outside the window.
           const latestDay = UsageDay.make(dayRows[dayRows.length - 1]!.day);
-          for (let i = 0; i < modelRows.length; i++) {
-            const modelRow = modelRows[i]!;
+          let assignedSessions = false;
+          for (const modelRow of modelRows) {
+            const modelName = modelRow.model.trim() || "Unknown model";
+            if (!matchesModelFilter(provider, modelName, input.modelFilter)) continue;
             addRow(
               latestDay,
               provider,
-              modelRow.model.trim() || "Unknown model",
+              modelName,
               modelRow.aggregate,
-              i === 0 ? providerSessions : 0,
+              assignedSessions ? 0 : providerSessions,
             );
+            assignedSessions = true;
           }
         } else {
+          if (
+            input.modelFilter !== undefined &&
+            !modelRows.every((row) =>
+              matchesModelFilter(provider, row.model.trim() || "Unknown model", input.modelFilter),
+            )
+          ) {
+            continue;
+          }
           // Narrower, historical, or hourly window: emit only the in-range `byDay` rows labelled
           // as all models so totals never include tokens outside [sinceDay, untilDay].
           for (let i = 0; i < dayRows.length; i++) {
@@ -544,6 +588,7 @@ export function buildUsageSummaryFromLedgerSnapshot(input: {
           }
         }
       } else {
+        if (!matchesModelFilter(provider, "Unknown model", input.modelFilter)) continue;
         for (let i = 0; i < dayRows.length; i++) {
           const dayRow = dayRows[i]!;
           addRow(
@@ -657,11 +702,12 @@ export function buildUsageSummaryFromLedgerSnapshot(input: {
     sources,
     pricing: {
       status: "cached",
-      source: "goat2:usage-ledger",
+      source: GOAT2_LEDGER_PRICING_SOURCE,
       fetchedAt,
       knownModels: distinctModels.size,
     },
     scanDurationMs: 0,
+    ...(input.modelFilter !== undefined ? { modelFilter: input.modelFilter } : {}),
   });
 }
 
@@ -716,8 +762,9 @@ export function getGoat2UsageSummary(
   options: Goat2UsageSummaryOptions = {},
 ): Effect.Effect<UsageSummaryType, UsageReadError> {
   const typedInput =
-    input && typeof input === "object" ? (input as Partial<UsageSummaryInput>) : undefined;
+    input && typeof input === "object" ? (input as Goat2UsageSummaryInput) : undefined;
   const wantRefresh = typedInput?.awaitRefresh === true;
+  const omitProviders = typedInput?.omitProviders === true;
   const cachedTimeoutMs = options.queryUsageTimeoutMs ?? DEFAULT_QUERY_USAGE_TIMEOUT_MS;
   const refreshTimeoutMs =
     options.queryUsageRefreshTimeoutMs ?? DEFAULT_QUERY_USAGE_REFRESH_TIMEOUT_MS;
@@ -744,6 +791,7 @@ export function getGoat2UsageSummary(
               ...(typedInput?.sinceDay !== undefined ? { sinceDay: String(typedInput.sinceDay) } : {}),
               ...(typedInput?.untilDay !== undefined ? { untilDay: String(typedInput.untilDay) } : {}),
               ...(typedInput?.resolution !== undefined ? { resolution: typedInput.resolution } : {}),
+              ...(typedInput?.modelFilter !== undefined ? { modelFilter: typedInput.modelFilter } : {}),
               ...(partialMessage !== undefined ? { partialMessage } : {}),
             }),
           catch: (cause) =>
@@ -782,19 +830,24 @@ export function getGoat2UsageSummary(
     }
 
     // Host explicitly does not support `query_usage`: fall back to cached shell cards or streams.
+    // Honors `omitProviders: true` by skipping `subscribe_providers` on the fallback path.
     const cachedCards = readCachedGoat2LocalCards(hello.environmentId);
+    const readProviders = (timeoutMs: number) =>
+      omitProviders
+        ? Effect.succeed<ReadonlyArray<ServerProviderEntry>>([])
+        : readProvidersSnapshot(wire, timeoutMs);
     const [entries, cardsSnapshot] =
       cachedCards !== null
         ? yield* Effect.all(
             [
-              readProvidersSnapshot(wire, Math.min(providersTimeoutMs, 1_500)),
+              readProviders(Math.min(providersTimeoutMs, 1_500)),
               Effect.succeed<LocalCardsSnapshot>({ cards: cachedCards, timedOut: false }),
             ],
             { concurrency: "unbounded" },
           )
         : yield* Effect.all(
             [
-              readProvidersSnapshot(wire, providersTimeoutMs),
+              readProviders(providersTimeoutMs),
               readLocalCardsSnapshot(wire, cardsTimeoutMs),
             ],
             { concurrency: "unbounded" },

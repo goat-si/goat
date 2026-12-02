@@ -9,7 +9,10 @@ type SubType =
   | "subscribe_projects"
   | "subscribe_inbox"
   | "subscribe_terminal"
-  | "subscribe_providers";
+  | "subscribe_providers"
+  | "subscribe_usage"
+  | "subscribe_memory"
+  | "subscribe_storage_cleanup";
 type SubHandler<K extends SubType> =
   | Array<WithoutSubId<HostFrame>>
   | ((frame: Extract<ClientFrame, { type: K }>) => Array<WithoutSubId<HostFrame>>);
@@ -50,6 +53,18 @@ const resolveSubscription = (
     }
     case "subscribe_providers": {
       const entry = subs?.subscribe_providers;
+      return typeof entry === "function" ? entry(frame) : (entry ?? []);
+    }
+    case "subscribe_usage": {
+      const entry = subs?.subscribe_usage;
+      return typeof entry === "function" ? entry(frame) : (entry ?? []);
+    }
+    case "subscribe_memory": {
+      const entry = subs?.subscribe_memory;
+      return typeof entry === "function" ? entry(frame) : (entry ?? []);
+    }
+    case "subscribe_storage_cleanup": {
+      const entry = subs?.subscribe_storage_cleanup;
       return typeof entry === "function" ? entry(frame) : (entry ?? []);
     }
   }
@@ -106,9 +121,26 @@ export function makeHostDouble(options: Options = {}) {
         frame.type === "subscribe_projects" ||
         frame.type === "subscribe_inbox" ||
         frame.type === "subscribe_terminal" ||
-        frame.type === "subscribe_providers"
+        frame.type === "subscribe_providers" ||
+        frame.type === "subscribe_usage" ||
+        frame.type === "subscribe_memory" ||
+        frame.type === "subscribe_storage_cleanup"
       ) {
-        for (const item of resolveSubscription(options.subscriptions, frame)) push({ ...item, subId: frame.subId });
+        const items = resolveSubscription(options.subscriptions, frame);
+        if (items.length > 0) {
+          for (const item of items) push({ ...item, subId: frame.subId });
+        } else if (
+          frame.type === "subscribe_usage" &&
+          !pushedInOnSend &&
+          !options.subscriptions?.subscribe_usage
+        ) {
+          push({
+            type: "error",
+            subId: frame.subId,
+            code: "unknown_frame",
+            message: "Unknown frame type: subscribe_usage",
+          });
+        }
       } else if (frame.type === "read_page" || frame.type === "vcs_diff" || frame.type === "vcs_patch") {
         const answer = options.read
           ? options.read(frame)

@@ -40,6 +40,14 @@ func bindTo(t *testing.T, n *node, f *logintest.Server, key login.Key) {
 	}
 }
 
+func unlockMesh(t *testing.T, n *node) {
+	t.Helper()
+	var lr map[string]any
+	if err := Call(n.st, Request{Op: "lock", On: false}, &lr); err != nil || lr["locked"] != false {
+		t.Fatalf("unlock: %v %v", lr, err)
+	}
+}
+
 func offeredBy(t *testing.T, ns ...*node) []login.OfferedMember {
 	var out []login.OfferedMember
 	for _, n := range ns {
@@ -79,6 +87,7 @@ func TestAccountJoinInAutoModeAdmitsViaGoogleAndBothViewsShowIt(t *testing.T) {
 	f := loginFake(t)
 	a := founder(t, ctx, rs, "a", nil)
 	bindTo(t, a, f, f.Key())
+	unlockMesh(t, a)
 	b := newcomer(t)
 	as := f.Issue(testSub, "me@example.com", b.SignPub, b.NoisePub, time.Now())
 	out, by, err := AccountJoin(ctx, []string{rs.URL}, b, "b", as, offeredBy(t, a))
@@ -261,6 +270,7 @@ func TestRebindingToARotatedLoginKeyRefusesAssertionsUnderTheOldKey(t *testing.T
 	f := loginFake(t)
 	a := founder(t, ctx, rs, "a", nil)
 	bindTo(t, a, f, f.Key())
+	unlockMesh(t, a)
 	b, c := newcomer(t), newcomer(t)
 	old := f.Issue(testSub, "me@example.com", b.SignPub, b.NoisePub, time.Now())
 	bindTo(t, a, f, f.Rotate())
@@ -308,6 +318,7 @@ func TestRevokingARegisteredMemberForgetsItAtTheLoginService(t *testing.T) {
 	f := loginFake(t)
 	a := founder(t, ctx, rs, "a", nil)
 	bindTo(t, a, f, f.Key())
+	unlockMesh(t, a)
 	b := newcomer(t)
 	as := f.Issue(testSub, "me@example.com", b.SignPub, b.NoisePub, time.Now())
 	out, _, err := AccountJoin(ctx, []string{rs.URL}, b, "b", as, offeredBy(t, a))
@@ -339,6 +350,7 @@ func TestALeavingMemberForgetsItselfAtTheLoginService(t *testing.T) {
 	f := loginFake(t)
 	a := founder(t, ctx, rs, "a", nil)
 	bindTo(t, a, f, f.Key())
+	unlockMesh(t, a)
 	st := shortDir(t)
 	bid := identity(t, st, rs.URL, "b")
 	as := f.Issue(testSub, "me@example.com", bid.SignPub, bid.NoisePub, time.Now())
@@ -379,13 +391,13 @@ func TestLockWaitsUntilEveryMemberAnnouncesPen11(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.Save()
-	startWith(t, ctx, rs, st, func(o *Options) { o.Announce = "-" }) // a v1.0 node
+	startWith(t, ctx, rs, st, func(o *Options) { o.Announce = "-" }) // an older member without lock support
 	var r map[string]any
-	if err := Call(a.st, Request{Op: "lock", On: true}, &r); err == nil || !strings.Contains(err.Error(), "old") {
-		t.Fatalf("lock with a v1.0 member: %v, want a refusal naming old", err)
+	if err := Call(a.st, Request{Op: "lock", On: false}, &r); err == nil || !strings.Contains(err.Error(), "old") {
+		t.Fatalf("unlock with an older member: %v, want a refusal naming old", err)
 	}
-	if a.ls(t).Locked {
-		t.Fatal("a lock record was signed while a member runs v1.0")
+	if !a.ls(t).Locked {
+		t.Fatal("an unlock record was signed while a member lacks lock support")
 	}
 }
 
@@ -397,10 +409,10 @@ func TestAVersionAnnouncedInAnEarlierSyncDoesNotCountAfterTheMemberDowngrades(t 
 	a := founder(t, ctx, rs, "a", nil)
 	b := joiner(t, ctx, rs, a.invite(t, time.Minute), "b")
 	var r map[string]any
-	if err := Call(a.st, Request{Op: "lock", On: true}, &r); err != nil {
-		t.Fatalf("lock with every member on 1.1: %v", err)
-	}
 	if err := Call(a.st, Request{Op: "lock", On: false}, &r); err != nil {
+		t.Fatalf("unlock with every member on 1.1: %v", err)
+	}
+	if err := Call(a.st, Request{Op: "lock", On: true}, &r); err != nil {
 		t.Fatal(err)
 	}
 	b.d.Stop()
@@ -409,8 +421,8 @@ func TestAVersionAnnouncedInAnEarlierSyncDoesNotCountAfterTheMemberDowngrades(t 
 	}
 	b.done <- nil
 	startWith(t, ctx, rs, b.st, func(o *Options) { o.Announce = "-" })
-	if err := Call(a.st, Request{Op: "lock", On: true}, &r); err == nil || !strings.Contains(err.Error(), "b") {
-		t.Fatalf("lock after b came back as v1.0: %v, want a refusal naming b", err)
+	if err := Call(a.st, Request{Op: "lock", On: false}, &r); err == nil || !strings.Contains(err.Error(), "b") {
+		t.Fatalf("unlock after b downgraded: %v, want a refusal naming b", err)
 	}
 }
 
@@ -459,8 +471,8 @@ func TestAnUnbindDuringTheCardWaitRefusesTheJoinerWithoutACrash(t *testing.T) {
 		a := founder(t, ctx, rs, "a", nil)
 		bindTo(t, a, f, f.Key())
 		var r map[string]any
-		if locked {
-			Call(a.st, Request{Op: "lock", On: true}, &r)
+		if !locked {
+			unlockMesh(t, a)
 		}
 		j := newcomer(t)
 		c, offer := toOffer(t, ctx, rs, a, j, f.Issue(testSub, "me@example.com", j.SignPub, j.NoisePub, time.Now()))
@@ -506,6 +518,7 @@ func TestAForgetTheServiceDidNotAnswerIsKeptAndSentAfterARestart(t *testing.T) {
 	f := loginFake(t)
 	a := founder(t, ctx, rs, "a", nil)
 	bindTo(t, a, f, f.Key())
+	unlockMesh(t, a)
 	b := newcomer(t)
 	as := f.Issue(testSub, "me@example.com", b.SignPub, b.NoisePub, time.Now())
 	out, _, err := AccountJoin(ctx, []string{rs.URL}, b, "b", as, offeredBy(t, a))
@@ -552,6 +565,7 @@ func TestAJoinerRevokedElsewhereLearnsItWhenItSyncsAfterJoining(t *testing.T) {
 	a := founder(t, ctx, rs, "a", nil)
 	b := joiner(t, ctx, rs, a.invite(t, time.Minute), "b")
 	bindTo(t, a, f, f.Key())
+	unlockMesh(t, a)
 	j := newcomer(t)
 	as := f.Issue(testSub, "me@example.com", j.SignPub, j.NoisePub, time.Now())
 	out, _, err := AccountJoin(ctx, []string{rs.URL}, j, "j", as, offeredBy(t, a))
@@ -659,6 +673,7 @@ func TestAForgetRefusedForClockSkewOrRateIsRetriedAndABadRequestIsDropped(t *tes
 			o.OnForget = func(nodeID string, _ error, kept bool) { seen <- attempt{nodeID, kept} }
 		})
 		bindTo(t, a, f, f.Key())
+		unlockMesh(t, a)
 		b := newcomer(t)
 		as := f.Issue(testSub, "me@example.com", b.SignPub, b.NoisePub, time.Now())
 		if _, _, err := AccountJoin(ctx, []string{rs.URL}, b, "b", as, offeredBy(t, a)); err != nil {
@@ -785,5 +800,115 @@ func TestApproveComparesIssuerAccountAndKeyWithTheBindingAtSigning(t *testing.T)
 	}
 	if n := len(a.ls(t).Members); n != 1 {
 		t.Fatalf("%d members: something was admitted", n)
+	}
+}
+
+func TestNewlyFoundedMeshQueuesPeerJoinUntilExplicitUnlockOrApproval(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	f := loginFake(t)
+
+	// FoundWithOwner creates an EpochShared mesh that must start fail-closed (Locked=true).
+	st := shortDir(t)
+	id := identity(t, st, rs.URL, "a")
+	if _, err := mesh.FoundWithOwner(st, id, "a", "Alice Kim", 1000); err != nil {
+		t.Fatal(err)
+	}
+	a := start(t, ctx, rs, st, nil)
+	if !a.ls(t).Locked {
+		t.Fatal("newly founded mesh with owner started unlocked, want fail-closed locked")
+	}
+	bindTo(t, a, f, f.Key())
+
+	// Without any explicit lock record, a newly joining peer must be queued for approval.
+	b := newcomer(t)
+	asB := f.Issue(testSub, "me@example.com", b.SignPub, b.NoisePub, time.Now())
+	outB, byB, err := AccountJoin(ctx, []string{rs.URL}, b, "b", asB, offeredBy(t, a))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fpB := ident.Fingerprint(b.NoisePub)
+	if outB.QueuedID != fpB[:9] || outB.QueuedBy != "a" || len(a.ls(t).Members) != 1 {
+		t.Fatalf("newly founded mesh admitted peer without approval: out=%+v members=%d", outB, len(a.ls(t).Members))
+	}
+
+	// Explicit approval admits b while keeping the mesh locked.
+	var ar ApproveResult
+	if err := Call(a.st, Request{Op: "approve", Subject: fpB}, &ar); err != nil {
+		t.Fatal(err)
+	}
+	sB, err := SyncApproved(ctx, []string{rs.URL}, b, byB, outB.MeshID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sB.View().Members) != 2 || !sB.View().Locked {
+		t.Fatalf("after approval: members=%d locked=%v, want 2 and true", len(sB.View().Members), sB.View().Locked)
+	}
+
+	// Explicit unlock opens auto-admission for a subsequent peer.
+	unlockMesh(t, a)
+	c := newcomer(t)
+	asC := f.Issue(testSub, "me@example.com", c.SignPub, c.NoisePub, time.Now())
+	outC, _, err := AccountJoin(ctx, []string{rs.URL}, c, "c", asC, offeredBy(t, a))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outC.QueuedID != "" || len(a.ls(t).Members) != 3 {
+		t.Fatalf("after explicit unlock: out=%+v members=%d, want auto-admitted 3 members", outC, len(a.ls(t).Members))
+	}
+}
+
+func TestSetLockOnNewlyFoundedMeshWritesExplicitRecordAndSecondCallIsNoOp(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+
+	a := founder(t, ctx, rs, "a", nil)
+	b := joiner(t, ctx, rs, a.invite(t, time.Minute), "b")
+	if err := rs.WaitOnline(ctx, b.d.NodeID()); err != nil {
+		t.Fatal(err)
+	}
+
+	// Newly founded mesh is fail-closed locked, but has no signed TypeLock{On: true} record yet.
+	if v := a.d.view(); !v.Locked || v.ExplicitLock {
+		t.Fatalf("initial view: Locked=%v ExplicitLock=%v, want true/false", v.Locked, v.ExplicitLock)
+	}
+	beforeCount := a.d.mesh().Len()
+
+	// Calling lock on must sign and push an explicit TypeLock{On: true} record so older peers lock too.
+	var lr map[string]any
+	if err := Call(a.st, Request{Op: "lock", On: true}, &lr); err != nil || lr["locked"] != true {
+		t.Fatalf("first lock on: %v %v", lr, err)
+	}
+	if v := a.d.view(); !v.Locked || !v.ExplicitLock {
+		t.Fatalf("after first lock on: Locked=%v ExplicitLock=%v, want true/true", v.Locked, v.ExplicitLock)
+	}
+	afterFirst := a.d.mesh().Len()
+	if afterFirst != beforeCount+1 {
+		t.Fatalf("record count after first lock on = %d, want %d", afterFirst, beforeCount+1)
+	}
+	foundLockOn := false
+	for _, rec := range a.d.mesh().Records() {
+		if rec.B.Type == mesh.TypeLock && rec.B.On != nil && *rec.B.On {
+			foundLockOn = true
+		}
+	}
+	if !foundLockOn {
+		t.Fatal("first lock on did not write a TypeLock{On: true} record")
+	}
+	// Peer b should also receive the explicit lock-on record via push.
+	if v := b.d.view(); !v.Locked || !v.ExplicitLock {
+		t.Fatalf("peer view after push: Locked=%v ExplicitLock=%v, want true/true", v.Locked, v.ExplicitLock)
+	}
+
+	// A second lock on is now a no-op and writes no additional record.
+	if err := Call(a.st, Request{Op: "lock", On: true}, &lr); err != nil || lr["locked"] != true {
+		t.Fatalf("second lock on: %v %v", lr, err)
+	}
+	if got := a.d.mesh().Len(); got != afterFirst {
+		t.Fatalf("second lock on wrote extra record(s): count=%d, want %d", got, afterFirst)
 	}
 }

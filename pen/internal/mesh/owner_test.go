@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/goat-si/goat/apps/pen/internal/ident"
+	"github.com/goat-si/goat/apps/pen/internal/login"
 	"github.com/goat-si/goat/apps/pen/internal/relay"
 	"github.com/goat-si/goat/apps/pen/internal/state"
 	"github.com/goat-si/goat/apps/pen/internal/wire"
@@ -1172,19 +1173,29 @@ type ownerVectorCase struct {
 	KeptHashes  []string  `json:"keptHashes"`
 }
 
+type ownerValidationVector struct {
+	Name        string  `json:"name"`
+	Description string  `json:"description"`
+	Body        string  `json:"body"`
+	Record      *Record `json:"record"`
+	Accept      bool    `json:"accept"`
+	Owner       *Owner  `json:"owner,omitempty"`
+}
+
 type ownerVectorFile struct {
-	Description     string            `json:"description"`
-	ProtocolVersion int               `json:"protocolVersion"`
-	Identities      []idVector        `json:"identities"`
-	MeshID          string            `json:"meshId"`
-	FoundBody       string            `json:"foundBody"`
-	Found           *Record           `json:"found"`
-	FoundHash       string            `json:"foundHash"`
-	OwnerRecordBody string            `json:"ownerRecordBody"`
-	OwnerRecord     *Record           `json:"ownerRecord"`
-	OwnerRecordHash string            `json:"ownerRecordHash"`
-	Admits          []*Record         `json:"admits"`
-	Cases           []ownerVectorCase `json:"cases"`
+	Description     string                  `json:"description"`
+	ProtocolVersion int                     `json:"protocolVersion"`
+	Identities      []idVector              `json:"identities"`
+	MeshID          string                  `json:"meshId"`
+	FoundBody       string                  `json:"foundBody"`
+	Found           *Record                 `json:"found"`
+	FoundHash       string                  `json:"foundHash"`
+	OwnerRecordBody string                  `json:"ownerRecordBody"`
+	OwnerRecord     *Record                 `json:"ownerRecord"`
+	OwnerRecordHash string                  `json:"ownerRecordHash"`
+	Admits          []*Record               `json:"admits"`
+	Cases           []ownerVectorCase       `json:"cases"`
+	ValidationCases []ownerValidationVector `json:"validationCases"`
 }
 
 func buildOwnerVectors(t *testing.T) ownerVectorFile {
@@ -1283,9 +1294,130 @@ func buildOwnerVectors(t *testing.T) ownerVectorFile {
 	c3Carol := signOwner(c, admitC, "Carol Tie", 7, 1700000030000)
 	c3Alice := signOwner(a, admitA, "Alice Tie Winner", 7, 1700000030000)
 
+	makeAcceptValidation := func(name, desc, ownerName, accountID, avatar string) ownerValidationVector {
+		rec, err := SignV(EpochShared, f, meshID, TypeOwner, 2, []string{found.Hash}, 1700000005000, Fields{
+			OwnerName: ownerName,
+			AccountID: accountID,
+			Avatar:    avatar,
+			Lamport:   1,
+			UpdatedAt: 1700000005000,
+		})
+		if err != nil {
+			t.Fatalf("validation vector %s: %v", name, err)
+		}
+		s := newSharedStoreFor(meshID)
+		if _, err := s.Merge([]*Record{found, rec}); err != nil {
+			t.Fatalf("validation vector %s merge: %v", name, err)
+		}
+		return ownerValidationVector{
+			Name:        name,
+			Description: desc,
+			Body:        string(rec.Body),
+			Record:      rec,
+			Accept:      true,
+			Owner:       s.View().Owner,
+		}
+	}
+	makeRejectValidation := func(name, desc, rawFields string) ownerValidationVector {
+		raw := fmt.Sprintf(`{"v":2,"mesh":%q,"type":"owner","by":%q,"n":2,"prev":[%q],"at":1700000005000,%s,"lamport":1,"updatedAt":1700000005000}`,
+			meshID, pub(f), found.Hash, rawFields)
+		rec := signRawOwnerBody(f, []byte(raw))
+		return ownerValidationVector{
+			Name:        name,
+			Description: desc,
+			Body:        raw,
+			Record:      rec,
+			Accept:      false,
+		}
+	}
+
+	validationCases := []ownerValidationVector{
+		makeAcceptValidation(
+			"accept_https_avatar_and_account_id",
+			"Accepts optional accountId and safe https:// avatar URL.",
+			"Alice Kim",
+			"acct_01HZX9A2BC",
+			"https://avatars.example.com/u/alice.png",
+		),
+		makeAcceptValidation(
+			"accept_zwj_emoji_avatar_and_google_account_id",
+			"Accepts ZWJ emoji avatar sequence and namespaced accountId.",
+			"Alice Kim",
+			"google:109876543210987654321",
+			"🧑‍💻",
+		),
+		makeAcceptValidation(
+			"accept_emoji_avatar_without_account_id",
+			"Accepts single emoji avatar with accountId omitted.",
+			"Alice Kim",
+			"",
+			"🦊",
+		),
+		makeRejectValidation(
+			"reject_javascript_avatar",
+			"Rejects javascript: URI scheme in avatar.",
+			`"ownerName":"Alice Kim","avatar":"javascript:alert(1)"`,
+		),
+		makeRejectValidation(
+			"reject_data_uri_avatar",
+			"Rejects data: URI scheme in avatar.",
+			`"ownerName":"Alice Kim","avatar":"data:image/svg+xml,<svg onload=alert(1)>"`,
+		),
+		makeRejectValidation(
+			"reject_http_avatar",
+			"Rejects plain http:// URL in avatar.",
+			`"ownerName":"Alice Kim","avatar":"http://avatars.example.com/u/alice.png"`,
+		),
+		makeRejectValidation(
+			"reject_file_uri_avatar",
+			"Rejects file:// URI scheme in avatar.",
+			`"ownerName":"Alice Kim","avatar":"file:///etc/passwd"`,
+		),
+		makeRejectValidation(
+			"reject_vbscript_avatar",
+			"Rejects vbscript: URI scheme in avatar.",
+			`"ownerName":"Alice Kim","avatar":"vbscript:msgbox(1)"`,
+		),
+		makeRejectValidation(
+			"reject_protocol_relative_avatar",
+			"Rejects protocol-relative path in avatar.",
+			`"ownerName":"Alice Kim","avatar":"//evil.example/a.png"`,
+		),
+		makeRejectValidation(
+			"reject_empty_avatar",
+			"Rejects explicit empty string avatar.",
+			`"ownerName":"Alice Kim","avatar":""`,
+		),
+		makeRejectValidation(
+			"reject_null_avatar",
+			"Rejects explicit null avatar.",
+			`"ownerName":"Alice Kim","avatar":null`,
+		),
+		makeRejectValidation(
+			"reject_account_id_with_space",
+			"Rejects accountId containing whitespace.",
+			`"ownerName":"Alice Kim","accountId":"acct bad"`,
+		),
+		makeRejectValidation(
+			"reject_account_id_with_control",
+			"Rejects accountId containing control characters.",
+			`"ownerName":"Alice Kim","accountId":"acct\n123"`,
+		),
+		makeRejectValidation(
+			"reject_empty_account_id",
+			"Rejects explicit empty string accountId.",
+			`"ownerName":"Alice Kim","accountId":""`,
+		),
+		makeRejectValidation(
+			"reject_null_account_id",
+			"Rejects explicit null accountId.",
+			`"ownerName":"Alice Kim","accountId":null`,
+		),
+	}
+
 	return ownerVectorFile{
 		Description: "Pen 2 (EpochShared, v=2) signed owner record vectors. Generated by Go: go test ./internal/mesh -run TestOwnerVectors -update. " +
-			"Verifies v=2 owner record framing, signature digest, (lamport, updatedAt, signerNodeId) tie-breaking, and singleton compaction under ADR-0026 shares.",
+			"Verifies v=2 owner record framing, signature digest, (lamport, updatedAt, signerNodeId) tie-breaking, singleton compaction under ADR-0026 shares, and accountId/avatar validation.",
 		ProtocolVersion: EpochShared,
 		Identities:      []idVector{fv, av, bv, cv},
 		MeshID:          meshID,
@@ -1313,6 +1445,7 @@ func buildOwnerVectors(t *testing.T) ownerVectorFile {
 				c3Bob, c3Carol, c3Alice,
 			),
 		},
+		ValidationCases: validationCases,
 	}
 }
 
@@ -1396,6 +1529,30 @@ func TestOwnerVectors(t *testing.T) {
 		}
 	}
 
+	if len(want.ValidationCases) == 0 {
+		t.Fatal("owner.json has no validationCases")
+	}
+	for _, vc := range want.ValidationCases {
+		if vc.Record == nil || string(vc.Record.Body) != vc.Body {
+			t.Fatalf("validation case %s body mismatch", vc.Name)
+		}
+		err := vc.Record.Verify()
+		if vc.Accept {
+			if err != nil {
+				t.Fatalf("validation case %s Verify() = %v, want nil", vc.Name, err)
+			}
+			s := newSharedStoreFor(want.MeshID)
+			if _, err := s.Merge([]*Record{want.Found, vc.Record}); err != nil {
+				t.Fatalf("validation case %s Merge() = %v", vc.Name, err)
+			}
+			if !reflect.DeepEqual(s.View().Owner, vc.Owner) {
+				t.Fatalf("validation case %s owner = %+v, want %+v", vc.Name, s.View().Owner, vc.Owner)
+			}
+		} else if err == nil {
+			t.Fatalf("validation case %s Verify() = nil, want rejection", vc.Name)
+		}
+	}
+
 	// Compare semantic fields with freshly generated vectors.
 	got.Found, want.Found = nil, nil
 	got.OwnerRecord, want.OwnerRecord = nil, nil
@@ -1406,7 +1563,284 @@ func TestOwnerVectors(t *testing.T) {
 	for i := range want.Cases {
 		want.Cases[i].Arrival = nil
 	}
+	for i := range got.ValidationCases {
+		got.ValidationCases[i].Record = nil
+	}
+	for i := range want.ValidationCases {
+		want.ValidationCases[i].Record = nil
+	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatal("owner.json does not match the implementation")
+	}
+}
+
+func TestOwnerAccountIDAndAvatarValidationAndRoundTrip(t *testing.T) {
+	f, peer := detID(1), detID(2)
+
+	validAccountIDs := []string{
+		f.NodeID(),
+		"acct_01HZX9A2BC",
+		"google:109876543210987654321",
+		"alice+pen@example.com",
+		"550e8400-e29b-41d4-a716-446655440000",
+		strings.Repeat("a", MaxOwnerAccountIDLen),
+	}
+	for _, id := range validAccountIDs {
+		if !ValidOwnerAccountID(id) {
+			t.Fatalf("ValidOwnerAccountID(%q) = false, want true", id)
+		}
+	}
+	invalidAccountIDs := []string{
+		"",
+		"   ",
+		"acct with space",
+		"acct\t123",
+		"acct\n123",
+		"acct\x00123",
+		"acct\x1b[31m",
+		"acct\x7f123",
+		"acct\u0085123",
+		"acct\u202e123",
+		"acct\u2028123",
+		"acct\u2029123",
+		string([]byte{0xff, 0xfe}),
+		strings.Repeat("a", MaxOwnerAccountIDLen+1),
+	}
+	for _, id := range invalidAccountIDs {
+		if ValidOwnerAccountID(id) {
+			t.Fatalf("ValidOwnerAccountID(%q) = true, want false", id)
+		}
+	}
+
+	validAvatars := []string{
+		"https://example.com/avatar.png",
+		"https://avatars.example.com/u/alice.png?v=1",
+		"https://example.com/" + strings.Repeat("a", MaxOwnerAvatarLen-len("https://example.com/")),
+		"🦊",
+		"🧑‍💻",
+		"❤️",
+		"fox",
+		strings.Repeat("a", MaxOwnerAvatarTokenRunes),
+	}
+	for _, av := range validAvatars {
+		if !ValidOwnerAvatar(av) {
+			t.Fatalf("ValidOwnerAvatar(%q) = false, want true", av)
+		}
+	}
+	invalidAvatars := []string{
+		"",
+		"   ",
+		"\u00a0\u2003",
+		"\u200d",
+		"\ufe0f",
+		"\u200d\ufe0f",
+		"javascript:alert(1)",
+		"JAVASCRIPT:alert(1)",
+		"data:image/svg+xml,<svg onload=alert(1)>",
+		"data:text/html,<script>alert(1)</script>",
+		"http://example.com/a.png",
+		"file:///etc/passwd",
+		"vbscript:msgbox(1)",
+		"avatar:fox",
+		"//evil.example/a.png",
+		"../etc/passwd",
+		"https:///nohost",
+		"https://:443/nohost",
+		"https://user:pass@example.com/a.png",
+		"https://example.com/a b.png",
+		"https://example.com/a\nb.png",
+		"https://example.com/a\x00b.png",
+		"https://example.com/a\x7fb.png",
+		"https://example.com/a\u202eb.png",
+		"https://example.com/a\u2028b.png",
+		"https://example.com/a\u2029b.png",
+		"fox\u202e",
+		string([]byte{0xff, 0xfe}),
+		strings.Repeat("a", MaxOwnerAvatarTokenRunes+1),
+		"https://example.com/" + strings.Repeat("a", MaxOwnerAvatarLen-len("https://example.com/")+1),
+	}
+	for _, av := range invalidAvatars {
+		if ValidOwnerAvatar(av) {
+			t.Fatalf("ValidOwnerAvatar(%q) = true, want false", av)
+		}
+	}
+
+	// FoundWithOwnerProfile persists, reloads, syncs, and compacts optional AccountID and Avatar.
+	st, err := state.OpenDir(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := FoundWithOwnerProfile(st, f, "founder", OwnerProfile{
+		OwnerName: "Alice Kim",
+		AccountID: "acct_alice_001",
+		Avatar:    "https://avatars.example.com/alice.png",
+	}, 1000)
+	if err != nil {
+		t.Fatalf("FoundWithOwnerProfile: %v", err)
+	}
+	if got := s.View().Owner; got == nil || got.OwnerName != "Alice Kim" || got.AccountID != "acct_alice_001" || got.Avatar != "https://avatars.example.com/alice.png" || got.Lamport != 1 {
+		t.Fatalf("View().Owner after FoundWithOwnerProfile = %+v", got)
+	}
+
+	reloaded, err := Load(st)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := reloaded.View().Owner; got == nil || got.AccountID != "acct_alice_001" || got.Avatar != "https://avatars.example.com/alice.png" {
+		t.Fatalf("View().Owner after reload = %+v", got)
+	}
+
+	// Update via SetOwnerProfile (clears avatar, updates accountId) and verify sync + singleton compaction.
+	if _, err := reloaded.SetOwnerProfile(f, OwnerProfile{
+		OwnerName: "Alice K.",
+		AccountID: "google:10987654321",
+	}, 2000); err != nil {
+		t.Fatalf("SetOwnerProfile: %v", err)
+	}
+	if got := reloaded.View().Owner; got == nil || got.OwnerName != "Alice K." || got.AccountID != "google:10987654321" || got.Avatar != "" || got.Lamport != 2 {
+		t.Fatalf("View().Owner after SetOwnerProfile = %+v", got)
+	}
+	if owners := ownerRecordsOf(reloaded.Records()); len(owners) != 1 {
+		t.Fatalf("expected singleton compaction to keep 1 owner record, got %d", len(owners))
+	}
+
+	// Sync to an admitted peer and verify the peer sees the exact same Owner metadata.
+	nonce := ident.B64.EncodeToString(bytes.Repeat([]byte{9}, nonceBytes))
+	card, err := MakeCard(peer, reloaded.MeshID, f.NodeID(), nonce, "peer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reloaded.Append(f, TypeAdmit, 2001, Fields{Card: card}); err != nil {
+		t.Fatal(err)
+	}
+	peerStore := newSharedStoreFor(reloaded.MeshID)
+	syncStores(t, reloaded, peerStore)
+	if !reflect.DeepEqual(peerStore.View().Owner, reloaded.View().Owner) {
+		t.Fatalf("synced peer Owner = %+v, want %+v", peerStore.View().Owner, reloaded.View().Owner)
+	}
+
+	// Reject invalid accountId/avatar in SignV, FoundWithOwnerProfile, SetOwnerProfile, and raw Verify.
+	if _, err := FoundWithOwnerProfile(nil, f, "founder", OwnerProfile{OwnerName: "Alice", AccountID: "bad id"}, 1000); err == nil {
+		t.Fatal("FoundWithOwnerProfile accepted AccountID with space")
+	}
+	if _, err := FoundWithOwnerProfile(nil, f, "founder", OwnerProfile{OwnerName: "Alice", Avatar: "bad\navatar"}, 1000); err == nil {
+		t.Fatal("FoundWithOwnerProfile accepted Avatar with newline")
+	}
+	if _, err := reloaded.SetOwnerProfile(f, OwnerProfile{OwnerName: "Alice", AccountID: "bad\x00id"}, 3000); err == nil {
+		t.Fatal("SetOwnerProfile accepted AccountID with NUL")
+	}
+	if _, err := reloaded.SetOwnerProfile(f, OwnerProfile{OwnerName: "Alice", Avatar: "   "}, 3000); err == nil {
+		t.Fatal("SetOwnerProfile accepted whitespace-only Avatar")
+	}
+
+	b, found := newSharedMesh(t, f)
+	for label, raw := range map[string]string{
+		"null accountId":  fmt.Sprintf(`{"v":2,"mesh":%q,"type":"owner","by":%q,"n":2,"prev":[%q],"at":1000,"ownerName":"Alice","accountId":null,"lamport":1,"updatedAt":1000}`, b.meshID, pub(f), found.Hash),
+		"empty accountId": fmt.Sprintf(`{"v":2,"mesh":%q,"type":"owner","by":%q,"n":2,"prev":[%q],"at":1000,"ownerName":"Alice","accountId":"","lamport":1,"updatedAt":1000}`, b.meshID, pub(f), found.Hash),
+		"null avatar":     fmt.Sprintf(`{"v":2,"mesh":%q,"type":"owner","by":%q,"n":2,"prev":[%q],"at":1000,"ownerName":"Alice","avatar":null,"lamport":1,"updatedAt":1000}`, b.meshID, pub(f), found.Hash),
+		"empty avatar":    fmt.Sprintf(`{"v":2,"mesh":%q,"type":"owner","by":%q,"n":2,"prev":[%q],"at":1000,"ownerName":"Alice","avatar":"","lamport":1,"updatedAt":1000}`, b.meshID, pub(f), found.Hash),
+		"mixed on name":   fmt.Sprintf(`{"v":2,"mesh":%q,"type":"name","by":%q,"n":2,"prev":[%q],"at":1000,"subject":%q,"name":"bob","accountId":"acct_1"}`, b.meshID, pub(f), found.Hash, pub(f)),
+	} {
+		rec := signRawOwnerBody(f, []byte(raw))
+		if err := rec.Verify(); err == nil {
+			t.Fatalf("%s: Verify() succeeded, want error", label)
+		}
+	}
+
+	// Legacy FoundWithOwner omits accountId and avatar from signed JSON body.
+	plain, err := FoundWithOwner(nil, f, "founder", "Plain Owner", 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owners := ownerRecordsOf(plain.Records())
+	if len(owners) != 1 {
+		t.Fatalf("expected 1 owner record, got %d", len(owners))
+	}
+	if bytes.Contains(owners[0].Body, []byte("accountId")) || bytes.Contains(owners[0].Body, []byte("avatar")) {
+		t.Fatalf("FoundWithOwner unexpectedly serialized empty optional fields: %s", owners[0].Body)
+	}
+}
+
+func TestAccountAndOwnerRecordAccountIDCoexistenceAndMixedRejection(t *testing.T) {
+	f, loginID := detID(3), detID(4)
+	loginKey := LoginKey{
+		Kid: login.Kid(loginID.SignPub),
+		Pub: ident.B64.EncodeToString(loginID.SignPub),
+	}
+
+	// Both account records (with AccountID + Provider) and owner records (with AccountID + Avatar)
+	// must validate, merge, and round-trip in the same mesh without tripping "mixes record types".
+	s, err := FoundWithOwnerProfile(nil, f, "founder", OwnerProfile{
+		OwnerName: "Alice Kim",
+		AccountID: "acct_owner_01",
+		Avatar:    "https://avatars.example.com/alice.png",
+	}, 1000)
+	if err != nil {
+		t.Fatalf("FoundWithOwnerProfile: %v", err)
+	}
+	if _, err := s.Append(f, TypeAccount, 2000, Fields{
+		Bind: &Account{
+			LoginURL:  "https://login.example.com",
+			LoginKey:  loginKey,
+			Sub:       "google-sub-123",
+			AccountID: "acct_bound_01",
+			Provider:  "google",
+		},
+	}); err != nil {
+		t.Fatalf("Append account with AccountID: %v", err)
+	}
+	v := s.View()
+	if v.Owner == nil || v.Owner.AccountID != "acct_owner_01" || v.Owner.Avatar != "https://avatars.example.com/alice.png" {
+		t.Fatalf("View().Owner = %+v", v.Owner)
+	}
+	if v.Account == nil || v.Account.AccountID != "acct_bound_01" || v.Account.Provider != "google" || v.Account.Sub != "google-sub-123" {
+		t.Fatalf("View().Account = %+v", v.Account)
+	}
+
+	// Reject mixed fields across account/owner/other types and explicit null accountId on account records.
+	b, found := newSharedMesh(t, f)
+	keyJSON := fmt.Sprintf(`{"kid":%q,"pub":%q}`, loginKey.Kid, loginKey.Pub)
+	for label, raw := range map[string]string{
+		"account with ownerName": fmt.Sprintf(
+			`{"v":2,"mesh":%q,"type":"account","by":%q,"n":2,"prev":[%q],"at":1000,"loginUrl":"https://login.example.com","loginKey":%s,"sub":"sub1","accountId":"acct_1","ownerName":"Alice"}`,
+			b.meshID, pub(f), found.Hash, keyJSON),
+		"account with avatar": fmt.Sprintf(
+			`{"v":2,"mesh":%q,"type":"account","by":%q,"n":2,"prev":[%q],"at":1000,"loginUrl":"https://login.example.com","loginKey":%s,"sub":"sub1","accountId":"acct_1","avatar":"https://avatars.example.com/a.png"}`,
+			b.meshID, pub(f), found.Hash, keyJSON),
+		"owner with provider": fmt.Sprintf(
+			`{"v":2,"mesh":%q,"type":"owner","by":%q,"n":2,"prev":[%q],"at":1000,"ownerName":"Alice","accountId":"acct_1","provider":"google","lamport":1,"updatedAt":1000}`,
+			b.meshID, pub(f), found.Hash),
+		"owner with sub": fmt.Sprintf(
+			`{"v":2,"mesh":%q,"type":"owner","by":%q,"n":2,"prev":[%q],"at":1000,"ownerName":"Alice","accountId":"acct_1","sub":"sub1","lamport":1,"updatedAt":1000}`,
+			b.meshID, pub(f), found.Hash),
+		"account with null accountId": fmt.Sprintf(
+			`{"v":2,"mesh":%q,"type":"account","by":%q,"n":2,"prev":[%q],"at":1000,"loginUrl":"https://login.example.com","loginKey":%s,"sub":"sub1","accountId":null}`,
+			b.meshID, pub(f), found.Hash, keyJSON),
+		"unbind with null accountId": fmt.Sprintf(
+			`{"v":2,"mesh":%q,"type":"account","by":%q,"n":2,"prev":[%q],"at":1000,"sub":null,"accountId":null}`,
+			b.meshID, pub(f), found.Hash),
+		"unbind with null provider": fmt.Sprintf(
+			`{"v":2,"mesh":%q,"type":"account","by":%q,"n":2,"prev":[%q],"at":1000,"sub":null,"provider":null}`,
+			b.meshID, pub(f), found.Hash),
+		"unbind with null loginUrl": fmt.Sprintf(
+			`{"v":2,"mesh":%q,"type":"account","by":%q,"n":2,"prev":[%q],"at":1000,"sub":null,"loginUrl":null}`,
+			b.meshID, pub(f), found.Hash),
+		"account with null provider": fmt.Sprintf(
+			`{"v":2,"mesh":%q,"type":"account","by":%q,"n":2,"prev":[%q],"at":1000,"loginUrl":"https://login.example.com","loginKey":%s,"sub":"sub1","provider":null}`,
+			b.meshID, pub(f), found.Hash, keyJSON),
+		"owner with null provider": fmt.Sprintf(
+			`{"v":2,"mesh":%q,"type":"owner","by":%q,"n":2,"prev":[%q],"at":1000,"ownerName":"Alice","provider":null,"lamport":1,"updatedAt":1000}`,
+			b.meshID, pub(f), found.Hash),
+		"lock with accountId": fmt.Sprintf(
+			`{"v":2,"mesh":%q,"type":"lock","by":%q,"n":2,"prev":[%q],"at":1000,"on":true,"accountId":"acct_1"}`,
+			b.meshID, pub(f), found.Hash),
+		"lock with null provider": fmt.Sprintf(
+			`{"v":2,"mesh":%q,"type":"lock","by":%q,"n":2,"prev":[%q],"at":1000,"on":true,"provider":null}`,
+			b.meshID, pub(f), found.Hash),
+	} {
+		rec := signRawOwnerBody(f, []byte(raw))
+		if err := rec.Verify(); err == nil {
+			t.Fatalf("%s: Verify() succeeded, want error", label)
+		}
 	}
 }

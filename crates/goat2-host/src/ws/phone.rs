@@ -76,7 +76,12 @@ pub fn phone_mesh_hello() -> MeshHello {
 
 /// Builds [MeshHello] advertising the tunnel/media/command capabilities mounted on this phone router.
 pub fn phone_mesh_hello_for(services: &PhoneServices) -> MeshHello {
-    let mut capabilities = vec!["secret_requests".to_owned()];
+    let mut capabilities = vec![
+        "secret_requests".to_owned(),
+        "computer_use_stop".to_owned(),
+        "host_memory".to_owned(),
+        "usage_ledger".to_owned(),
+    ];
     if services.assets.is_some() || services.uploads.is_some() || services.speech.is_some() {
         capabilities.push("http_tunnel".to_owned());
     }
@@ -2074,6 +2079,24 @@ mod tests {
                 .capabilities
                 .contains(&"secret_requests".to_owned()),
             "paired phones must advertise secret_requests"
+        );
+        assert!(
+            hello_unattached
+                .capabilities
+                .contains(&"computer_use_stop".to_owned()),
+            "paired phones must advertise computer_use_stop"
+        );
+        assert!(
+            hello_unattached
+                .capabilities
+                .contains(&"host_memory".to_owned()),
+            "paired phones must advertise host_memory"
+        );
+        assert!(
+            hello_unattached
+                .capabilities
+                .contains(&"usage_ledger".to_owned()),
+            "paired phones must advertise usage_ledger"
         );
         assert!(
             hello_unattached

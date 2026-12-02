@@ -183,3 +183,98 @@ func TestRestoreMeterAcceptsNamespacedAndLegacyKeysWithoutCollision(t *testing.T
 		}
 	}
 }
+
+func TestMeterStateRoundTripsNodeIDAndNonNodeAccountIDs(t *testing.T) {
+	nodeID := newID(t).NodeID()
+	const today = 20787 // 2026-11-30 UTC
+	type testCase struct {
+		inputID string
+		wantKey string
+	}
+	validCases := []testCase{
+		{inputID: nodeID, wantKey: nodeBillingKey(nodeID)},
+		{inputID: "acct_01HZX9A2BC", wantKey: accountBillingKey("acct_01HZX9A2BC")},
+		{inputID: "google:109876543210987654321", wantKey: accountBillingKey("google:109876543210987654321")},
+		{inputID: "550e8400-e29b-41d4-a716-446655440000", wantKey: accountBillingKey("550e8400-e29b-41d4-a716-446655440000")},
+		{inputID: "1001", wantKey: accountBillingKey("1001")},
+		{inputID: "acct:a", wantKey: "acct:a"},
+		{inputID: "acct:provider.user-01_a:sub", wantKey: "acct:provider.user-01_a:sub"},
+	}
+
+	first := restoring()
+	nowMs := first.traffic.clock().UnixMilli()
+	var entries []string
+	for i, tc := range validCases {
+		entries = append(entries, fmt.Sprintf(
+			`{"id":%q,"month":"2026-11","day":%d,"used":%d,"toNode":%d,"fromNode":%d,"controlFree":%d,"controlOver":0,"tokens":%d,"refilledMs":%d}`,
+			tc.inputID, today, 10+i, 4+i, 6, 100+i, 3000-i*10, nowMs,
+		))
+	}
+	raw := `{"v":2,"accounts":[` + strings.Join(entries, ",") + `]}`
+
+	if err := first.RestoreMeter([]byte(raw)); err != nil {
+		t.Fatalf("RestoreMeter with mixed nodeId and accountId failed: %v", err)
+	}
+	for i, tc := range validCases {
+		u, ok := first.Usage(tc.inputID)
+		if !ok || u.Used != uint64(10+i) || u.Month != "2026-11" {
+			t.Fatalf("first Usage(%q) = %+v (%v), want used=%d", tc.inputID, u, ok, 10+i)
+		}
+		uk, okk := first.Usage(tc.wantKey)
+		if !okk || uk != u {
+			t.Fatalf("first Usage(%q) = %+v (%v), want %+v", tc.wantKey, uk, okk, u)
+		}
+	}
+
+	// WriteMeter -> RestoreMeter round-trip into a fresh server normalizes to canonical prefixed keys.
+	saved := snapshot(t, first)
+	for _, tc := range validCases {
+		if !strings.Contains(string(saved), fmt.Sprintf(`"id":%q`, tc.wantKey)) {
+			t.Fatalf("saved snapshot missing canonical key %q: %s", tc.wantKey, string(saved))
+		}
+	}
+	second := restoring()
+	if err := second.RestoreMeter(saved); err != nil {
+		t.Fatalf("round-trip RestoreMeter failed: %v", err)
+	}
+	for i, tc := range validCases {
+		u1, ok1 := first.Usage(tc.inputID)
+		u2, ok2 := second.Usage(tc.inputID)
+		if !ok1 || !ok2 || u1 != u2 {
+			t.Fatalf("round-trip Usage(%q): got %+v (%v), want %+v (%v)", tc.inputID, u2, ok2, u1, ok1)
+		}
+		if second.accounts[tc.wantKey] == nil || second.accounts[tc.wantKey].tokens != float64(3000-i*10) {
+			t.Fatalf("round-trip tokens(%q) = %v, want %v", tc.wantKey, second.accounts[tc.wantKey], float64(3000-i*10))
+		}
+	}
+
+	// Reject malformed, empty, short legacy, disallowed chars (e.g. email @/+), path traversal, and overlong IDs.
+	for _, badID := range []string{
+		"",
+		"x",
+		"ab",
+		"   ",
+		"alice+pen@example.com",
+		"acct:alice+pen@example.com",
+		"acct with space",
+		"acct\t123",
+		"acct\n123",
+		"acct\x00123",
+		"acct\x1b[31m",
+		"../etc/passwd",
+		"acct..bad",
+		"acct:acct..bad",
+		"acct/sub",
+		"-leading-dash",
+		".leading-dot",
+		"_leading-underscore",
+		"acct_unicode_\u00e9",
+		strings.Repeat("a", 129),
+		"acct:" + strings.Repeat("a", 129),
+	} {
+		b := fmt.Sprintf(`{"v":2,"accounts":[{"id":%q,"month":"2026-11","day":%d,"used":1,"tokens":1000}]}`, badID, today)
+		if err := restoring().RestoreMeter([]byte(b)); err == nil {
+			t.Fatalf("RestoreMeter accepted malformed id %q", badID)
+		}
+	}
+}

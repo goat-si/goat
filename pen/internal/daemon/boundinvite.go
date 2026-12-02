@@ -125,6 +125,11 @@ func (d *Daemon) controlBound(ctx context.Context, c net.Conn, line []byte, repl
 		fail(err)
 		return
 	}
+	relays, err := d.requireRelaysForInvite()
+	if err != nil {
+		fail(err)
+		return
+	}
 	var sig *mesh.Signals
 	if req.Wait {
 		sig = mesh.NewSignals()
@@ -135,7 +140,11 @@ func (d *Daemon) controlBound(ctx context.Context, c net.Conn, line []byte, repl
 		fail(err)
 		return
 	}
-	r := d.inviteReply(inv)
+	r, err := d.inviteReply(inv, relays)
+	if err != nil {
+		fail(err)
+		return
+	}
 	r.ID, r.MintID = inv.ID, inv.MintID
 	if d.boundCreated != nil {
 		d.boundCreated(inv.ID)

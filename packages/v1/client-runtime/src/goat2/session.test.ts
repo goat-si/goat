@@ -1157,3 +1157,195 @@ it("advertises threadSnapshotPagination + threadResumeCompletionMarker on initia
   expect(result.duringPending).toBe(true);
   expect(result.afterReply).toBe(false);
 });
+
+it("gates mobile computer-use subscription and host memory RPCs on phone_hello capabilities and replays cached state", async () => {
+  const { Fiber, Stream } = await import("effect");
+  const {
+    GOAT2_MEMORY_LIST_FILES_METHOD,
+    GOAT2_MEMORY_READ_FILE_METHOD,
+    GOAT2_MEMORY_SEARCH_METHOD,
+    GOAT2_MEMORY_STATUS_METHOD,
+    GOAT2_PHONE_CAPABILITIES_METHOD,
+    GOAT2_PHONE_CAPABILITY_COMPUTER_USE_STOP,
+    GOAT2_PHONE_CAPABILITY_HOST_MEMORY,
+    GOAT2_STOP_COMPUTER_USE_METHOD,
+    GOAT2_SUBSCRIBE_COMPUTER_USE_STATE_METHOD,
+  } = await import("./session.ts");
+
+  const target = new Goat2PenConnectionTarget({
+    environmentId: EnvironmentId.make("machine"),
+    label: "Machine",
+    connectionId: "pen",
+    nodeId: "node",
+    noisePub: "key",
+    relays: [],
+    phoneKeyRef: "ref",
+  });
+  const prepared = {
+    environmentId: target.environmentId,
+    label: target.label,
+    target,
+    httpBaseUrl: "http://pen.invalid",
+    socketUrl: "ws://pen.invalid/ws",
+    httpAuthorization: null,
+  };
+
+  // Host advertising capabilities: [] — zero memory or mobile CUA subscription frames sent.
+  const restrictedHost = makeHostDouble({
+    hello: {
+      type: "phone_hello",
+      hello: {
+        protocolVersion: 1,
+        minProtocolVersion: 1,
+        capabilities: [],
+        hostVersion: "test",
+      },
+      environmentId: "machine",
+      label: "Machine",
+      phoneId: "abcdefghijklmnopqrstuvwxyz",
+    },
+  });
+
+  const restricted = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const session = yield* makeGoat2RpcSession(prepared, restrictedHost.socket, {
+          recordIdentity: false,
+          subscribeProvidersOnConnect: false,
+        });
+        const client = session.client as unknown as Record<
+          string,
+          (input?: unknown) => Effect.Effect<unknown, unknown>
+        >;
+        const streamClient = session.client as unknown as Record<
+          string,
+          () => import("effect/Stream").Stream<unknown, unknown>
+        >;
+        const capabilities = yield* client[GOAT2_PHONE_CAPABILITIES_METHOD]!();
+        const cuaEvents = yield* Stream.runCollect(
+          streamClient[GOAT2_SUBSCRIBE_COMPUTER_USE_STATE_METHOD]!(),
+        );
+        const memStatus = yield* client[GOAT2_MEMORY_STATUS_METHOD]!({});
+        const memListErr = yield* Effect.flip(client[GOAT2_MEMORY_LIST_FILES_METHOD]!({}));
+        const memReadErr = yield* Effect.flip(
+          client[GOAT2_MEMORY_READ_FILE_METHOD]!({ path: "MEMORY.md" }),
+        );
+        const memSearch = yield* client[GOAT2_MEMORY_SEARCH_METHOD]!({ query: "test" });
+        return {
+          capabilities,
+          cuaEvents: Array.from(cuaEvents),
+          memStatus,
+          memListErr,
+          memReadErr,
+          memSearch,
+        };
+      }),
+    ),
+  );
+
+  expect(restricted.capabilities).toEqual([]);
+  expect(restricted.cuaEvents).toEqual([]);
+  expect(restricted.memStatus).toBeNull();
+  expect(restricted.memListErr).toMatchObject({ reason: "not_authorized" });
+  expect(restricted.memReadErr).toMatchObject({ reason: "not_authorized" });
+  expect(restricted.memSearch).toBeNull();
+  expect(restrictedHost.sent).toEqual([]);
+
+  // Host advertising computer_use_stop + host_memory — early cached state replays and frames flow.
+  const enabledHost = makeHostDouble({
+    hello: {
+      type: "phone_hello",
+      hello: {
+        protocolVersion: 1,
+        minProtocolVersion: 1,
+        capabilities: [
+          GOAT2_PHONE_CAPABILITY_COMPUTER_USE_STOP,
+          GOAT2_PHONE_CAPABILITY_HOST_MEMORY,
+        ],
+        hostVersion: "test",
+      },
+      environmentId: "machine",
+      label: "Machine",
+      phoneId: "abcdefghijklmnopqrstuvwxyz",
+    },
+    command: (frame) => {
+      if (frame.type === "stop_computer_use") {
+        return { type: "command_result", ok: true };
+      }
+      if (frame.type === "memory_list_files") {
+        return {
+          type: "command_result",
+          ok: true,
+          value: {
+            memoryFiles: [
+              {
+                path: "MEMORY.md",
+                kind: "l1",
+                bytes: 42,
+                revision: "r1",
+                updatedAt: "2026-12-01T00:00:00.000Z",
+                synced: true,
+                virtualMerged: false,
+                hasConflict: false,
+              },
+            ],
+          },
+        };
+      }
+      return undefined;
+    },
+  });
+
+  const enabled = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const session = yield* makeGoat2RpcSession(prepared, enabledHost.socket, {
+          recordIdentity: false,
+          subscribeProvidersOnConnect: false,
+        });
+        yield* session.ready;
+        // Early computer_use_state pushed before mobile subscribes must still be replayed!
+        enabledHost.push({ type: "computer_use_state", emergencyStopped: false });
+
+        const client = session.client as unknown as Record<
+          string,
+          (input?: unknown) => Effect.Effect<unknown, unknown>
+        >;
+        const streamClient = session.client as unknown as Record<
+          string,
+          () => import("effect/Stream").Stream<unknown, unknown>
+        >;
+        const capabilities = yield* client[GOAT2_PHONE_CAPABILITIES_METHOD]!();
+        const cuaFiber = yield* Effect.forkChild(
+          Stream.runCollect(
+            streamClient[GOAT2_SUBSCRIBE_COMPUTER_USE_STATE_METHOD]!().pipe(Stream.take(2)),
+          ),
+        );
+        yield* Effect.yieldNow;
+        yield* client[GOAT2_STOP_COMPUTER_USE_METHOD]!({ reason: "  Mobile stop  " });
+        enabledHost.push({
+          type: "computer_use_state",
+          emergencyStopped: true,
+          reason: "Mobile stop",
+        });
+        const cuaStates = Array.from(yield* Fiber.join(cuaFiber));
+        const files = yield* client[GOAT2_MEMORY_LIST_FILES_METHOD]!({ includeConflicts: true });
+        return { capabilities, cuaStates, files };
+      }),
+    ),
+  );
+
+  expect(enabled.capabilities).toEqual([
+    GOAT2_PHONE_CAPABILITY_COMPUTER_USE_STOP,
+    GOAT2_PHONE_CAPABILITY_HOST_MEMORY,
+  ]);
+  expect(enabled.cuaStates).toEqual([
+    { type: "computer_use_state", emergencyStopped: false },
+    { type: "computer_use_state", emergencyStopped: true, reason: "Mobile stop" },
+  ]);
+  expect(enabled.files).toHaveLength(1);
+  expect(enabledHost.sent).toContainEqual(
+    expect.objectContaining({ type: "stop_computer_use", reason: "Mobile stop" }),
+  );
+  expect(enabledHost.sent.some((f) => f.type === "memory_list_files")).toBe(true);
+});

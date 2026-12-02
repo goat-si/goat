@@ -304,3 +304,85 @@ func TestAStoredAdmitWithAControlCharacterInItsEmailIsAppliedAndSurvivesAReload(
 		t.Fatalf("after a reload c is %+v (%v), want the member a 0.2.5 node sees", m, ok)
 	}
 }
+
+func TestNewMeshDefaultsToFailClosedLockedUntilExplicitUnlock(t *testing.T) {
+	a, c := detID(1), detID(2)
+
+	// Newly founded mesh starts locked (fail-closed).
+	b, found := newMesh(t, a)
+	if !b.view().Locked {
+		t.Fatal("newly founded mesh has Locked=false, want fail-closed true")
+	}
+
+	// FoundWithOwner (EpochShared) also starts locked (fail-closed).
+	s, err := FoundWithOwner(nil, a, "founder", "Alice Kim", 1000)
+	if err != nil {
+		t.Fatalf("FoundWithOwner: %v", err)
+	}
+	if !s.View().Locked {
+		t.Fatal("FoundWithOwner mesh has Locked=false, want fail-closed true")
+	}
+
+	// An explicit non-compromised unlock opens the mesh even with no prior lock-on record.
+	adm := b.admit(a, c, found)
+	off := b.lock(c, false, adm)
+	if b.view().Locked {
+		t.Fatal("explicit non-compromised unlock did not unlock newly founded mesh")
+	}
+
+	// Revoking the unlock signer as compromised returns the mesh to fail-closed locked.
+	rev := b.sign(a, TypeRevoke, []*Record{off}, Fields{Subjects: []string{pub(c)}, Compromised: true})
+	if !b.view().Locked {
+		t.Fatal("mesh stayed unlocked after revoking the only unlock signer as compromised")
+	}
+
+	// An honest unlock unlocks again, then a subsequent lock re-locks until another unlock covers it.
+	off2 := b.lock(a, false, rev)
+	if b.view().Locked {
+		t.Fatal("honest unlock did not unlock mesh")
+	}
+	on := b.lock(a, true, off2)
+	if !b.view().Locked {
+		t.Fatal("subsequent lock did not re-lock mesh")
+	}
+	b.lock(a, false, on)
+	if b.view().Locked {
+		t.Fatal("unlock covering subsequent lock did not unlock mesh")
+	}
+}
+
+func TestViewExplicitLockDistinguishesDefaultLockFromSignedLockOn(t *testing.T) {
+	a, c := detID(1), detID(2)
+	b, found := newMesh(t, a)
+	adm := b.admit(a, c, found)
+
+	// Default-locked mesh with no lock-on record: Locked=true, ExplicitLock=false.
+	if v := b.view(); !v.Locked || v.ExplicitLock {
+		t.Fatalf("newly founded view: Locked=%v ExplicitLock=%v, want true/false", v.Locked, v.ExplicitLock)
+	}
+
+	// Compromised unlock with no lock-on record still leaves Locked=true, ExplicitLock=false.
+	badOff := b.lock(c, false, adm)
+	revC := b.sign(a, TypeRevoke, []*Record{badOff}, Fields{Subjects: []string{pub(c)}, Compromised: true})
+	if v := b.view(); !v.Locked || v.ExplicitLock {
+		t.Fatalf("after compromised unlock with no lock-on: Locked=%v ExplicitLock=%v, want true/false", v.Locked, v.ExplicitLock)
+	}
+
+	// Signing an explicit lock-on sets ExplicitLock=true.
+	on := b.lock(a, true, revC)
+	if v := b.view(); !v.Locked || !v.ExplicitLock {
+		t.Fatalf("after explicit lock-on: Locked=%v ExplicitLock=%v, want true/true", v.Locked, v.ExplicitLock)
+	}
+
+	// Signing an unlock covering the lock-on clears both Locked and ExplicitLock.
+	off := b.lock(a, false, on)
+	if v := b.view(); v.Locked || v.ExplicitLock {
+		t.Fatalf("after unlock: Locked=%v ExplicitLock=%v, want false/false", v.Locked, v.ExplicitLock)
+	}
+
+	// Re-locking sets both Locked and ExplicitLock back to true.
+	b.lock(a, true, off)
+	if v := b.view(); !v.Locked || !v.ExplicitLock {
+		t.Fatalf("after re-lock: Locked=%v ExplicitLock=%v, want true/true", v.Locked, v.ExplicitLock)
+	}
+}

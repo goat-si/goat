@@ -188,10 +188,10 @@ func TestDashboardRejectsACookieOrMissingBearer(t *testing.T) {
 		"token as bearer": func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+tok) },
 	} {
 		want(t, name+" on state", d.send(http.MethodGet, "/api/state", "", nil, set), http.StatusUnauthorized)
-		want(t, name+" on lock", d.send(http.MethodPost, "/api/lock", "", map[string]bool{"on": true}, set), http.StatusUnauthorized)
+		want(t, name+" on lock", d.send(http.MethodPost, "/api/lock", "", map[string]bool{"on": false}, set), http.StatusUnauthorized)
 	}
-	if a.ls(t).Locked {
-		t.Fatal("a request without the bearer locked the mesh")
+	if !a.ls(t).Locked {
+		t.Fatal("a request without the bearer unlocked the mesh")
 	}
 }
 
@@ -223,10 +223,10 @@ func TestDashboardRejectsForeignHostAndOrigin(t *testing.T) {
 	bearer := d.login(tok)
 	want(t, "state for a rebound host", d.send(http.MethodGet, "/api/state", bearer, nil, host("evil.example:"+port)), http.StatusForbidden)
 	for _, o := range []string{"http://evil.example", "null", ""} {
-		want(t, "lock from origin "+o, d.send(http.MethodPost, "/api/lock", bearer, map[string]bool{"on": true}, origin(o)), http.StatusForbidden)
+		want(t, "lock from origin "+o, d.send(http.MethodPost, "/api/lock", bearer, map[string]bool{"on": false}, origin(o)), http.StatusForbidden)
 	}
-	if a.ls(t).Locked {
-		t.Fatal("a cross-origin request locked the mesh")
+	if !a.ls(t).Locked {
+		t.Fatal("a cross-origin request unlocked the mesh")
 	}
 	want(t, "a 17 KiB body", d.post("/api/relays", bearer, []byte(`{"relays":["`+strings.Repeat("a", 17<<10)+`"]}`)), http.StatusRequestEntityTooLarge)
 	want(t, "a form post", d.send(http.MethodPost, "/api/lock", bearer, []byte("on=true"), func(r *http.Request) {
@@ -338,17 +338,28 @@ func TestDashboardLockAndRelaysUseTheDaemonOps(t *testing.T) {
 	d, tok := openDash(t, a)
 	bearer := d.login(tok)
 
-	want(t, "lock on", d.post("/api/lock", bearer, map[string]bool{"on": true}), http.StatusOK)
 	if !a.ls(t).Locked || !d.state(bearer).Locked {
-		t.Fatal("lock on did not lock the mesh")
+		t.Fatal("newly founded mesh should start fail-closed locked")
 	}
 	want(t, "lock off", d.post("/api/lock", bearer, map[string]bool{"on": false}), http.StatusOK)
 	if a.ls(t).Locked {
 		t.Fatal("lock off left the mesh locked")
 	}
+	want(t, "lock on", d.post("/api/lock", bearer, map[string]bool{"on": true}), http.StatusOK)
+	if !a.ls(t).Locked || !d.state(bearer).Locked {
+		t.Fatal("lock on did not re-lock the mesh")
+	}
+	want(t, "lock off again", d.post("/api/lock", bearer, map[string]bool{"on": false}), http.StatusOK)
+	if a.ls(t).Locked {
+		t.Fatal("lock off left the mesh locked")
+	}
 
-	for _, bad := range [][]string{{}, {"ftp://x.example"}, {rs.URL, rs.URL}} {
+	for _, bad := range [][]string{{"ftp://x.example"}, {rs.URL, rs.URL}} {
 		want(t, "relays "+strings.Join(bad, " "), d.post("/api/relays", bearer, map[string][]string{"relays": bad}), http.StatusConflict)
+	}
+	want(t, "zero relays", d.post("/api/relays", bearer, map[string][]string{"relays": {}}), http.StatusOK)
+	if cfg, err := st.LoadConfig(); err != nil || len(cfg.RelayList()) != 0 || cfg.DownloadRelay != "https://dl.example" {
+		t.Fatalf("config after zero relays %+v %v", cfg, err)
 	}
 	want(t, "two relays", d.post("/api/relays", bearer, map[string][]string{"relays": {rs.URL, rs2.URL + "/"}}), http.StatusOK)
 	cfg, err := st.LoadConfig()
@@ -442,6 +453,8 @@ func TestDashboardStateListsEventsFromRecords(t *testing.T) {
 		t.Fatalf("relays %+v", s.Relays)
 	}
 	clk.advance(time.Second)
+	want(t, "unlock", d.post("/api/lock", bearer, map[string]bool{"on": false}), http.StatusOK)
+	clk.advance(time.Second)
 	want(t, "lock", d.post("/api/lock", bearer, map[string]bool{"on": true}), http.StatusOK)
 	clk.advance(time.Second)
 	want(t, "revoke", d.post("/api/revoke", bearer, map[string]any{"nodeId": b.d.NodeID(), "compromised": true, "confirmName": "b"}), http.StatusOK)
@@ -459,7 +472,7 @@ func TestDashboardStateListsEventsFromRecords(t *testing.T) {
 		}
 		got = append(got, s)
 	}
-	exp := []string{"revoke:b:a:compromised", "lock::a:on", "admit:b:a:invite", "found:a:a"}
+	exp := []string{"revoke:b:a:compromised", "lock::a:on", "lock::a", "admit:b:a:invite", "found:a:a"}
 	if !slices.Equal(got, exp) {
 		t.Fatalf("events %v, want %v", got, exp)
 	}

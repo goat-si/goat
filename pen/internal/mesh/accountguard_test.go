@@ -81,13 +81,15 @@ func TestAMemberThatLearnsItsRevokeDuringTheRefreshAdmitsAndQueuesNothing(t *tes
 		recs := []*Record{found, ay}
 		if locked {
 			recs = append(recs, b.sign(f, TypeLock, []*Record{ay}, Fields{On: true}))
+		} else {
+			recs = append(recs, b.sign(f, TypeLock, []*Record{ay}, Fields{On: false}))
 		}
 		s := NewStore(nil, b.meshID)
 		if _, err := s.Merge(recs); err != nil {
 			t.Fatal(err)
 		}
-		if locked && !s.View().Locked {
-			t.Fatal("setup: the mesh is not locked")
+		if s.View().Locked != locked {
+			t.Fatalf("setup: locked=%v, want %v", s.View().Locked, locked)
 		}
 		rv := b.sign(f, TypeRevoke, recs[len(recs)-1:], Fields{Subjects: []string{pub(y)}})
 		queued := 0
@@ -166,6 +168,8 @@ func TestAGoogleJoinRacingTheMembersRevokeSignsAndQueuesNothing(t *testing.T) {
 		recs := []*Record{found, ay}
 		if locked {
 			recs = append(recs, b.sign(f, TypeLock, []*Record{ay}, Fields{On: true}))
+		} else {
+			recs = append(recs, b.sign(f, TypeLock, []*Record{ay}, Fields{On: false}))
 		}
 		s := NewStore(nil, b.meshID)
 		if _, err := s.Merge(recs); err != nil {
@@ -228,12 +232,13 @@ func TestALockOrUnbindMergedBeforeTheSignatureIsHonoured(t *testing.T) {
 		b, found := newMesh(t, f)
 		ay := b.admit(f, y, found)
 		ac := b.sign(f, TypeAccount, []*Record{ay}, Fields{Bind: bind})
-		recs := []*Record{found, ay, ac}
+		ul := b.sign(f, TypeLock, []*Record{ac}, Fields{On: false})
+		recs := []*Record{found, ay, ac, ul}
 		s := NewStore(nil, b.meshID)
 		if _, err := s.Merge(recs); err != nil {
 			t.Fatal(err)
 		}
-		change := b.sign(f, c.typ, []*Record{ac}, c.change)
+		change := b.sign(f, c.typ, []*Record{ul}, c.change)
 		queued := 0
 		srv, cli := pipe()
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

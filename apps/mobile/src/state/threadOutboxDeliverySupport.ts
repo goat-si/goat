@@ -49,6 +49,7 @@ import { removeThreadOutboxMessage } from "./thread-outbox-removal";
 import {
   resolveThreadOutboxFailureAction,
   shouldRetryThreadOutboxDelivery,
+  extractThreadOutboxConflictCode,
   type QueuedThreadMessage,
   type ThreadOutboxCommandStage,
   type ThreadOutboxFailureAction,
@@ -723,7 +724,11 @@ export function reportCommandFailure(
   queuedMessage: QueuedThreadMessage,
   commandResult: AtomCommandResult<unknown, unknown>,
   stage: ThreadOutboxCommandStage,
-): { readonly action: ThreadOutboxFailureAction; readonly message: string } | null {
+): {
+  readonly action: ThreadOutboxFailureAction;
+  readonly message: string;
+  readonly code?: string;
+} | null {
   if (!AsyncResult.isFailure(commandResult)) {
     return null;
   }
@@ -739,8 +744,10 @@ export function reportCommandFailure(
       cause: commandResult.cause,
     },
   });
+  const code = action === "conflict" ? extractThreadOutboxConflictCode(error) : undefined;
   return {
     action,
     message: error instanceof Error ? error.message : "The message could not be sent.",
+    ...(code !== undefined ? { code } : {}),
   };
 }
