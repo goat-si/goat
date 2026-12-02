@@ -143,8 +143,7 @@ export function listedProjects(): ReadonlyArray<EnvironmentProject> {
   return listed.projects;
 }
 export function useListedProjects(): ReadonlyArray<EnvironmentProject> {
-  useSyncExternalStore(subscribe, readNewThreadDraft, readNewThreadDraft);
-  return listedProjects();
+  return useSyncExternalStore(subscribe, listedProjects, listedProjects);
 }
 export function setGoat2HostProjects(projects: ReadonlyArray<WireProject>, unavailable: string | null = null) {
   if (projects === state.hostProjects && unavailable === state.projectsUnavailable) return;
