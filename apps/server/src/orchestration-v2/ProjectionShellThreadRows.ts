@@ -10,6 +10,7 @@ import {
 } from "@goat/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
 import type { ShellSnapshotOptions } from "./ProjectionStore.ts";
@@ -100,10 +101,11 @@ function activeShellIndexEntryFromRow(row: ActiveShellIndexRow): ActiveShellInde
       row.settled_override === "settled" || row.settled_override === "active"
         ? row.settled_override
         : null,
-    settledAt: row.settled_at === null ? null : DateTime.makeUnsafe(row.settled_at),
-    pinnedAt: row.pinned_at === null ? null : DateTime.makeUnsafe(row.pinned_at),
+    settledAt: row.settled_at === null ? null : Option.getOrNull(DateTime.make(row.settled_at)),
+    pinnedAt: row.pinned_at === null ? null : Option.getOrNull(DateTime.make(row.pinned_at)),
     pinOrderKey: row.pin_order_key,
-    snoozedUntil: row.snoozed_until === null ? null : DateTime.makeUnsafe(row.snoozed_until),
+    snoozedUntil:
+      row.snoozed_until === null ? null : Option.getOrNull(DateTime.make(row.snoozed_until)),
     mayBeLive: row.may_be_live === 1,
   };
 }

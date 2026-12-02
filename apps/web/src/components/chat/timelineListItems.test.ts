@@ -58,16 +58,16 @@ function makePlanRow(markdownLength: number): MessagesTimelineRow {
 }
 
 describe("getItemType", () => {
-  it("buckets messages by role, short/medium/long length bands, and attachment presence", () => {
-    expect(getItemType(makeMessageRow("user", 0))).toBe("message:user:short");
-    expect(getItemType(makeMessageRow("user", 249))).toBe("message:user:short");
-    expect(getItemType(makeMessageRow("user", 250))).toBe("message:user:0");
+  it("buckets messages by role and log2 length bands while sharing the base pool across attachments", () => {
+    expect(getItemType(makeMessageRow("user", 0))).toBe("message:user:0");
+    expect(getItemType(makeMessageRow("user", 249))).toBe("message:user:0");
+    expect(getItemType(makeMessageRow("user", 1999))).toBe("message:user:0");
     expect(getItemType(makeMessageRow("assistant", 1999))).toBe("message:assistant:0");
     expect(getItemType(makeMessageRow("assistant", 2000))).toBe("message:assistant:1");
     expect(getItemType(makeMessageRow("assistant", 3999))).toBe("message:assistant:1");
     expect(getItemType(makeMessageRow("assistant", 4000))).toBe("message:assistant:2");
-    expect(getItemType(makeMessageRow("user", 40, 1))).toBe("message:user:short:att");
-    expect(getItemType(makeMessageRow("assistant", 2500, 2))).toBe("message:assistant:1:att");
+    expect(getItemType(makeMessageRow("user", 40, 1))).toBe("message:user:0");
+    expect(getItemType(makeMessageRow("assistant", 2500, 2))).toBe("message:assistant:1");
   });
 
   it("separates expanded tool groups from compact work rows", () => {
