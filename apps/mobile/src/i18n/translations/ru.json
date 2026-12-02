@@ -583,5 +583,8 @@
   "fa8c94215417c702": "тарифы неизвестны · {tokens} токенов",
   "fc76edd6a70035d8": "Обновить память",
   "fcc03ac164ca00af": "{tokens} за активный час",
-  "fce17caaa0d1a45b": "Без цены"
+  "fce17caaa0d1a45b": "Без цены",
+  "a4faed3c6b1bc556": "Searching memory...",
+  "410e8a2d2a865c55": "Could not search memory. Please try again.",
+  "ae5d0acc44abf889": "Search is incomplete. Some matches may be missing."
 }

@@ -583,5 +583,8 @@
   "fa8c94215417c702": "无已知费率 · {tokens} tokens",
   "fc76edd6a70035d8": "刷新记忆",
   "fcc03ac164ca00af": "每活跃小时 {tokens}",
-  "fce17caaa0d1a45b": "未定价"
+  "fce17caaa0d1a45b": "未定价",
+  "a4faed3c6b1bc556": "Searching memory...",
+  "410e8a2d2a865c55": "Could not search memory. Please try again.",
+  "ae5d0acc44abf889": "Search is incomplete. Some matches may be missing."
 }

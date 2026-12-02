@@ -313,6 +313,9 @@ function Goat2MemoryEnvironment({ environmentId }: { readonly environmentId: Env
   }, [client, deviceLabel, retryVersion]);
 
   const actions = useMemo<MemoryV2Actions>(() => ({
+    onSearch: client
+      ? (query) => Effect.runPromise(client[GOAT2_MEMORY_METHODS.search]({ query }))
+      : undefined,
     onRemoveFile: client
       ? async (path) => {
           await Effect.runPromise(client[GOAT2_MEMORY_METHODS.removeFile]({ path }));

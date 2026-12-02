@@ -583,5 +583,8 @@
   "fa8c94215417c702": "sem tarifas conhecidas · {tokens} tokens",
   "fc76edd6a70035d8": "Atualizar memória",
   "fcc03ac164ca00af": "{tokens} por hora ativa",
-  "fce17caaa0d1a45b": "Sem preço"
+  "fce17caaa0d1a45b": "Sem preço",
+  "a4faed3c6b1bc556": "Searching memory...",
+  "410e8a2d2a865c55": "Could not search memory. Please try again.",
+  "ae5d0acc44abf889": "Search is incomplete. Some matches may be missing."
 }

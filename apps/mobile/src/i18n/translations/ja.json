@@ -583,5 +583,8 @@
   "fa8c94215417c702": "料金情報なし · {tokens} トークン",
   "fc76edd6a70035d8": "メモリを更新",
   "fcc03ac164ca00af": "アクティブ1時間あたり {tokens}",
-  "fce17caaa0d1a45b": "未設定"
+  "fce17caaa0d1a45b": "未設定",
+  "a4faed3c6b1bc556": "Searching memory...",
+  "410e8a2d2a865c55": "Could not search memory. Please try again.",
+  "ae5d0acc44abf889": "Search is incomplete. Some matches may be missing."
 }

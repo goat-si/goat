@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import type { EnvironmentId } from "@goat/contracts";
+import { searchGoat2Memory } from "@goat/client-runtime/goat2/memory";
+import * as Effect from "effect/Effect";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { ReactNode } from "react";
@@ -183,7 +185,6 @@ import {
   FORBIDDEN_MEMORY_JARGON_PATTERN,
   MemoryV2Screen,
   buildDefaultMemoryV2Snapshot,
-  filterMemoryV2Search,
   formatMemoryBytes,
   formatSemanticStateLabel,
   groupHistoryRunsByDay,
@@ -441,12 +442,79 @@ describe("MemoryV2Screen helpers", () => {
     expect(formatMemoryBytes(0)).toBe("0 B");
     expect(formatMemoryBytes(1536)).toBe("1.5 KB");
     expect(formatSemanticStateLabel(SAMPLE_SNAPSHOT.semantic)).toContain("Ready (Warm");
-    expect(filterMemoryV2Search(SAMPLE_SNAPSHOT.files, "canary", "all")).toHaveLength(1);
     expect(buildDefaultMemoryV2Snapshot("Home Mac", true).effectivePromptSlots).toHaveLength(4);
   });
 });
 
 describe("MemoryV2Screen 3-tab rendering and copy guardrails", () => {
+  it("searches note bodies through the real host memory method", async () => {
+    const command = vi.fn((frame: { type: string; query?: string }) => Effect.succeed({
+      memorySearch: {
+        query: frame.query,
+        hits: [{ path: "USER.md", kind: "l1", line: 7, endLine: 7, excerpt: "A hidden apricot preference", matchKind: "fts", score: 1, revision: "r1", updatedAt: "2026-12-02T00:00:00Z" }],
+        incomplete: false, incompleteReasons: [], scannedFiles: 1,
+      },
+    }));
+    const wire = { command } as unknown as Parameters<typeof searchGoat2Memory>[0];
+    const snapshot = { ...SAMPLE_SNAPSHOT, files: SAMPLE_SNAPSHOT.files.map((file) => ({ ...file, currentFacts: [], historyEntries: [] })) };
+    const el = await mountScreen({ environmentId: TEST_ENV, snapshot, actions: {
+      onSearch: (query: string) => Effect.runPromise(searchGoat2Memory(wire, { query })),
+    } });
+    const input = el.querySelector('input[aria-label="Search memory"]') as HTMLInputElement;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "apricot");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => { findButtonExact(el, "Search")?.click(); });
+    expect(command).toHaveBeenCalledWith({ type: "memory_search", query: "apricot" });
+    expect(el.textContent).toContain("A hidden apricot preference");
+    expect(el.textContent).toContain("USER.md:7");
+  });
+
+  it("shows loading, retries errors, and marks incomplete results", async () => {
+    let resolveSearch!: (result: { hits: []; incomplete: boolean }) => void;
+    const pending = new Promise<{ hits: []; incomplete: boolean }>((resolve) => { resolveSearch = resolve; });
+    const onSearch = vi.fn().mockRejectedValueOnce(new Error("offline")).mockReturnValueOnce(pending);
+    const el = await mountScreen({ environmentId: TEST_ENV, snapshot: SAMPLE_SNAPSHOT, actions: { onSearch } });
+    const input = el.querySelector('input[aria-label="Search memory"]') as HTMLInputElement;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "missing");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => { findButtonExact(el, "Search")?.click(); });
+    expect(el.textContent).toContain("Could not search memory. Please try again.");
+    expect(el.textContent).not.toContain("No matches found.");
+    await act(async () => { findButtonExact(el, "Try again")?.click(); });
+    expect(el.textContent).toContain("Searching memory...");
+    await act(async () => { resolveSearch({ hits: [], incomplete: true }); });
+    expect(onSearch).toHaveBeenCalledTimes(2);
+    expect(el.textContent).toContain("Search is incomplete. Some matches may be missing.");
+    expect(el.textContent).toContain("No matches found.");
+  });
+
+  it("ignores an older search response after a later submission", async () => {
+    type Result = { hits: { path: string; line: number; endLine: number; excerpt: string }[]; incomplete: boolean };
+    let resolveOld!: (result: Result) => void;
+    const old = new Promise<Result>((resolve) => { resolveOld = resolve; });
+    const onSearch = vi.fn().mockReturnValueOnce(old).mockResolvedValueOnce({
+      hits: [{ path: "USER.md", line: 2, endLine: 2, excerpt: "new result" }], incomplete: false,
+    });
+    const el = await mountScreen({ environmentId: TEST_ENV, snapshot: SAMPLE_SNAPSHOT, actions: { onSearch } });
+    const input = el.querySelector('input[aria-label="Search memory"]') as HTMLInputElement;
+    for (const term of ["old", "new"]) {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, term);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await act(async () => { findButtonExact(el, "Search")?.click(); });
+    }
+    await act(async () => { resolveOld({ hits: [{ path: "USER.md", line: 1, endLine: 1, excerpt: "old result" }], incomplete: false }); });
+    expect(el.textContent).toContain("new result");
+    expect(el.textContent).not.toContain("old result");
+    await act(async () => { findButtonExact(el, "Clear")?.click(); });
+    expect(el.textContent).not.toContain("new result");
+  });
+
   it("offers retry when selected file content fails to load", async () => {
     const file = SAMPLE_SNAPSHOT.files[0]!;
     const onLoadFileHistory = vi.fn()

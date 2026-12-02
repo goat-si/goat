@@ -44,9 +44,9 @@ export interface MemoryV2FileItem {
 
 export interface MemoryV2SearchHit {
   readonly path: string;
-  readonly title: string;
-  readonly snippet: string;
-  readonly matchKind: "exact" | "semantic" | "hybrid";
+  readonly line: number;
+  readonly endLine: number;
+  readonly excerpt: string;
 }
 
 export interface MemoryV2HistoryRunFileDiff {
@@ -160,6 +160,7 @@ export interface MemoryV2Actions {
   readonly onRemoveFile?: (path: string) => Promise<void> | void;
   readonly onPermanentForgetFile?: (path: string) => Promise<void> | void;
   readonly onLoadFileHistory?: (path: string) => Promise<MemoryV2FileItem>;
+  readonly onSearch?: (query: string) => Promise<{ readonly hits: readonly MemoryV2SearchHit[]; readonly incomplete: boolean }>;
   readonly onRevertRun?: (runId: string) => Promise<MemoryV2RevertFeedback> | MemoryV2RevertFeedback;
 }
 
@@ -272,36 +273,6 @@ export function groupMemoryV2Files(
   return FILE_GROUP_ORDER.flatMap((group) => {
     const items = byGroup.get(group);
     return items && items.length > 0 ? [{ group, label: FILE_GROUP_LABELS[group], files: items }] : [];
-  });
-}
-
-export function filterMemoryV2Search(
-  files: readonly MemoryV2FileItem[],
-  query: string,
-  scope: MemoryV2Scope,
-): readonly MemoryV2SearchHit[] {
-  const trimmed = query.trim().toLowerCase();
-  if (!trimmed) return [];
-  return files.flatMap((file) => {
-    if (!fileMatchesScope(file, scope)) return [];
-    const currentMatch = file.currentFacts.find((line) => line.toLowerCase().includes(trimmed));
-    const historyMatch = file.historyEntries.find((line) => line.toLowerCase().includes(trimmed));
-    if (
-      !file.path.toLowerCase().includes(trimmed) &&
-      !file.title.toLowerCase().includes(trimmed) &&
-      !currentMatch &&
-      !historyMatch
-    ) {
-      return [];
-    }
-    return [
-      {
-        path: file.path,
-        title: file.title,
-        snippet: currentMatch ?? historyMatch ?? file.path,
-        matchKind: currentMatch ? ("hybrid" as const) : ("exact" as const),
-      },
-    ];
   });
 }
 
@@ -513,6 +484,29 @@ function MemoryV2ConnectedScreen({
   const [scope, setScope] = useState<MemoryV2Scope>("all");
   const [searchDraft, setSearchDraft] = useState("");
   const [submittedQuery, setSubmittedQuery] = useState("");
+  const [searchVersion, setSearchVersion] = useState(0);
+  const [searchState, setSearchState] = useState<{ loading: boolean; error: boolean; hits: readonly MemoryV2SearchHit[]; incomplete: boolean }>({ loading: false, error: false, hits: [], incomplete: false });
+  const onSearch = actions?.onSearch;
+  // oxlint-disable-next-line goat/react-effect-budget -- Ignore results from superseded searches, connections, and unmounted screens.
+  useEffect(() => {
+    if (!submittedQuery) return;
+    let active = true;
+    setSearchState({ loading: true, error: false, hits: [], incomplete: false });
+    if (!onSearch) {
+      setSearchState({ loading: false, error: true, hits: [], incomplete: false });
+    } else {
+      void onSearch(submittedQuery).then((result) => {
+        if (active) setSearchState({ loading: false, error: false, hits: result.hits, incomplete: result.incomplete });
+      }).catch(() => {
+        if (active) setSearchState({ loading: false, error: true, hits: [], incomplete: false });
+      });
+    }
+    return () => { active = false; };
+  }, [onSearch, submittedQuery, searchVersion]);
+  const submitSearch = () => {
+    setSubmittedQuery(searchDraft.trim());
+    setSearchVersion((version) => version + 1);
+  };
   const [selectedPath, setSelectedPath] = useState<string | null>(baseSnapshot.files[0]?.path ?? null);
   const [removedPaths, setRemovedPaths] = useState<readonly string[]>([]);
   const [confirmRemovePath, setConfirmRemovePath] = useState<string | null>(null);
@@ -591,7 +585,12 @@ function MemoryV2ConnectedScreen({
 
   const visibleFiles = baseSnapshot.files.filter((file) => !removedPaths.includes(file.path));
   const groupedSections = groupMemoryV2Files(visibleFiles, scope);
-  const searchHits = filterMemoryV2Search(visibleFiles, submittedQuery, scope);
+  const searchHits = searchState.hits.filter((hit) => {
+    if (removedPaths.includes(hit.path)) return false;
+    if (scope === "all") return true;
+    const file = visibleFiles.find((entry) => entry.path === hit.path);
+    return file ? fileMatchesScope(file, scope) : false;
+  });
   const selectedFileBase = visibleFiles.find((file) => file.path === selectedPath) ?? visibleFiles[0] ?? null;
   const [historyFile, setHistoryFile] = useState<MemoryV2FileItem | null>(null);
   const [historyError, setHistoryError] = useState<string | null>(null);
@@ -750,34 +749,44 @@ function MemoryV2ConnectedScreen({
                   placeholder={gt("Search memory...")}
                   value={searchDraft}
                   onChangeText={setSearchDraft}
-                  onSubmitEditing={() => setSubmittedQuery(searchDraft)}
+                  onSubmitEditing={submitSearch}
                   returnKeyType="search"
                 />
                 <View className="flex-row gap-2">
-                  <FilterChip label={gt("Search")} selected={false} onPress={() => setSubmittedQuery(searchDraft)} />
+                  <FilterChip label={gt("Search")} selected={false} onPress={submitSearch} />
                   {submittedQuery.trim().length > 0 ? (
                     <FilterChip label={gt("Clear")} selected={false} onPress={() => { setSearchDraft(""); setSubmittedQuery(""); }} />
                   ) : null}
                 </View>
               </View>
               {submittedQuery.trim().length > 0 ? (
-                searchHits.length > 0 ? (
-                  searchHits.map((hit) => (
+                searchState.loading ? (
+                  <View className="px-4 py-3"><Text textRole="footnote" className="text-foreground-muted">{gt("Searching memory...")}</Text></View>
+                ) : searchState.error ? (
+                  <View className="gap-2 px-4 py-3">
+                    <Text textRole="footnote" className="text-foreground-muted">{gt("Could not search memory. Please try again.")}</Text>
+                    <FilterChip label={gt("Try again")} selected={false} onPress={() => setSearchVersion((version) => version + 1)} />
+                  </View>
+                ) : (
+                  <>
+                  {searchState.incomplete ? <View className="px-4 py-3"><Text textRole="footnote" className="text-foreground-muted">{gt("Search is incomplete. Some matches may be missing.")}</Text></View> : null}
+                  {searchHits.length > 0 ? searchHits.map((hit, index) => (
                     <SettingsRow
-                      key={hit.path}
+                      key={`${hit.path}:${hit.line}:${hit.endLine}:${index}`}
                       icon="magnifyingglass"
-                      label={hit.path}
-                      value={`${hit.matchKind === "hybrid" ? gt("Hybrid") : hit.matchKind === "semantic" ? gt("Semantic") : gt("Exact")} · ${hit.snippet}`}
+                      label={`${hit.path}:${hit.line}${hit.endLine !== hit.line ? `-${hit.endLine}` : ""}`}
+                      value={hit.excerpt}
                       valuePosition="below"
                       onPress={() => setSelectedPath(hit.path)}
                     />
-                  ))
-                ) : (
+                  )) : (
                   <View className="px-4 py-3">
                     <Text textRole="footnote" className="text-foreground-muted">
                       {gt("No matches found. That does not prove it was never saved.")}
                     </Text>
                   </View>
+                  )}
+                  </>
                 )
               ) : null}
             </SettingsSection>
