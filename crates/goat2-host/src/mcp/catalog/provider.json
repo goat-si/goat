@@ -2,7 +2,9 @@
   {
     "path": "provider.list",
     "name": "goat_provider_list",
-    "aliases": ["orchestrator_capabilities"],
+    "aliases": [
+      "orchestrator_capabilities"
+    ],
     "summary": "Get orchestration capabilities",
     "description": "List provider instances, a model shortlist, inherited runtime settings, and orchestration features. A missing model may only be omitted from the shortlist; search before treating it as unavailable.",
     "guide": "The models come from the provider registry also streamed to clients. Without a search, the shortlist includes custom and caller-selected models, including the caller's legacy model. It includes all current Codex, Claude, Muse, and Grok models, and the first eight current models of other drivers in provider catalog order. Other legacy models are omitted. omittedModels counts models excluded from the current response; with a search, it counts unlisted matches. Search matches terms against provider information and model slug, name, and subprovider, keeps exact slug matches above the limit, and otherwise lists up to eight matches. custom:true marks a model added to that instance. A model's options include their ids and permitted values.",
@@ -38,5 +40,84 @@
       "idempotentHint": true,
       "openWorldHint": true
     }
+  },
+  {
+    "path": "provider.diagnose",
+    "name": "goat_provider_diagnose",
+    "summary": "Diagnose provider readiness",
+    "description": "Diagnose provider readiness and suggest fixes. Most drivers use readiness snapshots unless targeted by instance; Claude Cloud, Devin Cloud, and Codex routes probe live. Run remote sign-in instructions on the diagnosed machine.",
+    "guide": "Each instance has checks, reasons, and suggested fixes. actor distinguishes an agent action from a person's installation, update, sign-in, or approval step. Relay human instructions instead of reading credentials or attempting sign-in for the person. A fix.call identifies a provider tool and arguments; when the caller can manage providers, the presentation changes its actor to agent. Otherwise that settings tool requests a person's approval. fix.path, when present, is the goat_call path for the step; a settings fix without fix.call is a change for a person to make. Cursor Cloud, Claude Cloud, and Devin Cloud can appear automatically and follow their local provider's executable and sign-in; sign in to or enable that source. Custom cloud instances can also be added. If multiple Devin ACP providers qualify, select the intended source for Devin Cloud. Claude Cloud and Devin Cloud probe the sibling, executable, version, cloud support, and sign-in. Home-route checks inspect the selected endpoint on the execution machine; these reads never make the model request that Child Ready needs. goat_provider_home_request asks a person there to approve a route change, while Hub setup coordinates the machine's own OpenCodex link. Diagnosis does not install software or start an SSH runtime. Other drivers use their readiness snapshot, refreshed first when a matching instanceId is supplied; Codex additionally probes its route. driver can select automatic Claude Cloud or Devin Cloud even before a snapshot exists. cwd adds repository-remote checks for Claude Cloud and Devin Cloud and project provider-policy checks in the server; it does not establish cloud-account access to that remote. For host diagnosis, prepare an unready runtime with goat_ssh_host_prepare, follow goat_ssh_host_status until setup completes, then retry. goat_provider_addable_list provides this environment's per-driver install and sign-in state. To change a Codex, Claude Code, OpenCode or Pi instance's OpenCodex Home route, ask with goat_provider_home_request in that environment's thread; GOAT never stores link keys.",
+    "effect": "read",
+    "requires": "either",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "instanceId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Diagnose one provider instance. Omit to diagnose every instance.",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z][a-zA-Z0-9_-]*$"
+        },
+        "driver": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Diagnose every instance of one driver, such as claudeCloud or devinCloud. A cloud driver with no instance is still diagnosed so the result says how to add one.",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z][a-zA-Z0-9_-]*$"
+        },
+        "cwd": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Absolute project folder. When set, cloud providers also check that the folder has a repository remote they can reach."
+        },
+        "host": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional host to diagnose.",
+          "maxLength": 64,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+        }
+      }
+    },
+    "annotations": {
+      "idempotentHint": true,
+      "openWorldHint": true
+    },
+    "examples": [
+      {
+        "title": "Diagnose a provider instance",
+        "args": {
+          "instanceId": "codex"
+        }
+      }
+    ]
+  },
+  {
+    "path": "provider.addable_list",
+    "name": "goat_provider_addable_list",
+    "summary": "List providers that can be added, with install and sign-in state",
+    "description": "List provider drivers this environment can add, their installation and sign-in readiness, and configured instances.",
+    "guide": "The driver list includes Codex, Claude, Cursor, Grok, OpenCode, Antigravity, ACP Registry agents, and the other built-in drivers. Each row explains whether the CLI is installed, whether in-app installation is available, how sign-in works, whether it can finish in GOAT, and a vendor command when available for external sign-in. Existing instances include enabled, status, and auth state. The response projects metadata and state only; it excludes credentials and environment-variable values. This call lists the current environment; goat_provider_diagnose with host inspects an SSH environment. Readiness comes from current registry snapshots rather than a refresh triggered by this call.",
+    "effect": "read",
+    "requires": "either",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    },
+    "annotations": {
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "examples": [
+      {
+        "title": "List addable providers",
+        "args": {}
+      }
+    ]
   }
 ]

@@ -484,6 +484,15 @@ impl Providers {
             .swap(true, std::sync::atomic::Ordering::SeqCst)
     }
 
+    /// Driver kinds this host can add, including the ACP registry when installed.
+    pub(crate) fn addable_drivers(&self) -> Vec<String> {
+        let mut drivers: Vec<_> = self.factories.keys().cloned().collect();
+        if self.registry.get().is_some() {
+            drivers.push(ACP_REGISTRY.to_owned());
+        }
+        drivers
+    }
+
     /// The latest published list (`None` before the first probes finished).
     pub fn current(&self) -> ProviderList {
         self.list.borrow().clone()

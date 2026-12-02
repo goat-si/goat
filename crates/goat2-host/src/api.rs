@@ -82,6 +82,16 @@ pub struct ProviderListArgs {
     pub search: Option<String>,
 }
 
+/// v1 providerDiagnosis.ts:105-132: local diagnosis selectors.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProviderDiagnoseArgs {
+    pub instance_id: Option<String>,
+    pub driver: Option<String>,
+    pub cwd: Option<String>,
+    pub host: Option<String>,
+}
+
 /// Arguments for a fork of the caller's thread or direct child.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1716,6 +1726,26 @@ pub trait McpHost: Send + Sync + 'static {
     async fn worktree_cleanup(&self, caller: &Caller, args: WorktreeCleanupArgs) -> SurfaceResult;
     async fn project_list(&self, caller: &Caller, args: ProjectListArgs) -> SurfaceResult;
     async fn provider_list(&self, caller: &Caller, args: ProviderListArgs) -> SurfaceResult;
+    async fn provider_diagnose(
+        &self,
+        _caller: &Caller,
+        _args: ProviderDiagnoseArgs,
+    ) -> SurfaceResult {
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "provider.diagnose is not supported here",
+            false,
+        )
+    }
+    async fn provider_addable_list(&self, _caller: &Caller) -> SurfaceResult {
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "provider.addable_list is not supported here",
+            false,
+        )
+    }
     /// Authorize a keyed `terminal.*` mutation (`terminal:operate` grant + handle ownership check)
     /// before the MCP router reserves `clientRequestId`. Returns `Err(SurfaceResult)` directly so
     /// `needs_human` (pending person-only dock approval) or `capability_denied` never burns the key.

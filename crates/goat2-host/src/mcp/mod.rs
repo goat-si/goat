@@ -1101,6 +1101,14 @@ async fn dispatch(
             a.search = a.search.map(|s| s.trim().to_owned());
             host.provider_list(caller, a).await
         }
+        "provider.diagnose" => {
+            host.provider_diagnose(caller, decode!(args, e, api::ProviderDiagnoseArgs))
+                .await
+        }
+        "provider.addable_list" => {
+            let _: api::TerminalListArgs = decode!(args, e, api::TerminalListArgs);
+            host.provider_addable_list(caller).await
+        }
         "terminal.list" => {
             host.terminal_list(caller, decode!(args, e, api::TerminalListArgs))
                 .await
@@ -1591,6 +1599,12 @@ impl Service {
             "provider.list" => {
                 serde_json::from_value::<api::ProviderListArgs>(args.clone()).map(|_| ())
             }
+            "provider.diagnose" => {
+                serde_json::from_value::<api::ProviderDiagnoseArgs>(args.clone()).map(|_| ())
+            }
+            "provider.addable_list" => {
+                serde_json::from_value::<api::TerminalListArgs>(args.clone()).map(|_| ())
+            }
             "terminal.list" => {
                 serde_json::from_value::<api::TerminalListArgs>(args.clone()).map(|_| ())
             }
@@ -1764,6 +1778,41 @@ impl Service {
                 err.to_string()
             };
             return invalid(e, message);
+        }
+        if path == "provider.diagnose"
+            && ["instanceId", "driver", "cwd", "host"].iter().any(|key| {
+                args.get(*key)
+                    .is_some_and(|v| v.as_str().is_none_or(|s| s.trim().is_empty()))
+            })
+        {
+            return invalid(e, "Invalid provider diagnosis selector".into());
+        }
+        if path == "provider.diagnose" {
+            for key in ["instanceId", "driver"] {
+                if args
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .is_some_and(|v| !crate::providers::valid_instance_id(v))
+                {
+                    return invalid(e, "Invalid provider selector".into());
+                }
+            }
+            if args
+                .get("host")
+                .and_then(Value::as_str)
+                .is_some_and(|host| {
+                    host.len() > 64
+                        || !host
+                            .as_bytes()
+                            .first()
+                            .is_some_and(u8::is_ascii_alphanumeric)
+                        || !host
+                            .bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
+                })
+            {
+                return invalid(e, "Invalid host alias".into());
+            }
         }
         if path == "provider.list"
             && args.get("search").is_some_and(|search| {

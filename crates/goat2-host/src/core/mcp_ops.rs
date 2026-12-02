@@ -7464,6 +7464,18 @@ impl McpHost for Host {
         crate::control::provider::set_default(self, caller, args).await
     }
 
+    async fn provider_diagnose(
+        &self,
+        _caller: &Caller,
+        args: crate::api::ProviderDiagnoseArgs,
+    ) -> SurfaceResult {
+        crate::control::provider_diagnosis::diagnose(self, args).await
+    }
+
+    async fn provider_addable_list(&self, _caller: &Caller) -> SurfaceResult {
+        crate::control::provider_diagnosis::addable_list(self).await
+    }
+
     async fn provider_check(
         &self,
         caller: &Caller,

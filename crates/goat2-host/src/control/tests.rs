@@ -2838,3 +2838,146 @@ async fn plan_mode_hard_refuses_control_plane_writes_even_in_full_access() {
         "control-plane write in Plan mode must hard-refuse with plan_mode_read_only, got {res:?}"
     );
 }
+
+#[tokio::test]
+async fn provider_diagnosis_and_addable_list_project_real_snapshots() {
+    use crate::api::ProviderDiagnoseArgs;
+    use crate::control::provider_diagnosis::{addable_list, diagnose};
+    let (host, codex, _dir) = make_host(sample_probe(
+        Some(SAMPLE_TOKEN),
+        vec![sample_model("example", None)],
+    ))
+    .await;
+    let result = ok_val(
+        diagnose(
+            &host,
+            ProviderDiagnoseArgs {
+                instance_id: Some("codex".into()),
+                ..Default::default()
+            },
+        )
+        .await,
+    );
+    assert_eq!(result["checkedBy"], "server");
+    let row = &result["diagnoses"][0];
+    assert_eq!(row["instanceId"], "codex");
+    assert_eq!(row["driver"], "codex");
+    assert_eq!(row["configured"], true);
+    assert_eq!(row["ready"], true);
+    assert!(
+        row["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["id"] == "models" && c["status"] == "pass")
+    );
+    assert!(!result.to_string().contains(SAMPLE_TOKEN));
+    let list = ok_val(addable_list(&host).await);
+    assert!(
+        list["environmentId"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
+    let driver = &list["drivers"][0];
+    assert_eq!(driver["driver"], "codex");
+    assert_eq!(driver["install"]["state"], "installed");
+    assert_eq!(driver["instances"][0]["auth"], "authenticated");
+    codex.set_probe(Ok(ProviderProbeResult {
+        installed: false,
+        ..sample_probe(None, vec![])
+    }));
+    let missing = ok_val(
+        diagnose(
+            &host,
+            ProviderDiagnoseArgs {
+                instance_id: Some("codex".into()),
+                ..Default::default()
+            },
+        )
+        .await,
+    );
+    assert_eq!(missing["diagnoses"][0]["ready"], false);
+    assert_eq!(
+        missing["diagnoses"][0]["checks"][1]["reason"],
+        "executable_missing"
+    );
+    let missing = ok_val(
+        diagnose(
+            &host,
+            ProviderDiagnoseArgs {
+                instance_id: Some("absent".into()),
+                ..Default::default()
+            },
+        )
+        .await,
+    );
+    assert_eq!(
+        missing["diagnoses"][0]["checks"][0]["reason"],
+        "instance_missing"
+    );
+    for args in [
+        ProviderDiagnoseArgs {
+            host: Some("remote".into()),
+            ..Default::default()
+        },
+        ProviderDiagnoseArgs {
+            cwd: Some("/work".into()),
+            ..Default::default()
+        },
+    ] {
+        assert_eq!(err_parts(diagnose(&host, args).await).1, "not_available");
+    }
+    host.shutdown().await;
+}
+
+#[tokio::test]
+#[ignore = "live local Codex probe; run explicitly on the requested host"]
+async fn provider_diagnosis_live_codex() {
+    use crate::api::ProviderDiagnoseArgs;
+    let dir = std::path::PathBuf::from("/home/lidgeai/.cache/goat2/scratch/l4/provdiag");
+    std::fs::create_dir_all(&dir).unwrap();
+    let data = dir.join("host");
+    std::fs::create_dir_all(&data).unwrap();
+    let opts = HostOptions::new(
+        data.clone(),
+        1,
+        "test-token".into(),
+        data.display().to_string(),
+    );
+    let (store, _) = LaneAStore::open(&data).unwrap();
+    let stall = StallRecorder::open(&data).unwrap();
+    let factory =
+        crate::engine::codex::codex_factory(&data, Some(std::path::Path::new("/usr/bin/codex")));
+    let factories: std::collections::BTreeMap<String, Arc<dyn crate::engine::EngineFactory>> = [(
+        "codex".into(),
+        Arc::new(factory) as Arc<dyn crate::engine::EngineFactory>,
+    )]
+    .into();
+    let host = Host::open_with_factories(opts, Arc::new(store), factories, stall).unwrap();
+    host.start(&[]).await.unwrap();
+    let value = ok_val(
+        crate::control::provider_diagnosis::diagnose(
+            &host,
+            ProviderDiagnoseArgs {
+                instance_id: Some("codex".into()),
+                ..Default::default()
+            },
+        )
+        .await,
+    );
+    assert_eq!(value["checkedBy"], "server");
+    assert_eq!(value["diagnoses"][0]["instanceId"], "codex");
+    assert!(
+        value["diagnoses"][0]["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["id"] == "executable" && c["status"] == "pass")
+    );
+    std::fs::write(
+        dir.join("diagnosis.json"),
+        serde_json::to_vec_pretty(&value).unwrap(),
+    )
+    .unwrap();
+    host.shutdown().await;
+}
