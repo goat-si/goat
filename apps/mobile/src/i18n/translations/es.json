@@ -29,6 +29,11 @@
   "b5adbf54cbefee38": "Entornos",
   "e1483914168d6b8e": "Notificaciones",
   "1a07e4d043f5df4e": "Conexiones",
+  "fab6f512a3687bac": "Copiar diagnóstico",
+  "6c0534e5ae157425": "Más información",
+  "d49b5e01159989ae": "Volver a conectar el entorno",
+  "a46864c5b0e14442": "Eliminar entorno",
+  "5e1c4a7b53c78294": "Qué puedes probar",
   "3d1e7ff5894d00dd": "Sin resultados",
   "1be65659f947b808": "Ningún ajuste coincide con «{query}».",
   "1cf216566c1ee064": "Proyecto no disponible",
@@ -90,10 +95,5 @@
   "61ee56caa5880fae": "Equipo del agente de trabajo",
   "0158b772ab348c18": "Última actualización",
   "b949b3f1ed6bb373": "Informe del agente recibido",
-  "a7a2c522026264c0": "Falta el informe del agente",
-  "fab6f512a3687bac": "Copiar diagnóstico",
-  "6c0534e5ae157425": "Más información",
-  "d49b5e01159989ae": "Volver a conectar el entorno",
-  "a46864c5b0e14442": "Eliminar entorno",
-  "5e1c4a7b53c78294": "Qué puedes probar"
+  "a7a2c522026264c0": "Falta el informe del agente"
 }

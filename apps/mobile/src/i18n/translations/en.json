@@ -29,6 +29,11 @@
   "b5adbf54cbefee38": "Environments",
   "e1483914168d6b8e": "Notifications",
   "1a07e4d043f5df4e": "Connections",
+  "fab6f512a3687bac": "Copy diagnostics",
+  "6c0534e5ae157425": "More info",
+  "d49b5e01159989ae": "Reconnect environment",
+  "a46864c5b0e14442": "Remove environment",
+  "5e1c4a7b53c78294": "What to try",
   "3d1e7ff5894d00dd": "No results",
   "1be65659f947b808": "No settings match “{query}”.",
   "1cf216566c1ee064": "Unavailable project",
@@ -90,10 +95,5 @@
   "61ee56caa5880fae": "Worker machine",
   "0158b772ab348c18": "Latest update",
   "b949b3f1ed6bb373": "Worker report received",
-  "a7a2c522026264c0": "Worker report missing",
-  "fab6f512a3687bac": "Copy diagnostics",
-  "6c0534e5ae157425": "More info",
-  "d49b5e01159989ae": "Reconnect environment",
-  "a46864c5b0e14442": "Remove environment",
-  "5e1c4a7b53c78294": "What to try"
+  "a7a2c522026264c0": "Worker report missing"
 }

@@ -29,6 +29,11 @@
   "b5adbf54cbefee38": "Umgebungen",
   "e1483914168d6b8e": "Benachrichtigungen",
   "1a07e4d043f5df4e": "Verbindungen",
+  "fab6f512a3687bac": "Diagnosedaten kopieren",
+  "6c0534e5ae157425": "Weitere Informationen",
+  "d49b5e01159989ae": "Umgebung erneut verbinden",
+  "a46864c5b0e14442": "Umgebung entfernen",
+  "5e1c4a7b53c78294": "Mögliche Schritte",
   "3d1e7ff5894d00dd": "Keine Ergebnisse",
   "1be65659f947b808": "Keine Einstellungen für „{query}“ gefunden.",
   "1cf216566c1ee064": "Projekt nicht verfügbar",
@@ -90,10 +95,5 @@
   "61ee56caa5880fae": "Rechner des Ausführenden",
   "0158b772ab348c18": "Letzte Aktualisierung",
   "b949b3f1ed6bb373": "Bericht des Ausführenden erhalten",
-  "a7a2c522026264c0": "Bericht des Ausführenden fehlt",
-  "fab6f512a3687bac": "Diagnosedaten kopieren",
-  "6c0534e5ae157425": "Weitere Informationen",
-  "d49b5e01159989ae": "Umgebung erneut verbinden",
-  "a46864c5b0e14442": "Umgebung entfernen",
-  "5e1c4a7b53c78294": "Mögliche Schritte"
+  "a7a2c522026264c0": "Bericht des Ausführenden fehlt"
 }

@@ -29,6 +29,11 @@
   "b5adbf54cbefee38": "Environnements",
   "e1483914168d6b8e": "Notifications",
   "1a07e4d043f5df4e": "Connexions",
+  "fab6f512a3687bac": "Copier les informations de diagnostic",
+  "6c0534e5ae157425": "Plus d’informations",
+  "d49b5e01159989ae": "Reconnecter l’environnement",
+  "a46864c5b0e14442": "Supprimer l’environnement",
+  "5e1c4a7b53c78294": "Pistes à essayer",
   "3d1e7ff5894d00dd": "Aucun résultat",
   "1be65659f947b808": "Aucun réglage ne correspond à « {query} ».",
   "1cf216566c1ee064": "Projet indisponible",
@@ -90,10 +95,5 @@
   "61ee56caa5880fae": "Machine de l’agent exécutant",
   "0158b772ab348c18": "Dernière mise à jour",
   "b949b3f1ed6bb373": "Rapport de l’agent reçu",
-  "a7a2c522026264c0": "Rapport de l’agent manquant",
-  "fab6f512a3687bac": "Copier les informations de diagnostic",
-  "6c0534e5ae157425": "Plus d’informations",
-  "d49b5e01159989ae": "Reconnecter l’environnement",
-  "a46864c5b0e14442": "Supprimer l’environnement",
-  "5e1c4a7b53c78294": "Pistes à essayer"
+  "a7a2c522026264c0": "Rapport de l’agent manquant"
 }

@@ -29,6 +29,11 @@
   "b5adbf54cbefee38": "Ambientes",
   "e1483914168d6b8e": "Notificações",
   "1a07e4d043f5df4e": "Conexões",
+  "fab6f512a3687bac": "Copiar diagnóstico",
+  "6c0534e5ae157425": "Mais informações",
+  "d49b5e01159989ae": "Reconectar ambiente",
+  "a46864c5b0e14442": "Remover ambiente",
+  "5e1c4a7b53c78294": "O que tentar",
   "3d1e7ff5894d00dd": "Nenhum resultado",
   "1be65659f947b808": "Nenhuma configuração encontrada para “{query}”.",
   "1cf216566c1ee064": "Projeto indisponível",
@@ -90,10 +95,5 @@
   "61ee56caa5880fae": "Máquina do agente executor",
   "0158b772ab348c18": "Última atualização",
   "b949b3f1ed6bb373": "Relatório do agente recebido",
-  "a7a2c522026264c0": "Relatório do agente ausente",
-  "fab6f512a3687bac": "Copiar diagnóstico",
-  "6c0534e5ae157425": "Mais informações",
-  "d49b5e01159989ae": "Reconectar ambiente",
-  "a46864c5b0e14442": "Remover ambiente",
-  "5e1c4a7b53c78294": "O que tentar"
+  "a7a2c522026264c0": "Relatório do agente ausente"
 }
