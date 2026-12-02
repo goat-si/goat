@@ -410,6 +410,7 @@ impl CellRecovery {
                     action_count: ex.action_count.or(recovered.action_count),
                     duration_ms: ex.duration_ms.or(recovered.duration_ms),
                     steps: ex.steps.or(recovered.steps),
+                    calls: recovered.calls.or(ex.calls),
                     targets: ex.targets.or(recovered.targets),
                     error_code: ex.error_code.or(recovered.error_code),
                     extra: Default::default(),
@@ -418,6 +419,7 @@ impl CellRecovery {
             };
             if let Some(clean) = sanitize_screen_run_meta(&merged) {
                 meta.screen_run = Some(clean);
+                goat2_contracts::fit_compact_tool_output(&mut meta);
                 if compact_tool_output_is_writable(&meta) {
                     *output_meta = Some(Box::new(meta));
                 }
@@ -649,6 +651,15 @@ mod tests {
                     extra: Default::default(),
                 }]),
                 error_code: None,
+                calls: Some(vec![goat2_contracts::ScreenCallMeta {
+                    method: "click".into(),
+                    verb: "click".into(),
+                    subject: None,
+                    shortcut: None,
+                    outcome: "refused".into(),
+                    error_code: Some("screen_paused".into()),
+                    duration_ms: 5,
+                }]),
                 extra: Default::default(),
             },
         );
@@ -674,6 +685,10 @@ mod tests {
             .as_deref()
             .and_then(|m| m.screen_run.as_ref())
             .expect("screen_run recovered");
+        assert_eq!(
+            sr.calls.as_ref().unwrap()[0].error_code.as_deref(),
+            Some("screen_paused")
+        );
         assert_eq!(sr.cell_id.as_deref(), Some("cell_1"));
     }
 

@@ -33,6 +33,121 @@ const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 const BACKSTOP: Duration = Duration::from_secs(2);
 const NEEDS_HUMAN_ABORT_WAIT: Duration = Duration::from_millis(500);
 
+fn record_screen_call(
+    actions: &std::sync::Mutex<super::supervisor::CellActions>,
+    frame: &Value,
+    response: &Value,
+    started: std::time::Instant,
+) {
+    let method = frame["method"].as_str().unwrap_or_default();
+    let Some(verb) = goat2_contracts::screen_call_verb(method) else {
+        return;
+    };
+    let error = response.get("error");
+    let outcome = if let Some(error) = error {
+        if error.get("effectStarted").and_then(Value::as_bool) == Some(false) {
+            "refused"
+        } else {
+            "unknown_outcome"
+        }
+    } else {
+        let v = &response["result"]["v"];
+        match v
+            .get("category")
+            .or_else(|| v.get("verdict"))
+            .and_then(Value::as_str)
+        {
+            Some("confirmed") => "confirmed",
+            Some("suspected_noop") => "suspected_noop",
+            Some("refused") => "refused",
+            Some("partial") => "partial",
+            Some("unverifiable") => "unverifiable",
+            _ => {
+                if matches!(verb, "observe") {
+                    "confirmed"
+                } else {
+                    "unverifiable"
+                }
+            }
+        }
+    };
+    let mut actions = actions.lock().unwrap();
+    if actions.calls.len() >= 32 {
+        return;
+    }
+    let shortcut = if method == "press_key" {
+        let args = frame["args"].as_array().and_then(|a| a.first());
+        args.and_then(|a| {
+            let key = a.get("key")?.as_str()?;
+            let key = match key.to_ascii_lowercase().as_str() {
+                "esc" | "escape" => "Escape".to_owned(),
+                "enter" => "Enter".to_owned(),
+                "return" => "Return".to_owned(),
+                "tab" => "Tab".to_owned(),
+                " " | "space" => "Space".to_owned(),
+                "backspace" => "Backspace".to_owned(),
+                "delete" => "Delete".to_owned(),
+                "home" => "Home".to_owned(),
+                "end" => "End".to_owned(),
+                "pageup" => "PageUp".to_owned(),
+                "pagedown" => "PageDown".to_owned(),
+                "arrowup" | "up" => "Up".to_owned(),
+                "arrowdown" | "down" => "Down".to_owned(),
+                "arrowleft" | "left" => "Left".to_owned(),
+                "arrowright" | "right" => "Right".to_owned(),
+                k if k.starts_with('f') && k[1..].parse::<u8>().is_ok() => k.to_ascii_uppercase(),
+                _ => key.to_ascii_lowercase(),
+            };
+            let mut mods = Vec::new();
+            for m in a
+                .get("modifiers")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                let m = match m.as_str()?.to_ascii_lowercase().as_str() {
+                    "meta" | "command" | "cmd" => "cmd",
+                    "control" | "ctrl" => "ctrl",
+                    "alt" | "option" => "alt",
+                    "shift" => "shift",
+                    _ => return None,
+                };
+                if !mods.contains(&m) {
+                    mods.push(m);
+                }
+            }
+            mods.sort_by_key(|m| match *m {
+                "cmd" => 0,
+                "ctrl" => 1,
+                "alt" => 2,
+                _ => 3,
+            });
+            let label = mods
+                .into_iter()
+                .chain(std::iter::once(key.as_str()))
+                .collect::<Vec<_>>()
+                .join("+");
+            goat2_contracts::safe_screen_shortcut(&label)
+        })
+    } else {
+        None
+    };
+    // The aggregate target list is not keyed by target ref; avoid misattributing a call.
+    let subject = None;
+    actions.calls.push(goat2_contracts::ScreenCallMeta {
+        method: method.to_owned(),
+        verb: verb.to_owned(),
+        subject,
+        shortcut,
+        outcome: outcome.to_owned(),
+        error_code: error
+            .and_then(|e| e.get("code"))
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        duration_ms: started.elapsed().as_millis().min(u32::MAX as u128) as u32,
+    });
+}
+
 struct CallBudget {
     used: u32,
     max: u32,
@@ -1101,6 +1216,7 @@ impl ScreenChild {
                                 }
 
                                 let method_name = frame["method"].as_str().unwrap_or_default();
+                                let call_started = std::time::Instant::now();
 
                                 // Universal Code Mode (`goat.call`, `goat.describe`, `goat.task`).
                                 if let Some(mut parsed) = parse_goat_call(method_name, &frame) {
@@ -1417,6 +1533,12 @@ impl ScreenChild {
                                 if cell_in_plan_mode(code_ctx.as_ref(), engine.as_deref(), thread)
                                     .await
                                 {
+                                    record_screen_call(
+                                        &actions,
+                                        &frame,
+                                        &json!({"error":{"code":"plan_mode_read_only","effectStarted":false}}),
+                                        call_started,
+                                    );
                                     send_frame(
                                         input,
                                         &json!({
@@ -1507,7 +1629,9 @@ impl ScreenChild {
                                                 .and_then(|a| a.get("url"))
                                                 .and_then(Value::as_str)
                                         });
-                                    if let Some(url) = tab_url {
+                                    if body.get("error").is_none()
+                                        && let Some(url) = tab_url
+                                    {
                                         actions.lock().unwrap().note_tab_url(url);
                                     }
                                     let mut reply = json!({"t":"reply", "cellId":cell_id, "callId":frame["callId"]});
@@ -1516,9 +1640,16 @@ impl ScreenChild {
                                         .unwrap()
                                         .extend(body.as_object().cloned().unwrap_or_default());
                                     send_frame(input, &reply).await?;
+                                    record_screen_call(&actions, &frame, &body, call_started);
                                     continue;
                                 }
                                 if tab_target {
+                                    record_screen_call(
+                                        &actions,
+                                        &frame,
+                                        &json!({"error":{"code":"unsupported","effectStarted":false}}),
+                                        call_started,
+                                    );
                                     send_frame(input, &json!({"t":"reply","cellId":cell_id,"callId":frame["callId"],"error":{"code":"unsupported","message":"This tab method is not connected yet; nothing was sent.","nextStep":"Use goto, back, forward, observe, logs or close on a tab for now.","effectStarted":false}})).await?;
                                     continue;
                                 }
@@ -1566,6 +1697,12 @@ impl ScreenChild {
                                                 && binding.is_none())
                                                 || (target.is_none() && !targetless)
                                             {
+                                                record_screen_call(
+                                                    &actions,
+                                                    &frame,
+                                                    &json!({"error":{"code":"stale_reference","effectStarted":false}}),
+                                                    call_started,
+                                                );
                                                 send_frame(input, &json!({"t":"reply","cellId":cell_id,"callId":frame["callId"],"error":{"code":"stale_reference","message":"The app target is no longer valid.","effectStarted":false}})).await?;
                                                 continue;
                                             }
@@ -1747,6 +1884,12 @@ impl ScreenChild {
                                                                 }
                                                             }
                                                             Err(_) => {
+                                                                record_screen_call(
+                                                                    &actions,
+                                                                    &frame,
+                                                                    &json!({"error":{"code":"invalid_binding","effectStarted":reply.effect.may_have_landed()}}),
+                                                                    call_started,
+                                                                );
                                                                 send_frame(input, &json!({"t":"reply","cellId":cell_id,"callId":frame["callId"],"error":{"code":"invalid_binding","message":"The app engine returned an invalid binding.","effectStarted":reply.effect.may_have_landed()}})).await?;
                                                                 continue;
                                                             }
@@ -1816,6 +1959,7 @@ impl ScreenChild {
                                         .unwrap()
                                         .extend(response.as_object().unwrap().clone());
                                     send_frame(input, &reply).await?;
+                                    record_screen_call(&actions, &frame, &response, call_started);
                                     continue;
                                 }
                                 let error = if app.is_some() {
@@ -1823,7 +1967,9 @@ impl ScreenChild {
                                 } else {
                                     json!({"code":"unavailable", "message":"screen targets are not connected yet", "effectStarted":false, "nextStep":"Connect a screen target."})
                                 };
+                                let response = json!({"error":error});
                                 send_frame(input, &json!({"t":"reply", "cellId":cell_id, "callId":frame["callId"], "error":error})).await?;
+                                record_screen_call(&actions, &frame, &response, call_started);
                                 None
                             }
                             _ => {
@@ -2268,6 +2414,47 @@ async fn handle_cursor_call(
     }
 }
 
+#[cfg(test)]
+mod receipt_tests {
+    #[test]
+    fn screen_call_receipt_refusal_never_records_typed_values() {
+        let actions = std::sync::Mutex::new(super::super::supervisor::CellActions::default());
+        let frame = serde_json::json!({"method":"type_text","args":[{"text":"private typed text", "value":"secret-value", "name":"private window", "url":"https://example.com/private"}]});
+        let response = serde_json::json!({"error":{"code":"screen_paused","effectStarted":false,"message":"private text"}});
+        super::record_screen_call(&actions, &frame, &response, std::time::Instant::now());
+        let actions = actions.lock().unwrap();
+        assert_eq!(actions.calls[0].outcome, "refused");
+        assert_eq!(
+            actions.calls[0].error_code.as_deref(),
+            Some("screen_paused")
+        );
+        let json = serde_json::to_string(&actions.calls).unwrap();
+        for secret in ["private", "secret-value", "https://"] {
+            assert!(!json.contains(secret));
+        }
+    }
+
+    #[test]
+    fn screen_call_receipt_preserves_partial_and_unknown_outcomes() {
+        let actions = std::sync::Mutex::new(super::super::supervisor::CellActions::default());
+        super::record_screen_call(
+            &actions,
+            &serde_json::json!({"method":"click","args":[{}]}),
+            &serde_json::json!({"result":{"v":{"category":"partial"}}}),
+            std::time::Instant::now(),
+        );
+        super::record_screen_call(
+            &actions,
+            &serde_json::json!({"method":"click","args":[{}]}),
+            &serde_json::json!({"error":{"code":"unknown_outcome","effectStarted":true}}),
+            std::time::Instant::now(),
+        );
+        let actions = actions.lock().unwrap();
+        assert_eq!(actions.calls[0].outcome, "partial");
+        assert_eq!(actions.calls[1].outcome, "unknown_outcome");
+    }
+}
+
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
@@ -2342,6 +2529,51 @@ mod tests {
             .map(|o| o.frame);
         let landed = landed.lock().unwrap().clone();
         (result, app, landed)
+    }
+
+    #[tokio::test]
+    async fn paused_app_receipt_is_recorded_after_dispatcher_refuses() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = std::sync::Arc::new(super::super::app_port::fake::FakeApp::new());
+        app.set_not_ready("screen_paused", "Resume computer use");
+        let actions = std::sync::Arc::new(std::sync::Mutex::new(
+            super::super::supervisor::CellActions::default(),
+        ));
+        let mut child = ScreenChild::spawn(&protocol_child(
+            dir.path(),
+            &call_line(1, "type_text", "{\"text\":\"private\"}", None),
+        ))
+        .await
+        .unwrap();
+        child
+            .run_with_engine(
+                CellRequest {
+                    run_id: "run",
+                    turn_id: "turn",
+                    cell_id: "cell",
+                    code: "",
+                    reset: false,
+                    limits: json!({}),
+                    wall_ms: 30_000,
+                    mode: super::super::goat_port::CellMode::Screen,
+                    code_ctx: None,
+                },
+                "thread",
+                Some(app),
+                None,
+                None,
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                actions.clone(),
+            )
+            .await
+            .unwrap();
+        let calls = &actions.lock().unwrap().calls;
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].outcome, "refused");
+        assert_eq!(calls[0].error_code.as_deref(), Some("screen_paused"));
+        assert!(!serde_json::to_string(calls).unwrap().contains("private"));
     }
 
     #[tokio::test]

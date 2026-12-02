@@ -2451,6 +2451,55 @@
         }
       ]
     },
+    "ScreenCallMeta": {
+      "description": "A privacy-limited receipt for one answered screen operation.",
+      "properties": {
+        "durationMs": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "errorCode": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "method": {
+          "type": "string"
+        },
+        "outcome": {
+          "type": "string"
+        },
+        "shortcut": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "subject": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScreenTargetLabel"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "verb": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "method",
+        "verb",
+        "outcome",
+        "durationMs"
+      ],
+      "type": "object"
+    },
     "ScreenCellActionKind": {
       "anyOf": [
         {
@@ -2533,6 +2582,15 @@
         "actionCount": {
           "format": "double",
           "type": "number"
+        },
+        "calls": {
+          "items": {
+            "$ref": "#/$defs/ScreenCallMeta"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "cellId": {
           "type": "string"

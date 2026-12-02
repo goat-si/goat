@@ -563,6 +563,91 @@ pub fn sanitize_code_run_input(input: &serde_json::Value) -> serde_json::Value {
     Value::Object(out)
 }
 
+/// Closed vocabulary shared by the recorder and sanitizer; never derive labels from arguments.
+pub fn screen_call_verb(method: &str) -> Option<&'static str> {
+    Some(match method {
+        "list_apps"
+        | "list_windows"
+        | "list_menu_bar_extras"
+        | "get_window_state"
+        | "get_accessibility_tree"
+        | "verify_state"
+        | "screenshot"
+        | "list_tabs"
+        | "observe"
+        | "tab_status"
+        | "read_page"
+        | "wait_for"
+        | "tab_logs" => "observe",
+        "bind_app" | "end_foreground" | "select_tab" | "claim_tab" | "keep_tab" => "observe",
+        "click" => "click",
+        "right_click" => "right-click",
+        "hover" => "hover",
+        "drag" => "drag",
+        "scroll" => "scroll",
+        "type_text" => "type",
+        "press_key" => "press key",
+        "set_value" => "set value",
+        "bring_to_front" => "focus",
+        "launch_app" => "launch",
+        "open_tab" | "navigate_tab" => "open",
+        "reload_tab" => "reload",
+        "back_tab" => "back",
+        "forward_tab" => "forward",
+        "close_tab" => "close tab",
+        "select" => "select",
+        "select_text" => "select text",
+        "invoke_menu" => "menu",
+        "fetch_tab" => "fetch",
+        "tab_dialog" => "dialog",
+        "tab_upload" => "upload",
+        "tab_evaluate" => "evaluate",
+        "tab_fill_secret" | "tab_fill_login" | "tab_fill_card" | "tab_fill_one_time_code" => {
+            "fill secret"
+        }
+        _ => return None,
+    })
+}
+
+/// Only named keys and command/control shortcuts can be displayed without exposing typed text.
+pub fn safe_screen_shortcut(raw: &str) -> Option<String> {
+    let parts: Vec<_> = raw.split('+').collect();
+    let (key, modifiers) = parts.split_last()?;
+    let named = matches!(
+        *key,
+        "Enter"
+            | "Return"
+            | "Tab"
+            | "Escape"
+            | "Backspace"
+            | "Delete"
+            | "Space"
+            | "Home"
+            | "End"
+            | "PageUp"
+            | "PageDown"
+            | "Up"
+            | "Down"
+            | "Left"
+            | "Right"
+    ) || key
+        .strip_prefix('F')
+        .and_then(|v| v.parse::<u8>().ok())
+        .is_some_and(|n| (1..=24).contains(&n));
+    if modifiers
+        .iter()
+        .any(|m| !matches!(*m, "cmd" | "ctrl" | "alt" | "shift"))
+    {
+        return None;
+    }
+    let char_shortcut = key.len() == 1
+        && key.is_ascii()
+        && !key.as_bytes()[0].is_ascii_whitespace()
+        && (modifiers.contains(&"cmd") || modifiers.contains(&"ctrl"))
+        && !modifiers.contains(&"alt");
+    (named || char_shortcut).then(|| raw.to_owned())
+}
+
 /// Sanitize a [crate::tool_output_meta::ScreenRunMeta] so only strictly whitelisted safe fields
 /// survive redaction (never `extra`, never raw DOM/code/text).
 pub fn sanitize_screen_run_meta(
@@ -640,7 +725,72 @@ pub fn sanitize_screen_run_meta(
     });
     let error_code = meta.error_code.as_deref().and_then(|s| ascii_tok(s, 64));
 
+    let calls = meta.calls.as_ref().and_then(|calls| {
+        let kept: Vec<_> = calls
+            .iter()
+            .take(32)
+            .filter_map(|call| {
+                let verb = screen_call_verb(&call.method)?;
+                let outcome = match call.outcome.as_str() {
+                    "confirmed" | "partial" | "unverifiable" | "suspected_noop" | "refused"
+                    | "failed" | "unknown" | "unknown_outcome" => call.outcome.clone(),
+                    _ => "unknown".to_owned(),
+                };
+                // Subject labels are already derived from host bindings, not call arguments.
+                let subject = call.subject.as_ref().and_then(|target| {
+                    if !matches!(target.kind.as_str(), "app" | "tab") {
+                        return None;
+                    }
+                    let label = validate_safe_cell_title_str(Some(&target.label))?;
+                    if label.chars().count() > 40 || label.contains(['/', '\\']) {
+                        return None;
+                    }
+                    if target.kind == "tab" && label != "localhost" && label != "web page" {
+                        let parts: Vec<_> = label.split('.').collect();
+                        const TLDS: &[&str] = &[
+                            "com", "org", "net", "io", "dev", "app", "ai", "co", "me", "xyz",
+                            "info", "edu", "gov", "de", "fr", "nl", "ch", "se", "no", "fi", "dk",
+                            "it", "es", "pl", "cz", "ca", "us", "eu",
+                        ];
+                        if parts.len() != 2
+                            || !TLDS.contains(parts.last()?)
+                            || parts.iter().any(|part| {
+                                part.is_empty()
+                                    || !part.bytes().all(|b| {
+                                        b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'
+                                    })
+                            })
+                        {
+                            return None;
+                        }
+                    }
+                    Some(ScreenTargetLabel {
+                        kind: target.kind.clone(),
+                        label,
+                        bundle_id: None,
+                        extra: Default::default(),
+                    })
+                });
+                let shortcut = if call.method == "press_key" {
+                    call.shortcut.as_deref().and_then(safe_screen_shortcut)
+                } else {
+                    None
+                };
+                Some(crate::tool_output_meta::ScreenCallMeta {
+                    method: call.method.clone(),
+                    verb: verb.to_owned(),
+                    subject,
+                    shortcut,
+                    outcome,
+                    error_code: call.error_code.as_deref().and_then(|s| ascii_tok(s, 64)),
+                    duration_ms: call.duration_ms,
+                })
+            })
+            .collect();
+        (!kept.is_empty()).then_some(kept)
+    });
     let clean = ScreenRunMeta {
+        calls,
         cell_id,
         title,
         status,
@@ -660,7 +810,8 @@ pub fn sanitize_screen_run_meta(
         && clean.duration_ms.is_none()
         && clean.steps.is_none()
         && clean.targets.is_none()
-        && clean.error_code.is_none();
+        && clean.error_code.is_none()
+        && clean.calls.is_none();
     (!empty).then_some(clean)
 }
 
@@ -1894,5 +2045,43 @@ mod preparation_log {
             return Err(serde::de::Error::custom("invalid preparation log"));
         }
         Ok(value)
+    }
+}
+
+#[cfg(test)]
+mod screen_call_privacy_tests {
+    use super::*;
+    use crate::{ScreenCallMeta, ScreenRunMeta, ScreenTargetLabel};
+
+    #[test]
+    fn receipts_strip_unsafe_fields_and_bound_the_list() {
+        let call = ScreenCallMeta {
+            method: "type_text".into(),
+            verb: "secret value".into(),
+            subject: Some(ScreenTargetLabel {
+                kind: "tab".into(),
+                label: "example.com/private".into(),
+                bundle_id: Some("secret".into()),
+                extra: Default::default(),
+            }),
+            shortcut: Some("secret text".into()),
+            outcome: "confirmed".into(),
+            error_code: Some("bad error text".into()),
+            duration_ms: 9,
+        };
+        let result = sanitize_screen_run_meta(&ScreenRunMeta {
+            calls: Some(vec![call; 40]),
+            ..Default::default()
+        })
+        .unwrap();
+        let calls = result.calls.unwrap();
+        assert_eq!(calls.len(), 32);
+        assert_eq!(calls[0].verb, "type");
+        assert!(calls[0].subject.is_none());
+        assert!(calls[0].shortcut.is_none());
+        assert!(calls[0].error_code.is_none());
+        let json = serde_json::to_string(&calls).unwrap();
+        assert!(!json.contains("secret"));
+        assert!(!json.contains("private"));
     }
 }
