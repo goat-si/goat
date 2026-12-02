@@ -77,35 +77,32 @@ pub(crate) async fn diagnose(host: &Host, args: ProviderDiagnoseArgs) -> Surface
             false,
         );
     }
-    let current = host.inner.providers.current();
-    if current.is_none()
-        || args.instance_id.as_ref().is_some_and(|id| {
-            current
-                .as_ref()
-                .is_some_and(|rows| rows.iter().any(|p| p.instance_id.as_str() == id))
-        })
-    {
-        let only = if current.is_some() {
-            args.instance_id.as_deref()
-        } else {
-            None
-        };
-        if host.inner.providers.refresh(host, only).await.is_err() {
-            return SurfaceResult::err(
-                ErrorCode::Unavailable,
-                "providers_unavailable",
-                "Provider checks could not be completed.",
-                true,
-            );
-        }
-    }
-    let Some(entries) = host.inner.providers.current() else {
+    // A headless host starts its initial probes here (providers_ready), like provider.list.
+    let Some(current) = host
+        .providers_ready(crate::providers::FIRST_LIST_WAIT)
+        .await
+    else {
         return SurfaceResult::err(
             ErrorCode::Unavailable,
             "providers_unavailable",
-            "Provider catalog is not available yet.",
+            "Provider checks are still running; call again in a minute.",
             true,
         );
+    };
+    let entries = match args.instance_id.as_deref() {
+        // v1: a matching instanceId refreshes that instance's snapshot first.
+        Some(id) if current.iter().any(|p| p.instance_id.as_str() == id) => {
+            if host.inner.providers.refresh(host, Some(id)).await.is_err() {
+                return SurfaceResult::err(
+                    ErrorCode::Unavailable,
+                    "providers_unavailable",
+                    "Provider checks could not be completed.",
+                    true,
+                );
+            }
+            host.inner.providers.current().unwrap_or(current)
+        }
+        _ => current,
     };
     let mut diagnoses: Vec<_> = entries
         .iter()
@@ -131,11 +128,14 @@ pub(crate) async fn diagnose(host: &Host, args: ProviderDiagnoseArgs) -> Surface
 }
 
 pub(crate) async fn addable_list(host: &Host) -> SurfaceResult {
-    let Some(entries) = host.inner.providers.current() else {
+    let Some(entries) = host
+        .providers_ready(crate::providers::FIRST_LIST_WAIT)
+        .await
+    else {
         return SurfaceResult::err(
             ErrorCode::Unavailable,
             "providers_unavailable",
-            "Provider catalog is not available yet.",
+            "Provider checks are still running; call again in a minute.",
             true,
         );
     };
