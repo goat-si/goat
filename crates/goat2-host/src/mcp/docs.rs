@@ -18,7 +18,10 @@ use crate::mcp::workspace_path::PrivateData;
 const DEFAULT_SEARCH_LIMIT: u32 = 10;
 const MAX_SEARCH_LIMIT: u32 = 50;
 const MAX_QUERY_UTF16: usize = 256;
+const MAX_SECTION_UTF16: usize = 256;
+const MAX_CURSOR_BYTES: usize = 128;
 
+const DEFAULT_GUIDE_LIST_LIMIT: u32 = 50;
 const DEFAULT_READ_MAX_LINES: u32 = 200;
 const MAX_READ_MAX_LINES: u32 = 500;
 const DEFAULT_READ_MAX_BYTES: u32 = 32_768;
@@ -29,12 +32,12 @@ const MAX_PATH_BYTES: usize = 512;
 const MAX_SEARCH_FILE_BYTES: u64 = 256 * 1024;
 /// Maximum per-file size read when serving a direct `docs.read` call (1 MiB).
 const MAX_READ_FILE_BYTES: u64 = 1024 * 1024;
-/// Maximum number of workspace files scanned during a single `docs.search` call.
+/// Maximum number of workspace files scanned during a single `docs.search` or guide list call.
 const MAX_WORKSPACE_FILES_SCANNED: usize = 500;
 /// Maximum snippet length in Unicode scalar values.
 const MAX_SNIPPET_CHARS: usize = 240;
 
-const ALLOWED_DOC_EXTENSIONS: &[&str] = &["md", "markdown", "txt", "mdx", "rst"];
+const ALLOWED_DOC_EXTENSIONS: &[&str] = &["md", "markdown", "txt", "rst", "adoc"];
 
 /// Scope filter for `docs.search`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,13 +68,22 @@ pub struct DocsSearchArgs {
     pub limit: Option<u32>,
     #[serde(default)]
     pub scope: Option<DocsScope>,
+    #[serde(default)]
+    pub cursor: Option<String>,
 }
 
 /// `docs.read` arguments.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DocsReadArgs {
-    pub path: String,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub page: Option<String>,
+    #[serde(default)]
+    pub section: Option<String>,
+    #[serde(default)]
+    pub cursor: Option<String>,
     #[serde(default)]
     pub start_line: Option<u32>,
     #[serde(default)]
@@ -93,19 +105,114 @@ const BUNDLED_DOCS: &[BundledDoc] = &[
         title: "Getting Started with GOAT",
         content: r#"# Getting Started with GOAT
 
-GOAT coordinates coding threads, isolated git worktrees, and host-managed tools from a single local or fleet host.
+GOAT coordinates coding threads, isolated git worktrees, provider runtimes, and host-managed tools from a single local or fleet host.
 
-## Core Concepts
+## Core Features
 
 - **Projects**: Each project points to a local repository workspace root and may carry a checked-in `goat.json` configuration file.
-- **Threads**: Conversations run either in the shared project checkout or in an isolated managed git worktree.
+- **Threads and Delegated Tasks**: Conversations run either in the shared project checkout or in an isolated managed git worktree, and can launch parallel child tasks with structured reporting.
 - **Agent MCP Surface**: Agents discover capabilities with `goat_describe` (`surface.describe`) and invoke paths with `goat_call` (`surface.call`).
+- **Multi-Machine Fleet**: Bound peer machines share status, placement rankings, and remote thread dispatch over authenticated transports.
 
 ## First Steps
 
 1. Inspect projects with `project.list` or `project.read`.
-2. Check host readiness with `environment.read` and `host.status`.
-3. Search built-in and workspace guides with `docs.search`, then open full pages with `docs.read`.
+2. Check host readiness with `environment.read`, `provider.list`, and `host.status`.
+3. Search built-in and workspace guides with `docs.search`, list all guides with `docs.read {}`, and open full pages or sections with `docs.read`.
+"#,
+    },
+    BundledDoc {
+        path: "bundled/setup-and-configuration.md",
+        title: "Setup and Configuration",
+        content: r#"# Setup and Configuration
+
+GOAT stores host state under a dedicated data directory and reads optional per-repository configuration from `goat.json`.
+
+## Host Initialization
+
+- **Data Directory**: Holds host settings, thread state, logs, managed worktrees (unless overridden by `worktreesDirectory`), and durable idempotency records. It is kept private and excluded from workspace file reads.
+- **Project Registration**: Register a local repository with `project.create` or inspect existing projects with `project.list` and `project.read`.
+- **Workspace Modes**: Threads run either in `local` mode (directly in the project root) or `worktree` mode (in an isolated git worktree managed by GOAT).
+
+## Repository Configuration
+
+- **`goat.json`**: Checked into the repository root to declare team defaults such as execution mode, submodule updates, sparse excludes, symlinked directories, build outputs, and project setup scripts (see `bundled/worktrees.md` for every field).
+- **`.worktreeinclude`**: Optional gitignore-style list of ignored local config files (such as `.env.local`) to copy into new worktrees while skipping build directories.
+
+## Verifying Setup
+
+1. Run `environment.read` to verify OS details, CPU count, workspace detection, and available toolchains (`git`, `rustc`, `cargo`, `node`, `pnpm`, `python3`).
+2. Run `provider.list` and `provider.check` to verify at least one provider runtime is enabled and healthy.
+3. Run `host.status` to confirm disk space and host pressure are healthy before launching worktrees.
+"#,
+    },
+    BundledDoc {
+        path: "bundled/providers.md",
+        title: "Providers and Model Configuration",
+        content: r#"# Providers and Model Configuration
+
+GOAT abstracts coding-agent runtimes behind configured provider instances so threads and delegated tasks can select an appropriate provider and model.
+
+## Discovering Providers
+
+- `provider.list`: Lists configured provider instances, their availability, enabled state, default marker, and supported models. Pass an optional `search` filter to narrow results.
+- `provider.check`: Runs a live readiness check against a configured provider instance and reports whether binaries, authentication, and runtime prerequisites are healthy.
+
+## Managing Defaults and Availability
+
+- `provider.set_enabled`: Enables or disables a provider instance on the host (requires `providers.manage` capability and a `clientRequestId`).
+- `provider.set_default`: Sets the default provider instance used when a thread or task omits explicit model selection.
+
+## Selecting Models per Thread
+
+- Pass `modelSelection` (`instanceId`, `model`, and optional `options`) to `thread.launch`, or `target` (`providerInstanceId`, `model`, `options`) to `task.create`, to pin a specific provider instance and model.
+- When a provider check fails, inspect the reported reason before launching threads against that instance.
+"#,
+    },
+    BundledDoc {
+        path: "bundled/fleet-and-remote.md",
+        title: "Connections, Fleet Hosts, and Remote Mesh",
+        content: r#"# Connections, Fleet Hosts, and Remote Mesh
+
+GOAT connects bound peer machines across a private overlay mesh or direct HTTPS/SSH links so work can be inspected and dispatched across hosts.
+
+## Peer Connections and Trust
+
+- `machine.status`: Lists bound peer machines, reachability, transport state, and cryptographic identity trust status.
+- `machine.connect`: Initiates or refreshes a connection to a peer host endpoint.
+- `machine.trust`: Records explicit person approval when trusting a new peer identity or accepting an identity key change.
+- `machine.forget`: Removes a previously bound peer machine from local trust state.
+
+## Inspecting Fleet Capacity
+
+- `host.status`: Returns local and peer reachability, pressure levels, CPU/memory/disk metrics, and optional placement rankings when `placement` filters are provided.
+- `ssh.host_list` / `ssh.host_status`: Lists configured SSH host aliases and checks reachability for remote dispatch.
+
+## Remote Execution
+
+- Pass `host` to supported dispatch paths such as `thread.launch`, `thread.read`, or `thread.status`, or invoke `ssh.thread_launch` to launch work on a peer host.
+- Identity changes and untrusted peer endpoints are refused until explicitly approved through `machine.trust`.
+"#,
+    },
+    BundledDoc {
+        path: "bundled/settings-and-environment.md",
+        title: "Settings, Usage, and Environment Inspection",
+        content: r#"# Settings, Usage, and Environment Inspection
+
+Agents can inspect host runtime characteristics, usage aggregates, and allowlisted configuration without accessing secrets.
+
+## Environment and Toolchains
+
+- `environment.read`: Reports OS family/name/arch, safe machine hostname, host crate version, CPU count, workspace status, and bounded `--version` probes for allowlisted toolchains (`git`, `rustc`, `cargo`, `node`, `pnpm`, `python3`). Pass `includeToolchains: false` to skip toolchain probes.
+
+## Host Settings
+
+- `environment.settings_read`: Reads allowlisted non-secret host settings and reports which keys agents may modify versus person-only keys.
+- `environment.settings_update`: Applies allowlisted settings patches with `clientRequestId` and `settings.write` authorization.
+
+## Usage Accounting
+
+- `environment.usage`: Reads aggregated token and estimated cost usage buckets (`today`, `week7d`, `month30d`, `all`).
 "#,
     },
     BundledDoc {
@@ -122,13 +229,37 @@ Place `goat.json` at the repository root to share worktree defaults with your te
 - `defaultThreadEnvMode`: Choose `"local"` or `"worktree"` as the default execution mode.
 - `worktreeSubmodules`: Control submodule updates (`"recursive"`, `"top-level"`, or `"none"`).
 - `worktreeSparseExclude`: List up to 32 repository-relative directories omitted via sparse checkout.
-- `symlinkDirectories`: List up to 32 repository-relative directories to symlink from the project checkout into each new worktree. GOAT validates that every source path stays inside the project root and never overwrites an existing path in the new worktree.
+- `symlinkDirectories`: List up to 32 repository-relative directories to symlink from the project checkout into each new worktree. GOAT validates that every source path stays inside the project root, never overwrites an existing path in the new worktree, and records linked paths in the repository's git exclude file so trailing-slash `.gitignore` rules do not leave `git status` dirty.
 - `buildOutputs`: List up to 32 repository-relative build output paths. Configured build outputs are recognized as regenerable artifacts, excluded from `.worktreeinclude` copying, and accounted for during worktree cleanup.
 - `scripts`: Project run/check/setup scripts, including `runOnWorktreeCreate`.
 
 ## `.worktreeinclude`
 
 A repository may also carry `.worktreeinclude` (gitignore pattern syntax) to copy untracked ignored configuration files into new worktrees. Built-in build folders (`target`, `node_modules`, `dist`, `build`, etc.) and configured `buildOutputs` are always skipped.
+
+## Worktree Inspection and Cleanup
+
+- `worktree.list` / `worktree.inventory`: Inspect managed worktrees, branch state, lock status, and disk usage.
+- `worktree.remove` / `worktree.cleanup`: Safely remove completed or stale managed worktrees once no active run holds the checkout.
+"#,
+    },
+    BundledDoc {
+        path: "bundled/slots-and-cli.md",
+        title: "Slots and CLI",
+        content: r#"# Slots and CLI
+
+GOAT supports isolated runtime slots and command-line administration so multiple host instances can run side by side without colliding on state or ports.
+
+## Runtime Slots
+
+- **Slot Isolation**: Each named slot binds to its own data directory, Unix/HTTP control endpoint, and lock file, allowing separate stable and development hosts on the same machine.
+- **Explicit Targeting**: Always verify which slot or host endpoint you are inspecting before changing settings or dispatching threads.
+
+## CLI Workflows
+
+- **Host Lifecycle**: Start, check status, and stop a host instance with its configured data directory and listen address.
+- **Worktree and Project Inspection**: Query active projects, worktrees, and health diagnostics from the CLI or over the authenticated MCP surface.
+- **Safe Output**: Never print raw process command lines or full environment dumps when diagnosing slots or CLI invocations, because flags and environment variables may contain auth tokens.
 "#,
     },
     BundledDoc {
@@ -146,11 +277,11 @@ Every agent session connects to the host over an authenticated MCP endpoint expo
 - **Read paths** (such as `docs.search`, `docs.read`, `environment.read`, `project.list`, `thread.read`, `host.status`) have no side effects and never consume idempotency keys.
 - **Write and destructive paths** declare required capabilities and idempotency semantics (`clientRequestId`) so retries safely replay recorded outcomes instead of duplicating mutations.
 
-## Documentation and Environment Inspection
+## Documentation and Pagination
 
-- Use `docs.search` to locate relevant topics across bundled GOAT guides and `<workspace>/docs/`.
-- Use `docs.read` with `startLine`, `maxLines`, and `maxBytes` to read bounded sections safely.
-- Use `environment.read` to inspect OS, CPU count, runtime version, and available developer toolchains without exposing environment secrets.
+- Call `docs.search` with `query`, optional `limit`, `scope`, and `cursor` to search bundled guides and `<workspace>/docs/`. Follow `nextCursor` when `truncated` is true.
+- Call `docs.read` without `path` or `page` to list every available bundled and workspace guide by title.
+- Call `docs.read` with `path` (or alias `page`), optional `section` to jump to a heading, `startLine`, `maxLines`, `maxBytes`, and `cursor` to continue reading truncated output cleanly.
 "#,
     },
     BundledDoc {
@@ -183,7 +314,7 @@ GOAT enforces fail-closed boundaries across workspace paths, host settings, cred
 
 ## Workspace and Docs Boundaries
 
-- Relative paths with `..` traversal, absolute roots, drive prefixes, NUL bytes, or symlinks escaping the allowed root are rejected before reading or writing.
+- Relative paths with `..` traversal, absolute roots, drive prefixes, NUL bytes, disallowed file extensions, or symlinks escaping or linking inside docs are rejected before reading or writing.
 - Host private data directories are excluded from workspace file access.
 
 ## Secret Hygiene
@@ -193,36 +324,28 @@ GOAT enforces fail-closed boundaries across workspace paths, host settings, cred
 "#,
     },
     BundledDoc {
-        path: "bundled/fleet-and-remote.md",
-        title: "Fleet Hosts and Remote Dispatch",
-        content: r#"# Fleet Hosts and Remote Dispatch
+        path: "bundled/troubleshooting.md",
+        title: "Troubleshooting GOAT",
+        content: r#"# Troubleshooting GOAT
 
-GOAT can inspect and dispatch work across bound peer machines in a fleet.
+Use GOAT's read-only diagnostic paths first before inspecting internal files or retrying mutating operations.
 
-## Inspecting Fleet Capacity
+## Provider and Host Readiness
 
-- `host.status`: Returns local and peer reachability, pressure levels, CPU/memory/disk metrics, and optional placement rankings when `placement` filters are provided.
-- `machine.status`: Lists bound fleet machines and identity trust status.
+- **Provider unavailable or failing**: Run `provider.list` and `provider.check` to verify the instance is enabled and healthy, and run `environment.read` to check required CLI toolchains.
+- **High host pressure or low disk space**: Run `host.status` to inspect CPU, memory, and disk space. Worktree creation refuses new checkouts when free disk space drops into the critical threshold.
 
-## Remote Execution
+## Worktree Creation and Cleanup Issues
 
-- Pass `host` to supported dispatch paths such as `thread.launch` or `ssh.thread_launch` to launch work on a bound peer host.
-- Identity changes always require explicit person approval through `machine.trust`.
-"#,
-    },
-    BundledDoc {
-        path: "bundled/settings-and-environment.md",
-        title: "Settings, Usage, and Environment Inspection",
-        content: r#"# Settings, Usage, and Environment Inspection
+- **Branch already exists**: If a branch has unique commits or an active checkout elsewhere, GOAT refuses to reset or overwrite it. Resume the existing worktree or launch with a new branch name.
+- **Dirty status with `symlinkDirectories`**: Ensure paths are listed in `goat.json` `symlinkDirectories`; GOAT records newly linked paths in the repository git exclude file so trailing-slash `.gitignore` rules still keep `git status` clean.
+- **Locked worktree**: A creation lock protects a worktree while GOAT prepares it; stale locks from dead processes are recovered automatically, while active or unknown locks require verifying no setup is running before unlocking.
 
-Agents can inspect host runtime characteristics and allowlisted configuration without accessing secrets.
+## Permissions, Handoffs, and Remote Connections
 
-## Endpoints
-
-- `environment.read`: Reports OS family/name/arch, safe machine hostname, host crate version, CPU count, workspace status, and bounded `--version` probes for allowlisted toolchains (`git`, `rustc`, `cargo`, `node`, `pnpm`, `python3`).
-- `environment.settings_read`: Reads allowlisted non-secret host settings.
-- `environment.settings_update`: Applies allowlisted settings patches with `clientRequestId` and `settings.write` authorization.
-- `environment.usage`: Reads aggregated token and estimated cost usage buckets (`today`, `week7d`, `month30d`, `all`).
+- **`needs_human` responses**: Do not retry blindly; wait for the person to approve or complete the handoff card, then reconcile with the corresponding read path.
+- **Peer connection or trust errors**: Inspect `machine.status` and `ssh.host_status`. Identity mismatches require explicit person confirmation via `machine.trust`.
+- **Invalid parameters or unknown fields**: Inspect the live input schema with `goat_describe` for the target path; all paths reject unknown fields (`additionalProperties: false`).
 "#,
     },
 ];
@@ -430,6 +553,8 @@ fn score_document(
     })
 }
 
+const UNSUPPORTED_EXTENSION_MSG: &str = "unsupported documentation file extension; allowed extensions are .md, .markdown, .txt, .rst, .adoc.";
+
 fn has_allowed_doc_extension(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
@@ -440,12 +565,25 @@ fn has_allowed_doc_extension(path: &Path) -> bool {
         })
 }
 
+/// Opens a file read-only without following a final symlink on Unix (`O_NOFOLLOW`),
+/// closing the TOCTOU window between metadata checks and opening.
+fn open_regular_file_nofollow(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    opts.open(path)
+}
+
 fn read_safe_utf8_file(path: &Path, max_bytes: u64) -> Option<String> {
-    let meta = std::fs::symlink_metadata(path).ok()?;
+    let file = open_regular_file_nofollow(path).ok()?;
+    let meta = file.metadata().ok()?;
     if !meta.file_type().is_file() || meta.len() > max_bytes {
         return None;
     }
-    let file = std::fs::File::open(path).ok()?;
     let mut buf = Vec::with_capacity(meta.len().min(max_bytes) as usize);
     file.take(max_bytes + 1).read_to_end(&mut buf).ok()?;
     if buf.len() as u64 > max_bytes || buf.contains(&0) {
@@ -454,12 +592,81 @@ fn read_safe_utf8_file(path: &Path, max_bytes: u64) -> Option<String> {
     String::from_utf8(buf).ok()
 }
 
-fn collect_workspace_doc_matches(
-    docs_root: &Path,
-    query_lower: &str,
-    tokens: &[String],
-    out: &mut Vec<SearchCandidate>,
-) {
+fn parse_offset_cursor(raw: &str) -> Result<usize, &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_CURSOR_BYTES {
+        return Err("cursor is invalid.");
+    }
+    let num = trimmed
+        .strip_prefix("offset:")
+        .ok_or("cursor must be a valid pagination cursor returned by nextCursor.")?;
+    if num.is_empty() || !num.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("cursor must be a valid pagination cursor returned by nextCursor.");
+    }
+    num.parse::<usize>()
+        .map_err(|_| "cursor offset is out of range.")
+}
+
+fn format_offset_cursor(offset: usize) -> String {
+    format!("offset:{offset}")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ReadCursor {
+    line: u32,
+    byte_offset: usize,
+}
+
+fn parse_read_cursor(raw: &str) -> Result<ReadCursor, &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_CURSOR_BYTES {
+        return Err("cursor is invalid.");
+    }
+    let rest = trimmed
+        .strip_prefix("line:")
+        .ok_or("cursor must be a valid continuation cursor returned by nextCursor.")?;
+    if let Some((line_str, byte_str)) = rest.split_once(":byte:") {
+        if line_str.is_empty()
+            || byte_str.is_empty()
+            || !line_str.bytes().all(|b| b.is_ascii_digit())
+            || !byte_str.bytes().all(|b| b.is_ascii_digit())
+        {
+            return Err("cursor must be a valid continuation cursor returned by nextCursor.");
+        }
+        let line = line_str
+            .parse::<u32>()
+            .ok()
+            .filter(|&l| l >= 1)
+            .ok_or("cursor line is out of range.")?;
+        let byte_offset = byte_str
+            .parse::<usize>()
+            .map_err(|_| "cursor byte offset is out of range.")?;
+        Ok(ReadCursor { line, byte_offset })
+    } else {
+        if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
+            return Err("cursor must be a valid continuation cursor returned by nextCursor.");
+        }
+        let line = rest
+            .parse::<u32>()
+            .ok()
+            .filter(|&l| l >= 1)
+            .ok_or("cursor line is out of range.")?;
+        Ok(ReadCursor {
+            line,
+            byte_offset: 0,
+        })
+    }
+}
+
+fn format_read_cursor(line: u32, byte_offset: usize) -> String {
+    if byte_offset == 0 {
+        format!("line:{line}")
+    } else {
+        format!("line:{line}:byte:{byte_offset}")
+    }
+}
+
+fn walk_workspace_docs(docs_root: &Path, mut visit: impl FnMut(&str, &str, &str)) {
     let mut stack: Vec<PathBuf> = vec![docs_root.to_path_buf()];
     let mut scanned_files: usize = 0;
 
@@ -512,22 +719,28 @@ fn collect_workspace_doc_matches(
                 .replace(std::path::MAIN_SEPARATOR, "/");
             let doc_path = format!("docs/{rel_str}");
             let title = extract_title(&doc_path, &content);
-            if let Some(candidate) = score_document(
-                &doc_path,
-                &title,
-                "workspace",
-                &content,
-                query_lower,
-                tokens,
-            ) {
-                out.push(candidate);
-            }
+            visit(&doc_path, &title, &content);
         }
 
         for subdir in subdirs.into_iter().rev() {
             stack.push(subdir);
         }
     }
+}
+
+fn collect_workspace_doc_matches(
+    docs_root: &Path,
+    query_lower: &str,
+    tokens: &[String],
+    out: &mut Vec<SearchCandidate>,
+) {
+    walk_workspace_docs(docs_root, |doc_path, title, content| {
+        if let Some(candidate) =
+            score_document(doc_path, title, "workspace", content, query_lower, tokens)
+        {
+            out.push(candidate);
+        }
+    });
 }
 
 /// Executes `docs.search` with an explicit optional workspace root and host data directory.
@@ -556,6 +769,14 @@ pub(crate) fn search_docs(
     if !(1..=MAX_SEARCH_LIMIT).contains(&limit) {
         return invalid_params(format!("limit must be between 1 and {MAX_SEARCH_LIMIT}."));
     }
+
+    let offset = match args.cursor.as_deref() {
+        Some(raw) => match parse_offset_cursor(raw) {
+            Ok(v) => v,
+            Err(msg) => return invalid_params(msg),
+        },
+        None => 0,
+    };
 
     let scope = args.scope.unwrap_or_default();
     let query_lower = query_trimmed.to_ascii_lowercase();
@@ -600,10 +821,16 @@ pub(crate) fn search_docs(
     });
 
     let total = matches.len();
-    let truncated = total > limit as usize;
-    matches.truncate(limit as usize);
+    let page_matches: Vec<SearchCandidate> = matches
+        .into_iter()
+        .skip(offset)
+        .take(limit as usize)
+        .collect();
+    let next_offset = offset.saturating_add(page_matches.len());
+    let truncated = next_offset < total;
+    let next_cursor: Option<String> = truncated.then(|| format_offset_cursor(next_offset));
 
-    let items: Vec<Value> = matches
+    let items: Vec<Value> = page_matches
         .into_iter()
         .map(|m| {
             json!({
@@ -622,6 +849,7 @@ pub(crate) fn search_docs(
         "matches": items,
         "total": total,
         "truncated": truncated,
+        "nextCursor": next_cursor,
     }))
 }
 
@@ -699,6 +927,49 @@ fn find_bundled_doc(normalized_path: &str) -> Option<&'static BundledDoc> {
     None
 }
 
+fn normalize_heading_key(raw: &str) -> String {
+    raw.trim()
+        .trim_start_matches('#')
+        .trim()
+        .replace('`', "")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase()
+}
+
+fn find_section_line(content: &str, query: &str) -> Option<(u32, String)> {
+    let target = normalize_heading_key(query);
+    if target.is_empty() {
+        return None;
+    }
+    let mut best_contains: Option<(u32, String)> = None;
+    for (idx, line) in content.lines().enumerate() {
+        let trimmed = line.trim();
+        let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
+        if !(1..=6).contains(&hashes) {
+            continue;
+        }
+        let rest = &trimmed[hashes..];
+        if !rest.starts_with(char::is_whitespace) {
+            continue;
+        }
+        let heading_text = rest.trim().trim_end_matches('#').trim();
+        if heading_text.is_empty() {
+            continue;
+        }
+        let key = normalize_heading_key(heading_text);
+        let line_no = (idx + 1) as u32;
+        if key == target {
+            return Some((line_no, heading_text.to_owned()));
+        }
+        if best_contains.is_none() && key.contains(&target) {
+            best_contains = Some((line_no, heading_text.to_owned()));
+        }
+    }
+    best_contains
+}
+
 fn floor_char_boundary(s: &str, max_bytes: usize) -> usize {
     if max_bytes >= s.len() {
         return s.len();
@@ -710,49 +981,91 @@ fn floor_char_boundary(s: &str, max_bytes: usize) -> usize {
     idx
 }
 
+#[allow(clippy::too_many_arguments)]
 fn slice_doc_content(
     path: &str,
     source: &'static str,
     title: &str,
     content: &str,
     start_line: u32,
+    start_byte_offset: usize,
     max_lines: u32,
     max_bytes: u32,
+    matched_section: Option<&str>,
 ) -> Value {
     let lines: Vec<&str> = content.lines().collect();
     let total_lines = lines.len();
-    if total_lines == 0 || (start_line as usize) > total_lines {
-        return json!({
+    let mut effective_start_line = start_line as usize;
+    let mut first_line_offset = start_byte_offset;
+
+    if total_lines > 0 && effective_start_line <= total_lines && first_line_offset > 0 {
+        let first_line = lines[effective_start_line - 1];
+        if first_line_offset >= first_line.len() {
+            effective_start_line += 1;
+            first_line_offset = 0;
+        } else {
+            while first_line_offset > 0 && !first_line.is_char_boundary(first_line_offset) {
+                first_line_offset -= 1;
+            }
+        }
+    }
+
+    if total_lines == 0 || effective_start_line > total_lines {
+        let mut response = json!({
             "path": path,
             "source": source,
             "title": title,
             "content": "",
             "totalLines": total_lines,
-            "startLine": start_line,
-            "endLine": if total_lines == 0 { 0 } else { start_line.saturating_sub(1) },
+            "startLine": effective_start_line,
+            "endLine": if total_lines == 0 { 0 } else { effective_start_line.saturating_sub(1) },
             "truncated": false,
+            "nextCursor": Value::Null,
         });
+        if let Some(sec) = matched_section {
+            response["section"] = json!(sec);
+        }
+        return response;
     }
 
-    let start_idx = (start_line - 1) as usize;
+    let start_idx = effective_start_line - 1;
     let max_bytes = max_bytes as usize;
     let mut out = String::new();
     let mut lines_taken: usize = 0;
     let mut truncated_by_bytes = false;
+    let mut mid_line_next: Option<(u32, usize)> = None;
 
-    for line in lines.iter().skip(start_idx).take(max_lines as usize) {
+    for (rel_idx, line) in lines
+        .iter()
+        .skip(start_idx)
+        .take(max_lines as usize)
+        .enumerate()
+    {
+        let line_slice = if rel_idx == 0 && first_line_offset > 0 {
+            &line[first_line_offset..]
+        } else {
+            *line
+        };
         let sep_len = usize::from(!out.is_empty());
-        if out.len() + sep_len + line.len() <= max_bytes {
+        if out.len() + sep_len + line_slice.len() <= max_bytes {
             if sep_len == 1 {
                 out.push('\n');
             }
-            out.push_str(line);
+            out.push_str(line_slice);
             lines_taken += 1;
         } else if out.is_empty() {
-            let cut = floor_char_boundary(line, max_bytes);
-            out.push_str(&line[..cut]);
+            let cut = floor_char_boundary(line_slice, max_bytes);
+            out.push_str(&line_slice[..cut]);
             lines_taken = 1;
             truncated_by_bytes = true;
+            let next_offset = if rel_idx == 0 {
+                first_line_offset + cut
+            } else {
+                cut
+            };
+            if cut > 0 && next_offset < line.len() {
+                mid_line_next = Some((effective_start_line as u32, next_offset));
+            }
             break;
         } else {
             truncated_by_bytes = true;
@@ -760,19 +1073,33 @@ fn slice_doc_content(
         }
     }
 
-    let end_line = start_line as usize + lines_taken.saturating_sub(1);
+    let end_line = effective_start_line + lines_taken.saturating_sub(1);
     let truncated = truncated_by_bytes || end_line < total_lines;
+    let next_cursor: Option<String> = if !truncated {
+        None
+    } else if let Some((line_no, byte_off)) = mid_line_next {
+        Some(format_read_cursor(line_no, byte_off))
+    } else if end_line < total_lines {
+        Some(format_read_cursor((end_line + 1) as u32, 0))
+    } else {
+        None
+    };
 
-    json!({
+    let mut response = json!({
         "path": path,
         "source": source,
         "title": title,
         "content": out,
         "totalLines": total_lines,
-        "startLine": start_line,
+        "startLine": effective_start_line,
         "endLine": end_line,
         "truncated": truncated,
-    })
+        "nextCursor": next_cursor,
+    });
+    if let Some(sec) = matched_section {
+        response["section"] = json!(sec);
+    }
+    response
 }
 
 enum WorkspaceReadError {
@@ -782,6 +1109,8 @@ enum WorkspaceReadError {
 }
 
 /// Safely reads a workspace documentation file strictly confined inside `<workspace>/docs/`.
+/// Enforces the documentation extension allowlist, rejects symlinks in every path segment,
+/// and opens files with `O_NOFOLLOW` on Unix to prevent TOCTOU symlink swaps.
 /// Never includes absolute host filesystem paths in any error.
 fn read_workspace_doc(
     docs_root: &Path,
@@ -806,7 +1135,11 @@ fn read_workspace_doc(
         }
     }
 
-    // Walk every component from docs_root checking symlink escapes before opening.
+    if !has_allowed_doc_extension(rel_path) {
+        return Err(WorkspaceReadError::Invalid(UNSUPPORTED_EXTENSION_MSG));
+    }
+
+    // Walk every component from docs_root rejecting any symlink before opening.
     let mut cur = docs_root.to_path_buf();
     for comp in rel_path.components() {
         let Component::Normal(seg) = comp else {
@@ -827,16 +1160,9 @@ fn read_workspace_doc(
             }
         };
         if meta.file_type().is_symlink() {
-            let target = std::fs::canonicalize(&cur).map_err(|_| {
-                WorkspaceReadError::PermissionDenied(
-                    "symlinked documentation path escapes docs root or is dangling.",
-                )
-            })?;
-            if !target.starts_with(docs_root) || target == docs_root {
-                return Err(WorkspaceReadError::PermissionDenied(
-                    "symlinked documentation path escapes the workspace docs root.",
-                ));
-            }
+            return Err(WorkspaceReadError::PermissionDenied(
+                "symlinked documentation paths are not accessible.",
+            ));
         }
     }
 
@@ -853,9 +1179,23 @@ fn read_workspace_doc(
         ));
     }
 
-    let meta = std::fs::metadata(&canonical_target)
+    let file = open_regular_file_nofollow(&cur).map_err(|err| {
+        if err.kind() == std::io::ErrorKind::NotFound {
+            return WorkspaceReadError::NotFound;
+        }
+        #[cfg(unix)]
+        if err.raw_os_error() == Some(libc::ELOOP) {
+            return WorkspaceReadError::PermissionDenied(
+                "symlinked documentation paths are not accessible.",
+            );
+        }
+        WorkspaceReadError::PermissionDenied("documentation file cannot be opened.")
+    })?;
+
+    let meta = file
+        .metadata()
         .map_err(|_| WorkspaceReadError::PermissionDenied("documentation file cannot be read."))?;
-    if !meta.is_file() {
+    if !meta.file_type().is_file() {
         return Err(WorkspaceReadError::Invalid(
             "requested documentation path is not a regular file.",
         ));
@@ -866,9 +1206,6 @@ fn read_workspace_doc(
         ));
     }
 
-    let file = std::fs::File::open(&canonical_target).map_err(|_| {
-        WorkspaceReadError::PermissionDenied("documentation file cannot be opened.")
-    })?;
     let mut buf = Vec::with_capacity(meta.len().min(MAX_READ_FILE_BYTES) as usize);
     file.take(MAX_READ_FILE_BYTES + 1)
         .read_to_end(&mut buf)
@@ -890,19 +1227,171 @@ fn read_workspace_doc(
     Ok((display_path, content))
 }
 
+struct GuideEntry {
+    path: String,
+    title: String,
+    source: &'static str,
+}
+
+fn list_docs(
+    args: DocsReadArgs,
+    workspace_root: Option<&Path>,
+    data_dir: Option<&Path>,
+) -> SurfaceResult {
+    if args.section.is_some() {
+        return invalid_params("section requires path or page.");
+    }
+    if args.start_line.is_some() {
+        return invalid_params("startLine requires path or page.");
+    }
+    let limit = match args.max_lines {
+        Some(n) => {
+            if !(1..=MAX_READ_MAX_LINES).contains(&n) {
+                return invalid_params(format!(
+                    "maxLines must be between 1 and {MAX_READ_MAX_LINES}."
+                ));
+            }
+            n as usize
+        }
+        None => DEFAULT_GUIDE_LIST_LIMIT as usize,
+    };
+    if let Some(max_bytes) = args.max_bytes
+        && !(1..=MAX_READ_MAX_BYTES).contains(&max_bytes)
+    {
+        return invalid_params(format!(
+            "maxBytes must be between 1 and {MAX_READ_MAX_BYTES}."
+        ));
+    }
+    let offset = match args.cursor.as_deref() {
+        Some(raw) => match parse_offset_cursor(raw) {
+            Ok(v) => v,
+            Err(msg) => return invalid_params(msg),
+        },
+        None => 0,
+    };
+
+    let mut guides: Vec<GuideEntry> = BUNDLED_DOCS
+        .iter()
+        .map(|doc| GuideEntry {
+            path: doc.path.to_owned(),
+            title: doc.title.to_owned(),
+            source: "bundled",
+        })
+        .collect();
+
+    if let Some(ws) = workspace_root
+        && let Some(docs_root) = resolve_workspace_docs_root(ws, data_dir)
+    {
+        let mut ws_guides: Vec<GuideEntry> = Vec::new();
+        walk_workspace_docs(&docs_root, |doc_path, title, _content| {
+            ws_guides.push(GuideEntry {
+                path: doc_path.to_owned(),
+                title: title.to_owned(),
+                source: "workspace",
+            });
+        });
+        ws_guides.sort_by(|a, b| a.path.cmp(&b.path));
+        guides.extend(ws_guides);
+    }
+
+    let total = guides.len();
+    let page_guides: Vec<Value> = guides
+        .into_iter()
+        .skip(offset)
+        .take(limit)
+        .map(|g| {
+            json!({
+                "path": g.path,
+                "title": g.title,
+                "source": g.source,
+            })
+        })
+        .collect();
+    let next_offset = offset.saturating_add(page_guides.len());
+    let truncated = next_offset < total;
+    let next_cursor: Option<String> = truncated.then(|| format_offset_cursor(next_offset));
+
+    SurfaceResult::ok(json!({
+        "guides": page_guides,
+        "total": total,
+        "truncated": truncated,
+        "nextCursor": next_cursor,
+    }))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_doc_response(
+    path: &str,
+    source: &'static str,
+    title: &str,
+    content: &str,
+    cursor: Option<ReadCursor>,
+    section: Option<&str>,
+    start_line_arg: Option<u32>,
+    max_lines: u32,
+    max_bytes: u32,
+) -> SurfaceResult {
+    let (start_line, start_byte_offset, matched_section) = if let Some(cur) = cursor {
+        let matched = section.and_then(|q| find_section_line(content, q).map(|(_, h)| h));
+        (cur.line, cur.byte_offset, matched)
+    } else if let Some(sec_query) = section {
+        let Some((line_no, heading)) = find_section_line(content, sec_query) else {
+            return SurfaceResult::err(
+                ErrorCode::NotFound,
+                "section_not_found",
+                "Requested documentation section was not found.",
+                false,
+            );
+        };
+        (line_no, 0, Some(heading))
+    } else {
+        (start_line_arg.unwrap_or(1), 0, None)
+    };
+
+    SurfaceResult::ok(slice_doc_content(
+        path,
+        source,
+        title,
+        content,
+        start_line,
+        start_byte_offset,
+        max_lines,
+        max_bytes,
+        matched_section.as_deref(),
+    ))
+}
+
 /// Executes `docs.read` with an explicit optional workspace root and host data directory.
 pub(crate) fn read_doc(
     args: DocsReadArgs,
     workspace_root: Option<&Path>,
     data_dir: Option<&Path>,
 ) -> SurfaceResult {
-    let normalized = match validate_doc_path(&args.path) {
+    // When neither `path` nor `page` is supplied, list all available bundled and workspace guides.
+    if args.path.is_none() && args.page.is_none() {
+        return list_docs(args, workspace_root, data_dir);
+    }
+
+    let raw_path = match (&args.path, &args.page) {
+        (Some(p), Some(pg)) => {
+            if p.trim() != pg.trim() {
+                return invalid_params("specify either path or page, not both.");
+            }
+            p.as_str()
+        }
+        (Some(p), None) => p.as_str(),
+        (None, Some(pg)) => pg.as_str(),
+        (None, None) => unreachable!(),
+    };
+
+    let normalized = match validate_doc_path(raw_path) {
         Ok(p) => p,
         Err(msg) => return invalid_params(msg),
     };
 
-    let start_line = args.start_line.unwrap_or(1);
-    if start_line == 0 {
+    if let Some(start_line) = args.start_line
+        && start_line == 0
+    {
         return invalid_params("startLine must be >= 1.");
     }
     let max_lines = args.max_lines.unwrap_or(DEFAULT_READ_MAX_LINES);
@@ -918,18 +1407,50 @@ pub(crate) fn read_doc(
         ));
     }
 
+    let cursor = match args.cursor.as_deref() {
+        Some(raw) => match parse_read_cursor(raw) {
+            Ok(cur) => Some(cur),
+            Err(msg) => return invalid_params(msg),
+        },
+        None => None,
+    };
+
+    let section = match args.section.as_deref() {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return invalid_params("section must not be empty.");
+            }
+            if trimmed.encode_utf16().count() > MAX_SECTION_UTF16 {
+                return invalid_params(format!(
+                    "section must be at most {MAX_SECTION_UTF16} UTF-16 code units."
+                ));
+            }
+            if trimmed
+                .chars()
+                .any(|c| c.is_control() && c != ' ' && c != '\t')
+            {
+                return invalid_params("section must not contain control characters.");
+            }
+            Some(trimmed)
+        }
+        None => None,
+    };
+
     // Explicit `bundled/...` always resolves against bundled docs only.
     if normalized.starts_with("bundled/") {
         return match find_bundled_doc(&normalized) {
-            Some(doc) => SurfaceResult::ok(slice_doc_content(
+            Some(doc) => render_doc_response(
                 doc.path,
                 "bundled",
                 doc.title,
                 doc.content,
-                start_line,
+                cursor,
+                section,
+                args.start_line,
                 max_lines,
                 max_bytes,
-            )),
+            ),
             None => SurfaceResult::err(
                 ErrorCode::NotFound,
                 "doc_not_found",
@@ -939,25 +1460,45 @@ pub(crate) fn read_doc(
         };
     }
 
-    // Try workspace `<workspace>/docs/` first.
     let explicit_workspace_prefix = normalized.starts_with("docs/");
     let rel_under_docs = normalized.strip_prefix("docs/").unwrap_or(&normalized);
 
+    // Allow bare bundled topic lookup (e.g. `worktrees`) before enforcing workspace doc extensions.
+    if !has_allowed_doc_extension(Path::new(rel_under_docs)) {
+        if !explicit_workspace_prefix && let Some(doc) = find_bundled_doc(&normalized) {
+            return render_doc_response(
+                doc.path,
+                "bundled",
+                doc.title,
+                doc.content,
+                cursor,
+                section,
+                args.start_line,
+                max_lines,
+                max_bytes,
+            );
+        }
+        return invalid_params(UNSUPPORTED_EXTENSION_MSG);
+    }
+
+    // Try workspace `<workspace>/docs/` first.
     if let Some(ws) = workspace_root
         && let Some(docs_root) = resolve_workspace_docs_root(ws, data_dir)
     {
         match read_workspace_doc(&docs_root, rel_under_docs) {
             Ok((display_path, content)) => {
                 let title = extract_title(&display_path, &content);
-                return SurfaceResult::ok(slice_doc_content(
+                return render_doc_response(
                     &display_path,
                     "workspace",
                     &title,
                     &content,
-                    start_line,
+                    cursor,
+                    section,
+                    args.start_line,
                     max_lines,
                     max_bytes,
-                ));
+                );
             }
             Err(WorkspaceReadError::PermissionDenied(msg)) => {
                 return SurfaceResult::err(
@@ -974,17 +1515,19 @@ pub(crate) fn read_doc(
         }
     }
 
-    // Fall back to bundled topic by bare filename/topic when not explicitly scoped to `docs/`.
+    // Fall back to bundled topic by bare filename when not explicitly scoped to `docs/`.
     if !explicit_workspace_prefix && let Some(doc) = find_bundled_doc(&normalized) {
-        return SurfaceResult::ok(slice_doc_content(
+        return render_doc_response(
             doc.path,
             "bundled",
             doc.title,
             doc.content,
-            start_line,
+            cursor,
+            section,
+            args.start_line,
             max_lines,
             max_bytes,
-        ));
+        );
     }
 
     SurfaceResult::err(
@@ -1042,12 +1585,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bundled_docs_search_ranks_and_truncates() {
+    fn bundled_docs_search_ranks_paginates_and_truncates() {
         let res = search_docs(
             DocsSearchArgs {
                 query: "symlinkDirectories buildOutputs".into(),
                 limit: Some(5),
                 scope: Some(DocsScope::Bundled),
+                cursor: None,
             },
             None,
             None,
@@ -1060,33 +1604,135 @@ mod tests {
         assert_eq!(matches[0]["path"], "bundled/worktrees.md");
         assert_eq!(matches[0]["source"], "bundled");
         assert!(matches[0]["line"].as_u64().unwrap() >= 1);
+        assert_eq!(value["truncated"], false);
+        assert!(value["nextCursor"].is_null());
 
-        // Limit=1 triggers truncation when multiple bundled docs match "GOAT".
-        let limited = search_docs(
-            DocsSearchArgs {
-                query: "GOAT".into(),
-                limit: Some(1),
-                scope: Some(DocsScope::Bundled),
-            },
-            None,
-            None,
-        );
-        let SurfaceResult::Ok { value: lv, .. } = limited else {
-            panic!("expected ok: {limited:?}");
-        };
-        assert_eq!(lv["matches"].as_array().unwrap().len(), 1);
-        assert!(lv["total"].as_u64().unwrap() > 1);
-        assert_eq!(lv["truncated"], true);
+        // Paginate across all bundled docs matching "GOAT" with limit=2.
+        let mut cursor: Option<String> = None;
+        let mut seen_paths: Vec<String> = Vec::new();
+        let mut expected_total: Option<usize> = None;
+        let mut pages = 0;
+        loop {
+            pages += 1;
+            assert!(pages <= 20, "cursor pagination did not terminate");
+            let page = search_docs(
+                DocsSearchArgs {
+                    query: "GOAT".into(),
+                    limit: Some(2),
+                    scope: Some(DocsScope::Bundled),
+                    cursor: cursor.clone(),
+                },
+                None,
+                None,
+            );
+            let SurfaceResult::Ok { value: pv, .. } = page else {
+                panic!("expected ok page {pages}: {page:?}");
+            };
+            let total = pv["total"].as_u64().unwrap() as usize;
+            assert!(total >= 8, "expected broad bundled guide coverage");
+            if let Some(prev_total) = expected_total {
+                assert_eq!(total, prev_total);
+            } else {
+                expected_total = Some(total);
+            }
+            let page_matches = pv["matches"].as_array().unwrap();
+            assert!(!page_matches.is_empty());
+            assert!(page_matches.len() <= 2);
+            for item in page_matches {
+                let p = item["path"].as_str().unwrap().to_owned();
+                assert!(!seen_paths.contains(&p), "duplicate path across pages: {p}");
+                seen_paths.push(p);
+            }
+            if pv["truncated"] == true {
+                cursor = Some(
+                    pv["nextCursor"]
+                        .as_str()
+                        .expect("truncated search must emit nextCursor")
+                        .to_owned(),
+                );
+            } else {
+                assert!(pv["nextCursor"].is_null());
+                break;
+            }
+        }
+        assert_eq!(seen_paths.len(), expected_total.unwrap());
+        assert!(pages >= 2);
     }
 
     #[test]
-    fn search_rejects_empty_and_invalid_queries() {
+    fn bundled_guides_cover_all_advertised_topics() {
+        let listed = read_doc(DocsReadArgs::default(), None, None);
+        let SurfaceResult::Ok { value, .. } = listed else {
+            panic!("expected ok guide listing: {listed:?}");
+        };
+        let guides = value["guides"].as_array().unwrap();
+        assert_eq!(guides.len(), BUNDLED_DOCS.len());
+        assert_eq!(
+            value["total"].as_u64().unwrap() as usize,
+            BUNDLED_DOCS.len()
+        );
+        assert_eq!(value["truncated"], false);
+        assert!(value["nextCursor"].is_null());
+
+        for topic in [
+            "getting-started",
+            "setup-and-configuration",
+            "providers",
+            "fleet-and-remote",
+            "settings-and-environment",
+            "worktrees",
+            "slots-and-cli",
+            "troubleshooting",
+        ] {
+            let expected = format!("bundled/{topic}.md");
+            assert!(
+                guides.iter().any(|g| g["path"] == expected),
+                "missing bundled guide {expected} in listing"
+            );
+        }
+
+        // Verify search finds dedicated guides for advertised topics.
+        for (query, expected_path) in [
+            (
+                "provider.check provider.set_default",
+                "bundled/providers.md",
+            ),
+            ("machine.trust remote mesh", "bundled/fleet-and-remote.md"),
+            ("runtime slots CLI", "bundled/slots-and-cli.md"),
+            (
+                "troubleshooting locked worktree",
+                "bundled/troubleshooting.md",
+            ),
+        ] {
+            let res = search_docs(
+                DocsSearchArgs {
+                    query: query.into(),
+                    limit: Some(3),
+                    scope: Some(DocsScope::Bundled),
+                    cursor: None,
+                },
+                None,
+                None,
+            );
+            let SurfaceResult::Ok { value: sv, .. } = res else {
+                panic!("expected ok for {query}: {res:?}");
+            };
+            assert_eq!(
+                sv["matches"][0]["path"], expected_path,
+                "unexpected top match for {query}: {sv}"
+            );
+        }
+    }
+
+    #[test]
+    fn search_rejects_empty_and_invalid_queries_and_cursors() {
         for bad in ["", "   ", "hello\0world", "line1\nline2"] {
             let res = search_docs(
                 DocsSearchArgs {
                     query: bad.into(),
                     limit: None,
                     scope: None,
+                    cursor: None,
                 },
                 None,
                 None,
@@ -1101,12 +1747,174 @@ mod tests {
                 query: "worktree".into(),
                 limit: Some(0),
                 scope: None,
+                cursor: None,
             },
             None,
             None,
         );
         assert!(matches!(
             bad_limit,
+            SurfaceResult::Error { ref error } if error.code == ErrorCode::InvalidRequest
+        ));
+        for bad_cursor in ["", "bogus", "offset:-1", "offset:abc", "line:1"] {
+            let res = search_docs(
+                DocsSearchArgs {
+                    query: "worktree".into(),
+                    limit: Some(5),
+                    scope: None,
+                    cursor: Some(bad_cursor.into()),
+                },
+                None,
+                None,
+            );
+            assert!(
+                matches!(res, SurfaceResult::Error { ref error } if error.code == ErrorCode::InvalidRequest),
+                "expected invalid cursor rejection for {bad_cursor:?}, got {res:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn docs_read_without_path_lists_bundled_and_workspace_guides_with_pagination() {
+        let dir = tempfile::tempdir().unwrap();
+        let docs = dir.path().join("docs");
+        std::fs::create_dir_all(docs.join("guides")).unwrap();
+        std::fs::write(docs.join("guides/alpha.md"), "# Alpha Guide\nDetails.\n").unwrap();
+        std::fs::write(docs.join("notes.adoc"), "# AsciiDoc Notes\nDetails.\n").unwrap();
+        // Non-doc extension must not appear in guide list.
+        std::fs::write(docs.join("helper.sh"), "#!/bin/sh\necho hi\n").unwrap();
+
+        let first = read_doc(
+            DocsReadArgs {
+                max_lines: Some(3),
+                ..Default::default()
+            },
+            Some(dir.path()),
+            None,
+        );
+        let SurfaceResult::Ok { value: fv, .. } = first else {
+            panic!("expected ok: {first:?}");
+        };
+        let total = fv["total"].as_u64().unwrap() as usize;
+        assert_eq!(total, BUNDLED_DOCS.len() + 2);
+        assert_eq!(fv["guides"].as_array().unwrap().len(), 3);
+        assert_eq!(fv["truncated"], true);
+        let mut cursor = fv["nextCursor"].as_str().unwrap().to_owned();
+        let mut all_paths: Vec<String> = fv["guides"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|g| g["path"].as_str().unwrap().to_owned())
+            .collect();
+
+        loop {
+            let next = read_doc(
+                DocsReadArgs {
+                    max_lines: Some(4),
+                    cursor: Some(cursor),
+                    ..Default::default()
+                },
+                Some(dir.path()),
+                None,
+            );
+            let SurfaceResult::Ok { value: nv, .. } = next else {
+                panic!("expected ok: {next:?}");
+            };
+            for g in nv["guides"].as_array().unwrap() {
+                all_paths.push(g["path"].as_str().unwrap().to_owned());
+            }
+            if nv["truncated"] == true {
+                cursor = nv["nextCursor"].as_str().unwrap().to_owned();
+            } else {
+                assert!(nv["nextCursor"].is_null());
+                break;
+            }
+        }
+        assert_eq!(all_paths.len(), total);
+        assert!(all_paths.contains(&"docs/guides/alpha.md".to_owned()));
+        assert!(all_paths.contains(&"docs/notes.adoc".to_owned()));
+        assert!(!all_paths.iter().any(|p| p.ends_with(".sh")));
+    }
+
+    #[test]
+    fn docs_read_supports_page_alias_section_jump_and_cursor_continuation() {
+        // Jump to section via `page` alias and paginate with `nextCursor`.
+        let first = read_doc(
+            DocsReadArgs {
+                page: Some("bundled/worktrees.md".into()),
+                section: Some("goat.json Fields".into()),
+                max_lines: Some(3),
+                ..Default::default()
+            },
+            None,
+            None,
+        );
+        let SurfaceResult::Ok { value: fv, .. } = first else {
+            panic!("expected ok: {first:?}");
+        };
+        assert_eq!(fv["path"], "bundled/worktrees.md");
+        assert_eq!(fv["section"], "`goat.json` Fields");
+        assert!(
+            fv["content"]
+                .as_str()
+                .unwrap()
+                .starts_with("## `goat.json` Fields")
+        );
+        assert_eq!(fv["truncated"], true);
+        let next_cursor = fv["nextCursor"].as_str().unwrap().to_owned();
+        let end_line_1 = fv["endLine"].as_u64().unwrap();
+
+        let second = read_doc(
+            DocsReadArgs {
+                page: Some("bundled/worktrees.md".into()),
+                cursor: Some(next_cursor),
+                max_lines: Some(100),
+                ..Default::default()
+            },
+            None,
+            None,
+        );
+        let SurfaceResult::Ok { value: sv, .. } = second else {
+            panic!("expected ok: {second:?}");
+        };
+        assert_eq!(sv["startLine"].as_u64().unwrap(), end_line_1 + 1);
+        assert_eq!(sv["truncated"], false);
+        assert!(sv["nextCursor"].is_null());
+        assert!(
+            sv["content"]
+                .as_str()
+                .unwrap()
+                .contains("symlinkDirectories")
+        );
+
+        // Missing section returns NotFound cleanly.
+        let missing = read_doc(
+            DocsReadArgs {
+                path: Some("bundled/worktrees.md".into()),
+                section: Some("Nonexistent Heading".into()),
+                ..Default::default()
+            },
+            None,
+            None,
+        );
+        assert!(matches!(
+            missing,
+            SurfaceResult::Error { ref error }
+                if error.code == ErrorCode::NotFound && error.reason == "section_not_found"
+        ));
+
+        // Conflicting path and page returns InvalidRequest.
+        let conflict = read_doc(
+            DocsReadArgs {
+                path: Some("bundled/worktrees.md".into()),
+                page: Some("bundled/providers.md".into()),
+                ..Default::default()
+            },
+            None,
+            None,
+        );
+        assert!(matches!(
+            conflict,
             SurfaceResult::Error { ref error } if error.code == ErrorCode::InvalidRequest
         ));
     }
@@ -1130,6 +1938,7 @@ mod tests {
                 query: "Deployment Guide".into(),
                 limit: Some(10),
                 scope: Some(DocsScope::Workspace),
+                cursor: None,
             },
             Some(dir.path()),
             None,
@@ -1143,13 +1952,14 @@ mod tests {
         assert_eq!(matches[0]["source"], "workspace");
         assert_eq!(matches[0]["title"], "Deployment Guide");
 
-        // Read bounded by startLine + maxLines.
+        // Read bounded by startLine + maxLines, then follow nextCursor to EOF.
         let read = read_doc(
             DocsReadArgs {
-                path: "guides/deploy.md".into(),
+                path: Some("guides/deploy.md".into()),
                 start_line: Some(2),
                 max_lines: Some(2),
                 max_bytes: Some(1024),
+                ..Default::default()
             },
             Some(dir.path()),
             None,
@@ -1163,15 +1973,37 @@ mod tests {
         assert_eq!(rv["startLine"], 2);
         assert_eq!(rv["endLine"], 3);
         assert_eq!(rv["truncated"], true);
+        assert_eq!(rv["nextCursor"], "line:4");
         assert_eq!(rv["content"], "Line 2: alpha 😀 beta\nLine 3: gamma");
 
-        // Read bounded by maxBytes in the middle of a multi-byte UTF-8 emoji!
+        let cont = read_doc(
+            DocsReadArgs {
+                path: Some("guides/deploy.md".into()),
+                cursor: Some(rv["nextCursor"].as_str().unwrap().into()),
+                max_lines: Some(2),
+                max_bytes: Some(1024),
+                ..Default::default()
+            },
+            Some(dir.path()),
+            None,
+        );
+        let SurfaceResult::Ok { value: cv, .. } = cont else {
+            panic!("expected ok: {cont:?}");
+        };
+        assert_eq!(cv["startLine"], 4);
+        assert_eq!(cv["endLine"], 4);
+        assert_eq!(cv["truncated"], false);
+        assert!(cv["nextCursor"].is_null());
+        assert_eq!(cv["content"], "Line 4: delta");
+
+        // Read bounded by maxBytes in the middle of a multi-byte UTF-8 emoji and continue!
         let tiny = read_doc(
             DocsReadArgs {
-                path: "docs/guides/deploy.md".into(),
+                path: Some("docs/guides/deploy.md".into()),
                 start_line: Some(2),
                 max_lines: Some(10),
                 max_bytes: Some(16), // lands inside the 4-byte emoji
+                ..Default::default()
             },
             Some(dir.path()),
             None,
@@ -1183,6 +2015,87 @@ mod tests {
         assert!(content.len() <= 16);
         assert_eq!(content, "Line 2: alpha ");
         assert_eq!(tv["truncated"], true);
+        let mid_cursor = tv["nextCursor"].as_str().unwrap().to_owned();
+
+        let tiny_next = read_doc(
+            DocsReadArgs {
+                path: Some("docs/guides/deploy.md".into()),
+                cursor: Some(mid_cursor),
+                max_lines: Some(10),
+                max_bytes: Some(16),
+                ..Default::default()
+            },
+            Some(dir.path()),
+            None,
+        );
+        let SurfaceResult::Ok { value: tnv, .. } = tiny_next else {
+            panic!("expected ok: {tiny_next:?}");
+        };
+        assert_eq!(tnv["content"], "😀 beta");
+        assert_eq!(tnv["truncated"], true);
+        assert_eq!(tnv["nextCursor"], "line:3");
+    }
+
+    #[test]
+    fn docs_read_enforces_extension_allowlist() {
+        let dir = tempfile::tempdir().unwrap();
+        let docs = dir.path().join("docs");
+        std::fs::create_dir_all(&docs).unwrap();
+        std::fs::write(docs.join("run.sh"), "#!/bin/sh\necho secret\n").unwrap();
+        std::fs::write(docs.join("main.rs"), "fn main() {}\n").unwrap();
+        std::fs::write(docs.join("config.json"), "{\"token\": \"nope\"}\n").unwrap();
+        std::fs::write(docs.join("guide.adoc"), "# AsciiDoc Guide\nHello.\n").unwrap();
+
+        for disallowed in [
+            "docs/run.sh",
+            "run.sh",
+            "docs/main.rs",
+            "main.rs",
+            "docs/config.json",
+            "config.json",
+        ] {
+            let res = read_doc(
+                DocsReadArgs {
+                    path: Some(disallowed.into()),
+                    ..Default::default()
+                },
+                Some(dir.path()),
+                None,
+            );
+            assert!(
+                matches!(res, SurfaceResult::Error { ref error } if error.code == ErrorCode::InvalidRequest),
+                "expected InvalidRequest for disallowed extension {disallowed:?}, got {res:?}"
+            );
+        }
+
+        // Allowed .adoc extension succeeds.
+        let allowed = read_doc(
+            DocsReadArgs {
+                path: Some("docs/guide.adoc".into()),
+                ..Default::default()
+            },
+            Some(dir.path()),
+            None,
+        );
+        let SurfaceResult::Ok { value, .. } = allowed else {
+            panic!("expected ok for .adoc: {allowed:?}");
+        };
+        assert_eq!(value["title"], "AsciiDoc Guide");
+
+        // Bare bundled topic name without extension still resolves to bundled guide.
+        let bare = read_doc(
+            DocsReadArgs {
+                path: Some("worktrees".into()),
+                ..Default::default()
+            },
+            Some(dir.path()),
+            None,
+        );
+        let SurfaceResult::Ok { value: bv, .. } = bare else {
+            panic!("expected ok for bare bundled topic: {bare:?}");
+        };
+        assert_eq!(bv["path"], "bundled/worktrees.md");
+        assert_eq!(bv["source"], "bundled");
     }
 
     #[cfg(unix)]
@@ -1194,14 +2107,24 @@ mod tests {
         std::fs::create_dir_all(&docs).unwrap();
         let outside_secret = dir.path().join("outside-secret.txt");
         std::fs::write(&outside_secret, "TOP_SECRET_OUTSIDE_FILE").unwrap();
+        let real_doc = docs.join("real.md");
+        std::fs::write(&real_doc, "# Real Doc\nAllowed content.\n").unwrap();
 
         // Symlink inside docs/ pointing outside docs/.
         std::os::unix::fs::symlink(&outside_secret, docs.join("escape.md")).unwrap();
+        // Symlink inside docs/ pointing to another file inside docs/ (must also be rejected).
+        let internal_link = docs.join("internal-link.md");
+        std::os::unix::fs::symlink(&real_doc, &internal_link).unwrap();
         // Dangling symlink inside docs/.
         std::os::unix::fs::symlink(dir.path().join("missing.md"), docs.join("dangling.md"))
             .unwrap();
         // Subdirectory (non-regular file).
         std::fs::create_dir_all(docs.join("subdir")).unwrap();
+
+        // Direct O_NOFOLLOW syscall check: opening a symlink directly must fail with ELOOP.
+        let open_err = open_regular_file_nofollow(&internal_link)
+            .expect_err("O_NOFOLLOW must reject opening a symlink");
+        assert_eq!(open_err.raw_os_error(), Some(libc::ELOOP));
 
         let traversal_cases = [
             "../outside-secret.txt",
@@ -1214,6 +2137,8 @@ mod tests {
             ".git/config",
             "escape.md",
             "docs/escape.md",
+            "internal-link.md",
+            "docs/internal-link.md",
             "dangling.md",
             "subdir",
         ];
@@ -1222,10 +2147,8 @@ mod tests {
         for bad in traversal_cases {
             let res = read_doc(
                 DocsReadArgs {
-                    path: bad.into(),
-                    start_line: None,
-                    max_lines: None,
-                    max_bytes: None,
+                    path: Some(bad.into()),
+                    ..Default::default()
                 },
                 Some(&workspace),
                 None,

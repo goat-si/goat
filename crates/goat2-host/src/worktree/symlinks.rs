@@ -9,6 +9,7 @@
 
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 
 use serde::Serialize;
 
@@ -18,6 +19,13 @@ use crate::projects::load_goat_project_file;
 /// Upper bound on filesystem entries traversed when measuring build-output directory sizes.
 const MAX_ACCOUNTING_ENTRIES: usize = 100_000;
 
+const MANAGED_EXCLUDE_START: &str = "# >>> GOAT symlinkDirectories";
+const MANAGED_EXCLUDE_END: &str = "# <<< GOAT symlinkDirectories";
+
+/// Serializes read-modify-write updates to a repository's shared `info/exclude` file when
+/// multiple worktrees are created concurrently.
+static GIT_EXCLUDE_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+
 /// Result of applying configured `symlinkDirectories` to a newly created worktree.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -25,6 +33,9 @@ pub struct SymlinkDirectoriesReport {
     pub linked: Vec<String>,
     /// `(configured path, reason skipped)`.
     pub skipped: Vec<(String, String)>,
+    /// Non-fatal warning when linked paths could not be recorded in git's exclude file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exclude_warning: Option<String>,
 }
 
 /// Validated, normalized `buildOutputs` resolved from project configuration.
@@ -407,7 +418,196 @@ pub fn apply_symlink_directories(
         }
     }
 
+    if !report.linked.is_empty()
+        && let Err(reason) = record_symlink_git_excludes(&canonical_worktree, &report.linked)
+    {
+        tracing::warn!(
+            worktree = %canonical_worktree.display(),
+            error = %reason,
+            "symlinkDirectories: failed to update git exclude file"
+        );
+        report.exclude_warning = Some(reason);
+    }
+
     report
+}
+
+/// Resolves `<git-common-dir>/info/exclude` for a git worktree or checkout without spawning git.
+/// Returns `None` when `worktree` is not a git worktree/repository (e.g. a plain temp folder).
+fn resolve_worktree_git_exclude_path(worktree: &Path) -> Option<PathBuf> {
+    let dot_git = worktree.join(".git");
+    let meta = std::fs::symlink_metadata(&dot_git).ok()?;
+    if meta.file_type().is_symlink() {
+        return None;
+    }
+
+    if meta.file_type().is_file() {
+        let contents = std::fs::read_to_string(&dot_git).ok()?;
+        let raw_gitdir = contents
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("gitdir:"))?
+            .trim();
+        if raw_gitdir.is_empty() {
+            return None;
+        }
+        let git_dir_candidate = Path::new(raw_gitdir);
+        let git_dir = if git_dir_candidate.is_absolute() {
+            git_dir_candidate.to_path_buf()
+        } else {
+            worktree.join(git_dir_candidate)
+        };
+        let canonical_git_dir = std::fs::canonicalize(&git_dir).ok()?;
+        if !canonical_git_dir.is_dir() {
+            return None;
+        }
+
+        let common_dir = match std::fs::read_to_string(canonical_git_dir.join("commondir")) {
+            Ok(raw_common) => {
+                let trimmed = raw_common.trim();
+                if trimmed.is_empty() {
+                    canonical_git_dir
+                } else {
+                    let common_path = Path::new(trimmed);
+                    let resolved = if common_path.is_absolute() {
+                        common_path.to_path_buf()
+                    } else {
+                        canonical_git_dir.join(common_path)
+                    };
+                    std::fs::canonicalize(&resolved).ok()?
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => canonical_git_dir,
+            Err(_) => return None,
+        };
+        if !common_dir.is_dir() {
+            return None;
+        }
+        return Some(common_dir.join("info").join("exclude"));
+    }
+
+    if meta.file_type().is_dir() && dot_git.join("HEAD").is_file() {
+        return Some(dot_git.join("info").join("exclude"));
+    }
+
+    None
+}
+
+/// Formats a normalized repo-relative path as an anchored git exclude pattern without a trailing
+/// slash so git ignores directory symlinks as well as directories.
+fn format_exclude_entry(normalized_rel: &str) -> String {
+    let mut out = String::with_capacity(normalized_rel.len() + 1);
+    out.push('/');
+    for ch in normalized_rel.trim_matches('/').chars() {
+        if matches!(ch, '*' | '?' | '[' | ']') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Records newly symlinked worktree paths in the repository's git `info/exclude` file so
+/// trailing-slash `.gitignore` rules (like `node_modules/`) do not leave `git status` dirty.
+///
+/// Deduplicated, idempotent, atomic, and a silent no-op for non-git directories.
+fn record_symlink_git_excludes(worktree: &Path, linked_paths: &[String]) -> Result<(), String> {
+    if linked_paths.is_empty() {
+        return Ok(());
+    }
+    let Some(exclude_path) = resolve_worktree_git_exclude_path(worktree) else {
+        return Ok(());
+    };
+
+    let _guard = GIT_EXCLUDE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+    match std::fs::symlink_metadata(&exclude_path) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_file() => {
+            return Err("git info/exclude is not a regular file".to_owned());
+        }
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(format!("could not inspect git info/exclude: {err}")),
+    }
+
+    let existing_text = match std::fs::read_to_string(&exclude_path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(err) => return Err(format!("could not read git info/exclude: {err}")),
+    };
+
+    let existing_entries: HashSet<&str> = existing_text
+        .lines()
+        .map(|line| line.trim_end_matches('\r'))
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .collect();
+
+    let mut missing: Vec<String> = Vec::new();
+    let mut queued: HashSet<String> = HashSet::new();
+    for rel in linked_paths {
+        let entry = format_exclude_entry(rel);
+        if !existing_entries.contains(entry.as_str()) && queued.insert(entry.clone()) {
+            missing.push(entry);
+        }
+    }
+    if missing.is_empty() {
+        return Ok(());
+    }
+
+    let updated = insert_managed_exclude_entries(&existing_text, &missing);
+    let Some(parent) = exclude_path.parent() else {
+        return Err("git info/exclude has no parent directory".to_owned());
+    };
+    std::fs::create_dir_all(parent)
+        .map_err(|err| format!("could not create git info directory: {err}"))?;
+
+    let tmp_path = parent.join(format!(
+        "exclude.goat.tmp.{}.{}",
+        std::process::id(),
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::write(&tmp_path, updated.as_bytes())
+        .map_err(|err| format!("could not write temporary git exclude file: {err}"))?;
+    if let Err(err) = std::fs::rename(&tmp_path, &exclude_path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("could not replace git info/exclude: {err}"));
+    }
+
+    Ok(())
+}
+
+fn insert_managed_exclude_entries(existing: &str, missing: &[String]) -> String {
+    let lines: Vec<&str> = existing.lines().map(|l| l.trim_end_matches('\r')).collect();
+    if let Some(start_idx) = lines.iter().position(|&l| l == MANAGED_EXCLUDE_START)
+        && let Some(rel_end) = lines[start_idx + 1..]
+            .iter()
+            .position(|&l| l == MANAGED_EXCLUDE_END)
+    {
+        let end_idx = start_idx + 1 + rel_end;
+        let mut out_lines: Vec<String> = Vec::with_capacity(lines.len() + missing.len());
+        out_lines.extend(lines[..end_idx].iter().map(|s| (*s).to_owned()));
+        out_lines.extend(missing.iter().cloned());
+        out_lines.extend(lines[end_idx..].iter().map(|s| (*s).to_owned()));
+        let mut rendered = out_lines.join("\n");
+        rendered.push('\n');
+        return rendered;
+    }
+
+    let mut out = existing.to_owned();
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    if !out.is_empty() && !out.ends_with("\n\n") {
+        out.push('\n');
+    }
+    out.push_str(MANAGED_EXCLUDE_START);
+    out.push('\n');
+    for entry in missing {
+        out.push_str(entry);
+        out.push('\n');
+    }
+    out.push_str(MANAGED_EXCLUDE_END);
+    out.push('\n');
+    out
 }
 
 #[cfg(unix)]

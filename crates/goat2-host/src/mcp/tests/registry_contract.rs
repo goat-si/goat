@@ -721,4 +721,16 @@ fn docs_and_environment_read_entries_are_registered_as_read_tools() {
         assert_eq!(e["inputSchema"]["additionalProperties"], false);
         assert_eq!(entry(tool_name).unwrap()["path"], path);
     }
+
+    let search = entry("docs.search").unwrap();
+    assert!(search["inputSchema"]["properties"]["cursor"].is_object());
+
+    let read = entry("docs.read").unwrap();
+    assert_eq!(read["inputSchema"]["required"], json!([]));
+    for prop in ["path", "page", "section", "cursor"] {
+        assert!(
+            read["inputSchema"]["properties"][prop].is_object(),
+            "docs.read missing property {prop}"
+        );
+    }
 }

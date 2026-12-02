@@ -6888,6 +6888,9 @@ impl McpHost for Host {
                                 "source": m.source,
                                 "snippet": m.snippet,
                             });
+                            if let Some(ref h) = m.host {
+                                hit["host"] = json!(h);
+                            }
                             if let Some(pid) = &m.project_id {
                                 hit["projectId"] = json!(pid);
                             }
@@ -6906,14 +6909,30 @@ impl McpHost for Host {
                     let threads: Vec<_> = res
                         .matches
                         .iter()
-                        .map(|m| match self.inner.store.card(&m.thread_id) {
-                            Some(card) => card_json(&self.with_fence(card)),
-                            None => json!({
-                                "threadId": m.thread_id,
-                                "title": m.title,
-                                "status": m.status,
-                                "updatedAt": m.updated_at,
-                            }),
+                        .map(|m| {
+                            if let Some(ref h) = m.host {
+                                let mut entry = json!({
+                                    "threadId": m.thread_id,
+                                    "host": h,
+                                    "title": m.title,
+                                    "status": m.status,
+                                    "updatedAt": m.updated_at,
+                                });
+                                if let Some(pid) = &m.project_id {
+                                    entry["projectId"] = json!(pid);
+                                }
+                                entry
+                            } else {
+                                match self.inner.store.card(&m.thread_id) {
+                                    Some(card) => card_json(&self.with_fence(card)),
+                                    None => json!({
+                                        "threadId": m.thread_id,
+                                        "title": m.title,
+                                        "status": m.status,
+                                        "updatedAt": m.updated_at,
+                                    }),
+                                }
+                            }
                         })
                         .collect();
                     let next_cursor = res.next_offset.map(|n| n.to_string());

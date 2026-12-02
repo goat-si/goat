@@ -263,6 +263,7 @@ fn hit_wire(m: SearchMatch) -> ThreadSearchHit {
         message_id: m.message_id,
         message_created_at: m.message_created_at,
         run_id: m.run_id.map(|run| RunId::from(run.as_str())),
+        host: m.host,
     }
 }
 

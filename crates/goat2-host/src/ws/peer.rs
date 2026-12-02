@@ -839,6 +839,7 @@ struct PeerApp {
     host: Arc<dyn WsHost>,
     access: Arc<PeerAccess>,
     options: WsOptions,
+    search_gate: crate::search::ws::Gate,
 }
 
 /// The peer router (only ever served by [serve_peers]).
@@ -862,6 +863,7 @@ pub fn peer_router(host: Arc<dyn WsHost>, access: Arc<PeerAccess>, options: WsOp
             host,
             access,
             options,
+            search_gate: crate::search::ws::Gate::default(),
         })
 }
 
@@ -1839,16 +1841,35 @@ async fn search_connection(
             Ok(wire_req) => match wire_req.into_local_request() {
                 Ok(local_req) => {
                     // Anti-loop invariant: peer search ALWAYS queries the local index only,
-                    // never fanning out to other peers.
-                    match crate::search::run_search(index, local_req).await {
-                        Ok(results) => PeerSearchResponse::ok(machine.clone(), results),
-                        Err(err) => {
-                            tracing::warn!(node = %peer.node_id, %err, "peer local search failed");
-                            PeerSearchResponse::err(
+                    // never fanning out to other peers, and is bounded by the shared search
+                    // concurrency gate (`SEARCHES_IN_FLIGHT`) so peers cannot flood blocking threads.
+                    match app.search_gate.admit() {
+                        Some(admitted) => match admitted.slot().await {
+                            Some(_permit) => {
+                                match crate::search::run_search(index, local_req).await {
+                                    Ok(results) => PeerSearchResponse::ok(machine.clone(), results),
+                                    Err(err) => {
+                                        tracing::warn!(
+                                            node = %peer.node_id,
+                                            %err,
+                                            "peer local search failed"
+                                        );
+                                        PeerSearchResponse::err(
+                                            Some(machine.clone()),
+                                            "local thread search failed",
+                                        )
+                                    }
+                                }
+                            }
+                            None => PeerSearchResponse::err(
                                 Some(machine.clone()),
-                                "local thread search failed",
-                            )
-                        }
+                                "peer search unavailable",
+                            ),
+                        },
+                        None => PeerSearchResponse::err(
+                            Some(machine.clone()),
+                            "too many peer searches in flight; try again",
+                        ),
                     }
                 }
                 Err(reason) => PeerSearchResponse::err(Some(machine.clone()), reason),

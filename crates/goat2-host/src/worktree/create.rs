@@ -1293,6 +1293,11 @@ pub async fn create_worktree(
             for (what, why) in &report.skipped {
                 log(&format!("symlinkDirectories: skipped {what}: {why}."));
             }
+            if let Some(warning) = &report.exclude_warning {
+                log(&format!(
+                    "symlinkDirectories: git exclude warning: {warning}."
+                ));
+            }
             created.symlinks = Some(report);
         }
         match copy_worktree_include(git, cwd, &path).await {

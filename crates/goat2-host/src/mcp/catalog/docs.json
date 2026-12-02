@@ -3,8 +3,8 @@
     "path": "docs.search",
     "name": "goat_docs_search",
     "summary": "Search bundled GOAT documentation and workspace docs.",
-    "description": "Search built-in GOAT documentation topics and safe workspace docs/ markdown or text files. Returns ranked matches with path, title, source, snippet, and line number.",
-    "guide": "Search GOAT's built-in documentation and safe workspace docs/ files under the caller's workspace root. Pass query (required), optional limit (1..=50, default 10), and optional scope ('all', 'bundled', or 'workspace'). Then call docs.read on a matched path to read the full section.",
+    "description": "Search built-in GOAT documentation topics and safe workspace docs/ files (.md, .markdown, .txt, .rst, .adoc). Returns ranked matches with path, title, source, snippet, line, and nextCursor.",
+    "guide": "Search GOAT's built-in documentation and safe workspace docs/ files under the caller's workspace root. Pass query (required), optional limit (1..=50, default 10), optional scope ('all', 'bundled', or 'workspace'), and optional cursor from nextCursor to paginate. Then call docs.read on a matched path to read the full page or section.",
     "effect": "read",
     "requires": "either",
     "hostRoutable": false,
@@ -28,6 +28,12 @@
           "type": "string",
           "enum": ["all", "bundled", "workspace"],
           "description": "Where to search: bundled GOAT docs, workspace docs/, or both (default 'all')."
+        },
+        "cursor": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Opaque pagination cursor returned in nextCursor by a previous docs.search call."
         }
       },
       "required": ["query"]
@@ -51,9 +57,9 @@
   {
     "path": "docs.read",
     "name": "goat_docs_read",
-    "summary": "Read a bundled GOAT guide or workspace docs file.",
-    "description": "Read a bounded slice of a built-in GOAT guide or a safe relative file inside workspace docs/. Rejects path traversal, symlinks escaping docs/, and non-regular files.",
-    "guide": "Read a built-in GOAT documentation topic (such as 'bundled/worktrees.md') or a relative file inside the caller's workspace docs/ folder. Control output size with startLine (1-based), maxLines (1..=500, default 200), and maxBytes (1..=65536, default 32768).",
+    "summary": "List available guides or read a bundled GOAT guide or workspace docs file.",
+    "description": "List available GOAT guides (when path/page is omitted) or read a bounded slice of a bundled guide or workspace docs/ file. Supports section jumps and cursor continuation.",
+    "guide": "Omit path and page to list every available bundled and workspace guide by title (supports cursor pagination). Pass path (or alias page) to read a bundled guide (such as 'bundled/worktrees.md') or a safe workspace docs/ file (.md, .markdown, .txt, .rst, .adoc). Optionally pass section to jump to a heading, startLine/maxLines/maxBytes to bound output, and cursor from nextCursor to continue reading truncated pages.",
     "effect": "read",
     "requires": "either",
     "hostRoutable": false,
@@ -65,18 +71,36 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 512,
-          "description": "Bundled doc path (e.g. 'bundled/worktrees.md') or relative path inside workspace docs/."
+          "description": "Optional bundled doc path (e.g. 'bundled/worktrees.md') or relative path inside workspace docs/. Omit both path and page to list all guides."
+        },
+        "page": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "description": "Optional alias for path. Omit both path and page to list all guides."
+        },
+        "section": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Optional heading text to jump directly to a matching section in the guide."
+        },
+        "cursor": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Opaque continuation cursor returned in nextCursor by a previous truncated docs.read call."
         },
         "startLine": {
           "type": "integer",
           "minimum": 1,
-          "description": "1-based starting line number (default 1)."
+          "description": "1-based starting line number (default 1; overridden when cursor is supplied)."
         },
         "maxLines": {
           "type": "integer",
           "minimum": 1,
           "maximum": 500,
-          "description": "Maximum number of lines to return (1..=500, default 200)."
+          "description": "Maximum number of lines (or guides when listing) to return (1..=500, default 200)."
         },
         "maxBytes": {
           "type": "integer",
@@ -85,16 +109,20 @@
           "description": "Maximum UTF-8 byte budget for returned content (1..=65536, default 32768)."
         }
       },
-      "required": ["path"]
+      "required": []
     },
     "examples": [
       {
-        "title": "Read the bundled worktrees guide",
+        "title": "Read a section of the bundled worktrees guide",
         "args": {
           "path": "bundled/worktrees.md",
-          "startLine": 1,
+          "section": "goat.json Fields",
           "maxLines": 100
         }
+      },
+      {
+        "title": "List all available bundled and workspace guides",
+        "args": {}
       }
     ],
     "annotations": {

@@ -1206,8 +1206,14 @@ async fn slot_run_executes_injects_slot_env_and_scrubs_secrets() {
     );
     assert!(!stdout.contains(secret), "secret leaked in stdout");
     assert!(!out.stdout.contains(secret), "secret leaked in json output");
-    // Lockfile is released after completion.
-    assert!(!data.path().join("slots").join("build-1.lock").exists());
+    // Lockfile is released (truncated and unlocked, never unlinked) and immediately re-acquirable.
+    let lock_path = data.path().join("slots").join("build-1.lock");
+    assert_eq!(std::fs::read_to_string(&lock_path).unwrap(), "");
+    let reacquired =
+        super::slot::acquire_slot(data.path(), Some("build-1"), 1, std::time::Duration::ZERO)
+            .await
+            .expect("slot lock should be released after completion");
+    drop(reacquired);
 }
 
 #[cfg(unix)]
@@ -1364,8 +1370,14 @@ async fn slot_run_timeout_kills_and_reaps_child_after_startup_signal() {
         other => panic!("expected Exited on timeout, got {other:?}"),
     }
 
-    // Slot lockfile must be released after timeout.
-    assert!(!data.path().join("slots").join("timeout-slot.lock").exists());
+    // Slot lock must be released after timeout (truncated and immediately re-acquirable).
+    let lock_path = data.path().join("slots").join("timeout-slot.lock");
+    assert_eq!(std::fs::read_to_string(&lock_path).unwrap(), "");
+    let reacquired =
+        super::slot::acquire_slot(data.path(), Some("timeout-slot"), 1, Duration::ZERO)
+            .await
+            .expect("slot lock should be released after timeout");
+    drop(reacquired);
 
     // Child process must be dead and reaped.
     let pid_text = std::fs::read_to_string(&pid_file).expect("child wrote pid before timeout");
@@ -1420,8 +1432,181 @@ async fn slot_run_recovers_stale_or_unheld_lockfiles() {
     let decoded: Value = serde_json::from_str(&out.stdout).unwrap();
     assert_eq!(decoded["slotId"], "slot-0");
     assert_eq!(decoded["stdout"], "recovered:slot-0");
-    assert!(
-        !stale_lock.exists(),
-        "lockfile cleaned up after recovery run"
+    assert_eq!(
+        std::fs::read_to_string(&stale_lock).unwrap(),
+        "",
+        "stale lockfile metadata cleared after recovery run"
     );
+    let reacquired =
+        super::slot::acquire_slot(data.path(), Some("slot-0"), 1, std::time::Duration::ZERO)
+            .await
+            .expect("slot-0 should be unlocked after recovery run");
+    drop(reacquired);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn slot_run_kills_background_descendants_and_preserves_stdout() {
+    use std::time::{Duration, Instant};
+
+    let data = tempfile::tempdir().unwrap();
+    let ready_file = data.path().join("bg.ready");
+    let pid_file = data.path().join("bg.pid");
+
+    // Spawn a background descendant that proves startup (ready marker + PID file) while
+    // inheriting stdout/stderr, then print visible output and exit immediately.
+    let script = format!(
+        "(touch '{}'; exec sleep 20) & bg=$!; echo \"$bg\" > '{}'; while [ ! -f '{}' ]; do :; done; echo visible-output",
+        ready_file.display(),
+        pid_file.display(),
+        ready_file.display(),
+    );
+
+    let started = Instant::now();
+    let out = super::run_args(vec![
+        "--json".into(),
+        "--data-dir".into(),
+        data.path().display().to_string(),
+        "slot".into(),
+        "run".into(),
+        "--slot".into(),
+        "bg-descendant".into(),
+        "--".into(),
+        "/bin/sh".into(),
+        "-c".into(),
+        script,
+    ])
+    .await;
+
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "background descendant should be killed immediately rather than holding pipes open"
+    );
+    assert_eq!(
+        out.exit_code, EXIT_OK,
+        "stdout={} stderr={}",
+        out.stdout, out.stderr
+    );
+    let decoded: Value = serde_json::from_str(&out.stdout).unwrap();
+    let stdout = decoded["stdout"].as_str().unwrap();
+    assert!(
+        stdout.contains("visible-output"),
+        "expected visible-output in stdout, got: {stdout:?}"
+    );
+
+    let bg_pid: u32 = std::fs::read_to_string(&pid_file)
+        .expect("background pid recorded")
+        .trim()
+        .parse()
+        .expect("valid background pid");
+    let mut alive = true;
+    for _ in 0..40 {
+        if !super::slot::is_pid_alive(bg_pid) {
+            alive = false;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(
+        !alive,
+        "background descendant {bg_pid} must be terminated on child exit"
+    );
+}
+
+#[tokio::test]
+async fn collect_stream_preserves_partial_bytes_on_drain_timeout() {
+    use std::time::Duration;
+    use tokio::io::AsyncWriteExt;
+
+    let (mut writer, reader) = tokio::io::duplex(1024);
+    let task = super::slot::spawn_stream_reader(reader, 1024);
+    writer.write_all(b"partial-visible-output\n").await.unwrap();
+    writer.flush().await.unwrap();
+
+    // Keep `writer` open so the reader blocks until drain timeout expires.
+    let captured =
+        super::slot::collect_stream_with_timeout(Some(task), Duration::from_millis(80)).await;
+    drop(writer);
+
+    assert!(
+        captured.truncated,
+        "drain timeout must set truncated = true"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&captured.bytes),
+        "partial-visible-output\n",
+        "partial bytes must be preserved on drain timeout"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn slot_run_smart_env_scrubbing_preserves_benign_values_and_redacts_secrets() {
+    let data = tempfile::tempdir().unwrap();
+    let token = "supersecret_token_1234";
+    let opaque = "opaque0123456789xyz";
+
+    let collected = super::slot::collect_secret_env_values(&[
+        ("DEBUG".into(), "1".into()),
+        ("NODE_ENV".into(), "production".into()),
+        ("PATH".into(), "/usr/bin:/bin".into()),
+        ("AUTH".into(), "ab".into()),
+        ("API_TOKEN".into(), token.into()),
+        ("GH_PAT".into(), "pat_val_99".into()),
+        ("CUSTOM_KEY".into(), "kval".into()),
+        ("NOTES".into(), "a normal sentence with spaces".into()),
+        ("OPAQUE_FLAG".into(), opaque.into()),
+    ]);
+    assert!(!collected.contains(&"1".to_owned()));
+    assert!(!collected.contains(&"production".to_owned()));
+    assert!(!collected.contains(&"/usr/bin:/bin".to_owned()));
+    assert!(!collected.contains(&"ab".to_owned()));
+    assert!(!collected.contains(&"a normal sentence with spaces".to_owned()));
+    assert!(collected.contains(&token.to_owned()));
+    assert!(collected.contains(&"pat_val_99".to_owned()));
+    assert!(collected.contains(&"kval".to_owned()));
+    assert!(collected.contains(&opaque.to_owned()));
+
+    let out = super::run_args(vec![
+        "--json".into(),
+        "--data-dir".into(),
+        data.path().display().to_string(),
+        "slot".into(),
+        "run".into(),
+        "--slot".into(),
+        "smart-scrub".into(),
+        "--env".into(),
+        "DEBUG=1".into(),
+        "--env".into(),
+        "NODE_ENV=production".into(),
+        "--env".into(),
+        format!("API_TOKEN={token}"),
+        "--env".into(),
+        format!("OPAQUE_FLAG={opaque}"),
+        "--".into(),
+        "/bin/sh".into(),
+        "-c".into(),
+        "printf 'build 1 of 10 done env=%s tok=%s op=%s' \"$NODE_ENV\" \"$API_TOKEN\" \"$OPAQUE_FLAG\"".into(),
+    ])
+    .await;
+
+    assert_eq!(out.exit_code, EXIT_OK, "stderr={}", out.stderr);
+    let decoded: Value = serde_json::from_str(&out.stdout).unwrap();
+    let stdout = decoded["stdout"].as_str().unwrap();
+    assert!(
+        stdout.contains("build 1 of 10 done env=production"),
+        "benign env values must not corrupt normal output: {stdout:?}"
+    );
+    assert!(
+        stdout.contains("tok=[REDACTED]"),
+        "secret token must be scrubbed to [REDACTED]: {stdout:?}"
+    );
+    assert!(
+        stdout.contains("op=[REDACTED]"),
+        "opaque token must be scrubbed to [REDACTED]: {stdout:?}"
+    );
+    assert!(!stdout.contains(token));
+    assert!(!stdout.contains(opaque));
+    assert!(!out.stdout.contains(token));
+    assert!(!out.stdout.contains(opaque));
 }

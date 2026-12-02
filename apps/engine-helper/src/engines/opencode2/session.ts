@@ -719,7 +719,10 @@ export class OpenCode2Session implements EngineSession {
       }
     } else {
       for (const ext of this.params.externalMcpServers ?? []) {
-        if (isReservedExternalMcpName(ext.providerName)) continue;
+        if (isReservedExternalMcpName(ext.providerName)) {
+          this.host.log("warn", `Skipping reserved or invalid OpenCode 2 external MCP server ${JSON.stringify(ext.providerName)}`);
+          continue;
+        }
         if (this.externalMcpOwned.has(ext.providerName)) continue;
         try {
           await bounded(10_000, this.shutdownSignal.signal, (signal) =>

@@ -42,6 +42,7 @@ impl SearchIndex {
             next_offset: None,
             index_complete,
             progress,
+            peer_warnings: Vec::new(),
         };
         let eligible = Eligibility::new(req);
         let (mut found, order, message_rows_capped) =
@@ -73,6 +74,7 @@ impl SearchIndex {
             next_offset,
             index_complete,
             progress,
+            peer_warnings: Vec::new(),
         })
     }
 }
@@ -244,6 +246,7 @@ impl ThreadRow {
             message_id,
             message_created_at,
             run_id,
+            host: None,
         }
     }
 }

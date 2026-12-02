@@ -2234,6 +2234,9 @@ fn registry_schema_fields_match_structs() {
                 let mut full = e.clone();
                 full["examples"][0]["args"] = json!({
                     "path": "bundled/worktrees.md",
+                    "page": "bundled/worktrees.md",
+                    "section": "goat.json Fields",
+                    "cursor": "line:1",
                     "startLine": 1,
                     "maxLines": 100,
                     "maxBytes": 4096
@@ -2452,6 +2455,9 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "ssh.thread_launch"
                 | "ssh.host_list"
                 | "ssh.host_status"
+                | "docs.search"
+                | "docs.read"
+                | "environment.read"
                 | "remote_update.status"
                 | "remote_update.pre_stage"
                 | "remote_update.apply_staged_restart"
@@ -4785,11 +4791,16 @@ async fn docs_and_environment_read_validate_and_dispatch_over_http() {
     for (path, args) in [
         (
             "docs.search",
-            json!({ "query": "worktrees", "limit": 5, "scope": "bundled" }),
+            json!({ "query": "worktrees", "limit": 5, "scope": "bundled", "cursor": "offset:0" }),
         ),
+        ("docs.read", json!({})),
         (
             "docs.read",
             json!({ "path": "bundled/worktrees.md", "startLine": 1, "maxLines": 50 }),
+        ),
+        (
+            "docs.read",
+            json!({ "page": "bundled/worktrees.md", "section": "goat.json Fields", "cursor": "line:1" }),
         ),
         ("environment.read", json!({ "includeToolchains": false })),
     ] {

@@ -1,9 +1,9 @@
 //! Multi-machine federated thread search fan-out over Pen 2.
 //!
 //! Queries the local [`SearchIndex`] and all connected, identity-verified peer hosts concurrently
-//! with bounded concurrency and a strict per-peer timeout. A slow, disconnected, or failing peer
-//! never fails the overall search: it is logged as a warning, marks `index_complete = false`, and
-//! preserves all results from the local index and healthy peers.
+//! with bounded concurrency and a strict per-peer timeout. A slow, disconnected, unsupported, or
+//! failing peer never fails the overall search: it is logged as a warning and recorded in
+//! `peer_warnings`, preserving all results from the local index and healthy peers.
 //!
 //! Anti-loop invariant: peer hosts serving [`crate::ws::peer::PEER_SEARCH_PATH`] always execute
 //! [`crate::search::run_search`] against their local index only and never re-fan-out to other
@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use futures_util::SinkExt;
@@ -44,6 +44,10 @@ const FEDERATED_MIN_FETCH: usize = 200;
 
 /// Maximum `exclude` entries accepted on a peer search wire request.
 pub const PEER_SEARCH_MAX_EXCLUDE: usize = 500;
+
+/// How long an unsupported peer (lacking `search_threads/1` or returning 404 on `/mesh/search`)
+/// is cached before probing it again.
+pub const UNSUPPORTED_PEER_TTL: Duration = Duration::from_secs(60);
 
 /// Wire request sent over `/mesh/search` after `mesh_hello`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -184,6 +188,7 @@ impl From<PeerSearchHit> for SearchMatch {
             message_id: h.message_id,
             message_created_at: h.message_created_at,
             run_id: h.run_id,
+            host: None,
         }
     }
 }
@@ -235,6 +240,7 @@ impl From<PeerSearchResultsPayload> for SearchResults {
                 indexed: p.indexed,
                 total: p.total,
             }),
+            peer_warnings: Vec::new(),
         }
     }
 }
@@ -350,11 +356,39 @@ pub trait PeerSearchClient: Send + Sync + 'static {
 /// Production [`PeerSearchClient`] backed by the host's live [`crate::pen_links::PenLinks`] mesh.
 pub struct PenPeerSearchClient {
     pen_links: Arc<Mutex<Option<Arc<crate::pen_links::PenLinks>>>>,
+    unsupported_peers: Arc<Mutex<HashMap<String, Instant>>>,
 }
 
 impl PenPeerSearchClient {
     pub fn new(pen_links: Arc<Mutex<Option<Arc<crate::pen_links::PenLinks>>>>) -> Self {
-        Self { pen_links }
+        Self {
+            pen_links,
+            unsupported_peers: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    fn is_cached_unsupported(&self, peer_id: &str) -> bool {
+        let mut cache = self
+            .unsupported_peers
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let Some(&recorded_at) = cache.get(peer_id) else {
+            return false;
+        };
+        if recorded_at.elapsed() < UNSUPPORTED_PEER_TTL {
+            true
+        } else {
+            cache.remove(peer_id);
+            false
+        }
+    }
+
+    fn mark_unsupported(&self, peer_id: &str) {
+        let mut cache = self
+            .unsupported_peers
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        cache.insert(peer_id.to_owned(), Instant::now());
     }
 }
 
@@ -386,6 +420,10 @@ impl PeerSearchClient for PenPeerSearchClient {
         peer: &PeerDescriptor,
         req: SearchRequest,
     ) -> Result<PeerSearchOutput, PeerSearchError> {
+        if self.is_cached_unsupported(&peer.peer_id) {
+            return Err(PeerSearchError::Unsupported);
+        }
+
         let resolved = {
             let guard = self.pen_links.lock().unwrap_or_else(|p| p.into_inner());
             guard
@@ -402,9 +440,17 @@ impl PeerSearchClient for PenPeerSearchClient {
 
         let uri = format!("ws://peer{PEER_SEARCH_PATH}");
         let (mut socket, _) =
-            tokio_tungstenite::client_async_with_config(uri, stream, Some(ws_config()))
-                .await
-                .map_err(|err| PeerSearchError::Unavailable(err.to_string()))?;
+            match tokio_tungstenite::client_async_with_config(uri, stream, Some(ws_config())).await
+            {
+                Ok(pair) => pair,
+                Err(tokio_tungstenite::tungstenite::Error::Http(resp))
+                    if matches!(resp.status().as_u16(), 404 | 501) =>
+                {
+                    self.mark_unsupported(&peer.peer_id);
+                    return Err(PeerSearchError::Unsupported);
+                }
+                Err(err) => return Err(PeerSearchError::Unavailable(err.to_string())),
+            };
 
         let check = HelloCheck {
             expect_device: resolved.expect_device.clone(),
@@ -427,6 +473,7 @@ impl PeerSearchClient for PenPeerSearchClient {
             .iter()
             .any(|cap| cap == MESH_CAP_SEARCH_THREADS)
         {
+            self.mark_unsupported(&peer.peer_id);
             let _ = socket.close(None).await;
             return Err(PeerSearchError::Unsupported);
         }
@@ -481,10 +528,20 @@ impl PeerSearchClient for PenPeerSearchClient {
             PeerSearchError::Unavailable("peer search response omitted results".into())
         })?;
 
+        let host_id = if !peer.device_id.is_empty() {
+            peer.device_id.clone()
+        } else {
+            peer.peer_id.clone()
+        };
+        let mut results = SearchResults::from(payload);
+        for hit in &mut results.matches {
+            hit.host = Some(host_id.clone());
+        }
+
         Ok(PeerSearchOutput {
             peer_id: peer.peer_id.clone(),
             device_id: peer.device_id.clone(),
-            results: SearchResults::from(payload),
+            results,
         })
     }
 }
@@ -676,7 +733,7 @@ fn merge_federated_results(
     peer_results: Vec<(PeerDescriptor, Result<PeerSearchOutput, PeerSearchError>)>,
 ) -> FederatedSearchOutcome {
     let mut warnings = Vec::new();
-    let mut truncated = local.truncated || local.total > local.matches.len();
+    let mut peer_truncated = false;
     let mut index_complete = local.index_complete;
     let mut progress_indexed = 0usize;
     let mut progress_total = 0usize;
@@ -688,23 +745,21 @@ fn merge_federated_results(
         progress_total = progress_total.saturating_add(p.total);
     }
 
-    let mut dedup: HashMap<String, Candidate> = HashMap::new();
-    for hit in local.matches {
-        let key = hit.thread_id.as_str().to_owned();
-        let cand = make_candidate(&req.query, hit, true, String::new());
-        match dedup.get(&key) {
-            Some(existing) if !dedup_better(&cand, existing) => {}
-            _ => {
-                dedup.insert(key, cand);
-            }
-        }
-    }
+    let local_matches: Vec<SearchMatch> = local
+        .matches
+        .into_iter()
+        .map(|mut hit| {
+            hit.host = None;
+            hit
+        })
+        .collect();
 
+    let mut peer_hits: Vec<(String, SearchMatch)> = Vec::new();
     for (peer, result) in peer_results {
         match result {
             Ok(output) => {
                 if output.results.truncated || output.results.total > output.results.matches.len() {
-                    truncated = true;
+                    peer_truncated = true;
                 }
                 if !output.results.index_complete {
                     index_complete = false;
@@ -714,19 +769,22 @@ fn merge_federated_results(
                     progress_indexed = progress_indexed.saturating_add(p.indexed);
                     progress_total = progress_total.saturating_add(p.total);
                 }
-                for hit in output.results.matches {
-                    let key = hit.thread_id.as_str().to_owned();
-                    let cand = make_candidate(&req.query, hit, false, output.device_id.clone());
-                    match dedup.get(&key) {
-                        Some(existing) if !dedup_better(&cand, existing) => {}
-                        _ => {
-                            dedup.insert(key, cand);
-                        }
-                    }
+                let host_id = if !output.device_id.is_empty() {
+                    output.device_id
+                } else {
+                    output.peer_id
+                };
+                for mut hit in output.results.matches {
+                    hit.host = Some(host_id.clone());
+                    peer_hits.push((host_id.clone(), hit));
                 }
             }
             Err(err) => {
-                index_complete = false;
+                // An older peer that does not advertise search_threads/1 should not degrade local
+                // index completeness; surface it via peer_warnings instead.
+                if err != PeerSearchError::Unsupported {
+                    index_complete = false;
+                }
                 warnings.push(PeerSearchWarning {
                     peer_id: peer.peer_id,
                     device_id: peer.device_id,
@@ -742,6 +800,64 @@ fn merge_federated_results(
             .cmp(&b.device_id)
             .then_with(|| a.peer_id.cmp(&b.peer_id))
     });
+    let peer_warnings: Vec<String> = warnings
+        .iter()
+        .map(|w| format!("{}: {}", w.device_id, w.reason))
+        .collect();
+
+    let limit = req.limit.max(1);
+    let progress = (!index_complete && has_progress).then_some(Progress {
+        indexed: progress_indexed,
+        total: progress_total,
+    });
+
+    // When no peer returned any hits (all peers empty, skipped/unsupported, or timed out),
+    // preserve the exact local hit ordering instead of re-sorting local results by relevance tier.
+    if peer_hits.is_empty() {
+        let total = local.total;
+        let matches: Vec<SearchMatch> = local_matches
+            .into_iter()
+            .skip(req.offset)
+            .take(limit)
+            .collect();
+        let next_offset = (req.offset.saturating_add(limit) < total).then_some(req.offset + limit);
+        return FederatedSearchOutcome {
+            results: SearchResults {
+                matches,
+                total,
+                truncated: local.truncated || peer_truncated,
+                next_offset,
+                index_complete,
+                progress,
+                peer_warnings,
+            },
+            warnings,
+        };
+    }
+
+    let mut truncated = local.truncated || local.total > local_matches.len() || peer_truncated;
+    let mut dedup: HashMap<String, Candidate> = HashMap::new();
+    for hit in local_matches {
+        let key = hit.thread_id.as_str().to_owned();
+        let cand = make_candidate(&req.query, hit, true, String::new());
+        match dedup.get(&key) {
+            Some(existing) if !dedup_better(&cand, existing) => {}
+            _ => {
+                dedup.insert(key, cand);
+            }
+        }
+    }
+
+    for (host_id, hit) in peer_hits {
+        let key = hit.thread_id.as_str().to_owned();
+        let cand = make_candidate(&req.query, hit, false, host_id);
+        match dedup.get(&key) {
+            Some(existing) if !dedup_better(&cand, existing) => {}
+            _ => {
+                dedup.insert(key, cand);
+            }
+        }
+    }
 
     let mut ranked: Vec<Candidate> = dedup.into_values().collect();
     ranked.sort_by(compare_ranked);
@@ -752,7 +868,6 @@ fn merge_federated_results(
     }
 
     let total = ranked.len();
-    let limit = req.limit.max(1);
     let matches: Vec<SearchMatch> = ranked
         .into_iter()
         .skip(req.offset)
@@ -760,10 +875,6 @@ fn merge_federated_results(
         .map(|c| c.hit)
         .collect();
     let next_offset = (req.offset.saturating_add(limit) < total).then_some(req.offset + limit);
-    let progress = (!index_complete && has_progress).then_some(Progress {
-        indexed: progress_indexed,
-        total: progress_total,
-    });
 
     FederatedSearchOutcome {
         results: SearchResults {
@@ -773,6 +884,7 @@ fn merge_federated_results(
             next_offset,
             index_complete,
             progress,
+            peer_warnings,
         },
         warnings,
     }
@@ -809,6 +921,7 @@ mod tests {
             message_id: is_message.then(|| "m1".to_owned()),
             message_created_at: is_message.then(|| updated_at.to_owned()),
             run_id: None,
+            host: None,
         }
     }
 
@@ -981,6 +1094,7 @@ mod tests {
                         next_offset: None,
                         index_complete: true,
                         progress: None,
+                        peer_warnings: Vec::new(),
                     },
                 },
             ),
@@ -1010,6 +1124,7 @@ mod tests {
                         next_offset: None,
                         index_complete: true,
                         progress: None,
+                        peer_warnings: Vec::new(),
                     },
                 },
             ),
@@ -1049,6 +1164,13 @@ mod tests {
             page1_ids,
             vec!["peer-a-tie-b", "peer-b-tie-a", "local-exact"]
         );
+        let page1_hosts: Vec<Option<&str>> = page1
+            .results
+            .matches
+            .iter()
+            .map(|m| m.host.as_deref())
+            .collect();
+        assert_eq!(page1_hosts, vec![Some("dev-a"), Some("dev-b"), None]);
         assert!(
             client.peak_active.load(Ordering::SeqCst) >= 2,
             "peers should be queried concurrently"
@@ -1111,6 +1233,7 @@ mod tests {
                         next_offset: None,
                         index_complete: true,
                         progress: None,
+                        peer_warnings: Vec::new(),
                     },
                 },
             ),
@@ -1131,6 +1254,7 @@ mod tests {
                         next_offset: None,
                         index_complete: true,
                         progress: None,
+                        peer_warnings: Vec::new(),
                     },
                 },
             ),
@@ -1160,6 +1284,7 @@ mod tests {
             outcome.results.matches[0].updated_at,
             "2026-12-01T14:00:00Z"
         );
+        assert_eq!(outcome.results.matches[0].host.as_deref(), Some("dev-2"));
     }
 
     #[tokio::test]
@@ -1196,6 +1321,7 @@ mod tests {
                         next_offset: None,
                         index_complete: true,
                         progress: None,
+                        peer_warnings: Vec::new(),
                     },
                 },
             ),
@@ -1216,6 +1342,7 @@ mod tests {
                         next_offset: None,
                         index_complete: true,
                         progress: None,
+                        peer_warnings: Vec::new(),
                     },
                 },
             ),
@@ -1290,6 +1417,7 @@ mod tests {
                         next_offset: None,
                         index_complete: true,
                         progress: None,
+                        peer_warnings: Vec::new(),
                     },
                 },
             ),
@@ -1327,5 +1455,87 @@ mod tests {
         assert_eq!(outcome.warnings.len(), 1);
         assert_eq!(outcome.warnings[0].peer_id, "failing");
         assert!(outcome.warnings[0].reason.contains("connection reset"));
+        assert_eq!(outcome.results.peer_warnings.len(), 1);
+        assert!(outcome.results.peer_warnings[0].contains("dev-err"));
+    }
+
+    #[tokio::test]
+    async fn unsupported_peer_preserves_index_complete_and_local_order() {
+        // Local has a newer non-exact title and an older exact title; local SearchIndex orders
+        // newest-first ("local-newer" then "local-exact"). When peers return no hits (e.g.
+        // unsupported or empty), exact local ordering must be preserved and index_complete stays
+        // true while peer_warnings records the unsupported peer.
+        let (_dir, index) = seed_local_index(&[
+            ("local-exact", "deploy", "2026-12-01T08:00:00Z"),
+            ("local-newer", "deploy notes", "2026-12-01T12:00:00Z"),
+        ]);
+
+        let older_peer = PeerDescriptor {
+            peer_id: "older-peer".into(),
+            device_id: "dev-older".into(),
+            name: "Older Host".into(),
+        };
+        let empty_peer = PeerDescriptor {
+            peer_id: "empty-peer".into(),
+            device_id: "dev-empty".into(),
+            name: "Empty Host".into(),
+        };
+
+        let client = Arc::new(MockPeerClient::new(vec![
+            (
+                older_peer,
+                MockBehavior::Err {
+                    delay: Duration::ZERO,
+                    error: PeerSearchError::Unsupported,
+                },
+            ),
+            (
+                empty_peer,
+                MockBehavior::Ok {
+                    delay: Duration::ZERO,
+                    results: SearchResults {
+                        matches: Vec::new(),
+                        total: 0,
+                        truncated: false,
+                        next_offset: None,
+                        index_complete: true,
+                        progress: None,
+                        peer_warnings: Vec::new(),
+                    },
+                },
+            ),
+        ]));
+
+        let outcome = search_with_peers_options(
+            index,
+            Some(client),
+            SearchRequest {
+                query: "deploy".into(),
+                limit: 10,
+                ..Default::default()
+            },
+            FederatedSearchOptions::default(),
+        )
+        .await
+        .unwrap();
+
+        assert!(
+            outcome.results.index_complete,
+            "unsupported older peer must not flip local index_complete to false"
+        );
+        assert_eq!(outcome.results.peer_warnings.len(), 1);
+        assert!(outcome.results.peer_warnings[0].contains("dev-older"));
+        let ids: Vec<&str> = outcome
+            .results
+            .matches
+            .iter()
+            .map(|m| m.thread_id.as_str())
+            .collect();
+        assert_eq!(
+            ids,
+            vec!["local-newer", "local-exact"],
+            "exact local newest-first order must be preserved when no peer returns hits"
+        );
+        assert!(outcome.results.matches.iter().all(|m| m.host.is_none()));
     }
 }

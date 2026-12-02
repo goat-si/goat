@@ -86,7 +86,10 @@ export class OpenCodeSession implements EngineSession {
         }
       } else {
         for (const ext of params.externalMcpServers ?? []) {
-          if (isReservedOpenCodeMcpName(ext.providerName)) continue;
+          if (isReservedOpenCodeMcpName(ext.providerName)) {
+            hostSafe.log("warn", `Skipping reserved or invalid OpenCode external MCP server ${JSON.stringify(ext.providerName)}`);
+            continue;
+          }
           try {
             const added = await api.mcp.add(
               { name: ext.providerName, config: externalOpenCodeMcpConfig(ext) },

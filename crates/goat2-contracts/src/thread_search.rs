@@ -111,6 +111,15 @@ pub struct ThreadSearchHit {
     #[ts(optional)]
     #[schemars(with = "String")]
     pub run_id: Option<RunId>,
+    /// Remote machine/host identity when the hit came from a federated peer; absent for local hits.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub host: Option<String>,
 }
 
 /// How far the index's background fill has come (threads read of all threads).

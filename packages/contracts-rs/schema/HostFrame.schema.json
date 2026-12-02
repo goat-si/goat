@@ -13607,6 +13607,10 @@
         "archived": {
           "type": "boolean"
         },
+        "host": {
+          "description": "Remote machine/host identity when the hit came from a federated peer; absent for local hits.",
+          "type": "string"
+        },
         "messageCreatedAt": {
           "description": "When that message was written; absent for a title hit.",
           "type": "string"

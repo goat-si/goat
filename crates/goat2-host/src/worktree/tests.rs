@@ -6521,6 +6521,11 @@ mod symlink_directories_and_build_outputs {
             std::fs::read_to_string(created.path.join("shared-cache/index.bin")).unwrap(),
             "shared-data"
         );
+        assert_eq!(
+            sh(&created.path, &["status", "--porcelain"]),
+            "",
+            "linked shared-cache must be excluded so worktree git status stays clean"
+        );
 
         // .worktreeinclude copied .env.local and skipped configured buildOutputs (custom-out).
         let include = created.include.as_ref().expect("include report");
@@ -6560,5 +6565,157 @@ mod symlink_directories_and_build_outputs {
             .unwrap();
         assert_eq!(report3.copied, vec![".env.local"]);
         assert!(!wt3.join("custom-out/artifact.js").exists());
+    }
+
+    #[tokio::test]
+    async fn worktree_create_symlink_directories_keeps_git_status_clean_with_trailing_slash_gitignore()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("main-repo");
+        let data = dir.path().join("data");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        sh(&root, &["init", "-b", "main"]);
+        sh(&root, &["config", "user.email", "test@example.com"]);
+        sh(&root, &["config", "user.name", "Test"]);
+
+        // Trailing-slash .gitignore rules match directories only, NOT symlinks in git.
+        std::fs::write(
+            root.join(".gitignore"),
+            "node_modules/\npackages/web/node_modules/\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("goat.json"),
+            serde_json::json!({
+                "symlinkDirectories": ["node_modules", "packages/web/node_modules"]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::create_dir_all(root.join("packages/web")).unwrap();
+        std::fs::write(root.join("packages/web/index.ts"), "export const ok = 1;\n").unwrap();
+        sh(
+            &root,
+            &["add", ".gitignore", "goat.json", "packages/web/index.ts"],
+        );
+        sh(&root, &["commit", "-m", "initial"]);
+
+        // Ignored dependency directories exist in the main checkout.
+        std::fs::create_dir_all(root.join("node_modules/pkg")).unwrap();
+        std::fs::write(
+            root.join("node_modules/pkg/index.js"),
+            "module.exports = 1;\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(root.join("packages/web/node_modules/ui")).unwrap();
+        std::fs::write(
+            root.join("packages/web/node_modules/ui/index.js"),
+            "module.exports = 2;\n",
+        )
+        .unwrap();
+
+        let git = Git::new("git");
+        let created1 = create_worktree(
+            &git,
+            &CreateWorktreeInput {
+                cwd: root.clone(),
+                ref_name: "main".into(),
+                new_branch: Some("feat/clean-symlinks-1".into()),
+                base_ref_name: Some("main".into()),
+                path: None,
+                worktrees_directory: String::new(),
+                default_dir: data.join("worktrees"),
+                home: None,
+                submodules: None,
+                skip_setup_hook: true,
+                reuse_existing_branch: false,
+                adopt_existing_checkout: false,
+                carry_snapshot: None,
+                carry_snapshot_oid: None,
+            },
+            &|_| {},
+        )
+        .await
+        .expect("create first worktree");
+
+        let symlinks1 = created1.symlinks.as_ref().expect("symlinks report");
+        assert_eq!(
+            symlinks1.linked,
+            vec!["node_modules", "packages/web/node_modules"]
+        );
+        assert_eq!(symlinks1.exclude_warning, None);
+
+        // Verify both symlinks point to main checkout directories.
+        let wt_nm = created1.path.join("node_modules");
+        assert!(
+            std::fs::symlink_metadata(&wt_nm)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(
+            std::fs::canonicalize(&wt_nm).unwrap(),
+            std::fs::canonicalize(root.join("node_modules")).unwrap()
+        );
+
+        let wt_nested_nm = created1.path.join("packages/web/node_modules");
+        assert!(
+            std::fs::symlink_metadata(&wt_nested_nm)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(
+            std::fs::canonicalize(&wt_nested_nm).unwrap(),
+            std::fs::canonicalize(root.join("packages/web/node_modules")).unwrap()
+        );
+
+        // Worktree AND main checkout git status must be completely clean.
+        assert_eq!(sh(&created1.path, &["status", "--porcelain"]), "");
+        assert_eq!(sh(&root, &["status", "--porcelain"]), "");
+
+        // Creating a second worktree must be idempotent on info/exclude (zero duplicate lines).
+        let created2 = create_worktree(
+            &git,
+            &CreateWorktreeInput {
+                cwd: root.clone(),
+                ref_name: "main".into(),
+                new_branch: Some("feat/clean-symlinks-2".into()),
+                base_ref_name: Some("main".into()),
+                path: None,
+                worktrees_directory: String::new(),
+                default_dir: data.join("worktrees"),
+                home: None,
+                submodules: None,
+                skip_setup_hook: true,
+                reuse_existing_branch: false,
+                adopt_existing_checkout: false,
+                carry_snapshot: None,
+                carry_snapshot_oid: None,
+            },
+            &|_| {},
+        )
+        .await
+        .expect("create second worktree");
+        assert_eq!(sh(&created2.path, &["status", "--porcelain"]), "");
+
+        let exclude_text = std::fs::read_to_string(root.join(".git/info/exclude")).unwrap();
+        assert_eq!(
+            exclude_text
+                .lines()
+                .filter(|&l| l == "/node_modules")
+                .count(),
+            1,
+            "expected /node_modules once in info/exclude, got:\n{exclude_text}"
+        );
+        assert_eq!(
+            exclude_text
+                .lines()
+                .filter(|&l| l == "/packages/web/node_modules")
+                .count(),
+            1,
+            "expected /packages/web/node_modules once in info/exclude, got:\n{exclude_text}"
+        );
     }
 }

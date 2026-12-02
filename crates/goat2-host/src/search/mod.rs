@@ -153,6 +153,8 @@ pub struct SearchMatch {
     /// An answer's run (message ids can repeat across runs in older ACP logs); None for a
     /// person's message or a title.
     pub run_id: Option<String>,
+    /// Remote machine/host identity for federated peer hits; `None` for local hits.
+    pub host: Option<String>,
 }
 
 /// How far the backfill of an incomplete index got, for "Indexing 120 of 980 threads".
@@ -176,6 +178,8 @@ pub struct SearchResults {
     pub index_complete: bool,
     /// Set while the index is incomplete.
     pub progress: Option<Progress>,
+    /// Non-fatal warnings from remote peers (timeout, unsupported capability, or error).
+    pub peer_warnings: Vec<String>,
 }
 
 /// What a start-up catch-up did.

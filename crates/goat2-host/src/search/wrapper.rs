@@ -293,7 +293,9 @@ pub async fn run_search(
 impl crate::core::Host {
     /// Serve searches from `index`. Set once, at start.
     pub fn set_search(&self, index: Arc<SearchIndex>) {
-        if index.peer_search_client().is_none() {
+        if index.peer_search_client().is_none()
+            && std::env::var("GOAT2_FEDERATED_SEARCH").ok().as_deref() == Some("1")
+        {
             index.set_peer_search(Arc::new(super::federated::PenPeerSearchClient::new(
                 self.inner.pen_links.clone(),
             )));

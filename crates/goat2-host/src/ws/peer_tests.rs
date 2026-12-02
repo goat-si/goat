@@ -1195,12 +1195,14 @@ async fn peer_search_serves_authorized_members_local_only_and_prevents_fanout_lo
                         message_id: None,
                         message_created_at: None,
                         run_id: None,
+                        host: None,
                     }],
                     total: 1,
                     truncated: false,
                     next_offset: None,
                     index_complete: true,
                     progress: None,
+                    peer_warnings: Vec::new(),
                 },
             })
         }
@@ -1321,6 +1323,19 @@ async fn peer_search_serves_authorized_members_local_only_and_prevents_fanout_lo
         ui_ids.contains(&"remote-only-thread"),
         "missing federated peer thread: {ui_ids:?}"
     );
+    let local_hit = matches.iter().find(|m| m["threadId"] == "t").unwrap();
+    assert!(
+        local_hit.get("host").is_none(),
+        "local hit must not carry host: {local_hit}"
+    );
+    let remote_hit = matches
+        .iter()
+        .find(|m| m["threadId"] == "remote-only-thread")
+        .unwrap();
+    assert_eq!(
+        remote_hit["host"], "dev-remote-2",
+        "remote hit must carry peer device id as host: {remote_hit}"
+    );
     assert_eq!(spy_calls.load(Ordering::SeqCst), 1);
 }
 
@@ -1422,6 +1437,118 @@ async fn pen_peer_search_client_roundtrips_over_mesh_search_endpoint() {
     assert_eq!(results.total, 1);
     assert_eq!(results.matches.len(), 1);
     assert_eq!(results.matches[0].thread_id.as_str(), "t");
+    assert_eq!(results.matches[0].host.as_deref(), Some("this-host"));
+
+    pen_links.stop();
+}
+
+/// Verifies `PenPeerSearchClient` caches unsupported peers (404 on `/mesh/search` or missing
+/// `search_threads/1` capability) so subsequent searches skip them without opening a new stream.
+#[tokio::test]
+async fn pen_peer_search_client_caches_unsupported_peers_without_reopening_sockets() {
+    use crate::pen_links::{Bindings, IdentityAlerts, PeerTransport, PenLinks, TransportFuture};
+    use crate::remote_links::RemoteLinks;
+    use crate::search::federated::{PenPeerSearchClient, search_with_peers};
+    use crate::search::{SearchIndex, SearchRequest};
+    use goat2_mesh::link::LinkError;
+    use goat2_mesh::pen::{ServiceTarget, SnapshotMember};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountingTransport {
+        streams: mpsc::Sender<(crate::ws::peer::PeerIo, Peer)>,
+        caller_node: String,
+        opens: Arc<AtomicUsize>,
+    }
+
+    impl PeerTransport for CountingTransport {
+        fn open(&self, _target: ServiceTarget) -> TransportFuture {
+            let streams = self.streams.clone();
+            let caller_node = self.caller_node.clone();
+            let opens = self.opens.clone();
+            Box::pin(async move {
+                opens.fetch_add(1, Ordering::SeqCst);
+                let (client, server) = tokio::io::duplex(1 << 16);
+                streams
+                    .send((
+                        peer_io(Vec::new(), server),
+                        Peer {
+                            node_id: caller_node,
+                            name: "Local Caller".into(),
+                        },
+                    ))
+                    .await
+                    .map_err(|_| LinkError::Unreachable)?;
+                Ok(peer_io(Vec::new(), client))
+            })
+        }
+    }
+
+    // Serve an older router that does NOT mount `/mesh/search` (returns 404).
+    let (tx, rx) = mpsc::channel(16);
+    let older_router = axum::Router::new();
+    tokio::spawn(serve_peers(rx, older_router));
+
+    let local_pen_node = "cccccccccccccccccccccccccc";
+    let remote_pen_node = "dddddddddddddddddddddddddd";
+    let opens = Arc::new(AtomicUsize::new(0));
+
+    let local_dir = tempfile::tempdir().unwrap();
+    let local_index = SearchIndex::open(local_dir.path()).unwrap();
+    let (local_store, _) = crate::store::LaneAStore::open(local_dir.path()).unwrap();
+    local_index.catch_up(&local_store).unwrap();
+
+    let bindings = Arc::new(Bindings::in_memory());
+    bindings
+        .check_and_bind("older-host", remote_pen_node, "2026-12-01T00:00:00Z")
+        .unwrap();
+    let pen_links = PenLinks::with_transport(
+        Arc::new(CountingTransport {
+            streams: tx,
+            caller_node: local_pen_node.into(),
+            opens: opens.clone(),
+        }),
+        local_pen_node.into(),
+        RemoteLinks::new(),
+        bindings,
+        Arc::new(IdentityAlerts::default()),
+        None,
+    );
+    pen_links.sync(&[SnapshotMember {
+        node_id: remote_pen_node.into(),
+        name: "Older Host".into(),
+        noise_pub: "pub-older".into(),
+        online: true,
+    }]);
+
+    let pen_holder = Arc::new(std::sync::Mutex::new(Some(pen_links.clone())));
+    let peer_client = Arc::new(PenPeerSearchClient::new(pen_holder));
+
+    let req = SearchRequest {
+        query: "test".into(),
+        limit: 10,
+        ..Default::default()
+    };
+
+    let first = search_with_peers(local_index.clone(), Some(peer_client.clone()), req.clone())
+        .await
+        .unwrap();
+    assert!(
+        first.index_complete,
+        "unsupported peer keeps local index_complete true"
+    );
+    assert_eq!(first.peer_warnings.len(), 1);
+    assert_eq!(opens.load(Ordering::SeqCst), 1);
+
+    let second = search_with_peers(local_index, Some(peer_client), req)
+        .await
+        .unwrap();
+    assert!(second.index_complete);
+    assert_eq!(second.peer_warnings.len(), 1);
+    assert_eq!(
+        opens.load(Ordering::SeqCst),
+        1,
+        "cached unsupported peer must be skipped without opening a second stream"
+    );
 
     pen_links.stop();
 }

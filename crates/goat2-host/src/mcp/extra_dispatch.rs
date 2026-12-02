@@ -2931,18 +2931,27 @@ mod tests {
         std::fs::create_dir_all(&docs_dir).unwrap();
         std::fs::write(
             docs_dir.join("architecture.md"),
-            "# Architecture Overview\nGOAT uses isolated worktrees.\nLine three details.\n",
+            "# Architecture Overview\nGOAT uses isolated worktrees.\n## Details\nLine four details.\n",
         )
         .unwrap();
+        std::fs::write(docs_dir.join("script.sh"), "#!/bin/sh\necho blocked\n").unwrap();
+        std::fs::write(docs_dir.join("config.json"), "{\"blocked\": true}\n").unwrap();
         let outside = ws_container.path().join("outside.txt");
         std::fs::write(&outside, "SECRET_OUTSIDE_CONTENT").unwrap();
         #[cfg(unix)]
-        std::os::unix::fs::symlink(&outside, docs_dir.join("leak.md")).unwrap();
+        {
+            std::os::unix::fs::symlink(&outside, docs_dir.join("leak.md")).unwrap();
+            std::os::unix::fs::symlink(
+                docs_dir.join("architecture.md"),
+                docs_dir.join("internal-link.md"),
+            )
+            .unwrap();
+        }
 
         let cwd = workspace.display().to_string();
         let (_, caller) = start_thread(&host, &codex, "docs-thread", &cwd).await;
 
-        // Bundled + workspace search via handle_host.
+        // Bundled + workspace search via handle_host, plus cursor pagination.
         let search = handle_host(
             &host,
             &caller,
@@ -2958,13 +2967,52 @@ mod tests {
         assert!(!matches.is_empty());
         assert_eq!(matches[0]["path"], "docs/architecture.md");
         assert_eq!(matches[0]["source"], "workspace");
+        assert!(sv.get("nextCursor").is_some());
 
-        // Bundled read via handle_host.
+        let search_p1 = handle_host(
+            &host,
+            &caller,
+            "docs.search",
+            json!({ "query": "GOAT", "scope": "bundled", "limit": 2 }),
+        )
+        .await
+        .unwrap();
+        let SurfaceResult::Ok { value: sp1, .. } = search_p1 else {
+            panic!("expected ok paged docs.search: {search_p1:?}");
+        };
+        assert_eq!(sp1["truncated"], true);
+        let search_cursor = sp1["nextCursor"].as_str().unwrap().to_owned();
+        let search_p2 = handle_host(
+            &host,
+            &caller,
+            "docs.search",
+            json!({ "query": "GOAT", "scope": "bundled", "limit": 2, "cursor": search_cursor }),
+        )
+        .await
+        .unwrap();
+        let SurfaceResult::Ok { value: sp2, .. } = search_p2 else {
+            panic!("expected ok second page docs.search: {search_p2:?}");
+        };
+        assert_ne!(sp1["matches"][0]["path"], sp2["matches"][0]["path"]);
+
+        // docs.read {} without path lists bundled + workspace guides.
+        let listed = handle_host(&host, &caller, "docs.read", json!({}))
+            .await
+            .unwrap();
+        let SurfaceResult::Ok { value: lv, .. } = listed else {
+            panic!("expected ok docs.read listing: {listed:?}");
+        };
+        let guides = lv["guides"].as_array().unwrap();
+        assert!(guides.iter().any(|g| g["path"] == "bundled/worktrees.md"));
+        assert!(guides.iter().any(|g| g["path"] == "docs/architecture.md"));
+        assert!(!guides.iter().any(|g| g["path"] == "docs/script.sh"));
+
+        // Bundled read via `page` alias + `section` jump through handle_host.
         let bundled = handle_host(
             &host,
             &caller,
             "docs.read",
-            json!({ "path": "bundled/worktrees.md", "startLine": 1, "maxLines": 10 }),
+            json!({ "page": "bundled/worktrees.md", "section": "goat.json Fields", "maxLines": 10 }),
         )
         .await
         .unwrap();
@@ -2974,7 +3022,7 @@ mod tests {
         assert_eq!(bv["source"], "bundled");
         assert!(bv["content"].as_str().unwrap().contains("goat.json"));
 
-        // Workspace read bounded by startLine / maxLines.
+        // Workspace read bounded by startLine / maxLines, then continued with nextCursor.
         let ws_read = handle_host(
             &host,
             &caller,
@@ -2989,9 +3037,38 @@ mod tests {
         assert_eq!(wv["source"], "workspace");
         assert_eq!(wv["content"], "GOAT uses isolated worktrees.");
         assert_eq!(wv["truncated"], true);
+        let next_cursor = wv["nextCursor"].as_str().unwrap().to_owned();
 
-        // Path traversal and symlink escape are rejected without leaking host paths.
-        for bad in ["../outside.txt", "/etc/passwd", "docs/leak.md"] {
+        let ws_cont = handle_host(
+            &host,
+            &caller,
+            "docs.read",
+            json!({ "path": "docs/architecture.md", "cursor": next_cursor, "maxLines": 10 }),
+        )
+        .await
+        .unwrap();
+        let SurfaceResult::Ok { value: wcv, .. } = ws_cont else {
+            panic!("expected ok continued workspace docs.read: {ws_cont:?}");
+        };
+        assert_eq!(wcv["startLine"], 3);
+        assert_eq!(wcv["truncated"], false);
+        assert!(wcv["nextCursor"].is_null());
+        assert!(
+            wcv["content"]
+                .as_str()
+                .unwrap()
+                .contains("Line four details.")
+        );
+
+        // Path traversal, disallowed extensions, and symlink opens are rejected without leaking paths.
+        for bad in [
+            "../outside.txt",
+            "/etc/passwd",
+            "docs/leak.md",
+            "docs/internal-link.md",
+            "docs/script.sh",
+            "docs/config.json",
+        ] {
             let res = handle_host(&host, &caller, "docs.read", json!({ "path": bad }))
                 .await
                 .unwrap();

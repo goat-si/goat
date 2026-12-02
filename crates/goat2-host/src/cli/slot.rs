@@ -1,16 +1,17 @@
 //! Bounded local slot runner for isolated workspace jobs (`goat2 slot run`).
 //!
-//! Acquires an exclusive slot lease under `<data_dir>/slots/<slot_id>.lock` (using kernel `flock`
-//! on Unix plus owner metadata with stale-lock recovery), prepares an isolated scratch directory
-//! `<data_dir>/slots/work/<slot_id>`, executes the requested command with `GOAT_SLOT_ID` and
-//! `GOAT_SLOT_DIR` injected, enforces a bounded timeout with clean child/process-group kill and
-//! reaping, captures bounded stdout/stderr, scrubs secret values, and always releases the lease
-//! on drop.
+//! Acquires an exclusive slot lease under `<data_dir>/slots/<slot_id>.lock` using cross-platform
+//! OS file locking (`std::fs::File::try_lock`) with owner metadata, prepares an isolated scratch
+//! directory `<data_dir>/slots/work/<slot_id>`, executes the requested command with `GOAT_SLOT_ID`
+//! and `GOAT_SLOT_DIR` injected, enforces a bounded timeout and SIGINT/SIGTERM cancellation with
+//! clean child/process-group kill and reaping, captures bounded stdout/stderr without losing
+//! partial bytes on drain timeout, scrubs secret values, and always releases the lease on drop.
 
-use std::fs::{File, OpenOptions};
+use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -21,6 +22,11 @@ use tokio::process::Command;
 use super::args::SlotRunArgs;
 use super::client::scrub_text;
 use super::{CliOutcome, EXIT_ERROR};
+
+/// Exit code returned when interrupted by SIGINT (Ctrl-C).
+pub const EXIT_SIGINT: i32 = 130;
+/// Exit code returned when terminated by SIGTERM.
+pub const EXIT_SIGTERM: i32 = 143;
 
 /// Default pool size when `--max-slots` is not supplied.
 pub const DEFAULT_MAX_SLOTS: u32 = 4;
@@ -85,13 +91,12 @@ pub fn validate_env_key(key: &str) -> bool {
         .all(|b| b.is_ascii_alphanumeric() || *b == b'_')
 }
 
-/// Exclusive lease on one slot lockfile; releasing on [`Drop`] removes the lockfile while still
-/// holding the lock so contenders never observe an unlink race.
+/// Exclusive lease on one slot lockfile; releasing on [`Drop`] clears owner metadata and unlocks
+/// the OS file handle without unlinking the file, avoiding unlink/recreate races across platforms.
 pub struct SlotLease {
     slot_id: String,
     slot_dir: PathBuf,
     lock_path: PathBuf,
-    #[allow(dead_code)]
     lock_file: File,
 }
 
@@ -114,10 +119,12 @@ impl SlotLease {
 
 impl Drop for SlotLease {
     fn drop(&mut self) {
-        // Remove the lockfile before `self.lock_file` is closed (releasing flock on Unix).
-        // Contenders verifying inode identity after acquiring flock will retry cleanly if they
-        // opened this inode right before unlink.
-        let _ = std::fs::remove_file(&self.lock_path);
+        // Clear owner metadata while still holding the OS lock, then unlock before the file
+        // handle closes. Never unlink the lockfile so contenders always synchronize on the same
+        // file inode and OS locks remain sound on every platform.
+        let _ = self.lock_file.set_len(0);
+        let _ = self.lock_file.flush();
+        let _ = self.lock_file.unlock();
     }
 }
 
@@ -241,144 +248,53 @@ fn try_acquire_one(
     let lock_path = slots_dir.join(format!("{slot_id}.lock"));
     let slot_dir = work_root.join(slot_id);
 
-    // Bounded retries handle the narrow race where a previous owner unlinks the lockfile between
-    // `create_new` seeing AlreadyExists and our `open` + `flock` + inode verification.
-    for _ in 0..8 {
-        match OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .open(&lock_path)
-        {
-            Ok(mut file) => {
-                #[cfg(unix)]
-                {
-                    if !try_flock_exclusive(&file)? {
-                        return Ok(AcquireAttempt::Busy);
-                    }
-                    use std::os::unix::fs::PermissionsExt;
-                    let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
-                }
-                write_lock_metadata(&mut file, slot_id)?;
-                ensure_private_dir(&slot_dir)?;
-                return Ok(AcquireAttempt::Acquired(SlotLease {
-                    slot_id: slot_id.to_owned(),
-                    slot_dir,
-                    lock_path,
-                    lock_file: file,
-                }));
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                match recover_or_busy(&lock_path, &slot_dir, slot_id)? {
-                    RecoverOutcome::Acquired(lease) => return Ok(AcquireAttempt::Acquired(lease)),
-                    RecoverOutcome::Busy => return Ok(AcquireAttempt::Busy),
-                    RecoverOutcome::Retry => continue,
-                }
-            }
-            Err(err) => return Err(err),
-        }
+    let mut open_opts = OpenOptions::new();
+    open_opts.read(true).write(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        open_opts.mode(0o600);
     }
 
-    Ok(AcquireAttempt::Busy)
-}
-
-enum RecoverOutcome {
-    Acquired(SlotLease),
-    Busy,
-    Retry,
-}
-
-fn recover_or_busy(
-    lock_path: &Path,
-    slot_dir: &Path,
-    slot_id: &str,
-) -> std::io::Result<RecoverOutcome> {
-    let mut file = match OpenOptions::new().read(true).write(true).open(lock_path) {
-        Ok(f) => f,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(RecoverOutcome::Retry),
-        Err(err) => return Err(err),
-    };
+    let mut file = open_opts.open(&lock_path)?;
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => return Ok(AcquireAttempt::Busy),
+        Err(TryLockError::Error(err)) => return Err(err),
+    }
 
     #[cfg(unix)]
     {
-        if !try_flock_exclusive(&file)? {
-            return Ok(RecoverOutcome::Busy);
-        }
-        // Verify the locked fd still refers to the current path on disk (guards against unlink race).
-        if !same_inode(&file, lock_path) {
-            return Ok(RecoverOutcome::Retry);
-        }
-        // We hold the kernel exclusive flock on the current lockfile inode: no active slot runner
-        // holds it. Inspect existing metadata for observability, then reclaim cleanly.
-        let mut raw = String::new();
-        let _ = file.read_to_string(&mut raw);
-        if let Ok(existing) = serde_json::from_str::<SlotLockMetadata>(&raw) {
-            let alive = is_pid_alive(existing.pid);
-            tracing::debug!(
-                slot = %slot_id,
-                stale_pid = existing.pid,
-                stale_pid_alive = alive,
-                "recovering unheld slot lockfile"
-            );
-        }
-        write_lock_metadata(&mut file, slot_id)?;
-        ensure_private_dir(slot_dir)?;
-        Ok(RecoverOutcome::Acquired(SlotLease {
-            slot_id: slot_id.to_owned(),
-            slot_dir: slot_dir.to_path_buf(),
-            lock_path: lock_path.to_path_buf(),
-            lock_file: file,
-        }))
+        use std::os::unix::fs::PermissionsExt;
+        let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
     }
 
-    #[cfg(not(unix))]
+    // We now hold the exclusive OS lock on this lockfile. Inspect any leftover metadata from a
+    // crashed previous owner for diagnostics, then overwrite it cleanly.
+    let mut raw = String::new();
+    let _ = file.read_to_string(&mut raw);
+    if !raw.trim().is_empty()
+        && let Ok(existing) = serde_json::from_str::<SlotLockMetadata>(&raw)
     {
-        let mut raw = String::new();
-        let _ = file.read_to_string(&mut raw);
-        let stale = match serde_json::from_str::<SlotLockMetadata>(&raw) {
-            Ok(existing) => !is_pid_alive(existing.pid),
-            Err(_) => true,
-        };
-        drop(file);
-        if !stale {
-            return Ok(RecoverOutcome::Busy);
-        }
-        let _ = std::fs::remove_file(lock_path);
-        Ok(RecoverOutcome::Retry)
+        tracing::debug!(
+            slot = %slot_id,
+            stale_pid = existing.pid,
+            "recovering unheld slot lockfile"
+        );
     }
+
+    write_lock_metadata(&mut file, slot_id)?;
+    ensure_private_dir(&slot_dir)?;
+    Ok(AcquireAttempt::Acquired(SlotLease {
+        slot_id: slot_id.to_owned(),
+        slot_dir,
+        lock_path,
+        lock_file: file,
+    }))
 }
 
-#[cfg(unix)]
-fn try_flock_exclusive(file: &File) -> std::io::Result<bool> {
-    use std::os::unix::io::AsRawFd;
-    // SAFETY: `file.as_raw_fd()` is an open file descriptor owned by `file`.
-    let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-    if rc == 0 {
-        return Ok(true);
-    }
-    let err = std::io::Error::last_os_error();
-    if err.kind() == std::io::ErrorKind::WouldBlock
-        || err.raw_os_error() == Some(libc::EWOULDBLOCK)
-        || err.raw_os_error() == Some(libc::EAGAIN)
-    {
-        return Ok(false);
-    }
-    Err(err)
-}
-
-#[cfg(unix)]
-fn same_inode(file: &File, path: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    let Ok(fd_meta) = file.metadata() else {
-        return false;
-    };
-    let Ok(path_meta) = std::fs::symlink_metadata(path) else {
-        return false;
-    };
-    fd_meta.dev() == path_meta.dev() && fd_meta.ino() == path_meta.ino()
-}
-
-/// Checks whether a PID appears alive on the current OS (used for stale lock diagnostics/fallback).
+/// Checks whether a PID appears alive on Unix (used by tests verifying child reaping).
+#[cfg(test)]
 pub(crate) fn is_pid_alive(pid: u32) -> bool {
     if pid == 0 {
         return false;
@@ -403,6 +319,54 @@ pub(crate) fn is_pid_alive(pid: u32) -> bool {
     }
 }
 
+/// Returns true when an environment variable name indicates a secret/credential.
+fn is_secret_env_key(key: &str) -> bool {
+    let upper = key.to_ascii_uppercase();
+    if upper.ends_with("_KEY") {
+        return true;
+    }
+    const INDICATORS: [&str; 12] = [
+        "TOKEN",
+        "SECRET",
+        "PASSWORD",
+        "PASSWD",
+        "API_KEY",
+        "PRIVATE_KEY",
+        "ACCESS_KEY",
+        "AUTH",
+        "CREDENTIAL",
+        "COOKIE",
+        "BEARER",
+        "JWT",
+    ];
+    if INDICATORS.iter().any(|ind| upper.contains(ind)) {
+        return true;
+    }
+    // Match PAT as a standalone name or underscore-delimited segment so benign keys like PATH,
+    // PATTERN, or PATCH are not treated as secrets.
+    upper == "PAT"
+        || upper.starts_with("PAT_")
+        || upper.ends_with("_PAT")
+        || upper.contains("_PAT_")
+}
+
+/// Returns true when a value looks like an opaque secret token (>= 16 chars, no whitespace).
+fn is_opaque_token_value(value: &str) -> bool {
+    value.len() >= 16 && !value.chars().any(char::is_whitespace)
+}
+
+/// Collects only secret-like `--env` values for verbatim output scrubbing so short/benign values
+/// like `DEBUG=1` or `NODE_ENV=production` do not corrupt normal output.
+pub(crate) fn collect_secret_env_values(env: &[(String, String)]) -> Vec<String> {
+    env.iter()
+        .filter_map(|(key, value)| {
+            let should_scrub =
+                (is_secret_env_key(key) && value.len() >= 4) || is_opaque_token_value(value);
+            should_scrub.then(|| value.clone())
+        })
+        .collect()
+}
+
 /// Executes `goat2 slot run` using the configured timeout and wait budget.
 pub async fn execute(data_dir: &Path, args: &SlotRunArgs) -> CliOutcome {
     execute_with_options(
@@ -424,12 +388,7 @@ pub(crate) async fn execute_with_options(
     wait_timeout: Duration,
     ready_signal_path: Option<&Path>,
 ) -> CliOutcome {
-    let extra_secrets: Vec<String> = args
-        .env
-        .iter()
-        .map(|(_, value)| value.clone())
-        .filter(|v| !v.is_empty())
-        .collect();
+    let extra_secrets = collect_secret_env_values(&args.env);
 
     if args.command.is_empty() || args.command[0].is_empty() {
         return CliOutcome::error("invalid_arguments", "slot run requires a command");
@@ -512,11 +471,11 @@ pub(crate) async fn execute_with_options(
     let stdout_task = child
         .stdout
         .take()
-        .map(|out| tokio::spawn(read_bounded(out, MAX_OUTPUT_BYTES)));
+        .map(|out| spawn_stream_reader(out, MAX_OUTPUT_BYTES));
     let stderr_task = child
         .stderr
         .take()
-        .map(|err| tokio::spawn(read_bounded(err, MAX_OUTPUT_BYTES)));
+        .map(|err| spawn_stream_reader(err, MAX_OUTPUT_BYTES));
 
     // When a test supplies a readiness marker path, wait (bounded to 10s) for the child to prove
     // it has started before arming the execution timeout deadline.
@@ -530,10 +489,35 @@ pub(crate) async fn execute_with_options(
         }
     }
 
-    let (exit_code, timed_out) = match tokio::time::timeout(timeout, child.wait()).await {
-        Ok(Ok(status)) => (status.code(), false),
-        Ok(Err(err)) => {
+    enum WaitOutcome {
+        Exited(Option<i32>),
+        TimedOut,
+        Signaled(i32),
+        WaitError(std::io::Error),
+    }
+
+    let sleep = tokio::time::sleep(timeout);
+    tokio::pin!(sleep);
+
+    let wait_outcome = tokio::select! {
+        res = child.wait() => match res {
+            Ok(status) => WaitOutcome::Exited(status.code()),
+            Err(err) => WaitOutcome::WaitError(err),
+        },
+        () = &mut sleep => WaitOutcome::TimedOut,
+        sig_exit = wait_termination_signal() => WaitOutcome::Signaled(sig_exit),
+    };
+
+    let (exit_code, timed_out, signaled_exit) = match wait_outcome {
+        WaitOutcome::Exited(code) => {
+            // Kill the entire process group right after child exit and BEFORE draining streams so
+            // background descendants cannot leak or keep stdout/stderr pipes open.
+            kill_process_group(child_pid);
+            (code, false, None)
+        }
+        WaitOutcome::WaitError(err) => {
             terminate_and_reap(&mut child, child_pid).await;
+            drop(lease);
             return CliOutcome::error(
                 "wait_failed",
                 format!(
@@ -542,9 +526,13 @@ pub(crate) async fn execute_with_options(
                 ),
             );
         }
-        Err(_) => {
+        WaitOutcome::TimedOut => {
             terminate_and_reap(&mut child, child_pid).await;
-            (None, true)
+            (None, true, None)
+        }
+        WaitOutcome::Signaled(sig_exit) => {
+            terminate_and_reap(&mut child, child_pid).await;
+            (Some(sig_exit), false, Some(sig_exit))
         }
     };
 
@@ -568,6 +556,9 @@ pub(crate) async fn execute_with_options(
         "stdout": stdout,
         "stderr": stderr,
     });
+    if signaled_exit.is_some() {
+        payload["interrupted"] = json!(true);
+    }
     if stdout_cap.truncated {
         payload["stdoutTruncated"] = json!(true);
     }
@@ -575,11 +566,12 @@ pub(crate) async fn execute_with_options(
         payload["stderrTruncated"] = json!(true);
     }
 
-    if !timed_out && exit_code == Some(0) {
+    if signaled_exit.is_none() && !timed_out && exit_code == Some(0) {
         CliOutcome::Applied(payload)
     } else {
-        let propagated_exit = match (timed_out, exit_code) {
-            (false, Some(code)) if code != 0 => code,
+        let propagated_exit = match (signaled_exit, timed_out, exit_code) {
+            (Some(sig), _, _) => sig,
+            (None, false, Some(code)) if code != 0 => code,
             _ => EXIT_ERROR,
         };
         CliOutcome::Exited {
@@ -589,7 +581,38 @@ pub(crate) async fn execute_with_options(
     }
 }
 
-async fn terminate_and_reap(child: &mut tokio::process::Child, child_pid: Option<u32>) {
+async fn wait_termination_signal() -> i32 {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut sigterm = signal(SignalKind::terminate()).ok();
+        tokio::select! {
+            res = tokio::signal::ctrl_c() => {
+                if res.is_ok() {
+                    EXIT_SIGINT
+                } else {
+                    std::future::pending().await
+                }
+            }
+            Some(()) = async {
+                match sigterm.as_mut() {
+                    Some(sig) => sig.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => EXIT_SIGTERM,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        if tokio::signal::ctrl_c().await.is_ok() {
+            EXIT_SIGINT
+        } else {
+            std::future::pending().await
+        }
+    }
+}
+
+fn kill_process_group(child_pid: Option<u32>) {
     #[cfg(unix)]
     if let Some(pid) = child_pid
         && let Ok(raw_pid) = i32::try_from(pid)
@@ -602,60 +625,86 @@ async fn terminate_and_reap(child: &mut tokio::process::Child, child_pid: Option
     }
     #[cfg(not(unix))]
     let _ = child_pid;
+}
 
+async fn terminate_and_reap(child: &mut tokio::process::Child, child_pid: Option<u32>) {
+    kill_process_group(child_pid);
+    let _ = child.start_kill();
     let _ = child.kill().await;
     let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
 }
 
-struct CapturedStream {
-    bytes: Vec<u8>,
-    truncated: bool,
+pub(crate) struct CapturedStream {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) truncated: bool,
 }
 
-async fn read_bounded<R: AsyncRead + Unpin>(mut reader: R, cap: usize) -> CapturedStream {
-    let mut kept = Vec::new();
-    let mut truncated = false;
+type SharedCapture = Arc<Mutex<(Vec<u8>, bool)>>;
+
+pub(crate) struct StreamCaptureTask {
+    handle: tokio::task::JoinHandle<()>,
+    shared: SharedCapture,
+}
+
+pub(crate) fn spawn_stream_reader<R: AsyncRead + Unpin + Send + 'static>(
+    reader: R,
+    cap: usize,
+) -> StreamCaptureTask {
+    let shared: SharedCapture = Arc::new(Mutex::new((Vec::new(), false)));
+    let shared_clone = shared.clone();
+    let handle = tokio::spawn(async move {
+        read_bounded(reader, cap, shared_clone).await;
+    });
+    StreamCaptureTask { handle, shared }
+}
+
+async fn read_bounded<R: AsyncRead + Unpin>(mut reader: R, cap: usize, shared: SharedCapture) {
     let mut buf = [0u8; 8192];
     loop {
         match reader.read(&mut buf).await {
             Ok(0) => break,
             Ok(n) => {
-                let remaining = cap.saturating_sub(kept.len());
+                let mut guard = shared.lock().unwrap_or_else(|p| p.into_inner());
+                let remaining = cap.saturating_sub(guard.0.len());
                 if remaining > 0 {
                     let take = remaining.min(n);
-                    kept.extend_from_slice(&buf[..take]);
+                    guard.0.extend_from_slice(&buf[..take]);
                     if take < n {
-                        truncated = true;
+                        guard.1 = true;
                     }
                 } else {
-                    truncated = true;
+                    guard.1 = true;
                 }
             }
             Err(_) => break,
         }
     }
-    CapturedStream {
-        bytes: kept,
-        truncated,
-    }
 }
 
-async fn collect_stream(task: Option<tokio::task::JoinHandle<CapturedStream>>) -> CapturedStream {
+async fn collect_stream(task: Option<StreamCaptureTask>) -> CapturedStream {
+    collect_stream_with_timeout(task, STREAM_DRAIN_WAIT).await
+}
+
+pub(crate) async fn collect_stream_with_timeout(
+    task: Option<StreamCaptureTask>,
+    drain_wait: Duration,
+) -> CapturedStream {
     let Some(task) = task else {
         return CapturedStream {
             bytes: Vec::new(),
             truncated: false,
         };
     };
-    let abort_handle = task.abort_handle();
-    match tokio::time::timeout(STREAM_DRAIN_WAIT, task).await {
-        Ok(Ok(captured)) => captured,
+    let abort_handle = task.handle.abort_handle();
+    let timed_out_or_failed = match tokio::time::timeout(drain_wait, task.handle).await {
+        Ok(Ok(())) => false,
         Ok(Err(_)) | Err(_) => {
             abort_handle.abort();
-            CapturedStream {
-                bytes: Vec::new(),
-                truncated: true,
-            }
+            true
         }
-    }
+    };
+    let mut guard = task.shared.lock().unwrap_or_else(|p| p.into_inner());
+    let bytes = std::mem::take(&mut guard.0);
+    let truncated = guard.1 || timed_out_or_failed;
+    CapturedStream { bytes, truncated }
 }
