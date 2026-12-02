@@ -5213,6 +5213,130 @@ mod tests {
             Ok(self.activity.lock().unwrap().clone())
         }
     }
+
+    #[tokio::test]
+    async fn pull_request_watch_skips_archived_and_refuses_done_admission() {
+        use crate::core::actor::{Msg, NewInput};
+        use goat2_contracts::{InputSource, SettledOverride, ThreadChanged};
+        let parsed = parse_pr_url("https://github.com/acme/repo/pull/7").unwrap();
+        let backend = WatchBackend {
+            detail: Arc::new(Mutex::new(crate::forge::protocol::PullRequestDetail {
+                summary: fallback_pr_summary(&parsed),
+                body: None,
+                head_sha: Some("abc".into()),
+                reviewers: None,
+                checks: Some(vec![]),
+                merge_capabilities: None,
+            })),
+            activity: Arc::new(Mutex::new(crate::forge::protocol::PullRequestActivity {
+                comments: vec![],
+                comments_truncated: false,
+                review_threads_truncated: false,
+                viewer: "agent".into(),
+                check_runs: vec![],
+            })),
+        };
+        let forge = crate::forge::host::ForgeHostConfig {
+            service: Some(crate::forge::ForgeService::new(Arc::new(backend))),
+            ..Default::default()
+        };
+        let (host, codex, dir) = make_host_with_forge(None, None, Some(forge)).await;
+        let (tid, caller) = start_thread(
+            &host,
+            &codex,
+            "watch-archive",
+            &dir.path().display().to_string(),
+        )
+        .await;
+        let url = "https://github.com/acme/repo/pull/7";
+        assert!(
+            handle_host(&host, &caller, "pull_request.watch", json!({"url": url}))
+                .await
+                .unwrap()
+                .is_ok()
+        );
+        let pr = goat2_contracts::PullRequestRef {
+            host: parsed.host,
+            repository: parsed.repository,
+            number: parsed.number,
+        };
+        host.append(
+            &tid,
+            vec![LogEvent::ThreadChanged(Box::new(ThreadChanged {
+                archived_at: Some(Some(crate::util::now_rfc3339())),
+                ..Default::default()
+            }))],
+        )
+        .unwrap();
+        crate::core::pr_watch::sweep(&host).await.unwrap();
+        assert!(
+            !crate::core::pr_watch::watching(&host, &tid, &pr)
+                .await
+                .unwrap()
+        );
+
+        // A sweep may have selected a watch just before the card became Done.
+        host.append(
+            &tid,
+            vec![LogEvent::ThreadChanged(Box::new(ThreadChanged {
+                archived_at: Some(None),
+                settled_override: Some(Some(SettledOverride::Settled)),
+                settled_at: Some(Some(crate::util::now_rfc3339())),
+                ..Default::default()
+            }))],
+        )
+        .unwrap();
+        let input = NewInput {
+            caller_run: None,
+            from: InputSource::System,
+            created_by: None,
+            sender_thread_id: None,
+            creation_source: None,
+            text: "watch update".into(),
+            attachments: vec![],
+            mode: Some(InputMode::Followup),
+            client_request_id: "pr-watch:race".into(),
+            kind: None,
+            source: None,
+            request_hash: None,
+            target_boundary: None,
+        };
+        assert!(
+            crate::core::commands::ask(&host, &tid, |tx| Msg::Wake(input, tx))
+                .await
+                .is_err()
+        );
+        let card = host.store().card(&tid).unwrap();
+        assert_eq!(card.settled_override, Some(SettledOverride::Settled));
+        assert!(!host.store().read_after(&tid, 0).unwrap().iter().any(|line| matches!(&line.event, LogEvent::InputAccepted(input) if input.client_request_id == "pr-watch:race")));
+        host.append(
+            &tid,
+            vec![LogEvent::ThreadChanged(Box::new(ThreadChanged {
+                settled_override: Some(None),
+                settled_at: Some(None),
+                ..Default::default()
+            }))],
+        )
+        .unwrap();
+        assert!(
+            handle_host(&host, &caller, "pull_request.watch", json!({"url": url}))
+                .await
+                .unwrap()
+                .is_ok()
+        );
+        crate::core::commands::ask(&host, &tid, |tx| Msg::Stop {
+            hold: true,
+            reply: Some(tx),
+        })
+        .await
+        .unwrap();
+        assert!(
+            !crate::core::pr_watch::watching(&host, &tid, &pr)
+                .await
+                .unwrap()
+        );
+        host.shutdown().await;
+    }
     #[tokio::test]
     async fn pull_request_watch_wakes_once_and_unwatch_stops_polling() {
         use crate::forge::protocol::{

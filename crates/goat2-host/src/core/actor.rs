@@ -1738,6 +1738,9 @@ impl Actor {
             }
             Msg::Stop { hold, reply } => {
                 let stopped = self.stop(hold).await;
+                if let Err(error) = super::pr_watch::end_thread(&self.host, &self.id).await {
+                    tracing::warn!(thread = %self.id, %error, "could not stop pull request watches");
+                }
                 if let Some(reply) = reply {
                     let _ = reply.send(Ok(stopped));
                 }
@@ -1770,6 +1773,13 @@ impl Actor {
             }
             Msg::Organize(op, reply) => {
                 let result = self.organize(op).await;
+                if result
+                    .as_ref()
+                    .is_ok_and(|card| !super::pr_watch::eligible(Some(card)))
+                    && let Err(error) = super::pr_watch::end_thread(&self.host, &self.id).await
+                {
+                    tracing::warn!(thread = %self.id, %error, "could not stop pull request watches");
+                }
                 let _ = reply.send(result);
                 self.apply_deferred_bot_switch().await;
                 self.maybe_start();
@@ -1868,6 +1878,11 @@ impl Actor {
                 let settled = self.host.inner.store.card(&self.id).is_some_and(|c| {
                     c.settled_override == Some(goat2_contracts::SettledOverride::Settled)
                 });
+                if settled
+                    && let Err(error) = super::pr_watch::end_thread(&self.host, &self.id).await
+                {
+                    tracing::warn!(thread = %self.id, %error, "could not stop pull request watches");
+                }
                 if settled && matches!(self.phase, Phase::Idle) && self.session.is_some() {
                     self.stop_session("settled").await;
                 }
@@ -2131,30 +2146,51 @@ impl Actor {
             .map(|_| self.host.inner.title_running.lock().expect("title jobs"))
             .filter(|running| !running.contains(&self.id));
         let title_started: std::cell::RefCell<Option<String>> = Default::default();
-        let appended = self.write_on_card(|card| {
-            let mut events = pre.to_vec();
-            if let Some(change) = crate::thread_actions::on_input_accepted(
-                card,
-                automatic,
-                crate::thread_actions::now_ms(),
-            ) {
-                events.push(LogEvent::ThreadChanged(Box::new(change)));
-            }
-            events.push(LogEvent::InputAccepted(accepted.clone()));
-            *title_started.borrow_mut() = None;
-            if let (Some(_), Some((request_id, now))) = (&title_jobs, &title_request)
-                && let Some(change) = crate::thread_actions::title::initial_title_request(
+        let refused_watch = std::cell::Cell::new(false);
+        let appended = self
+            .write_on_card(|card| {
+                // This check and the input append share the card's write lock. A sweep's earlier
+                // snapshot cannot protect against an archive or settle racing with this wake.
+                if automatic
+                    && accepted.client_request_id.starts_with("pr-watch:")
+                    && !super::pr_watch::eligible(Some(card))
+                {
+                    refused_watch.set(true);
+                    return Vec::new();
+                }
+                let mut events = pre.to_vec();
+                if let Some(change) = crate::thread_actions::on_input_accepted(
                     card,
-                    &accepted.text,
-                    request_id,
-                    now,
-                )
-            {
-                *title_started.borrow_mut() = Some(card.title.clone());
-                events.push(LogEvent::ThreadChanged(Box::new(change)));
-            }
-            events
-        })?;
+                    automatic,
+                    crate::thread_actions::now_ms(),
+                ) {
+                    events.push(LogEvent::ThreadChanged(Box::new(change)));
+                }
+                events.push(LogEvent::InputAccepted(accepted.clone()));
+                *title_started.borrow_mut() = None;
+                if let (Some(_), Some((request_id, now))) = (&title_jobs, &title_request)
+                    && let Some(change) = crate::thread_actions::title::initial_title_request(
+                        card,
+                        &accepted.text,
+                        request_id,
+                        now,
+                    )
+                {
+                    *title_started.borrow_mut() = Some(card.title.clone());
+                    events.push(LogEvent::ThreadChanged(Box::new(change)));
+                }
+                events
+            })
+            .map_err(|error| {
+                if refused_watch.get() {
+                    Refusal::new(
+                        Reason::NotAllowed,
+                        "pull request watch target is archived or done",
+                    )
+                } else {
+                    error
+                }
+            })?;
         if let (Some(mut running), Some((request_id, _)), Some(start_title)) =
             (title_jobs.take(), title_request, title_started.into_inner())
         {

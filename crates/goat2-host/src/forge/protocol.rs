@@ -467,6 +467,22 @@ impl From<PullRequestRef> for goat2_contracts::PullRequestRef {
 mod public_conversion_tests {
     use super::*;
     #[test]
+    fn activity_author_bot_type_survives_wire_validation() {
+        let activity = validate_activity(serde_json::json!({
+            "comments": [{"id":"IC_recorded", "kind":"issue-comment",
+                "author":{"login":"automation", "name":null, "avatarUrl":null, "isBot":true},
+                "body":"automated review", "createdAt":"2026-01-01T00:00:00Z",
+                "editedAt":null, "url":null, "path":null, "reviewState":null}],
+            "commentsTruncated":false, "reviewThreadsTruncated":false,
+            "viewer":"agent", "checkRuns":[]
+        }))
+        .unwrap();
+        assert_eq!(
+            activity.comments[0].author.as_ref().unwrap().is_bot,
+            Some(true)
+        );
+    }
+    #[test]
     fn public_dtos_preserve_private_json_fields() {
         let detail: Value = serde_json::from_str(include_str!(
             "../../../goat2-contracts/tests/fixtures/pull_request_detail/full.json"

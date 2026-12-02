@@ -83,6 +83,37 @@ fn same(w: &Watch, thread: &ThreadId, pr: &PullRequestRef) -> bool {
         && w.pr.repository.eq_ignore_ascii_case(&pr.repository)
 }
 
+// GOAT 1 PullRequestWatchReactor.ts:571-575 ends settled watches before reading.
+pub(crate) fn eligible(card: Option<&goat2_contracts::ThreadCard>) -> bool {
+    card.is_some_and(|card| {
+        card.archived_at.is_none()
+            && card.settled_at.is_none()
+            && card.settled_override != Some(goat2_contracts::SettledOverride::Settled)
+    })
+}
+
+async fn remove_generation(host: &Host, generation: &str) -> std::io::Result<()> {
+    let _lock = host.inner.pr_watch_lock.lock().await;
+    let mut watches = read(&path(host))?;
+    let before = watches.len();
+    watches.retain(|w| w.generation != generation);
+    if watches.len() != before {
+        save(&path(host), &watches)?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn end_thread(host: &Host, thread: &ThreadId) -> std::io::Result<()> {
+    let _lock = host.inner.pr_watch_lock.lock().await;
+    let mut watches = read(&path(host))?;
+    let before = watches.len();
+    watches.retain(|w| &w.thread_id != thread);
+    if watches.len() != before {
+        save(&path(host), &watches)?;
+    }
+    Ok(())
+}
+
 fn timestamp(remark: &PullRequestRemark) -> &str {
     remark.edited_at.as_deref().unwrap_or(&remark.created_at)
 }
@@ -519,7 +550,25 @@ async fn apply(
         save(&path(host), &watches).map_err(|e| e.to_string())?;
     }
     let pending = watches[index].pending.clone().expect("pending just set");
-    deliver(host, &watches[index], &pending).await?;
+    let delivery_watch = watches[index].clone();
+    drop(_lock);
+    if let Err(error) = deliver(host, &delivery_watch, &pending).await {
+        if !eligible(host.inner.store.card(&original.thread_id).as_ref()) {
+            remove_generation(host, &original.generation)
+                .await
+                .map_err(|e| e.to_string())?;
+            return Ok(());
+        }
+        return Err(error);
+    }
+    let _lock = host.inner.pr_watch_lock.lock().await;
+    let mut watches = read(&path(host)).map_err(|e| e.to_string())?;
+    let Some(index) = watches.iter().position(|w| {
+        w.generation == original.generation
+            && w.pending.as_ref().is_some_and(|p| p.id == pending.id)
+    }) else {
+        return Ok(());
+    };
     if pending.ended {
         watches.remove(index);
     } else {
@@ -573,6 +622,12 @@ pub(crate) async fn sweep(host: &Host) -> Result<(), String> {
     };
     let mut failed = false;
     for watch in watches {
+        if !eligible(host.inner.store.card(&watch.thread_id).as_ref()) {
+            remove_generation(host, &watch.generation)
+                .await
+                .map_err(|e| e.to_string())?;
+            continue;
+        }
         if watch.retry_at_ms > chrono::Utc::now().timestamp_millis() {
             continue;
         }

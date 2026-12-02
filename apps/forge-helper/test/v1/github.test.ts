@@ -7,10 +7,13 @@ import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as ManagedRuntime from "effect/ManagedRuntime";
 import * as Scope from "effect/Scope";
+import * as Schema from "effect/Schema";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import { SourceControlHost } from "../../v1/packages/source-control-core/src/server/SourceControlHost.ts";
 import * as SourceControlRateLimit from "../../v1/packages/source-control-core/src/server/SourceControlRateLimit.ts";
 import { coreResponse } from "../../v1/packages/source-control-github/src/server/gitHubPullRequestTestFixtures.ts";
+import { PullRequestActivity as ActivityQuery } from "../../v1/packages/source-control-github/src/server/pullRequestReads.graphql.ts";
+import { toPullRequestActivityPage } from "../../v1/packages/source-control-github/src/server/gitHubPullRequestJson.ts";
 import { completeReviewThreadTails, makeGitHubAdapter, parseCheckRunPage } from "../../src/drivers/github.ts";
 import { createServer } from "../../src/server.ts";
 import { HostRequestContext, makeHost } from "../../src/host/index.ts";
@@ -19,6 +22,23 @@ import type { ProviderRuntime } from "../../src/drivers/runtime.ts";
 
 const key = { cwd: "/synthetic", host: "github.com", repository: "acme/web", number: 7 };
 const signal = () => new AbortController().signal;
+test("GitHub activity payload preserves a Bot author without a bot suffix", () => {
+  // GitHub's active activity endpoint is GraphQL: __typename carries the same actor type
+  // that its REST payload exposes as user.type.
+  const response = { repository: { pullRequest: {
+    comments: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{
+      id: "IC_recorded", body: "automated review", createdAt: "2026-01-01T00:00:00Z",
+      lastEditedAt: null, url: "https://github.com/acme/web/pull/7#issuecomment-1",
+      isMinimized: false, author: { __typename: "Bot", login: "automation", avatarUrl: "https://avatars.githubusercontent.com/u/1" },
+    }] },
+    reviews: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+  } } };
+  const decoded = Schema.decodeUnknownSync(ActivityQuery.result)(response);
+  const remark = toPullRequestActivityPage(decoded)!.remarks[0]!;
+  assert.equal(remark.author?.login, "automation");
+  assert.equal(remark.author?.isBot, true);
+  assert.equal(JSON.parse(JSON.stringify(remark)).author.isBot, true);
+});
 test("check-run pages retain stable IDs, actors, timestamps and conclusions", () => {
   const row = { node_id: "CR_123", name: "build", app: { slug: "actions" }, status: "completed", conclusion: "success",
     started_at: "2026-01-01T00:00:00Z", completed_at: "2026-01-01T00:01:00Z", html_url: "https://example.test/run/1" };
