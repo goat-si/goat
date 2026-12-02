@@ -504,7 +504,10 @@ export function BotsTabScreen(props: {
     ? demo.onlineMachineCount
     : fleetMachines.filter((machine) => machine.status === "online").length;
   const activeMachineLabel =
-    selectedEnvId !== null ? (machineLabelById.get(String(selectedEnvId)) ?? null) : null;
+    selectedEnvId !== null
+      ? (fleetMachines.find((machine) => machine.environmentId === selectedEnvId)?.label ??
+        machineLabelById.get(String(selectedEnvId)) ?? null)
+      : null;
   const accountInitial = demoEnabled ? demo.accountName : "G";
 
   const renderDemoBotRow = (bot: DemoBotItem) => (
