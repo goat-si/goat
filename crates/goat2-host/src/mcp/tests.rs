@@ -803,6 +803,10 @@ impl McpHost for Fake {
             json!({"htmlRender":{"attachmentId":format!("html-{n}"),"title":a.title}}),
         )
     }
+    async fn html_list(&self, _: &api::Caller, _: api::HtmlListArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("html.list");
+        SurfaceResult::ok(json!({}))
+    }
 
     async fn handoff_read(
         &self,
@@ -1869,6 +1873,7 @@ fn registry_examples_decode() {
                 }
                 "html.render" => serde_json::from_value::<api::HtmlRenderArgs>(a)
                     .map(|a| assert_eq!(a.check(), Ok(()))),
+                "html.list" => serde_json::from_value::<api::HtmlListArgs>(a).map(|_| ()),
                 "handoff.create" => {
                     serde_json::from_value::<goat2_contracts::RequestSecretInput>(a).map(|_| ())
                 }
@@ -2288,6 +2293,7 @@ fn registry_schema_fields_match_structs() {
             "user.send" => fields::<api::UserSendArgs>(e),
             "request.ask" => fields::<api::RequestAskArgs>(e),
             "html.render" => fields::<api::HtmlRenderArgs>(e),
+            "html.list" => fields::<api::HtmlListArgs>(e),
             "handoff.withdraw" => fields::<api::HandoffWithdrawArgs>(e),
             "decision.list" => fields::<crate::bot::decisions::DecisionListArgs>(e),
             "decision.read" => fields::<crate::bot::decisions::DecisionReadArgs>(e),
@@ -2706,6 +2712,10 @@ async fn every_canonical_example_reaches_a_handler() {
                     assert_eq!(&recorded[before..], &[path]);
                 }
                 "workspace.write" => {
+                    assert_eq!(result["status"], "ok", "{path}: {result}");
+                    assert_eq!(&recorded[before..], &[path]);
+                }
+                "html.list" => {
                     assert_eq!(result["status"], "ok", "{path}: {result}");
                     assert_eq!(&recorded[before..], &[path]);
                 }

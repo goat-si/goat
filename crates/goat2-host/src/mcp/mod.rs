@@ -1232,6 +1232,10 @@ async fn dispatch(
             .await
         }
         "surface.describe" => describe(&args, caller, screen_capable, code_mode_exposed),
+        "html.list" => {
+            host.html_list(caller, decode!(args, e, api::HtmlListArgs))
+                .await
+        }
         "html.render" => {
             host.html_render(caller, decode!(args, e, api::HtmlRenderArgs))
                 .await

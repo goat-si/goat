@@ -17,6 +17,7 @@
 //! with the same CORS, published into the thread's blobs and this service's index.
 
 pub mod app_icons;
+mod html_list;
 pub mod uploads;
 
 use std::collections::HashMap;

@@ -24,11 +24,11 @@ use super::commands::{NewThread, ask, create_thread};
 use super::{ChildOutcome, Host};
 use crate::api::{
     AskKind, Caller, DecisionRequestArgs, ErrorCode, Handoff, HandoffObservation,
-    HandoffWithdrawArgs, HtmlRenderArgs, ListDetail, McpGrant, McpHost, NextCall, ProjectListArgs,
-    QueuedRunStartArgs, ReportResultArgs, RequestAskArgs, SurfaceError, SurfaceResult,
-    TaskCancelArgs, TaskReadArgs, ThreadListArgs, ThreadReadArgs, ThreadSearchArgs, ThreadSendArgs,
-    ThreadStartMcpInput, ThreadStopArgs, ThreadUnwatchArgs, ThreadWaitArgs, UserSendArgs,
-    WorkspaceListArgs, WorkspaceReadArgs, WorkspaceSearchArgs, WorkspaceWriteArgs,
+    HandoffWithdrawArgs, HtmlListArgs, HtmlRenderArgs, ListDetail, McpGrant, McpHost, NextCall,
+    ProjectListArgs, QueuedRunStartArgs, ReportResultArgs, RequestAskArgs, SurfaceError,
+    SurfaceResult, TaskCancelArgs, TaskReadArgs, ThreadListArgs, ThreadReadArgs, ThreadSearchArgs,
+    ThreadSendArgs, ThreadStartMcpInput, ThreadStopArgs, ThreadUnwatchArgs, ThreadWaitArgs,
+    UserSendArgs, WorkspaceListArgs, WorkspaceReadArgs, WorkspaceSearchArgs, WorkspaceWriteArgs,
 };
 use crate::mcp::outbound::MCP_LIST_PAGE_MAX_BYTES;
 use crate::util::new_id;
@@ -5892,6 +5892,31 @@ impl McpHost for Host {
     /// own thread only; exactly one of html and path; a path only from a full-access thread
     /// (the host reads the file for the caller, so a supervised thread passes the HTML its
     /// provider already let it read).
+    async fn html_list(&self, caller: &Caller, args: HtmlListArgs) -> SurfaceResult {
+        if args.limit.is_some_and(|n| !(1..=100).contains(&n)) {
+            return err(
+                ErrorCode::InvalidRequest,
+                "invalid_request",
+                "limit must be between 1 and 100.",
+            );
+        }
+        let assets = self.inner.assets.clone();
+        let thread = caller.thread_id.clone();
+        match tokio::task::spawn_blocking(move || {
+            assets.list_html(&thread, args.cursor.as_deref(), args.limit.unwrap_or(20))
+        })
+        .await
+        {
+            Ok(Ok(pages)) => SurfaceResult::ok(pages),
+            _ => SurfaceResult::err(
+                ErrorCode::Internal,
+                "orchestration_error",
+                "The saved HTML pages could not be listed.",
+                false,
+            ),
+        }
+    }
+
     async fn html_render(&self, caller: &Caller, args: HtmlRenderArgs) -> SurfaceResult {
         let source = match (args.html, args.path) {
             (Some(html), None) => crate::html_render::Source::Html(html),

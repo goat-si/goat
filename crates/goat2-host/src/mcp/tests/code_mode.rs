@@ -628,6 +628,9 @@ impl McpHost for CodeModeMockHost {
     async fn html_render(&self, _: &api::Caller, _: api::HtmlRenderArgs) -> SurfaceResult {
         SurfaceResult::ok(json!({}))
     }
+    async fn html_list(&self, _: &api::Caller, _: api::HtmlListArgs) -> SurfaceResult {
+        SurfaceResult::ok(json!({}))
+    }
     async fn handoff_read(
         &self,
         _: &ThreadId,

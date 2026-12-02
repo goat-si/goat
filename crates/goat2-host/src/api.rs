@@ -1205,6 +1205,15 @@ pub struct RequestAskArgs {
     pub client_request_id: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HtmlListArgs {
+    #[serde(default)]
+    pub cursor: Option<String>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
 /// `html.render` / `html_render` (v1 apps/server/src/mcp/toolkits/html/tools.ts:66-99 @916b5ccc1b2):
 /// exactly one of `html` and `path` (checked by the host, as v1's handler does).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -1812,6 +1821,7 @@ pub trait McpHost: Send + Sync + 'static {
     async fn request_ask(&self, caller: &Caller, args: RequestAskArgs) -> SurfaceResult;
     /// `html.render` (P3-R): publish a page into the caller's own thread.
     async fn html_render(&self, caller: &Caller, args: HtmlRenderArgs) -> SurfaceResult;
+    async fn html_list(&self, caller: &Caller, args: HtmlListArgs) -> SurfaceResult;
     /// Read a request from the caller thread's durable store, independently of its actor/run.
     async fn handoff_read(
         &self,

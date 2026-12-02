@@ -443,6 +443,7 @@ const MCP_CATALOG_GROUPS: &[CatalogGroup] = &[
             "terminal.clear",
             "terminal.restart",
             "terminal.close",
+            "html.list",
             "html.render",
             "attachment.prepare_upload",
             "attachment.pending_list",

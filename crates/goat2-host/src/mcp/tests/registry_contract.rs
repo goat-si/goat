@@ -67,11 +67,7 @@ const CAPABILITIES: &[&str] = &[
 /// Like v1's grandfather lists, each entry must still be a gap (checked below), so it is
 /// removed when its read lands.
 /// Each entry: the keyed write, the v1 read it should reconcile through, and why it is missing.
-const RECONCILE_GAPS: &[(&str, &str, &str)] = &[(
-    "html.render",
-    "html.list",
-    "v1 reconciles through html.list (entries/html.ts:46 @ 916b5ccc1b2), not yet ported (P3-R)",
-)];
+const RECONCILE_GAPS: &[(&str, &str, &str)] = &[];
 
 fn nonblank(value: Option<&Value>) -> bool {
     value
