@@ -496,7 +496,7 @@ pub enum Msg {
     },
     /// P5-W A4: stop a warm idle engine session before restoring or rebinding a worktree so the
     /// next turn never runs inside an old or deleted folder. Refused if the thread is not idle.
-    StopIdleForWorkspace(Reply<()>),
+    StopIdleForWorkspace(Option<u64>, Reply<()>),
     /// One run, fenced ([Host::interrupt_thread]): interrupts the active run when it is
     /// `run_id` (or any active run when `run_id` is none), never its wait-mode children; with
     /// `hold` the queue is held as a Stop holds it.
@@ -631,7 +631,7 @@ impl std::fmt::Debug for Msg {
             Msg::RetryPreparation(_) => "retry_preparation",
             Msg::IdleCheck(_) => "idle_check",
             Msg::RestartIfStale(_) => "restart_if_stale",
-            Msg::StopIdleForWorkspace(_) => "stop_idle_for_workspace",
+            Msg::StopIdleForWorkspace(_, _) => "stop_idle_for_workspace",
             Msg::Settled => "settled",
             Msg::MemoryLimit { .. } => "memory_limit",
         })
@@ -1908,10 +1908,13 @@ impl Actor {
                     }
                 }
             }
-            Msg::StopIdleForWorkspace(reply) => {
+            Msg::StopIdleForWorkspace(expected_generation, reply) => {
                 self.prune_ended_subagents();
-                let busy = !matches!(self.phase, Phase::Idle)
+                let busy = expected_generation.is_some_and(|generation| {
+                    self.session.as_ref().is_none_or(|s| s.pgen != generation)
+                }) || !matches!(self.phase, Phase::Idle)
                     || self.pending_starts > 0
+                    || !self.pending().is_empty()
                     || !self.session_requests.is_empty()
                     || !self.live_subagents.is_empty();
                 if busy {
