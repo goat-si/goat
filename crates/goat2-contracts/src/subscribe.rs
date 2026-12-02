@@ -1591,6 +1591,15 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         sub_id: String,
         thread_id: ThreadId,
+        /// Destination machine; omitted for this host.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
         after: Option<ThreadCursor>,
         /// `true`: request a compact mobile tail (default [crate::limits::COMPACT_REPLAY_MAX_TURNS]
         /// turns and [crate::limits::COMPACT_REPLAY_MAX_BYTES] raw bytes, including the latest
@@ -1656,6 +1665,15 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         req_id: String,
         thread_id: ThreadId,
+        /// Destination machine; omitted for this host.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "closed_optional_machine_ref"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "ClosedMachineRef")]
+        machine: Option<crate::MachineRef>,
         #[serde(with = "crate::serde_util::safe_u64")]
         #[ts(as = "u64")]
         #[schemars(with = "u64")]

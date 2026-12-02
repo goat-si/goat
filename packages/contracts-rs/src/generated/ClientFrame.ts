@@ -275,7 +275,11 @@ environment?: Array<ProviderEnvironmentPatch>, } | { "type": "delete_provider_in
  * cards only, as before; such a subscription never sees a remote card or a machine-scoped reset, and
  * `after.remotes` is ignored.
  */
-includeRemote?: boolean, } | { "type": "subscribe_thread", subId: string, threadId: ThreadId, after: ThreadCursor | null,
+includeRemote?: boolean, } | { "type": "subscribe_thread", subId: string, threadId: ThreadId,
+/**
+ * Destination machine; omitted for this host.
+ */
+machine?: MachineRef, after: ThreadCursor | null,
 /**
  * `true`: request a compact mobile tail (default [crate::limits::COMPACT_REPLAY_MAX_TURNS]
  * turns and [crate::limits::COMPACT_REPLAY_MAX_BYTES] raw bytes, including the latest
@@ -300,7 +304,11 @@ maxBytes?: number,
  * instead of individual `thread_event` frames. Absent or `false` keeps individual
  * `thread_event` frames. Absent-only (null is invalid).
  */
-acceptBatches?: boolean, } | { "type": "unsubscribe", subId: string, } | { "type": "read_page", reqId: string, threadId: ThreadId, before: number, limit: number, } | { "type": "resync_item", subId: string, itemId: ItemId, } | { "type": "vcs_diff", reqId: string, threadId: ThreadId, scope: DiffScope, runId?: RunId, ignoreWhitespace?: boolean,
+acceptBatches?: boolean, } | { "type": "unsubscribe", subId: string, } | { "type": "read_page", reqId: string, threadId: ThreadId,
+/**
+ * Destination machine; omitted for this host.
+ */
+machine?: MachineRef, before: number, limit: number, } | { "type": "resync_item", subId: string, itemId: ItemId, } | { "type": "vcs_diff", reqId: string, threadId: ThreadId, scope: DiffScope, runId?: RunId, ignoreWhitespace?: boolean,
 /**
  * `branch` scope: the base to compare with (a branch name such as `main` or
  * `origin/main`, or a full `refs/heads/` / `refs/remotes/` ref; v1 `baseRef`). Absent:

@@ -1,6 +1,7 @@
 // GOAT 2 seam (lane F, wp8 / thread sidebar, structure/72): the thread sidebar's list drawn with v1's SortableThreadRow,
 // SidebarLaunchGroup, Priority holds, Snoozed & Threads shelves, and createSidebarListMotion. Cards become v1 shells in cardShell.ts.
 import { goat2PerfHook } from "../../../../host/perfHook.ts";
+import { threadKey } from "../../../../host/threadIdentity.ts";
 import { cardSnoozed } from "../../../../host/cardSnooze.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
@@ -272,7 +273,8 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
     goat2PerfHook()?.("cards_committed", { cards: shells.length, commit: ++sidebarCommits });
   }, [cards]);
   const routeOwnerId = openedChild?.ownerId ?? activeThreadId;
-  const activeKey = routeOwnerId ? scopedThreadKey(scopeThreadRef(cardEnvironmentId(cards[routeOwnerId] ?? {}), routeOwnerId as never)) : null;
+  const activeCard = routeOwnerId ? cards[routeOwnerId] : undefined;
+  const activeKey = activeCard ? scopedThreadKey(scopeThreadRef(cardEnvironmentId(activeCard), activeCard.id as never)) : null;
   const openChildShell = openedChild ? cardShell(openedChild.child, cards) : null;
   // The header's project scope (v1 projectScopeKeys) arranges finished history; active work stays listed
   // (v1 isInSidebarProjectScope). Search combines v1's title matches with live host message matches (Sidebar.tsx:972-978, 1095-1140).
@@ -583,10 +585,12 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   // Stable row callbacks (perf.md #12): useListProps already wraps props.on* stably, so memoized SortableThreadRow
   // instances keep referential equality across unrelated row updates instead of re-rendering every row per card frame.
   const handleOpenThreadRef = useCallback((ref: ScopedThreadRef) => {
-    props.onOpenThread(threadIdOf(ref));
+    const card = cardByKeyRef.current.get(scopedThreadKey(ref));
+    props.onOpenThread(threadKey(threadIdOf(ref), card?.machine));
   }, [props.onOpenThread]);
   const handleThreadClick = useCallback((_event: unknown, ref: ScopedThreadRef) => {
-    props.onOpenThread(threadIdOf(ref));
+    const card = cardByKeyRef.current.get(scopedThreadKey(ref));
+    props.onOpenThread(threadKey(threadIdOf(ref), card?.machine));
   }, [props.onOpenThread]);
   const handleStartRename = useCallback((ref: ScopedThreadRef, title: string) => {
     setRenaming({ key: scopedThreadKey(ref), title });
@@ -637,7 +641,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
       : null;
     return (
       <SidebarThreadHoverPreview key={key} threadId={card.id} environmentId={thread.environmentId} threadKey={key} threadTitle={card.title} card={card}
-        isActive={key === activeKey} dragging={draggingPinKey !== null} onOpenThread={props.onOpenThread}>
+        isActive={key === activeKey} dragging={draggingPinKey !== null} onOpenThread={(id) => props.onOpenThread(threadKey(id, card.machine))}>
         <SortableThreadRow
           sortableId={key}
           sortableDisabled={!reorderablePin}
@@ -848,7 +852,7 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
         searchQuery={search.query}
         searchMatchQuery={threadSearch.query}
         onHighlight={() => setThreadSidebarHighlight(thread.id as string)}
-        onSelect={() => openSidebarSearchResult(thread.id as string, props.onOpenThread, searchResultFinds.get(thread.id as string) ?? null)}
+        onSelect={() => openSidebarSearchResult(threadKey(thread.id as string, card.machine), props.onOpenThread, searchResultFinds.get(thread.id as string) ?? null)}
         onContextMenu={(_ref, position) => openMenu(key, position, true)}
         onFileDropThreads={noop}
       />

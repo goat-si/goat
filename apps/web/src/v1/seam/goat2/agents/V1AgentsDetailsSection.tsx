@@ -9,6 +9,7 @@ import { useRightPanelStore } from "../../../rightPanelStore";
 import { rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel";
 import { useCloseThreadDetails } from "../details/V1ThreadDetailsPopover";
 import { useOptionalHostClient } from "../../../../host/HostProvider";
+import { threadKey } from "../../../../host/threadIdentity.ts";
 import { useWebT } from "../../../../i18n/index.ts";
 import { useProviderEntries } from "../../../../providers/context";
 import { useAgents } from "../../../../agents/useAgents";
@@ -83,7 +84,7 @@ function readDelegatedFrom(card: ThreadCard): CardLaunchedBy | null {
 }
 
 function isRemoteDelegatedChildOf(candidate: ThreadCard, parentThreadId: string): boolean {
-  if (candidate.id === parentThreadId) return false;
+  if (!candidate.machine && candidate.id === parentThreadId) return false;
   const delegatedFrom = readDelegatedFrom(candidate);
   return delegatedFrom !== null && delegatedFrom.threadId === parentThreadId;
 }
@@ -321,10 +322,11 @@ function cardToFallbackAgentEntry(child: ThreadCard, parentThreadId: string): Ag
   const updatedMs = Date.parse(child.updatedAt);
   const remotePeerLabel = readDelegatedFrom(child) !== null ? peerLabelOf(child) : null;
   return {
-    key: `thread:${child.id}`,
+    key: `thread:${threadKey(child.id, child.machine)}`,
     origin: "app_owned",
     parentThreadId,
     childThreadId: child.id,
+    viewThreadId: threadKey(child.id, child.machine),
     itemId: null,
     runId: activeRunId,
     driver: child.engine.providerInstanceId || null,
@@ -515,7 +517,7 @@ export function V1AgentsDetailsSection({
   const launchedRows: LaunchedRow[] = Object.values(cards)
     .filter((candidate) => isLaunchedThreadOf(candidate, threadId))
     .map((candidate) => ({
-      threadId: candidate.id,
+      threadId: threadKey(candidate.id, candidate.machine),
       title: candidate.title || candidate.id,
       status: cardLineageStatus(candidate),
       updatedAt: candidate.updatedAt,

@@ -38,6 +38,7 @@ export type AgentDetailData =
   /** task: the full recorded delegated task when the read returns it; the projected task can be bounded (native
    * summaries keep at most 200 UTF-16 units). subagentActivity: reply-only native transcript steps from get_turn_item. */
   | { kind: 'available'; activity: string | null; finalResponse: string | null; task?: string | null; subagentActivity?: SubagentActivity | null; thread?: { lines: readonly LogLine[]; streaming: Readonly<Record<string, string>>; running: Readonly<Record<string, TurnItem>>; streamKinds: Readonly<Record<string, ContentStreamKind>> } }
+  | { kind: 'error'; message: string }
   | { kind: 'unavailable'; reason: string }
 export type LoadAgentDetail = (agent: AgentEntry, signal: AbortSignal, onUpdate?: (data: AgentDetailData) => void) => Promise<AgentDetailData>
 

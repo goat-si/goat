@@ -779,7 +779,7 @@ impl RemoteDispatchService {
         *self.rpc_timeout.lock().unwrap_or_else(|p| p.into_inner()) = timeout;
     }
 
-    fn current_dialer(&self) -> Option<Arc<dyn PeerDialer>> {
+    pub(crate) fn current_dialer(&self) -> Option<Arc<dyn PeerDialer>> {
         self.dialer
             .lock()
             .unwrap_or_else(|p| p.into_inner())

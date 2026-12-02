@@ -52,6 +52,7 @@ All lifted code comes from `goat-si/goat` at origin/dev `437f5b9d38daac712b48ece
 
 | GOAT 2 path | Source path (goat origin/dev) | How |
 |---|---|---|
+| `apps/web/src/host/threadIdentity.ts`, `host/client.ts`, `host/store.ts`, `threads/ThreadMode.tsx`, `agents/project.ts`, `v1/seam/goat2/sidebar/ThreadSidebarList.tsx`, `v1/seam/goat2/sidebar/cardShell.ts` | `packages/client-runtime/src/environment/scoped.ts:11-35`, `apps/web/src/components/sidebar/sidebarPartition.test.ts:159-196` @ `aff016ec4486d50c56662e879ab93d4ad5d371b8` | Adapt v1's machine-scoped thread references and same-ID isolation to GOAT 2 host cards and streams. GOAT 2 uses JSON-encoded remote keys because both parts can contain delimiters; optional machine routing and subscription retry are new host-protocol work. |
 | LICENSE | — | MIT License (`Copyright (c) 2026 goat-si contributors`); T3 Code MIT text preserved in `LICENSES/T3-Code-MIT.txt`, `apps/web/src/v1/LICENSE`, and `packages/v1/LICENSE` |
 | NOTICE | NOTICE | Updated third-party notices: T3 Code scoped to `apps/web/src/v1/`, `packages/v1/`, and tracked lifted files |
 | .gitignore | .gitignore | verbatim |

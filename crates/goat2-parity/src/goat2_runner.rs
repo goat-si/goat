@@ -735,6 +735,7 @@ pub mod drive {
             self.send(&ClientFrame::SubscribeThread {
                 sub_id: format!("t:{alias}"),
                 thread_id,
+                machine: None,
                 after: None,
                 compact_window: None,
                 max_turns: None,
@@ -781,6 +782,7 @@ pub mod drive {
                         let _ = self.send(&ClientFrame::ReadPage {
                             req_id: format!("page:{thread_id}"),
                             thread_id,
+                            machine: None,
                             before: seq + 1,
                             limit: 500,
                         });

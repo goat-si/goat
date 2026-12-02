@@ -1,12 +1,13 @@
 import { isKnownTurnItem } from '@goat2/contracts-rs'
 import { type HostState } from '../host/store.ts'
 import { deriveThreadCached } from '../host/HostProvider.tsx'
+import { threadKey, threadKeyParts } from '../host/threadIdentity.ts'
 import type { ThreadCard, TurnItem } from '../host/wire.ts'
 import { cardNeedsYouCount } from '../requests/needsYouCount.ts'
 import type { AgentEntry, AgentLifecycle, AgentProjection, NativeAgentRecord, RecoveredNativeSnapshot } from './model.ts'
 
 const isRemoteDelegatedChildOf = (card: ThreadCard, parentThreadId: string): boolean => {
-  if (card.id === parentThreadId || card.parent !== null) return false
+  if ((!card.machine && card.id === parentThreadId) || card.parent !== null) return false
   const launcher = card.launchedBy
   if (!launcher || launcher.threadId !== parentThreadId || launcher.via !== 'delegate_task') return false
   return launcher.kind === undefined || launcher.kind === null || launcher.kind === 'launch'
@@ -48,6 +49,8 @@ export function projectAgents({ state, parentThreadId, recoveredNative, snapshot
   state: HostState; parentThreadId: string; recoveredNative: RecoveredNativeSnapshot; snapshotNative?: RecoveredNativeSnapshot; running?: { epoch: string; items: Readonly<Record<string, TurnItem>> }
 }): AgentProjection {
   const view = state.threads[parentThreadId]
+  const parentRef = threadKeyParts(parentThreadId)
+  const parentId = parentRef?.threadId ?? parentThreadId
   const epoch = view?.cursor?.epoch
   const valid = !!epoch && (!state.cards[parentThreadId] || state.cards[parentThreadId].epoch === epoch)
   const loading = !valid || !view?.caughtUp || !state.cardsCaughtUp
@@ -70,13 +73,13 @@ export function projectAgents({ state, parentThreadId, recoveredNative, snapshot
         const old = details.get(line.childThreadId)
         details.set(line.childThreadId, { task: old?.task ?? null, summary: line.summary, at: old?.at ?? null, status: line.status })
       }
-      if (line.type === 'item.completed' && isKnownTurnItem(line.item) && line.item.type === 'subagent' && line.item.threadId === parentThreadId) {
+      if (line.type === 'item.completed' && isKnownTurnItem(line.item) && line.item.type === 'subagent' && line.item.threadId === parentId) {
         noteChildDriver(line.item.childThreadId, line.item.driver)
       }
     }
     if (running?.epoch === epoch) {
       for (const item of Object.values(running.items)) {
-        if (isKnownTurnItem(item) && item.type === 'subagent' && item.threadId === parentThreadId) {
+        if (isKnownTurnItem(item) && item.type === 'subagent' && item.threadId === parentId) {
           noteChildDriver(item.childThreadId, item.driver)
         }
       }
@@ -92,7 +95,7 @@ export function projectAgents({ state, parentThreadId, recoveredNative, snapshot
       : card.status === 'needs_you' ? 'unknown'
       : card.status === 'idle' ? card.latestRunOutcome ?? detail?.status ?? 'unknown' : card.status
     const remotePeerLabel = remote ? peerLabelOf(card) : null
-    return { key: `thread:${card.id}`, origin: 'app_owned', parentThreadId, childThreadId: card.id, itemId: null, runId: activeRunId || null,
+    return { key: `thread:${threadKey(card.id, card.machine)}`, origin: 'app_owned', parentThreadId, childThreadId: card.id, viewThreadId: threadKey(card.id, card.machine), itemId: null, runId: activeRunId || null,
       driver: childDrivers.get(card.id) ?? (card.engine.providerInstanceId || null), subagentId: null,
       title: card.title, task: detail?.task ?? null, providerInstanceId: card.engine.providerInstanceId, model: card.engine.modelSelection.model,
       effort: null, lifecycle: lifecycle(status), needsYou: !archived && cardNeedsYouCount(card) > 0, createdAt: detail?.at ?? null,
@@ -100,8 +103,8 @@ export function projectAgents({ state, parentThreadId, recoveredNative, snapshot
       ...(remotePeerLabel ? { remotePeerLabel } : {}) }
   }
   const allCards = Object.values(state.cards)
-  const localEntries: AgentEntry[] = allCards.filter(card => card.parent?.threadId === parentThreadId).map(card => toAppEntry(card, false))
-  const remoteEntries: AgentEntry[] = allCards.filter(card => isRemoteDelegatedChildOf(card, parentThreadId)).map(card => toAppEntry(card, true))
+  const localEntries: AgentEntry[] = allCards.filter(card => card.parent?.threadId === parentId && (card.machine?.nodeId ?? null) === (parentRef?.nodeId ?? null)).map(card => toAppEntry(card, false))
+  const remoteEntries: AgentEntry[] = allCards.filter(card => isRemoteDelegatedChildOf(card, parentId) && (!parentRef || card.launchedBy?.environmentId === parentRef.nodeId)).map(card => toAppEntry(card, true))
   const entries: AgentEntry[] = [...localEntries, ...remoteEntries]
   const parentCounts = state.cards[parentThreadId]?.children
   const localAppCounts = extendedChildCounts(parentCounts) ? parentCounts : {
@@ -142,7 +145,7 @@ export function projectAgents({ state, parentThreadId, recoveredNative, snapshot
   if (valid && snapshotNative?.epoch === epoch) for (const record of snapshotNative.entries.values()) add(record)
   if (valid && recoveredNative.epoch === epoch) for (const record of recoveredNative.entries.values()) add(record)
   const fromItem = (item: TurnItem, seq: number): NativeAgentRecord | null => {
-    if (!isKnownTurnItem(item) || item.type !== 'subagent' || item.origin !== 'provider_native' || item.threadId !== parentThreadId) return null
+    if (!isKnownTurnItem(item) || item.type !== 'subagent' || item.origin !== 'provider_native' || item.threadId !== parentId) return null
     return { epoch: epoch!, nativeKey: keyOf(item.driver, item.subagentId), itemId: item.id, runId: item.runId, ordinal: item.ordinal, driver: item.driver, subagentId: item.subagentId,
       childThreadId: item.childThreadId, status: item.status, title: item.title, task: item.prompt, provider: item.providerInstanceId, model: null, summary: item.result ?? item.progress ?? null,
       firstSeq: seq, lastSeq: seq, firstAt: time(item.startedAt) ?? time(item.updatedAt) ?? 0, lastAt: time(item.updatedAt) ?? 0 }

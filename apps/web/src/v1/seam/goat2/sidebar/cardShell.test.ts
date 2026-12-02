@@ -5,6 +5,7 @@ import { foldsUnderLauncherRow } from "@goat/client-runtime/state/launch-fold";
 import { hasUnseenCompletion, resolveThreadListStatus } from "@goat/client-runtime/state/thread-list-priority";
 import { cardEnvironmentId, cardShell, type Goat2SidebarCard } from "./cardShell.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
+import { threadKey } from "../../../../host/threadIdentity.ts";
 import { resolveThreadWorkingStartedAt } from "@goat/client-runtime/state/models";
 
 const cards = () => Object.fromEntries(Object.values(demoWorld().threads).map((t) => [t.card.id, t.card as unknown as Goat2SidebarCard]));
@@ -257,6 +258,20 @@ describe("cardShell working duration (lane C activeRunStartedAt, goat2 cfd4cba)"
 });
 
 describe("cardShell machine environment mapping, cache invalidation, and cross-machine launchedBy resolution", () => {
+  it("resolves a remote parent and launcher within the correct machine when ids collide", () => {
+    const base = Object.values(cards()).find(c => c.kind === "user")!;
+    const machine = { nodeId: "peer-a", name: "Peer A" };
+    const local = { ...base, id: "same-parent", title: "Local", parent: { threadId: "local-root" } };
+    const parent = { ...base, id: "same-parent", title: "Remote", machine, parent: { threadId: "remote-root" } };
+    const root = { ...base, id: "remote-root", machine, parent: null };
+    const child = { ...base, id: "child", machine, parent: { threadId: parent.id } };
+    const launched = { ...base, id: "launched", machine: { nodeId: "peer-b", name: "Peer B" }, parent: null,
+      launchedBy: { kind: "launch", threadId: parent.id, environmentId: machine.nodeId, via: "thread_launch" } };
+    const all = { [local.id]: local, [threadKey(parent.id, machine)]: parent, [threadKey(root.id, machine)]: root };
+    expect(cardShell(child, all)!.lineage.rootThreadId).toBe("remote-root");
+    expect(cardShell(launched, all)!.source.launchedBy).toMatchObject({ environmentId: "peer-a", threadTitle: "Remote" });
+  });
+
   it("maps card.machine.nodeId to shell.environmentId and invalidates both byId and shellCache when machine changes", () => {
     const all = cards();
     const base = Object.values(all).find((c) => c.kind === "user")!;

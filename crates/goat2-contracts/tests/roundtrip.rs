@@ -1371,3 +1371,24 @@ fn subscribe_thread_window_and_thread_event_batch_follow_the_wire_contract() {
     assert!(decode("host_frame", batch.clone()).is_err());
     assert!(!validator("host_frame").is_valid(&batch));
 }
+
+#[test]
+fn remote_thread_reads_require_a_valid_machine_when_present() {
+    for mut frame in [
+        serde_json::json!({"type":"subscribe_thread","subId":"s","threadId":"t","after":null}),
+        serde_json::json!({"type":"read_page","reqId":"r","threadId":"t","before":10,"limit":5}),
+    ] {
+        assert_eq!(decode("client_frame", frame.clone()).unwrap(), frame);
+        frame["machine"] = serde_json::json!({"nodeId":"remote","name":"Remote"});
+        assert_eq!(decode("client_frame", frame.clone()).unwrap(), frame);
+        assert!(validator("client_frame").is_valid(&frame));
+        for invalid in [
+            Value::Null,
+            serde_json::json!({"nodeId":"remote","name":"Remote","extra":true}),
+        ] {
+            frame["machine"] = invalid;
+            assert!(decode("client_frame", frame.clone()).is_err());
+            assert!(!validator("client_frame").is_valid(&frame));
+        }
+    }
+}

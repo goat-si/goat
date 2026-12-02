@@ -6251,6 +6251,9 @@ impl WsHost for Host {
             .find(|(nid, _, _)| nid == pen_node_id)
             .map(|(_, dev, _)| dev)
     }
+    fn peer_dialer(&self) -> Option<Arc<dyn crate::mcp::remote_dispatch::PeerDialer>> {
+        self.inner.remote_dispatch.current_dialer()
+    }
     fn files_internal_dir(&self) -> Option<std::path::PathBuf> {
         Some(self.inner.opts.data_dir.clone())
     }
