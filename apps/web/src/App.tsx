@@ -21,7 +21,7 @@ import { resolveV1Navigation } from "./ui-state/v1Navigation.ts";
 import { useReadBaselines } from "./threads/useReadBaselines.ts";
 import { clock, duration, shortTime } from "./lib/format.ts";
 import { botChatRows } from "./bot-home/botChatRows.ts";
-import { V1ThreadRightPanel } from "@v1/surfaces";
+import { useThreadRightPanel, V1ThreadRightPanel } from "@v1/surfaces";
 import { Face } from "./bot-home/Face.tsx";
 import { BotOverviewTasks } from "./bot-home/BotOverviewTasks.tsx";
 import { NowStrip } from "./bot-home/NowStrip.tsx";
@@ -212,13 +212,14 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   const railMoreRef = useRef<HTMLDivElement>(null);
   const [newBot, setNewBot] = useState(scene === "2PU-1");
   const [botDiffThreadId, setBotDiffThreadId] = useState<string | null>(null);
+  const botDiffPanel = useThreadRightPanel(botDiffThreadId);
   const openPalette = useCallback(() => openCommandPalette(), []);
 
   const toggleDesktopSidebar = useCallback(() => setUi((s) => ({ sidebarOpen: !s.sidebarOpen })), [setUi]);
   const responsiveSidebar = useResponsiveSidebar(ui.sidebarOpen, toggleDesktopSidebar);
   const toggleSidebar = responsiveSidebar.toggle;
   const closeSidebarOverlay = responsiveSidebar.closeOverlay;
-  const toggleDesktopRightPanel = useCallback(() => setUi((s) => ({ panelOpen: !s.panelOpen })), [setUi]);
+  const toggleDesktopRightPanel = useCallback(() => { setBotDiffThreadId(null); setUi((s) => ({ panelOpen: !s.panelOpen })); }, [setUi]);
   const responsiveRightPanel = useResponsiveSidebar(ui.panelOpen, toggleDesktopRightPanel);
   const toggleBotRightPanel = responsiveRightPanel.toggle;
   const closeRightPanelOverlay = responsiveRightPanel.closeOverlay;
@@ -658,7 +659,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   const botRightPanelContent = bot && responsiveRightPanel.effectiveOpen
     ? (ui.panelThreadId
         ? <WorkerPanel threadId={ui.panelThreadId} onBack={() => setUi({ panelThreadId: null })} onOpen={() => { responsiveRightPanel.closeOverlay(); setUi((s) => ({ mode: "threads", threadId: s.panelThreadId, panelThreadId: null })); }} />
-        : bot.threadId && botDiffThreadId === bot.threadId
+        : bot.threadId && botDiffThreadId === bot.threadId && botDiffPanel.open
           ? <V1Boundary style={{ display: "flex", flexDirection: "column", height: "100%" }}><button type="button" onClick={() => setBotDiffThreadId(null)}>Back to overview</button><V1ThreadRightPanel threadId={bot.threadId} cwd={bot.card?.engine.cwd ?? null} container={null} /></V1Boundary>
           : <Overview bot={bot} scene={scene} onOpenTask={(id) => setUi({ panelThreadId: id })} onOpenMemory={() => setUi({ mode: "settings", settingsPath: SETTINGS_MEMORY_PATH, settingsSearch: {} })} onEdit={() => { responsiveRightPanel.closeOverlay(); setUi({ mode: "settings", settingsPath: SETTINGS_GOAT_BOT_PATH, settingsSearch: { botId: bot.botId } }); }} />)
     : null;

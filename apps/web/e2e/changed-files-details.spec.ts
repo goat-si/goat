@@ -5,12 +5,12 @@ import { join } from "node:path";
 
 const threadId = "t-copy";
 const runId = "changed-files-test";
-const screenshots = join(homedir(), ".cache/goat2/scratch/l5/changed-files");
+const screenshots = join(homedir(), ".cache/goat2/scratch/l5/changed-files-final");
 mkdirSync(screenshots, { recursive: true });
 type FixtureHost = { world: { threads: Record<string, unknown> }; threadSubs: Map<string, string>; append: (thread: unknown, event: unknown) => void; drop: () => void; reconnect: () => void };
 
-async function appendLargeFixture(page: Page, fixtureThreadId: string) {
-  await page.evaluate(async ({ fixtureThreadId, runId }) => {
+async function appendLargeFixture(page: Page, fixtureThreadId: string, hostOnly = false) {
+  await page.evaluate(async ({ fixtureThreadId, runId, hostOnly }) => {
     const modulePath = "/src/host/fakeHost.ts";
     const { item } = await import(/* @vite-ignore */ modulePath);
     type Frame = { type: string; reqId?: string; threadId?: string; scope?: string; paths?: string[] };
@@ -19,7 +19,7 @@ async function appendLargeFixture(page: Page, fixtureThreadId: string) {
     const originalSend = fake.send.bind(fake);
     fake.send = (frame) => {
       if (frame.type === "vcs_diff") {
-        fake.emit({ type: "vcs_diff", reqId: frame.reqId, threadId: frame.threadId, diff: { scope: frame.scope, state: "ready", runId, turn: 1, from: "1".repeat(40), to: "2".repeat(40), files: files.map((path) => ({ path, previousPath: null, changeType: "change", additions: 2, deletions: 1 })), totals: { count: 28, additions: 56, deletions: 28 }, turns: [{ turn: 1, runId, status: "ready", capturedAt: new Date().toISOString(), files: { count: 28, additions: 56, deletions: 28 } }] } });
+        fake.emit({ type: "vcs_diff", reqId: frame.reqId, threadId: frame.threadId, diff: { scope: frame.scope, state: "ready", runId, turn: 1, from: "1".repeat(40), to: "2".repeat(40), files: files.map((path) => ({ path, previousPath: null, changeType: "change", additions: 3, deletions: 2 })), totals: { count: 28, additions: 84, deletions: 56 }, turns: [{ turn: 1, runId, status: "ready", capturedAt: new Date().toISOString(), files: { count: 28, additions: 84, deletions: 56 } }] } });
       } else if (frame.type === "vcs_patch") {
         const patch = (frame.paths ?? []).map((path) => `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1,2 @@\n-old\n+new\n+extra\n`).join("");
         fake.emit({ type: "vcs_patch", reqId: frame.reqId, threadId: frame.threadId, patch: { patch, truncated: false } });
@@ -29,10 +29,10 @@ async function appendLargeFixture(page: Page, fixtureThreadId: string) {
     const at = new Date().toISOString();
     fake.append(thread, { type: "input.accepted", inputId: "cf-large-input", from: { kind: "user" }, mode: "followup", text: "Update the project", clientRequestId: "cf-large-input" });
     fake.append(thread, { type: "run.started", runId, inputIds: ["cf-large-input"], generation: 1, engineRef: null });
-    for (const [index, path] of files.entries()) fake.append(thread, { type: "item.completed", runId, engineLocator: null, item: item(fixtureThreadId, runId, `cf-large-${index}`, at, { type: "file_change", fileName: path, additions: 2, deletions: 1 }) });
+    if (!hostOnly) for (const [index, path] of files.entries()) fake.append(thread, { type: "item.completed", runId, engineLocator: null, item: item(fixtureThreadId, runId, `cf-large-${index}`, at, { type: "file_change", fileName: path, additions: 2, deletions: 1 }) });
     fake.append(thread, { type: "item.completed", runId, engineLocator: null, item: item(fixtureThreadId, runId, "cf-large-message", at, { type: "assistant_message", messageId: "cf-large-message", text: "The project is updated.", streaming: false }) });
     fake.append(thread, { type: "run.finished", runId, outcome: "completed" });
-  }, { fixtureThreadId, runId });
+  }, { fixtureThreadId, runId, hostOnly });
 }
 
 async function appendFixture(page: Page, fixtureThreadId = threadId) {
@@ -48,11 +48,24 @@ async function appendFixture(page: Page, fixtureThreadId = threadId) {
     append({ type: "child.started", childThreadId: "t-fix-empty", task: "Review the changes", byItemId: "cf-child" });
     append({ type: "item.completed", runId, engineLocator: null, item: item(threadId, runId, "cf-edit", at, { type: "file_change", fileName: "README.md", additions: 1, deletions: 0 }) });
     append({ type: "item.completed", runId, engineLocator: null, item: item(threadId, runId, "cf-edit-2", at, { type: "file_change", fileName: "src/example.ts", additions: 2, deletions: 1 }) });
-    append({ type: "item.completed", runId, engineLocator: null, item: item(threadId, runId, "cf-message", at, { type: "assistant_message", messageId: "cf-message", text: "Delegating the review.", streaming: false }) });
+    append({ type: "item.completed", runId, engineLocator: null, item: item(threadId, runId, "cf-message", at, { type: "assistant_message", messageId: "cf-message", text: "Delegating the review.", streaming: false, phase: "commentary" }) });
   }, { threadId: fixtureThreadId, runId });
 }
 
-test("changed files appear only in a finished turn's opened details", async ({ page }) => {
+async function finishFixture(page: Page, id = threadId) {
+  await page.evaluate(async ({ id, runId }) => {
+    const modulePath = "/src/host/fakeHost.ts";
+    const { item } = await import(/* @vite-ignore */ modulePath);
+    const fake = (window as unknown as { __goat2Fake: FixtureHost }).__goat2Fake;
+    const thread = fake.world.threads[id];
+    const at = new Date().toISOString();
+    fake.append(thread, { type: "item.completed", runId, engineLocator: null, item: item(id, runId, "cf-tool", at, { type: "dynamic_tool", toolName: "review", input: null, toolSummary: "Review changes" }) });
+    fake.append(thread, { type: "item.completed", runId, engineLocator: null, item: item(id, runId, "cf-final", at, { type: "assistant_message", messageId: "cf-final", text: "All changes are complete.", streaming: false, phase: "final_answer" }) });
+    fake.append(thread, { type: "run.finished", runId, outcome: "completed" });
+  }, { id, runId });
+}
+
+test("changed files appear exactly once under the final answer after the run finishes", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/?fake=1NEM-1");
   await page.getByTestId("sidebar-settled-shelf-toggle").click();
@@ -63,33 +76,28 @@ test("changed files appear only in a finished turn's opened details", async ({ p
   await expect(timeline).toContainText("Delegating the review.");
   await page.screenshot({ path: `${screenshots}/${process.env.CF_BEFORE ? "before" : "running"}.png` });
   await expect(page.locator(`[data-changed-files-card="${runId}"]`)).toHaveCount(0);
-  await page.evaluate(({ threadId, runId }) => {
-    const fake = (window as unknown as { __goat2Fake: FixtureHost }).__goat2Fake;
-    fake.append(fake.world.threads[threadId], { type: "run.finished", runId, outcome: "completed" });
-  }, { threadId, runId });
-  await expect(page.locator(`[data-changed-files-card="${runId}"]`)).toHaveCount(0);
-  const fold = timeline.locator(`[data-timeline-row-kind="turn-fold"]`).filter({ hasText: "Worked" }).last();
-  await fold.getByRole("button", { name: /^Worked/ }).click();
+  await finishFixture(page);
   const card = page.locator(`[data-changed-files-card="${runId}"]`);
   await expect(card).toBeVisible();
-  await expect(card.locator("[data-changed-file-row]")).toHaveCount(0);
-  await card.getByRole("button", { name: /2 changed files/ }).click();
+  await expect(card).toHaveCount(1);
+  await expect(timeline.locator('[data-message-id="cf-final"]')).toContainText("All changes are complete.");
+  await expect(timeline.locator('[data-message-id="cf-final"]')).toContainText("2 changed files");
+  expect(await timeline.locator('[data-message-id="cf-final"]').evaluate((row) => {
+    const answer = row.querySelector("[data-thread-find-text]");
+    const card = row.querySelector("[data-changed-files-card]");
+    const copy = row.querySelector('[aria-label="Copy message"]');
+    return Boolean(answer && card && copy && (answer.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING) && (card.compareDocumentPosition(copy) & Node.DOCUMENT_POSITION_FOLLOWING));
+  })).toBe(true);
   await expect(card.locator('[data-changed-file-row="README.md"]')).toBeVisible();
   await card.getByRole("button", { name: /src/ }).click();
   await expect(card.locator('[data-changed-file-row="src/example.ts"]')).toBeVisible();
   await page.screenshot({ path: `${screenshots}/after.png` });
   await card.getByRole("button", { name: "Open diff" }).click();
   await expect(page.locator("[data-diff-panel-not-git]")).toBeVisible();
-  await fold.getByRole("button", { name: /^Worked/ }).click();
-  await expect(card).toHaveCount(0);
   await page.evaluate(() => { const fake = (window as unknown as { __goat2Fake: FixtureHost }).__goat2Fake; fake.drop(); fake.reconnect(); });
-  await expect(timeline).toContainText("Delegating the review.");
-  await expect(card).toHaveCount(0);
-  await fold.getByRole("button", { name: /^Worked/ }).click();
+  await expect(timeline).toContainText("All changes are complete.");
   await expect(card).toBeVisible();
-  await expect(card.locator("[data-changed-file-row]")).toHaveCount(0);
-  await card.getByRole("button", { name: /2 changed files/ }).click();
-  await expect(card.locator('[data-changed-file-row="README.md"]')).toBeVisible();
+  await expect(card).toHaveCount(1);
 });
 
 test("bot chat exposes the finished turn's files and opens Diff", async ({ page }) => {
@@ -100,20 +108,17 @@ test("bot chat exposes the finished turn's files and opens Diff", async ({ page 
   await appendFixture(page, "t-reviewer");
   await expect(timeline).toContainText("Delegating the review.");
   await expect(page.locator(`[data-changed-files-card="${runId}"]`)).toHaveCount(0);
-  await page.evaluate((runId) => {
-    const fake = (window as unknown as { __goat2Fake: FixtureHost }).__goat2Fake;
-    fake.append(fake.world.threads["t-reviewer"], { type: "run.finished", runId, outcome: "completed" });
-  }, runId);
-  await expect(page.locator(`[data-changed-files-card="${runId}"]`)).toHaveCount(0);
-  await timeline.locator('[data-timeline-row-kind="turn-fold"]').filter({ hasText: "Worked" }).last().getByRole("button").click();
+  await finishFixture(page, "t-reviewer");
   const card = page.locator(`[data-changed-files-card="${runId}"]`);
   await expect(card).toBeVisible();
-  await card.getByRole("button", { name: /2 changed files/ }).click();
   await card.locator('[data-changed-file-row="README.md"]').click();
   await expect(page.locator("[data-diff-panel-not-git]")).toBeVisible();
+  await page.getByRole("tab", { name: "Diff" }).hover();
+  await page.getByRole("button", { name: "Close Diff" }).click();
+  await expect(page.getByRole("button", { name: "Back to overview" })).toHaveCount(0);
 });
 
-test("opening a thread replays a finished turn with its files behind details", async ({ page }) => {
+test("opening a thread replays a finished turn with its files under the final answer", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/?fake=1NEM-1");
   await expect.poll(() => page.evaluate((id) => {
@@ -121,20 +126,15 @@ test("opening a thread replays a finished turn with its files behind details", a
     return fake !== undefined && ![...fake.threadSubs.values()].includes(id);
   }, threadId)).toBe(true);
   await appendFixture(page);
-  await page.evaluate(({ threadId, runId }) => {
-    const fake = (window as unknown as { __goat2Fake: FixtureHost }).__goat2Fake;
-    fake.append(fake.world.threads[threadId], { type: "run.finished", runId, outcome: "completed" });
-  }, { threadId, runId });
+  await finishFixture(page);
   await page.getByTestId("sidebar-settled-shelf-toggle").click();
   await page.locator(`[data-sidebar-row="goat2-local:${threadId}"][data-testid=sidebar-row-card]`).click();
   const timeline = page.locator(`[data-timeline="${threadId}"]`);
-  await expect(timeline).toContainText("Delegating the review.");
+  await expect(timeline).toContainText("All changes are complete.");
   const card = page.locator(`[data-changed-files-card="${runId}"]`);
-  await expect(card).toHaveCount(0);
-  await timeline.locator('[data-timeline-row-kind="turn-fold"]').filter({ hasText: "Worked" }).last().getByRole("button").click();
   await expect(card).toBeVisible();
-  await expect(card.locator("[data-changed-file-row]")).toHaveCount(0);
-  await card.getByRole("button", { name: /2 changed files/ }).click();
+  await expect(card).toHaveCount(1);
+  await expect(timeline.locator('[data-message-id="cf-final"]')).toContainText("2 changed files");
   await expect(card.locator('[data-changed-file-row="README.md"]')).toBeVisible();
 });
 
@@ -152,19 +152,16 @@ for (const surface of ["thread", "bot"] as const) {
     await appendLargeFixture(page, id);
     await expect(timeline).toContainText("The project is updated.");
     const card = page.locator(`[data-changed-files-card="${runId}"]`);
-    await expect(card).toHaveCount(0);
-    await timeline.locator('[data-timeline-row-kind="turn-fold"]').filter({ hasText: "Worked" }).last().getByRole("button").click();
     await expect(card).toContainText("28 changed files");
-    await expect(card).toContainText("+56");
-    await expect(card).toContainText("-28");
-    await expect(card.locator(".text-diff-addition-foreground").first()).toHaveText("+56");
-    await expect(card.locator(".text-diff-deletion-foreground").first()).toHaveText("-28");
-    expect((await card.boundingBox())!.height).toBeLessThanOrEqual(48);
+    await expect(card).toContainText("+84");
+    await expect(card).toContainText("-56");
+    await expect(card.locator(".text-diff-addition-foreground").first()).toHaveText("+84");
+    await expect(card.locator(".text-diff-deletion-foreground").first()).toHaveText("-56");
+    expect((await card.boundingBox())!.height).toBeLessThanOrEqual(160);
     await page.screenshot({ path: `${screenshots}/${surface}-28-collapsed.png` });
-    await card.getByRole("button", { name: /28 changed files/ }).click();
     await expect(card.getByText("packages/shared/deep")).toBeVisible();
-    await expect(card.getByRole("button", { name: /packages\/shared\/deep/ })).toContainText("+52");
-    await expect(card.getByRole("button", { name: /packages\/shared\/deep/ })).toContainText("-26");
+    await expect(card.getByRole("button", { name: /packages\/shared\/deep/ })).toContainText("+78");
+    await expect(card.getByRole("button", { name: /packages\/shared\/deep/ })).toContainText("-52");
     await expect(card.locator('[data-changed-file-row="README.md"]')).toBeVisible();
     await card.getByRole("button", { name: "Expand all folders" }).click();
     await expect(card.locator('[data-changed-file-row="packages/shared/deep/components/file-1.tsx"]')).toBeVisible();
@@ -177,3 +174,12 @@ for (const surface of ["thread", "bot"] as const) {
     await page.screenshot({ path: `${screenshots}/${surface}-28-diff.png` });
   });
 }
+
+test("a bot answer shows files discovered only by the host checkpoint", async ({ page }) => {
+  await page.goto("/?fake=2R-1");
+  const timeline = page.locator('[data-bot-timeline="t-reviewer"]');
+  await expect(timeline).toBeVisible();
+  await appendLargeFixture(page, "t-reviewer", true);
+  await expect(page.locator(`[data-changed-files-card="${runId}"]`)).toContainText("28 changed files");
+  await expect(page.locator(`[data-changed-files-card="${runId}"]`)).toContainText("+84");
+});

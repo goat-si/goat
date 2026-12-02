@@ -965,7 +965,12 @@ describe("Checkpoint Rollback UI, Undo safety & FakeHost", () => {
     world.threads[card.id] = { card, lines };
     const fake = new FakeHost(world, { connect: "open" });
     const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: null });
-    vi.spyOn(client, "vcsDiff").mockRejectedValueOnce(new Error("git checkpoint index unreadable"));
+    // Only the thread-level checkpoint load fails; the per-run changed-files read (scope turn + runId) mounts
+    // deeper and may run first, so it must not consume the rejection meant for the thread load.
+    const realVcsDiff = client.vcsDiff.bind(client);
+    vi.spyOn(client, "vcsDiff").mockImplementation((input) =>
+      input.runId === undefined ? Promise.reject(new Error("git checkpoint index unreadable")) : realVcsDiff(input),
+    );
 
     await act(async () => {
       root.render(

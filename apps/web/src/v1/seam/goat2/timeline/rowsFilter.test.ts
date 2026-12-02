@@ -10,6 +10,7 @@ import type { LogLine } from "../../../../host/wire.ts";
 import { projectGoat2Thread } from "./projectThread.ts";
 import { deriveTimelineEntriesFromVisibleTurnItems } from "../../../session-logic.ts";
 import { deriveMessagesTimelineRows, type MessagesTimelineRow } from "../../../components/chat/MessagesTimeline.logic.ts";
+import { deriveTurnDiffSummaries, toTimelineTurnDiffSummaries } from "./turnDiffSummaries.ts";
 
 // SHA-256 of v1 apps/web/src/components/chat/MessagesTimeline.tsx at the pin 916b5ccc1b2 (lane F's verbatim lift).
 const V1_SHA256 = "ce0023ca35ce1f7a93010e895cf8acd673fb44c308d5b5857f545f18d14b2dc6";
@@ -24,12 +25,32 @@ function withoutAdaptation(source: string): string {
   s = cut(s, "  footer?: ReactNode;\n  /**\n   * GOAT 2 adaptation (P3-R for P3-A, recorded in scripts/v1-lift.d/timeline_render.txt): hides rows another GOAT 2\n   * surface already shows, after deriveMessagesTimelineRows and before row stabilization. Keep it a stable reference.\n   */\n  rowsFilter?: (rows: MessagesTimelineRow[]) => MessagesTimelineRow[];\n", "  footer?: ReactNode;\n");
   s = cut(s, "  footer = null,\n  rowsFilter,\n", "  footer = null,\n");
   s = cut(s, "  const filteredRows = useMemo(() => (rowsFilter ? rowsFilter(rawRows) : rawRows), [rawRows, rowsFilter]);\n  const rows = useStableRows(filteredRows, listIdentityKey);\n", "  const rows = useStableRows(rawRows, listIdentityKey);\n");
-  s = cut(s, "  AssistantChangedFilesSection,\n", "");
-  s = cut(s, '      {row.expanded && ctx.onOpenTurnDiff ? (\n        <AssistantChangedFilesSection turnSummary={row.turnDiffSummary} routeThreadKey={ctx.routeThreadKey} resolvedTheme={ctx.resolvedTheme} onOpenTurnDiff={ctx.onOpenTurnDiff} />\n      ) : null}\n', "");
   return s;
 }
 
 describe("rowsFilter on v1 MessagesTimeline (recorded adaptation)", () => {
+  it("attaches changed files only to the final assistant message after the run finishes", () => {
+    const t = "2026-11-30T00:00:00.000Z";
+    const done = (seq: number, id: string, body: Record<string, unknown> & { type: string }): LogLine =>
+      line(seq, t, { type: "item.completed", runId: "r", engineLocator: null, item: item("t", "r", id, t, body as never) });
+    const lines: LogLine[] = [
+      line(1, t, { type: "run.started", runId: "r", inputIds: [], generation: 1, engineRef: null }),
+      done(2, "comment", { type: "assistant_message", messageId: "comment", text: "Working", streaming: false, phase: "commentary" }),
+      done(3, "edit", { type: "file_change", fileName: "README.md", additions: 2, deletions: 1 }),
+      done(4, "final", { type: "assistant_message", messageId: "final", text: "Finished", streaming: false, phase: "final_answer" }),
+    ];
+    const rowsFor = (events: LogLine[]) => {
+      const p = projectGoat2Thread({ threadId: "t", lines: events, streaming: {} });
+      const entries = deriveTimelineEntriesFromVisibleTurnItems({ visibleTurnItems: p.visibleTurnItems, optimisticMessages: [] });
+      return deriveMessagesTimelineRows({ timelineEntries: entries, isWorking: p.activeRunId !== null, runningRunId: p.activeRunId as never, turnDiffSummaries: toTimelineTurnDiffSummaries(deriveTurnDiffSummaries(p.visibleTurnItems, p.runs)), supportsConversationRollback: false, expandedRunIds: new Set() });
+    };
+    expect(rowsFor(lines).filter((row) => row.kind === "message" && row.assistantTurnDiffSummary)).toHaveLength(0);
+    expect(rowsFor(lines).filter((row) => row.kind === "turn-fold")).toHaveLength(0);
+    expect(rowsFor([...lines.slice(0, 3), line(5, t, { type: "run.finished", runId: "r", outcome: "completed" })]).filter((row) => row.kind === "message" && row.assistantTurnDiffSummary)).toHaveLength(0);
+    expect(rowsFor([lines[0]!, done(2, "partial", { type: "assistant_message", messageId: "partial", text: "Working", streaming: false, phase: "partial_answer" }), lines[2]!, line(5, t, { type: "run.finished", runId: "r", outcome: "completed" })]).filter((row) => row.kind === "message" && row.assistantTurnDiffSummary)).toHaveLength(0);
+    const rows = rowsFor([...lines, line(5, t, { type: "run.finished", runId: "r", outcome: "completed" })]);
+    expect(rows.filter((row) => row.kind === "message" && row.assistantTurnDiffSummary).map((row) => row.kind === "message" ? row.message.id : null)).toEqual(["final"]);
+  });
   it("contains only the documented adaptations to the lifted file", () => {
     const stripped = withoutAdaptation(readFileSync(LIFTED, "utf8"));
     expect(createHash("sha256").update(stripped).digest("hex")).toBe(V1_SHA256);

@@ -226,6 +226,7 @@ export function projectGoat2Lines(
     latestPreparation = null;
   };
   const runs = new Map<string, { runId: string; startedAt: string; finishedAt: string | null; outcome: string | null }>();
+  const inferredRunIds = new Set<string>();
   let activeRunId: string | null = null;
   let activeRunStartedAt: string | null = null;
   let replayCheckpointAt: string | null = null;
@@ -376,6 +377,7 @@ export function projectGoat2Lines(
         for (const runId of itemRunsBeforeCheckpoint) {
           if (runId !== line.fold.activeRunId && !runs.has(runId)) {
             runs.set(runId, { runId, startedAt: line.at, finishedAt: line.at, outcome: null });
+            inferredRunIds.add(runId);
           }
         }
         // Replay starts at the latest checkpoint (host ws subscribe; one is written after every run.finished), so
@@ -419,6 +421,7 @@ export function projectGoat2Lines(
         break;
       case "run.started":
         replacePreparation();
+        inferredRunIds.delete(line.runId);
         activeRunId = line.runId;
         activeRunStartedAt = line.at;
         runs.set(line.runId, { runId: line.runId, startedAt: line.at, finishedAt: null, outcome: null });
@@ -429,6 +432,7 @@ export function projectGoat2Lines(
         if (line.outcome === "accepted") showInput(line.inputId, line.runId, line.as === "steer" ? "steer" : "turn_start");
         break;
       case "run.finished": {
+        inferredRunIds.delete(line.runId);
         // A run that did not complete gets v1's own end marker in that run, with the host's reason: v1 records an
         // interrupted turn as a run_interrupt_result item (drawn "Run interrupted" + message) and a failed one as an
         // error item, unless the engine already reported its error.
@@ -457,6 +461,7 @@ export function projectGoat2Lines(
         // without either lifecycle event in the replay window; that run was already settled.
         if (replayCheckpointAt !== null && line.runId && line.runId !== activeRunId && !runs.has(line.runId)) {
           runs.set(line.runId, { runId: line.runId, startedAt: replayCheckpointAt, finishedAt: replayCheckpointAt, outcome: null });
+          inferredRunIds.add(line.runId);
         }
         // No row of its own (G35, owner 2026-12-01): an item type this build does not know is skipped, as v1's decoder
         // skips unknown members (ForwardCompatibleUnionArray, orchestrationV2.ts:1698 @916b5ccc1b2); a screen cell has
@@ -552,7 +557,10 @@ export function projectGoat2Lines(
   // Only the latest preparation failure, when the host says it can be retried (v1 workspacePreparationRetryRunIds,
   // turnItemPresentation.ts:20-44, keyed by the failure's run).
   const retryablePreparationRunIds = new Set(latestPreparation?.canRetry && latestPreparation.runId ? [latestPreparation.runId] : []);
-  return { visibleTurnItems, runs: [...runs.values()], activeRunId, activeRunStartedAt, undecodable, retryablePreparationRunIds, computerUseHistoryByAttachmentId, nextOrdinal: ordinal, itemOwners: owners };
+  // Late items can discover an older run after the active run. Keep inferred runs before runs
+  // with lifecycle events so consumers do not mistake the late item for the latest run.
+  const orderedRuns = [...runs.values()].sort((a, b) => Number(inferredRunIds.has(b.runId)) - Number(inferredRunIds.has(a.runId)));
+  return { visibleTurnItems, runs: orderedRuns, activeRunId, activeRunStartedAt, undecodable, retryablePreparationRunIds, computerUseHistoryByAttachmentId, nextOrdinal: ordinal, itemOwners: owners };
 }
 
 /** Streamed text for unfinished items, after the lines' items (decoded per delta; only these few items are new). */

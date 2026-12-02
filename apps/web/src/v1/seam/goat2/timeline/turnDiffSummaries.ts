@@ -1,6 +1,6 @@
 // GOAT 2 seam (Wave 2C + Wave B-2): derives v1 TurnDiffSummary records from GOAT 2's projected turn items,
 // runs, and host TurnCheckpoint metadata so:
-// 1. MessagesTimeline's ChangedFilesCard appears in the opened details of turns that edited files, and clicking any file
+// 1. MessagesTimeline's ChangedFilesCard appears under the final answer of turns that edited files, and clicking any file
 //    opens the right-panel Diff surface scrolled to that turn and file.
 // 2. deriveRevertTurnCountByUserMessageId maps every user message to its exact prior checkpoint turn (0 for turn 1,
 //    k for turn k+1), including completed turns that made no file edits (AssistantChangedFilesSection hides empty cards).
@@ -41,8 +41,8 @@ function statusForHostTurn(hostTurn: TurnCheckpoint | undefined): TurnDiffSummar
 /**
  * Adapts `Goat2TurnDiffSummary` entries for v1's `MessagesTimeline`:
  * - Resolved checkpoints keep their authoritative host `checkpointTurnCount` and `status`.
- * - Unresolved summaries (`checkpointTurnCount === undefined`) are kept ONLY when they carry
- *   changed files for a turn card, marked `status: "stale"` and `checkpointTurnCount: -1`
+ * - Unresolved summaries (`checkpointTurnCount === undefined`) are kept when they have a final
+ *   answer or changed files, marked `status: "stale"` and `checkpointTurnCount: -1`
  *   so v1's `deriveRevertTurnCountByUserMessageId` ignores them completely.
  */
 export function toTimelineTurnDiffSummaries(
@@ -55,7 +55,7 @@ export function toTimelineTurnDiffSummaries(
         ...summary,
         checkpointTurnCount: summary.checkpointTurnCount,
       });
-    } else if (summary.files.length > 0) {
+    } else if (summary.files.length > 0 || summary.assistantMessageId !== null) {
       adapted.push({
         ...summary,
         checkpointTurnCount: -1,
@@ -96,7 +96,7 @@ export function deriveTurnDiffSummaries(
     const runId = item.runId;
     if (!runId) continue;
 
-    if (item.type === "assistant_message" && !item.streaming) {
+    if (item.type === "assistant_message" && !item.streaming && (item.phase == null || item.phase === "final_answer")) {
       assistantIdByRun.set(runId, MessageId.make(item.messageId || item.id));
       continue;
     }

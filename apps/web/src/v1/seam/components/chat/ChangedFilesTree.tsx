@@ -1,3 +1,4 @@
+export { useTurnDiffFromHost } from "../../goat2/timeline/turnDiffFromHost.ts";
 import { type RunId } from "@goat/contracts";
 import { type MouseEvent, type ReactNode, memo, useLayoutEffect, useRef, useState } from "react";
 import { type TurnDiffFileChange, type TurnDiffTotals } from "../../../types";
@@ -50,7 +51,6 @@ export const ChangedFilesCard = memo(function ChangedFilesCard(props: {
     onOpenTurnDiff,
     onFileContextMenu,
   } = props;
-  const [expanded, setExpanded] = useState(false);
   const previewFiles = files.slice(0, 200);
   const hiddenFileCount = Math.max(0, totals.count - previewFiles.length);
   const hasDirectories = files.some((file) => /[/\\]/.test(file.path));
@@ -65,8 +65,7 @@ export const ChangedFilesCard = memo(function ChangedFilesCard(props: {
         data-changed-files-header=""
         className="sticky top-2 z-10 flex items-center justify-between gap-2 rounded-t-lg bg-secondary px-3 py-2 dark:bg-background dark:bg-linear-to-b dark:from-input/20 dark:to-input/20"
       >
-        <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)} className="flex min-w-0 items-center gap-x-3 text-left text-xs font-medium text-foreground">
-          <ChevronRightIcon className={cn("size-3 shrink-0", expanded && "rotate-90")} aria-hidden="true" />
+        <div className="flex min-w-0 items-center gap-x-3 text-left text-xs font-medium text-foreground">
           <span>
             {totals.count.toLocaleString()} changed file{totals.count === 1 ? "" : "s"}
           </span>
@@ -78,9 +77,9 @@ export const ChangedFilesCard = memo(function ChangedFilesCard(props: {
               className="text-xs leading-4"
             />
           )}
-        </button>
+        </div>
         <div className="flex shrink-0 items-center gap-1">
-          {expanded && hasDirectories && (
+          {hasDirectories && (
             <Tooltip>
               <TooltipTrigger
                 render={
@@ -127,7 +126,7 @@ export const ChangedFilesCard = memo(function ChangedFilesCard(props: {
           </Tooltip>
         </div>
       </div>
-      {expanded ? <div className="max-h-72 overflow-y-auto"><ChangedFilesTree
+      <div className="max-h-72 overflow-y-auto"><ChangedFilesTree
         key={`${runId}:${allDirectoriesExpanded}`}
         runId={runId}
         files={previewFiles}
@@ -135,8 +134,8 @@ export const ChangedFilesCard = memo(function ChangedFilesCard(props: {
         resolvedTheme={resolvedTheme}
         onOpenTurnDiff={onOpenTurnDiff}
         onFileContextMenu={onFileContextMenu}
-      /></div> : null}
-      {expanded && hiddenFileCount > 0 && (
+      /></div>
+      {hiddenFileCount > 0 && (
         <div className="px-3 pb-2">
           <Button
             type="button"

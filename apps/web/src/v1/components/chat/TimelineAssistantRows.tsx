@@ -20,7 +20,7 @@ import { Spinner } from "../ui/spinner";
 import { ProposedPlanCard } from "./ProposedPlanCard";
 import { HtmlRenderFrame } from "./HtmlRenderFrame";
 import { McpAppFrame } from "./McpAppFrame";
-import { ChangedFilesCard } from "./ChangedFilesTree";
+import { ChangedFilesCard, useTurnDiffFromHost } from "./ChangedFilesTree";
 import { useFileContextMenuHandler } from "../../fileContextMenu";
 import {
   useAssistantMessageText,
@@ -112,6 +112,9 @@ function AssistantMessageTimelineRow({ row }: { row: Extract<TimelineRow, { kind
             />
           </AssistantCitationSource>
         </div>
+        {ctx.onOpenTurnDiff ? (
+          <AssistantChangedFilesSection turnSummary={row.assistantTurnDiffSummary} routeThreadKey={ctx.routeThreadKey} resolvedTheme={ctx.resolvedTheme} onOpenTurnDiff={ctx.onOpenTurnDiff} />
+        ) : null}
         {!row.showAssistantMeta && assistantReplyStatusBadge(row.projectedItem, false) ? (
           <div className="mt-1.5 flex">
             <AssistantStatusBadge status="interrupted" />
@@ -458,13 +461,9 @@ export const AssistantChangedFilesSection = memo(function AssistantChangedFilesS
   onOpenTurnDiff: (runId: RunId, filePath?: string) => void;
 }) {
   if (!turnSummary) return null;
-  const checkpointFiles = turnSummary.files;
-  if (checkpointFiles.length === 0) return null;
-
   return (
     <AssistantChangedFilesSectionInner
       turnSummary={turnSummary}
-      checkpointFiles={checkpointFiles}
       routeThreadKey={routeThreadKey}
       resolvedTheme={resolvedTheme}
       onOpenTurnDiff={onOpenTurnDiff}
@@ -474,19 +473,18 @@ export const AssistantChangedFilesSection = memo(function AssistantChangedFilesS
 
 function AssistantChangedFilesSectionInner({
   turnSummary,
-  checkpointFiles,
   routeThreadKey,
   resolvedTheme,
   onOpenTurnDiff,
 }: {
   turnSummary: TurnDiffSummary;
-  checkpointFiles: TurnDiffSummary["files"];
   routeThreadKey: string;
   resolvedTheme: "light" | "dark";
   displayThreadKey?: string;
   onOpenTurnDiff: (runId: RunId, filePath?: string) => void;
 }) {
   const ctx = use(TimelineRowCtx);
+  const displaySummary = useTurnDiffFromHost(turnSummary, ctx.threadRef?.threadId);
   const persistedExpanded = useUiStateStore(
     (store) => store.threadChangedFilesExpandedById[routeThreadKey]?.[turnSummary.runId],
   );
@@ -501,11 +499,13 @@ function AssistantChangedFilesSectionInner({
   );
   const onFileContextMenu = useFileContextMenuHandler(ctx.activeThreadEnvironmentId);
 
+  if (displaySummary.files.length === 0) return null;
+
   return (
     <ChangedFilesCard
       runId={turnSummary.runId}
-      files={checkpointFiles}
-      totals={turnSummary.filesTotal ?? { count: checkpointFiles.length }}
+      files={displaySummary.files}
+      totals={displaySummary.filesTotal ?? { count: displaySummary.files.length }}
       allDirectoriesExpanded={allDirectoriesExpanded}
       resolvedTheme={resolvedTheme}
       onToggleAllDirectories={() =>
