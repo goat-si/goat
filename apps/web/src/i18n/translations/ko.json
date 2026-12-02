@@ -726,7 +726,11 @@
   "timeline.status.cancelled": "취소됨",
   "timeline.status.expired": "만료됨",
   "timeline.status.withdrawn": "철회됨",
+  "timeline.status.closed": "닫힘",
   "mcpApp.confirmCallTool": "{server}에서 {tool} 도구를 실행하도록 허용할까요?",
   "mcpApp.confirmSendMessage": "{server}에서 이 메시지를 보낼까요?",
-  "mcpApp.confirmDownload": "{server}에서 {files} 다운로드를 허용할까요?"
+  "mcpApp.stoppedNavigated": "앱이 페이지를 벗어나 중지되었어요.",
+  "mcpApp.closed": "앱이 닫혔어요.",
+  "mcpApp.action.reopen": "앱 다시 열기",
+  "mcpApp.action.showApp": "앱 보기"
 }

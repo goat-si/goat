@@ -237,7 +237,7 @@ export function projectGoat2Lines(
       if (!resolved) {
         return webT("timeline.secretRequested", { label, status: webT("timeline.status.waiting") });
       }
-      let status = resolved.outcome;
+      let status = webT("timeline.status.closed");
       if (resolved.outcome === "saved" || resolved.outcome === "accept") status = webT("timeline.status.saved");
       else if (resolved.outcome === "decline") status = webT("timeline.status.declined");
       else if (resolved.outcome === "cancel") status = webT("timeline.status.cancelled");
@@ -250,7 +250,7 @@ export function projectGoat2Lines(
       if (!resolved) {
         return webT("timeline.handoffRequested", { title, status: webT("timeline.status.waiting") });
       }
-      let status = resolved.outcome;
+      let status = webT("timeline.status.closed");
       if (resolved.outcome === "accept" || resolved.outcome === "answered" || resolved.outcome === "completed") {
         status = webT("timeline.status.completed");
       } else if (resolved.outcome === "decline") status = webT("timeline.status.declined");

@@ -726,7 +726,11 @@
   "timeline.status.cancelled": "cancelled",
   "timeline.status.expired": "expired",
   "timeline.status.withdrawn": "withdrawn",
+  "timeline.status.closed": "closed",
   "mcpApp.confirmCallTool": "Allow {server} to run {tool}?",
   "mcpApp.confirmSendMessage": "Send this message from {server}?",
-  "mcpApp.confirmDownload": "Allow {server} to download {files}?"
+  "mcpApp.stoppedNavigated": "This app left its page and was stopped.",
+  "mcpApp.closed": "App was closed.",
+  "mcpApp.action.reopen": "Reopen app",
+  "mcpApp.action.showApp": "Show app"
 }

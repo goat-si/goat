@@ -422,29 +422,35 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
     if (!threadId || !hostClient) {
       throw new Error(failureMessage);
     }
-    if (inFlight.current.has(userInput.requestId)) return;
-    inFlight.current.add(userInput.requestId);
-    setResponding((r) => [...r, userInput.requestId]);
+    const targetRequestId = userInput.requestId;
+    if (inFlight.current.has(targetRequestId)) return;
+    inFlight.current.add(targetRequestId);
+    setResponding((r) => [...r, targetRequestId]);
     setError(null);
-    const result =
-      typeof hostClient.answerSecretRequest === "function"
-        ? await hostClient.answerSecretRequest({
-            threadId,
-            requestId: userInput.requestId,
-            answer,
-          })
-        : await hostClient.command({
-            type: "answer_secret_request",
-            threadId,
-            requestId: userInput.requestId,
-            answer,
-          });
-    if (!result.ok) {
-      inFlight.current.delete(userInput.requestId);
-      setResponding((r) => r.filter((id) => id !== userInput.requestId));
-      const message = result.error?.message || failureMessage;
-      setError(message);
-      throw new Error(message);
+    let accepted = false;
+    try {
+      const result =
+        typeof hostClient.answerSecretRequest === "function"
+          ? await hostClient.answerSecretRequest({
+              threadId,
+              requestId: targetRequestId,
+              answer,
+            })
+          : await hostClient.command({
+              type: "answer_secret_request",
+              threadId,
+              requestId: targetRequestId,
+              answer,
+            });
+      if (!result.ok) {
+        throw new Error(result.error?.message || failureMessage);
+      }
+      accepted = true;
+    } finally {
+      if (!accepted) {
+        inFlight.current.delete(targetRequestId);
+        setResponding((r) => r.filter((id) => id !== targetRequestId));
+      }
     }
   };
 

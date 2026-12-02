@@ -360,11 +360,18 @@ describe("McpAppFrame", () => {
         error: { code: -32000, message: "This app cannot call that tool." },
       });
 
-      // 6. Invalid params (-32602), unknown method (-32601), size-changed
+      // 6. Invalid params (-32602), unknown/unsupported methods (-32601 including ui/download-file), size-changed
       await sendFromFrame({ jsonrpc: "2.0", id: 7, method: "resources/read", params: {} });
       expect(replies.at(-1)?.message).toMatchObject({ jsonrpc: "2.0", id: 7, error: { code: -32602 } });
       await sendFromFrame({ jsonrpc: "2.0", id: 8, method: "unknown/method" });
       expect(replies.at(-1)?.message).toMatchObject({ jsonrpc: "2.0", id: 8, error: { code: -32601 } });
+      await sendFromFrame({
+        jsonrpc: "2.0",
+        id: 81,
+        method: "ui/download-file",
+        params: { contents: [{ name: "report.txt" }] },
+      });
+      expect(replies.at(-1)?.message).toMatchObject({ jsonrpc: "2.0", id: 81, error: { code: -32601 } });
       await sendFromFrame({ jsonrpc: "2.0", method: "ui/notifications/size-changed", params: { height: 520 } });
       expect((iframe.parentElement as HTMLElement).style.height).toBe("520px");
 
@@ -381,5 +388,144 @@ describe("McpAppFrame", () => {
     } finally {
       unsubscribeConfirm();
     }
+  });
+
+  it("stops and detaches bridge on second load (navigation guard), resets session on reopen, and handles request-teardown cleanly", async () => {
+    const { client } = makeMockClient();
+    const { container } = mount(
+      <McpAppFrame
+        threadId={THREAD_ID}
+        conversationThreadId={THREAD_ID}
+        itemId={TurnItemId.make("item-nav-1")}
+        title="Nav Guard App"
+        src="https://app.example.com/nav"
+        toolArguments={{ step: 1 }}
+        toolResult={{ content: [{ type: "text", text: "ready" }] }}
+      />,
+      client,
+    );
+
+    const attachFakeWindow = () => {
+      const frame = container.querySelector("iframe") as HTMLIFrameElement;
+      const replies: Array<{ message: unknown; targetOrigin: string }> = [];
+      const win = {
+        postMessage: (message: unknown, targetOrigin: string) => {
+          replies.push({ message, targetOrigin });
+        },
+      } as unknown as Window;
+      Object.defineProperty(frame, "contentWindow", { configurable: true, value: win });
+      return { frame, win, replies };
+    };
+
+    const first = attachFakeWindow();
+    // Load 1 (initial document): normal load.
+    act(() => {
+      first.frame.dispatchEvent(new Event("load"));
+    });
+    expect(container.querySelector("[data-mcp-app-stopped]")).toBeNull();
+
+    await act(async () => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          data: { jsonrpc: "2.0", method: "ui/notifications/initialized" },
+          origin: "https://app.example.com",
+          source: first.win,
+        }),
+      );
+      await Promise.resolve();
+    });
+    expect(first.replies.map((r) => r.message)).toContainEqual({
+      jsonrpc: "2.0",
+      method: "ui/notifications/tool-input",
+      params: { arguments: { step: 1 } },
+    });
+
+    // Load 2 (navigated away): must stop frame, unmount iframe, and detach bridge immediately.
+    act(() => {
+      first.frame.dispatchEvent(new Event("load"));
+    });
+    expect(container.querySelector("iframe")).toBeNull();
+    expect(container.querySelector("[data-mcp-app-stopped]")).not.toBeNull();
+
+    const repliesBeforePost = first.replies.length;
+    await act(async () => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          data: { jsonrpc: "2.0", id: "after-nav", method: "ping" },
+          origin: "https://app.example.com",
+          source: first.win,
+        }),
+      );
+      await Promise.resolve();
+    });
+    expect(first.replies.length).toBe(repliesBeforePost);
+
+    // Reopen mounts a fresh frame with reset session flags so tool-input/tool-result are re-sent.
+    const reopenBtn = container.querySelector<HTMLButtonElement>("[data-mcp-app-reopen]");
+    expect(reopenBtn).not.toBeNull();
+    act(() => {
+      reopenBtn?.click();
+    });
+    const second = attachFakeWindow();
+    act(() => {
+      second.frame.dispatchEvent(new Event("load"));
+    });
+    await act(async () => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          data: { jsonrpc: "2.0", method: "ui/notifications/initialized" },
+          origin: "https://app.example.com",
+          source: second.win,
+        }),
+      );
+      await Promise.resolve();
+    });
+    expect(second.replies.map((r) => r.message)).toContainEqual({
+      jsonrpc: "2.0",
+      method: "ui/notifications/tool-input",
+      params: { arguments: { step: 1 } },
+    });
+    expect(second.replies.map((r) => r.message)).toContainEqual({
+      jsonrpc: "2.0",
+      method: "ui/notifications/tool-result",
+      params: { content: [{ type: "text", text: "ready" }] },
+    });
+
+    // request-teardown exits fullscreen first, then closes cleanly with Show app button.
+    const fsBtn = container.querySelector<HTMLButtonElement>("[data-mcp-app-fullscreen-toggle]");
+    act(() => {
+      fsBtn?.click();
+    });
+    expect(container.querySelector("[data-mcp-app-frame]")?.getAttribute("data-fullscreen")).toBe("true");
+    await act(async () => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          data: { jsonrpc: "2.0", method: "ui/notifications/request-teardown" },
+          origin: "https://app.example.com",
+          source: second.win,
+        }),
+      );
+    });
+    expect(container.querySelector("[data-mcp-app-frame]")?.getAttribute("data-fullscreen")).toBe("false");
+    expect(container.querySelector("iframe")).not.toBeNull();
+
+    await act(async () => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          data: { jsonrpc: "2.0", method: "ui/notifications/request-teardown" },
+          origin: "https://app.example.com",
+          source: second.win,
+        }),
+      );
+    });
+    expect(container.querySelector("iframe")).toBeNull();
+    expect(container.querySelector("[data-mcp-app-closed]")).not.toBeNull();
+
+    const showBtn = container.querySelector<HTMLButtonElement>("[data-mcp-app-show]");
+    expect(showBtn).not.toBeNull();
+    act(() => {
+      showBtn?.click();
+    });
+    expect(container.querySelector("iframe")).not.toBeNull();
   });
 });

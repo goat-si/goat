@@ -252,9 +252,13 @@ export function McpAppFrame(props: McpAppFrameProps) {
   const [fullscreen, setFullscreen] = useState(false);
   const [stepAsideFor, setStepAsideFor] = useState(props.awaitingUser);
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
+  const [documentGeneration, setDocumentGeneration] = useState(0);
+  const [navigatedAwayForKey, setNavigatedAwayForKey] = useState<string | null>(null);
+  const [closedForKey, setClosedForKey] = useState<string | null>(null);
   const [retrying, setRetrying] = useState(false);
   const [sizedHeight, setSizedHeight] = useState<{ readonly key: string; readonly height: number } | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const loadsRef = useRef<{ instanceKey: string | null; count: number }>({ instanceKey: null, count: 0 });
 
   if (stepAsideFor !== props.awaitingUser) {
     setStepAsideFor(props.awaitingUser);
@@ -362,13 +366,40 @@ export function McpAppFrame(props: McpAppFrameProps) {
   }
 
   const frameKey = resolvedSrc ?? (resolvedHtml ? `doc:${resolvedHtml.length}` : null);
-  const frameLoaded = frameKey !== null && loadedKey === frameKey;
-  const canRenderFrame = errorMessage === null && !isLoadingAsset && frameKey !== null;
+  const instanceKey = frameKey !== null ? `${frameKey}#gen:${documentGeneration}` : null;
+  const navigatedAway = instanceKey !== null && navigatedAwayForKey === instanceKey;
+  const closed = instanceKey !== null && closedForKey === instanceKey;
+  const frameLoaded = instanceKey !== null && loadedKey === instanceKey;
+  const canRenderFrame =
+    errorMessage === null && !isLoadingAsset && instanceKey !== null && !navigatedAway && !closed;
   const effectiveDynamicHeight =
     frameKey !== null && sizedHeight?.key === frameKey ? sizedHeight.height : null;
   const frameHeight = clampMcpAppHeight(
     effectiveDynamicHeight ?? props.height ?? MCP_APP_DEFAULT_HEIGHT,
   );
+
+  const reopenApp = () => {
+    setNavigatedAwayForKey(null);
+    setClosedForKey(null);
+    setLoadedKey(null);
+    setDocumentGeneration((gen) => gen + 1);
+  };
+
+  const handleFrameLoad = () => {
+    if (instanceKey === null) return;
+    if (loadsRef.current.instanceKey !== instanceKey) {
+      loadsRef.current = { instanceKey, count: 0 };
+    }
+    loadsRef.current.count += 1;
+    if (loadsRef.current.count > 1) {
+      // Navigation retains the frame's contentWindow: stop immediately on a second load so a
+      // navigated third-party page can never inherit the MCP bridge.
+      if (fullscreen) setFullscreenState(false);
+      setNavigatedAwayForKey(instanceKey);
+      return;
+    }
+    setLoadedKey(instanceKey);
+  };
 
   const bridgeRef = useRef({
     hostClient,
@@ -381,6 +412,7 @@ export function McpAppFrame(props: McpAppFrameProps) {
     resolvedSrc,
     resolvedHtml,
     frameKey,
+    instanceKey,
     fullscreen,
     toolCall: resolvedToolCall,
     setFullscreenState,
@@ -396,6 +428,7 @@ export function McpAppFrame(props: McpAppFrameProps) {
     resolvedSrc,
     resolvedHtml,
     frameKey,
+    instanceKey,
     fullscreen,
     toolCall: resolvedToolCall,
     setFullscreenState,
@@ -562,7 +595,6 @@ export function McpAppFrame(props: McpAppFrameProps) {
             hostInfo: { name: "goat", version: "2" },
             hostCapabilities: {
               openLinks: {},
-              downloadFile: {},
               serverTools: {},
               serverResources: {},
               message: { text: {} },
@@ -596,9 +628,13 @@ export function McpAppFrame(props: McpAppFrameProps) {
           return;
         }
         case "ui/notifications/request-teardown": {
-          disposed = true;
           if (bridgeRef.current.fullscreen) {
             bridgeRef.current.setFullscreenState(false);
+            return;
+          }
+          disposed = true;
+          if (bridgeRef.current.instanceKey !== null) {
+            setClosedForKey(bridgeRef.current.instanceKey);
           }
           return;
         }
@@ -662,31 +698,6 @@ export function McpAppFrame(props: McpAppFrameProps) {
           }
           window.open(safeUrl, "_blank", "noopener,noreferrer");
           respond({});
-          return;
-        }
-        case "ui/download-file": {
-          const contents = Array.isArray(params.contents) ? params.contents : [];
-          if (contents.length === 0) {
-            fail(-32602, "ui/download-file requires at least one file.");
-            return;
-          }
-          const names = contents
-            .map((entry) => (isRecord(entry) && typeof entry.name === "string" ? entry.name : "file"))
-            .join(", ");
-          const serverLabel = current.app?.server ?? "MCP App";
-          void askUserConsent(
-            webT("mcpApp.confirmDownload", { server: serverLabel, files: names }),
-          ).then((decision) => {
-            if (decision === "unavailable") {
-              fail(-32000, "Approval is not available here.");
-              return;
-            }
-            if (decision !== "approved") {
-              fail(-32000, "Declined by the user.");
-              return;
-            }
-            respond({});
-          });
           return;
         }
         case "tools/call": {
@@ -823,7 +834,7 @@ export function McpAppFrame(props: McpAppFrameProps) {
       disposed = true;
       window.removeEventListener("message", onMessage);
     };
-  }, [canRenderFrame]);
+  }, [canRenderFrame, instanceKey]);
 
   const handleRetry = () => {
     if (!shouldResolveAsset || retrying) return;
@@ -915,6 +926,30 @@ export function McpAppFrame(props: McpAppFrameProps) {
               </Button>
             ) : null}
           </div>
+        ) : navigatedAway ? (
+          <div
+            role="status"
+            data-mcp-app-stopped=""
+            className="flex size-full flex-col items-center justify-center gap-2 px-4 py-6 text-center text-xs text-muted-foreground"
+          >
+            <TriangleAlertIcon aria-hidden="true" className="size-4 text-muted-foreground" />
+            <p>{t("mcpApp.stoppedNavigated")}</p>
+            <Button type="button" size="xs" variant="outline" data-mcp-app-reopen="" onClick={reopenApp}>
+              <RefreshCwIcon aria-hidden="true" className="size-3" />
+              <span>{t("mcpApp.action.reopen")}</span>
+            </Button>
+          </div>
+        ) : closed ? (
+          <div
+            role="status"
+            data-mcp-app-closed=""
+            className="flex size-full flex-col items-center justify-center gap-2 px-4 py-6 text-center text-xs text-muted-foreground"
+          >
+            <p>{t("mcpApp.closed")}</p>
+            <Button type="button" size="xs" variant="outline" data-mcp-app-show="" onClick={reopenApp}>
+              <span>{t("mcpApp.action.showApp")}</span>
+            </Button>
+          </div>
         ) : canRenderFrame ? (
           <>
             {!frameLoaded ? (
@@ -930,6 +965,7 @@ export function McpAppFrame(props: McpAppFrameProps) {
               </div>
             ) : null}
             <iframe
+              key={instanceKey}
               ref={iframeRef}
               title={appTitle}
               sandbox={SANDBOX_ATTR}
@@ -937,7 +973,7 @@ export function McpAppFrame(props: McpAppFrameProps) {
               allow={allowAttr}
               src={resolvedSrc ?? undefined}
               srcDoc={resolvedHtml ?? undefined}
-              onLoad={() => setLoadedKey(frameKey)}
+              onLoad={handleFrameLoad}
               className="block size-full border-0 bg-background"
             />
           </>
