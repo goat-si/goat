@@ -297,8 +297,7 @@ const UNSUPPORTED_QUERY_USAGE_CODES = new Set([
 
 function isQueryUsageUnsupportedError(error: Goat2CommandError): boolean {
   return (
-    UNSUPPORTED_QUERY_USAGE_CODES.has(error.code) ||
-    UNSUPPORTED_QUERY_USAGE_CODES.has(error.reason)
+    UNSUPPORTED_QUERY_USAGE_CODES.has(error.code) || UNSUPPORTED_QUERY_USAGE_CODES.has(error.reason)
   );
 }
 
@@ -329,8 +328,7 @@ function matchesModelFilter(
  * Host `bySession` is capped at `MAX_WIRE_SESSIONS = 50` per window; we only use `bySession`
  * when it is provably complete (`sum(eventCount) === totals.eventCount`, `sum(totalTokens) ===
  * totals.totalTokens`, single-model, and single-day). Otherwise we project strictly from in-range
- * `byDay` rows (attaching the bucket's `byModel` split only when the requested range covers the
- * exact bucket ending today with zero out-of-range days), so totals never under-report >50
+ * `byDay` rows and, for exact windows, separate period model totals, so totals never under-report >50
  * sessions or leak tokens from outside `[sinceDay, untilDay]`.
  */
 export function buildUsageSummaryFromLedgerSnapshot(input: {
@@ -378,6 +376,8 @@ export function buildUsageSummaryFromLedgerSnapshot(input: {
   }
 
   const accByKey = new Map<string, Acc>();
+  const periodAccByKey = new Map<string, Acc>();
+  let missingDailyBreakdown = false;
   const distinctModels = new Set<string>();
   const sessionsByProvider = new Map<UsageProviderKind, number>();
 
@@ -387,6 +387,7 @@ export function buildUsageSummaryFromLedgerSnapshot(input: {
     model: string,
     agg: UsageLedgerAggregate,
     sessions: number,
+    destination = accByKey,
   ) => {
     const tokenTotal =
       toNonNegativeInt(agg.inputTokens) +
@@ -396,7 +397,7 @@ export function buildUsageSummaryFromLedgerSnapshot(input: {
     if (tokenTotal <= 0 && agg.eventCount <= 0) return;
     distinctModels.add(model);
     const key = `${day}\u0000${provider}\u0000${model}`;
-    let acc = accByKey.get(key);
+    let acc = destination.get(key);
     if (acc === undefined) {
       acc = {
         day,
@@ -415,7 +416,7 @@ export function buildUsageSummaryFromLedgerSnapshot(input: {
         hasProviderReported: false,
         hasModelPriced: false,
       };
-      accByKey.set(key, acc);
+      destination.set(key, acc);
     }
     acc.uncachedInputTokens = safeAddInt(acc.uncachedInputTokens, agg.inputTokens);
     acc.cachedInputTokens = safeAddInt(acc.cachedInputTokens, agg.cacheReadTokens);
@@ -446,14 +447,18 @@ export function buildUsageSummaryFromLedgerSnapshot(input: {
     if (provider !== null) {
       sessionsByProvider.set(provider, (sessionsByProvider.get(provider) ?? 0) + 1);
     }
-    if (session.models.length > 1) {
+    if (
+      session.models.length !== 1 ||
+      session.firstSeen === undefined ||
+      session.lastSeen === undefined
+    ) {
       sessionsAreCompleteAndExact = false;
-    } else if (session.firstSeen !== undefined && session.lastSeen !== undefined) {
+    } else {
       const firstMs = Date.parse(session.firstSeen);
       const lastMs = Date.parse(session.lastSeen);
       if (
-        Number.isFinite(firstMs) &&
-        Number.isFinite(lastMs) &&
+        !Number.isFinite(firstMs) ||
+        !Number.isFinite(lastMs) ||
         formatDayInZone(firstMs, formatter) !== formatDayInZone(lastMs, formatter)
       ) {
         sessionsAreCompleteAndExact = false;
@@ -508,6 +513,7 @@ export function buildUsageSummaryFromLedgerSnapshot(input: {
           allProviderDayRows.length === 0 &&
           modelRows.length > 0
         ) {
+          missingDailyBreakdown = true;
           let assignedSessions = false;
           for (const modelRow of modelRows) {
             const modelName = modelRow.model.trim() || "Unknown model";
@@ -518,6 +524,7 @@ export function buildUsageSummaryFromLedgerSnapshot(input: {
               modelName,
               modelRow.aggregate,
               assignedSessions ? 0 : providerSessions,
+              periodAccByKey,
             );
             assignedSessions = true;
           }
@@ -548,44 +555,42 @@ export function buildUsageSummaryFromLedgerSnapshot(input: {
           (sum, row) => sum + toNonNegativeInt(row.aggregate.totalTokens),
           0,
         );
-        if (exactRangeMatch && providerAllDaysInRange && modelTokenSum === dayTokenSum) {
-          // Exact window ending today with zero out-of-range days: preserve the real `byModel`
-          // split on the latest in-range day without leaking tokens outside the window.
-          const latestDay = UsageDay.make(dayRows[dayRows.length - 1]!.day);
+        const hasPeriodModels =
+          exactRangeMatch && providerAllDaysInRange && modelTokenSum === dayTokenSum;
+        const allModelsSelected = modelRows.every((row) =>
+          matchesModelFilter(provider, row.model.trim() || "Unknown model", input.modelFilter),
+        );
+        if (hasPeriodModels) {
+          // Model totals cover the period, not any particular day.
           let assignedSessions = false;
           for (const modelRow of modelRows) {
             const modelName = modelRow.model.trim() || "Unknown model";
             if (!matchesModelFilter(provider, modelName, input.modelFilter)) continue;
             addRow(
-              latestDay,
+              fallbackDay,
               provider,
               modelName,
               modelRow.aggregate,
               assignedSessions ? 0 : providerSessions,
+              periodAccByKey,
             );
             assignedSessions = true;
           }
-        } else {
-          if (
-            input.modelFilter !== undefined &&
-            !modelRows.every((row) =>
-              matchesModelFilter(provider, row.model.trim() || "Unknown model", input.modelFilter),
-            )
-          ) {
-            continue;
-          }
-          // Narrower, historical, or hourly window: emit only the in-range `byDay` rows labelled
-          // as all models so totals never include tokens outside [sinceDay, untilDay].
-          for (let i = 0; i < dayRows.length; i++) {
-            const dayRow = dayRows[i]!;
-            addRow(
-              UsageDay.make(dayRow.day),
-              provider,
-              "All models",
-              dayRow.aggregate,
-              i === 0 ? providerSessions : 0,
-            );
-          }
+        }
+        if (!allModelsSelected) {
+          missingDailyBreakdown = true;
+          continue;
+        }
+        // The host has provider/day totals but no day/model intersection.
+        for (let i = 0; i < dayRows.length; i++) {
+          const dayRow = dayRows[i]!;
+          addRow(
+            UsageDay.make(dayRow.day),
+            provider,
+            "All models",
+            dayRow.aggregate,
+            i === 0 ? providerSessions : 0,
+          );
         }
       } else {
         if (!matchesModelFilter(provider, "Unknown model", input.modelFilter)) continue;
@@ -603,52 +608,62 @@ export function buildUsageSummaryFromLedgerSnapshot(input: {
     }
   }
 
-  const buckets: UsageBucket[] = [...accByKey.values()]
-    .sort(
-      (a, b) =>
-        a.day.localeCompare(b.day) ||
-        a.provider.localeCompare(b.provider) ||
-        a.model.localeCompare(b.model),
-    )
-    .map((acc) => {
-      const costSource: UsageCostSource =
-        acc.records > 0 && acc.unpricedRecords >= acc.records
-          ? "unpriced"
-          : acc.hasProviderReported
-            ? "providerReported"
-            : acc.hasModelPriced
-              ? "modelPriced"
-              : "unpriced";
-      return {
-        day: acc.day,
-        provider: acc.provider,
-        model: acc.model,
-        sourcePath: `goat2:usage-ledger/${acc.provider}`,
-        totals: {
-          uncachedInputTokens: acc.uncachedInputTokens,
-          cachedInputTokens: acc.cachedInputTokens,
-          cacheCreationTokens: acc.cacheCreationTokens,
-          outputTokens: acc.outputTokens,
-          reasoningTokens: acc.reasoningTokens,
-        },
-        costUsd: acc.costUsd,
-        cacheSavingsUsd: 0,
-        costSource,
-        records: acc.records,
-        unpricedRecords: acc.unpricedRecords,
-        unpricedTokens: acc.unpricedTokens,
-        sessions: acc.sessions,
-      };
-    });
+  const toBuckets = (accumulators: Map<string, Acc>): UsageBucket[] =>
+    [...accumulators.values()]
+      .sort(
+        (a, b) =>
+          a.day.localeCompare(b.day) ||
+          a.provider.localeCompare(b.provider) ||
+          a.model.localeCompare(b.model),
+      )
+      .map((acc) => {
+        const costSource: UsageCostSource =
+          acc.records > 0 && acc.unpricedRecords >= acc.records
+            ? "unpriced"
+            : acc.hasProviderReported
+              ? "providerReported"
+              : acc.hasModelPriced
+                ? "modelPriced"
+                : "unpriced";
+        return {
+          day: acc.day,
+          provider: acc.provider,
+          model: acc.model,
+          sourcePath: `goat2:usage-ledger/${acc.provider}`,
+          totals: {
+            uncachedInputTokens: acc.uncachedInputTokens,
+            cachedInputTokens: acc.cachedInputTokens,
+            cacheCreationTokens: acc.cacheCreationTokens,
+            outputTokens: acc.outputTokens,
+            reasoningTokens: acc.reasoningTokens,
+          },
+          costUsd: acc.costUsd,
+          cacheSavingsUsd: 0,
+          costSource,
+          records: acc.records,
+          unpricedRecords: acc.unpricedRecords,
+          unpricedTokens: acc.unpricedTokens,
+          sessions: acc.sessions,
+        };
+      });
+  const buckets = toBuckets(accByKey);
+  const periodModels = toBuckets(periodAccByKey).map(({ day: _day, ...model }) => model);
 
   const hourlyPartialMessage =
     input.resolution === "hour"
       ? "Hourly breakdown is not yet available from the host usage ledger; showing daily totals for this range."
       : undefined;
-  const effectivePartialMessage =
+  let effectivePartialMessage =
     input.partialMessage !== undefined && hourlyPartialMessage !== undefined
       ? `${input.partialMessage} ${hourlyPartialMessage}`
       : (input.partialMessage ?? hourlyPartialMessage);
+  if (missingDailyBreakdown) {
+    const message =
+      "Daily breakdown for this usage is not available from the host usage ledger.";
+    effectivePartialMessage = effectivePartialMessage
+      ? `${effectivePartialMessage} ${message}`
+      : message;
+  }
 
   const sources: UsageSource[] = [];
   const seenSourceProviders = new Set<UsageProviderKind>();
@@ -699,6 +714,7 @@ export function buildUsageSummaryFromLedgerSnapshot(input: {
     sinceDay,
     untilDay,
     buckets,
+    ...(periodModels.length > 0 ? { periodModels } : {}),
     sources,
     pricing: {
       status: "cached",
@@ -788,10 +804,18 @@ export function getGoat2UsageSummary(
               hostId: hello.environmentId,
               now,
               ...(typedInput?.timeZone !== undefined ? { timeZone: typedInput.timeZone } : {}),
-              ...(typedInput?.sinceDay !== undefined ? { sinceDay: String(typedInput.sinceDay) } : {}),
-              ...(typedInput?.untilDay !== undefined ? { untilDay: String(typedInput.untilDay) } : {}),
-              ...(typedInput?.resolution !== undefined ? { resolution: typedInput.resolution } : {}),
-              ...(typedInput?.modelFilter !== undefined ? { modelFilter: typedInput.modelFilter } : {}),
+              ...(typedInput?.sinceDay !== undefined
+                ? { sinceDay: String(typedInput.sinceDay) }
+                : {}),
+              ...(typedInput?.untilDay !== undefined
+                ? { untilDay: String(typedInput.untilDay) }
+                : {}),
+              ...(typedInput?.resolution !== undefined
+                ? { resolution: typedInput.resolution }
+                : {}),
+              ...(typedInput?.modelFilter !== undefined
+                ? { modelFilter: typedInput.modelFilter }
+                : {}),
               ...(partialMessage !== undefined ? { partialMessage } : {}),
             }),
           catch: (cause) =>
@@ -846,10 +870,7 @@ export function getGoat2UsageSummary(
             { concurrency: "unbounded" },
           )
         : yield* Effect.all(
-            [
-              readProviders(providersTimeoutMs),
-              readLocalCardsSnapshot(wire, cardsTimeoutMs),
-            ],
+            [readProviders(providersTimeoutMs), readLocalCardsSnapshot(wire, cardsTimeoutMs)],
             { concurrency: "unbounded" },
           );
     const now = yield* Clock.currentTimeMillis;

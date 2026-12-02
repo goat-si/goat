@@ -1,4 +1,5 @@
 import * as Schema from "effect/Schema";
+import * as Struct from "effect/Struct";
 
 import { ForwardCompatibleArray, NonNegativeInt, TrimmedNonEmptyString } from "./baseSchemas.ts";
 
@@ -72,6 +73,10 @@ export const UsageBucket = Schema.Struct({
   sessions: NonNegativeInt,
 });
 export type UsageBucket = typeof UsageBucket.Type;
+
+/** Model totals for the whole requested period, without a known day allocation. */
+export const UsagePeriodModel = UsageBucket.mapFields(Struct.omit(["day", "hourStart"]));
+export type UsagePeriodModel = typeof UsagePeriodModel.Type;
 
 export const UsageSourceFingerprint = Schema.Struct({
   hostId: TrimmedNonEmptyString,
@@ -157,6 +162,7 @@ export const UsageSummary = Schema.Struct({
   sinceDay: UsageDay,
   untilDay: UsageDay,
   buckets: ForwardCompatibleArray(UsageBucket),
+  periodModels: Schema.optional(ForwardCompatibleArray(UsagePeriodModel)),
   sources: ForwardCompatibleArray(UsageSource),
   pricing: UsagePricing,
   scanDurationMs: NonNegativeInt,
