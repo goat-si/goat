@@ -693,6 +693,7 @@ fn handle_text(
             sub_id,
             thread_id,
             after,
+            ..
         } => {
             shared.record(
                 Some(id),

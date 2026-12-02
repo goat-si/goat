@@ -16,7 +16,7 @@ export class Goat2SubscriptionError extends Data.TaggedError("Goat2SubscriptionE
 export class Goat2ReadError extends Data.TaggedError("Goat2ReadError")<{ code: string; message: string }> {}
 
 // Recognized host variants; unknown types are counted but never dispatched.
-export const HOST_TYPES: ReadonlySet<string> = new Set(["agent_cursor", "appearance_updated", "attention", "bot_changed", "bot_removed", "card_changed", "card_removed", "cards_caught_up", "cards_reset", "close_permission_guide", "command_result", "computer_use_state", "error", "fleet", "fleet_delta", "fleet_summary", "host_status", "inbox", "item_started", "memory_status", "mesh_hello", "page", "phone_pairing", "phone_pairing_ended", "phones", "ping", "projects", "providers", "pull_request_changed", "screen_tab_request", "settings", "show_permission_guide", "storage_cleanup_report", "terminal_exited", "terminal_output", "text_append", "thread_caught_up", "thread_event", "thread_reset", "thread_usage", "usage", "vcs_diff", "vcs_patch", "workspace_changed", "workspace_watching"] satisfies HostFrame["type"][]);
+export const HOST_TYPES: ReadonlySet<string> = new Set(["agent_cursor", "appearance_updated", "attention", "bot_changed", "bot_removed", "card_changed", "card_removed", "cards_caught_up", "cards_reset", "close_permission_guide", "command_result", "computer_use_state", "error", "fleet", "fleet_delta", "fleet_summary", "host_status", "inbox", "item_started", "memory_status", "mesh_hello", "page", "phone_pairing", "phone_pairing_ended", "phones", "ping", "projects", "providers", "pull_request_changed", "screen_tab_request", "settings", "show_permission_guide", "storage_cleanup_report", "terminal_exited", "terminal_output", "text_append", "thread_caught_up", "thread_event", "thread_event_batch", "thread_reset", "thread_usage", "usage", "vcs_diff", "vcs_patch", "workspace_changed", "workspace_watching"] satisfies HostFrame["type"][]);
 export type ComputerUseStateFrame = Extract<HostFrame, { type: "computer_use_state" }>;
 type Failure = Goat2WireError | Goat2WireClosedError;
 type Request = { receive: (frame: HostFrame) => void; close: (error: Goat2WireClosedError) => void };
@@ -32,7 +32,9 @@ const uuid = () => {
 };
 
 /** Scoped phone frame session. Correlation follows apps/web/src/host/client.ts; no reconnect or retries. */
-// The host emits a ping every 30 seconds (goat2-contracts/src/limits.rs PING_INTERVAL_SECS).
+// The host emits a ping every 30s (goat2-contracts/src/limits.rs PING_INTERVAL_SECS) and waits
+// 3x (90s) before dropping a silent peer; match that 90s ceiling here so cellular handovers do
+// not tear down healthy Pen sockets (unanswered requests still trigger the 2.5s watchdog).
 export const HOST_SILENCE_TIMEOUT_MS = 90_000;
 export const exceedsHostFrameLimit = (data: string) => data.length > HOST_FRAME_MAX_BYTES || utf8ByteLength(data, HOST_FRAME_MAX_BYTES) > HOST_FRAME_MAX_BYTES;
 export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly newId?: () => string; readonly silenceTimeoutMs?: number } = {}) => Effect.acquireRelease(Effect.sync(() => {
@@ -40,6 +42,7 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
   const requests = new Map<string, Request>();
   const subscriptions = new Map<string, Subscriber>();
   const computerUseStateWatchers = new Set<ComputerUseStateWatcher>();
+  const pendingSubscriptions = new Set<string>();
   const helloWaiters = new Set<(value: PhoneHello | Failure) => void>();
   const closeWaiters = new Set<(value: Goat2WireClosedError) => void>();
   let greeting: PhoneHello | undefined;
@@ -66,7 +69,7 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
     for (const p of requests.values()) p.close(error);
     for (const s of subscriptions.values()) s.close(error);
     for (const w of computerUseStateWatchers) w.close(error);
-    requests.clear(); subscriptions.clear(); computerUseStateWatchers.clear(); helloWaiters.clear(); closeWaiters.clear();
+    requests.clear(); subscriptions.clear(); pendingSubscriptions.clear(); computerUseStateWatchers.clear(); helloWaiters.clear(); closeWaiters.clear();
   };
   const fail = (message: string, kind: "protocol" | "unsupported_version" = "protocol") => {
     firstError = new Goat2WireError({ message, kind });
@@ -109,7 +112,10 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
       return;
     }
     if ("reqId" in frame && typeof frame.reqId === "string") requests.get(frame.reqId)?.receive(frame);
-    if ("subId" in frame && typeof frame.subId === "string") subscriptions.get(frame.subId)?.receive(frame);
+    if ("subId" in frame && typeof frame.subId === "string") {
+      pendingSubscriptions.delete(frame.subId);
+      subscriptions.get(frame.subId)?.receive(frame);
+    }
   };
   const onClose = (event: Socket.WebSocketEvent) => finish(new Goat2WireClosedError({ code: event.code ?? 1006, reason: event.reason ?? "" }));
   const onError = () => finish(new Goat2WireClosedError({ code: 1006, reason: "Socket error" }));
@@ -157,9 +163,10 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
         if (frame.type === "error") { subscriptions.delete(subId); Queue.failCauseUnsafe(queue, Cause.fail(new Goat2SubscriptionError({ code: frame.code, message: frame.message }))); }
         else Queue.offerUnsafe(queue, frame);
       }, close: e => { Queue.failCauseUnsafe(queue, Cause.fail(e)); } });
-    }), () => Effect.sync(() => { subscriptions.delete(subId); if (!closedError) sendNow({ type: "unsubscribe", subId }); }));
+    }), () => Effect.sync(() => { pendingSubscriptions.delete(subId); subscriptions.delete(subId); if (!closedError) sendNow({ type: "unsubscribe", subId }); }));
+    pendingSubscriptions.add(subId);
     const e = sendNow({ ...body, subId } as ClientFrame);
-    if (e) return yield* Effect.fail(e);
+    if (e) { pendingSubscriptions.delete(subId); return yield* Effect.fail(e); }
   }), { bufferSize: Infinity });
   const onComputerUseState = (listener: (frame: ComputerUseStateFrame) => void): (() => void) => {
     if (latestComputerUseState) listener(latestComputerUseState);
@@ -183,7 +190,7 @@ export const makeGoat2Wire = (socket: Socket.WebSocketLike, options: { readonly 
       () => Effect.sync(() => { computerUseStateWatchers.delete(watcher); }),
     );
   }), { bufferSize: Infinity });
-  return { hello, closed, command, read, subscribe, send, onComputerUseState, computerUseStates, get computerUseState() { return latestComputerUseState; }, get inboundFrames() { return count; }, get responsive() { return !closedError && lastInbound > 0 && Date.now() - lastInbound < silenceTimeoutMs; }, dispose: () => {
+  return { hello, closed, command, read, subscribe, send, onComputerUseState, computerUseStates, get computerUseState() { return latestComputerUseState; }, get inboundFrames() { return count; }, get awaitingReply() { return !closedError && (requests.size > 0 || pendingSubscriptions.size > 0); }, get responsive() { return !closedError && lastInbound > 0 && Date.now() - lastInbound < silenceTimeoutMs; }, dispose: () => {
     finish(new Goat2WireClosedError({ code: 1000, reason: "Scope closed" }));
     socket.removeEventListener("message", onMessage); socket.removeEventListener("close", onClose); socket.removeEventListener("error", onError); socket.close(1000);
   } };

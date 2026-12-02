@@ -736,6 +736,10 @@ pub mod drive {
                 sub_id: format!("t:{alias}"),
                 thread_id,
                 after: None,
+                compact_window: None,
+                max_turns: None,
+                max_bytes: None,
+                accept_batches: None,
             })
         }
         /// Read frames until pred holds or the deadline passes.

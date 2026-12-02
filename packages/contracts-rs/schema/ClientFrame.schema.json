@@ -4705,6 +4705,10 @@
     {
       "description": "Start `subscribeThread`. No cursor means \"from the latest checkpoint\".",
       "properties": {
+        "acceptBatches": {
+          "description": "`true`: host may chunk replay `LogLine`s into `thread_event_batch` frames (up to\n[crate::limits::REPLAY_BATCH_MAX_EVENTS] lines and\n[crate::limits::REPLAY_BATCH_MAX_BYTES] bytes per frame, always at least one line)\ninstead of individual `thread_event` frames. Absent or `false` keeps individual\n`thread_event` frames. Absent-only (null is invalid).",
+          "type": "boolean"
+        },
         "after": {
           "anyOf": [
             {
@@ -4714,6 +4718,24 @@
               "type": "null"
             }
           ]
+        },
+        "compactWindow": {
+          "description": "`true`: request a compact mobile tail (default [crate::limits::COMPACT_REPLAY_MAX_TURNS]\nturns and [crate::limits::COMPACT_REPLAY_MAX_BYTES] raw bytes, including the latest\nturn; always admits at least one line so cursors never deadlock). Absent-only (null is\ninvalid).",
+          "type": "boolean"
+        },
+        "maxBytes": {
+          "description": "Optional override for max raw bytes on fresh replay (host clamps to safe bounds,\n4096..=REPLAY_MAX_BYTES). Absent-only (null is invalid).",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "maxTurns": {
+          "description": "Optional override for max turns on fresh replay (host clamps to safe bounds, 1..=50).\nAbsent-only (null is invalid).",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
         },
         "subId": {
           "maxLength": 256,

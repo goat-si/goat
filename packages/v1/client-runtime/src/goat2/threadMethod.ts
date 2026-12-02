@@ -36,6 +36,7 @@ import {
   applyTextAppend,
   applyThreadCaughtUp,
   applyThreadEvent,
+  applyThreadEvents,
   applyThreadPage,
   applyThreadReset,
   applyThreadUsage,
@@ -44,6 +45,7 @@ import {
   GOAT2_LOAD_EARLIER_THREAD_HISTORY_METHOD,
   hasEarlierThreadHistory,
   hasVisibleTimelineContent,
+  MAX_EXPANDED_THREAD_LINES,
   MAX_IN_MEMORY_THREAD_LINES,
   projectGoat2Thread,
   type Goat2ThreadState,
@@ -64,6 +66,7 @@ import {
 export {
   DEFAULT_THREAD_PAGE_LIMIT,
   GOAT2_LOAD_EARLIER_THREAD_HISTORY_METHOD,
+  MAX_EXPANDED_THREAD_LINES,
   MAX_IN_MEMORY_THREAD_LINES,
 };
 
@@ -318,7 +321,7 @@ export function loadEarlierGoat2ThreadHistory(
     if (!controller.isLive() || !hasEarlierThreadHistory(state) || state.oldestSeq === null) {
       return Effect.succeed<ThreadHistoryLoadEarlierResult>({ _tag: "noop" });
     }
-    const remaining = MAX_IN_MEMORY_THREAD_LINES - state.lines.length;
+    const remaining = MAX_EXPANDED_THREAD_LINES - state.lines.length;
     if (remaining <= 0) {
       return Effect.succeed<ThreadHistoryLoadEarlierResult>({ _tag: "noop" });
     }
@@ -445,15 +448,24 @@ export function subscribeGoat2Thread(
         let activeLoadId: number | null = null;
         let nextLoadId = 0;
         let lastPersistedCursor: ThreadCursor | null | undefined = undefined;
+        let pendingReplayLines: LogLine[] = [];
         const dirtyTextItemIds = new Set<string>();
         let textFlushTimer: ReturnType<typeof setTimeout> | null = null;
 
-        // O(1) incremental active-item streaming cache (avoids O(M) projectGoat2Thread on text_append).
+        // O(1) incremental active-item streaming cache (avoids O(M) projectGoat2Thread on live item updates).
         const streamCache = createIncrementalThreadStreamCache(input.threadId);
 
         const next = () => ++sequence;
         const emit = (item: OrchestrationV2ThreadStreamItem) => {
           if (!closed) Queue.offerUnsafe(queue, item);
+        };
+        const flushPendingReplayLines = () => {
+          if (pendingReplayLines.length === 0) return;
+          const batch = pendingReplayLines;
+          pendingReplayLines = [];
+          const prev = state;
+          state = applyThreadEvents(state, input.threadId, batch);
+          if (state !== prev && resumed) replayChanged = true;
         };
         const persistCursorIfChanged = (cursor: ThreadCursor | null, baselineState?: Goat2ThreadState) => {
           if (saveCursorHook === undefined && saveBaselineHook === undefined) return;
@@ -569,6 +581,7 @@ export function subscribeGoat2Thread(
             projection,
             hasMoreHistory: more,
             historyCursor: more && state.oldestSeq !== null ? `goat2:before:${state.oldestSeq}` : null,
+            ...(state.expanded === true ? { historyExpanded: true } : {}),
           };
         };
         const emitDirectItemEvents = (
@@ -627,7 +640,7 @@ export function subscribeGoat2Thread(
           applyLoadedPage: (expectedGen, frame) => {
             if (closed || !live || generation !== expectedGen) return false;
             flushPendingText();
-            state = applyThreadPage(state, frame);
+            state = applyThreadPage(state, frame, { expand: true });
             emit(emitSnapshot());
             saveCursor();
             return true;
@@ -640,6 +653,7 @@ export function subscribeGoat2Thread(
             closed = true;
             generation += 1;
             activeLoadId = null;
+            pendingReplayLines = [];
             cancelTextFlush();
             unregisterActiveController(wire, input.threadId, controller);
           }),
@@ -698,6 +712,7 @@ export function subscribeGoat2Thread(
             switch (frame.type) {
               case "thread_reset": {
                 cancelTextFlush();
+                pendingReplayLines = [];
                 streamCache.reset();
                 generation += 1;
                 activeLoadId = null;
@@ -734,6 +749,7 @@ export function subscribeGoat2Thread(
                   saveCursor();
                   return;
                 }
+                flushPendingReplayLines();
                 state = applyThreadCaughtUp(state, frame);
                 const needsEmptyBackfill = state.lines.length === 0 && frame.cursor.seq > 0;
                 const firstLine = state.lines[0];
@@ -768,12 +784,23 @@ export function subscribeGoat2Thread(
 
               case "item_started": {
                 if (live) flushPendingText();
+                else flushPendingReplayLines();
                 const prev = state;
                 state = applyItemStarted(state, frame);
                 if (state === prev) return;
                 if (!live) {
                   if (resumed) replayChanged = true;
                   return;
+                }
+                if (options?.projectThread === undefined && streamCache.isInitialized()) {
+                  const entry = streamCache.projectItemStarted(state, frame.item);
+                  if (entry !== null) {
+                    emitDirectItemEvents(streamCache.getThreadId(), entry.item, entry.message);
+                    saveCursor();
+                    return;
+                  }
+                  // Item kinds the direct cache cannot project (e.g. workspace_preparation errors,
+                  // screen cells) fall through to the full projection.
                 }
                 const projection = projectThread(state);
                 syncProjectionCache(projection);
@@ -790,6 +817,7 @@ export function subscribeGoat2Thread(
               }
 
               case "text_append": {
+                if (!live) flushPendingReplayLines();
                 const res = applyTextAppend(state, frame);
                 state = res.state;
                 if (res.needsResync) {
@@ -810,32 +838,30 @@ export function subscribeGoat2Thread(
 
               case "thread_event": {
                 const line = frame.line;
-                if (live) {
-                  if (line.type === "item.completed") {
-                    dirtyTextItemIds.delete(line.item.id);
-                    if (dirtyTextItemIds.size > 0) flushPendingText();
-                    else if (textFlushTimer !== null) {
-                      clearTimeout(textFlushTimer);
-                      textFlushTimer = null;
-                    }
-                  } else {
-                    flushPendingText();
+                if (!live) {
+                  pendingReplayLines.push(line);
+                  return;
+                }
+                if (line.type === "item.completed") {
+                  dirtyTextItemIds.delete(line.item.id);
+                  if (dirtyTextItemIds.size > 0) flushPendingText();
+                  else if (textFlushTimer !== null) {
+                    clearTimeout(textFlushTimer);
+                    textFlushTimer = null;
                   }
+                } else {
+                  flushPendingText();
                 }
                 const prev = state;
                 state = applyThreadEvent(state, frame);
                 if (state === prev) return;
-                if (!live) {
-                  if (resumed) replayChanged = true;
-                  return;
-                }
                 if (line.type === "item.completed") {
-                  streamCache.deleteItem(line.item.id);
                   if (
                     !isKnownTurnItem(line.item) ||
                     line.item.type === "screen_cell" ||
                     line.item.type === "workspace_preparation"
                   ) {
+                    streamCache.deleteItem(line.item.id);
                     saveCursor();
                     return;
                   }
@@ -848,6 +874,15 @@ export function subscribeGoat2Thread(
                     saveCursor();
                     return;
                   }
+                  if (options?.projectThread === undefined && streamCache.isInitialized()) {
+                    const entry = streamCache.projectItemCompleted(state, line.runId, line.item);
+                    if (entry !== null) {
+                      emitDirectItemEvents(streamCache.getThreadId(), entry.item, entry.message);
+                      saveCursor();
+                      return;
+                    }
+                  }
+                  streamCache.deleteItem(line.item.id);
                   const projection = projectThread(state);
                   syncProjectionCache(projection);
                   const item = findProjectedItem(projection.turnItems, line.item.id, line.runId);
@@ -860,6 +895,24 @@ export function subscribeGoat2Thread(
                   }
                   saveCursor();
                   return;
+                }
+                emit(emitSnapshot());
+                saveCursor();
+                return;
+              }
+
+              case "thread_event_batch": {
+                if (frame.lines.length === 0) return;
+                if (!live) {
+                  for (const line of frame.lines) pendingReplayLines.push(line);
+                  return;
+                }
+                flushPendingText();
+                const prev = state;
+                state = applyThreadEvents(state, input.threadId, frame.lines);
+                if (state === prev) return;
+                for (const line of frame.lines) {
+                  if (line.type === "item.completed") streamCache.deleteItem(line.item.id);
                 }
                 emit(emitSnapshot());
                 saveCursor();
@@ -891,7 +944,13 @@ export function subscribeGoat2Thread(
             ? restoredBaseline.cursor
             : null;
         const upstream = wire
-          .subscribe({ type: "subscribe_thread", threadId: input.threadId, after: subscribeAfter })
+          .subscribe({
+            type: "subscribe_thread",
+            threadId: input.threadId,
+            after: subscribeAfter,
+            acceptBatches: true,
+            ...(input.acceptBoundedSnapshot === true ? { compactWindow: true } : {}),
+          })
           .pipe(
             Stream.mapError((error) =>
               error instanceof Goat2SubscriptionError

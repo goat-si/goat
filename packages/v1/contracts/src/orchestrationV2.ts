@@ -3917,6 +3917,7 @@ export const OrchestrationV2ThreadStreamItem = withRecordIdTable(
       projection: OrchestrationV2ThreadProjection,
       historyCursor: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
       hasMoreHistory: Schema.optionalKey(Schema.Boolean),
+      historyExpanded: Schema.optionalKey(Schema.Boolean),
       latestLocalTurnOrdinal: Schema.optionalKey(Schema.NullOr(NonNegativeInt)),
       turnItemsOmitLocalVisible: Schema.optionalKey(Schema.Literal(true)),
       idTable: IdTableMarker,

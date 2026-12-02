@@ -1592,6 +1592,51 @@ pub enum ClientFrame {
         sub_id: String,
         thread_id: ThreadId,
         after: Option<ThreadCursor>,
+        /// `true`: request a compact mobile tail (default [crate::limits::COMPACT_REPLAY_MAX_TURNS]
+        /// turns and [crate::limits::COMPACT_REPLAY_MAX_BYTES] raw bytes, including the latest
+        /// turn; always admits at least one line so cursors never deadlock). Absent-only (null is
+        /// invalid).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        compact_window: Option<bool>,
+        /// Optional override for max turns on fresh replay (host clamps to safe bounds, 1..=50).
+        /// Absent-only (null is invalid).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "u32")]
+        max_turns: Option<u32>,
+        /// Optional override for max raw bytes on fresh replay (host clamps to safe bounds,
+        /// 4096..=REPLAY_MAX_BYTES). Absent-only (null is invalid).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "u32")]
+        max_bytes: Option<u32>,
+        /// `true`: host may chunk replay `LogLine`s into `thread_event_batch` frames (up to
+        /// [crate::limits::REPLAY_BATCH_MAX_EVENTS] lines and
+        /// [crate::limits::REPLAY_BATCH_MAX_BYTES] bytes per frame, always at least one line)
+        /// instead of individual `thread_event` frames. Absent or `false` keeps individual
+        /// `thread_event` frames. Absent-only (null is invalid).
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        accept_batches: Option<bool>,
     },
     Unsubscribe {
         #[serde(deserialize_with = "client_frame_id")]
@@ -5216,6 +5261,21 @@ pub enum HostFrame {
         thread_id: ThreadId,
         line: Box<LogLine>,
     },
+    /// A batch of finished log lines sent during replay when the subscriber set `acceptBatches: true`.
+    ThreadEventBatch {
+        /// Forwarded origin; absent for this host.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::MachineRef")]
+        machine: Option<crate::MachineRef>,
+        sub_id: String,
+        thread_id: ThreadId,
+        lines: Vec<LogLine>,
+    },
     /// Live, non-stored usage; updated_at is host receipt time (v1 contextWindow.ts:46-90).
     ThreadUsage {
         /// Forwarded origin; absent for this host.
@@ -5283,6 +5343,28 @@ pub enum HostFrame {
         )]
         #[ts(optional, as = "Option<u32>")]
         replay_rule: u32,
+        /// Thread card as of `cursor`, sent when a compact fresh replay truncated before the
+        /// newest checkpoint or `thread.created` line so the client keeps full thread metadata
+        /// without scanning older history. Absent-only.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::ThreadCard")]
+        card: Option<Box<crate::ThreadCard>>,
+        /// Thread fold as of `cursor`, paired with `card` when a compact fresh replay truncated
+        /// before a checkpoint or `thread.created`, carrying active run state and open requests
+        /// opened before the compact tail window. Absent-only.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::Fold")]
+        fold: Option<Box<crate::Fold>>,
     },
     /// Ephemeral cursor state, never written to goat.jsonl or the card: latest only per
     /// (threadId, snapshot.identity.targetId). Delivered to connections subscribed with

@@ -406,6 +406,8 @@ export const makeGoat2RpcSession = (
           otlpLogsEnabled: false,
         },
         settings: {},
+        threadSnapshotPagination: true,
+        threadResumeCompletionMarker: true,
       });
       return { revision, config };
     });
@@ -502,6 +504,7 @@ export const makeGoat2RpcSession = (
         ),
       ),
       inboundFrames: Effect.sync(() => wire.inboundFrames),
+      awaitingReply: Effect.sync(() => wire.awaitingReply),
       closed,
     };
     return session;

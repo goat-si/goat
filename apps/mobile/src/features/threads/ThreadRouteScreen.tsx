@@ -377,7 +377,7 @@ function ThreadRouteContent(
   const mergeBackRun =
     selectedThreadDetail === null ? null : resolveLatestMergeBackRun(selectedThreadDetail);
   const mergeBackBusyRef = useRef(false);
-  const handleMergeBack = async () => {
+  const handleMergeBack = () => {
     if (
       !composer.cloudState.showLocalWorkspace ||
       mergeBackBusyRef.current ||
@@ -388,24 +388,32 @@ function ThreadRouteContent(
       return;
     }
     mergeBackBusyRef.current = true;
-    try {
-      const result = await mergeBack({
-        environmentId: selectedThread.environmentId,
-        input: {
-          sourceThreadId: selectedThread.id,
-          targetThreadId: mergeBackTargetThreadId,
-          runId: mergeBackRun.id,
-          creationSource: "mobile",
-        },
+    const environmentId = selectedThread.environmentId;
+    const sourceThreadId = selectedThread.id;
+    const targetThreadId = mergeBackTargetThreadId;
+    const runId = mergeBackRun.id;
+    return Promise.resolve()
+      .then(() =>
+        mergeBack({
+          environmentId,
+          input: {
+            sourceThreadId,
+            targetThreadId,
+            runId,
+            creationSource: "mobile",
+          },
+        }),
+      )
+      .then((result) => {
+        if (result._tag !== "Success") return;
+        selectDetail({
+          name: "Thread",
+          params: { environmentId, threadId: targetThreadId },
+        });
+      })
+      .finally(() => {
+        mergeBackBusyRef.current = false;
       });
-      if (result._tag !== "Success") return;
-      selectDetail({
-        name: "Thread",
-        params: { environmentId: selectedThread.environmentId, threadId: mergeBackTargetThreadId },
-      });
-    } finally {
-      mergeBackBusyRef.current = false;
-    }
   };
   const params = props.route.params ?? {};
   const environmentIdRaw = firstRouteParam(params.environmentId);

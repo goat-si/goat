@@ -4,10 +4,18 @@ import {
   ThreadId,
   type OrchestrationV2ThreadProjection,
 } from "@goat/contracts";
+import { isKnownTurnItem, type TurnItem } from "@goat2/contracts-rs";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { encodeScopedTurnItemId, type Goat2ThreadState } from "./threadProjection.ts";
+import {
+  decodeScopedTurnItemId,
+  encodeScopedTurnItemId,
+  newestRunId,
+  overlayOutput,
+  projectTurnItem,
+  type Goat2ThreadState,
+} from "./threadProjection.ts";
 
 export interface ActiveStreamEntry {
   readonly item: OrchestrationV2TurnItem;
@@ -56,6 +64,15 @@ export interface IncrementalThreadStreamCache {
   readonly reset: () => void;
   readonly deleteItem: (rawId: string) => void;
   readonly sync: (state: Goat2ThreadState, projection: OrchestrationV2ThreadProjection) => void;
+  readonly projectItemStarted: (
+    state: Goat2ThreadState,
+    rawItem: TurnItem,
+  ) => ActiveStreamEntry | null;
+  readonly projectItemCompleted: (
+    state: Goat2ThreadState,
+    runId: string,
+    rawItem: TurnItem,
+  ) => ActiveStreamEntry | null;
   readonly flushDirty: (
     state: Goat2ThreadState,
     dirtyIds: ReadonlySet<string>,
@@ -64,7 +81,8 @@ export interface IncrementalThreadStreamCache {
 
 /**
  * O(1) incremental active-item streaming cache matching `projectGoat2Thread(state)` IDs and
- * ordinals deterministically without recomputing the full thread projection on `text_append`.
+ * ordinals deterministically without recomputing the full thread projection on `text_append`,
+ * `item_started`, or `item.completed`.
  */
 export function createIncrementalThreadStreamCache(initialThreadId: string): IncrementalThreadStreamCache {
   let initialized = false;
@@ -78,7 +96,34 @@ export function createIncrementalThreadStreamCache(initialThreadId: string): Inc
   const baseUsedItemIds = new Set<string>();
   const seenMsgIds = new Set<string>();
   const baseSeenMsgIds = new Set<string>();
+  const completedItemIds = new Map<string, string>();
+  const completedMsgIds = new Map<string, string>();
+  const runningItemIds = new Map<
+    string,
+    { readonly runId: string | null; readonly itemId: string; readonly msgId?: string }
+  >();
   const cache = new Map<string, ActiveStreamEntry>();
+
+  const decodeAssistantMessage = (
+    item: Extract<OrchestrationV2TurnItem, { readonly type: "assistant_message" }>,
+    msgId: string,
+  ): OrchestrationV2ConversationMessage | undefined => {
+    const decodedMsg = Schema.decodeUnknownOption(OrchestrationV2ConversationMessage)({
+      id: msgId,
+      threadId,
+      runId: item.runId,
+      nodeId: null,
+      role: "assistant",
+      text: item.text,
+      attachments: item.attachments ?? [],
+      streaming: item.streaming,
+      createdBy: "agent",
+      creationSource: "provider",
+      createdAt: item.startedAt ?? item.updatedAt,
+      updatedAt: item.updatedAt,
+    });
+    return Option.isSome(decodedMsg) ? decodedMsg.value : undefined;
+  };
 
   const allocActiveItemId = (rawId: string, runId: string | null): string => {
     const trimmed = rawId.trim();
@@ -192,10 +237,20 @@ export function createIncrementalThreadStreamCache(initialThreadId: string): Inc
     getThreadId: () => threadId,
     reset: () => {
       cache.clear();
+      runningItemIds.clear();
+      completedItemIds.clear();
+      completedMsgIds.clear();
+      usedItemIds.clear();
+      baseUsedItemIds.clear();
+      seenMsgIds.clear();
+      baseSeenMsgIds.clear();
+      maxOrdinal = -1;
+      baseMaxOrdinal = -1;
       initialized = false;
     },
     deleteItem: (rawId) => {
       cache.delete(rawId);
+      runningItemIds.delete(rawId);
     },
     sync: (state, projection) => {
       initialized = true;
@@ -214,6 +269,9 @@ export function createIncrementalThreadStreamCache(initialThreadId: string): Inc
       baseUsedItemIds.clear();
       seenMsgIds.clear();
       baseSeenMsgIds.clear();
+      completedItemIds.clear();
+      completedMsgIds.clear();
+      runningItemIds.clear();
       cache.clear();
       const runningIds = new Set(Object.keys(state.running));
       const activeRawIds = new Set<string>([
@@ -223,6 +281,7 @@ export function createIncrementalThreadStreamCache(initialThreadId: string): Inc
       ]);
       const pureItemIds = new Set<string>();
       const pureMsgIds = new Set<string>();
+      const runningProjectedIds = new Set<string>();
       for (const rawId of activeRawIds) {
         const runId = state.running[rawId]?.runId ?? activeRunId;
         const item = findProjectedItem(projection.turnItems, rawId, runId);
@@ -232,7 +291,14 @@ export function createIncrementalThreadStreamCache(initialThreadId: string): Inc
               ? findProjectedMessage(projection.messages, item)
               : undefined;
           cache.set(rawId, message !== undefined ? { item, message } : { item });
-          if (!runningIds.has(rawId)) {
+          if (runningIds.has(rawId)) {
+            runningProjectedIds.add(String(item.id));
+            runningItemIds.set(rawId, {
+              runId,
+              itemId: String(item.id),
+              ...(message !== undefined ? { msgId: String(message.id) } : {}),
+            });
+          } else {
             pureItemIds.add(String(item.id));
             if (message !== undefined) pureMsgIds.add(String(message.id));
           }
@@ -245,6 +311,16 @@ export function createIncrementalThreadStreamCache(initialThreadId: string): Inc
         if (!pureItemIds.has(idStr)) {
           baseUsedItemIds.add(idStr);
           if (item.ordinal > baseMaxOrdinal) baseMaxOrdinal = item.ordinal;
+          if (!runningProjectedIds.has(idStr) && item.runId !== null) {
+            const decoded = decodeScopedTurnItemId(idStr);
+            const cleanRawId = decoded !== null ? decoded.itemId : idStr;
+            const completedKey = `${item.runId}\u0000${cleanRawId}`;
+            completedItemIds.set(completedKey, idStr);
+            if (item.type === "assistant_message" || item.type === "user_message") {
+              const msg = findProjectedMessage(projection.messages, item);
+              if (msg !== undefined) completedMsgIds.set(completedKey, String(msg.id));
+            }
+          }
         }
       }
       for (const msg of projection.messages) {
@@ -252,6 +328,151 @@ export function createIncrementalThreadStreamCache(initialThreadId: string): Inc
         seenMsgIds.add(msgId);
         if (!pureMsgIds.has(msgId)) baseSeenMsgIds.add(msgId);
       }
+    },
+    projectItemStarted: (state, rawItem) => {
+      if (
+        !isKnownTurnItem(rawItem) ||
+        rawItem.type === "screen_cell" ||
+        rawItem.type === "workspace_preparation"
+      ) {
+        return null;
+      }
+      const rawId = rawItem.id;
+      const trimmed = rawId.trim();
+      const clean = trimmed.length > 0 ? trimmed : "item";
+      const runId = rawItem.runId ?? activeRunId;
+      const prevRunning = runningItemIds.get(rawId);
+      const reuseRunning = prevRunning !== undefined && prevRunning.runId === runId;
+
+      if (!reuseRunning && !runningItemIds.has(rawId) && cache.has(rawId)) {
+        cache.delete(rawId);
+      }
+
+      const targetId = reuseRunning
+        ? prevRunning.itemId
+        : !baseUsedItemIds.has(clean)
+          ? clean
+          : runId !== null
+            ? encodeScopedTurnItemId(runId, clean)
+            : `${clean}:${baseUsedItemIds.size + 1}`;
+
+      const liveText = state.streaming[rawId];
+      let enriched: TurnItem = targetId === rawItem.id ? rawItem : { ...rawItem, id: targetId };
+      if (liveText !== undefined && isKnownTurnItem(enriched)) {
+        if (enriched.type === "assistant_message" || enriched.type === "reasoning") {
+          enriched = { ...enriched, text: liveText, streaming: true };
+        } else if (enriched.type === "proposed_plan") {
+          enriched = { ...enriched, markdown: liveText, streaming: true };
+        }
+      }
+
+      const projected = projectTurnItem(enriched);
+      if (projected === null) return null;
+
+      const out = state.toolOutput[rawId];
+      const item = out !== undefined && out.finishedRunId === undefined ? overlayOutput(projected, out) : projected;
+
+      baseUsedItemIds.add(targetId);
+      usedItemIds.add(targetId);
+      if (item.ordinal > baseMaxOrdinal) baseMaxOrdinal = item.ordinal;
+      if (item.ordinal > maxOrdinal) maxOrdinal = item.ordinal;
+
+      let message: OrchestrationV2ConversationMessage | undefined;
+      if (item.type === "assistant_message") {
+        const prevMsgId = reuseRunning ? prevRunning.msgId : undefined;
+        const msgId =
+          prevMsgId !== undefined
+            ? prevMsgId
+            : baseSeenMsgIds.has(String(item.messageId))
+              ? String(item.id)
+              : String(item.messageId);
+        baseSeenMsgIds.add(msgId);
+        seenMsgIds.add(msgId);
+        message = decodeAssistantMessage(item, msgId);
+      }
+
+      runningItemIds.set(rawId, {
+        runId,
+        itemId: targetId,
+        ...(message !== undefined ? { msgId: String(message.id) } : {}),
+      });
+      const entry: ActiveStreamEntry = message !== undefined ? { item, message } : { item };
+      cache.set(rawId, entry);
+      return entry;
+    },
+    projectItemCompleted: (state, runId, rawItem) => {
+      if (
+        !isKnownTurnItem(rawItem) ||
+        rawItem.type === "screen_cell" ||
+        rawItem.type === "workspace_preparation"
+      ) {
+        cache.delete(rawItem.id);
+        runningItemIds.delete(rawItem.id);
+        return null;
+      }
+      const rawId = rawItem.id;
+      const trimmed = rawId.trim();
+      const clean = trimmed.length > 0 ? trimmed : "item";
+      const completedKey = `${runId}\u0000${clean}`;
+      const prevCompletedId = completedItemIds.get(completedKey);
+      const prevRunning = runningItemIds.get(rawId);
+      const runningMatches =
+        prevRunning !== undefined && (prevRunning.runId === null || prevRunning.runId === runId);
+
+      if (runningMatches) {
+        runningItemIds.delete(rawId);
+        cache.delete(rawId);
+      } else if (cache.has(rawId)) {
+        cache.delete(rawId);
+      }
+
+      const targetId =
+        prevCompletedId ??
+        (runningMatches ? prevRunning.itemId : undefined) ??
+        (!baseUsedItemIds.has(clean) ? clean : encodeScopedTurnItemId(runId, clean));
+
+      const projected = projectTurnItem(targetId === rawItem.id ? rawItem : { ...rawItem, id: targetId });
+      if (projected === null) return null;
+
+      const latestRunId = newestRunId(state.lines) ?? state.checkpointFold?.activeRunId ?? null;
+      const out = state.toolOutput[rawId];
+      const outMatches =
+        out !== undefined &&
+        (out.finishedRunId === runId || (out.finishedRunId === undefined && runId === latestRunId));
+      const item = outMatches ? overlayOutput(projected, out) : projected;
+
+      completedItemIds.set(completedKey, targetId);
+      baseUsedItemIds.add(targetId);
+      usedItemIds.add(targetId);
+      if (item.ordinal > baseMaxOrdinal) baseMaxOrdinal = item.ordinal;
+      if (item.ordinal > maxOrdinal) maxOrdinal = item.ordinal;
+      const latestLineAt = state.lines[state.lines.length - 1]?.at;
+      if (latestLineAt !== undefined) {
+        try {
+          updatedAt = DateTime.makeUnsafe(latestLineAt);
+        } catch {
+          // keep previous updatedAt
+        }
+      }
+
+      let message: OrchestrationV2ConversationMessage | undefined;
+      if (item.type === "assistant_message") {
+        const prevMsgId =
+          completedMsgIds.get(completedKey) ??
+          (runningMatches ? prevRunning.msgId : undefined);
+        const msgId =
+          prevMsgId !== undefined
+            ? prevMsgId
+            : baseSeenMsgIds.has(String(item.messageId))
+              ? String(item.id)
+              : String(item.messageId);
+        completedMsgIds.set(completedKey, msgId);
+        baseSeenMsgIds.add(msgId);
+        seenMsgIds.add(msgId);
+        message = decodeAssistantMessage(item, msgId);
+      }
+
+      return message !== undefined ? { item, message } : { item };
     },
     flushDirty: (state, dirtySet) => {
       const emitted: Array<ActiveStreamEntry> = [];

@@ -274,7 +274,32 @@ environment?: Array<ProviderEnvironmentPatch>, } | { "type": "delete_provider_in
  * cards only, as before; such a subscription never sees a remote card or a machine-scoped reset, and
  * `after.remotes` is ignored.
  */
-includeRemote?: boolean, } | { "type": "subscribe_thread", subId: string, threadId: ThreadId, after: ThreadCursor | null, } | { "type": "unsubscribe", subId: string, } | { "type": "read_page", reqId: string, threadId: ThreadId, before: number, limit: number, } | { "type": "resync_item", subId: string, itemId: ItemId, } | { "type": "vcs_diff", reqId: string, threadId: ThreadId, scope: DiffScope, runId?: RunId, ignoreWhitespace?: boolean,
+includeRemote?: boolean, } | { "type": "subscribe_thread", subId: string, threadId: ThreadId, after: ThreadCursor | null,
+/**
+ * `true`: request a compact mobile tail (default [crate::limits::COMPACT_REPLAY_MAX_TURNS]
+ * turns and [crate::limits::COMPACT_REPLAY_MAX_BYTES] raw bytes, including the latest
+ * turn; always admits at least one line so cursors never deadlock). Absent-only (null is
+ * invalid).
+ */
+compactWindow?: boolean,
+/**
+ * Optional override for max turns on fresh replay (host clamps to safe bounds, 1..=50).
+ * Absent-only (null is invalid).
+ */
+maxTurns?: number,
+/**
+ * Optional override for max raw bytes on fresh replay (host clamps to safe bounds,
+ * 4096..=REPLAY_MAX_BYTES). Absent-only (null is invalid).
+ */
+maxBytes?: number,
+/**
+ * `true`: host may chunk replay `LogLine`s into `thread_event_batch` frames (up to
+ * [crate::limits::REPLAY_BATCH_MAX_EVENTS] lines and
+ * [crate::limits::REPLAY_BATCH_MAX_BYTES] bytes per frame, always at least one line)
+ * instead of individual `thread_event` frames. Absent or `false` keeps individual
+ * `thread_event` frames. Absent-only (null is invalid).
+ */
+acceptBatches?: boolean, } | { "type": "unsubscribe", subId: string, } | { "type": "read_page", reqId: string, threadId: ThreadId, before: number, limit: number, } | { "type": "resync_item", subId: string, itemId: ItemId, } | { "type": "vcs_diff", reqId: string, threadId: ThreadId, scope: DiffScope, runId?: RunId, ignoreWhitespace?: boolean,
 /**
  * `branch` scope: the base to compare with (a branch name such as `main` or
  * `origin/main`, or a full `refs/heads/` / `refs/remotes/` ref; v1 `baseRef`). Absent:

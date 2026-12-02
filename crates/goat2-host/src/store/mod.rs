@@ -40,6 +40,21 @@ pub struct CardsAfter {
     pub cursor: CardCursor,
 }
 
+/// A `(line, raw_jsonl_bytes)` pair returned by [ThreadStore::read_page_sized].
+pub type SizedLogLine = (LogLine, usize);
+
+/// Return payload of [ThreadStore::read_page_sized]: `(lines_with_bytes, has_more, first_seq)`.
+pub type SizedPageResult = (Vec<SizedLogLine>, bool, Option<u64>);
+
+/// Result of [ThreadStore::read_after_bounded].
+#[derive(Debug, Clone)]
+pub enum ReadAfterBounded {
+    /// Every line with `seq > after`, oldest first.
+    Lines(Vec<LogLine>),
+    /// Reading past `after` exceeded `max_events` or `max_bytes`.
+    Exceeded,
+}
+
 /// The store operations the host uses.
 pub trait ThreadStore: Send + Sync + 'static {
     /// These checks do not prove the previous admission owner has terminated.
@@ -127,6 +142,11 @@ pub trait ThreadStore: Send + Sync + 'static {
         Ok(self.card(id))
     }
     fn fold(&self, id: &ThreadId) -> Option<Fold>;
+    /// Read a thread's card and fold at the same log position. `[LaneAStore]` overrides this
+    /// atomically under the thread's slot lock.
+    fn card_and_fold(&self, id: &ThreadId) -> Option<(ThreadCard, Fold)> {
+        Some((self.card(id)?, self.fold(id)?))
+    }
     /// [ThreadStore::fold] with a failed read returned as an error instead of `None`, for
     /// callers that must tell a deleted thread from an unreadable one (the inbox).
     fn fold_checked(&self, id: &ThreadId) -> StoreResult<Option<Fold>> {
@@ -172,6 +192,89 @@ pub trait ThreadStore: Send + Sync + 'static {
         let (lines, more) = self.read_page(id, before, limit)?;
         let first = lines.first().map(|line| line.seq);
         Ok((lines, more, first))
+    }
+    /// Like `read_page_cursor`, carrying each line's raw JSONL byte size (`raw.len() + 1`).
+    fn read_page_sized(
+        &self,
+        id: &ThreadId,
+        before: u64,
+        limit: usize,
+    ) -> StoreResult<SizedPageResult> {
+        let (lines, more, first) = self.read_page_cursor(id, before, limit)?;
+        let sized = lines
+            .into_iter()
+            .map(|line| {
+                let bytes = serde_json::to_vec(&line).map_or(0, |v| v.len() + 1);
+                (line, bytes)
+            })
+            .collect();
+        Ok((sized, more, first))
+    }
+    /// Lines with `seq > after`, oldest first, with each line's raw JSONL byte size, or `Ok(None)`
+    /// as soon as more than `max_events` lines or `max_bytes` raw bytes lie after `after`.
+    fn read_after_bounded_sized(
+        &self,
+        id: &ThreadId,
+        after: u64,
+        max_events: usize,
+        max_bytes: usize,
+    ) -> StoreResult<Option<Vec<(LogLine, usize)>>> {
+        let Some(head) = self.last_seq(id) else {
+            return Err(StoreError::ThreadMissing(id.to_string()));
+        };
+        if after >= head {
+            return Ok(Some(Vec::new()));
+        }
+        let page_limit = max_events.saturating_add(1).clamp(1, PAGE as usize);
+        let mut pages: Vec<Vec<(LogLine, usize)>> = Vec::new();
+        let mut count = 0usize;
+        let mut bytes = 0usize;
+        let mut before = head.saturating_add(1);
+        while before > after.saturating_add(1) {
+            let (lines, more, first) = self.read_page_sized(id, before, page_limit)?;
+            let Some(first) = first.filter(|f| *f < before) else {
+                break;
+            };
+            let mut kept = Vec::new();
+            for (line, line_bytes) in lines {
+                if line.seq > after {
+                    count += 1;
+                    bytes += line_bytes;
+                    if count > max_events || bytes > max_bytes {
+                        return Ok(None);
+                    }
+                    kept.push((line, line_bytes));
+                }
+            }
+            if !kept.is_empty() {
+                pages.push(kept);
+            }
+            if !more || first <= after.saturating_add(1) {
+                break;
+            }
+            before = first;
+        }
+        let mut out = Vec::with_capacity(count);
+        for page in pages.into_iter().rev() {
+            out.extend(page);
+        }
+        Ok(Some(out))
+    }
+    /// Lines with `seq > after`, oldest first, stopping immediately with [ReadAfterBounded::Exceeded]
+    /// as soon as more than `max_events` lines or `max_bytes` raw bytes lie after `after`.
+    fn read_after_bounded(
+        &self,
+        id: &ThreadId,
+        after: u64,
+        max_events: usize,
+        max_bytes: usize,
+    ) -> StoreResult<ReadAfterBounded> {
+        match self.read_after_bounded_sized(id, after, max_events, max_bytes)? {
+            Some(lines) => Ok(ReadAfterBounded::Lines(
+                lines.into_iter().map(|(line, _)| line).collect(),
+            )),
+            None => Ok(ReadAfterBounded::Exceeded),
+        }
     }
     fn read_blob(&self, id: &ThreadId, blob: &BlobRef) -> StoreResult<Vec<u8>>;
     /// Read no more than the supplied limit and verify the blob's recorded length.
@@ -415,6 +518,10 @@ impl ThreadStore for LaneAStore {
         self.store.fold(id).ok().flatten()
     }
 
+    fn card_and_fold(&self, id: &ThreadId) -> Option<(ThreadCard, Fold)> {
+        self.store.card_and_fold(id).ok().flatten()
+    }
+
     fn fold_checked(&self, id: &ThreadId) -> StoreResult<Option<Fold>> {
         self.store.fold(id)
     }
@@ -471,23 +578,29 @@ impl ThreadStore for LaneAStore {
         let Some(head) = self.last_seq(id) else {
             return Err(StoreError::ThreadMissing(id.to_string()));
         };
-        let mut out: Vec<LogLine> = Vec::new();
-        let mut before = head + 1;
-        while before > after + 1 {
+        let mut pages: Vec<Vec<LogLine>> = Vec::new();
+        let mut total_len = 0usize;
+        let mut before = head.saturating_add(1);
+        while before > after.saturating_add(1) {
             let page = self.store.read_page(id, before, PAGE)?;
             // The oldest seq scanned, skipped lines included: a page of only lines this build
             // skips still pages on.
             let Some(first) = page.first_seq.filter(|f| *f < before) else {
                 break;
             };
-            let mut lines: Vec<LogLine> =
-                page.lines.into_iter().filter(|l| l.seq > after).collect();
-            lines.append(&mut out);
-            out = lines;
-            if !page.has_more || first <= after + 1 {
+            let lines: Vec<LogLine> = page.lines.into_iter().filter(|l| l.seq > after).collect();
+            total_len += lines.len();
+            if !lines.is_empty() {
+                pages.push(lines);
+            }
+            if !page.has_more || first <= after.saturating_add(1) {
                 break;
             }
             before = first;
+        }
+        let mut out = Vec::with_capacity(total_len);
+        for page in pages.into_iter().rev() {
+            out.extend(page);
         }
         Ok(out)
     }
@@ -515,6 +628,22 @@ impl ThreadStore for LaneAStore {
             limit.clamp(1, PAGE as usize) as u32,
         )?;
         Ok((page.lines, page.has_more, page.first_seq))
+    }
+
+    fn read_page_sized(
+        &self,
+        id: &ThreadId,
+        before: u64,
+        limit: usize,
+    ) -> StoreResult<SizedPageResult> {
+        let head = self.last_seq(id).unwrap_or(0);
+        let page = self.store.read_page_sized(
+            id,
+            before.min(head + 1),
+            limit.clamp(1, PAGE as usize) as u32,
+        )?;
+        let lines = page.lines.into_iter().zip(page.line_bytes).collect();
+        Ok((lines, page.has_more, page.first_seq))
     }
 
     fn read_blob(&self, id: &ThreadId, blob: &BlobRef) -> StoreResult<Vec<u8>> {
@@ -725,5 +854,209 @@ mod tests {
             Err(StoreError::Locked)
         ));
         assert!(started.elapsed() >= goat2_thread_store::LOCK_WAIT);
+    }
+
+    struct CountingStore {
+        inner: LaneAStore,
+        page_sized_calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl ThreadStore for CountingStore {
+        fn index_epoch(&self) -> Epoch {
+            self.inner.index_epoch()
+        }
+        fn create(&self, id: &ThreadId, created: ThreadCreated) -> StoreResult<Appended> {
+            self.inner.create(id, created)
+        }
+        fn append(&self, id: &ThreadId, events: Vec<LogEvent>) -> StoreResult<Appended> {
+            self.inner.append(id, events)
+        }
+        fn card(&self, id: &ThreadId) -> Option<ThreadCard> {
+            self.inner.card(id)
+        }
+        fn fold(&self, id: &ThreadId) -> Option<Fold> {
+            self.inner.fold(id)
+        }
+        fn cards(&self) -> Vec<ThreadCard> {
+            self.inner.cards()
+        }
+        fn cards_after(&self, after: Option<&CardCursor>) -> CardsAfter {
+            self.inner.cards_after(after)
+        }
+        fn subscribe_cards(
+            &self,
+            after: Option<&CardCursor>,
+        ) -> (CardsAfter, std::sync::mpsc::Receiver<StoreCardUpdate>) {
+            self.inner.subscribe_cards(after)
+        }
+        fn delete(&self, id: &ThreadId) -> StoreResult<()> {
+            self.inner.delete(id)
+        }
+        fn thread_epoch(&self, id: &ThreadId) -> Option<Epoch> {
+            self.inner.thread_epoch(id)
+        }
+        fn last_seq(&self, id: &ThreadId) -> Option<u64> {
+            self.inner.last_seq(id)
+        }
+        fn read_after(&self, id: &ThreadId, after: u64) -> StoreResult<Vec<LogLine>> {
+            self.inner.read_after(id, after)
+        }
+        fn read_page(
+            &self,
+            id: &ThreadId,
+            before: u64,
+            limit: usize,
+        ) -> StoreResult<(Vec<LogLine>, bool)> {
+            self.inner.read_page(id, before, limit)
+        }
+        fn read_page_cursor(
+            &self,
+            id: &ThreadId,
+            before: u64,
+            limit: usize,
+        ) -> StoreResult<(Vec<LogLine>, bool, Option<u64>)> {
+            self.inner.read_page_cursor(id, before, limit)
+        }
+        fn read_page_sized(
+            &self,
+            id: &ThreadId,
+            before: u64,
+            limit: usize,
+        ) -> StoreResult<(Vec<(LogLine, usize)>, bool, Option<u64>)> {
+            self.page_sized_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.inner.read_page_sized(id, before, limit)
+        }
+        fn read_blob(&self, id: &ThreadId, blob: &BlobRef) -> StoreResult<Vec<u8>> {
+            self.inner.read_blob(id, blob)
+        }
+        fn latest_checkpoint_seq(&self, id: &ThreadId) -> StoreResult<Option<u64>> {
+            self.inner.latest_checkpoint_seq(id)
+        }
+        fn latest_run_started(&self, id: &ThreadId) -> StoreResult<Option<RunId>> {
+            self.inner.latest_run_started(id)
+        }
+        fn flush(&self) -> StoreResult<()> {
+            self.inner.flush()
+        }
+    }
+
+    #[test]
+    fn read_after_and_read_after_bounded_preserve_order_and_stop_early() {
+        use std::sync::atomic::Ordering;
+        let dir = tempfile::tempdir().unwrap();
+        let (inner, _) = LaneAStore::open_unsynced(dir.path()).unwrap();
+        let store = CountingStore {
+            inner,
+            page_sized_calls: std::sync::atomic::AtomicUsize::new(0),
+        };
+        let id = ThreadId::new("big");
+        store
+            .create(
+                &id,
+                ThreadCreated {
+                    kind: ThreadKind::User,
+                    title: "big".into(),
+                    project_id: None,
+                    bot_id: None,
+                    side_chat_of: None,
+                    forked_from: None,
+                    engine_ref: None,
+                    workspace: None,
+                    client_request_id: None,
+                    request_hash: None,
+                    parent: None,
+                    launched_by: None,
+                    engine: EngineConfig {
+                        provider_instance_id: "codex".into(),
+                        model_selection: ModelSelection {
+                            instance_id: "codex".into(),
+                            model: "m".into(),
+                            options: None,
+                        },
+                        runtime_mode: RuntimeMode::FullAccess,
+                        cwd: "/tmp".into(),
+                    },
+                    follow_up_mode: FollowUpMode::Steer,
+                },
+            )
+            .unwrap();
+        // Append 1,200 lines (> 2 pages of 512) to test multi-page O(N) read_after and early stop.
+        for batch in 0..12 {
+            let events: Vec<LogEvent> = (0..100)
+                .map(|k| {
+                    let n = batch * 100 + k;
+                    LogEvent::InputAccepted(InputAccepted {
+                        created_by: None,
+                        sender_thread_id: None,
+                        creation_source: None,
+                        input_id: format!("in_{n}").into(),
+                        from: InputSource::User,
+                        kind: None,
+                        source: None,
+                        request_hash: None,
+                        mode: InputMode::Followup,
+                        text: format!("msg {n}: {}", "a".repeat(200)),
+                        attachments: vec![],
+                        client_request_id: format!("cr_{n}"),
+                        starts_run: false,
+                    })
+                })
+                .collect();
+            store.append(&id, events).unwrap();
+        }
+        let head = store.last_seq(&id).unwrap();
+        assert_eq!(head, 1201);
+
+        // Full read_after preserves exact oldest-first order across 3 pages.
+        let all = store.read_after(&id, 0).unwrap();
+        let seqs: Vec<u64> = all.iter().map(|l| l.seq).collect();
+        assert_eq!(seqs, (1..=head).collect::<Vec<_>>());
+
+        // Edge case: missing thread.
+        assert!(matches!(
+            store.read_after_bounded(&ThreadId::new("missing"), 0, 128, 1024 * 1024),
+            Err(StoreError::ThreadMissing(_))
+        ));
+
+        // Edge case: after >= head -> empty, 0 page reads.
+        store.page_sized_calls.store(0, Ordering::SeqCst);
+        let empty = store
+            .read_after_bounded(&id, head, 128, 1024 * 1024)
+            .unwrap();
+        assert!(matches!(empty, ReadAfterBounded::Lines(ref l) if l.is_empty()));
+        assert_eq!(store.page_sized_calls.load(Ordering::SeqCst), 0);
+
+        // Within bounds (last 50 lines): returns exact lines matching read_after.
+        store.page_sized_calls.store(0, Ordering::SeqCst);
+        let tail = store
+            .read_after_bounded(&id, head - 50, 128, 1024 * 1024)
+            .unwrap();
+        let ReadAfterBounded::Lines(lines) = tail else {
+            panic!("expected Lines within bound");
+        };
+        assert_eq!(
+            lines.iter().map(|l| l.seq).collect::<Vec<_>>(),
+            ((head - 49)..=head).collect::<Vec<_>>()
+        );
+        assert_eq!(store.page_sized_calls.load(Ordering::SeqCst), 1);
+
+        // Exceeds max_events (128) on a 1,201-line thread: stops after 1 page read!
+        store.page_sized_calls.store(0, Ordering::SeqCst);
+        let over_events = store.read_after_bounded(&id, 1, 128, 1024 * 1024).unwrap();
+        assert!(matches!(over_events, ReadAfterBounded::Exceeded));
+        assert_eq!(
+            store.page_sized_calls.load(Ordering::SeqCst),
+            1,
+            "must stop on first page without scanning older pages"
+        );
+
+        // Exceeds max_bytes (10 KiB) with fewer than 128 events: stops after 1 page read!
+        store.page_sized_calls.store(0, Ordering::SeqCst);
+        let over_bytes = store
+            .read_after_bounded(&id, head - 100, 128, 10 * 1024)
+            .unwrap();
+        assert!(matches!(over_bytes, ReadAfterBounded::Exceeded));
+        assert_eq!(store.page_sized_calls.load(Ordering::SeqCst), 1);
     }
 }

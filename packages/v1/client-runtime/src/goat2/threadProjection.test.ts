@@ -8,6 +8,7 @@ import {
   applyTextAppend,
   applyThreadCaughtUp,
   applyThreadEvent,
+  applyThreadEvents,
   applyThreadPage,
   applyThreadReset,
   applyThreadUsage,
@@ -17,6 +18,7 @@ import {
   hasEarlierThreadHistory,
   hasVisibleTimelineContent,
   keepTail,
+  MAX_EXPANDED_THREAD_LINES,
   MAX_IN_MEMORY_THREAD_LINES,
   projectGoat2Thread,
   projectTurnItem,
@@ -618,7 +620,8 @@ describe("Goat2ThreadState reducers and projectGoat2Thread", () => {
     expect(state.lines).toHaveLength(MAX_IN_MEMORY_THREAD_LINES);
     expect(state.oldestSeq).toBe(9);
     expect(state.hasOlder).toBe(true);
-    expect(hasEarlierThreadHistory(state)).toBe(false);
+    // Reaching 600 live lines must NOT hide Load earlier while oldestSeq > 1 and below MAX_EXPANDED_THREAD_LINES.
+    expect(hasEarlierThreadHistory(state)).toBe(true);
     expect(state.cursor).toEqual({ epoch: "ep-cap", seq: 608 });
 
     // Out-of-order older seq does not regress cursor.
@@ -721,10 +724,107 @@ describe("Goat2ThreadState reducers and projectGoat2Thread", () => {
     expect(state.lines).toHaveLength(MAX_IN_MEMORY_THREAD_LINES);
     expect(state.oldestSeq).toBe(51);
     expect(state.hasOlder).toBe(true);
-    expect(hasEarlierThreadHistory(state)).toBe(false);
+    expect(hasEarlierThreadHistory(state)).toBe(true);
     const proj = projectGoat2Thread(state);
     expect(proj.thread.title).toBe("Evicted Page Title");
     expect(proj.thread.projectId).toBe("proj-evicted");
+
+    // Explicit expand lifts the cap to MAX_EXPANDED_THREAD_LINES and preserves expanded on subsequent events.
+    const expanded = applyThreadPage(
+      state,
+      {
+        type: "page",
+        reqId: "req-expand",
+        threadId: "t-page-cap",
+        lines: pageLines.slice(0, 50),
+        hasMore: false,
+      },
+      { expand: true },
+    );
+    expect(MAX_EXPANDED_THREAD_LINES).toBe(6_000);
+    expect(expanded.expanded).toBe(true);
+    expect(expanded.lines).toHaveLength(650);
+    expect(expanded.oldestSeq).toBe(1);
+    expect(hasEarlierThreadHistory(expanded)).toBe(false);
+
+    const afterLiveEvent = applyThreadEvent(expanded, {
+      type: "thread_event",
+      subId: "s",
+      threadId: "t-page-cap",
+      line: makeLine(651, {
+        type: "item.completed",
+        runId: "run-1",
+        item: { ...baseItem("m-651", 651, "run-1"), type: "assistant_message", messageId: "m-651", text: "msg 651", streaming: false },
+        engineLocator: null,
+        v: 1,
+        seq: 651,
+        at: AT2,
+      }),
+    });
+    expect(afterLiveEvent.expanded).toBe(true);
+    expect(afterLiveEvent.lines).toHaveLength(651);
+  });
+
+  it("applyThreadEvents produces exact parity with sequential applyThreadEvent in one O(N) pass", () => {
+    const batch: Array<LogLine> = [
+      makeLine(1, {
+        type: "thread.created",
+        kind: "human",
+        title: "Batch Thread",
+        projectId: "proj-batch",
+        botId: null,
+        parent: null,
+        engine: {
+          providerInstanceId: "codex",
+          modelSelection: { instanceId: "codex", model: "gpt-5" },
+          runtimeMode: "auto",
+          cwd: "/repo/batch",
+        },
+        followUpMode: "steer",
+        v: 1,
+        seq: 1,
+        at: AT,
+      }),
+      makeLine(2, {
+        type: "run.started",
+        runId: "run-1",
+        generation: 1,
+        engineRef: null,
+        inputIds: [],
+        v: 1,
+        seq: 2,
+        at: AT,
+      }),
+      ...Array.from({ length: 610 }, (_, idx) => {
+        const seq = idx + 3;
+        return makeLine(seq, {
+          type: "item.completed",
+          runId: "run-1",
+          item: { ...baseItem(`b-${seq}`, seq, "run-1"), type: "assistant_message", messageId: `b-${seq}`, text: `batch ${seq}`, streaming: false },
+          engineLocator: null,
+          v: 1,
+          seq,
+          at: AT2,
+        });
+      }),
+      makeLine(613, {
+        type: "run.finished",
+        runId: "run-1",
+        outcome: "completed",
+        v: 1,
+        seq: 613,
+        at: AT2,
+      }),
+    ];
+
+    let sequential = emptyThreadState("t-batch");
+    for (const l of batch) {
+      sequential = applyThreadEvent(sequential, { type: "thread_event", subId: "s", threadId: "t-batch", line: l });
+    }
+    const batched = applyThreadEvents(emptyThreadState("t-batch"), "t-batch", batch);
+    expect(batched).toEqual(sequential);
+    expect(batched.lines).toHaveLength(MAX_IN_MEMORY_THREAD_LINES);
+    expect(projectGoat2Thread(batched)).toEqual(projectGoat2Thread(sequential));
   });
 
   it("evaluates hasVisibleTimelineContent accurately across empty, checkpoint, live, and line states", () => {
@@ -808,5 +908,158 @@ describe("Goat2ThreadState reducers and projectGoat2Thread", () => {
       }),
     });
     expect(hasVisibleTimelineContent(withInput)).toBe(true);
+  });
+
+  it("preserves thread metadata, active run status, and pre-window pending requests from thread_caught_up card/fold on mid-turn compact replay", () => {
+    const midTurnLines: Array<LogLine> = [];
+    for (let seq = 150; seq <= 200; seq++) {
+      midTurnLines.push(
+        makeLine(seq, {
+          type: "item.completed",
+          runId: "run-live",
+          item: {
+            ...baseItem(`it-${seq}`, seq, "run-live"),
+            type: "assistant_message",
+            messageId: `m-${seq}`,
+            text: `tail step ${seq}`,
+            streaming: false,
+          },
+          engineLocator: null,
+          v: 1,
+          seq,
+          at: AT2,
+        }),
+      );
+    }
+
+    let state = applyThreadEvents(emptyThreadState("t-1"), "t-1", midTurnLines);
+    state = applyThreadCaughtUp(state, {
+      type: "thread_caught_up",
+      subId: "s",
+      threadId: "t-1",
+      cursor: { epoch: "ep-1", seq: 200 },
+      card: makeCard({
+        title: "Long Running Deploy",
+        appliedSeq: 200,
+        workspace: {
+          mode: "worktree",
+          root: "/workspace/app",
+          branch: "feat/compact-tail",
+          worktreePath: "/wt/compact-tail",
+          baseRef: "main",
+          managed: true,
+          preparation: null,
+        },
+      }),
+      fold: {
+        activeRunId: "run-live",
+        activeRunStartedAt: AT,
+        activeRunInputIds: ["in-1"],
+        activeRunReachedEngine: true,
+        queuedInputs: [],
+        heldInputs: [],
+        openRequests: [
+          {
+            requestId: "req-early",
+            runId: "run-live",
+            itemId: "item-req-early",
+            kind: "approval",
+            summary: "Approve production deploy",
+            context: "Needs confirmation",
+            openedAt: AT,
+          },
+        ],
+        runningChildIds: [],
+        lastRunOutcome: null,
+        counters: { runs: 1, items: 200, inputs: 1 },
+      },
+    });
+
+    const runningProj = projectGoat2Thread(state);
+    expect(runningProj.thread.title).toBe("Long Running Deploy");
+    expect(runningProj.thread.modelSelection).toMatchObject({ instanceId: "codex", model: "gpt-5" });
+    expect(runningProj.thread.branch).toBe("feat/compact-tail");
+    expect(runningProj.thread.worktreePath).toBe("/wt/compact-tail");
+    expect(runningProj.runs).toEqual([
+      expect.objectContaining({ id: "run-live", status: "waiting", userMessageId: "in-1" }),
+    ]);
+    expect(runningProj.runtimeRequests).toEqual([
+      expect.objectContaining({ id: "req-early", status: "pending" }),
+    ]);
+    expect(
+      runningProj.turnItems.some(
+        (item) => item.type === "approval_request" && item.requestId === "req-early" && item.status === "waiting",
+      ),
+    ).toBe(true);
+    expect(hasMissingPendingRequestCard(runningProj)).toBe(false);
+
+    // Live request.resolved transitions the pre-window request to resolved and run back to running.
+    state = applyThreadEvent(state, {
+      type: "thread_event",
+      subId: "s",
+      threadId: "t-1",
+      line: makeLine(201, {
+        type: "request.resolved",
+        requestId: "req-early",
+        outcome: "accept",
+        v: 1,
+        seq: 201,
+        at: AT2,
+      }),
+    });
+    const afterResolve = projectGoat2Thread(state);
+    expect(afterResolve.runtimeRequests).toEqual([
+      expect.objectContaining({ id: "req-early", status: "resolved", decision: "accept" }),
+    ]);
+    expect(afterResolve.runs).toEqual([
+      expect.objectContaining({ id: "run-live", status: "running" }),
+    ]);
+
+    // Live run.finished transitions the seeded active run to completed.
+    state = applyThreadEvent(state, {
+      type: "thread_event",
+      subId: "s",
+      threadId: "t-1",
+      line: makeLine(202, {
+        type: "run.finished",
+        runId: "run-live",
+        outcome: "completed",
+        v: 1,
+        seq: 202,
+        at: AT2,
+      }),
+    });
+    const afterFinish = projectGoat2Thread(state);
+    expect(afterFinish.runs).toEqual([
+      expect.objectContaining({ id: "run-live", status: "completed" }),
+    ]);
+
+    // Evicting request.resolved and run.finished past the 600-line cap must never resurrect
+    // the seeded request as pending or the finished run as running.
+    const overflowLines: Array<LogLine> = [];
+    for (let seq = 203; seq <= 810; seq++) {
+      overflowLines.push(
+        makeLine(seq, {
+          type: "item.completed",
+          runId: "run-live",
+          item: {
+            ...baseItem(`ov-${seq}`, seq, "run-live"),
+            type: "assistant_message",
+            messageId: `ovm-${seq}`,
+            text: `overflow ${seq}`,
+            streaming: false,
+          },
+          engineLocator: null,
+          v: 1,
+          seq,
+          at: AT2,
+        }),
+      );
+    }
+    state = applyThreadEvents(state, "t-1", overflowLines);
+    const afterEviction = projectGoat2Thread(state);
+    expect(afterEviction.thread.title).toBe("Long Running Deploy");
+    expect(afterEviction.runtimeRequests).toEqual([]);
+    expect(afterEviction.runs).toEqual([]);
   });
 });

@@ -939,10 +939,20 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                 if let Some(trigger) = app.host.overflow_trigger() { trigger.register(&tx); }
                                 let handle=tokio::spawn(async move { cards(host,tx,id,after,remote).await }); subs.insert(sub_id,Sub::new(handle,None,live));
                             }
-                            ClientFrame::SubscribeThread { sub_id, thread_id, after } => {
+                            ClientFrame::SubscribeThread {
+                                sub_id,
+                                thread_id,
+                                after,
+                                compact_window,
+                                max_turns,
+                                max_bytes,
+                                accept_batches,
+                            } => {
                                 subs.remove(&sub_id);
                                 let host=app.host.clone(); let tx=tx.for_subscription(); let live=tx.live.clone(); let id=sub_id.clone(); let (resync_tx,resync_rx)=mpsc::unbounded_channel(); let coalesce=Coalesce{every:app.options.coalesce,bytes:app.options.coalesce_bytes};
-                                let handle=tokio::spawn(async move { thread(host,tx,id,thread_id,after,resync_rx,coalesce).await }); subs.insert(sub_id,Sub::new(handle,Some(resync_tx),live));
+                                let budget = TailBudget::from_subscribe(compact_window, max_turns, max_bytes);
+                                let accept_batches = accept_batches == Some(true);
+                                let handle=tokio::spawn(async move { thread(host,tx,id,thread_id,after,budget,accept_batches,resync_rx,coalesce).await }); subs.insert(sub_id,Sub::new(handle,Some(resync_tx),live));
                             }
                             ClientFrame::Unsubscribe { sub_id } => { providers_subs.lock().expect("providers subs").remove(&sub_id); subs.remove(&sub_id); }
                             ClientFrame::ResyncItem { sub_id, item_id } => { if let Some(sender)=subs.get(&sub_id).and_then(|s| s.resync.as_ref()) { let _=sender.send(item_id); } }
@@ -3062,10 +3072,16 @@ fn cards_answer(
 
 struct Replay {
     epoch: Epoch,
-    lines: Vec<LogLine>,
+    /// Replayed lines, oldest first, carrying each line's raw JSONL byte size.
+    lines: Vec<(LogLine, usize)>,
     last: u64,
     reset: Option<ResetReason>,
     native: NativeAgents,
+    /// Card & fold as of `last`, populated when a compact fresh replay truncated before any
+    /// `Checkpoint` or `ThreadCreated` line so the client keeps full metadata, active run state,
+    /// and older pending requests.
+    snapshot_card: Option<Box<goat2_contracts::ThreadCard>>,
+    snapshot_fold: Option<Box<goat2_contracts::Fold>>,
 }
 
 /// A thread's native agent history (lane A's fold, lane C C5-8) as of a replay's last line:
@@ -3110,86 +3126,352 @@ fn native_agents_at(
         from: fold.native_agents_from,
     }
 }
+
+/// Fold native agent history directly from an already-loaded replayed tail, starting at its newest
+/// `Checkpoint` at or before `upto` (or `ThreadCreated` at index 0). Returns `None` when the tail
+/// contains neither, so the caller can fall back to [native_agents_at_seq].
+fn native_agents_from_tail(
+    id: &ThreadId,
+    epoch: &Epoch,
+    lines: &[(LogLine, usize)],
+    upto: u64,
+) -> Option<NativeAgents> {
+    let start = lines
+        .iter()
+        .rposition(|(line, _)| {
+            line.seq <= upto && matches!(line.event, goat2_contracts::LogEvent::Checkpoint(_))
+        })
+        .or_else(|| {
+            lines
+                .first()
+                .filter(|(line, _)| {
+                    line.seq <= upto
+                        && matches!(line.event, goat2_contracts::LogEvent::ThreadCreated(_))
+                })
+                .map(|_| 0)
+        })?;
+    let mut iter = lines[start..]
+        .iter()
+        .map(|(line, _)| line)
+        .filter(|line| line.seq <= upto);
+    let first = iter.next()?;
+    let (mut card, mut fold) = match &first.event {
+        goat2_contracts::LogEvent::Checkpoint(checkpoint) => {
+            (checkpoint.card.clone(), checkpoint.fold.clone())
+        }
+        goat2_contracts::LogEvent::ThreadCreated(created) => {
+            goat2_thread_store::fold::initial(id, created, epoch, first.seq, &first.at)
+        }
+        _ => return None,
+    };
+    for line in iter {
+        goat2_thread_store::fold::apply(&mut card, &mut fold, line);
+    }
+    Some(NativeAgents {
+        agents: fold.native_agents,
+        truncated: fold.native_agents_truncated,
+        from: fold.native_agents_from,
+    })
+}
+
+/// Find the latest `Checkpoint` at or before `upto` (or the start of the log) in one backward scan
+/// and fold native agent history up to `upto`. Never reads past `upto`, so a run finishing
+/// concurrently cannot move the checkpoint past the replay cursor.
+fn native_agents_at_seq(
+    store: &dyn ThreadStore,
+    id: &ThreadId,
+    epoch: &Epoch,
+    upto: u64,
+) -> Result<NativeAgents, StoreError> {
+    const NATIVE_PAGE: usize = 256;
+    if upto == 0 {
+        return Ok(NativeAgents::default());
+    }
+    let mut before = upto.saturating_add(1);
+    let mut rev_lines: Vec<LogLine> = Vec::new();
+    loop {
+        let (lines, more, first) = store.read_page_cursor(id, before, NATIVE_PAGE)?;
+        for line in lines.into_iter().rev() {
+            if line.seq > upto {
+                continue;
+            }
+            let is_checkpoint = matches!(line.event, goat2_contracts::LogEvent::Checkpoint(_));
+            rev_lines.push(line);
+            if is_checkpoint {
+                rev_lines.reverse();
+                return Ok(native_agents_at(id, epoch, &rev_lines, upto));
+            }
+        }
+        match first {
+            Some(first) if more && first < before => before = first,
+            _ => break,
+        }
+    }
+    rev_lines.reverse();
+    Ok(native_agents_at(id, epoch, &rev_lines, upto))
+}
+
 /// The rule that picks a fresh replay's start, sent on every `thread_caught_up` so a client drops
 /// lines it kept under another rule (owner 2026-12-01, G28: cached threads opened blank). Bump it
-/// whenever the start rule changes. 1: the latest turns ([turn_checkpoint]).
+/// whenever the start rule changes. 1: the latest turns ([scan_fresh_tail]).
 const REPLAY_RULE: u32 = 1;
 
-/// How far back [turn_checkpoint] reads, in log seqs (unknown event types count too): a latest
-/// turn longer than this (items, inputs and requests, not text deltas) opens at its run-end
-/// checkpoint as before. Far above a cursor replay's bound ([limits::REPLAY_MAX_EVENTS]), since a
-/// fresh replay already sends a running turn whole.
+/// How far back [scan_fresh_tail] reads for the latest turn, in log seqs (unknown event types count
+/// too): a latest turn longer than this (items, inputs and requests, not text deltas) opens at its
+/// run-end checkpoint as before in desktop mode. Far above a cursor replay's bound
+/// ([limits::REPLAY_MAX_EVENTS]), since a fresh replay already sends a running turn whole.
 const TURN_SCAN_MAX_LINES: u64 = 8192;
 /// Turns a fresh replay opens with, and the encoded size the turns before the latest may add
 /// (v1 apps/server/src/orchestration-v2/threadHistoryPaging.ts:16-21 @ 916b5ccc1b2: 10 user turns,
 /// 1 MiB; the latest turn is always whole, as a running one is).
 const FRESH_TURNS: usize = 10;
 const FRESH_MAX_BYTES: usize = limits::REPLAY_MAX_BYTES;
+const COMPACT_FRESH_TURNS: usize = limits::COMPACT_REPLAY_MAX_TURNS;
+const COMPACT_FRESH_MAX_BYTES: usize = limits::COMPACT_REPLAY_MAX_BYTES;
+const MAX_REQUESTED_TURNS: usize = 50;
+const MIN_REQUESTED_BYTES: usize = 4096;
 
-/// Where a fresh replay starts so it opens with the latest turns whole (G28): the newest
-/// checkpoint older than the last [FRESH_TURNS] `run.started` lines and every `input.accepted`
-/// those runs took, taking older turns only while the lines from there to the head stay within
-/// [FRESH_MAX_BYTES]. `Some(Some(seq))` is that checkpoint, `Some(None)` the start of the log,
-/// and `None` when even the latest turn's start lies more than [TURN_SCAN_MAX_LINES] seqs back
-/// (the caller keeps the latest checkpoint). A thread that never ran starts at the log's start,
-/// which holds its waiting inputs. Reads backwards a page at a time from the head.
-fn turn_checkpoint(
+/// Fresh replay tail window policy derived from `ClientFrame::SubscribeThread`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TailBudget {
+    compact: bool,
+    max_turns: usize,
+    max_bytes: usize,
+}
+
+impl Default for TailBudget {
+    fn default() -> Self {
+        Self {
+            compact: false,
+            max_turns: FRESH_TURNS,
+            max_bytes: FRESH_MAX_BYTES,
+        }
+    }
+}
+
+impl TailBudget {
+    fn from_subscribe(
+        compact_window: Option<bool>,
+        max_turns: Option<u32>,
+        max_bytes: Option<u32>,
+    ) -> Self {
+        let compact = compact_window == Some(true);
+        let default_turns = if compact {
+            COMPACT_FRESH_TURNS
+        } else {
+            FRESH_TURNS
+        };
+        let default_bytes = if compact {
+            COMPACT_FRESH_MAX_BYTES
+        } else {
+            FRESH_MAX_BYTES
+        };
+        Self {
+            compact,
+            max_turns: max_turns
+                .map(|v| (v as usize).clamp(1, MAX_REQUESTED_TURNS))
+                .unwrap_or(default_turns),
+            max_bytes: max_bytes
+                .map(|v| (v as usize).clamp(MIN_REQUESTED_BYTES, limits::REPLAY_MAX_BYTES))
+                .unwrap_or(default_bytes),
+        }
+    }
+}
+
+/// Single bounded backward scan for a fresh replay (G28 + compact mobile tail).
+///
+/// Reads backwards from `last` via [ThreadStore::read_page_sized] in one pass with zero extra JSON
+/// re-serialization:
+/// - In desktop mode (`!budget.compact`), preserves exact G28 semantics: opens with up to
+///   `budget.max_turns` turns (default 10), keeping the latest turn whole (up to
+///   [TURN_SCAN_MAX_LINES] seqs) and adding older turns while they fit `budget.max_bytes` (1 MiB).
+/// - In compact mobile mode (`budget.compact`), enforces BOTH `budget.max_turns` (default 3) AND
+///   `budget.max_bytes` (default 128 KiB) across all lines including the latest turn, always
+///   admitting at least one line so cursors never deadlock.
+fn scan_fresh_tail(
     store: &dyn ThreadStore,
     id: &ThreadId,
-) -> Result<Option<Option<u64>>, StoreError> {
-    const TURN_PAGE: usize = 256;
-    let Some(head) = store.last_seq(id) else {
-        return Err(StoreError::ThreadMissing(id.to_string()));
+    last: u64,
+    budget: TailBudget,
+) -> Result<Vec<(LogLine, usize)>, StoreError> {
+    const DESKTOP_PAGE: usize = 256;
+    const COMPACT_PAGE: usize = 64;
+    if last == 0 {
+        return Ok(Vec::new());
+    }
+    let page_size = if budget.compact {
+        COMPACT_PAGE
+    } else {
+        DESKTOP_PAGE
     };
-    let mut before = head.saturating_add(1);
-    let mut bytes = 0usize;
+    let mut before = last.saturating_add(1);
+    let mut rev_lines: Vec<(LogLine, usize)> = Vec::new();
     let mut runs = 0usize;
     // Inputs of the runs met so far whose input.accepted is not met yet.
     let mut waiting: HashSet<goat2_contracts::InputId> = HashSet::new();
-    // The newest start found that holds every met run whole.
-    let mut best: Option<u64> = None;
-    loop {
-        let (lines, more, first) = store.read_page_cursor(id, before, TURN_PAGE)?;
-        for line in lines.iter().rev() {
-            if best.is_some() {
-                bytes += serde_json::to_vec(line).map_or(0, |v| v.len() + 1);
-                if bytes > FRESH_MAX_BYTES {
-                    return Ok(Some(best));
+    // Length of `rev_lines` at the newest complete-turn checkpoint boundary.
+    let mut best_len: Option<usize> = None;
+
+    if budget.compact {
+        let mut total_bytes = 0usize;
+        let mut stopped_by_budget = false;
+        loop {
+            let (lines, more, first) = store.read_page_sized(id, before, page_size)?;
+            for (line, line_bytes) in lines.into_iter().rev() {
+                if line.seq > last {
+                    continue;
+                }
+                if !rev_lines.is_empty() && total_bytes + line_bytes > budget.max_bytes {
+                    stopped_by_budget = true;
+                    break;
+                }
+                let is_checkpoint = match &line.event {
+                    goat2_contracts::LogEvent::RunStarted(started) => {
+                        runs += 1;
+                        waiting.extend(started.input_ids.iter().cloned());
+                        false
+                    }
+                    goat2_contracts::LogEvent::InputAccepted(accepted) => {
+                        waiting.remove(&accepted.input_id);
+                        false
+                    }
+                    goat2_contracts::LogEvent::Checkpoint(_) => true,
+                    _ => false,
+                };
+                total_bytes += line_bytes;
+                rev_lines.push((line, line_bytes));
+                if is_checkpoint && runs > 0 && waiting.is_empty() {
+                    best_len = Some(rev_lines.len());
+                    if runs >= budget.max_turns {
+                        stopped_by_budget = true;
+                        break;
+                    }
                 }
             }
-            match &line.event {
+            if stopped_by_budget {
+                break;
+            }
+            match first {
+                Some(first) if more && first < before => {
+                    if best_len.is_none() && last.saturating_sub(first) > TURN_SCAN_MAX_LINES {
+                        stopped_by_budget = true;
+                        break;
+                    }
+                    before = first;
+                }
+                _ => break,
+            }
+        }
+        if stopped_by_budget && let Some(len) = best_len {
+            rev_lines.truncate(len);
+        }
+        rev_lines.reverse();
+        return Ok(rev_lines);
+    }
+
+    let mut older_bytes = 0usize;
+    let mut latest_checkpoint_len: Option<usize> = None;
+    let mut stopped_by_budget = false;
+    let mut hit_scan_limit = false;
+    loop {
+        let (lines, more, first) = store.read_page_sized(id, before, page_size)?;
+        for (line, line_bytes) in lines.into_iter().rev() {
+            if line.seq > last {
+                continue;
+            }
+            if best_len.is_some() {
+                older_bytes += line_bytes;
+                if older_bytes > budget.max_bytes {
+                    stopped_by_budget = true;
+                    break;
+                }
+            }
+            let is_checkpoint = match &line.event {
                 goat2_contracts::LogEvent::RunStarted(started) => {
                     runs += 1;
                     waiting.extend(started.input_ids.iter().cloned());
+                    false
                 }
                 goat2_contracts::LogEvent::InputAccepted(accepted) => {
                     waiting.remove(&accepted.input_id);
+                    false
                 }
-                goat2_contracts::LogEvent::Checkpoint(_) if runs > 0 && waiting.is_empty() => {
-                    if best.is_none() {
+                goat2_contracts::LogEvent::Checkpoint(_) => true,
+                _ => false,
+            };
+            rev_lines.push((line, line_bytes));
+            if is_checkpoint {
+                if latest_checkpoint_len.is_none() {
+                    latest_checkpoint_len = Some(rev_lines.len());
+                }
+                if runs > 0 && waiting.is_empty() {
+                    if best_len.is_none() {
                         // The lines from here to the head count against the budget for the
                         // turns before (the latest turn itself is always sent whole).
-                        bytes = 0;
+                        older_bytes = 0;
                     }
-                    best = Some(line.seq);
-                    if runs >= FRESH_TURNS {
-                        return Ok(Some(best));
+                    best_len = Some(rev_lines.len());
+                    if runs >= budget.max_turns {
+                        stopped_by_budget = true;
+                        break;
                     }
                 }
-                _ => {}
             }
+        }
+        if stopped_by_budget {
+            break;
         }
         match first {
             Some(first) if more && first < before => {
-                if best.is_none() && head.saturating_sub(first) > TURN_SCAN_MAX_LINES {
-                    return Ok(None);
+                if best_len.is_none() && last.saturating_sub(first) > TURN_SCAN_MAX_LINES {
+                    hit_scan_limit = true;
+                    break;
                 }
                 before = first;
             }
             // The start of the log; the whole log is within budget (or holds the latest turn).
-            _ => return Ok(Some(None)),
+            _ => break,
         }
     }
+    if stopped_by_budget {
+        if let Some(len) = best_len {
+            rev_lines.truncate(len);
+        }
+    } else if hit_scan_limit {
+        if let Some(len) = latest_checkpoint_len {
+            rev_lines.truncate(len);
+        } else {
+            // Continue strictly backwards from `before <= last` so a run finishing concurrently
+            // past `last` cannot race this fallback, and without re-reading pages already scanned.
+            let mut rest_before = before;
+            let mut found_checkpoint = false;
+            loop {
+                let (page_lines, more, first) =
+                    store.read_page_sized(id, rest_before, page_size)?;
+                for (line, line_bytes) in page_lines.into_iter().rev() {
+                    if line.seq > last {
+                        continue;
+                    }
+                    let is_checkpoint =
+                        matches!(line.event, goat2_contracts::LogEvent::Checkpoint(_));
+                    rev_lines.push((line, line_bytes));
+                    if is_checkpoint {
+                        found_checkpoint = true;
+                        break;
+                    }
+                }
+                if found_checkpoint {
+                    break;
+                }
+                match first {
+                    Some(first) if more && first < rest_before => rest_before = first,
+                    _ => break,
+                }
+            }
+        }
+    }
+    rev_lines.reverse();
+    Ok(rev_lines)
 }
 
 fn replay(
@@ -3197,15 +3479,16 @@ fn replay(
     id: &ThreadId,
     after: Option<ThreadCursor>,
     forced: Option<ResetReason>,
+    budget: TailBudget,
 ) -> Result<Replay, StoreError> {
     // A thread deleted and recreated under the same id between the reads below would mix the
     // old thread's checkpoint with the new one's lines: read again when the epoch moved (once;
     // a second move answers what the second read saw, and the next resume resets on the epoch).
-    let first = replay_once(store, id, after.clone(), forced)?;
+    let first = replay_once(store, id, after.clone(), forced, budget)?;
     if store.thread_epoch(id).as_ref() == Some(&first.epoch) {
         return Ok(first);
     }
-    replay_once(store, id, after, forced)
+    replay_once(store, id, after, forced, budget)
 }
 
 fn replay_once(
@@ -3213,20 +3496,24 @@ fn replay_once(
     id: &ThreadId,
     after: Option<ThreadCursor>,
     forced: Option<ResetReason>,
+    budget: TailBudget,
 ) -> Result<Replay, StoreError> {
-    // Read first: every seq read after it (last, the replayed lines) is at or past this
-    // checkpoint, so the native history below always folds from a checkpoint inside the replay's
-    // range (a run finishing between two later reads would otherwise put the latest checkpoint
-    // past the replay's end; review P2).
-    let checkpoint = store.latest_checkpoint_seq(id)?;
-    let epoch = store
-        .thread_epoch(id)
-        .ok_or_else(|| StoreError::ThreadMissing(id.to_string()))?;
-    let last = store
-        .last_seq(id)
-        .ok_or_else(|| StoreError::ThreadMissing(id.to_string()))?;
+    // Read `(card, fold)` atomically when available so `epoch`, `last`, and any compact fallback
+    // snapshot all describe the exact same log position under a single slot lock.
+    let (epoch, last, card_fold) = match store.card_and_fold(id) {
+        Some((card, fold)) => (card.epoch.clone(), card.applied_seq, Some((card, fold))),
+        None => {
+            let epoch = store
+                .thread_epoch(id)
+                .ok_or_else(|| StoreError::ThreadMissing(id.to_string()))?;
+            let last = store
+                .last_seq(id)
+                .ok_or_else(|| StoreError::ThreadMissing(id.to_string()))?;
+            (epoch, last, None)
+        }
+    };
     let mut reset = forced;
-    let mut start = match after {
+    let start = match after {
         Some(cursor) if reset.is_none() && cursor.epoch != epoch => {
             reset = Some(ResetReason::EpochChanged);
             None
@@ -3239,70 +3526,77 @@ fn replay_once(
         _ => None,
     };
     if let Some(seq) = start {
-        let lines = store.read_after(id, seq)?;
-        let bytes: usize = lines
-            .iter()
-            .map(|line| {
-                serde_json::to_vec(line)
-                    .map(|v| v.len() + 1)
-                    .map_err(|e| StoreError::Io(std::io::Error::other(e)))
-            })
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
-            .sum();
         // The store's cursor contract (subscribe.rs ResetReason::TooFarBehind): more than the replay
-        // bound behind answers the latest checkpoint and a reset instead. That holds for a client
-        // the queue cap cut off too: one away longer than the bound resumes from the checkpoint,
-        // since a longer replay would cost the client more than the checkpoint does.
-        if lines.len() > limits::REPLAY_MAX_EVENTS || bytes > limits::REPLAY_MAX_BYTES {
-            reset = Some(ResetReason::TooFarBehind);
-            start = None;
-        } else {
-            // The client keeps its own copy of everything up to its cursor; the history is
-            // folded from the latest checkpoint to the replay's end.
-            let upto = lines.last().map_or(last, |line| line.seq.max(last));
-            let from = checkpoint.unwrap_or(1).saturating_sub(1);
-            let native = native_agents_at(id, &epoch, &store.read_after(id, from)?, upto);
-            return Ok(Replay {
-                epoch,
-                lines,
-                last,
-                reset,
-                native,
-            });
+        // bound behind answers a fresh tail and a reset instead. `read_after_bounded_sized` stops
+        // immediately on exceeding the bound before reading older pages or sealed segments.
+        match store.read_after_bounded_sized(
+            id,
+            seq,
+            limits::REPLAY_MAX_EVENTS,
+            limits::REPLAY_MAX_BYTES,
+        )? {
+            None => {
+                reset = Some(ResetReason::TooFarBehind);
+            }
+            Some(lines) => {
+                let upto = lines.last().map_or(last, |(line, _)| line.seq.max(last));
+                let native = match native_agents_from_tail(id, &epoch, &lines, upto) {
+                    Some(native) => native,
+                    None => native_agents_at_seq(store, id, &epoch, upto)?,
+                };
+                return Ok(Replay {
+                    epoch,
+                    lines,
+                    last,
+                    reset,
+                    native,
+                    snapshot_card: None,
+                    snapshot_fold: None,
+                });
+            }
         }
     }
-    let from = match start {
-        Some(v) => v,
-        // A fresh replay starts at the checkpoint before the latest turn, so a reopened thread
-        // shows that turn (its input.accepted, run and late items) with older turns behind
-        // read_page (G28; v1 apps/web/src/components/chat/TimelineHistoryControl.tsx:4-20
-        // @ 916b5ccc1b2 opens with the latest turns visible). The latest checkpoint alone sits at
-        // the run's end, which left a finished thread showing almost nothing. When the turn's
-        // start is further back than the scan bound, the latest checkpoint stays the start.
-        None => {
-            let turn = turn_checkpoint(store, id)?;
-            let base = match (turn, checkpoint) {
-                // The earlier of the two: a run started after the checkpoint read above has its
-                // own turn checkpoint at or past it.
-                (Some(turn), Some(latest)) => turn.map_or(0, |c| c.min(latest)),
-                (Some(turn), None) => turn.unwrap_or(0),
-                (None, latest) => latest.unwrap_or(0),
+    let lines = scan_fresh_tail(store, id, last, budget)?;
+    let upto = lines.last().map_or(last, |(line, _)| line.seq.max(last));
+    let has_base_line = lines.iter().any(|(line, _)| {
+        matches!(
+            line.event,
+            goat2_contracts::LogEvent::Checkpoint(_) | goat2_contracts::LogEvent::ThreadCreated(_)
+        )
+    });
+    let (snapshot_card, snapshot_fold, native) = if budget.compact && !has_base_line {
+        if let Some((card, fold)) = card_fold {
+            let native = NativeAgents {
+                agents: fold.native_agents.clone(),
+                truncated: fold.native_agents_truncated,
+                from: fold.native_agents_from,
             };
-            base.saturating_sub(1)
+            (Some(Box::new(card)), Some(Box::new(fold)), native)
+        } else {
+            let native = match native_agents_from_tail(id, &epoch, &lines, upto) {
+                Some(native) => native,
+                None => native_agents_at_seq(store, id, &epoch, upto)?,
+            };
+            (None, None, native)
         }
+    } else {
+        let native = match native_agents_from_tail(id, &epoch, &lines, upto) {
+            Some(native) => native,
+            None => native_agents_at_seq(store, id, &epoch, upto)?,
+        };
+        (None, None, native)
     };
-    let lines = store.read_after(id, from)?;
-    let upto = lines.last().map_or(last, |line| line.seq.max(last));
-    let native = native_agents_at(id, &epoch, &lines, upto);
     Ok(Replay {
         epoch,
         lines,
         last,
         reset,
         native,
+        snapshot_card,
+        snapshot_fold,
     })
 }
+#[allow(clippy::too_many_arguments)]
 async fn do_replay(
     host: &Arc<dyn WsHost>,
     tx: &Tx,
@@ -3310,11 +3604,15 @@ async fn do_replay(
     id: &ThreadId,
     after: Option<ThreadCursor>,
     forced: Option<ResetReason>,
+    budget: TailBudget,
+    accept_batches: bool,
 ) -> Option<ThreadCursor> {
     let store = host.store();
     let read_id = id.clone();
-    let result =
-        tokio::task::spawn_blocking(move || replay(store.as_ref(), &read_id, after, forced)).await;
+    let result = tokio::task::spawn_blocking(move || {
+        replay(store.as_ref(), &read_id, after, forced, budget)
+    })
+    .await;
     let replay = match result {
         Ok(Ok(r)) => r,
         Ok(Err(StoreError::ThreadMissing(_))) => {
@@ -3352,17 +3650,53 @@ async fn do_replay(
         );
     }
     let mut last = replay.last;
-    for line in replay.lines {
-        last = last.max(line.seq);
-        send(
-            tx,
-            HostFrame::ThreadEvent {
-                machine: None,
-                sub_id: sub.into(),
-                thread_id: id.clone(),
-                line: Box::new(line),
-            },
-        );
+    if accept_batches {
+        let mut chunk: Vec<LogLine> = Vec::new();
+        let mut chunk_bytes = 0usize;
+        for (line, line_bytes) in replay.lines {
+            last = last.max(line.seq);
+            if !chunk.is_empty()
+                && (chunk.len() >= limits::REPLAY_BATCH_MAX_EVENTS
+                    || chunk_bytes + line_bytes > limits::REPLAY_BATCH_MAX_BYTES)
+            {
+                send(
+                    tx,
+                    HostFrame::ThreadEventBatch {
+                        machine: None,
+                        sub_id: sub.into(),
+                        thread_id: id.clone(),
+                        lines: std::mem::take(&mut chunk),
+                    },
+                );
+                chunk_bytes = 0;
+            }
+            chunk_bytes += line_bytes;
+            chunk.push(line);
+        }
+        if !chunk.is_empty() {
+            send(
+                tx,
+                HostFrame::ThreadEventBatch {
+                    machine: None,
+                    sub_id: sub.into(),
+                    thread_id: id.clone(),
+                    lines: chunk,
+                },
+            );
+        }
+    } else {
+        for (line, _) in replay.lines {
+            last = last.max(line.seq);
+            send(
+                tx,
+                HostFrame::ThreadEvent {
+                    machine: None,
+                    sub_id: sub.into(),
+                    thread_id: id.clone(),
+                    line: Box::new(line),
+                },
+            );
+        }
     }
     let cursor = ThreadCursor {
         epoch: replay.epoch,
@@ -3379,6 +3713,8 @@ async fn do_replay(
             native_agents_truncated: replay.native.truncated,
             native_agents_from: replay.native.from,
             replay_rule: REPLAY_RULE,
+            card: replay.snapshot_card,
+            fold: replay.snapshot_fold,
         },
     );
     Some(cursor)
@@ -3422,18 +3758,23 @@ fn send_running(tx: &Tx, sub: &str, id: &ThreadId, items: Vec<Arc<TurnItem>>) {
         send_started(tx, sub, id, &item);
     }
 }
+#[allow(clippy::too_many_arguments)]
 async fn thread(
     host: Arc<dyn WsHost>,
     tx: Tx,
     sub: String,
     id: ThreadId,
     after: Option<ThreadCursor>,
+    budget: TailBudget,
+    accept_batches: bool,
     mut resync: mpsc::UnboundedReceiver<ItemId>,
     coalesce: Coalesce,
 ) {
     let full = tx.unbounded();
     let (mut rx, snapshot) = host.watch_thread(&id);
-    let Some(mut sent) = do_replay(&host, &full, &sub, &id, after, None).await else {
+    let Some(mut sent) =
+        do_replay(&host, &full, &sub, &id, after, None, budget, accept_batches).await
+    else {
         return;
     };
     // `sent` is the client's position: the last line queued for it. `last` is the last line this
@@ -3570,7 +3911,18 @@ async fn thread(
             };
             // The same answer a subscribe_thread with this cursor gets: the store may still answer
             // a reset for it (another epoch, or more than the replay bound behind).
-            let Some(cursor) = do_replay(&host, &full, &sub, &id, after, forced).await else {
+            let Some(cursor) = do_replay(
+                &host,
+                &full,
+                &sub,
+                &id,
+                after,
+                forced,
+                budget,
+                accept_batches,
+            )
+            .await
+            else {
                 return;
             };
             last = cursor.seq;
@@ -5291,7 +5643,14 @@ mod tests {
             epochs: std::sync::Mutex::new(Vec::new()),
             page: std::sync::Mutex::new(None),
         };
-        let replay = super::replay(&racing, &id, Some(cursor), None).unwrap();
+        let replay = super::replay(
+            &racing,
+            &id,
+            Some(cursor),
+            None,
+            super::TailBudget::default(),
+        )
+        .unwrap();
         let mut subs: Vec<String> = replay
             .native
             .agents
@@ -5320,7 +5679,7 @@ mod tests {
             epochs: std::sync::Mutex::new(vec![Epoch::new("old")]),
             page: std::sync::Mutex::new(None),
         };
-        let replay = super::replay(&racing, &id, None, None).unwrap();
+        let replay = super::replay(&racing, &id, None, None, super::TailBudget::default()).unwrap();
         assert_eq!(
             replay.epoch, real,
             "read again with the thread's current epoch"
@@ -5513,6 +5872,594 @@ mod tests {
             "{shown:?}"
         );
         assert_eq!(first_input(&shown), "input.accepted:i2");
+    }
+
+    /// Track 1: single-pass replay + compact mobile tail + batched replay frames on a 250-turn
+    /// thread and on a huge single latest turn (400 KiB across 200 items).
+    #[tokio::test]
+    async fn single_pass_compact_and_batched_replay_on_250_turns_and_huge_latest_turn() {
+        struct CountingStore {
+            inner: Arc<LaneAStore>,
+            page_sized: AtomicUsize,
+            page_cursor: AtomicUsize,
+            read_after: AtomicUsize,
+            latest_checkpoint: AtomicUsize,
+        }
+        impl CountingStore {
+            fn reset_counts(&self) {
+                self.page_sized.store(0, Ordering::SeqCst);
+                self.page_cursor.store(0, Ordering::SeqCst);
+                self.read_after.store(0, Ordering::SeqCst);
+                self.latest_checkpoint.store(0, Ordering::SeqCst);
+            }
+        }
+        impl ThreadStore for CountingStore {
+            fn index_epoch(&self) -> Epoch {
+                self.inner.index_epoch()
+            }
+            fn create(
+                &self,
+                id: &ThreadId,
+                created: goat2_contracts::ThreadCreated,
+            ) -> crate::store::StoreResult<crate::store::Appended> {
+                self.inner.create(id, created)
+            }
+            fn append(
+                &self,
+                id: &ThreadId,
+                events: Vec<LogEvent>,
+            ) -> crate::store::StoreResult<crate::store::Appended> {
+                self.inner.append(id, events)
+            }
+            fn card(&self, id: &ThreadId) -> Option<goat2_contracts::ThreadCard> {
+                self.inner.card(id)
+            }
+            fn fold(&self, id: &ThreadId) -> Option<goat2_contracts::Fold> {
+                self.inner.fold(id)
+            }
+            fn card_and_fold(
+                &self,
+                id: &ThreadId,
+            ) -> Option<(goat2_contracts::ThreadCard, goat2_contracts::Fold)> {
+                self.inner.card_and_fold(id)
+            }
+            fn cards(&self) -> Vec<goat2_contracts::ThreadCard> {
+                self.inner.cards()
+            }
+            fn cards_after(&self, after: Option<&CardCursor>) -> crate::store::CardsAfter {
+                self.inner.cards_after(after)
+            }
+            fn subscribe_cards(
+                &self,
+                after: Option<&CardCursor>,
+            ) -> (
+                crate::store::CardsAfter,
+                std::sync::mpsc::Receiver<crate::store::StoreCardUpdate>,
+            ) {
+                self.inner.subscribe_cards(after)
+            }
+            fn delete(&self, id: &ThreadId) -> crate::store::StoreResult<()> {
+                self.inner.delete(id)
+            }
+            fn thread_epoch(&self, id: &ThreadId) -> Option<Epoch> {
+                self.inner.thread_epoch(id)
+            }
+            fn last_seq(&self, id: &ThreadId) -> Option<u64> {
+                self.inner.last_seq(id)
+            }
+            fn read_after(
+                &self,
+                id: &ThreadId,
+                after: u64,
+            ) -> crate::store::StoreResult<Vec<LogLine>> {
+                self.read_after.fetch_add(1, Ordering::SeqCst);
+                self.inner.read_after(id, after)
+            }
+            fn read_page(
+                &self,
+                id: &ThreadId,
+                before: u64,
+                limit: usize,
+            ) -> crate::store::StoreResult<(Vec<LogLine>, bool)> {
+                self.inner.read_page(id, before, limit)
+            }
+            fn read_page_cursor(
+                &self,
+                id: &ThreadId,
+                before: u64,
+                limit: usize,
+            ) -> crate::store::StoreResult<(Vec<LogLine>, bool, Option<u64>)> {
+                self.page_cursor.fetch_add(1, Ordering::SeqCst);
+                self.inner.read_page_cursor(id, before, limit)
+            }
+            fn read_page_sized(
+                &self,
+                id: &ThreadId,
+                before: u64,
+                limit: usize,
+            ) -> crate::store::StoreResult<(Vec<(LogLine, usize)>, bool, Option<u64>)> {
+                self.page_sized.fetch_add(1, Ordering::SeqCst);
+                self.inner.read_page_sized(id, before, limit)
+            }
+            fn read_blob(
+                &self,
+                id: &ThreadId,
+                blob: &goat2_contracts::BlobRef,
+            ) -> crate::store::StoreResult<Vec<u8>> {
+                self.inner.read_blob(id, blob)
+            }
+            fn latest_checkpoint_seq(
+                &self,
+                id: &ThreadId,
+            ) -> crate::store::StoreResult<Option<u64>> {
+                self.latest_checkpoint.fetch_add(1, Ordering::SeqCst);
+                self.inner.latest_checkpoint_seq(id)
+            }
+            fn latest_run_started(
+                &self,
+                id: &ThreadId,
+            ) -> crate::store::StoreResult<Option<goat2_contracts::RunId>> {
+                self.inner.latest_run_started(id)
+            }
+            fn flush(&self) -> crate::store::StoreResult<()> {
+                self.inner.flush()
+            }
+        }
+
+        let (_dir, host, url) = setup().await;
+        let unsynced_dir = tempfile::tempdir().unwrap();
+        let raw_store = Arc::new(LaneAStore::open_unsynced(unsynced_dir.path()).unwrap().0);
+        let counting = Arc::new(CountingStore {
+            inner: raw_store.clone(),
+            page_sized: AtomicUsize::new(0),
+            page_cursor: AtomicUsize::new(0),
+            read_after: AtomicUsize::new(0),
+            latest_checkpoint: AtomicUsize::new(0),
+        });
+        *host.store_override.lock().unwrap() = Some(counting.clone());
+
+        let ev = |v: serde_json::Value| serde_json::from_value::<LogEvent>(v).unwrap();
+        let make_input = |id: &str, text: String| {
+            ev(
+                json!({"type": "input.accepted", "inputId": id, "from": {"kind": "user"},
+                "mode": "followup", "text": text, "attachments": [],
+                "clientRequestId": format!("cr-{id}"), "startsRun": false}),
+            )
+        };
+        let make_started = |run: &str, input_id: &str| {
+            ev(
+                json!({"type": "run.started", "runId": run, "inputIds": [input_id], "generation": 1,
+                "engineRef": {"driver": "codex", "id": "codex-thread-1"}}),
+            )
+        };
+        let make_finished =
+            |run: &str| ev(json!({"type": "run.finished", "runId": run, "outcome": "completed"}));
+        let make_assistant = |thread: &str, run: &str, item_id: &str, ord: u32, text: String| {
+            ev(json!({"type": "item.completed", "runId": run, "item": {
+                "id": item_id, "threadId": thread, "runId": run, "providerThreadId": null,
+                "providerTurnId": "turn-1", "nativeItemRef": null, "parentItemId": null,
+                "ordinal": ord, "status": "completed", "title": null,
+                "startedAt": null, "completedAt": "2026-11-30T00:00:00Z",
+                "updatedAt": "2026-11-30T00:00:00Z",
+                "type": "assistant_message", "messageId": item_id, "text": text, "streaming": false,
+            }}))
+        };
+
+        // Build a 250-turn thread (~5 lines/turn + 1 checkpoint/turn = ~1,500 lines, ~500+ KiB).
+        let long_id = ThreadId::from("t250");
+        raw_store.create(&long_id, created()).unwrap();
+        for n in 1..=250usize {
+            let inp = format!("i{n}");
+            let run = format!("r{n}");
+            raw_store
+                .append(
+                    &long_id,
+                    vec![
+                        make_input(&inp, format!("question {n}: {}", "q".repeat(120))),
+                        make_started(&run, &inp),
+                        make_assistant(
+                            "t250",
+                            &run,
+                            &format!("m{n}_a"),
+                            1,
+                            format!("answer {n}: {}", "a".repeat(2000)),
+                        ),
+                        make_assistant(
+                            "t250",
+                            &run,
+                            &format!("m{n}_b"),
+                            2,
+                            format!("details {n}: {}", "d".repeat(2000)),
+                        ),
+                        make_finished(&run),
+                    ],
+                )
+                .unwrap();
+        }
+        let long_head = raw_store.last_seq(&long_id).unwrap();
+
+        struct SubOutcome {
+            reset_reason: Option<String>,
+            event_frames: usize,
+            batch_frames: usize,
+            batch_sizes: Vec<(usize, usize)>,
+            lines: Vec<Value>,
+            wire_bytes: usize,
+            cursor: Value,
+            caught_up: Value,
+        }
+        let subscribe = |frame: Value| {
+            let url = url.clone();
+            async move {
+                let mut ws = connect(&url).await;
+                write(&mut ws, frame).await;
+                let mut reset_reason = None;
+                let mut event_frames = 0usize;
+                let mut batch_frames = 0usize;
+                let mut batch_sizes = Vec::new();
+                let mut lines = Vec::new();
+                let mut wire_bytes = 0usize;
+                let caught_up = loop {
+                    let raw = tokio::time::timeout(Duration::from_secs(5), ws.next())
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .unwrap()
+                        .into_text()
+                        .unwrap();
+                    wire_bytes += raw.len();
+                    let v: Value = serde_json::from_str(&raw).unwrap();
+                    match v["type"].as_str() {
+                        Some("ping") => continue,
+                        Some("thread_reset") => {
+                            reset_reason = v["reason"].as_str().map(str::to_owned);
+                        }
+                        Some("thread_event") => {
+                            event_frames += 1;
+                            lines.push(v["line"].clone());
+                        }
+                        Some("thread_event_batch") => {
+                            batch_frames += 1;
+                            let arr = v["lines"].as_array().unwrap();
+                            let raw_sum: usize = arr
+                                .iter()
+                                .map(|l| serde_json::to_vec(l).unwrap().len() + 1)
+                                .sum();
+                            batch_sizes.push((arr.len(), raw_sum));
+                            lines.extend(arr.iter().cloned());
+                        }
+                        Some("thread_caught_up") => break v,
+                        other => panic!("unexpected frame {other:?}: {v}"),
+                    }
+                };
+                let cursor = caught_up["cursor"].clone();
+                SubOutcome {
+                    reset_reason,
+                    event_frames,
+                    batch_frames,
+                    batch_sizes,
+                    lines,
+                    wire_bytes,
+                    cursor,
+                    caught_up,
+                }
+            }
+        };
+
+        // 1. Desktop subscribe (default): 10 turns, single backward pass, individual thread_event frames.
+        counting.reset_counts();
+        let desktop = subscribe(json!({
+            "type": "subscribe_thread", "subId": "d1", "threadId": "t250", "after": null
+        }))
+        .await;
+        assert_eq!(desktop.batch_frames, 0);
+        assert_eq!(desktop.event_frames, desktop.lines.len());
+        assert_eq!(desktop.cursor["seq"], long_head);
+        assert_eq!(
+            counting.page_sized.load(Ordering::SeqCst),
+            1,
+            "desktop fresh replay must complete in 1 page read"
+        );
+        assert_eq!(counting.latest_checkpoint.load(Ordering::SeqCst), 0);
+        assert_eq!(counting.read_after.load(Ordering::SeqCst), 0);
+        assert_eq!(counting.page_cursor.load(Ordering::SeqCst), 0);
+        let desktop_runs = desktop
+            .lines
+            .iter()
+            .filter(|l| l["type"] == "run.started")
+            .count();
+        assert_eq!(desktop_runs, 10);
+
+        // 2. Desktop subscribe with acceptBatches: true -> chunked frames, identical lines.
+        counting.reset_counts();
+        let desktop_batched = subscribe(json!({
+            "type": "subscribe_thread", "subId": "d2", "threadId": "t250", "after": null,
+            "acceptBatches": true
+        }))
+        .await;
+        assert_eq!(desktop_batched.event_frames, 0);
+        assert!(desktop_batched.batch_frames >= 1);
+        assert!(desktop_batched.batch_frames < desktop.event_frames);
+        for &(count, bytes) in &desktop_batched.batch_sizes {
+            assert!((1..=limits::REPLAY_BATCH_MAX_EVENTS).contains(&count));
+            if count > 1 {
+                assert!(
+                    bytes <= limits::REPLAY_BATCH_MAX_BYTES,
+                    "batch bytes {bytes}"
+                );
+            }
+        }
+        assert_eq!(desktop_batched.lines, desktop.lines);
+        assert_eq!(counting.page_sized.load(Ordering::SeqCst), 1);
+
+        // 3. Mobile compact subscribe (unbatched vs batched): <= 3 turns, <= 128 KiB, 1 page read.
+        counting.reset_counts();
+        let compact_unbatched = subscribe(json!({
+            "type": "subscribe_thread", "subId": "m1", "threadId": "t250", "after": null,
+            "compactWindow": true, "acceptBatches": false
+        }))
+        .await;
+        assert_eq!(compact_unbatched.batch_frames, 0);
+        assert_eq!(
+            compact_unbatched.event_frames,
+            compact_unbatched.lines.len()
+        );
+        assert_eq!(compact_unbatched.cursor["seq"], long_head);
+        assert_eq!(counting.page_sized.load(Ordering::SeqCst), 1);
+        assert_eq!(counting.latest_checkpoint.load(Ordering::SeqCst), 0);
+        assert_eq!(counting.read_after.load(Ordering::SeqCst), 0);
+        let compact_runs = compact_unbatched
+            .lines
+            .iter()
+            .filter(|l| l["type"] == "run.started")
+            .count();
+        assert_eq!(compact_runs, 3);
+        let compact_raw_bytes: usize = compact_unbatched
+            .lines
+            .iter()
+            .map(|l| serde_json::to_vec(l).unwrap().len() + 1)
+            .sum();
+        assert!(
+            compact_raw_bytes <= limits::COMPACT_REPLAY_MAX_BYTES,
+            "compact raw bytes {compact_raw_bytes}"
+        );
+        assert!(compact_unbatched.wire_bytes < desktop.wire_bytes);
+
+        counting.reset_counts();
+        let compact_batched = subscribe(json!({
+            "type": "subscribe_thread", "subId": "m2", "threadId": "t250", "after": null,
+            "compactWindow": true, "acceptBatches": true
+        }))
+        .await;
+        assert_eq!(compact_batched.event_frames, 0);
+        assert!(compact_batched.batch_frames >= 1);
+        assert_eq!(compact_batched.lines, compact_unbatched.lines);
+        assert_eq!(counting.page_sized.load(Ordering::SeqCst), 1);
+
+        // 4. Custom maxTurns override & clamping (0 -> 1, 5 -> 5).
+        let clamped_zero = subscribe(json!({
+            "type": "subscribe_thread", "subId": "c0", "threadId": "t250", "after": null,
+            "compactWindow": true, "maxTurns": 0
+        }))
+        .await;
+        assert_eq!(
+            clamped_zero
+                .lines
+                .iter()
+                .filter(|l| l["type"] == "run.started")
+                .count(),
+            1
+        );
+        let five_turns = subscribe(json!({
+            "type": "subscribe_thread", "subId": "c5", "threadId": "t250", "after": null,
+            "compactWindow": true, "maxTurns": 5
+        }))
+        .await;
+        assert_eq!(
+            five_turns
+                .lines
+                .iter()
+                .filter(|l| l["type"] == "run.started")
+                .count(),
+            5
+        );
+
+        // 5. Cursor resume too far behind (seq 1 on 250-turn thread): stops early + resets.
+        counting.reset_counts();
+        let stale_epoch = raw_store.thread_epoch(&long_id).unwrap();
+        let too_far = subscribe(json!({
+            "type": "subscribe_thread", "subId": "r1", "threadId": "t250",
+            "after": {"epoch": stale_epoch, "seq": 1},
+            "compactWindow": true, "acceptBatches": true
+        }))
+        .await;
+        assert_eq!(too_far.reset_reason.as_deref(), Some("too_far_behind"));
+        assert_eq!(too_far.lines, compact_batched.lines);
+        assert!(
+            counting.page_sized.load(Ordering::SeqCst) <= 2,
+            "too_far_behind should read at most 1 page for bounded check + 1 for fresh tail, got {}",
+            counting.page_sized.load(Ordering::SeqCst)
+        );
+        assert_eq!(counting.read_after.load(Ordering::SeqCst), 0);
+
+        // 6. Huge single latest turn (~400 KiB across 200 items): compact bounds strictly to <= 128 KiB
+        //    and ReadPage scroll-back fetches the rest seamlessly!
+        let huge_id = ThreadId::from("huge_turn");
+        raw_store.create(&huge_id, created()).unwrap();
+        let mut huge_events = vec![
+            make_input("hi1", "big turn".into()),
+            make_started("hr1", "hi1"),
+        ];
+        for k in 0..200u32 {
+            huge_events.push(make_assistant(
+                "huge_turn",
+                "hr1",
+                &format!("hi_{k}"),
+                k,
+                "x".repeat(1800),
+            ));
+        }
+        huge_events.push(make_finished("hr1"));
+        raw_store.append(&huge_id, huge_events).unwrap();
+        let huge_head = raw_store.last_seq(&huge_id).unwrap();
+
+        let huge_desktop = subscribe(json!({
+            "type": "subscribe_thread", "subId": "hd", "threadId": "huge_turn", "after": null
+        }))
+        .await;
+        let huge_desktop_bytes: usize = huge_desktop
+            .lines
+            .iter()
+            .map(|l| serde_json::to_vec(l).unwrap().len() + 1)
+            .sum();
+        assert!(
+            huge_desktop_bytes > 350 * 1024,
+            "desktop keeps latest turn whole ({huge_desktop_bytes} bytes)"
+        );
+
+        let huge_compact = subscribe(json!({
+            "type": "subscribe_thread", "subId": "hc", "threadId": "huge_turn", "after": null,
+            "compactWindow": true, "acceptBatches": true
+        }))
+        .await;
+        let huge_compact_bytes: usize = huge_compact
+            .lines
+            .iter()
+            .map(|l| serde_json::to_vec(l).unwrap().len() + 1)
+            .sum();
+        assert!(!huge_compact.lines.is_empty());
+        assert!(
+            huge_compact_bytes <= limits::COMPACT_REPLAY_MAX_BYTES,
+            "compact replay exceeded 128 KiB on huge latest turn: {huge_compact_bytes}"
+        );
+        assert_eq!(huge_compact.cursor["seq"], huge_head);
+        let first_replayed_seq = huge_compact.lines[0]["seq"].as_u64().unwrap();
+        assert!(first_replayed_seq > 1);
+
+        // Scroll back via ReadPage from first_replayed_seq to verify all earlier lines are reachable.
+        let mut ws = connect(&url).await;
+        write(
+            &mut ws,
+            json!({
+                "type": "read_page", "reqId": "pg1", "threadId": "huge_turn",
+                "before": first_replayed_seq, "limit": 250
+            }),
+        )
+        .await;
+        let page = read(&mut ws).await;
+        assert_eq!(page["type"], "page");
+        let older_lines = page["lines"].as_array().unwrap();
+        assert!(!older_lines.is_empty());
+        assert_eq!(
+            older_lines.last().unwrap()["seq"].as_u64().unwrap(),
+            first_replayed_seq - 1
+        );
+
+        // 7. Single newest line > maxBytes (20 KiB line with maxBytes = 4096): compact still admits
+        //    >= 1 line so cursor never deadlocks.
+        let giant_id = ThreadId::from("giant_line");
+        raw_store.create(&giant_id, created()).unwrap();
+        raw_store
+            .append(&giant_id, vec![make_input("g1", "z".repeat(20 * 1024))])
+            .unwrap();
+        let giant_head = raw_store.last_seq(&giant_id).unwrap();
+        let giant_compact = subscribe(json!({
+            "type": "subscribe_thread", "subId": "gc", "threadId": "giant_line", "after": null,
+            "compactWindow": true, "maxBytes": 4096, "acceptBatches": true
+        }))
+        .await;
+        assert_eq!(giant_compact.lines.len(), 1);
+        assert_eq!(giant_compact.lines[0]["seq"], giant_head);
+        assert_eq!(giant_compact.cursor["seq"], giant_head);
+        // Finished 250-turn compact replay includes a checkpoint, so card/fold stay omitted.
+        assert!(compact_batched.caught_up.get("card").is_none());
+        assert!(compact_batched.caught_up.get("fold").is_none());
+
+        // 8. Running ~400 KiB turn with request.opened before the 128 KiB compact window:
+        //    replay stays <= 128 KiB and thread_caught_up carries card + fold so the phone keeps
+        //    thread metadata, active run status, and pre-window pending requests.
+        let running_id = ThreadId::from("running_huge_turn");
+        raw_store.create(&running_id, created()).unwrap();
+        let mut running_events = vec![
+            make_input("ri1", "long running turn".into()),
+            make_started("run-live", "ri1"),
+            LogEvent::RequestOpened(goat2_contracts::RequestOpened {
+                request_id: "req-early".into(),
+                run_id: Some("run-live".into()),
+                item_id: Some("item-req-early".into()),
+                kind: goat2_contracts::RequestKind::Approval,
+                summary: "Approve deploy".into(),
+                context: Some("Production rollout".into()),
+                options: None,
+                item: None,
+                origin: None,
+                opened_at: Some("2026-12-01T00:00:01Z".into()),
+                expires_at: None,
+                secret: None,
+                computer_use_app: None,
+                recommended: None,
+                handoff: None,
+            }),
+        ];
+        for k in 0..200u32 {
+            running_events.push(make_assistant(
+                "running_huge_turn",
+                "run-live",
+                &format!("ri_{k}"),
+                k,
+                "r".repeat(1800),
+            ));
+        }
+        raw_store.append(&running_id, running_events).unwrap();
+        let running_head = raw_store.last_seq(&running_id).unwrap();
+
+        let running_compact = subscribe(json!({
+            "type": "subscribe_thread", "subId": "rc", "threadId": "running_huge_turn", "after": null,
+            "compactWindow": true, "acceptBatches": true
+        }))
+        .await;
+        let running_compact_bytes: usize = running_compact
+            .lines
+            .iter()
+            .map(|l| serde_json::to_vec(l).unwrap().len() + 1)
+            .sum();
+        assert!(
+            running_compact_bytes <= limits::COMPACT_REPLAY_MAX_BYTES,
+            "running compact replay exceeded 128 KiB: {running_compact_bytes}"
+        );
+        assert_eq!(running_compact.cursor["seq"], running_head);
+        assert!(
+            !running_compact
+                .lines
+                .iter()
+                .any(|l| l["type"] == "checkpoint" || l["type"] == "thread.created")
+        );
+        assert_eq!(running_compact.caught_up["card"]["title"], "test");
+        assert_eq!(running_compact.caught_up["card"]["engine"]["cwd"], "/tmp");
+        assert_eq!(running_compact.caught_up["fold"]["activeRunId"], "run-live");
+        let open_reqs = running_compact.caught_up["fold"]["openRequests"]
+            .as_array()
+            .expect("openRequests on caught_up.fold");
+        assert_eq!(open_reqs.len(), 1);
+        assert_eq!(open_reqs[0]["requestId"], "req-early");
+
+        println!(
+            "TRACK1_METRICS 250_turns: desktop_lines={} desktop_frames={} desktop_wire_bytes={} desktop_batched_frames={} compact_lines={} compact_frames={} compact_batched_frames={} compact_wire_bytes={} compact_batched_wire_bytes={} | huge_turn: desktop_lines={} desktop_bytes={} compact_lines={} compact_bytes={} compact_batches={}",
+            desktop.lines.len(),
+            desktop.event_frames,
+            desktop.wire_bytes,
+            desktop_batched.batch_frames,
+            compact_unbatched.lines.len(),
+            compact_unbatched.event_frames,
+            compact_batched.batch_frames,
+            compact_unbatched.wire_bytes,
+            compact_batched.wire_bytes,
+            huge_desktop.lines.len(),
+            huge_desktop_bytes,
+            huge_compact.lines.len(),
+            huge_compact_bytes,
+            huge_compact.batch_frames,
+        );
     }
 
     /// The native agent history rides on thread_caught_up from the fold the snapshot stands for:

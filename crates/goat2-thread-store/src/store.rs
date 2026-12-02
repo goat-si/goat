@@ -192,6 +192,19 @@ pub struct Page {
     pub first_seq: Option<u64>,
 }
 
+/// Result of `read_page_sized`: oldest first, carrying each line's raw JSONL byte size.
+#[derive(Debug, Clone)]
+pub struct SizedPage {
+    pub lines: Vec<LogLine>,
+    /// Raw JSONL byte size (including trailing newline, `raw.len() + 1`) for each line in `lines`.
+    pub line_bytes: Vec<usize>,
+    pub has_more: bool,
+    /// Seq of the oldest line this page scanned, including lines this build skips (unknown
+    /// event types are not in `lines`). Page on with `before = first_seq`: a page of only skipped
+    /// lines has no `lines` but still moves the cursor. `None` when nothing was scanned.
+    pub first_seq: Option<u64>,
+}
+
 /// Result of `cards_after`.
 #[derive(Debug, Clone)]
 pub struct CardsRead {
@@ -3219,6 +3232,23 @@ impl Store {
         Ok(Some(slot.fold.clone()))
     }
 
+    /// Both the card and fold of one thread read atomically under the same slot lock so
+    /// `card.applied_seq` and `fold` always match the exact same log position.
+    pub fn card_and_fold(&self, id: &ThreadId) -> Result<Option<(ThreadCard, Fold)>> {
+        let Some(slot) = self.slot(id) else {
+            return Ok(None);
+        };
+        let mut slot = lock(&slot);
+        if slot.is_deleted() {
+            return Ok(None);
+        }
+        self.ensure_ready(&mut slot)?;
+        Ok(Some((
+            self.with_counts(slot.card.clone()),
+            slot.fold.clone(),
+        )))
+    }
+
     /// Cards matching the filter, from memory (the card index), newest update first.
     pub fn find(&self, filter: &CardFilter) -> Vec<ThreadCard> {
         let shared = lock(&self.shared);
@@ -3492,6 +3522,17 @@ impl Store {
 
     /// Up to `limit` lines with seq < `before`, oldest first.
     pub fn read_page(&self, id: &ThreadId, before: u64, limit: u32) -> Result<Page> {
+        let page = self.read_page_sized(id, before, limit)?;
+        Ok(Page {
+            lines: page.lines,
+            has_more: page.has_more,
+            first_seq: page.first_seq,
+        })
+    }
+
+    /// Up to `limit` lines with seq < `before`, oldest first, carrying each line's raw JSONL byte
+    /// size (`raw.len() + 1`).
+    pub fn read_page_sized(&self, id: &ThreadId, before: u64, limit: u32) -> Result<SizedPage> {
         if limit == 0 || limit > PAGE_MAX {
             return Err(StoreError::InvalidLimit(limit));
         }
@@ -3499,11 +3540,16 @@ impl Store {
             .slot(id)
             .ok_or_else(|| StoreError::ThreadMissing(id.to_string()))?;
         // Quarantine the slot this read used, never a thread recreated under the same id since.
-        self.read_page_inner(&slot, before, limit)
+        self.read_page_sized_inner(&slot, before, limit)
             .map_err(|e| quarantine(&mut lock(&slot), replaced_outside(id, e)))
     }
 
-    fn read_page_inner(&self, slot: &Arc<Mutex<Slot>>, before: u64, limit: u32) -> Result<Page> {
+    fn read_page_sized_inner(
+        &self,
+        slot: &Arc<Mutex<Slot>>,
+        before: u64,
+        limit: u32,
+    ) -> Result<SizedPage> {
         let mut slot = lock(slot);
         self.ensure_ready(&mut slot)?;
         let head = slot.card.applied_seq;
@@ -3521,6 +3567,7 @@ impl Store {
         let end = start_hint.map(|(_, offset)| offset).unwrap_or(slot.len);
         let file = self.open_log_read(&slot.log_path())?;
         let mut out: Vec<LogLine> = Vec::new();
+        let mut line_bytes: Vec<usize> = Vec::new();
         let mut first_seq = None;
         let mut page_bytes = 0usize;
         let mut taken = 0usize;
@@ -3551,6 +3598,7 @@ impl Store {
             first_seq = Some(seq);
             if let Parsed::Event(line) = parsed {
                 out.push(*line);
+                line_bytes.push(raw.len() + 1);
             }
             full = taken >= limit as usize;
             Ok(!full)
@@ -3635,6 +3683,7 @@ impl Store {
                     first_seq = Some(parsed.seq());
                     if let Parsed::Event(line) = parsed {
                         out.push(*line);
+                        line_bytes.push(raw.len() + 1);
                     }
                 }
                 taken += window.len();
@@ -3643,9 +3692,11 @@ impl Store {
             }
         }
         out.reverse();
-        Ok(Page {
+        line_bytes.reverse();
+        Ok(SizedPage {
             has_more: first_seq.is_some_and(|s| s > 1),
             lines: out,
+            line_bytes,
             first_seq,
         })
     }

@@ -80,7 +80,7 @@ describe("resolveThreadTextAppends", () => {
         target: { environmentId: EnvironmentId.make("environment-test") },
         session: activeSession,
       } as unknown as EnvironmentSupervisor.EnvironmentSupervisor["Service"];
-      const items = yield* subscribeThreadItems(threadId, () => Effect.succeed({ threadId }), {
+      const tagged = yield* subscribeThreadItems(threadId, () => Effect.succeed({ threadId }), {
         onExpectedFailure: () => Effect.void,
         retryExpectedFailureAfter: 0,
       }).pipe(
@@ -88,8 +88,10 @@ describe("resolveThreadTextAppends", () => {
         Stream.runCollect,
         Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
       );
+      const pairs = Array.from(tagged);
       expect(inputs).toEqual([{ threadId, acceptTextAppends: true }, { threadId }]);
-      expect(Array.from(items)).toEqual([first, whole]);
+      expect(pairs.map(([, item]) => item)).toEqual([first, whole]);
+      expect(pairs[1]![0]).toBeGreaterThan(pairs[0]![0]);
     }),
   );
 

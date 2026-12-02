@@ -45,6 +45,7 @@ export function shouldResetScrollUpLoadEarlierDwell(input: {
 }
 
 export interface ThreadFeedHistoryControls {
+  readonly cursor?: string | null;
   readonly hasMoreHistory: boolean;
   readonly loading: boolean;
   readonly error: string | null;

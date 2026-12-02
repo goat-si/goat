@@ -1,7 +1,7 @@
 import { describe, it, expect } from "@effect/vitest";
 import { Effect, Fiber, Stream } from "effect";
 import { makeHostDouble } from "./testing/hostDouble.ts";
-import { HOST_TYPES, makeGoat2Wire, Goat2WireError, Goat2ResultUnknownError, Goat2CommandError, Goat2ReadError, Goat2SubscriptionError } from "./wire.ts";
+import { HOST_TYPES, makeGoat2Wire, Goat2WireError, Goat2ResultUnknownError, Goat2CommandError, Goat2ReadError, Goat2SubscriptionError, HOST_SILENCE_TIMEOUT_MS } from "./wire.ts";
 
 const run = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromise(effect);
 const scoped = <A, E>(f: (host: ReturnType<typeof makeHostDouble>, wire: Effect.Success<ReturnType<typeof makeGoat2Wire>>) => Effect.Effect<A, E>, host = makeHostDouble()) => Effect.scoped(Effect.gen(function*() { const wire = yield* makeGoat2Wire(host.socket); return yield* f(host, wire); }));
@@ -193,5 +193,54 @@ describe("phone wire", () => {
       return yield* Fiber.join(fiber);
     })));
     expect(error).toMatchObject({ code: 4001, reason: "gone" });
+  });
+  it("uses 90s default silence timeout, tracks awaitingReply, and dispatches thread_event_batch", async () => {
+    expect(HOST_SILENCE_TIMEOUT_MS).toBe(90_000);
+    const host = makeHostDouble({
+      command: () => undefined,
+      read: () => undefined,
+    });
+    const outcome = await run(
+      scoped(
+        (h, w) =>
+          Effect.gen(function* () {
+            yield* w.hello;
+            const idleBefore = w.awaitingReply;
+
+            const cmdFiber = yield* Effect.forkChild(w.command(body));
+            yield* Effect.yieldNow;
+            const duringCmd = w.awaitingReply;
+            const cmdFrame = h.sent.find((f) => f.type === "rename_thread");
+            if (!cmdFrame || !("reqId" in cmdFrame)) throw new Error("missing command frame");
+            h.push({ type: "command_result", reqId: cmdFrame.reqId, ok: true });
+            yield* Fiber.join(cmdFiber);
+            const afterCmd = w.awaitingReply;
+
+            const subFiber = yield* Effect.forkChild(
+              Stream.runCollect(
+                w.subscribe({ type: "subscribe_thread", threadId: "t-b", after: null, acceptBatches: true }).pipe(
+                  Stream.take(1),
+                ),
+              ),
+            );
+            yield* Effect.yieldNow;
+            const duringPendingSub = w.awaitingReply;
+            const subFrame = h.sent.find((f) => f.type === "subscribe_thread");
+            if (!subFrame || !("subId" in subFrame)) throw new Error("missing subscribe_thread");
+            h.push({ type: "thread_event_batch", subId: subFrame.subId, threadId: "t-b", lines: [] });
+            const received = Array.from(yield* Fiber.join(subFiber));
+            const afterSubReply = w.awaitingReply;
+
+            return { idleBefore, duringCmd, afterCmd, duringPendingSub, afterSubReply, received };
+          }),
+        host,
+      ),
+    );
+    expect(outcome.idleBefore).toBe(false);
+    expect(outcome.duringCmd).toBe(true);
+    expect(outcome.afterCmd).toBe(false);
+    expect(outcome.duringPendingSub).toBe(true);
+    expect(outcome.afterSubReply).toBe(false);
+    expect(outcome.received[0]?.type).toBe("thread_event_batch");
   });
 });

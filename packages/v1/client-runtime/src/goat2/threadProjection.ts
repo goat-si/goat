@@ -39,6 +39,7 @@ import { projectTurnItem } from "./threadProjectionItems.ts";
 export { projectTurnItem, type ProjectGoat2ThreadOptions };
 
 export const MAX_IN_MEMORY_THREAD_LINES = 600;
+export const MAX_EXPANDED_THREAD_LINES = 6_000;
 export const DEFAULT_THREAD_PAGE_LIMIT = 100;
 export const GOAT2_LOAD_EARLIER_THREAD_HISTORY_METHOD = "goat2.loadEarlierThreadHistory";
 
@@ -71,6 +72,7 @@ export interface Goat2ThreadState {
   readonly lines: ReadonlyArray<LogLine>;
   readonly oldestSeq: number | null;
   readonly hasOlder: boolean;
+  readonly expanded?: boolean;
   readonly retainedMeta?: Goat2RetainedMeta | undefined;
   readonly checkpointCard: ThreadCard | null;
   readonly checkpointFold: Fold | null;
@@ -204,17 +206,12 @@ const mergeLines = (a: ReadonlyArray<LogLine>, b: ReadonlyArray<LogLine>): Array
   return [...bySeq.values()].sort((x, y) => x.seq - y.seq);
 };
 
-const newestRunId = (lines: ReadonlyArray<LogLine>): string | null => {
+export const newestRunId = (lines: ReadonlyArray<LogLine>): string | null => {
   for (let i = lines.length - 1; i >= 0; i--) {
     const l = lines[i];
     if (l !== undefined && l.type === "run.started") return l.runId;
   }
   return null;
-};
-
-const completesNewestRun = (lines: ReadonlyArray<LogLine>, runId: string): boolean => {
-  const latest = newestRunId(lines);
-  return latest === null || latest === runId;
 };
 
 const completedInNewestRun = (lines: ReadonlyArray<LogLine>, itemId: string): boolean => {
@@ -335,24 +332,80 @@ const applyMetaLine = (meta: Goat2RetainedMeta, line: LogLine, threadId: string)
   return at;
 };
 
+const applyEvictedFoldLine = (fold: Fold, line: LogLine): Fold => {
+  switch (line.type) {
+    case "checkpoint":
+      return line.fold;
+    case "run.started":
+      return {
+        ...fold,
+        activeRunId: line.runId,
+        activeRunStartedAt: line.at,
+        activeRunInputIds: [...line.inputIds],
+      };
+    case "run.finished": {
+      if (fold.activeRunId !== line.runId) return fold;
+      const { activeRunStartedAt: _startedAt, ...rest } = fold;
+      return { ...rest, activeRunId: null, activeRunInputIds: [] };
+    }
+    case "request.opened":
+      return {
+        ...fold,
+        openRequests: [
+          ...fold.openRequests.filter((r) => r.requestId !== line.requestId),
+          line,
+        ],
+      };
+    case "request.resolved":
+      return fold.openRequests.some((r) => r.requestId === line.requestId)
+        ? { ...fold, openRequests: fold.openRequests.filter((r) => r.requestId !== line.requestId) }
+        : fold;
+    default:
+      return fold;
+  }
+};
+
 const capLines = (
   lines: ReadonlyArray<LogLine>,
   retainedMeta: Goat2RetainedMeta | undefined,
   threadId: string,
-): { readonly lines: ReadonlyArray<LogLine>; readonly evicted: boolean; readonly retainedMeta: Goat2RetainedMeta | undefined } => {
-  if (lines.length <= MAX_IN_MEMORY_THREAD_LINES) return { lines, evicted: false, retainedMeta };
-  const cut = lines.length - MAX_IN_MEMORY_THREAD_LINES;
-  const nextMeta = retainedMeta !== undefined ? { ...retainedMeta } : defaultMeta();
+  maxLines: number = MAX_IN_MEMORY_THREAD_LINES,
+  checkpointCard: ThreadCard | null = null,
+  checkpointFold: Fold | null = null,
+): {
+  readonly lines: ReadonlyArray<LogLine>;
+  readonly evicted: boolean;
+  readonly retainedMeta: Goat2RetainedMeta | undefined;
+  readonly checkpointFold: Fold | null;
+} => {
+  if (lines.length <= maxLines) return { lines, evicted: false, retainedMeta, checkpointFold };
+  const cut = lines.length - maxLines;
   const tid = nonBlank(threadId, "thread");
+  const nextMeta = retainedMeta !== undefined ? { ...retainedMeta } : defaultMeta();
+  if (retainedMeta === undefined && checkpointCard !== null) {
+    applyCardMeta(nextMeta, checkpointCard, tid);
+  }
+  let nextFold = checkpointFold;
   for (let i = 0; i < cut; i++) {
     const evictedLine = lines[i];
-    if (evictedLine !== undefined) applyMetaLine(nextMeta, evictedLine, tid);
+    if (evictedLine !== undefined) {
+      applyMetaLine(nextMeta, evictedLine, tid);
+      if (nextFold !== null) nextFold = applyEvictedFoldLine(nextFold, evictedLine);
+    }
   }
-  return { lines: lines.slice(cut), evicted: true, retainedMeta: nextMeta };
+  return { lines: lines.slice(cut), evicted: true, retainedMeta: nextMeta, checkpointFold: nextFold };
 };
 
+const maxLinesForState = (state: Goat2ThreadState): number =>
+  state.expanded === true ? MAX_EXPANDED_THREAD_LINES : MAX_IN_MEMORY_THREAD_LINES;
+
 export function hasEarlierThreadHistory(state: Goat2ThreadState): boolean {
-  return state.hasOlder && state.oldestSeq !== null && state.oldestSeq > 1 && state.lines.length < MAX_IN_MEMORY_THREAD_LINES;
+  return (
+    state.hasOlder &&
+    state.oldestSeq !== null &&
+    state.oldestSeq > 1 &&
+    state.lines.length < MAX_EXPANDED_THREAD_LINES
+  );
 }
 
 export function hasVisibleTimelineContent(state: Goat2ThreadState): boolean {
@@ -362,67 +415,168 @@ export function hasVisibleTimelineContent(state: Goat2ThreadState): boolean {
 }
 
 export function emptyThreadState(threadId: string): Goat2ThreadState {
-  return { threadId, caughtUp: false, cursor: null, lines: [], oldestSeq: null, hasOlder: false, checkpointCard: null, checkpointFold: null, streaming: {}, streamKinds: {}, running: {}, toolOutput: {}, usage: null, resetCount: 0 };
+  return { threadId, caughtUp: false, cursor: null, lines: [], oldestSeq: null, hasOlder: false, expanded: false, checkpointCard: null, checkpointFold: null, streaming: {}, streamKinds: {}, running: {}, toolOutput: {}, usage: null, resetCount: 0 };
 }
 
 export function applyThreadReset(state: Goat2ThreadState, frame: FrameOf<HostFrame, "thread_reset">): Goat2ThreadState {
   return frame.threadId !== state.threadId ? state : { ...emptyThreadState(state.threadId), resetCount: state.resetCount + 1 };
 }
 
-export function applyThreadEvent(state: Goat2ThreadState, frame: FrameOf<HostFrame, "thread_event">): Goat2ThreadState {
-  if (frame.threadId !== state.threadId) return state;
-  const line = frame.line;
-  const last = state.lines[state.lines.length - 1];
-  const merged = last === undefined || line.seq > last.seq ? [...state.lines, line] : mergeLines(state.lines, [line]);
-  const capped = capLines(merged, state.retainedMeta, state.threadId);
-  const lines = capped.lines;
-  const oldestSeq = lines[0]?.seq ?? null;
-  const lateFinish = line.type === "run.finished" && (newestRunId(state.lines) ?? line.runId) !== line.runId;
-  const cursor = state.cursor !== null && line.seq > state.cursor.seq ? { epoch: state.cursor.epoch, seq: line.seq } : state.cursor;
-  let { hasOlder, checkpointCard, checkpointFold, running, streaming, streamKinds, toolOutput } = state;
-  if (state.lines.length === 0 && line.seq > 1) hasOlder = true;
-  if (capped.evicted) hasOlder = true;
+/** Merges a batch of log lines in a single O(N) pass, capping once and applying transitions in order. */
+export function applyThreadEvents(
+  state: Goat2ThreadState,
+  threadId: string,
+  batchLines: ReadonlyArray<LogLine>,
+): Goat2ThreadState {
+  if (threadId !== state.threadId || batchLines.length === 0) return state;
 
-  if (line.type === "checkpoint") {
-    checkpointCard = line.card;
-    checkpointFold = line.fold;
-  } else if (line.type === "item.completed") {
-    const started = running[line.item.id];
-    if (started !== undefined && (started.runId ?? line.runId) === line.runId) {
-      const { [line.item.id]: _r, ...rest } = running;
-      running = rest;
-    }
-    if (completesNewestRun(lines, line.runId)) {
-      if (streaming[line.item.id] !== undefined) {
-        const { [line.item.id]: _s, ...rs } = streaming;
-        const { [line.item.id]: _k, ...rk } = streamKinds;
-        streaming = rs;
-        streamKinds = rk;
-      }
-      if (toolOutput[line.item.id] !== undefined) {
-        if (outputPersisted(line)) { const { [line.item.id]: _o, ...ro } = toolOutput; toolOutput = ro; }
-        else toolOutput = finishOutputs(toolOutput, line.runId, line.item.id);
-      }
-    }
-  } else if (line.type === "run.finished") {
-    const kept: Record<string, TurnItem> = {};
-    let dropped = false;
-    for (const [id, s] of Object.entries(running)) {
-      if (s.runId !== line.runId || reopenedNative(s, lines)) kept[id] = s;
-      else dropped = true;
-    }
-    if (dropped) running = kept;
-    if (!lateFinish) {
-      if (Object.keys(streaming).length > 0) streaming = {};
-      if (Object.keys(streamKinds).length > 0) streamKinds = {};
-      toolOutput = finishOutputs(toolOutput, line.runId);
+  let strictlyAppending = true;
+  let prevSeq = state.lines.length > 0 ? state.lines[state.lines.length - 1]!.seq : -Infinity;
+  let maxBatchSeq = -Infinity;
+  for (let i = 0; i < batchLines.length; i++) {
+    const seq = batchLines[i]!.seq;
+    if (seq > maxBatchSeq) maxBatchSeq = seq;
+    if (strictlyAppending) {
+      if (seq <= prevSeq) strictlyAppending = false;
+      else prevSeq = seq;
     }
   }
-  return { ...state, cursor, lines, oldestSeq, hasOlder, ...(capped.retainedMeta !== undefined ? { retainedMeta: capped.retainedMeta } : {}), checkpointCard, checkpointFold, running, streaming, streamKinds, toolOutput };
+
+  const merged = strictlyAppending
+    ? state.lines.length === 0
+      ? batchLines.slice()
+      : state.lines.concat(batchLines)
+    : mergeLines(state.lines, batchLines);
+  const capped = capLines(
+    merged,
+    state.retainedMeta,
+    state.threadId,
+    maxLinesForState(state),
+    state.checkpointCard,
+    state.checkpointFold,
+  );
+  const lines = capped.lines;
+  const oldestSeq = lines[0]?.seq ?? null;
+  const cursor =
+    state.cursor !== null && maxBatchSeq > state.cursor.seq
+      ? { epoch: state.cursor.epoch, seq: maxBatchSeq }
+      : state.cursor;
+
+  let { hasOlder, checkpointCard, running, streaming, streamKinds, toolOutput } = state;
+  let checkpointFold = capped.checkpointFold;
+  if (state.lines.length === 0 && oldestSeq !== null && oldestSeq > 1) hasOlder = true;
+  if (capped.evicted) hasOlder = true;
+
+  let currentNewestRunId: string | null = null;
+  let currentNewestRunSeq = -Infinity;
+  for (let i = state.lines.length - 1; i >= 0; i--) {
+    const l = state.lines[i];
+    if (l !== undefined && l.type === "run.started") {
+      currentNewestRunId = l.runId;
+      currentNewestRunSeq = l.seq;
+      break;
+    }
+  }
+
+  let runningCloned = false;
+  let streamingCloned = false;
+  let streamKindsCloned = false;
+
+  for (let i = 0; i < batchLines.length; i++) {
+    const line = batchLines[i]!;
+    if (line.type === "run.started") {
+      if (line.seq >= currentNewestRunSeq) {
+        currentNewestRunId = line.runId;
+        currentNewestRunSeq = line.seq;
+      }
+    } else if (line.type === "checkpoint") {
+      checkpointCard = line.card;
+      checkpointFold = line.fold;
+    } else if (line.type === "item.completed") {
+      const started = running[line.item.id];
+      if (started !== undefined && (started.runId ?? line.runId) === line.runId) {
+        if (!runningCloned) {
+          running = { ...running };
+          runningCloned = true;
+        }
+        delete (running as Record<string, TurnItem>)[line.item.id];
+      }
+      if (currentNewestRunId === null || currentNewestRunId === line.runId) {
+        if (streaming[line.item.id] !== undefined) {
+          if (!streamingCloned) {
+            streaming = { ...streaming };
+            streamingCloned = true;
+          }
+          delete (streaming as Record<string, string>)[line.item.id];
+          if (!streamKindsCloned) {
+            streamKinds = { ...streamKinds };
+            streamKindsCloned = true;
+          }
+          delete (streamKinds as Record<string, ContentStreamKind>)[line.item.id];
+        }
+        if (toolOutput[line.item.id] !== undefined) {
+          if (outputPersisted(line)) {
+            const { [line.item.id]: _o, ...ro } = toolOutput;
+            toolOutput = ro;
+          } else {
+            toolOutput = finishOutputs(toolOutput, line.runId, line.item.id);
+          }
+        }
+      }
+    } else if (line.type === "run.finished") {
+      const lateFinish = (currentNewestRunId ?? line.runId) !== line.runId;
+      const entries = Object.entries(running);
+      if (entries.length > 0) {
+        const kept: Record<string, TurnItem> = {};
+        let dropped = false;
+        for (const [id, s] of entries) {
+          if (s.runId !== line.runId || reopenedNative(s, lines)) kept[id] = s;
+          else dropped = true;
+        }
+        if (dropped) {
+          running = kept;
+          runningCloned = true;
+        }
+      }
+      if (!lateFinish) {
+        if (Object.keys(streaming).length > 0) {
+          streaming = {};
+          streamingCloned = true;
+        }
+        if (Object.keys(streamKinds).length > 0) {
+          streamKinds = {};
+          streamKindsCloned = true;
+        }
+        toolOutput = finishOutputs(toolOutput, line.runId);
+      }
+    }
+  }
+
+  return {
+    ...state,
+    cursor,
+    lines,
+    oldestSeq,
+    hasOlder,
+    ...(capped.retainedMeta !== undefined ? { retainedMeta: capped.retainedMeta } : {}),
+    checkpointCard,
+    checkpointFold,
+    running,
+    streaming,
+    streamKinds,
+    toolOutput,
+  };
+}
+
+export function applyThreadEvent(state: Goat2ThreadState, frame: FrameOf<HostFrame, "thread_event">): Goat2ThreadState {
+  return applyThreadEvents(state, frame.threadId, [frame.line]);
 }
 
 export function applyThreadCaughtUp(state: Goat2ThreadState, frame: FrameOf<HostFrame, "thread_caught_up">): Goat2ThreadState {
-  return frame.threadId !== state.threadId ? state : { ...state, caughtUp: true, cursor: frame.cursor };
+  if (frame.threadId !== state.threadId) return state;
+  const checkpointCard = frame.card !== undefined ? frame.card : state.checkpointCard;
+  const checkpointFold = frame.fold !== undefined ? frame.fold : state.checkpointFold;
+  return { ...state, caughtUp: true, cursor: frame.cursor, checkpointCard, checkpointFold };
 }
 
 export function applyItemStarted(state: Goat2ThreadState, frame: FrameOf<HostFrame, "item_started">): Goat2ThreadState {
@@ -465,20 +619,43 @@ export function applyTextAppend(
   };
 }
 
-export function applyThreadPage(state: Goat2ThreadState, frame: FrameOf<HostFrame, "page">): Goat2ThreadState {
+export function applyThreadPage(
+  state: Goat2ThreadState,
+  frame: FrameOf<HostFrame, "page">,
+  options?: { readonly expand?: boolean },
+): Goat2ThreadState {
   if (frame.threadId !== state.threadId) return state;
+  const expanded = options?.expand === true || state.expanded === true;
+  const maxLines = expanded ? MAX_EXPANDED_THREAD_LINES : MAX_IN_MEMORY_THREAD_LINES;
   const merged = mergeLines(frame.lines, state.lines);
-  const capped = capLines(merged, state.retainedMeta, state.threadId);
+  const capped = capLines(
+    merged,
+    state.retainedMeta,
+    state.threadId,
+    maxLines,
+    state.checkpointCard,
+    state.checkpointFold,
+  );
   const lines = capped.lines;
   const oldestSeq = lines[0]?.seq ?? null;
-  let { checkpointCard, checkpointFold } = state;
+  let { checkpointCard } = state;
+  let checkpointFold = capped.checkpointFold;
   if (checkpointCard === null) {
     for (let i = merged.length - 1; i >= 0; i--) {
       const l = merged[i];
       if (l !== undefined && l.type === "checkpoint") { checkpointCard = l.card; checkpointFold = l.fold; break; }
     }
   }
-  return { ...state, lines, oldestSeq, hasOlder: frame.hasMore || capped.evicted, ...(capped.retainedMeta !== undefined ? { retainedMeta: capped.retainedMeta } : {}), checkpointCard, checkpointFold };
+  return {
+    ...state,
+    expanded,
+    lines,
+    oldestSeq,
+    hasOlder: frame.hasMore || capped.evicted,
+    ...(capped.retainedMeta !== undefined ? { retainedMeta: capped.retainedMeta } : {}),
+    checkpointCard,
+    checkpointFold,
+  };
 }
 
 export function applyThreadUsage(state: Goat2ThreadState, frame: FrameOf<HostFrame, "thread_usage">): Goat2ThreadState {
@@ -510,7 +687,7 @@ const mapReqKind = (k: string, item: TurnItem | undefined): ProviderRequestKind 
     : k === "question" || k === "decision" ? "user_input"
     : k === "signin" ? "auth_refresh" : null;
 
-const overlayOutput = (item: OrchestrationV2TurnItem, out: Goat2ToolOutput | undefined): OrchestrationV2TurnItem =>
+export const overlayOutput = (item: OrchestrationV2TurnItem, out: Goat2ToolOutput | undefined): OrchestrationV2TurnItem =>
   out === undefined ? item
     : item.type === "command_execution" && out.kind === "command_output" && item.output === undefined ? { ...item, output: out.text, outputOmitted: undefined }
     : item.type === "file_change" && out.kind === "file_change_output" && item.diffStr === undefined ? { ...item, diffStr: out.text } : item;
@@ -529,7 +706,8 @@ export function projectGoat2Thread(
   const meta: Goat2RetainedMeta = state.retainedMeta !== undefined ? { ...state.retainedMeta } : defaultMeta();
   let latestUsage: Goat2TokenUsage | undefined = state.usage?.usage;
 
-  if (state.checkpointCard !== null && !state.lines.some((l) => l.type === "checkpoint")) {
+  const hasCheckpointLine = state.lines.some((l) => l.type === "checkpoint");
+  if (state.checkpointCard !== null && !hasCheckpointLine) {
     if (state.retainedMeta === undefined) applyCardMeta(meta, state.checkpointCard, threadId);
     if (latestUsage === undefined && state.checkpointCard.contextUsage !== undefined) latestUsage = state.checkpointCard.contextUsage;
   }
@@ -539,6 +717,31 @@ export function projectGoat2Thread(
   const requests = new Map<string, RequestDraft>();
   const completedByKey = new Map<string, { readonly seq: number; readonly runId: string; readonly item: TurnItem }>();
   const coveredUserInputIds = new Set<string>();
+
+  if (state.checkpointFold !== null && !hasCheckpointLine) {
+    const seedAt = meta.updatedAt ?? meta.createdAt ?? FALLBACK_EPOCH;
+    if (state.checkpointFold.activeRunId !== null) {
+      const st = parseDate(state.checkpointFold.activeRunStartedAt) ?? seedAt;
+      runs.set(state.checkpointFold.activeRunId, {
+        id: state.checkpointFold.activeRunId,
+        userMessageId: state.checkpointFold.activeRunInputIds[0] ?? state.checkpointFold.activeRunId,
+        providerInstanceId: meta.providerInstanceId,
+        modelSelection: meta.modelSelection,
+        status: "running",
+        requestedAt: st,
+        startedAt: st,
+        completedAt: null,
+      });
+    }
+    for (const req of state.checkpointFold.openRequests) {
+      requests.set(req.requestId, {
+        opened: req,
+        createdAt: parseDate(req.openedAt) ?? seedAt,
+        status: "pending",
+        resolvedAt: null,
+      });
+    }
+  }
 
   for (const line of state.lines) {
     const at = applyMetaLine(meta, line, threadId);

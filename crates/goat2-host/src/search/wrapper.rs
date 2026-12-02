@@ -166,6 +166,10 @@ impl ThreadStore for SearchingStore {
         self.inner.fold(id)
     }
 
+    fn card_and_fold(&self, id: &ThreadId) -> Option<(ThreadCard, goat2_contracts::Fold)> {
+        self.inner.card_and_fold(id)
+    }
+
     fn fold_checked(&self, id: &ThreadId) -> StoreResult<Option<goat2_contracts::Fold>> {
         self.inner.fold_checked(id)
     }
@@ -230,6 +234,37 @@ impl ThreadStore for SearchingStore {
         limit: usize,
     ) -> StoreResult<(Vec<LogLine>, bool, Option<u64>)> {
         self.inner.read_page_cursor(id, before, limit)
+    }
+
+    fn read_page_sized(
+        &self,
+        id: &ThreadId,
+        before: u64,
+        limit: usize,
+    ) -> StoreResult<crate::store::SizedPageResult> {
+        self.inner.read_page_sized(id, before, limit)
+    }
+
+    fn read_after_bounded_sized(
+        &self,
+        id: &ThreadId,
+        after: u64,
+        max_events: usize,
+        max_bytes: usize,
+    ) -> StoreResult<Option<Vec<(LogLine, usize)>>> {
+        self.inner
+            .read_after_bounded_sized(id, after, max_events, max_bytes)
+    }
+
+    fn read_after_bounded(
+        &self,
+        id: &ThreadId,
+        after: u64,
+        max_events: usize,
+        max_bytes: usize,
+    ) -> StoreResult<crate::store::ReadAfterBounded> {
+        self.inner
+            .read_after_bounded(id, after, max_events, max_bytes)
     }
 
     fn read_blob(&self, id: &ThreadId, blob: &goat2_contracts::BlobRef) -> StoreResult<Vec<u8>> {

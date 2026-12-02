@@ -7,6 +7,7 @@ fn forwarded_thread_frames_preserve_machine() {
         include_str!("fixtures/host_frame/card_removed.json"),
         include_str!("fixtures/host_frame/thread_reset.json"),
         include_str!("fixtures/host_frame/thread_event.json"),
+        include_str!("fixtures/host_frame/thread_event_batch.json"),
         include_str!("fixtures/host_frame/thread_usage.json"),
         include_str!("fixtures/host_frame/thread_caught_up.json"),
         include_str!("fixtures/host_frame/agent_cursor.json"),

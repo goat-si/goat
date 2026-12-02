@@ -22,6 +22,7 @@ import {
   DEFAULT_THREAD_PAGE_LIMIT,
   GOAT2_LOAD_EARLIER_THREAD_HISTORY_METHOD,
   loadEarlierGoat2ThreadHistory,
+  MAX_EXPANDED_THREAD_LINES,
   MAX_IN_MEMORY_THREAD_LINES,
   readGoat2ThreadPage,
   setDefaultGoat2ThreadCursorPersistence,
@@ -590,7 +591,7 @@ describe("subscribeGoat2Thread", () => {
     expect(result.projection.turnItems.map((i) => i.id)).toEqual(["m-old", "m-new"]);
   });
 
-  it("paginates earlier history via loadEarlierGoat2ThreadHistory with single in-flight guard, 600-line cap, reset discard, and error recovery", async () => {
+  it("paginates earlier history via loadEarlierGoat2ThreadHistory past 600 lines with single in-flight guard, historyExpanded flag, reset discard, and error recovery", async () => {
     const makeMsgLine = (seq: number, text = `msg-${seq}`): LogLine =>
       line(seq, {
         type: "item.completed",
@@ -602,7 +603,7 @@ describe("subscribeGoat2Thread", () => {
         at: AT,
       });
 
-    // 1. Single in-flight guard (busy) + 100-line pagination + 600-line cap + session Proxy method
+    // 1. Single in-flight guard (busy) + 100-line pagination past 600-line live cap + historyExpanded: true + session Proxy method
     const initialLines: Array<LogLine> = [];
     for (let s = 201; s <= 750; s++) initialLines.push(makeMsgLine(s)); // 550 lines
 
@@ -655,7 +656,7 @@ describe("subscribeGoat2Thread", () => {
           const snap1 = yield* Queue.take(q);
           const sync1 = yield* Queue.take(q);
 
-          // Start first loadEarlier via session.client Proxy -> should clamp limit to 600 - 550 = 50!
+          // Start first loadEarlier via session.client Proxy -> requests full 100-line page past 600 live cap!
           const loadFn = (session.client as unknown as Record<string, (i: unknown) => Effect.Effect<unknown>>)[
             GOAT2_LOAD_EARLIER_THREAD_HISTORY_METHOD
           ];
@@ -668,37 +669,52 @@ describe("subscribeGoat2Thread", () => {
           const secondResult = yield* loadFn({ threadId: "t-1" });
 
           const readFramesBefore = host.sent.filter((f) => f.type === "read_page");
-          // Fulfill first read_page with 50 lines (seq 151..200) -> brings total to 600!
+          // Fulfill first read_page with 100 lines (seq 101..200) -> brings total to 650 (> 600)!
           const pageLines: Array<LogLine> = [];
-          for (let s = 151; s <= 200; s++) pageLines.push(makeMsgLine(s));
+          for (let s = 101; s <= 200; s++) pageLines.push(makeMsgLine(s));
           if (pendingReqId === null) throw new Error("expected pending read_page reqId");
           host.push({ type: "page", reqId: pendingReqId, threadId: "t-1", lines: pageLines, hasMore: true });
 
           const firstResult = yield* Fiber.join(firstLoadFiber);
           const snap2 = yield* Queue.take(q);
 
-          // At 600 lines cap, another loadEarlier must return noop.
+          // Fulfill second read_page reaching seq 1 with hasMore: false -> next loadEarlier returns noop.
+          const secondLoadFiber = yield* Effect.forkChild(loadFn({ threadId: "t-1", limit: DEFAULT_THREAD_PAGE_LIMIT }));
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+          const earliestLines: Array<LogLine> = [];
+          for (let s = 1; s <= 100; s++) earliestLines.push(makeMsgLine(s));
+          host.push({ type: "page", reqId: pendingReqId, threadId: "t-1", lines: earliestLines, hasMore: false });
+          const earliestResult = yield* Fiber.join(secondLoadFiber);
+          const snap3 = yield* Queue.take(q);
+
           const cappedResult = yield* loadFn({ threadId: "t-1" });
 
           yield* Fiber.interrupt(subFiber);
-          return { snap1, sync1, firstResult, secondResult, cappedResult, snap2, readFramesBefore, readFramesAfter: host.sent.filter((f) => f.type === "read_page") };
+          return { snap1, sync1, firstResult, secondResult, earliestResult, cappedResult, snap2, snap3, readFramesBefore, readFramesAfter: host.sent.filter((f) => f.type === "read_page") };
         }),
       ).pipe(Effect.timeout("10 seconds")),
     );
 
+    expect(MAX_EXPANDED_THREAD_LINES).toBe(6_000);
     expect(pageRes.snap1).toMatchObject({ kind: "snapshot", hasMoreHistory: true, historyCursor: "goat2:before:201" });
     expect(pageRes.sync1.kind).toBe("synchronized");
     expect(pageRes.secondResult).toEqual({ _tag: "busy" });
     expect(pageRes.readFramesBefore).toHaveLength(1);
-    expect(pageRes.readFramesBefore[0]).toMatchObject({ type: "read_page", threadId: "t-1", before: 201, limit: MAX_IN_MEMORY_THREAD_LINES - 550 });
+    expect(pageRes.readFramesBefore[0]).toMatchObject({ type: "read_page", threadId: "t-1", before: 201, limit: DEFAULT_THREAD_PAGE_LIMIT });
     expect(pageRes.firstResult).toEqual({ _tag: "loaded" });
-    expect(pageRes.snap2).toMatchObject({ kind: "snapshot", hasMoreHistory: false, historyCursor: null });
+    expect(pageRes.snap2).toMatchObject({ kind: "snapshot", hasMoreHistory: true, historyCursor: "goat2:before:101", historyExpanded: true });
     if (pageRes.snap1.kind === "snapshot" && pageRes.snap2.kind === "snapshot") {
       expect(pageRes.snap2.snapshotSequence).toBeGreaterThan(pageRes.snap1.snapshotSequence);
-      expect(pageRes.snap2.projection.turnItems).toHaveLength(MAX_IN_MEMORY_THREAD_LINES);
+      expect(pageRes.snap2.projection.turnItems).toHaveLength(650);
+    }
+    expect(pageRes.earliestResult).toEqual({ _tag: "loaded" });
+    expect(pageRes.snap3).toMatchObject({ kind: "snapshot", hasMoreHistory: false, historyCursor: null, historyExpanded: true });
+    if (pageRes.snap3.kind === "snapshot") {
+      expect(pageRes.snap3.projection.turnItems).toHaveLength(750);
     }
     expect(pageRes.cappedResult).toEqual({ _tag: "noop" });
-    expect(pageRes.readFramesAfter).toHaveLength(1);
+    expect(pageRes.readFramesAfter).toHaveLength(2);
 
     // 2. thread_reset during in-flight read_page discards stale page & error recovery releases lock
     let pendingReq2: string | null = null;
@@ -1651,5 +1667,125 @@ describe("subscribeGoat2Thread", () => {
     } finally {
       setDefaultGoat2ThreadCursorPersistence(null);
     }
+  });
+
+  it("sends compactWindow + acceptBatches and buffers thread_event_batch during replay + handles live batches and thread_reset", async () => {
+    const batchLines1: LogLine[] = [
+      line(1, {
+        type: "thread.created",
+        kind: "human",
+        title: "Batched Thread",
+        projectId: "proj-1",
+        botId: null,
+        parent: null,
+        engine: {
+          providerInstanceId: "codex",
+          modelSelection: { instanceId: "codex", model: "gpt-5" },
+          runtimeMode: "auto",
+          cwd: "/repo/b",
+        },
+        followUpMode: "steer",
+        v: 1,
+        seq: 1,
+        at: AT,
+      }),
+      line(2, {
+        type: "item.completed",
+        runId: "run-1",
+        item: { ...baseItem("m-1", 1, "run-1"), type: "assistant_message", messageId: "m-1", text: "first", streaming: false },
+        engineLocator: null,
+        v: 1,
+        seq: 2,
+        at: AT,
+      }),
+    ];
+    const batchLines2: LogLine[] = [
+      line(3, {
+        type: "item.completed",
+        runId: "run-1",
+        item: { ...baseItem("m-2", 2, "run-1"), type: "assistant_message", messageId: "m-2", text: "second", streaming: false },
+        engineLocator: null,
+        v: 1,
+        seq: 3,
+        at: AT2,
+      }),
+    ];
+    const liveBatchLines: LogLine[] = [
+      line(4, {
+        type: "item.completed",
+        runId: "run-2",
+        item: { ...baseItem("m-3", 3, "run-2"), type: "assistant_message", messageId: "m-3", text: "third", streaming: false },
+        engineLocator: null,
+        v: 1,
+        seq: 4,
+        at: AT2,
+      }),
+    ];
+
+    const host = makeHostDouble({
+      subscriptions: {
+        subscribe_thread: [
+          // First push a line before thread_reset to verify pendingReplayLines is cleared on thread_reset!
+          {
+            type: "thread_event",
+            threadId: "t-1",
+            line: line(99, {
+              type: "item.completed",
+              runId: "run-stale",
+              item: { ...baseItem("stale", 99, "run-stale"), type: "assistant_message", messageId: "stale", text: "stale", streaming: false },
+              engineLocator: null,
+              v: 1,
+              seq: 99,
+              at: AT,
+            }),
+          },
+          { type: "thread_reset", threadId: "t-1", reason: "epoch_changed", epoch: "ep-batch" },
+          { type: "thread_event_batch", threadId: "t-1", lines: batchLines1 },
+          { type: "thread_event_batch", threadId: "t-1", lines: batchLines2 },
+          { type: "thread_caught_up", threadId: "t-1", cursor: { epoch: "ep-batch", seq: 3 } },
+        ],
+      },
+    });
+
+    const outcome = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(host.socket);
+          const q = yield* Queue.unbounded<OrchestrationV2ThreadStreamItem>();
+          const fiber = yield* Effect.forkChild(
+            Stream.runForEach(
+              subscribeGoat2Thread(wire, { threadId: TID, acceptBoundedSnapshot: true }, { cursorStore: createGoat2ThreadCursorStore() }),
+              (item) => Queue.offer(q, item),
+            ),
+          );
+          const snap1 = yield* Queue.take(q);
+          const sync1 = yield* Queue.take(q);
+
+          const sub = host.sent.find((f) => f.type === "subscribe_thread");
+          if (!sub || sub.type !== "subscribe_thread") throw new Error("missing subscribe_thread");
+
+          // Now push a live thread_event_batch while caught up.
+          host.push({ type: "thread_event_batch", subId: sub.subId, threadId: "t-1", lines: liveBatchLines });
+          const snap2 = yield* Queue.take(q);
+
+          yield* Fiber.interrupt(fiber);
+          return { sub, snap1, sync1, snap2 };
+        }),
+      ).pipe(Effect.timeout("5 seconds")),
+    );
+
+    expect(outcome.sub).toMatchObject({
+      type: "subscribe_thread",
+      threadId: "t-1",
+      after: null,
+      acceptBatches: true,
+      compactWindow: true,
+    });
+    expect(outcome.sync1.kind).toBe("synchronized");
+    if (outcome.snap1.kind !== "snapshot" || outcome.snap2.kind !== "snapshot") {
+      throw new Error("expected snapshot items");
+    }
+    expect(outcome.snap1.projection.turnItems.map((i) => i.id)).toEqual(["m-1", "m-2"]);
+    expect(outcome.snap2.projection.turnItems.map((i) => i.id)).toEqual(["m-1", "m-2", "m-3"]);
   });
 });

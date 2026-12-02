@@ -150,6 +150,11 @@ describe("resolveThreadFeedLiveFollow", () => {
     expect(resolveThreadFeedLiveFollow(true, { type: "user-scroll-begin" })).toBe(false);
   });
 
+  it("exits end-follow immediately when loading earlier history so prepends keep their anchor", () => {
+    expect(resolveThreadFeedLiveFollow(true, { type: "load-earlier" })).toBe(false);
+    expect(resolveThreadFeedLiveFollow(false, { type: "load-earlier" })).toBe(false);
+  });
+
   it("does not mistake programmatic layout compensation for a user scroll", () => {
     expect(
       resolveThreadFeedLiveFollow(true, {

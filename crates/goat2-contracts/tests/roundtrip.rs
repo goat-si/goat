@@ -1321,3 +1321,53 @@ fn stopped_by_absence_and_card_null_follow_the_wire_contract() {
             .contains("latestRunOutcome?: LatestRunOutcome | null")
     );
 }
+
+#[test]
+fn subscribe_thread_window_and_thread_event_batch_follow_the_wire_contract() {
+    let base = serde_json::json!({
+        "type": "subscribe_thread",
+        "subId": "sub-1",
+        "threadId": "t-1",
+        "after": null,
+    });
+    assert_eq!(decode("client_frame", base.clone()).unwrap(), base);
+    assert!(validator("client_frame").is_valid(&base));
+
+    let compact = serde_json::json!({
+        "type": "subscribe_thread",
+        "subId": "sub-1",
+        "threadId": "t-1",
+        "after": null,
+        "compactWindow": true,
+        "maxTurns": 3,
+        "maxBytes": 131072,
+        "acceptBatches": true,
+    });
+    assert_eq!(decode("client_frame", compact.clone()).unwrap(), compact);
+    assert!(validator("client_frame").is_valid(&compact));
+
+    // All new optional fields are absent-only: null is rejected by both serde and JSON Schema.
+    for key in ["compactWindow", "maxTurns", "maxBytes", "acceptBatches"] {
+        let mut bad = base.clone();
+        bad[key] = Value::Null;
+        assert!(
+            decode("client_frame", bad.clone()).is_err(),
+            "serde accepted {key}: null"
+        );
+        assert!(
+            !validator("client_frame").is_valid(&bad),
+            "schema accepted {key}: null"
+        );
+    }
+
+    let mut batch: Value =
+        serde_json::from_str(include_str!("fixtures/host_frame/thread_event_batch.json")).unwrap();
+    assert_eq!(decode("host_frame", batch.clone()).unwrap(), batch);
+    assert!(validator("host_frame").is_valid(&batch));
+    batch["machine"] = serde_json::json!({"nodeId": "remote", "name": "Remote"});
+    assert_eq!(decode("host_frame", batch.clone()).unwrap(), batch);
+    assert!(validator("host_frame").is_valid(&batch));
+    batch["machine"] = Value::Null;
+    assert!(decode("host_frame", batch.clone()).is_err());
+    assert!(!validator("host_frame").is_valid(&batch));
+}

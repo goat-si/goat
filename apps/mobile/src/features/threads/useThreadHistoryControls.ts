@@ -92,6 +92,7 @@ export function useThreadHistoryControls(
     });
   };
   return {
+    cursor: history.historyCursor,
     hasMoreHistory: history.hasMoreHistory,
     loading: history.loading || (loadingByKey[key] ?? 0) > 0,
     error: (failure?.key === key ? failure.message : null) ?? history.error,

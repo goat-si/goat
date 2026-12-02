@@ -128,6 +128,14 @@ pub const CHILD_WAKE_COALESCE_MS: u64 = 500;
 pub const REPLAY_MAX_EVENTS: usize = 128;
 /// Subscribers further behind than this many bytes get a checkpoint snapshot.
 pub const REPLAY_MAX_BYTES: usize = 1024 * 1024;
+/// Default turns a compact mobile fresh replay opens with.
+pub const COMPACT_REPLAY_MAX_TURNS: usize = 3;
+/// Default raw JSONL byte budget for a compact mobile fresh replay (including the latest turn).
+pub const COMPACT_REPLAY_MAX_BYTES: usize = 128 * 1024;
+/// Maximum finished log lines packed into one `thread_event_batch` replay frame.
+pub const REPLAY_BATCH_MAX_EVENTS: usize = 128;
+/// Target raw JSONL byte cap for one `thread_event_batch` replay frame (always at least one line).
+pub const REPLAY_BATCH_MAX_BYTES: usize = 64 * 1024;
 /// The live tail the host keeps of one streaming `command_output` item, in UTF-16 units (v1
 /// `TERMINAL_OUTPUT_TAIL_CHARS`, packages/shared/src/terminalOutput.ts:42 at 916b5ccc1b2). A host
 /// limit, not a wire rule: earlier output is dropped from memory and a snapshot sends at most this

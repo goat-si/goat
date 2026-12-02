@@ -488,3 +488,67 @@ fn read_page_quarantines_the_thread_it_read() {
         Err(StoreError::CorruptLog { .. })
     ));
 }
+
+#[test]
+fn read_page_sized_reports_exact_raw_jsonl_bytes_across_hot_and_compacted_segments() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = Store::open(
+        dir.path(),
+        goat2_thread_store::StoreOptions {
+            fsync: false,
+            compact_bytes: 2 * 1024,
+            ..goat2_thread_store::StoreOptions::default()
+        },
+    )
+    .unwrap();
+    let t = tid("sized");
+    store
+        .create_thread(Some(t.clone()), created("sized", "/w"))
+        .unwrap();
+    for n in 0..8 {
+        let run = format!("r{n}");
+        let inp = format!("i{n}");
+        store
+            .append(
+                &t,
+                vec![
+                    input(&inp, &"x".repeat(400)),
+                    started(&run, &[&inp]),
+                    finished(&run, RunOutcome::Completed),
+                ],
+            )
+            .unwrap();
+    }
+    let head = store.card(&t).unwrap().unwrap().applied_seq;
+    // Wait briefly for background compaction if it kicked off, or verify regardless of segment count.
+    let mut all_lines = Vec::new();
+    let mut all_bytes = Vec::new();
+    let mut before = head + 1;
+    loop {
+        let page = store.read_page_sized(&t, before, 7).unwrap();
+        assert_eq!(page.lines.len(), page.line_bytes.len());
+        for (line, &raw_bytes) in page.lines.iter().zip(page.line_bytes.iter()) {
+            let reencoded = serde_json::to_vec(line).unwrap().len() + 1;
+            assert_eq!(
+                raw_bytes, reencoded,
+                "seq {} raw byte length mismatch",
+                line.seq
+            );
+        }
+        all_lines.push(page.lines);
+        all_bytes.push(page.line_bytes);
+        if !page.has_more {
+            break;
+        }
+        before = page.first_seq.unwrap();
+    }
+    let flat_seqs: Vec<u64> = all_lines
+        .into_iter()
+        .rev()
+        .flatten()
+        .map(|l| l.seq)
+        .collect();
+    let flat_bytes: Vec<usize> = all_bytes.into_iter().rev().flatten().collect();
+    assert_eq!(flat_seqs, (1..=head).collect::<Vec<_>>());
+    assert_eq!(flat_bytes.len(), head as usize);
+}

@@ -1091,3 +1091,58 @@ it("streams computer_use_state pushes and routes stop/resume computer-use RPCs",
   ]);
   expect(host.sent.map((f) => f.type)).toEqual(["stop_computer_use", "resume_computer_use"]);
 });
+
+it("advertises threadSnapshotPagination + threadResumeCompletionMarker on initialConfig and exposes awaitingReply", async () => {
+  const Fiber = await import("effect/Fiber");
+  const target = new Goat2PenConnectionTarget({
+    environmentId: EnvironmentId.make("machine"),
+    label: "Machine",
+    connectionId: "pen",
+    nodeId: "node",
+    noisePub: "key",
+    relays: [],
+    phoneKeyRef: "ref",
+  });
+  const prepared = {
+    environmentId: target.environmentId,
+    label: target.label,
+    target,
+    httpBaseUrl: "http://pen.invalid",
+    socketUrl: "ws://pen.invalid/ws",
+    httpAuthorization: null,
+  };
+  const host = makeHostDouble({
+    command: () => undefined,
+  });
+  const result = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const session = yield* makeGoat2RpcSession(prepared, host.socket, {
+          recordIdentity: false,
+          subscribeProvidersOnConnect: false,
+        });
+        yield* session.ready;
+        const config = yield* session.initialConfig;
+        const idle = yield* session.awaitingReply!;
+        const pendingFiber = yield* Effect.forkChild(
+          (session.client as unknown as Record<string, (i: unknown) => Effect.Effect<unknown>>)[
+            "goat2.openMachine"
+          ]!({ machine: { nodeId: "node-1" } }),
+        );
+        yield* Effect.yieldNow;
+        const duringPending = yield* session.awaitingReply!;
+        const req = host.sent.find((f) => f.type === "open_machine");
+        if (!req || !("reqId" in req)) throw new Error("missing open_machine request");
+        host.push({ type: "command_result", reqId: req.reqId, ok: true });
+        yield* Fiber.join(pendingFiber);
+        const afterReply = yield* session.awaitingReply!;
+        return { config, idle, duringPending, afterReply };
+      }),
+    ),
+  );
+  expect(result.config.threadSnapshotPagination).toBe(true);
+  expect(result.config.threadResumeCompletionMarker).toBe(true);
+  expect(result.idle).toBe(false);
+  expect(result.duringPending).toBe(true);
+  expect(result.afterReply).toBe(false);
+});

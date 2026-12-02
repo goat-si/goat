@@ -27,8 +27,8 @@ pub use blob::{seal_command_text, seal_dynamic_copy, seal_tool_output, seal_tool
 pub use error::{Result, StoreError};
 pub use store::{
     Appended, CardFilter, CardUpdate, CardsRead, Faults, IndexOutcome, LOCK_WAIT, Page, Problem,
-    Repaired, Settled, Snapshot, StartupReport, StartupTimings, Store, StoreOptions, ThreadRead,
-    ThreadUpdate,
+    Repaired, Settled, SizedPage, Snapshot, StartupReport, StartupTimings, Store, StoreOptions,
+    ThreadRead, ThreadUpdate,
 };
 
 #[doc(hidden)]

@@ -30,7 +30,6 @@ const KNOWN_BAILOUTS: Record<string, string> = {
   "src/features/threads/HumanHandoffCard.tsx": "try without catch",
   "src/features/threads/ThreadArrangementSheet.tsx": "ref read during render",
   "src/features/threads/ThreadMarkdownImage.tsx": "try/finally",
-  "src/features/threads/ThreadRouteScreen.tsx": "try without catch",
   "src/features/voice-input/VoiceInputProvider.tsx": "ref read during render",
   "src/features/voice-input/useVoiceInputController.ts": "ref read during render",
   "src/native/GoatComposerEditor.ios.tsx": "ref read during render",

@@ -5754,6 +5754,35 @@ export const host_frame__thread_event = {
   "type": "thread_event"
 } satisfies HostFrame;
 
+export const host_frame__thread_event_batch = {
+  "lines": [
+    {
+      "at": "2026-11-28T10:00:00Z",
+      "botId": null,
+      "engine": {
+        "cwd": "example",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "example"
+        },
+        "providerInstanceId": "codex",
+        "runtimeMode": "auto"
+      },
+      "followUpMode": "steer",
+      "kind": "bot",
+      "parent": null,
+      "projectId": null,
+      "seq": 1,
+      "title": "example",
+      "type": "thread.created",
+      "v": 1
+    }
+  ],
+  "subId": "example",
+  "threadId": "example",
+  "type": "thread_event_batch"
+} satisfies HostFrame;
+
 export const host_frame__thread_reset = {
   "epoch": "example",
   "reason": "epoch_changed",

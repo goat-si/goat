@@ -15,6 +15,7 @@ import type { DiffPatch } from "./DiffPatch.ts";
 import type { Epoch } from "./Epoch.ts";
 import type { FleetMachineSummary } from "./FleetMachineSummary.ts";
 import type { FleetSnapshot } from "./FleetSnapshot.ts";
+import type { Fold } from "./Fold.ts";
 import type { HostAdmission } from "./HostAdmission.ts";
 import type { HostDiskPressure } from "./HostDiskPressure.ts";
 import type { HostPressure } from "./HostPressure.ts";
@@ -154,7 +155,11 @@ machine?: MachineRef, subId: string, threadId: ThreadId, reason: ResetReason, ep
 /**
  * Forwarded origin; absent for this host.
  */
-machine?: MachineRef, subId: string, threadId: ThreadId, line: LogLine, } | { "type": "thread_usage",
+machine?: MachineRef, subId: string, threadId: ThreadId, line: LogLine, } | { "type": "thread_event_batch",
+/**
+ * Forwarded origin; absent for this host.
+ */
+machine?: MachineRef, subId: string, threadId: ThreadId, lines: Array<LogLine>, } | { "type": "thread_usage",
 /**
  * Forwarded origin; absent for this host.
  */
@@ -177,7 +182,19 @@ nativeAgents?: Array<NativeAgentSummary>, nativeAgentsTruncated?: number, native
  * the current one sends (G28: 1 = a fresh replay opens with the latest turns, not only
  * the last run-end checkpoint). Absent = 0, the rule before this field. Absent-only.
  */
-replayRule?: number, } | { "type": "agent_cursor",
+replayRule?: number,
+/**
+ * Thread card as of `cursor`, sent when a compact fresh replay truncated before the
+ * newest checkpoint or `thread.created` line so the client keeps full thread metadata
+ * without scanning older history. Absent-only.
+ */
+card?: ThreadCard,
+/**
+ * Thread fold as of `cursor`, paired with `card` when a compact fresh replay truncated
+ * before a checkpoint or `thread.created`, carrying active run state and open requests
+ * opened before the compact tail window. Absent-only.
+ */
+fold?: Fold, } | { "type": "agent_cursor",
 /**
  * Forwarded origin; absent for this host.
  */

@@ -5299,77 +5299,104 @@ async fn get_turn_item(
     let mut item = if let Some(item) = running {
         item
     } else {
-        let mut before = head.saturating_add(1);
-        // The store seeks backwards in <= 1 MiB pages; worst case scans this thread's entire log,
-        // including sealed segments, but never reads any other thread or retains the whole log.
-        let completed = loop {
-            let (lines, more, first) = store
-                .read_page_cursor(thread, before, 200)
-                .map_err(store_error)?;
-            if let Some(item) = lines.into_iter().rev().find_map(|line| match line.event {
-                LogEvent::ItemCompleted(item)
-                    if item.item.id == *id && run.is_none_or(|run| item.run_id == *run) =>
-                {
-                    Some(*item)
-                }
-                _ => None,
-            }) {
-                break item;
-            }
-            if !more {
-                return Err(command_error(Reason::RequestNotFound, "item not found"));
-            }
-            before = first.filter(|seq| *seq < before).ok_or_else(|| {
-                command_error(Reason::Internal, "thread history page did not advance")
-            })?;
-        };
-        let mut item = completed.item;
-        if let Some(blob) = &completed.blob {
-            let mut text =
-                String::from_utf8(store.read_blob(thread, blob).map_err(store_error)?)
-                    .map_err(|_| command_error(Reason::Internal, "item blob is not UTF-8"))?;
-            // Restored text obeys the same detail limit as output (lane E review P2). A dynamic
-            // tool's blob is JSON: it is read whole and bounded as a value below.
-            if !matches!(item.body, TurnItemBody::DynamicTool { .. }) {
-                bound_detail(&mut text);
-            }
-            match &mut item.body {
-                // The tool's kept output: the engine is not asked (ItemCompleted.blob).
-                TurnItemBody::CommandExecution {
-                    output,
-                    output_omitted,
-                    ..
-                } => {
-                    *output = Some(text);
-                    *output_omitted = None;
-                }
-                TurnItemBody::DynamicTool {
-                    output,
-                    output_omitted,
-                    ..
-                } => {
-                    let value = serde_json::from_str(&text).map_err(|_| {
-                        command_error(Reason::Internal, "the kept tool output is not JSON")
+        let store = Arc::clone(&host.inner.store);
+        let thread_id = thread.clone();
+        let item_id = id.clone();
+        let run_id = run.cloned();
+        let (mut item, engine_locator) = tokio::task::spawn_blocking(
+            move || -> Result<_, Box<goat2_contracts::CommandError>> {
+                let mut before = head.saturating_add(1);
+                // The store seeks backwards in <= 1 MiB pages; worst case scans this thread's entire log,
+                // including sealed segments, but never reads any other thread or retains the whole log.
+                let completed = loop {
+                    let (lines, more, first) = store
+                        .read_page_cursor(&thread_id, before, 200)
+                        .map_err(|e| Box::new(store_error(e)))?;
+                    if let Some(item) = lines.into_iter().rev().find_map(|line| match line.event {
+                        LogEvent::ItemCompleted(item)
+                            if item.item.id == item_id
+                                && run_id.as_ref().is_none_or(|run| item.run_id == *run) =>
+                        {
+                            Some(*item)
+                        }
+                        _ => None,
+                    }) {
+                        break item;
+                    }
+                    if !more {
+                        return Err(Box::new(command_error(
+                            Reason::RequestNotFound,
+                            "item not found",
+                        )));
+                    }
+                    before = first.filter(|seq| *seq < before).ok_or_else(|| {
+                        Box::new(command_error(
+                            Reason::Internal,
+                            "thread history page did not advance",
+                        ))
                     })?;
-                    *output = Some(value);
-                    *output_omitted = None;
+                };
+                let mut item = completed.item;
+                if let Some(blob) = &completed.blob {
+                    let mut text = String::from_utf8(
+                        store
+                            .read_blob(&thread_id, blob)
+                            .map_err(|e| Box::new(store_error(e)))?,
+                    )
+                    .map_err(|_| {
+                        Box::new(command_error(Reason::Internal, "item blob is not UTF-8"))
+                    })?;
+                    // Restored text obeys the same detail limit as output (lane E review P2). A dynamic
+                    // tool's blob is JSON: it is read whole and bounded as a value below.
+                    if !matches!(item.body, TurnItemBody::DynamicTool { .. }) {
+                        bound_detail(&mut text);
+                    }
+                    match &mut item.body {
+                        // The tool's kept output: the engine is not asked (ItemCompleted.blob).
+                        TurnItemBody::CommandExecution {
+                            output,
+                            output_omitted,
+                            ..
+                        } => {
+                            *output = Some(text);
+                            *output_omitted = None;
+                        }
+                        TurnItemBody::DynamicTool {
+                            output,
+                            output_omitted,
+                            ..
+                        } => {
+                            let value = serde_json::from_str(&text).map_err(|_| {
+                                Box::new(command_error(
+                                    Reason::Internal,
+                                    "the kept tool output is not JSON",
+                                ))
+                            })?;
+                            *output = Some(value);
+                            *output_omitted = None;
+                        }
+                        TurnItemBody::UserMessage { text: field, .. }
+                        | TurnItemBody::AssistantMessage { text: field, .. }
+                        | TurnItemBody::Reasoning { text: field, .. } => *field = text,
+                        TurnItemBody::ProposedPlan { markdown, .. } => *markdown = text,
+                        TurnItemBody::FileChange { diff_str, .. } => *diff_str = Some(text),
+                        TurnItemBody::Subagent { result, .. } => *result = Some(text),
+                        TurnItemBody::SystemNotice { message, .. } => *message = text,
+                        TurnItemBody::Compaction { summary, .. } => *summary = Some(text),
+                        _ => {
+                            return Err(Box::new(command_error(
+                                Reason::Internal,
+                                "item has an unexpected blob",
+                            )));
+                        }
+                    }
                 }
-                TurnItemBody::UserMessage { text: field, .. }
-                | TurnItemBody::AssistantMessage { text: field, .. }
-                | TurnItemBody::Reasoning { text: field, .. } => *field = text,
-                TurnItemBody::ProposedPlan { markdown, .. } => *markdown = text,
-                TurnItemBody::FileChange { diff_str, .. } => *diff_str = Some(text),
-                TurnItemBody::Subagent { result, .. } => *result = Some(text),
-                TurnItemBody::SystemNotice { message, .. } => *message = text,
-                TurnItemBody::Compaction { summary, .. } => *summary = Some(text),
-                _ => {
-                    return Err(command_error(
-                        Reason::Internal,
-                        "item has an unexpected blob",
-                    ));
-                }
-            }
-        }
+                Ok((item, completed.engine_locator))
+            },
+        )
+        .await
+        .map_err(|e| command_error(Reason::Internal, format!("item lookup failed: {e}")))?
+        .map_err(|e| *e)?;
         let omitted = match &item.body {
             TurnItemBody::CommandExecution { output_omitted, .. }
             | TurnItemBody::DynamicTool { output_omitted, .. } => *output_omitted == Some(true),
@@ -5385,7 +5412,7 @@ async fn get_turn_item(
                 .get(thread)
                 .map(|(_, session)| Arc::clone(session))
                 .ok_or_else(|| command_error(Reason::NotAvailable, "no session is running"))?;
-            let locator = completed.engine_locator.as_ref().ok_or_else(|| {
+            let locator = engine_locator.as_ref().ok_or_else(|| {
                 command_error(Reason::NotAvailable, "this item has no engine locator")
             })?;
             let read = session

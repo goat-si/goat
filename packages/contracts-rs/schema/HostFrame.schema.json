@@ -18664,6 +18664,38 @@
       "type": "object"
     },
     {
+      "description": "A batch of finished log lines sent during replay when the subscriber set `acceptBatches: true`.",
+      "properties": {
+        "lines": {
+          "items": {
+            "$ref": "#/$defs/LogLine"
+          },
+          "type": "array"
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Forwarded origin; absent for this host."
+        },
+        "subId": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "thread_event_batch",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "threadId",
+        "lines"
+      ],
+      "type": "object"
+    },
+    {
       "description": "Live, non-stored usage; updated_at is host receipt time (v1 contextWindow.ts:46-90).",
       "properties": {
         "machine": {
@@ -18699,8 +18731,16 @@
     {
       "description": "Replay done; live events follow.",
       "properties": {
+        "card": {
+          "$ref": "#/$defs/ThreadCard",
+          "description": "Thread card as of `cursor`, sent when a compact fresh replay truncated before the\nnewest checkpoint or `thread.created` line so the client keeps full thread metadata\nwithout scanning older history. Absent-only."
+        },
         "cursor": {
           "$ref": "#/$defs/ThreadCursor"
+        },
+        "fold": {
+          "$ref": "#/$defs/Fold",
+          "description": "Thread fold as of `cursor`, paired with `card` when a compact fresh replay truncated\nbefore a checkpoint or `thread.created`, carrying active run state and open requests\nopened before the compact tail window. Absent-only."
         },
         "machine": {
           "$ref": "#/$defs/MachineRef",
