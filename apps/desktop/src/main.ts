@@ -1005,6 +1005,7 @@ const macSnapShotIpc = installMacSnapShotIpc({
       { includeAccessibility },
       {
         platform: process.platform,
+        selfProcessId: process.pid,
         checkAccessibilityAccess: checkMacAccessibilityAccess,
       },
     ),

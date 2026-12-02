@@ -31,6 +31,7 @@ export interface MacContextExecOptions {
 export interface MacContextDeps {
   readonly platform?: NodeJS.Platform;
   readonly osascriptPath?: string;
+  readonly selfProcessId?: number;
   readonly execFile?: (
     file: string,
     args: readonly string[],
@@ -415,6 +416,9 @@ export async function readMacActiveWindowContext(
     );
     const lookup = parseActiveWindowLookup(output.stdout);
     if (lookup !== undefined) {
+      if (deps.selfProcessId !== undefined && lookup.owner.processId === deps.selfProcessId) {
+        return undefined;
+      }
       appName = stripControlCharsSingleLine(lookup.owner.name);
       bundleId = stripControlCharsSingleLine(lookup.owner.bundleId);
       const selected = selectActiveMacWindow(lookup.windows);

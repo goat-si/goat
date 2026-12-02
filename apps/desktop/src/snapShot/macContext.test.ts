@@ -246,4 +246,28 @@ describe("readMacActiveWindowContext", () => {
     const capped = sanitizeAccessibilitySummary("x".repeat(2000), 100);
     assert.equal(capped?.length, 100);
   });
+
+  it("returns undefined when the frontmost app matches selfProcessId without running accessibility script", async () => {
+    let calls = 0;
+    const result = await readMacActiveWindowContext(
+      { includeAccessibility: true },
+      {
+        platform: "darwin",
+        selfProcessId: 9999,
+        checkAccessibilityAccess: () => true,
+        execFile: async () => {
+          calls += 1;
+          return {
+            stdout: JSON.stringify({
+              owner: { name: "GOAT", processId: 9999, bundleId: "si.goat.goat2.dev" },
+              windows: [{ id: 1, title: "Private Thread", bounds: { x: 0, y: 0, width: 1000, height: 800 }, alpha: 1 }],
+            }),
+            stderr: "",
+          };
+        },
+      },
+    );
+    assert.equal(result, undefined);
+    assert.equal(calls, 1);
+  });
 });

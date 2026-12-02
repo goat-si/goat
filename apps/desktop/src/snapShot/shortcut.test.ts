@@ -135,11 +135,27 @@ describe("SnapShot shortcut validation, settings persistence, and manager", () =
       "Alt+Tab",
       "Super+L",
       "Super+Space",
-      // macOS built-in screenshot shortcuts
+      // macOS built-in screenshot & system shortcuts
       "CommandOrControl+Shift+3",
       "CommandOrControl+Shift+4",
       "CommandOrControl+Shift+5",
       "Command+Shift+4",
+      "Command+Control+Shift+3",
+      "Command+Control+Shift+4",
+      "Command+Control+Shift+5",
+      "CommandOrControl+Control+Shift+4",
+      "Command+Space",
+      "CommandOrControl+Space",
+      "Command+Tab",
+      "CommandOrControl+Tab",
+      "Command+H",
+      "Command+M",
+      "Command+`",
+      "Control+Space",
+      "Command+Shift+Q",
+      "CommandOrControl+Shift+Q",
+      "Command+Control+Q",
+      "CommandOrControl+Control+Q",
     ];
 
     for (const candidate of invalidCases) {
@@ -148,7 +164,8 @@ describe("SnapShot shortcut validation, settings persistence, and manager", () =
     }
   });
 
-  it("reads defaults on missing/corrupt settings and atomically round-trips valid settings", () => {
+  it("reads defaults on missing/corrupt settings (with enabled defaulting to false) and atomically round-trips valid settings", () => {
+    assert.equal(DEFAULT_SNAPSHOT_SETTINGS.enabled, false);
     const dir = mkdtempSync(join(tmpdir(), "goat2-snapshot-settings-"));
     try {
       const filePath = join(dir, "nested", "snapshot-settings.json");

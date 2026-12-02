@@ -186,9 +186,10 @@ afterEach(() => {
 });
 
 describe("Composer SnapShot end-to-end wiring (Web UI -> desktopBridge -> ipc.ts -> MacSnapShot)", () => {
-  it("captures via real installMacSnapShotIpc + MacSnapShot, attaches PNG + window/accessibility context, and formats outgoing prompt context", async () => {
+  it("captures via real installMacSnapShotIpc + MacSnapShot from Composer without reading GOAT's own frontmost context", async () => {
     const { ipcMain, handlers } = createInMemoryIpcMain();
     const sentEvents: DesktopSnapShotEvent[] = [];
+    let contextReadCalls = 0;
 
     const controller = installMacSnapShotIpc({
       ipcMain,
@@ -202,13 +203,14 @@ describe("Composer SnapShot end-to-end wiring (Web UI -> desktopBridge -> ipc.ts
         rm: async () => undefined,
       },
       checkAccessibilityAccess: () => true,
-      readActiveWindowContext: async () => ({
-        appName: "Safari",
-        windowTitle: "GOAT Docs — SnapShots",
-        bundleId: "com.apple.Safari",
-        accessibilitySummary: "Heading: Desktop SnapShots\nButton: Capture now",
-        capturedAt: "2026-12-02T14:30:00.000Z",
-      }),
+      readActiveWindowContext: async () => {
+        contextReadCalls += 1;
+        return {
+          appName: "GOAT",
+          windowTitle: "Private Thread",
+          capturedAt: "2026-12-02T14:30:00.000Z",
+        };
+      },
       getBroadcastTargets: () => [
         {
           isDestroyed: () => false,
@@ -255,42 +257,40 @@ describe("Composer SnapShot end-to-end wiring (Web UI -> desktopBridge -> ipc.ts
       await Promise.resolve();
     });
 
+    // Composer click must NEVER attach GOAT's own frontmost window as captured context.
+    expect(contextReadCalls).toBe(0);
+
     const items = uploadsHarness.getItems();
     expect(items).toHaveLength(1);
     expect(items[0]?.mimeType).toBe("image/png");
-    expect(items[0]?.name).toBe("snapshot-safari-20261202-143000.png");
-    expect(items[0]?.snapShotContext?.appName).toBe("Safari");
-    expect(items[0]?.snapShotContext?.windowTitle).toBe("GOAT Docs — SnapShots");
-    expect(items[0]?.snapShotContext?.accessibilitySummary).toContain("Heading: Desktop SnapShots");
-
-    // Thumbnail renders app/window context badge + accessibility popover trigger
-    const badge = host.querySelector('[data-snapshot-context-badge="true"]');
-    expect(badge?.textContent).toContain("Safari");
-    expect(badge?.textContent).toContain("GOAT Docs — SnapShots");
-    expect(host.querySelector('[data-snapshot-context-trigger="true"]')).not.toBeNull();
+    expect(items[0]?.name).toMatch(/^snapshot-interactive-.*\.png$/);
+    expect(items[0]?.snapShotContext).toBeUndefined();
+    expect(host.querySelector('[data-snapshot-context-badge="true"]')).toBeNull();
 
     // Feedback strip reflects captured status and IPC broadcast events were delivered
     expect(host.querySelector('[data-composer-snapshot-feedback="captured"]')).not.toBeNull();
     expect(sentEvents.map((e) => e.type)).toEqual(["capturing", "captured"]);
 
-    // Outgoing message appends structured SnapShot context cleanly
-    const outgoing = appendSnapShotContextToMessage("Fix the alignment here", items);
-    expect(outgoing).toContain("Fix the alignment here");
-    expect(outgoing).toContain("[SnapShot Context]");
-    expect(outgoing).toContain("App: Safari");
-    expect(outgoing).toContain("Window: GOAT Docs — SnapShots");
-    expect(outgoing).toContain("Accessibility: Heading: Desktop SnapShots");
+    // Outgoing message remains clean when no external context was attached
+    expect(appendSnapShotContextToMessage("Fix the alignment here", items)).toBe("Fix the alignment here");
 
     controller.dispose();
   });
 
-  it("delivers global shortcut snapshots from ipc.ts directly to the active mounted composer", async () => {
+  it("delivers global shortcut snapshots with external app + accessibility context directly to the active mounted composer", async () => {
     const { ipcMain } = createInMemoryIpcMain();
     let revealed = 0;
 
     const controller = installMacSnapShotIpc({
       ipcMain,
       isTrustedInvoke: () => true,
+      initialSettings: {
+        enabled: true,
+        shortcut: "CommandOrControl+Shift+2",
+        includeAccessibility: true,
+        defaultMode: "interactive",
+        playSound: true,
+      },
       deps: {
         platform: "darwin",
         checkScreenRecordingAccess: () => "granted",
@@ -302,6 +302,8 @@ describe("Composer SnapShot end-to-end wiring (Web UI -> desktopBridge -> ipc.ts
       readActiveWindowContext: async () => ({
         appName: "Figma",
         windowTitle: "Design System",
+        bundleId: "com.figma.Desktop",
+        accessibilitySummary: "Frame: Header Bar\nButton: Export PNG",
         capturedAt: "2026-12-02T14:35:00.000Z",
       }),
       revealMainWindow: () => {
@@ -337,7 +339,20 @@ describe("Composer SnapShot end-to-end wiring (Web UI -> desktopBridge -> ipc.ts
     expect(items).toHaveLength(1);
     expect(items[0]?.name).toBe("snapshot-figma-20261202-143500.png");
     expect(items[0]?.snapShotContext?.appName).toBe("Figma");
-    expect(host.querySelector('[data-snapshot-context-badge="true"]')?.textContent).toContain("Figma");
+    expect(items[0]?.snapShotContext?.windowTitle).toBe("Design System");
+    expect(items[0]?.snapShotContext?.accessibilitySummary).toContain("Button: Export PNG");
+
+    const badge = host.querySelector('[data-snapshot-context-badge="true"]');
+    expect(badge?.textContent).toContain("Figma");
+    expect(badge?.textContent).toContain("Design System");
+    expect(host.querySelector('[data-snapshot-context-trigger="true"]')).not.toBeNull();
+
+    const outgoing = appendSnapShotContextToMessage("Fix the alignment here", items);
+    expect(outgoing).toContain("Fix the alignment here");
+    expect(outgoing).toContain("[SnapShot Context]");
+    expect(outgoing).toContain("App: Figma");
+    expect(outgoing).toContain("Window: Design System");
+    expect(outgoing).toContain("Accessibility: Frame: Header Bar");
 
     controller.dispose();
   });

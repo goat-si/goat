@@ -36,7 +36,6 @@ export function ComposerSnapShotButton(props: {
   const ui = useSnapShotUiState();
   const platform = getDesktopSnapShotPlatformInfo();
   const capturing = ui.status === "capturing" || ui.state?.capturing === true;
-  const disabledBySettings = platform.supported && ui.state?.settings.enabled === false;
   const shortcutHint =
     platform.supported && ui.state?.settings.enabled && ui.state.settings.shortcut
       ? formatSnapShotShortcutLabel(ui.state.settings.shortcut, platform.isMac)
@@ -46,15 +45,13 @@ export function ComposerSnapShotButton(props: {
     ? "Capturing snapshot… Press Esc to cancel"
     : !platform.supported
       ? (platform.unsupportedReason ?? "Snapshots are currently supported on macOS")
-      : disabledBySettings
-        ? "SnapShots are disabled in Settings"
-        : shortcutHint
-          ? `Take snapshot (${shortcutHint})`
-          : "Take snapshot";
+      : shortcutHint
+        ? `Take snapshot (${shortcutHint})`
+        : "Take snapshot";
 
   const handleClick = () => {
-    if (capturing) return;
-    void captureDesktopSnapShot({ includeContext: true }).then((result) => {
+    if (!props.canAttach || capturing) return;
+    void captureDesktopSnapShot({ includeContext: false }).then((result) => {
       if (result.ok) {
         props.onCaptured(result);
         props.focusComposer();
@@ -93,6 +90,7 @@ export function ComposerSnapShotButton(props: {
 }
 
 export function ComposerSnapShotFeedbackBanner(props: {
+  readonly canAttach?: boolean;
   readonly onCaptured?: (result: SnapShotCaptureSuccess) => void;
   readonly focusComposer?: () => void;
 }) {
@@ -104,13 +102,15 @@ export function ComposerSnapShotFeedbackBanner(props: {
   const isCapturing = ui.status === "capturing";
   const isPermissionError = ui.errorCode === "SCREEN_RECORDING_PERMISSION_DENIED";
   const canRetry =
+    props.canAttach !== false &&
     isError &&
     platform.supported &&
     ui.errorCode !== "UNSUPPORTED_PLATFORM" &&
     ui.errorCode !== "CAPTURE_BUSY";
 
   const handleRetry = () => {
-    void captureDesktopSnapShot({ includeContext: true }).then((result) => {
+    if (props.canAttach === false) return;
+    void captureDesktopSnapShot({ includeContext: false }).then((result) => {
       if (result.ok) {
         props.onCaptured?.(result);
         props.focusComposer?.();

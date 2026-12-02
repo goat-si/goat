@@ -22,7 +22,7 @@ export interface DesktopSnapShotSettingsPatch {
 export const DEFAULT_SNAPSHOT_SHORTCUT = "CommandOrControl+Shift+2";
 
 export const DEFAULT_SNAPSHOT_SETTINGS: DesktopSnapShotSettings = Object.freeze({
-  enabled: true,
+  enabled: false,
   shortcut: DEFAULT_SNAPSHOT_SHORTCUT,
   includeAccessibility: true,
   defaultMode: "interactive",
@@ -66,6 +66,10 @@ const PUNCTUATION_KEYS: ReadonlySet<string> = new Set([
 
 const RESERVED_PRIMARY_KEYS: ReadonlySet<string> = new Set([
   "C", "V", "X", "A", "Z", "Q", "W", "S", "F", "N", "T", "P", "O", "R", ",",
+]);
+
+const RESERVED_COMMAND_SYSTEM_KEYS: ReadonlySet<string> = new Set([
+  "H", "M", "`", "Space", "Tab",
 ]);
 
 const RESERVED_MAC_SCREENSHOT_KEYS: ReadonlySet<string> = new Set(["3", "4", "5"]);
@@ -142,23 +146,44 @@ export function validateSnapShotShortcut(raw: unknown): SnapShotShortcutValidati
   if (orderedModifiers.length === 1) {
     const onlyMod = orderedModifiers[0];
     if (
-      (onlyMod === "CommandOrControl" || onlyMod === "Command" || onlyMod === "Control") &&
+      (onlyMod === "CommandOrControl" || onlyMod === "Command" || onlyMod === "Control" || onlyMod === "Super") &&
       RESERVED_PRIMARY_KEYS.has(keyInfo.key)
     ) {
       return { ok: false, message: `Shortcut "${accelerator}" is reserved for standard system or app commands.` };
     }
+    if (
+      (onlyMod === "CommandOrControl" || onlyMod === "Command" || onlyMod === "Super") &&
+      RESERVED_COMMAND_SYSTEM_KEYS.has(keyInfo.key)
+    ) {
+      return { ok: false, message: `Shortcut "${accelerator}" is reserved by the operating system.` };
+    }
+    if (onlyMod === "Control" && keyInfo.key === "Space") {
+      return { ok: false, message: `Shortcut "${accelerator}" is reserved by the operating system.` };
+    }
     if (onlyMod === "Alt" && keyInfo.key === "Tab") {
       return { ok: false, message: `Shortcut "${accelerator}" is reserved by the operating system.` };
     }
-    if (onlyMod === "Super" && (keyInfo.key === "L" || keyInfo.key === "Space")) {
+    if (onlyMod === "Super" && keyInfo.key === "L") {
       return { ok: false, message: `Shortcut "${accelerator}" is reserved by the operating system.` };
     }
   }
 
+  const hasCommandLike =
+    seenModifiers.has("CommandOrControl") || seenModifiers.has("Command") || seenModifiers.has("Super");
+
+  if (orderedModifiers.length === 2 && hasCommandLike && seenModifiers.has("Shift") && keyInfo.key === "Q") {
+    return { ok: false, message: `Shortcut "${accelerator}" is reserved by macOS for logging out.` };
+  }
+
+  if (orderedModifiers.length === 2 && hasCommandLike && seenModifiers.has("Control") && keyInfo.key === "Q") {
+    return { ok: false, message: `Shortcut "${accelerator}" is reserved by macOS for locking the screen.` };
+  }
+
   if (
-    orderedModifiers.length === 2 &&
-    orderedModifiers[1] === "Shift" &&
-    (orderedModifiers[0] === "CommandOrControl" || orderedModifiers[0] === "Command") &&
+    hasCommandLike &&
+    seenModifiers.has("Shift") &&
+    !seenModifiers.has("Alt") &&
+    (orderedModifiers.length === 2 || (orderedModifiers.length === 3 && seenModifiers.has("Control"))) &&
     RESERVED_MAC_SCREENSHOT_KEYS.has(keyInfo.key)
   ) {
     return { ok: false, message: `Shortcut "${accelerator}" conflicts with macOS built-in screenshot shortcuts.` };

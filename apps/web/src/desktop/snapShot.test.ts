@@ -357,4 +357,108 @@ describe("desktop/snapShot store & helpers", () => {
 
     unregisterParent();
   });
+
+  it("plays Web Audio feedback when playSound is enabled, stays silent when disabled, and preserves capturing status across overlapping state refresh", async () => {
+    let audioCtxCreated = 0;
+    const origAudioContext = window.AudioContext;
+    class FakeAudioContext {
+      currentTime = 0;
+      destination = {};
+      constructor() {
+        audioCtxCreated += 1;
+      }
+      createOscillator() {
+        return {
+          type: "sine",
+          frequency: { setValueAtTime: () => {} },
+          connect: () => {},
+          start: () => {},
+          stop: () => {},
+        };
+      }
+      createGain() {
+        return {
+          gain: {
+            setValueAtTime: () => {},
+            linearRampToValueAtTime: () => {},
+            exponentialRampToValueAtTime: () => {},
+          },
+          connect: () => {},
+        };
+      }
+      close() {
+        return Promise.resolve();
+      }
+    }
+    Object.defineProperty(window, "AudioContext", { configurable: true, writable: true, value: FakeAudioContext });
+
+    try {
+      const gate: { release: ((res: DesktopSnapShotCaptureResult) => void) | null } = { release: null };
+      const baseState = {
+        supported: true,
+        platform: "darwin",
+        unsupportedReason: null,
+        screenRecordingStatus: "granted" as const,
+        accessibilityGranted: true,
+        shortcutRegistered: false,
+        shortcutError: null,
+        capturing: false,
+        settings: {
+          enabled: false,
+          shortcut: "CommandOrControl+Shift+2",
+          includeAccessibility: true,
+          defaultMode: "interactive" as const,
+          playSound: true,
+        },
+      };
+      const bridge = {
+        platform: "darwin",
+        getSnapShotState: vi.fn().mockResolvedValue(baseState),
+        captureMacSnapShot: vi.fn(
+          () =>
+            new Promise<DesktopSnapShotCaptureResult>((resolve) => {
+              gate.release = resolve;
+            }),
+        ),
+      };
+
+      const capturePromise = captureDesktopSnapShot({ mode: "interactive" }, bridge);
+      expect(getSnapShotUiState().status).toBe("capturing");
+
+      // Overlapping getSnapShotState returning capturing: false must NOT clobber active local capture
+      await refreshSnapShotState(bridge);
+      expect(getSnapShotUiState().status).toBe("capturing");
+
+      gate.release?.({
+        ok: true,
+        mimeType: "image/png",
+        mode: "interactive",
+        byteLength: 12,
+        base64: "iVBORw0KGgo=",
+      });
+      await capturePromise;
+      expect(getSnapShotUiState().status).toBe("captured");
+      expect(audioCtxCreated).toBe(1);
+
+      // Disable playSound and verify second capture stays silent
+      handleIncomingSnapShotEvent({
+        type: "state",
+        state: { ...baseState, settings: { ...baseState.settings, playSound: false } },
+      });
+      const silentBridge = {
+        platform: "darwin",
+        captureMacSnapShot: vi.fn().mockResolvedValue({
+          ok: true,
+          mimeType: "image/png",
+          mode: "interactive",
+          byteLength: 12,
+          base64: "iVBORw0KGgo=",
+        }),
+      };
+      await captureDesktopSnapShot({ mode: "interactive" }, silentBridge);
+      expect(audioCtxCreated).toBe(1);
+    } finally {
+      Object.defineProperty(window, "AudioContext", { configurable: true, writable: true, value: origAudioContext });
+    }
+  });
 });

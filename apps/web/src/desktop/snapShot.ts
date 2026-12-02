@@ -78,8 +78,46 @@ const INITIAL_SNAPSHOT_UI_STATE: SnapShotUiState = {
 let uiState: SnapShotUiState = INITIAL_SNAPSHOT_UI_STATE;
 let hasAutoHydrated = false;
 let inFlightRefresh: Promise<DesktopSnapShotState | null> | null = null;
+let localCaptureInFlight = false;
 const storeListeners = new Set<() => void>();
 const composerStack: SnapShotDeliveryHandler[] = [];
+
+export function playSnapShotCaptureSound(): void {
+  if (typeof window === "undefined") return;
+  if (uiState.state?.settings.playSound === false) return;
+  const AudioCtx =
+    window.AudioContext ??
+    (window as unknown as { readonly webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (typeof AudioCtx !== "function") return;
+  try {
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+    const steps: ReadonlyArray<{ readonly freq: number; readonly delay: number; readonly dur: number; readonly gain: number }> = [
+      { freq: 620, delay: 0, dur: 0.055, gain: 0.08 },
+      { freq: 940, delay: 0.045, dur: 0.075, gain: 0.06 },
+    ];
+    for (const step of steps) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(step.freq, now + step.delay);
+      gain.gain.setValueAtTime(0.0001, now + step.delay);
+      gain.gain.linearRampToValueAtTime(step.gain, now + step.delay + 0.008);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + step.delay + step.dur);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + step.delay);
+      osc.stop(now + step.delay + step.dur + 0.01);
+    }
+    if (typeof ctx.close === "function") {
+      setTimeout(() => {
+        void Promise.resolve(ctx.close()).catch(() => undefined);
+      }, 220);
+    }
+  } catch {
+    // Audio feedback is best-effort and must never interfere with snapshot delivery.
+  }
+}
 
 function readDesktopBridge(): SnapShotBridge | null {
   return typeof window === "undefined" ? null : (window.goat2Desktop ?? null);
@@ -200,6 +238,7 @@ export function useSnapShotUiState(): SnapShotUiState {
 export function resetSnapShotStoreForTest(): void {
   hasAutoHydrated = false;
   inFlightRefresh = null;
+  localCaptureInFlight = false;
   composerStack.length = 0;
   setUiState(INITIAL_SNAPSHOT_UI_STATE);
 }
@@ -249,11 +288,12 @@ export function getDesktopSnapShotPlatformInfo(
 }
 
 function applyDesktopState(nextState: DesktopSnapShotState): void {
-  const nextStatus: SnapShotUiStatus = nextState.capturing
-    ? "capturing"
-    : uiState.status === "capturing"
-      ? "idle"
-      : uiState.status;
+  const nextStatus: SnapShotUiStatus =
+    nextState.capturing || localCaptureInFlight
+      ? "capturing"
+      : uiState.status === "capturing"
+        ? "idle"
+        : uiState.status;
   patchUiState({
     state: nextState,
     loadingState: false,
@@ -365,7 +405,7 @@ export async function captureDesktopSnapShot(
 
   const requestOptions: DesktopSnapShotOptions = {
     mode: options?.mode ?? uiState.state?.settings.defaultMode ?? "interactive",
-    includeContext: options?.includeContext ?? uiState.state?.settings.includeAccessibility ?? true,
+    includeContext: options?.includeContext ?? false,
     ...(options?.displayIndex !== undefined ? { displayIndex: options.displayIndex } : {}),
     ...(options?.windowId !== undefined ? { windowId: options.windowId } : {}),
     ...(options?.rect !== undefined ? { rect: options.rect } : {}),
@@ -373,6 +413,7 @@ export async function captureDesktopSnapShot(
     ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
   };
 
+  localCaptureInFlight = true;
   patchUiState({
     status: "capturing",
     errorCode: null,
@@ -391,6 +432,7 @@ export async function captureDesktopSnapShot(
         feedbackMessage: formatCapturedFeedback(lastCapture),
         ...patchCachedState({ capturing: false }),
       });
+      playSnapShotCaptureSound();
       return result;
     }
     if (result.code === "CAPTURE_CANCELLED") {
@@ -414,6 +456,8 @@ export async function captureDesktopSnapShot(
       ...patchCachedState({ capturing: false }),
     });
     return { ok: false, code: "CAPTURE_FAILED", message };
+  } finally {
+    localCaptureInFlight = false;
   }
 }
 
@@ -569,6 +613,7 @@ export function handleIncomingSnapShotEvent(event: DesktopSnapShotEvent): void {
         lastCapture,
       };
       if (event.source === "shortcut") {
+        playSnapShotCaptureSound();
         const activeHandler = composerStack[composerStack.length - 1];
         if (activeHandler) {
           patchUiState({ ...basePatch, feedbackMessage: formatCapturedFeedback(lastCapture) });

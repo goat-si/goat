@@ -317,8 +317,16 @@ export function installMacSnapShotIpc<TEvent extends MacSnapShotIpcEvent = MacSn
     };
   };
 
-  const readContextBestEffort = async (includeContext: boolean): Promise<MacSnapShotContext | undefined> => {
-    if (!includeContext || !supported || options.readActiveWindowContext === undefined) return undefined;
+  const readContextBestEffort = async (
+    includeContext: boolean,
+    source: DesktopSnapShotTriggerSource,
+  ): Promise<MacSnapShotContext | undefined> => {
+    // Only shortcut captures read frontmost external app context (clicking inside GOAT's composer
+    // would otherwise describe GOAT itself), and respect the user's includeAccessibility opt-out.
+    if (source !== "shortcut" || !includeContext || !settings.includeAccessibility || !supported) {
+      return undefined;
+    }
+    if (options.readActiveWindowContext === undefined) return undefined;
     try {
       return await options.readActiveWindowContext({ includeAccessibility: settings.includeAccessibility });
     } catch {
@@ -333,9 +341,10 @@ export function installMacSnapShotIpc<TEvent extends MacSnapShotIpcEvent = MacSn
     inFlight = true;
     broadcastEvent({ type: "capturing", source, mode: captureOptions.mode });
     try {
-      // Read frontmost window + optional accessibility context BEFORE capture/reveal.
-      const context = await readContextBestEffort(captureOptions.includeContext !== false);
+      // Start frontmost context lookup immediately for shortcut captures without blocking screencapture.
+      const contextPromise = readContextBestEffort(captureOptions.includeContext !== false, source);
       const result = await captureFn(captureOptions, deps);
+      const context = await contextPromise;
       const base64 = Buffer.from(result.bytes.buffer, result.bytes.byteOffset, result.bytes.byteLength).toString("base64");
       const okResult: Extract<MacSnapShotIpcResult, { readonly ok: true }> = {
         ok: true,
@@ -412,14 +421,17 @@ export function installMacSnapShotIpc<TEvent extends MacSnapShotIpcEvent = MacSn
       assertTrusted(event);
       const parsed = parseSnapShotSettingsPatch(rawPatch);
       if (!parsed.ok) throw new Error(parsed.message);
-      settings = { ...settings, ...parsed.patch };
+      const nextSettings: DesktopSnapShotSettings = { ...settings, ...parsed.patch };
       if (options.settingsFilePath !== undefined) {
         try {
-          writeSnapShotSettings(options.settingsFilePath, settings);
+          writeSnapShotSettings(options.settingsFilePath, nextSettings);
         } catch (error) {
-          options.log?.(`snapshot: failed to persist settings: ${String(error)}`);
+          const detail = error instanceof Error ? error.message : String(error);
+          options.log?.(`snapshot: failed to persist settings: ${detail}`);
+          throw new Error(`Failed to save SnapShot settings: ${detail}`);
         }
       }
+      settings = nextSettings;
       if (shortcutReady) syncShortcutInternal();
       const nextState = await buildState();
       broadcastEvent({ type: "state", state: nextState });

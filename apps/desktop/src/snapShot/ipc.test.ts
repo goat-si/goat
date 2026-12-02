@@ -500,8 +500,9 @@ describe("MacSnapShot IPC handler & preload bridge", () => {
           checkScreenRecordingAccess: () => "granted",
         },
       });
+      // Opt-in by default: global shortcut is NOT registered until user enables SnapShots.
       controller.syncShortcut();
-      assert.equal(registered.has(DEFAULT_SNAPSHOT_SHORTCUT), true);
+      assert.equal(registered.has(DEFAULT_SNAPSHOT_SHORTCUT), false);
 
       const updateHandler = handlers.get(IPC_CHANNELS.SNAPSHOT_UPDATE_SETTINGS)!;
       await assert.rejects(
@@ -520,6 +521,7 @@ describe("MacSnapShot IPC handler & preload bridge", () => {
       const nextState = (await updateHandler(
         { sender: {}, senderFrame: {} },
         {
+          enabled: true,
           shortcut: "cmdorctrl+alt+s",
           defaultMode: "window",
           includeAccessibility: false,
@@ -527,6 +529,7 @@ describe("MacSnapShot IPC handler & preload bridge", () => {
         },
       )) as DesktopSnapShotState;
 
+      assert.equal(nextState.settings.enabled, true);
       assert.equal(nextState.settings.shortcut, "CommandOrControl+Alt+S");
       assert.equal(nextState.settings.defaultMode, "window");
       assert.equal(nextState.settings.includeAccessibility, false);
@@ -541,6 +544,106 @@ describe("MacSnapShot IPC handler & preload bridge", () => {
 
       controller.dispose();
       assert.equal(registered.size, 0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("never reads frontmost context for composer captures or when includeAccessibility is disabled, and surfaces settings write errors", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "goat2-snapshot-ipc-err-"));
+    try {
+      let contextCalls = 0;
+      const { ipcMain, handlers } = createFakeIpcMain();
+      const controller = installMacSnapShotIpc({
+        ipcMain,
+        isTrustedInvoke: () => true,
+        // Point settingsFilePath at an existing directory so writeFileSync fails deterministically.
+        settingsFilePath: dir,
+        initialSettings: {
+          enabled: true,
+          shortcut: DEFAULT_SNAPSHOT_SHORTCUT,
+          includeAccessibility: true,
+          defaultMode: "interactive",
+          playSound: true,
+        },
+        readActiveWindowContext: async () => {
+          contextCalls += 1;
+          return {
+            appName: "GOAT",
+            windowTitle: "Private Thread",
+            capturedAt: "2026-12-02T14:50:00.000Z",
+          };
+        },
+        capture: async (opts) => ({
+          mimeType: "image/png",
+          mode: opts.mode,
+          byteLength: VALID_PNG.byteLength,
+          bytes: VALID_PNG,
+        }),
+        deps: {
+          platform: "darwin",
+          checkScreenRecordingAccess: () => "granted",
+        },
+      });
+
+      // 1. Composer IPC capture never calls readActiveWindowContext even when includeContext: true is sent.
+      const captureHandler = handlers.get(IPC_CHANNELS.MAC_SNAPSHOT_CAPTURE)!;
+      const composerRes = (await captureHandler(
+        { sender: {}, senderFrame: {} },
+        { mode: "interactive", includeContext: true },
+      )) as MacSnapShotIpcResult;
+      assert.equal(composerRes.ok, true);
+      if (composerRes.ok) {
+        assert.equal(composerRes.context, undefined);
+      }
+      assert.equal(contextCalls, 0);
+
+      // 2. Settings write failure rejects explicitly and does not mutate in-memory state.
+      const updateHandler = handlers.get(IPC_CHANNELS.SNAPSHOT_UPDATE_SETTINGS)!;
+      await assert.rejects(
+        () => Promise.resolve(updateHandler({ sender: {}, senderFrame: {} }, { includeAccessibility: false })),
+        /Failed to save SnapShot settings/,
+      );
+      const stateAfterFail = await controller.getState();
+      assert.equal(stateAfterFail.settings.includeAccessibility, true);
+      controller.dispose();
+
+      // 3. Shortcut capture with includeAccessibility: false skips context read entirely.
+      const { ipcMain: ipcMain2 } = createFakeIpcMain();
+      const controller2 = installMacSnapShotIpc({
+        ipcMain: ipcMain2,
+        isTrustedInvoke: () => true,
+        initialSettings: {
+          enabled: true,
+          shortcut: DEFAULT_SNAPSHOT_SHORTCUT,
+          includeAccessibility: false,
+          defaultMode: "interactive",
+          playSound: true,
+        },
+        readActiveWindowContext: async () => {
+          contextCalls += 1;
+          return {
+            appName: "Mail",
+            windowTitle: "Confidential Subject",
+            capturedAt: "2026-12-02T14:50:00.000Z",
+          };
+        },
+        capture: async (opts) => ({
+          mimeType: "image/png",
+          mode: opts.mode,
+          byteLength: VALID_PNG.byteLength,
+          bytes: VALID_PNG,
+        }),
+        deps: {
+          platform: "darwin",
+          checkScreenRecordingAccess: () => "granted",
+        },
+      });
+      const shortcutRes = await controller2.triggerShortcutCapture();
+      assert.ok(shortcutRes !== null && shortcutRes.ok);
+      assert.equal(shortcutRes.context, undefined);
+      assert.equal(contextCalls, 0);
+      controller2.dispose();
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

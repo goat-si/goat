@@ -295,6 +295,19 @@ describe("SnapShotSettingsMain", () => {
     expect(host.querySelector("[data-snapshot-shortcut-error]")?.textContent).toContain("Escape");
     expect(mocks.updateSnapShotSettings).not.toHaveBeenCalled();
 
+    // Reserved macOS system shortcuts (e.g., Command+Space, Command+Shift+Q) caught inline before IPC
+    for (const reserved of ["Command+Space", "Command+Shift+Q", "Command+Control+Shift+4"]) {
+      act(() => {
+        setInputValue(input, reserved);
+      });
+      await act(async () => {
+        applyBtn.click();
+        await Promise.resolve();
+      });
+      expect(host.querySelector("[data-snapshot-shortcut-error]")).not.toBeNull();
+    }
+    expect(mocks.updateSnapShotSettings).not.toHaveBeenCalled();
+
     // Backend registration conflict surfaced inline
     act(() => {
       setInputValue(input, "CommandOrControl+Shift+9");
@@ -338,7 +351,7 @@ describe("SnapShotSettingsMain", () => {
 
     expect(mocks.captureMacSnapShot).toHaveBeenCalledWith({
       mode: "interactive",
-      includeContext: true,
+      includeContext: false,
     });
     expect(host.querySelector("[data-snapshot-feedback]")?.textContent).toContain("Ghostty");
     const lastCaptureBox = host.querySelector("[data-snapshot-last-capture]");

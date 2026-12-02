@@ -443,6 +443,7 @@ export function V1ThreadComposer(props: {
                         ) : null}
                         {uploads !== null ? (
                           <ComposerSnapShotFeedbackBanner
+                            canAttach={canAttach}
                             onCaptured={handleSnapShotCaptured}
                             focusComposer={focusEditor}
                           />

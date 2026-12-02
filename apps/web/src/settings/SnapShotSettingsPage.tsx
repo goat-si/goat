@@ -44,43 +44,102 @@ export const SNAPSHOT_SHORTCUT_PRESETS: ReadonlyArray<string> = [
 ];
 
 const DEFAULT_SNAPSHOT_SETTINGS: DesktopSnapShotSettings = {
-  enabled: true,
+  enabled: false,
   shortcut: "CommandOrControl+Shift+2",
   includeAccessibility: true,
   defaultMode: "interactive",
   playSound: true,
 };
 
-const MODIFIER_TOKENS = new Set([
-  "commandorcontrol", "cmdorctrl", "command", "cmd", "control", "ctrl", "alt", "option", "altgr", "shift", "super", "meta",
+const MODIFIER_ALIASES: ReadonlyMap<string, string> = new Map([
+  ["commandorcontrol", "CommandOrControl"],
+  ["cmdorctrl", "CommandOrControl"],
+  ["command", "Command"],
+  ["cmd", "Command"],
+  ["control", "Control"],
+  ["ctrl", "Control"],
+  ["alt", "Alt"],
+  ["option", "Alt"],
+  ["shift", "Shift"],
+  ["super", "Super"],
+  ["meta", "Super"],
 ]);
 const RESERVED_SINGLE_KEYS = new Set(["esc", "escape"]);
-const RESERVED_CHORDS = new Set([
-  "commandorcontrol+q", "command+q", "cmd+q",
-  "commandorcontrol+w", "command+w", "cmd+w",
-  "commandorcontrol+c", "command+c", "cmd+c",
-  "commandorcontrol+v", "command+v", "cmd+v",
-]);
+const RESERVED_PRIMARY_KEYS = new Set(["C", "V", "X", "A", "Z", "Q", "W", "S", "F", "N", "T", "P", "O", "R", ","]);
+const RESERVED_COMMAND_SYSTEM_KEYS = new Set(["H", "M", "`", "Space", "Tab"]);
+const RESERVED_MAC_SCREENSHOT_KEYS = new Set(["3", "4", "5"]);
 
 export function validateSnapShotShortcut(raw: string): string | null {
   const trimmed = raw.trim();
   const parts = trimmed.split("+").map((part) => part.trim()).filter((part) => part.length > 0);
   if (parts.length === 0) return "Enter a shortcut such as CommandOrControl+Shift+2.";
 
-  const lowerParts = parts.map((part) => part.toLowerCase());
-  if (lowerParts.some((part) => RESERVED_SINGLE_KEYS.has(part))) {
-    return "Escape is reserved for cancelling a snapshot. Choose a modifier + key such as CommandOrControl+Shift+2.";
+  const modifiers = new Set<string>();
+  const keys: string[] = [];
+  for (const part of parts) {
+    const lower = part.toLowerCase();
+    if (RESERVED_SINGLE_KEYS.has(lower)) {
+      return "Escape is reserved for stopping Computer Use and cancelling snapshots. Choose a modifier + key such as CommandOrControl+Shift+2.";
+    }
+    const mod = MODIFIER_ALIASES.get(lower);
+    if (mod !== undefined) {
+      if (modifiers.has(mod)) return `Duplicate modifier in shortcut: ${mod}.`;
+      modifiers.add(mod);
+    } else {
+      const normalizedKey =
+        lower === "space"
+          ? "Space"
+          : lower === "tab"
+            ? "Tab"
+            : part.length === 1
+              ? part.toUpperCase()
+              : part;
+      keys.push(normalizedKey);
+    }
   }
-  if (RESERVED_CHORDS.has(lowerParts.join("+"))) {
-    return `"${trimmed}" conflicts with a standard system shortcut. Choose another combination.`;
-  }
-  const modifiers = lowerParts.filter((part) => MODIFIER_TOKENS.has(part));
-  const keys = lowerParts.filter((part) => !MODIFIER_TOKENS.has(part));
-  if (modifiers.length === 0) {
+  if (modifiers.size === 0) {
     return "Include at least one modifier key (CommandOrControl, Shift, Alt, or Control).";
   }
   if (keys.length !== 1) {
     return "Include exactly one main key after the modifier keys (for example, CommandOrControl+Shift+2).";
+  }
+  const mainKey = keys[0] ?? "";
+  if (modifiers.size === 1) {
+    const [onlyMod] = modifiers;
+    if (onlyMod === "Shift" && (/^[A-Z0-9]$/u.test(mainKey) || /^[-=[\]\\;',./`]$/u.test(mainKey))) {
+      return `"${trimmed}" conflicts with normal typing. Add Command, Control, or Alt.`;
+    }
+    if (
+      (onlyMod === "CommandOrControl" || onlyMod === "Command" || onlyMod === "Control" || onlyMod === "Super") &&
+      RESERVED_PRIMARY_KEYS.has(mainKey)
+    ) {
+      return `"${trimmed}" conflicts with a standard system or app shortcut. Choose another combination.`;
+    }
+    if (
+      (onlyMod === "CommandOrControl" || onlyMod === "Command" || onlyMod === "Super") &&
+      RESERVED_COMMAND_SYSTEM_KEYS.has(mainKey)
+    ) {
+      return `"${trimmed}" is reserved by the operating system. Choose another combination.`;
+    }
+    if ((onlyMod === "Control" && mainKey === "Space") || (onlyMod === "Alt" && mainKey === "Tab") || (onlyMod === "Super" && mainKey === "L")) {
+      return `"${trimmed}" is reserved by the operating system. Choose another combination.`;
+    }
+  }
+  const hasCommandLike = modifiers.has("CommandOrControl") || modifiers.has("Command") || modifiers.has("Super");
+  if (modifiers.size === 2 && hasCommandLike && modifiers.has("Shift") && mainKey === "Q") {
+    return `"${trimmed}" is reserved by macOS for logging out.`;
+  }
+  if (modifiers.size === 2 && hasCommandLike && modifiers.has("Control") && mainKey === "Q") {
+    return `"${trimmed}" is reserved by macOS for locking the screen.`;
+  }
+  if (
+    hasCommandLike &&
+    modifiers.has("Shift") &&
+    !modifiers.has("Alt") &&
+    (modifiers.size === 2 || (modifiers.size === 3 && modifiers.has("Control"))) &&
+    RESERVED_MAC_SCREENSHOT_KEYS.has(mainKey)
+  ) {
+    return `"${trimmed}" conflicts with macOS built-in screenshot shortcuts.`;
   }
   return null;
 }
@@ -449,7 +508,7 @@ export function SnapShotSettingsMain() {
 
             <SettingRow
               label="Include active window & accessibility context"
-              description="Attach the frontmost app name, window title, and accessibility summary alongside screenshots."
+              description="When triggered via the global shortcut from another app, attach that app's name, window title, and best-effort macOS Accessibility text."
             >
               <ToggleSwitch
                 checked={settings.includeAccessibility}
@@ -484,14 +543,14 @@ export function SnapShotSettingsMain() {
                 <button
                   type="button"
                   data-snapshot-test-capture=""
-                  disabled={isCapturing || !settings.enabled}
+                  disabled={isCapturing}
                   onClick={() =>
                     void captureDesktopSnapShot({
                       mode: settings.defaultMode,
-                      includeContext: settings.includeAccessibility,
+                      includeContext: false,
                     })
                   }
-                  style={{ ...PRIMARY_BUTTON, ...disabledStyle(isCapturing || !settings.enabled) }}
+                  style={{ ...PRIMARY_BUTTON, ...disabledStyle(isCapturing) }}
                 >
                   {isCapturing ? "Capturing..." : "Take test snapshot"}
                 </button>
