@@ -511,21 +511,19 @@ fn filter_listed_windows_by_pid(value: Option<&Value>, pid: u64) -> Option<Value
     Some(Value::Object(next))
 }
 
-/// Routes a human-input event observed by `InputMonitor` into `ScreenPause`, enforcing both the
-/// active lease window and the `monitor_started_at` floor so events predating monitor startup can
-/// never trigger a false-positive pause.
-#[allow(clippy::too_many_arguments)]
+/// Routes a human-input event observed by `InputMonitor` into `ScreenPause`, enforcing the
+/// active lease window. Pre-monitor-start filtering is enforced monotonically inside `PolledKind`
+/// (immune to backward wall-clock steps).
 fn record_monitored_human_input(
     pause: &std::sync::Mutex<ScreenPause>,
     cursor_phases: &std::sync::RwLock<Option<ScreenCursorPhases>>,
     active_cursor_targets: &std::sync::Mutex<HashMap<(ThreadId, String), ScreenTargetRef>>,
     active_until: &std::sync::atomic::AtomicI64,
-    monitor_started_at: i64,
     now: i64,
     at: i64,
     kind: super::input_log::InputKind,
 ) -> bool {
-    if at <= monitor_started_at || now > active_until.load(std::sync::atomic::Ordering::Acquire) {
+    if now > active_until.load(std::sync::atomic::Ordering::Acquire) {
         return false;
     }
     let paused = {
@@ -2571,8 +2569,10 @@ impl CuaAppEngine {
         if inner.unconfirmed_stop_fence {
             self.clear_stop_fence_locked(inner);
         }
-        let filtered_value = host_filter_pid
-            .and_then(|pid| filter_listed_windows_by_pid(driver_value(&reply.envelope), pid));
+        let filtered_value = host_filter_pid.map(|pid| {
+            filter_listed_windows_by_pid(driver_value(&reply.envelope), pid)
+                .unwrap_or_else(|| json!({"windows": [], "count": 0}))
+        });
         let value_ref = filtered_value
             .as_ref()
             .or_else(|| driver_value(&reply.envelope));
@@ -3653,14 +3653,12 @@ impl CuaAppEngine {
             let cursor_phases = self.cursor_phases.clone();
             let active_cursor_targets = self.active_cursor_targets.clone();
             let active_kill = self.active_kill.clone();
-            let monitor_started_at = now_ms();
             inner.monitor = super::human_input::InputMonitor::start(move |at, kind| {
                 if record_monitored_human_input(
                     &pause,
                     &cursor_phases,
                     &active_cursor_targets,
                     &active,
-                    monitor_started_at,
                     now_ms(),
                     at,
                     kind,
@@ -9237,7 +9235,7 @@ for raw in sys.stdin:
     }
 
     #[tokio::test]
-    async fn pre_monitor_human_event_does_not_pause_engine_and_genuine_post_start_event_still_pauses()
+    async fn monitored_human_event_respects_active_window_and_still_pauses_after_backward_clock_step()
      {
         let desk = Arc::new(Desk::default());
         let engine = CuaAppEngine::new(None, None, desk);
@@ -9246,41 +9244,28 @@ for raw in sys.stdin:
             .active_until
             .store(t0 + 60_000, std::sync::atomic::Ordering::Release);
 
-        // Pre-monitor-start event (even within KEEP_MS = 10 s) must NEVER pause the engine.
+        // Outside the active lease window -> ignored (does not pause).
         assert!(!record_monitored_human_input(
             &engine.pause,
             &engine.cursor_phases,
             &engine.active_cursor_targets,
             &engine.active_until,
-            t0,
-            t0 + 50,
-            t0 - 500,
+            t0 + 60_001,
+            t0 + 60_000,
             super::super::input_log::InputKind::Pointer,
         ));
         assert!(!engine.pause().is_paused());
 
-        // Event exactly at monitor_started_at must also not pause.
-        assert!(!record_monitored_human_input(
-            &engine.pause,
-            &engine.cursor_phases,
-            &engine.active_cursor_targets,
-            &engine.active_until,
-            t0,
-            t0 + 50,
-            t0,
-            super::super::input_log::InputKind::Keyboard,
-        ));
-        assert!(!engine.pause().is_paused());
-
-        // Genuine post-start human event (uncovered by any agent CallSpan) MUST still pause.
+        // Even if the wall clock stepped backward after monitor start (t_step < t0), a genuine
+        // post-start event emitted by monotonic PolledKind MUST still pause the engine.
+        let t_step = t0 - 2_000;
         assert!(record_monitored_human_input(
             &engine.pause,
             &engine.cursor_phases,
             &engine.active_cursor_targets,
             &engine.active_until,
-            t0,
-            t0 + 100,
-            t0 + 50,
+            t_step + 100,
+            t_step + 50,
             super::super::input_log::InputKind::Keyboard,
         ));
         assert!(engine.pause().is_paused());

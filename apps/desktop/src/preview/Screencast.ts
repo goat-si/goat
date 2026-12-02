@@ -416,13 +416,28 @@ export const createScreencast = (deps: {
         } catch (capturePageError) {
           if (!isPreviewOperationError(capturePageError)) throw capturePageError;
           // Fallback to redacted CDP Page.captureScreenshot while CaptureRedaction masks remain active
-          // (handles background/occluded/other-Space macOS guests whose Viz surface cannot serve capturePage).
-          // Post-capture redaction.verify() still runs immediately below.
+          // (handles background/occluded/other-Space macOS guests whose Viz surface cannot serve capturePage),
+          // strictly bounded to CAPTURE_PAGE_ATTEMPT_TIMEOUT_MS so a non-painting guest can never hang the
+          // capture lock, masks, or capturing flag. Post-capture redaction.verify() still runs immediately below.
           try {
-            const reply = (await control.debugger.sendCommand("Page.captureScreenshot", {
-              format: "png",
-              fromSurface: true,
-            })) as { readonly data?: unknown } | undefined;
+            let cdpTimer: unknown;
+            const reply = (await new Promise<unknown>((resolve, reject) => {
+              cdpTimer = port.setTimeout(
+                () => reject(new CapturePageTimeoutError(CAPTURE_PAGE_ATTEMPT_TIMEOUT_MS)),
+                CAPTURE_PAGE_ATTEMPT_TIMEOUT_MS,
+              );
+              Promise.resolve()
+                .then(() =>
+                  control.debugger.sendCommand("Page.captureScreenshot", {
+                    format: "png",
+                    fromSurface: true,
+                  }),
+                )
+                .then(resolve, reject);
+            }).finally(() => port.clearTimeout(cdpTimer))) as { readonly data?: unknown } | undefined;
+            if (wc.isDestroyed() || store.get().get(tabId)?.webContentsId !== wc.id) {
+              throw new PreviewWebContentsNotFoundError({ tabId, webContentsId: wc.id });
+            }
             if (typeof reply?.data !== "string" || reply.data.length === 0) {
               throw new Error("Page.captureScreenshot returned no image data");
             }
@@ -437,6 +452,7 @@ export const createScreencast = (deps: {
                 ? native
                 : { toPNG: () => raw, getSize: () => ({ width: dims.width, height: dims.height }) };
           } catch (fallbackError) {
+            if (fallbackError instanceof PreviewWebContentsNotFoundError) throw fallbackError;
             port.log(
               `Preview CDP screenshot fallback failed. tabId=${tabId} cause=${fallbackError instanceof Error ? fallbackError.name : "Error"}`,
             );

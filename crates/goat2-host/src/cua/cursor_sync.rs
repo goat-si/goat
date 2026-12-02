@@ -560,11 +560,12 @@ pub async fn confirm_cursor_hidden(
                 .get("result")
                 .and_then(|r| r.get("isError"))
                 .and_then(Value::as_bool);
-            let refusal = reply
+            let payload = reply
                 .envelope
                 .get("result")
-                .and_then(|r| r.get("structuredContent"))
-                .and_then(|s| s.get("refusal"));
+                .and_then(Value::as_object)
+                .and_then(extract_result_json_object);
+            let refusal = payload.as_ref().and_then(|s| s.get("refusal"));
             let refusal_code = refusal.and_then(|r| r.get("code")).and_then(Value::as_str);
             let refusal_facility = refusal
                 .and_then(|r| r.get("facility"))

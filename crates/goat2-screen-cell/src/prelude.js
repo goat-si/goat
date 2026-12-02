@@ -1109,6 +1109,10 @@ const __app = async (rawQuery) => {
   if (typeof rawQuery !== 'string' && (rawQuery === null || typeof rawQuery !== 'object' || Array.isArray(rawQuery)))
     throw new ScreenError('invalid_argument', 'Pass an app name or {bundle_id, name, path, window_id}.', true);
   const query = typeof rawQuery === 'string' ? { name: rawQuery.trim() } : __only('app query', rawQuery, ['bundle_id', 'bundleId', 'name', 'path', 'window_id', 'windowId']);
+  if (query.window_id !== undefined && query.windowId !== undefined && query.window_id !== query.windowId)
+    throw new ScreenError('invalid_argument', 'Pass either window_id or windowId, not conflicting values; nothing was sent.', true);
+  if (query.bundle_id !== undefined && query.bundleId !== undefined && query.bundle_id !== query.bundleId)
+    throw new ScreenError('invalid_argument', 'Pass either bundle_id or bundleId, not conflicting values; nothing was sent.', true);
   const windowId = query.window_id ?? query.windowId;
   const bundle = query.bundle_id ?? query.bundleId;
   const { name, path } = query;
@@ -1197,7 +1201,7 @@ const __app = async (rawQuery) => {
   let wanted;
   if (pids.length === 1) {
     const listedWindows = await __call('list_windows', { pid: pids[0] });
-    if (!listedWindows || !Array.isArray(listedWindows.windows))
+    if (!listedWindows || !Array.isArray(listedWindows.windows) || listedWindows.enumeration_complete === false)
       throw new ScreenError('target_missing', 'The window list of ' + label + ' came back incomplete; nothing was launched. Pass window_id from screen.discover().', true);
     const all = __own(listedWindows, pids[0]);
     const own = all.filter((item) => item.is_on_screen !== false);

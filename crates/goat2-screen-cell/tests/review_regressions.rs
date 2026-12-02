@@ -1539,7 +1539,13 @@ fn screen_app_and_press_normalize_camel_case_aliases() {
           } catch (e) {
             conflict = e.code === 'invalid_argument' && e.nothingSent === true;
           }
-          return { windowId: app.windowId, conflict };
+          let bundleConflict = false;
+          try {
+            await screen.app({ bundle_id: 'a', bundleId: 'b', window_id: 1 });
+          } catch (e) {
+            bundleConflict = e.code === 'invalid_argument' && e.nothingSent === true;
+          }
+          return { windowId: app.windowId, conflict, bundleConflict };
         })()"#,
     );
     let bind = p.next_work();
@@ -1564,5 +1570,8 @@ fn screen_app_and_press_normalize_camel_case_aliases() {
     );
     let result = p.next_work();
     assert_eq!(result["t"], "result", "{result}");
-    assert_eq!(result["value"], json!({"windowId": 701, "conflict": true}));
+    assert_eq!(
+        result["value"],
+        json!({"windowId": 701, "conflict": true, "bundleConflict": true})
+    );
 }

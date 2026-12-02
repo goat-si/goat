@@ -617,4 +617,58 @@ describe("PreviewManager artifacts", () => {
     );
     port.dispose();
   });
+
+  it("bounds hung CDP Page.captureScreenshot fallback with a timeout, cleans up masks, resets capturing, and maps to capture_timeout", async () => {
+    const logs: string[] = [];
+    let fromId: (id: number) => unknown = () => null;
+    const port: PreviewPort = {
+      fromId: (id) => fromId(id) as Electron.WebContents | null,
+      platform: "darwin",
+      now: () => Date.UTC(2026, 10, 29, 12),
+      // Compress long capture timeouts so the test exercises the real timeout wiring in milliseconds.
+      setTimeout: (callback, delayMs) => setTimeout(callback, delayMs >= 1_000 ? 15 : delayMs),
+      clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+      log: (line) => logs.push(line),
+    };
+    const manager = createPreviewManager(port, { artifacts: makeArtifactPort() });
+    const cdp = makeFakeCdp({
+      frames: [TOP_FRAME],
+      hang: new Set(["Page.captureScreenshot@"]),
+    });
+    const guest = makeCaptureGuest({
+      id: 46,
+      cdp,
+      capturePage: () => new Promise(() => undefined),
+    });
+    fromId = () => guest.wc;
+    const latestCapturing = new Map<string, boolean>();
+    manager.subscribeStateChanges((tabId, state) => latestCapturing.set(tabId, state.capturing));
+    const autoPort = manager.automation.portFor("goat2-local:thread-hang");
+    let openedRuntimeId: string | undefined;
+    manager.subscribeAgentTabRequests((req) => {
+      if (req.action === "open") {
+        const runtimeTabId = runtimeTabIdFor(req.threadKey, req.tabId);
+        if (!runtimeTabId) return;
+        openedRuntimeId = runtimeTabId;
+        void (async () => {
+          await manager.createTab(runtimeTabId);
+          await manager.registerWebview(runtimeTabId, guest.wc.id);
+        })();
+      }
+    });
+    const opened = await autoPort.openAgentTab({ requestId: `${autoPort.epoch}.c:1`, url: "https://example.com" });
+    assert.ok("tabId" in opened, "expected opened tab ref");
+    await flush();
+
+    const res = await autoPort.capturePng(opened);
+    assert.equal("kind" in res && res.kind, "refused");
+    if ("kind" in res) {
+      assert.equal(res.reason, "capture_timeout");
+    }
+    assert.ok(openedRuntimeId, "expected runtimeTabId");
+    assert.equal(latestCapturing.get(openedRuntimeId), false, "capturing must reset false after hung fallback timeout");
+    assert.equal(cdp.helperCalls.at(-1)?.method, "cleanup", "redaction masks must be cleaned up after hung fallback timeout");
+    assert.ok(logs.some((line) => line.includes("Preview CDP screenshot fallback failed")));
+    autoPort.dispose();
+  });
 });
