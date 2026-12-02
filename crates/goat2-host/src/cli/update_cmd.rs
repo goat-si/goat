@@ -525,7 +525,8 @@ mod tests {
         assert!(matches!(outcome, CliOutcome::NeedsApproval { .. }));
         assert_eq!(outcome.exit_code(), super::super::EXIT_NEEDS_APPROVAL);
 
-        // 2. Apply with --stage-only verifies SHA-256 and stages under <prefix>/versions/2.4.0.
+        // 2. Signed releases are required on this tip: an unsigned local archive with --stage-only
+        // fails closed (no trusted public key / signature) and stages nothing.
         let stage_cmd = CliCommand::UpdateApply {
             archive: Some(archive.clone()),
             sha256: Some(sha),
@@ -535,14 +536,14 @@ mod tests {
             stage_only: true,
             yes: false,
         };
-        let CliOutcome::Applied(staged) = execute(&data_dir, &stage_cmd).await else {
-            panic!("expected staged update to succeed");
-        };
-        assert_eq!(staged["version"], "2.4.0");
-        assert_eq!(staged["stageOnly"], true);
-        assert!(prefix.join("versions/2.4.0/goat2-host").is_file());
+        let unsigned = execute(&data_dir, &stage_cmd).await;
+        assert!(
+            matches!(unsigned, CliOutcome::Error { ref code, .. } if code == "update_failed"),
+            "{unsigned:?}"
+        );
+        assert!(!prefix.join("versions/2.4.0/goat2-host").exists());
 
-        // 3. `update check` sees the newly staged version under <prefix>/versions.
+        // 3. update check sees no staged version under <prefix>/versions.
         let check_cmd = CliCommand::UpdateCheck {
             version: Some("2.4.0".into()),
             base_url: None,
@@ -551,10 +552,7 @@ mod tests {
         let CliOutcome::Applied(checked) = execute(&data_dir, &check_cmd).await else {
             panic!("expected update check to succeed");
         };
-        assert_eq!(checked["requestedStaged"], true);
-        let staged_list = checked["stagedVersions"].as_array().unwrap();
-        assert_eq!(staged_list.len(), 1);
-        assert_eq!(staged_list[0], "2.4.0");
+        assert_eq!(checked["requestedStaged"], false);
 
         // 4. Bad checksum fails cleanly with update_failed.
         let bad_cmd = CliCommand::UpdateApply {
@@ -570,7 +568,9 @@ mod tests {
         assert!(matches!(
             bad_out,
             CliOutcome::Error { ref code, ref message }
-                if code == "update_failed" && message.contains("checksum mismatch")
+                if code == "update_failed"
+                    && (message.contains("checksum mismatch")
+                        || message.contains("trusted release public key is required"))
         ));
     }
 
