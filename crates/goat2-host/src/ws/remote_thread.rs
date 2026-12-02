@@ -173,7 +173,9 @@ pub(super) async fn forward(
                         && value.get("subId").and_then(|v| v.as_str()) == sub.as_deref() && value.get("threadId").and_then(|v| v.as_str()) == Some(thread.as_str())
                 };
                 if !valid { fail("remote_unreachable", offline()); break; }
-                let done = req.is_some() || kind == "error" || (kind == "thread_reset" && value.get("reason").and_then(|v| v.as_str()) == Some("thread_missing"));
+                // C5-28: payload_too_large leaves the subscription open (the one line is skipped), so it never ends the view.
+                let terminal_error = kind == "error" && value.get("code").and_then(|v| v.as_str()) != Some("payload_too_large");
+                let done = req.is_some() || terminal_error || (kind == "thread_reset" && value.get("reason").and_then(|v| v.as_str()) == Some("thread_missing"));
                 if kind != "error" { value["machine"] = serde_json::to_value(&actual_machine).expect("machine serializes"); }
                 got_first |= kind == "thread_caught_up";
                 deadline.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(if got_first { 75 } else { 10 }));

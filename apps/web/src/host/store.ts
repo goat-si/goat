@@ -646,7 +646,8 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
     case "ping":
       return { state, outgoing: [{ type: "pong", at: frame.at }] };
     case "error":
-      if (frame.subId) {
+      // C5-28: payload_too_large skips one oversized line and keeps the subscription open; it is not a view failure.
+      if (frame.subId && frame.code !== "payload_too_large") {
         for (const id in state.threads) {
           const thread = state.threads[id];
           if (thread?.subId === frame.subId) return none(withThread(state, id, (v) => ({ ...v, subscriptionError: frame.message || frame.code, caughtUp: false })));

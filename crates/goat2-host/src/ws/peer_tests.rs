@@ -265,10 +265,8 @@ async fn peer_thread_requires_bound_membership_and_serves_local_replay_and_pages
         crate::ws::peer::PeerRole::Voter,
         crate::ws::peer::PeerRole::Worker,
     ] {
+        // Narrow roles read cards only: transcripts need ReadThreads (full peers).
         access.set_member_role("p", role);
-        let mut allowed = dial(&streams, "p", PEER_THREAD_PATH).await.unwrap();
-        access.set_member_role("p", crate::ws::peer::PeerRole::Phone);
-        assert_eq!(next_frame(&mut allowed).await, None);
         assert!(dial(&streams, "p", PEER_THREAD_PATH).await.is_err());
     }
     access.set_member_role("p", crate::ws::peer::PeerRole::Peer);
@@ -611,6 +609,7 @@ fn peer_may_enforces_role_matrix_revocation_and_drain_state_fail_closed() {
         PeerCapability::MemorySync,
         PeerCapability::ControlRaft,
         PeerCapability::RemoteUpdate,
+        PeerCapability::ReadThreads,
     ];
 
     // Self, non-member, and Phone are denied every capability.
@@ -632,6 +631,7 @@ fn peer_may_enforces_role_matrix_revocation_and_drain_state_fail_closed() {
     assert!(access.peer_may("voter-node", PeerCapability::ControlRaft));
     assert!(!access.peer_may("voter-node", PeerCapability::ReadUsage));
     assert!(!access.peer_may("voter-node", PeerCapability::RemoteUpdate));
+    assert!(!access.peer_may("voter-node", PeerCapability::ReadThreads));
 
     assert!(access.peer_may("worker-node", PeerCapability::ReadCards));
     assert!(access.peer_may("worker-node", PeerCapability::ReadHostStatus));
@@ -640,6 +640,7 @@ fn peer_may_enforces_role_matrix_revocation_and_drain_state_fail_closed() {
     assert!(!access.peer_may("worker-node", PeerCapability::ControlRaft));
     assert!(!access.peer_may("worker-node", PeerCapability::ReadUsage));
     assert!(!access.peer_may("worker-node", PeerCapability::RemoteUpdate));
+    assert!(!access.peer_may("worker-node", PeerCapability::ReadThreads));
 
     // Cordon / Draining / Drained update drain_state() without revoking stream-level RemoteDispatch
     // so open /mesh/rpc streams continue serving active runs and idempotent receipt replays.

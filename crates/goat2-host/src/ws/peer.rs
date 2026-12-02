@@ -417,6 +417,8 @@ pub enum PeerCapability {
     SearchThreads,
     ControlRaft,
     RemoteUpdate,
+    /// Full thread transcripts for another machine's UI (/mesh/thread).
+    ReadThreads,
 }
 
 /// Role assigned to a mesh peer for fail-closed capability checks in [PeerAccess::peer_may].
@@ -681,7 +683,8 @@ impl PeerAccess {
                 PeerCapability::ReadUsage
                 | PeerCapability::RemoteDispatch
                 | PeerCapability::MemorySync
-                | PeerCapability::SearchThreads,
+                | PeerCapability::SearchThreads
+                | PeerCapability::ReadThreads,
             ) => false,
             (
                 PeerRole::Worker,
@@ -694,7 +697,8 @@ impl PeerAccess {
                 PeerCapability::ReadUsage
                 | PeerCapability::MemorySync
                 | PeerCapability::SearchThreads
-                | PeerCapability::ControlRaft,
+                | PeerCapability::ControlRaft
+                | PeerCapability::ReadThreads,
             ) => false,
             (
                 PeerRole::Peer,
@@ -704,7 +708,8 @@ impl PeerAccess {
                 | PeerCapability::MemorySync
                 | PeerCapability::SearchThreads
                 | PeerCapability::ControlRaft
-                | PeerCapability::RemoteDispatch,
+                | PeerCapability::RemoteDispatch
+                | PeerCapability::ReadThreads,
             ) => true,
         }
     }
@@ -1181,7 +1186,7 @@ fn thread_peer_allowed(app: &PeerApp, peer: &Peer, device_id: &str) -> bool {
     !device_id.trim().is_empty()
         && app
             .access
-            .peer_may(&peer.node_id, PeerCapability::ReadCards)
+            .peer_may(&peer.node_id, PeerCapability::ReadThreads)
         && app.host.peer_device_id(&peer.node_id).as_deref() == Some(device_id)
 }
 
@@ -1329,6 +1334,9 @@ async fn thread_peer_connection(
                 tx.queued.fetch_sub(len, std::sync::atomic::Ordering::SeqCst);
                 tx.sent.fetch_add(len as u64, std::sync::atomic::Ordering::SeqCst);
                 if !matches!(sent, Some(Ok(()))) { break; }
+                // A finished write proves the peer is still reading: under a steady stream the biased select
+                // can starve the ping timer, so a busy, healthy view must not time out for lack of pongs.
+                last_seen = Instant::now();
             }
             _ = pages.join_next(), if !pages.is_empty() => {}
             _ = timer.tick() => {
