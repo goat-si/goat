@@ -23,7 +23,7 @@ it("keeps own bubbles compact and identifies replies from online and offline mem
   await using screen = await render(row(message, "You"), { router: false });
   const li = screen.getByRole("listitem");
   expect(li.element().querySelector("svg")).toBeNull();
-  expect(li.element().title).toBe("03:04:05");
+  expect(li.element().getAttribute("title")).toBe("03:04:05");
   expect(li.element().querySelector("strong")).toBeNull();
   const time = li.element().querySelector("time")!;
   expect(time.dateTime).toBe(iso);
@@ -34,10 +34,10 @@ it("keeps own bubbles compact and identifies replies from online and offline mem
   await expect.element(screen.getByText("MC", { exact: true })).toBeVisible();
   const legacy = { seq: 1, author: null, text: "Hello", activityAt: iso };
   await screen.rerender(row(legacy, "You"));
-  expect(li.element().title).toBe("Dispatched at 03:04:05");
+  expect(li.element().getAttribute("title")).toBe("Dispatched at 03:04:05");
   await screen.rerender(row({ ...legacy, author: "agent" }, "Agent"));
   await expect.element(screen.getByText("Completed at 03:04:05")).toBeVisible();
   await screen.rerender(row({ ...legacy, activityAt: null }, "You"));
-  expect(li.element().title).toBe("Time unavailable");
+  expect(li.element().getAttribute("title")).toBe("Time unavailable");
   expect(li.element().querySelector("time")).toBeNull();
 });

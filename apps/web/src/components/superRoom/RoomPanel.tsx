@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import { scopeThreadRef } from "@goat/client-runtime/environment";
+import { scopeProjectRef, scopeThreadRef } from "@goat/client-runtime/environment";
 import {
   createEnvironmentRpcCommand,
   squashAtomCommandFailure,
@@ -36,6 +36,10 @@ import {
   deriveProviderInstanceEntries,
 } from "../../providerInstances";
 import { serverEnvironment } from "../../state/server";
+import { shouldPreserveAssistantLineBreaks } from "@goat/shared/markdownPipeline";
+import { useProject } from "../../state/entities";
+import ChatMarkdown from "../ChatMarkdown";
+import { MESSAGE_HEADING_LEVEL } from "../chat/TimelineRowParts";
 import { RoomMessageRow } from "./RoomMessageRow";
 import { RoomProviderInput } from "./RoomProviderInput";
 import { roomAddresses } from "./roomAddresses";
@@ -55,6 +59,7 @@ type Target = { environmentId: EnvironmentId; projectId: ProjectId; roomId?: str
 export default function RoomPanel({ environmentId, projectId, roomId }: Target) {
   const gt = useGT();
   const locale = useLocale();
+  const project = useProject(scopeProjectRef(environmentId, projectId));
   const timestampFormat = useClientSettings((s) => s.timestampFormat);
   const clock = new Intl.DateTimeFormat(locale, {
     timeStyle: "short",
@@ -366,9 +371,17 @@ export default function RoomPanel({ environmentId, projectId, roomId }: Target) 
                     provider={m.author ? iconsByHandle.get(m.author) : undefined}
                     clock={clock}
                   >
-                    <p className="whitespace-pre-wrap break-words text-sm leading-relaxed">
-                      {addresses.format(m.text)}
-                    </p>
+                    <ChatMarkdown
+                      text={addresses.format(m.text)}
+                      cwd={project?.workspaceRoot ?? undefined}
+                      environmentId={environmentId}
+                      lineBreaks={m.author === null || shouldPreserveAssistantLineBreaks(m.text)}
+                      parseRawHtml={m.author !== null}
+                      headingLevelOffset={MESSAGE_HEADING_LEVEL}
+                      className={
+                        m.author === null ? "text-message-foreground user-message-markdown" : ""
+                      }
+                    />
                     {deliveries.length > 0 && (
                       <details className="mt-2 text-xs text-muted-foreground">
                         <summary className="w-fit max-w-full cursor-pointer rounded-sm hover:text-foreground">

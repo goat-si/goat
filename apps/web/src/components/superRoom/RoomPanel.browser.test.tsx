@@ -1,8 +1,9 @@
-import { userEvent } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 import { EnvironmentId, ProjectId } from "@goat/contracts";
 import { Cause } from "effect";
 import { expect, it, vi } from "vite-plus/test";
 import { act, fakeTimers, render } from "../../../test/render";
+import { randomUUID } from "../../lib/utils";
 import RoomPanel from "./RoomPanel";
 
 const { read, change } = vi.hoisted(() => ({ read: vi.fn(), change: vi.fn() }));
@@ -21,16 +22,22 @@ vi.mock("@goat/client-runtime/state/runtime", async (importActual) => {
     }),
   };
 });
-vi.mock("../../state/server", async () => {
+vi.mock("../../state/server", async (importActual) => {
+  const actual = await importActual<typeof import("../../state/server")>();
   const { Atom } = await import("effect/reactivity");
   return {
+    ...actual,
     serverEnvironment: {
+      ...actual.serverEnvironment,
       providersValueAtom: Atom.family(() => Atom.make([])),
       configValueAtom: Atom.family((id: string) =>
         Atom.make(
           id === "groups"
             ? {
-                environment: { capabilities: { superRoomSessions: true } },
+                environment: {
+                  platform: { os: "darwin" },
+                  capabilities: { superRoomSessions: true },
+                },
                 settings: { providerInstances: {} },
               }
             : undefined,
@@ -39,7 +46,10 @@ vi.mock("../../state/server", async () => {
     },
   };
 });
-vi.mock("../../hooks/useSettings", () => ({ useClientSettings: () => "locale" }));
+vi.mock("../../hooks/useSettings", async (importActual) => ({
+  ...(await importActual<typeof import("../../hooks/useSettings")>()),
+  useClientSettings: () => "locale",
+}));
 
 it("clears a recovered read error and keeps an unsuccessful post visible across polls", async () => {
   read
@@ -101,13 +111,13 @@ it("removes and adds a member in the selected group", async () => {
     <RoomPanel environmentId={environmentId} projectId={projectId} roomId={roomId} />,
   );
   await screen.getByText("Group members (1)").click();
-  await screen.getByRole("button", { name: "Remove" }).click();
+  await page.getByRole("button", { name: "Remove" }).click();
   await expect.element(screen.getByText("Group members (0)")).toBeVisible();
   expect(change).toHaveBeenCalledWith({
     environmentId,
     input: { projectId, roomId, change: { kind: "membership", handle: "tester", active: false } },
   });
-  await screen.getByRole("button", { name: "Add" }).click();
+  await page.getByRole("button", { name: "Add" }).click();
   await expect.element(screen.getByText("Group members (1)")).toBeVisible();
 });
 
@@ -130,7 +140,7 @@ it("retains the chosen audience across sends and restores it separately for each
     },
   });
   change.mockReset().mockResolvedValue({ _tag: "Success" });
-  const projectId = ProjectId.make(crypto.randomUUID());
+  const projectId = ProjectId.make(randomUUID());
   const room = (roomId?: string) => (
     <RoomPanel
       key={roomId ?? "legacy"}
@@ -156,7 +166,7 @@ it("retains the chosen audience across sends and restores it separately for each
     );
     await expect.element(select).toHaveValue("all");
   }
-  const second = crypto.randomUUID();
+  const second = randomUUID();
   await screen.rerender(room(second));
   await expect.element(select).toHaveValue("auto");
   await userEvent.selectOptions(select, "note");
@@ -247,4 +257,39 @@ it("keeps delivery details and retries behind the per-message receipt", async ()
       input: expect.objectContaining({ change: { kind: "retry", seq: 1, handle: "OpenCode" } }),
     }),
   );
+});
+
+it("renders Markdown in saved user and member messages", async () => {
+  read.mockReset().mockResolvedValue({
+    _tag: "Success",
+    value: {
+      enabled: true,
+      limit: 2,
+      members: [],
+      providers: [],
+      deliveries: [],
+      messages: [
+        { seq: 1, author: null, text: "请比较 **两个方案**" },
+        {
+          seq: 2,
+          author: "codex",
+          text: "## 建议\n\n- **扶苏**：第一项\n- **胡亥**：第二项\n\n1. 核对\n2. 复查\n\n```txt\nexample\n```",
+        },
+      ],
+    },
+  });
+  await using screen = await render(
+    <RoomPanel
+      environmentId={EnvironmentId.make("groups")}
+      projectId={ProjectId.make("project")}
+    />,
+  );
+  const messages = screen.getByRole("list", { name: "Room messages" });
+  await expect.element(screen.getByRole("heading", { name: "建议" })).toBeVisible();
+  expect([...messages.element().querySelectorAll("strong")].map((el) => el.textContent)).toEqual(
+    expect.arrayContaining(["两个方案", "扶苏", "胡亥"]),
+  );
+  expect(messages.element().querySelectorAll("ul > li")).toHaveLength(2);
+  expect(messages.element().querySelectorAll(".chat-markdown ol > li")).toHaveLength(2);
+  expect(messages.element().querySelector("pre")?.textContent).toContain("example");
 });
