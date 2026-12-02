@@ -1,5 +1,6 @@
 //! Live Slack runtime supervisor: owns [`SlackChannelManager`], sidecar process lifecycle,
-//! OpenRaft/single-node lease renewal, inbound routing into GOAT threads, and durable outbox
+//! OpenRaft/single-node lease renewal, automatic boot resume & crash/lease-loss recovery,
+//! inbound routing into GOAT threads with per-user runtime-mode ceilings, and durable outbox
 //! reply flushing.
 //!
 //! When no Slack connection is configured or enabled, [`SlackRuntime`] remains completely idle
@@ -7,19 +8,61 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use goat2_contracts::{
     BotId, EngineConfig, InputSource, ItemId, ModelSelection, ProviderInstanceId, ReplyAddress,
-    RunId, RuntimeMode, SlackConnectionConfig, SlackConnectionStatus, ThreadId, ThreadKind,
+    RunId, RuntimeMode, ServerProviderState, SlackConnectionConfig, SlackConnectionStatus,
+    ThreadId, ThreadKind,
 };
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::{Notify, mpsc, watch};
 
 use crate::core::actor::{Msg, NewInput};
 use crate::core::commands::{DEFAULT_CODEX_MODEL, NewThread, create_thread};
 use crate::core::{Host, Inner};
 use crate::secrets::store::{SecretStore, StoreError};
+
+use super::auth::{SlackAuthDenyReason, SlackAuthGuard};
+use super::dedup::SlackDedupStore;
+use super::lease::{LeaseError, OpenRaftControlLeaseBackend, SlackLeaseCoordinator};
+use super::outbox::SlackOutboxLedger;
+use super::sidecar::{
+    EngineHelperSidecarFactory, SlackSidecarEvent, SlackSidecarFactory, SlackSidecarInbound,
+    SlackSidecarInteractive, SlackSidecarSession, SlackSidecarSlashCommand,
+    SlackSidecarStartParams,
+};
+use super::{
+    AcceptedSlackInput, SlackChannelManager, SlackConfigureRequest, SlackDeliveryResult,
+    SlackInboundEvent, SlackIngestOutcome, SlackLeaseRenewOutcome, SlackManagerError,
+    redact_slack_error,
+};
+
+const OUTBOX_FLUSH_BATCH_LIMIT: usize = 16;
+const DEFAULT_OUTBOX_RETRY_POLL_INTERVAL: Duration = Duration::from_secs(2);
+const DEFAULT_RECOVERY_BACKOFF_BASE: Duration = Duration::from_secs(1);
+const DEFAULT_RECOVERY_BACKOFF_MAX: Duration = Duration::from_secs(30);
+const SIDECAR_STOP_TIMEOUT: Duration = Duration::from_secs(3);
+const MAX_TRACKED_THREADS_ON_START: usize = 500;
+
+/// Tunable supervisor timing options (used by production defaults and fast deterministic tests).
+#[derive(Debug, Clone, Copy)]
+pub struct SlackRuntimeOptions {
+    pub backoff_base: Duration,
+    pub backoff_max: Duration,
+    pub outbox_poll_interval: Duration,
+}
+
+impl Default for SlackRuntimeOptions {
+    fn default() -> Self {
+        Self {
+            backoff_base: DEFAULT_RECOVERY_BACKOFF_BASE,
+            backoff_max: DEFAULT_RECOVERY_BACKOFF_MAX,
+            outbox_poll_interval: DEFAULT_OUTBOX_RETRY_POLL_INTERVAL,
+        }
+    }
+}
 
 /// Lightweight in-memory [`SecretStore`] used only by [`SlackRuntime::in_memory`] and disk-open fallback.
 struct MemorySecretStore {
@@ -102,24 +145,6 @@ impl SecretStore for MemorySecretStore {
     }
 }
 
-use super::auth::SlackAuthGuard;
-use super::dedup::SlackDedupStore;
-use super::lease::{OpenRaftControlLeaseBackend, SlackLeaseCoordinator};
-use super::outbox::SlackOutboxLedger;
-use super::sidecar::{
-    EngineHelperSidecarFactory, SlackSidecarEvent, SlackSidecarFactory, SlackSidecarInbound,
-    SlackSidecarInteractive, SlackSidecarSession, SlackSidecarSlashCommand,
-    SlackSidecarStartParams,
-};
-use super::{
-    AcceptedSlackInput, SlackChannelManager, SlackConfigureRequest, SlackDeliveryResult,
-    SlackInboundEvent, SlackIngestOutcome, SlackLeaseRenewOutcome, SlackManagerError,
-    redact_slack_error,
-};
-
-const OUTBOX_FLUSH_BATCH_LIMIT: usize = 16;
-const OUTBOX_RETRY_POLL_INTERVAL: Duration = Duration::from_secs(2);
-
 /// Returns current Unix timestamp in milliseconds.
 pub fn now_ms() -> u64 {
     SystemTime::now()
@@ -160,19 +185,48 @@ pub struct SlackRuntimePingResult {
 }
 
 struct ActiveConnection {
+    generation: u64,
+    holder_machine_id: Option<String>,
     session: Option<Arc<dyn SlackSidecarSession>>,
     supervisor_task: Option<tokio::task::AbortHandle>,
+    stop_tx: watch::Sender<bool>,
     outbox_notify: Arc<Notify>,
     team_name: Option<String>,
+}
+
+struct InitialLiveSession {
+    holder_machine_id: String,
+    lease_seq: u64,
+    session: Arc<dyn SlackSidecarSession>,
+    events_rx: mpsc::UnboundedReceiver<SlackSidecarEvent>,
+}
+
+enum SidecarLoopAction {
+    Continue,
+    Recover(String),
+    StopPermanent,
+}
+
+enum LaunchAttempt {
+    Started {
+        live: InitialLiveSession,
+        team_name: Option<String>,
+    },
+    NoFactory,
+    Recoverable(String),
+    Permanent(String),
 }
 
 /// Host-attached runtime coordinating Slack connections, sidecars, inbound dispatch, and outbox replies.
 pub struct SlackRuntime {
     manager: Arc<SlackChannelManager>,
     lease_backend: Arc<OpenRaftControlLeaseBackend>,
-    machine_id: String,
+    fallback_machine_id: String,
     host_inner: Mutex<Option<Weak<Inner>>>,
     sidecar_factory: Mutex<Option<Arc<dyn SlackSidecarFactory>>>,
+    options: Mutex<SlackRuntimeOptions>,
+    next_generation: AtomicU64,
+    connection_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     active: Mutex<HashMap<String, ActiveConnection>>,
     conversation_threads: Mutex<HashMap<String, ThreadId>>,
 }
@@ -180,7 +234,8 @@ pub struct SlackRuntime {
 impl SlackRuntime {
     /// Opens a durable [`SlackRuntime`] under `<data_dir>/slack` backed by `lease_backend`.
     ///
-    /// Stays completely idle (spawns no tasks or sidecars) until a connection is started.
+    /// Stays completely idle (spawns no tasks or sidecars) until a connection is started or
+    /// [`Self::resume_enabled_connections`] finds an enabled persisted connection.
     pub fn open(
         data_dir: &Path,
         machine_id: impl Into<String>,
@@ -224,9 +279,12 @@ impl SlackRuntime {
         Arc::new(Self {
             manager,
             lease_backend,
-            machine_id: machine_id.into(),
+            fallback_machine_id: machine_id.into(),
             host_inner: Mutex::new(None),
             sidecar_factory: Mutex::new(factory),
+            options: Mutex::new(SlackRuntimeOptions::default()),
+            next_generation: AtomicU64::new(1),
+            connection_locks: Mutex::new(HashMap::new()),
             active: Mutex::new(HashMap::new()),
             conversation_threads: Mutex::new(HashMap::new()),
         })
@@ -253,9 +311,12 @@ impl SlackRuntime {
         Arc::new(Self {
             manager,
             lease_backend,
-            machine_id: machine_id.into(),
+            fallback_machine_id: machine_id.into(),
             host_inner: Mutex::new(None),
             sidecar_factory: Mutex::new(None),
+            options: Mutex::new(SlackRuntimeOptions::default()),
+            next_generation: AtomicU64::new(1),
+            connection_locks: Mutex::new(HashMap::new()),
             active: Mutex::new(HashMap::new()),
             conversation_threads: Mutex::new(HashMap::new()),
         })
@@ -278,6 +339,14 @@ impl SlackRuntime {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = factory;
     }
 
+    /// Overrides recovery backoff and outbox polling intervals (primarily for fast unit tests).
+    pub fn set_options(&self, options: SlackRuntimeOptions) {
+        *self
+            .options
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = options;
+    }
+
     pub fn manager(&self) -> &Arc<SlackChannelManager> {
         &self.manager
     }
@@ -286,8 +355,21 @@ impl SlackRuntime {
         &self.lease_backend
     }
 
-    pub fn machine_id(&self) -> &str {
-        &self.machine_id
+    /// Resolves this node's current machine identity dynamically from the attached [`Host`]
+    /// (`MachineRef::node_id`) when available, falling back to the initial `machine_id` passed at
+    /// construction so early init never freezes on a placeholder `host-{generation}`.
+    pub fn machine_id(&self) -> String {
+        if let Some(node_id) = self
+            .host_inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .and_then(Weak::upgrade)
+            .and_then(|inner| Host::from_inner(inner).resolved_machine_node_id())
+        {
+            return node_id;
+        }
+        self.fallback_machine_id.clone()
     }
 
     /// Returns the number of currently active supervised Slack connections (0 when idle).
@@ -298,79 +380,103 @@ impl SlackRuntime {
             .len()
     }
 
+    fn runtime_options(&self) -> SlackRuntimeOptions {
+        *self
+            .options
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn connection_lock(&self, connection_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self
+            .connection_locks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        Arc::clone(
+            locks
+                .entry(connection_id.to_owned())
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+        )
+    }
+
+    /// Auto-resumes all persisted enabled Slack connections with stored credentials at host boot.
+    pub async fn resume_enabled_connections(self: &Arc<Self>) {
+        let manager = Arc::clone(&self.manager);
+        let ts = now_ms();
+        let connections =
+            match tokio::task::spawn_blocking(move || manager.list_connections(ts)).await {
+                Ok(Ok(list)) => list,
+                Ok(Err(err)) => {
+                    tracing::warn!(
+                        error = %redact_slack_error(&err.to_string(), &[]),
+                        "failed to list persisted Slack connections on startup"
+                    );
+                    return;
+                }
+                Err(_) => return,
+            };
+
+        for cfg in connections {
+            if cfg.enabled && cfg.has_app_token && cfg.has_bot_token {
+                let lock = self.connection_lock(&cfg.connection_id);
+                let _guard = lock.lock().await;
+                let _ = self
+                    .start_or_restart_connection_locked(&cfg.connection_id, false)
+                    .await;
+            }
+        }
+    }
+
     /// Saves Slack connection settings and starts or stops the connection runtime accordingly.
+    ///
+    /// Serialized per `connection_id` so concurrent saves/reconnects never leave orphan helpers.
     pub async fn save_settings(
         self: &Arc<Self>,
         req: SlackConfigureRequest,
     ) -> Result<SlackConnectionConfig, SlackManagerError> {
         let connection_id = req.connection_id.trim().to_owned();
+        let lock = self.connection_lock(&connection_id);
+        let _guard = lock.lock().await;
+
         let manager = Arc::clone(&self.manager);
         let ts = now_ms();
         let cfg = tokio::task::spawn_blocking(move || manager.configure_connection(req, ts))
             .await
-            .map_err(|err| {
-                SlackManagerError::Lease(super::lease::LeaseError::Backend(err.to_string()))
-            })??;
+            .map_err(|err| SlackManagerError::Lease(LeaseError::Backend(err.to_string())))??;
 
         if cfg.enabled && cfg.has_app_token && cfg.has_bot_token {
-            match self.start_or_restart_connection(&connection_id).await {
-                Ok(started) => return Ok(started),
-                Err(err) => {
-                    let msg = redact_slack_error(&err.to_string(), &[]);
-                    let mgr = Arc::clone(&self.manager);
-                    let cid = connection_id.clone();
-                    let _ = tokio::task::spawn_blocking(move || {
-                        let _ = mgr.record_error(&cid, &msg);
-                    })
-                    .await;
-                }
+            if let Err(err) = self
+                .start_or_restart_connection_locked(&connection_id, false)
+                .await
+            {
+                let msg = redact_slack_error(&err.to_string(), &[]);
+                let mgr = Arc::clone(&self.manager);
+                let cid = connection_id.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    let _ = mgr.record_error(&cid, &msg);
+                })
+                .await;
             }
         } else if !cfg.enabled {
-            let _ = self.disconnect(&connection_id).await;
+            let _ = self.disconnect_locked(&connection_id).await;
         }
 
-        let manager = Arc::clone(&self.manager);
-        let ts = now_ms();
-        let latest =
-            tokio::task::spawn_blocking(move || manager.get_connection(&connection_id, ts))
-                .await
-                .map_err(|err| {
-                    SlackManagerError::Lease(super::lease::LeaseError::Backend(err.to_string()))
-                })??;
-        Ok(latest.unwrap_or(cfg))
+        self.load_public_config(&connection_id, cfg).await
     }
 
     /// Reconnects a configured Slack connection (reacquiring lease with a monotonic fence bump
-    /// and restarting its sidecar if configured).
+    /// and restarting its sidecar, or entering standby recovery on an OpenRaft follower).
     pub async fn reconnect(
         self: &Arc<Self>,
         connection_id: &str,
     ) -> Result<SlackConnectionConfig, SlackManagerError> {
-        self.stop_sidecar_only(connection_id, "reconnect").await;
-        let manager = Arc::clone(&self.manager);
-        let cid = connection_id.to_owned();
-        let machine_id = self.machine_id.clone();
-        let ts = now_ms();
-        let cfg = tokio::task::spawn_blocking(move || {
-            manager.reconnect_connection(&cid, &machine_id, ts)
-        })
-        .await
-        .map_err(|err| {
-            SlackManagerError::Lease(super::lease::LeaseError::Backend(err.to_string()))
-        })??;
+        let lock = self.connection_lock(connection_id);
+        let _guard = lock.lock().await;
 
-        self.launch_supervisor_if_available(connection_id, &cfg)
-            .await;
-
-        let manager = Arc::clone(&self.manager);
-        let cid = connection_id.to_owned();
-        let ts = now_ms();
-        let latest = tokio::task::spawn_blocking(move || manager.get_connection(&cid, ts))
-            .await
-            .map_err(|err| {
-                SlackManagerError::Lease(super::lease::LeaseError::Backend(err.to_string()))
-            })??;
-        Ok(latest.unwrap_or(cfg))
+        let cfg = self
+            .start_or_restart_connection_locked(connection_id, true)
+            .await?;
+        self.load_public_config(connection_id, cfg).await
     }
 
     /// Disconnects a Slack connection, stopping any sidecar and releasing its control lease.
@@ -378,16 +484,37 @@ impl SlackRuntime {
         &self,
         connection_id: &str,
     ) -> Result<SlackConnectionConfig, SlackManagerError> {
-        self.stop_sidecar_only(connection_id, "disconnect").await;
+        let lock = self.connection_lock(connection_id);
+        let _guard = lock.lock().await;
+        self.disconnect_locked(connection_id).await
+    }
+
+    async fn disconnect_locked(
+        &self,
+        connection_id: &str,
+    ) -> Result<SlackConnectionConfig, SlackManagerError> {
+        let prev_holder = self.stop_active_locked(connection_id, "disconnect").await;
         let manager = Arc::clone(&self.manager);
         let cid = connection_id.to_owned();
-        let machine_id = self.machine_id.clone();
+        let machine_id = prev_holder.unwrap_or_else(|| self.machine_id());
         let ts = now_ms();
         tokio::task::spawn_blocking(move || manager.stop_connection(&cid, &machine_id, ts))
             .await
-            .map_err(|err| {
-                SlackManagerError::Lease(super::lease::LeaseError::Backend(err.to_string()))
-            })?
+            .map_err(|err| SlackManagerError::Lease(LeaseError::Backend(err.to_string())))?
+    }
+
+    async fn load_public_config(
+        &self,
+        connection_id: &str,
+        fallback: SlackConnectionConfig,
+    ) -> Result<SlackConnectionConfig, SlackManagerError> {
+        let manager = Arc::clone(&self.manager);
+        let cid = connection_id.to_owned();
+        let ts = now_ms();
+        let latest = tokio::task::spawn_blocking(move || manager.get_connection(&cid, ts))
+            .await
+            .map_err(|err| SlackManagerError::Lease(LeaseError::Backend(err.to_string())))??;
+        Ok(latest.unwrap_or(fallback))
     }
 
     /// Runs a live sidecar ping (when running) or manager readiness check, never exposing tokens.
@@ -437,9 +564,7 @@ impl SlackRuntime {
             Ok::<_, SlackManagerError>((report, cfg))
         })
         .await
-        .map_err(|err| {
-            SlackManagerError::Lease(super::lease::LeaseError::Backend(err.to_string()))
-        })??;
+        .map_err(|err| SlackManagerError::Lease(LeaseError::Backend(err.to_string())))??;
 
         let cached_team_name = {
             let guard = self
@@ -488,11 +613,11 @@ impl SlackRuntime {
     }
 
     /// Reply-loop hook invoked by `core/actor.rs` when a turn triggered by `InputSource::Slack`
-    /// completes with a final assistant message.
+    /// completes (or fails/interrupts without producing an assistant message).
     ///
-    /// Enqueues the reply durably into the outbox with a deterministic idempotency key derived
-    /// from `(thread_id, run_id, item_id)` so retries never duplicate, then wakes the outbox
-    /// flusher if a sidecar is active.
+    /// Durably enqueues the reply into SQLite even if this node is in a brief lease gap or
+    /// failover (never dropping completed replies); actual delivery strictly enforces the active
+    /// lease fence in [`Self::flush_connection_outbox`].
     pub async fn on_turn_completed(
         &self,
         thread_id: &ThreadId,
@@ -509,41 +634,17 @@ impl SlackRuntime {
         let idempotency_key = reply_idempotency_key(thread_id, run_id, item_id);
         let manager = Arc::clone(&self.manager);
         let cid = connection_id.to_owned();
-        let machine_id = self.machine_id.clone();
         let text = text.to_owned();
         let ts = now_ms();
 
         let enqueued = tokio::task::spawn_blocking(move || {
-            let Ok(Some(lease)) = manager.leases().state(&cid, ts) else {
-                return Ok(false);
-            };
-            if !lease.active || lease.holder_machine_id.as_deref() != Some(machine_id.as_str()) {
-                return Ok(false);
-            }
-            manager
-                .enqueue_reply(
-                    &cid,
-                    &machine_id,
-                    lease.lease_seq,
-                    idempotency_key,
-                    reply_address,
-                    text,
-                    ts,
-                )
-                .map(|_| true)
+            manager.enqueue_reply_pending(&cid, idempotency_key, reply_address, text, ts)
         })
         .await;
 
         match enqueued {
-            Ok(Ok(true)) => {
+            Ok(Ok(_)) => {
                 self.notify_outbox(connection_id);
-            }
-            Ok(Ok(false)) => {
-                tracing::debug!(
-                    connection_id = %connection_id,
-                    thread_id = %thread_id,
-                    "skipping Slack reply enqueue: local machine does not hold an active lease"
-                );
             }
             Ok(Err(err)) => {
                 tracing::warn!(
@@ -574,14 +675,17 @@ impl SlackRuntime {
         };
 
         for (cid, active) in drained {
+            let _ = active.stop_tx.send(true);
             if let Some(handle) = active.supervisor_task {
                 handle.abort();
             }
             if let Some(session) = active.session {
-                let _ = session.stop("host_shutdown").await;
+                stop_session_bounded(&session, "host_shutdown").await;
             }
             let manager = Arc::clone(&self.manager);
-            let machine_id = self.machine_id.clone();
+            let machine_id = active
+                .holder_machine_id
+                .unwrap_or_else(|| self.machine_id());
             let ts = now_ms();
             let _ = tokio::task::spawn_blocking(move || {
                 let _ = manager.stop_connection(&cid, &machine_id, ts);
@@ -590,34 +694,124 @@ impl SlackRuntime {
         }
     }
 
-    async fn start_or_restart_connection(
+    async fn start_or_restart_connection_locked(
         self: &Arc<Self>,
         connection_id: &str,
+        force_reconnect: bool,
     ) -> Result<SlackConnectionConfig, SlackManagerError> {
-        self.stop_sidecar_only(connection_id, "reconfigure").await;
+        let stop_reason = if force_reconnect {
+            "reconnect"
+        } else {
+            "reconfigure"
+        };
+        let prev_holder = self.stop_active_locked(connection_id, stop_reason).await;
+
         let manager = Arc::clone(&self.manager);
         let cid = connection_id.to_owned();
-        let machine_id = self.machine_id.clone();
+        let machine_id = self.machine_id();
+        let holder_for_acquire = machine_id.clone();
         let ts = now_ms();
-        let cfg =
-            tokio::task::spawn_blocking(move || manager.start_connection(&cid, &machine_id, ts))
-                .await
-                .map_err(|err| {
-                    SlackManagerError::Lease(super::lease::LeaseError::Backend(err.to_string()))
-                })??;
+        let acquire_res = tokio::task::spawn_blocking(move || {
+            if force_reconnect {
+                if let Some(old_holder) = prev_holder
+                    && old_holder != holder_for_acquire
+                    && let Ok(Some(current)) = manager.leases().state(&cid, ts)
+                    && current.holder_machine_id.as_deref() == Some(old_holder.as_str())
+                {
+                    let _ = manager
+                        .leases()
+                        .release(&cid, &old_holder, current.lease_seq, ts);
+                }
+                manager.reconnect_connection(&cid, &holder_for_acquire, ts)
+            } else {
+                manager.start_connection(&cid, &holder_for_acquire, ts)
+            }
+        })
+        .await
+        .map_err(|err| SlackManagerError::Lease(LeaseError::Backend(err.to_string())))?;
 
-        self.launch_supervisor_if_available(connection_id, &cfg)
-            .await;
-        Ok(cfg)
+        match acquire_res {
+            Ok(cfg) => {
+                match self
+                    .try_launch_sidecar(connection_id, &machine_id, &cfg)
+                    .await
+                {
+                    LaunchAttempt::Started { live, team_name } => {
+                        self.spawn_supervisor_locked(connection_id, Some(live), team_name, 0)
+                            .await;
+                    }
+                    LaunchAttempt::NoFactory => {
+                        // Honest status: lease is held, no helper binary is configured; keep
+                        // status `Connecting` (never `Connected`).
+                    }
+                    LaunchAttempt::Recoverable(reason) => {
+                        self.release_held_lease_best_effort(connection_id, &machine_id, &cfg)
+                            .await;
+                        self.mark_status_async(
+                            connection_id,
+                            SlackConnectionStatus::Reconnecting,
+                            Some(reason),
+                        )
+                        .await;
+                        self.spawn_supervisor_locked(connection_id, None, None, 1)
+                            .await;
+                    }
+                    LaunchAttempt::Permanent(reason) => {
+                        self.release_held_lease_best_effort(connection_id, &machine_id, &cfg)
+                            .await;
+                        let mgr = Arc::clone(&self.manager);
+                        let cid = connection_id.to_owned();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            let _ = mgr.record_error(&cid, &reason);
+                        })
+                        .await;
+                    }
+                }
+                Ok(cfg)
+            }
+            Err(SlackManagerError::Lease(
+                err @ (LeaseError::NotLeader { .. } | LeaseError::HeldByOther { .. }),
+            )) => {
+                // Standby follower or peer holds the lease: keep settings saved, report
+                // `Reconnecting`, and run the recovery loop watching OpenRaft leadership changes!
+                let reason = match err {
+                    LeaseError::NotLeader { .. } => {
+                        "standby: waiting for OpenRaft cluster leadership".to_owned()
+                    }
+                    LeaseError::HeldByOther { holder, .. } => {
+                        format!("standby: Slack socket lease currently held by {holder}")
+                    }
+                    other => other.to_string(),
+                };
+                self.mark_status_async(
+                    connection_id,
+                    SlackConnectionStatus::Reconnecting,
+                    Some(reason),
+                )
+                .await;
+                self.spawn_supervisor_locked(connection_id, None, None, 1)
+                    .await;
+                let manager = Arc::clone(&self.manager);
+                let cid = connection_id.to_owned();
+                let ts = now_ms();
+                let latest = tokio::task::spawn_blocking(move || manager.get_connection(&cid, ts))
+                    .await
+                    .map_err(|e| SlackManagerError::Lease(LeaseError::Backend(e.to_string())))??;
+                latest
+                    .ok_or_else(|| SlackManagerError::ConnectionNotFound(connection_id.to_owned()))
+            }
+            Err(err) => Err(err),
+        }
     }
 
-    async fn launch_supervisor_if_available(
-        self: &Arc<Self>,
+    async fn try_launch_sidecar(
+        &self,
         connection_id: &str,
+        holder_machine_id: &str,
         cfg: &SlackConnectionConfig,
-    ) {
+    ) -> LaunchAttempt {
         let Some(lease) = cfg.lease.as_ref().filter(|l| l.active) else {
-            return;
+            return LaunchAttempt::Recoverable("Slack control lease is not active".to_owned());
         };
         let lease_seq = lease.lease_seq;
         let lease_expires_at_ms = lease.expires_at_ms;
@@ -628,28 +822,42 @@ impl SlackRuntime {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone();
         let Some(factory) = factory else {
-            return;
+            return LaunchAttempt::NoFactory;
         };
 
         let manager = Arc::clone(&self.manager);
         let cid = connection_id.to_owned();
-        let tokens = tokio::task::spawn_blocking(move || manager.load_tokens(&cid)).await;
-        let (app_token, bot_token) = match tokens {
-            Ok(Ok((Some(app), Some(bot)))) => (app, bot),
-            _ => return,
+        let prep = tokio::task::spawn_blocking(move || {
+            let tokens = manager.load_tokens(&cid)?;
+            let tracked = manager
+                .list_tracked_thread_keys(&cid, MAX_TRACKED_THREADS_ON_START)
+                .unwrap_or_default();
+            Ok::<_, SlackManagerError>((tokens, tracked))
+        })
+        .await;
+
+        let ((app_token, bot_token), tracked_thread_keys) = match prep {
+            Ok(Ok(((Some(app), Some(bot)), tracked))) => ((app, bot), tracked),
+            Ok(Ok(_)) => {
+                return LaunchAttempt::Permanent(
+                    "missing required Slack app_token or bot_token".to_owned(),
+                );
+            }
+            Ok(Err(err)) => {
+                return LaunchAttempt::Permanent(redact_slack_error(&err.to_string(), &[]));
+            }
+            Err(err) => return LaunchAttempt::Recoverable(err.to_string()),
         };
 
         let (events_tx, events_rx) = mpsc::unbounded_channel();
         let session = match factory.spawn(events_tx) {
             Ok(session) => session,
             Err(err) => {
-                let mgr = Arc::clone(&self.manager);
-                let cid = connection_id.to_owned();
-                let _ = tokio::task::spawn_blocking(move || {
-                    let _ = mgr.record_error(&cid, &err);
-                })
-                .await;
-                return;
+                let safe = redact_slack_error(&err, &[]);
+                if is_permanent_sidecar_error(&safe) {
+                    return LaunchAttempt::Permanent(safe);
+                }
+                return LaunchAttempt::Recoverable(safe);
             }
         };
 
@@ -663,19 +871,18 @@ impl SlackRuntime {
             initial_lease_expires_at_ms: lease_expires_at_ms,
             channel_scope: cfg.channel_scope,
             allowed_channel_ids: cfg.allowed_channel_ids.clone(),
+            tracked_thread_keys,
         };
 
         let start_res = match session.start(start_params).await {
             Ok(res) => res,
             Err(err) => {
-                let _ = session.stop("start_failed").await;
-                let mgr = Arc::clone(&self.manager);
-                let cid = connection_id.to_owned();
-                let _ = tokio::task::spawn_blocking(move || {
-                    let _ = mgr.record_error(&cid, &err);
-                })
-                .await;
-                return;
+                stop_session_bounded(&session, "start_failed").await;
+                let safe = redact_slack_error(&err, &[]);
+                if is_permanent_sidecar_error(&safe) {
+                    return LaunchAttempt::Permanent(safe);
+                }
+                return LaunchAttempt::Recoverable(safe);
             }
         };
 
@@ -687,52 +894,186 @@ impl SlackRuntime {
             let _ = tokio::task::spawn_blocking(move || mgr.update_identity(&cid, tid, buid)).await;
         }
 
+        if start_res.connected {
+            self.mark_status_async(connection_id, SlackConnectionStatus::Connected, None)
+                .await;
+        }
+
+        LaunchAttempt::Started {
+            live: InitialLiveSession {
+                holder_machine_id: holder_machine_id.to_owned(),
+                lease_seq,
+                session,
+                events_rx,
+            },
+            team_name: start_res.team_name,
+        }
+    }
+
+    async fn spawn_supervisor_locked(
+        self: &Arc<Self>,
+        connection_id: &str,
+        initial: Option<InitialLiveSession>,
+        team_name: Option<String>,
+        initial_attempt: u32,
+    ) {
+        let generation = self.next_generation.fetch_add(1, Ordering::SeqCst);
+        let (stop_tx, stop_rx) = watch::channel(false);
         let outbox_notify = Arc::new(Notify::new());
+        let initial_holder = initial.as_ref().map(|i| i.holder_machine_id.clone());
+        let initial_session_ref = initial.as_ref().map(|i| Arc::clone(&i.session));
+
         let runtime = Arc::clone(self);
         let cid = connection_id.to_owned();
-        let session_for_task = Arc::clone(&session);
         let notify_for_task = Arc::clone(&outbox_notify);
         let supervisor_task = tokio::spawn(async move {
             runtime
-                .run_connection_supervisor(
+                .run_recovery_supervisor(
                     cid,
-                    lease_seq,
-                    session_for_task,
-                    events_rx,
+                    generation,
+                    initial,
+                    initial_attempt,
+                    stop_rx,
                     notify_for_task,
                 )
                 .await;
         })
         .abort_handle();
 
-        self.active
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(
-                connection_id.to_owned(),
-                ActiveConnection {
-                    session: Some(session),
-                    supervisor_task: Some(supervisor_task),
-                    outbox_notify,
-                    team_name: start_res.team_name,
-                },
-            );
+        self.replace_active_locked(
+            connection_id,
+            ActiveConnection {
+                generation,
+                holder_machine_id: initial_holder,
+                session: initial_session_ref,
+                supervisor_task: Some(supervisor_task),
+                stop_tx,
+                outbox_notify,
+                team_name,
+            },
+        )
+        .await;
         self.notify_outbox(connection_id);
     }
 
-    async fn stop_sidecar_only(&self, connection_id: &str, reason: &str) {
+    async fn replace_active_locked(&self, connection_id: &str, next: ActiveConnection) {
+        let previous = self
+            .active
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(connection_id.to_owned(), next);
+        if let Some(prev) = previous {
+            let _ = prev.stop_tx.send(true);
+            if let Some(handle) = prev.supervisor_task {
+                handle.abort();
+            }
+            if let Some(session) = prev.session {
+                stop_session_bounded(&session, "replaced").await;
+            }
+        }
+    }
+
+    async fn stop_active_locked(&self, connection_id: &str, reason: &str) -> Option<String> {
         let removed = self
             .active
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .remove(connection_id);
         if let Some(active) = removed {
+            let _ = active.stop_tx.send(true);
             if let Some(handle) = active.supervisor_task {
                 handle.abort();
             }
             if let Some(session) = active.session {
-                let _ = session.stop(reason).await;
+                stop_session_bounded(&session, reason).await;
             }
+            return active.holder_machine_id;
+        }
+        None
+    }
+
+    async fn release_held_lease_best_effort(
+        &self,
+        connection_id: &str,
+        holder_machine_id: &str,
+        cfg: &SlackConnectionConfig,
+    ) {
+        if let Some(lease) = cfg.lease.as_ref().filter(|l| l.active) {
+            let mgr = Arc::clone(&self.manager);
+            let cid = connection_id.to_owned();
+            let mid = holder_machine_id.to_owned();
+            let seq = lease.lease_seq;
+            let ts = now_ms();
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = mgr.leases().release(&cid, &mid, seq, ts);
+            })
+            .await;
+        }
+    }
+
+    async fn release_lease_seq_best_effort(
+        &self,
+        connection_id: &str,
+        holder_machine_id: &str,
+        lease_seq: u64,
+    ) {
+        let mgr = Arc::clone(&self.manager);
+        let cid = connection_id.to_owned();
+        let mid = holder_machine_id.to_owned();
+        let ts = now_ms();
+        let _ = tokio::task::spawn_blocking(move || {
+            let _ = mgr.leases().release(&cid, &mid, lease_seq, ts);
+        })
+        .await;
+    }
+
+    async fn mark_status_async(
+        &self,
+        connection_id: &str,
+        status: SlackConnectionStatus,
+        raw_error: Option<String>,
+    ) {
+        let mgr = Arc::clone(&self.manager);
+        let cid = connection_id.to_owned();
+        let _ = tokio::task::spawn_blocking(move || {
+            let _ = mgr.mark_status(&cid, status, raw_error.as_deref());
+        })
+        .await;
+    }
+
+    fn set_active_session_if_current(
+        &self,
+        connection_id: &str,
+        generation: u64,
+        holder_machine_id: Option<String>,
+        session: Option<Arc<dyn SlackSidecarSession>>,
+        team_name: Option<String>,
+    ) {
+        let mut guard = self
+            .active
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(entry) = guard.get_mut(connection_id)
+            && entry.generation == generation
+        {
+            entry.holder_machine_id = holder_machine_id;
+            entry.session = session;
+            if team_name.is_some() {
+                entry.team_name = team_name;
+            }
+        }
+    }
+
+    fn remove_active_if_current(&self, connection_id: &str, generation: u64) {
+        let mut guard = self
+            .active
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard
+            .get(connection_id)
+            .is_some_and(|entry| entry.generation == generation)
+        {
+            guard.remove(connection_id);
         }
     }
 
@@ -748,84 +1089,347 @@ impl SlackRuntime {
         }
     }
 
-    async fn run_connection_supervisor(
+    fn compute_backoff(&self, attempt: u32) -> Duration {
+        let opts = self.runtime_options();
+        let base_ms = opts.backoff_base.as_millis().max(1) as u64;
+        let max_ms = opts.backoff_max.as_millis().max(base_ms as u128) as u64;
+        let shift = attempt.saturating_sub(1).min(10);
+        let delay_ms = base_ms.saturating_mul(1u64 << shift).min(max_ms);
+        Duration::from_millis(delay_ms)
+    }
+
+    async fn wait_recovery_backoff(
+        &self,
+        delay: Duration,
+        watch_leadership: bool,
+        stop_rx: &mut watch::Receiver<bool>,
+    ) -> bool {
+        if *stop_rx.borrow() {
+            return false;
+        }
+        if watch_leadership && self.lease_backend.is_raft_active() {
+            tokio::select! {
+                _ = stop_rx.changed() => !*stop_rx.borrow(),
+                _ = self.lease_backend.wait_leadership_change(delay) => !*stop_rx.borrow(),
+            }
+        } else {
+            tokio::select! {
+                _ = stop_rx.changed() => !*stop_rx.borrow(),
+                _ = tokio::time::sleep(delay) => !*stop_rx.borrow(),
+            }
+        }
+    }
+
+    async fn run_recovery_supervisor(
         self: Arc<Self>,
         connection_id: String,
-        mut lease_seq: u64,
-        session: Arc<dyn SlackSidecarSession>,
-        mut events_rx: mpsc::UnboundedReceiver<SlackSidecarEvent>,
+        generation: u64,
+        mut pending_initial: Option<InitialLiveSession>,
+        mut attempt: u32,
+        mut stop_rx: watch::Receiver<bool>,
         outbox_notify: Arc<Notify>,
     ) {
-        let renew_every =
-            Duration::from_millis((self.manager.leases().default_ttl_ms() / 3).max(1_000));
-        let mut renew_tick = tokio::time::interval(renew_every);
-        renew_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        renew_tick.tick().await; // consume immediate first tick
-
-        let mut outbox_tick = tokio::time::interval(OUTBOX_RETRY_POLL_INTERVAL);
-        outbox_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        outbox_tick.tick().await;
+        let mut watch_leadership = false;
 
         loop {
-            tokio::select! {
-                maybe_event = events_rx.recv() => {
-                    let Some(event) = maybe_event else {
+            if *stop_rx.borrow() {
+                break;
+            }
+
+            let live = if let Some(initial) = pending_initial.take() {
+                attempt = 0;
+                watch_leadership = false;
+                initial
+            } else {
+                if attempt > 0 {
+                    let delay = self.compute_backoff(attempt);
+                    if !self
+                        .wait_recovery_backoff(delay, watch_leadership, &mut stop_rx)
+                        .await
+                    {
                         break;
+                    }
+                }
+                if *stop_rx.borrow() {
+                    break;
+                }
+
+                // Check connection is still configured & enabled before acquiring a lease.
+                let mgr = Arc::clone(&self.manager);
+                let cid = connection_id.clone();
+                let acquired_holder = self.machine_id();
+                let mid = acquired_holder.clone();
+                let ts = now_ms();
+                let acquire = tokio::task::spawn_blocking(move || {
+                    let Some(existing) = mgr.get_connection(&cid, ts)? else {
+                        return Err(SlackManagerError::ConnectionNotFound(cid));
                     };
-                    if !self.handle_sidecar_event(&connection_id, lease_seq, &session, event).await {
+                    if !existing.enabled {
+                        return Err(SlackManagerError::ConnectionDisabled(cid));
+                    }
+                    mgr.start_connection(&cid, &mid, ts)
+                })
+                .await;
+
+                let cfg = match acquire {
+                    Ok(Ok(cfg)) => {
+                        watch_leadership = false;
+                        cfg
+                    }
+                    Ok(Err(SlackManagerError::Lease(
+                        err @ (LeaseError::NotLeader { .. }
+                        | LeaseError::HeldByOther { .. }
+                        | LeaseError::Backend(_)),
+                    ))) => {
+                        watch_leadership = matches!(err, LeaseError::NotLeader { .. });
+                        let reason = redact_slack_error(&err.to_string(), &[]);
+                        self.mark_status_async(
+                            &connection_id,
+                            SlackConnectionStatus::Reconnecting,
+                            Some(reason),
+                        )
+                        .await;
+                        attempt = attempt.saturating_add(1);
+                        continue;
+                    }
+                    Ok(Err(
+                        SlackManagerError::ConnectionDisabled(_)
+                        | SlackManagerError::ConnectionNotFound(_)
+                        | SlackManagerError::MissingCredentials { .. }
+                        | SlackManagerError::InvalidToken(_)
+                        | SlackManagerError::WorkspaceMismatch { .. },
+                    )) => {
+                        break;
+                    }
+                    Ok(Err(err)) => {
+                        let reason = redact_slack_error(&err.to_string(), &[]);
+                        self.mark_status_async(
+                            &connection_id,
+                            SlackConnectionStatus::Reconnecting,
+                            Some(reason),
+                        )
+                        .await;
+                        attempt = attempt.saturating_add(1);
+                        continue;
+                    }
+                    Err(_) => {
+                        attempt = attempt.saturating_add(1);
+                        continue;
+                    }
+                };
+
+                match self
+                    .try_launch_sidecar(&connection_id, &acquired_holder, &cfg)
+                    .await
+                {
+                    LaunchAttempt::Started { live, team_name } => {
+                        attempt = 0;
+                        self.set_active_session_if_current(
+                            &connection_id,
+                            generation,
+                            Some(live.holder_machine_id.clone()),
+                            Some(Arc::clone(&live.session)),
+                            team_name,
+                        );
+                        live
+                    }
+                    LaunchAttempt::NoFactory => {
+                        // Stay honestly `Connecting` with no busy loop.
+                        break;
+                    }
+                    LaunchAttempt::Recoverable(reason) => {
+                        self.release_held_lease_best_effort(&connection_id, &acquired_holder, &cfg)
+                            .await;
+                        self.mark_status_async(
+                            &connection_id,
+                            SlackConnectionStatus::Reconnecting,
+                            Some(reason),
+                        )
+                        .await;
+                        attempt = attempt.saturating_add(1);
+                        continue;
+                    }
+                    LaunchAttempt::Permanent(reason) => {
+                        self.release_held_lease_best_effort(&connection_id, &acquired_holder, &cfg)
+                            .await;
+                        let mgr = Arc::clone(&self.manager);
+                        let cid = connection_id.clone();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            let _ = mgr.record_error(&cid, &reason);
+                        })
+                        .await;
                         break;
                     }
                 }
-                _ = renew_tick.tick() => {
-                    let mgr = Arc::clone(&self.manager);
-                    let cid = connection_id.clone();
-                    let mid = self.machine_id.clone();
-                    let ts = now_ms();
-                    let renewed = tokio::task::spawn_blocking(move || {
-                        mgr.renew_lease(&cid, &mid, lease_seq, ts)
-                    }).await;
-                    match renewed {
-                        Ok(Ok(SlackLeaseRenewOutcome::Renewed(state))) => {
-                            lease_seq = state.lease_seq;
-                            let _ = session
-                                .renew_lease(&connection_id, state.lease_seq, state.expires_at_ms)
-                                .await;
+            };
+
+            let InitialLiveSession {
+                holder_machine_id,
+                mut lease_seq,
+                session,
+                mut events_rx,
+            } = live;
+
+            // Flush any replies that were enqueued while the lease/sidecar was recovering.
+            if let Some(reason) = self
+                .flush_connection_outbox(&connection_id, &holder_machine_id, lease_seq, &session)
+                .await
+            {
+                self.set_active_session_if_current(&connection_id, generation, None, None, None);
+                stop_session_bounded(&session, "lease_lost").await;
+                self.release_lease_seq_best_effort(&connection_id, &holder_machine_id, lease_seq)
+                    .await;
+                self.mark_status_async(
+                    &connection_id,
+                    SlackConnectionStatus::Reconnecting,
+                    Some(reason),
+                )
+                .await;
+                attempt = attempt.saturating_add(1);
+                continue;
+            }
+
+            let renew_every =
+                Duration::from_millis((self.manager.leases().default_ttl_ms() / 3).max(50));
+            let mut renew_tick = tokio::time::interval(renew_every);
+            renew_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            renew_tick.tick().await;
+
+            let poll_every = self
+                .runtime_options()
+                .outbox_poll_interval
+                .max(Duration::from_millis(10));
+            let mut outbox_tick = tokio::time::interval(poll_every);
+            outbox_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            outbox_tick.tick().await;
+
+            let exit_action = loop {
+                tokio::select! {
+                    _ = stop_rx.changed() => {
+                        if *stop_rx.borrow() {
+                            break SidecarLoopAction::StopPermanent;
                         }
-                        Ok(Ok(SlackLeaseRenewOutcome::Lost { .. })) | Ok(Err(_)) | Err(_) => {
-                            let _ = session.stop("lease_lost").await;
-                            break;
+                    }
+                    maybe_event = events_rx.recv() => {
+                        let Some(event) = maybe_event else {
+                            break SidecarLoopAction::Recover(
+                                "Slack sidecar exited unexpectedly".to_owned(),
+                            );
+                        };
+                        match self
+                            .handle_sidecar_event(
+                                &connection_id,
+                                &holder_machine_id,
+                                lease_seq,
+                                &session,
+                                event,
+                            )
+                            .await
+                        {
+                            SidecarLoopAction::Continue => {}
+                            other => break other,
+                        }
+                    }
+                    _ = renew_tick.tick() => {
+                        let mgr = Arc::clone(&self.manager);
+                        let cid = connection_id.clone();
+                        let mid = holder_machine_id.clone();
+                        let ts = now_ms();
+                        let renewed = tokio::task::spawn_blocking(move || {
+                            mgr.renew_lease(&cid, &mid, lease_seq, ts)
+                        }).await;
+                        match renewed {
+                            Ok(Ok(SlackLeaseRenewOutcome::Renewed(state))) => {
+                                lease_seq = state.lease_seq;
+                                let _ = session
+                                    .renew_lease(&connection_id, state.lease_seq, state.expires_at_ms)
+                                    .await;
+                            }
+                            Ok(Ok(SlackLeaseRenewOutcome::Lost { reason, .. })) => {
+                                break SidecarLoopAction::Recover(reason);
+                            }
+                            Ok(Err(err)) => {
+                                break SidecarLoopAction::Recover(
+                                    redact_slack_error(&err.to_string(), &[]),
+                                );
+                            }
+                            Err(err) => {
+                                break SidecarLoopAction::Recover(err.to_string());
+                            }
+                        }
+                    }
+                    _ = outbox_notify.notified() => {
+                        if let Some(reason) = self.flush_connection_outbox(&connection_id, &holder_machine_id, lease_seq, &session).await {
+                            break SidecarLoopAction::Recover(reason);
+                        }
+                    }
+                    _ = outbox_tick.tick() => {
+                        if let Some(reason) = self.flush_connection_outbox(&connection_id, &holder_machine_id, lease_seq, &session).await {
+                            break SidecarLoopAction::Recover(reason);
                         }
                     }
                 }
-                _ = outbox_notify.notified() => {
-                    self.flush_connection_outbox(&connection_id, lease_seq, &session).await;
+            };
+
+            self.set_active_session_if_current(&connection_id, generation, None, None, None);
+
+            match exit_action {
+                SidecarLoopAction::Continue => {}
+                SidecarLoopAction::Recover(reason) => {
+                    stop_session_bounded(&session, "recovering").await;
+                    self.release_lease_seq_best_effort(
+                        &connection_id,
+                        &holder_machine_id,
+                        lease_seq,
+                    )
+                    .await;
+                    self.mark_status_async(
+                        &connection_id,
+                        SlackConnectionStatus::Reconnecting,
+                        Some(reason),
+                    )
+                    .await;
+                    attempt = attempt.saturating_add(1);
                 }
-                _ = outbox_tick.tick() => {
-                    self.flush_connection_outbox(&connection_id, lease_seq, &session).await;
+                SidecarLoopAction::StopPermanent => {
+                    stop_session_bounded(&session, "stopped").await;
+                    self.release_lease_seq_best_effort(
+                        &connection_id,
+                        &holder_machine_id,
+                        lease_seq,
+                    )
+                    .await;
+                    break;
                 }
             }
         }
+
+        self.remove_active_if_current(&connection_id, generation);
     }
 
     async fn handle_sidecar_event(
         &self,
         connection_id: &str,
+        holder_machine_id: &str,
         lease_seq: u64,
         session: &Arc<dyn SlackSidecarSession>,
         event: SlackSidecarEvent,
-    ) -> bool {
+    ) -> SidecarLoopAction {
         match event {
             SlackSidecarEvent::Inbound(inbound) => {
-                self.process_inbound_message(inbound).await;
-                true
+                self.process_inbound_message(holder_machine_id, inbound, session)
+                    .await;
+                SidecarLoopAction::Continue
             }
             SlackSidecarEvent::Interactive(interactive) => {
-                self.process_interactive(interactive).await;
-                true
+                self.process_interactive(holder_machine_id, interactive, session)
+                    .await;
+                SidecarLoopAction::Continue
             }
             SlackSidecarEvent::SlashCommand(slash) => {
-                self.process_slash_command(slash).await;
-                true
+                self.process_slash_command(holder_machine_id, slash, session)
+                    .await;
+                SidecarLoopAction::Continue
             }
             SlackSidecarEvent::Status { state, last_error } => {
                 let mapped = match state.as_str() {
@@ -833,27 +1437,21 @@ impl SlackRuntime {
                     "connecting" => SlackConnectionStatus::Connecting,
                     "reconnecting" => SlackConnectionStatus::Reconnecting,
                     "error" => SlackConnectionStatus::Error,
-                    "stopped" | "lease_lost" => SlackConnectionStatus::Disabled,
-                    _ => return true,
+                    "stopped" | "lease_lost" => SlackConnectionStatus::Reconnecting,
+                    _ => return SidecarLoopAction::Continue,
                 };
-                let mgr = Arc::clone(&self.manager);
-                let cid = connection_id.to_owned();
-                let _ = tokio::task::spawn_blocking(move || {
-                    let _ = mgr.mark_status(&cid, mapped, last_error.as_deref());
-                })
-                .await;
-                true
+                self.mark_status_async(connection_id, mapped, last_error)
+                    .await;
+                SidecarLoopAction::Continue
             }
             SlackSidecarEvent::LeaseLost { reason, .. } => {
-                let mgr = Arc::clone(&self.manager);
-                let cid = connection_id.to_owned();
-                let _ = tokio::task::spawn_blocking(move || {
-                    let _ =
-                        mgr.mark_status(&cid, SlackConnectionStatus::Reconnecting, Some(&reason));
-                })
+                self.mark_status_async(
+                    connection_id,
+                    SlackConnectionStatus::Reconnecting,
+                    Some(reason.clone()),
+                )
                 .await;
-                let _ = session.stop("lease_lost").await;
-                false
+                SidecarLoopAction::Recover(reason)
             }
             SlackSidecarEvent::Revoked { kind } => {
                 let mgr = Arc::clone(&self.manager);
@@ -862,8 +1460,7 @@ impl SlackRuntime {
                     let _ = mgr.record_error(&cid, &format!("Slack token revoked ({kind})"));
                 })
                 .await;
-                let _ = session.stop("revoked").await;
-                false
+                SidecarLoopAction::StopPermanent
             }
             SlackSidecarEvent::Error {
                 message, retryable, ..
@@ -877,15 +1474,20 @@ impl SlackRuntime {
                     .await;
                 }
                 let _ = lease_seq;
-                true
+                SidecarLoopAction::Continue
             }
         }
     }
 
-    async fn process_inbound_message(&self, inbound: SlackSidecarInbound) {
+    async fn process_inbound_message(
+        &self,
+        holder_machine_id: &str,
+        inbound: SlackSidecarInbound,
+        session: &Arc<dyn SlackSidecarSession>,
+    ) {
         let event = SlackInboundEvent {
             connection_id: inbound.connection_id,
-            holder_machine_id: self.machine_id.clone(),
+            holder_machine_id: holder_machine_id.to_owned(),
             lease_seq: inbound.lease_seq,
             event_id: inbound.event_id,
             client_msg_id: inbound.client_msg_id,
@@ -897,14 +1499,23 @@ impl SlackRuntime {
             message_ts: inbound.message_ts,
             reply_broadcast: inbound.reply_broadcast,
             text: inbound.text,
-            requested_runtime_mode: None,
-            from_me: false,
-            is_bot_message: false,
+            // Request up to FullAccess so SlackAuthGuard::authorize returns the user's exact
+            // authorized ceiling (`linked_ceiling` or `unlinked_runtime_mode_ceiling`, both
+            // defaulting fail-closed to `ApprovalRequired`), which `core/actor.rs` then clamps
+            // against the thread's own `card.engine.runtime_mode`.
+            requested_runtime_mode: Some(RuntimeMode::FullAccess),
+            from_me: inbound.from_me,
+            is_bot_message: inbound.is_bot_message,
         };
-        self.ingest_and_dispatch(event).await;
+        self.ingest_and_dispatch(event, Some(session)).await;
     }
 
-    async fn process_interactive(&self, interactive: SlackSidecarInteractive) {
+    async fn process_interactive(
+        &self,
+        holder_machine_id: &str,
+        interactive: SlackSidecarInteractive,
+        session: &Arc<dyn SlackSidecarSession>,
+    ) {
         let Some(channel_id) = interactive.channel_id else {
             return;
         };
@@ -922,7 +1533,7 @@ impl SlackRuntime {
             .unwrap_or_else(|| interactive.envelope_id.clone());
         let event = SlackInboundEvent {
             connection_id: interactive.connection_id,
-            holder_machine_id: self.machine_id.clone(),
+            holder_machine_id: holder_machine_id.to_owned(),
             lease_seq: interactive.lease_seq,
             event_id: Some(interactive.envelope_id),
             client_msg_id: None,
@@ -934,14 +1545,19 @@ impl SlackRuntime {
             message_ts,
             reply_broadcast: false,
             text,
-            requested_runtime_mode: None,
+            requested_runtime_mode: Some(RuntimeMode::FullAccess),
             from_me: false,
             is_bot_message: false,
         };
-        self.ingest_and_dispatch(event).await;
+        self.ingest_and_dispatch(event, Some(session)).await;
     }
 
-    async fn process_slash_command(&self, slash: SlackSidecarSlashCommand) {
+    async fn process_slash_command(
+        &self,
+        holder_machine_id: &str,
+        slash: SlackSidecarSlashCommand,
+        session: &Arc<dyn SlackSidecarSession>,
+    ) {
         let text = if slash.text.trim().is_empty() {
             slash.command
         } else {
@@ -949,7 +1565,7 @@ impl SlackRuntime {
         };
         let event = SlackInboundEvent {
             connection_id: slash.connection_id,
-            holder_machine_id: self.machine_id.clone(),
+            holder_machine_id: holder_machine_id.to_owned(),
             lease_seq: slash.lease_seq,
             event_id: Some(slash.envelope_id.clone()),
             client_msg_id: None,
@@ -961,16 +1577,28 @@ impl SlackRuntime {
             message_ts: slash.envelope_id,
             reply_broadcast: false,
             text,
-            requested_runtime_mode: None,
+            requested_runtime_mode: Some(RuntimeMode::FullAccess),
             from_me: false,
             is_bot_message: false,
         };
-        self.ingest_and_dispatch(event).await;
+        self.ingest_and_dispatch(event, Some(session)).await;
     }
 
-    async fn ingest_and_dispatch(&self, event: SlackInboundEvent) {
+    async fn ingest_and_dispatch(
+        &self,
+        event: SlackInboundEvent,
+        session: Option<&Arc<dyn SlackSidecarSession>>,
+    ) {
         let connection_id = event.connection_id.clone();
-        let lease_seq = event.lease_seq;
+        let saved_channel_id = event.channel_id.clone();
+        let saved_team_id = event.team_id.clone();
+        let saved_message_ts = event.message_ts.clone();
+        let saved_reply_thread_ts = event
+            .thread_ts
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| (!event.is_direct_message).then(|| event.message_ts.clone()));
+
         let manager = Arc::clone(&self.manager);
         let ts = now_ms();
         let outcome = tokio::task::spawn_blocking(move || manager.ingest_event(event, ts)).await;
@@ -980,7 +1608,7 @@ impl SlackRuntime {
 
         match outcome {
             SlackIngestOutcome::Accepted(accepted) => {
-                self.dispatch_accepted_to_host(*accepted).await;
+                self.dispatch_accepted_to_host(*accepted, session).await;
             }
             SlackIngestOutcome::AccountLinked {
                 goat_account_id,
@@ -988,14 +1616,11 @@ impl SlackRuntime {
                 ..
             } => {
                 let mgr = Arc::clone(&self.manager);
-                let mid = self.machine_id.clone();
                 let cid = connection_id.clone();
-                let idem = format!("link-ok:{cid}:{goat_account_id}:{ts}");
+                let idem = format!("link-ok:{cid}:{goat_account_id}:{saved_message_ts}");
                 let _ = tokio::task::spawn_blocking(move || {
-                    let _ = mgr.enqueue_reply(
+                    let _ = mgr.enqueue_reply_pending(
                         &cid,
-                        &mid,
-                        lease_seq,
                         idem,
                         reply_address,
                         "Your Slack account is now linked to GOAT.",
@@ -1007,17 +1632,38 @@ impl SlackRuntime {
             }
             SlackIngestOutcome::LinkCodeRejected { reply_address } => {
                 let mgr = Arc::clone(&self.manager);
-                let mid = self.machine_id.clone();
                 let cid = connection_id.clone();
-                let idem = format!("link-err:{cid}:{ts}");
+                let idem = format!("link-err:{cid}:{saved_channel_id}:{saved_message_ts}");
                 let _ = tokio::task::spawn_blocking(move || {
-                    let _ = mgr.enqueue_reply(
+                    let _ = mgr.enqueue_reply_pending(
                         &cid,
-                        &mid,
-                        lease_seq,
                         idem,
                         reply_address,
-                        "Invalid or expired link code. Generate a new code in GOAT Settings → Slack.",
+                        "Invalid or expired link code. Generate a new code in GOAT Settings → Channels → Slack.",
+                        ts,
+                    );
+                })
+                .await;
+                self.notify_outbox(&connection_id);
+            }
+            SlackIngestOutcome::Denied {
+                reason: SlackAuthDenyReason::AccountNotLinked,
+            } => {
+                let mgr = Arc::clone(&self.manager);
+                let cid = connection_id.clone();
+                let reply_address = ReplyAddress {
+                    channel_id: saved_channel_id.clone(),
+                    thread_ts: saved_reply_thread_ts,
+                    team_id: Some(saved_team_id),
+                    reply_broadcast: false,
+                };
+                let idem = format!("slack-unlinked:{cid}:{saved_channel_id}:{saved_message_ts}");
+                let _ = tokio::task::spawn_blocking(move || {
+                    let _ = mgr.enqueue_reply_pending(
+                        &cid,
+                        idem,
+                        reply_address,
+                        "Your Slack account is not linked to GOAT yet. Generate a link code in GOAT Settings → Channels → Slack and DM me `link <CODE>`.",
                         ts,
                     );
                 })
@@ -1031,7 +1677,11 @@ impl SlackRuntime {
         }
     }
 
-    async fn dispatch_accepted_to_host(&self, accepted: AcceptedSlackInput) {
+    async fn dispatch_accepted_to_host(
+        &self,
+        accepted: AcceptedSlackInput,
+        session: Option<&Arc<dyn SlackSidecarSession>>,
+    ) {
         let host = {
             let guard = self
                 .host_inner
@@ -1043,29 +1693,69 @@ impl SlackRuntime {
             return;
         };
 
-        let conv_key = match &accepted.input_source {
-            InputSource::Slack {
-                connection_id,
-                channel_id,
-                thread_ts,
-                message_ts,
-                ..
-            } => {
-                let root = thread_ts.as_deref().unwrap_or(message_ts.as_str());
-                format!("{connection_id}:{channel_id}:{root}")
-            }
-            _ => return,
-        };
+        let (connection_id, channel_id, root_ts, message_ts, reply_address) =
+            match &accepted.input_source {
+                InputSource::Slack {
+                    connection_id,
+                    channel_id,
+                    thread_ts,
+                    message_ts,
+                    reply_address,
+                    ..
+                } => {
+                    let root = thread_ts
+                        .as_deref()
+                        .unwrap_or(message_ts.as_str())
+                        .to_owned();
+                    (
+                        connection_id.clone(),
+                        channel_id.clone(),
+                        root,
+                        message_ts.clone(),
+                        reply_address.clone(),
+                    )
+                }
+                _ => return,
+            };
 
-        let thread_id = self.resolve_or_create_thread(
-            &host,
-            &conv_key,
-            accepted.bound_bot_id.as_ref(),
-            &accepted.effective_runtime_mode,
-        );
+        let conv_key = format!("{connection_id}:{channel_id}:{root_ts}");
+        let thread_id = self
+            .resolve_or_create_thread(
+                &host,
+                &connection_id,
+                &channel_id,
+                &root_ts,
+                &conv_key,
+                accepted.bound_bot_id.as_ref(),
+                &accepted.effective_runtime_mode,
+            )
+            .await;
+
         let Some(thread_id) = thread_id else {
+            let mgr = Arc::clone(&self.manager);
+            let cid = connection_id.clone();
+            let idem = format!("slack-create-err:{connection_id}:{channel_id}:{message_ts}");
+            let ts = now_ms();
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = mgr.enqueue_reply_pending(
+                    &cid,
+                    idem,
+                    reply_address,
+                    "Could not start a GOAT thread for this message. Please check your provider settings.",
+                    ts,
+                );
+            })
+            .await;
+            self.notify_outbox(&connection_id);
             return;
         };
+
+        // Ensure follow-up replies inside this Slack thread route without requiring `@mention`.
+        if !channel_id.starts_with('D')
+            && let Some(active_session) = session
+        {
+            let _ = active_session.track_thread(&channel_id, &root_ts).await;
+        }
 
         let client_request_id = format!("slack-in-{}", uuid::Uuid::new_v4());
         let input = NewInput {
@@ -1084,14 +1774,25 @@ impl SlackRuntime {
             target_boundary: None,
         };
         let (tx, rx) = tokio::sync::oneshot::channel();
-        if host.send(&thread_id, Msg::Input(input, tx)) {
+        if host.send(
+            &thread_id,
+            Msg::InputWithCeiling {
+                input,
+                runtime_mode_ceiling: accepted.effective_runtime_mode,
+                reply: tx,
+            },
+        ) {
             let _ = rx.await;
         }
     }
 
-    fn resolve_or_create_thread(
+    #[allow(clippy::too_many_arguments)]
+    async fn resolve_or_create_thread(
         &self,
         host: &Host,
+        connection_id: &str,
+        channel_id: &str,
+        root_ts: &str,
         conv_key: &str,
         bound_bot_id: Option<&BotId>,
         effective_runtime_mode: &RuntimeMode,
@@ -1107,6 +1808,24 @@ impl SlackRuntime {
             return Some(existing);
         }
 
+        // Check persisted SQLite conversation-to-thread map across restarts.
+        let mgr = Arc::clone(&self.manager);
+        let cid = connection_id.to_owned();
+        let ch = channel_id.to_owned();
+        let rts = root_ts.to_owned();
+        if let Ok(Ok(Some(persisted_id))) =
+            tokio::task::spawn_blocking(move || mgr.get_conversation_thread(&cid, &ch, &rts)).await
+        {
+            let tid = ThreadId::from(persisted_id);
+            if host.inner.store.card(&tid).is_some() {
+                self.conversation_threads
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .insert(conv_key.to_owned(), tid.clone());
+                return Some(tid);
+            }
+        }
+
         if let Some(bot_id) = bound_bot_id {
             let bot_thread = host
                 .inner
@@ -1116,19 +1835,19 @@ impl SlackRuntime {
                 .find(|c| c.bot_id.as_ref() == Some(bot_id))
                 .map(|c| c.id);
             if let Some(tid) = bot_thread {
-                self.conversation_threads
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .insert(conv_key.to_owned(), tid.clone());
+                self.persist_conversation_mapping(
+                    connection_id,
+                    channel_id,
+                    root_ts,
+                    conv_key,
+                    &tid,
+                )
+                .await;
                 return Some(tid);
             }
         }
 
-        let selection = ModelSelection {
-            instance_id: ProviderInstanceId("codex".to_owned()),
-            model: DEFAULT_CODEX_MODEL.to_owned(),
-            options: None,
-        };
+        let selection = select_default_model(host);
         let card = create_thread(
             host,
             None,
@@ -1150,59 +1869,79 @@ impl SlackRuntime {
         )
         .ok()?;
 
-        self.conversation_threads
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(conv_key.to_owned(), card.id.clone());
+        self.persist_conversation_mapping(connection_id, channel_id, root_ts, conv_key, &card.id)
+            .await;
         Some(card.id)
     }
 
+    async fn persist_conversation_mapping(
+        &self,
+        connection_id: &str,
+        channel_id: &str,
+        root_ts: &str,
+        conv_key: &str,
+        thread_id: &ThreadId,
+    ) {
+        self.conversation_threads
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(conv_key.to_owned(), thread_id.clone());
+
+        let mgr = Arc::clone(&self.manager);
+        let cid = connection_id.to_owned();
+        let ch = channel_id.to_owned();
+        let rts = root_ts.to_owned();
+        let tid = thread_id.as_str().to_owned();
+        let ts = now_ms();
+        let _ = tokio::task::spawn_blocking(move || {
+            let _ = mgr.set_conversation_thread(&cid, &ch, &rts, &tid, ts);
+        })
+        .await;
+    }
+
+    /// Claims and delivers due outbox rows **one at a time** so a fence break or supervisor abort
+    /// never leaves unclaimed/unsent rows stuck in `in_flight` to become `dead_letter`.
+    ///
+    /// Returns `Some(reason)` if lease fencing failed so the supervisor can immediately enter
+    /// recovery without waiting for the next renewal tick.
     async fn flush_connection_outbox(
         &self,
         connection_id: &str,
+        holder_machine_id: &str,
         lease_seq: u64,
         session: &Arc<dyn SlackSidecarSession>,
-    ) {
-        let mgr = Arc::clone(&self.manager);
-        let cid = connection_id.to_owned();
-        let mid = self.machine_id.clone();
-        let claim_ts = now_ms();
-        let claimed = tokio::task::spawn_blocking(move || {
-            mgr.leases().verify_fence(&cid, &mid, lease_seq, claim_ts)?;
-            Ok::<_, SlackManagerError>(mgr.outbox().claim_due(
-                &cid,
-                lease_seq,
-                claim_ts,
-                OUTBOX_FLUSH_BATCH_LIMIT,
-            )?)
-        })
-        .await;
-
-        let Ok(Ok(entries)) = claimed else {
-            return;
-        };
-
-        for entry in entries {
+    ) -> Option<String> {
+        for _ in 0..OUTBOX_FLUSH_BATCH_LIMIT {
             let mgr = Arc::clone(&self.manager);
             let cid = connection_id.to_owned();
-            let mid = self.machine_id.clone();
-            let check_ts = now_ms();
-            let fence_ok = tokio::task::spawn_blocking(move || {
-                mgr.leases().verify_fence(&cid, &mid, lease_seq, check_ts)
+            let mid = holder_machine_id.to_owned();
+            let claim_ts = now_ms();
+            let claimed = tokio::task::spawn_blocking(move || {
+                mgr.leases().verify_fence(&cid, &mid, lease_seq, claim_ts)?;
+                Ok::<_, SlackManagerError>(mgr.outbox().claim_due(&cid, lease_seq, claim_ts, 1)?)
             })
             .await;
-            if !matches!(fence_ok, Ok(Ok(()))) {
-                break;
-            }
+
+            let entry = match claimed {
+                Ok(Ok(mut entries)) if !entries.is_empty() => entries.remove(0),
+                Ok(Ok(_)) => break,
+                Ok(Err(SlackManagerError::Lease(err))) => {
+                    return Some(redact_slack_error(&err.to_string(), &[]));
+                }
+                _ => break,
+            };
 
             let delivery = match session
                 .send(lease_seq, &entry.reply_address, &entry.text)
                 .await
             {
                 Ok(res) => res,
-                Err(err) => SlackDeliveryResult::RetryableError {
+                // Transport/RPC timeout or helper exit after dispatch: Slack may already have
+                // accepted the POST. Never auto-retry to prevent duplicate Slack posts (R1-P1-2).
+                Err(err) => SlackDeliveryResult::Ambiguous {
+                    code: "ambiguous_transport".to_owned(),
                     message: err,
-                    retry_after_ms: None,
+                    delivered_timestamps: Vec::new(),
                 },
             };
 
@@ -1273,5 +2012,59 @@ impl SlackRuntime {
             })
             .await;
         }
+        None
     }
+}
+
+fn select_default_model(host: &Host) -> ModelSelection {
+    let list_rx = host.inner.providers.subscribe();
+    if let Some(entries) = list_rx.borrow().as_ref() {
+        let pick = entries
+            .iter()
+            .find(|e| {
+                e.enabled
+                    && e.probe.status == ServerProviderState::Ready
+                    && !e.probe.models.is_empty()
+            })
+            .or_else(|| {
+                entries
+                    .iter()
+                    .find(|e| e.enabled && !e.probe.models.is_empty())
+            });
+        if let Some(entry) = pick
+            && let Some(model) = entry.probe.models.first()
+        {
+            return ModelSelection {
+                instance_id: entry.instance_id.clone(),
+                model: model.slug.clone(),
+                options: None,
+            };
+        }
+    }
+    ModelSelection {
+        instance_id: ProviderInstanceId("codex".to_owned()),
+        model: DEFAULT_CODEX_MODEL.to_owned(),
+        options: None,
+    }
+}
+
+fn is_permanent_sidecar_error(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    [
+        "invalid_auth",
+        "token_revoked",
+        "account_inactive",
+        "not_allowed_token_type",
+        "missing_scope",
+        "team_mismatch",
+        "bot_user_mismatch",
+        "auth_failed",
+        "link_disabled",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+async fn stop_session_bounded(session: &Arc<dyn SlackSidecarSession>, reason: &str) {
+    let _ = tokio::time::timeout(SIDECAR_STOP_TIMEOUT, session.stop(reason)).await;
 }

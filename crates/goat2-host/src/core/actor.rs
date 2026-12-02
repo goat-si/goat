@@ -303,6 +303,14 @@ pub enum Msg {
         id: String,
     },
     Input(NewInput, Reply<InputAck>),
+    /// Input carrying an explicit per-input runtime-mode ceiling (e.g., Slack per-user
+    /// authorization ceiling) enforced on every turn regardless of the thread or bot's
+    /// configured runtime mode.
+    InputWithCeiling {
+        input: NewInput,
+        runtime_mode_ceiling: goat2_contracts::RuntimeMode,
+        reply: Reply<InputAck>,
+    },
     /// A host-internal wake (a lost child result found at restart): queued like a child's
     /// report, also while the session's terminal UI holds the thread, so it is never lost.
     Wake(NewInput, Reply<InputAck>),
@@ -416,6 +424,7 @@ impl std::fmt::Debug for Msg {
             Msg::AcquireForkHead { .. } => "acquire_fork_head",
             Msg::ReleaseForkHead { .. } => "release_fork_head",
             Msg::Input(..) => "input",
+            Msg::InputWithCeiling { .. } => "input_with_ceiling",
             Msg::Wake(..) => "wake",
             Msg::OpenTui(..) => "open_tui",
             Msg::TuiReleased => "tui_released",
@@ -587,6 +596,10 @@ struct ActiveRun {
     /// Slack reply destination when this run was triggered (or steered) by `InputSource::Slack`.
     /// Boxed so `Phase::Running` stays compact for non-Slack threads.
     slack_reply_target: Option<Box<SlackReplyContext>>,
+    /// Effective runtime mode privilege rank passed in `TurnSettings` for this active turn
+    /// (1 byte to keep `Phase::Running` compact; used to prevent lower-privilege inputs from
+    /// steering into a higher-privilege running turn).
+    effective_runtime_mode_rank: u8,
 }
 
 struct SlackReplyContext {
@@ -733,6 +746,9 @@ struct Actor {
     /// A bot provider switch requested while the bot thread was busy: running work keeps its
     /// current model, and the switch is applied as soon as the thread becomes idle.
     deferred_bot_switch: Option<goat2_contracts::ModelSelection>,
+    /// Per-input runtime-mode ceilings (e.g. Slack per-user authorization ceilings) enforced when
+    /// building `TurnSettings` and guarding steers into active turns.
+    input_ceilings: std::collections::HashMap<InputId, goat2_contracts::RuntimeMode>,
 }
 
 pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> {
@@ -800,6 +816,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         tx: tx.clone(),
         brief_due: None,
         deferred_bot_switch: None,
+        input_ceilings: std::collections::HashMap::new(),
     };
     let task = tokio::spawn(async move {
         actor.settle_interrupted_preparation();
@@ -856,6 +873,7 @@ fn refuse_deleted(msg: Msg) {
     let gone = || Refusal::new(Reason::ThreadNotFound, "thread not found");
     match msg {
         Msg::Input(_, reply) => drop(reply.send(Err(gone()))),
+        Msg::InputWithCeiling { reply, .. } => drop(reply.send(Err(gone()))),
         Msg::SwitchProvider { reply, .. } => drop(reply.send(Err(gone()))),
         Msg::Stop {
             reply: Some(reply), ..
@@ -905,6 +923,31 @@ fn input_mode_for(mode: FollowUpMode) -> InputMode {
         FollowUpMode::Steer => InputMode::Steer,
         FollowUpMode::Followup | FollowUpMode::Unknown(_) => InputMode::Followup,
         FollowUpMode::Collect => InputMode::Collect,
+    }
+}
+
+/// Least-privilege privilege rank for [`goat2_contracts::RuntimeMode`].
+/// Unknown modes fail closed to rank `0` (`ApprovalRequired`).
+fn runtime_mode_rank(mode: &goat2_contracts::RuntimeMode) -> u8 {
+    match mode {
+        goat2_contracts::RuntimeMode::ApprovalRequired => 0,
+        goat2_contracts::RuntimeMode::AutoAcceptEdits => 1,
+        goat2_contracts::RuntimeMode::Auto => 2,
+        goat2_contracts::RuntimeMode::FullAccess => 3,
+        goat2_contracts::RuntimeMode::Unknown(_) => 0,
+    }
+}
+
+/// Clamps `base` to never exceed `ceiling` under strict least-privilege ordering.
+pub(crate) fn clamp_runtime_mode(
+    base: &goat2_contracts::RuntimeMode,
+    ceiling: &goat2_contracts::RuntimeMode,
+) -> goat2_contracts::RuntimeMode {
+    match runtime_mode_rank(base).min(runtime_mode_rank(ceiling)) {
+        0 => goat2_contracts::RuntimeMode::ApprovalRequired,
+        1 => goat2_contracts::RuntimeMode::AutoAcceptEdits,
+        2 => goat2_contracts::RuntimeMode::Auto,
+        _ => goat2_contracts::RuntimeMode::FullAccess,
     }
 }
 
@@ -1418,6 +1461,25 @@ impl Actor {
                 };
                 let _ = reply.send(result);
             }
+            Msg::InputWithCeiling {
+                input,
+                runtime_mode_ceiling,
+                reply,
+            } => {
+                let result = match self.check_tui_free().await {
+                    Ok(()) => {
+                        self.accept_with_ceiling(
+                            input,
+                            Vec::new(),
+                            false,
+                            Some(runtime_mode_ceiling),
+                        )
+                        .await
+                    }
+                    Err(refusal) => Err(refusal),
+                };
+                let _ = reply.send(result);
+            }
             Msg::Wake(input, reply) => {
                 let result = self.accept(input).await;
                 let _ = reply.send(result);
@@ -1775,7 +1837,28 @@ impl Actor {
     // ------------------------------------------------------------------ inputs
 
     async fn accept(&mut self, input: NewInput) -> Result<InputAck, Refusal> {
-        self.accept_with(input, Vec::new(), false).await
+        self.accept_with_ceiling(input, Vec::new(), false, None)
+            .await
+    }
+
+    async fn accept_with(
+        &mut self,
+        input: NewInput,
+        pre: Vec<LogEvent>,
+        automatic: bool,
+    ) -> Result<InputAck, Refusal> {
+        self.accept_with_ceiling(input, pre, automatic, None).await
+    }
+
+    fn ceiling_for_input(&self, q: &QueuedInput) -> Option<goat2_contracts::RuntimeMode> {
+        if let Some(ceiling) = self.input_ceilings.get(&q.input_id) {
+            return Some(ceiling.clone());
+        }
+        // Fail closed for any persisted Slack input reloaded without an in-memory ceiling.
+        if matches!(q.source, InputSource::Slack { .. }) {
+            return Some(goat2_contracts::RuntimeMode::ApprovalRequired);
+        }
+        None
     }
 
     /// Writes an accepted input in one append on the current card: v1 dispatchMessage's leaving
@@ -1847,11 +1930,12 @@ impl Actor {
     /// wake input land together, so a crash cannot keep one without the other).
     /// `automatic`: an engine continuation (set by the actor itself, never from a client's
     /// request id); a child's result is automatic by its source. Automatic inputs keep a snooze.
-    async fn accept_with(
+    async fn accept_with_ceiling(
         &mut self,
         input: NewInput,
         pre: Vec<LogEvent>,
         automatic: bool,
+        runtime_mode_ceiling: Option<goat2_contracts::RuntimeMode>,
     ) -> Result<InputAck, Refusal> {
         // A fenced thread would never run it: refused, never accepted silently.
         if self.is_fenced() {
@@ -1883,6 +1967,19 @@ impl Actor {
         if self.deferred_bot_switch.is_some()
             && matches!(input.from, InputSource::User)
             && mode == InputMode::Steer
+        {
+            mode = InputMode::Followup;
+        }
+        // Never steer a lower-privilege input into a higher-privilege running turn: queue it as
+        // a follow-up so it runs in its own clamped turn (R1-P1-4).
+        let effective_ceiling = runtime_mode_ceiling.clone().or_else(|| {
+            matches!(input.from, InputSource::Slack { .. })
+                .then_some(goat2_contracts::RuntimeMode::ApprovalRequired)
+        });
+        if mode == InputMode::Steer
+            && let Some(ref ceiling) = effective_ceiling
+            && let Phase::Running(ref run) = self.phase
+            && runtime_mode_rank(ceiling) < run.effective_runtime_mode_rank
         {
             mode = InputMode::Followup;
         }
@@ -2035,6 +2132,9 @@ impl Actor {
             self.set_held(false);
         }
         self.starts_admitted |= starts_run;
+        if let Some(ceiling) = effective_ceiling {
+            self.input_ceilings.insert(input_id.clone(), ceiling);
+        }
         crate::bot::input_accepted(&self.host, &card, &input_id, &input.from);
         self.host.runtime_update(&self.id, |rt| rt.busy = true);
         let queued = QueuedInput {
@@ -2088,6 +2188,12 @@ impl Actor {
         if run.stopping || self.resend_blocked() || run.turn_id.is_empty() {
             return Ok(None);
         }
+        // Never steer a lower-privilege input into a higher-privilege active turn (R1-P1-4).
+        if let Some(ceiling) = self.ceiling_for_input(q)
+            && runtime_mode_rank(&ceiling) < run.effective_runtime_mode_rank
+        {
+            return Ok(None);
+        }
         let (run_id, turn_id) = (run.run_id.clone(), run.turn_id.clone());
         let Some(session) = self.session.as_ref().map(|s| s.session.clone()) else {
             return Ok(None);
@@ -2130,6 +2236,7 @@ impl Actor {
         crate::bot::inputs_bound(&self.host, &run_id, one);
         match session.steer(&turn_id, inputs).await {
             SteerResult::Accepted => {
+                self.input_ceilings.remove(&q.input_id);
                 // Persisted before the input is acknowledged as steered.
                 self.write_durable(vec![delivered(DeliveryOutcome::Accepted)])?;
                 if let Phase::Running(run) = &mut self.phase
@@ -2164,6 +2271,7 @@ impl Actor {
                 Ok(None)
             }
             SteerResult::RefusedUnowned { reason } => {
+                self.input_ceilings.remove(&q.input_id);
                 crate::bot::inputs_dropped(&self.host, &run_id, one);
                 // Fails closed: the input leaves the queue and is never retried.
                 self.append(vec![delivered(DeliveryOutcome::Refused)]);
@@ -3891,10 +3999,17 @@ impl Actor {
             .checkpoints
             .before_run_with(&self.id, &card.engine.cwd, &run_id, previous_run)
             .await;
+        let mut effective_runtime_mode = card.engine.runtime_mode.clone();
+        for q in &batch {
+            if let Some(ceiling) = self.ceiling_for_input(q) {
+                effective_runtime_mode = clamp_runtime_mode(&effective_runtime_mode, &ceiling);
+            }
+        }
+        let effective_runtime_mode_rank = runtime_mode_rank(&effective_runtime_mode);
         let settings = TurnSettings {
             run_id: Some(run_id.clone()),
             model_selection: card.engine.model_selection.clone(),
-            runtime_mode: card.engine.runtime_mode.clone(),
+            runtime_mode: effective_runtime_mode,
         };
         // A completed run proves the engine accepted this fork's context before this start.
         // Other outcomes may be declines, so retain the log check for those cases.
@@ -4161,6 +4276,9 @@ impl Actor {
                 if let Some((_, brief)) = brief {
                     crate::bot::brief_taken(&self.host, brief);
                 }
+                for id in &input_ids {
+                    self.input_ceilings.remove(id);
+                }
                 self.phase = Phase::Running(ActiveRun {
                     run_id,
                     turn_id,
@@ -4174,6 +4292,7 @@ impl Actor {
                     interrupted_by: None,
                     steers: RunSteers::default(),
                     slack_reply_target,
+                    effective_runtime_mode_rank,
                 });
             }
             TurnStartResult::RefusedUnowned { reason } => {
@@ -4306,6 +4425,7 @@ impl Actor {
                     interrupted_by: None,
                     steers: RunSteers::default(),
                     slack_reply_target,
+                    effective_runtime_mode_rank,
                 });
                 self.finish_run(RunOutcome::KnownUnknown, Some(reason))
                     .await;
@@ -5304,15 +5424,30 @@ impl Actor {
             );
         }
         drop(fenced);
-        if outcome == RunOutcome::Completed
-            && let Some(target) = run.slack_reply_target.as_ref()
-        {
-            let reply_text = self
+        if let Some(target) = run.slack_reply_target.as_ref() {
+            let answer_text = self
                 .host
                 .runtime_of(&self.id)
                 .map(|rt| rt.last_answer)
                 .unwrap_or_default();
-            if !reply_text.trim().is_empty() {
+            let reply_text = if !answer_text.trim().is_empty() {
+                Some(answer_text)
+            } else {
+                match outcome {
+                    RunOutcome::Failed => {
+                        Some("The run failed before producing a reply.".to_owned())
+                    }
+                    RunOutcome::Interrupted => {
+                        Some("The run was interrupted before producing a reply.".to_owned())
+                    }
+                    RunOutcome::KnownUnknown | RunOutcome::Unknown(_) => Some(
+                        "The run ended with an unknown outcome before producing a reply."
+                            .to_owned(),
+                    ),
+                    RunOutcome::Completed => None,
+                }
+            };
+            if let Some(text) = reply_text {
                 self.host
                     .slack_runtime()
                     .on_turn_completed(
@@ -5321,7 +5456,7 @@ impl Actor {
                         target.last_answer_item_id.as_ref(),
                         &target.connection_id,
                         target.reply_address.clone(),
-                        &reply_text,
+                        &text,
                     )
                     .await;
             }
@@ -6165,6 +6300,7 @@ impl Actor {
                 self.write(events)?;
                 // A cancelled continuation is gone: its key is never started.
                 self.continuations.retain(|(id, _)| *id != input_id);
+                self.input_ceilings.remove(&input_id);
                 // Discarding the last held queued input clears the Stop hold so future wakes
                 // are not silently stuck behind an empty queue.
                 if self.held && self.pending().is_empty() {

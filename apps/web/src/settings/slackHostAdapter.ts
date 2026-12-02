@@ -1,9 +1,9 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { HostClient } from "../host/client.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { botRows, type HostState } from "../host/store.ts";
 import type { CommandBody, CommandResult } from "../host/wire.ts";
-import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
+import { useWebT, webT as defaultWebT, type WebTranslationKey } from "../i18n/index.ts";
 import {
   DEFAULT_SLACK_AUTH_MODE,
   DEFAULT_SLACK_UNLINKED_RUNTIME_MODE,
@@ -325,11 +325,17 @@ function isClientOpen(client: HostClient | null): client is HostClient {
   return client !== null && client.getSnapshot().connection === "open";
 }
 
+export const SLACK_STATUS_POLL_INTERVAL_MS = 15_000;
+
 /**
  * Host WS RPC adapter for Slack settings.
  * Surfaces honest disconnected/unavailable/error states without ever faking persistence or leaking tokens.
  */
-export function createHostSlackSettingsClient(client: HostClient | null): SlackSettingsHostAdapter {
+export function createHostSlackSettingsClient(
+  client: HostClient | null,
+  translate: WebTranslate = defaultWebT,
+): SlackSettingsHostAdapter {
+  const tr = translate;
   return {
     async getSettings(connectionId?: string): Promise<SlackSettingsLoadResult> {
       if (!isClientOpen(client)) return { ok: false, kind: "disconnected" };
@@ -373,9 +379,11 @@ export function createHostSlackSettingsClient(client: HostClient | null): SlackS
       });
       if (!result.ok) return mapCommandFailure(result);
       const value = asCommandPayload(result.value);
-      if (!value) return { ok: false, kind: "error", message: "Unexpected response from host." };
+      if (!value) return { ok: false, kind: "error", message: tr("settings.slack.host.unexpectedResponse") };
       const connection = parseSlackConnectionConfig(value.connection);
-      if (!connection) return { ok: false, kind: "error", message: "Unexpected Slack connection payload from host." };
+      if (!connection) {
+        return { ok: false, kind: "error", message: tr("settings.slack.host.unexpectedConnectionPayload") };
+      }
       return { ok: true, connection, linkedUsers: parseLinkedUsers(value.linkedUsers) };
     },
 
@@ -387,7 +395,7 @@ export function createHostSlackSettingsClient(client: HostClient | null): SlackS
       });
       if (!result.ok) return mapCommandFailure(result);
       const parsed = parseSlackPingResult(result.value);
-      if (!parsed) return { ok: false, kind: "error", message: "Unexpected ping response from host." };
+      if (!parsed) return { ok: false, kind: "error", message: tr("settings.slack.host.unexpectedPingResponse") };
       return { ok: true, result: parsed };
     },
 
@@ -400,7 +408,9 @@ export function createHostSlackSettingsClient(client: HostClient | null): SlackS
       if (!result.ok) return mapCommandFailure(result);
       const value = asCommandPayload(result.value);
       const connection = value ? parseSlackConnectionConfig(value.connection) : null;
-      if (!connection) return { ok: false, kind: "error", message: "Unexpected Slack connection payload from host." };
+      if (!connection) {
+        return { ok: false, kind: "error", message: tr("settings.slack.host.unexpectedConnectionPayload") };
+      }
       return { ok: true, connection };
     },
 
@@ -413,7 +423,9 @@ export function createHostSlackSettingsClient(client: HostClient | null): SlackS
       if (!result.ok) return mapCommandFailure(result);
       const value = asCommandPayload(result.value);
       const connection = value ? parseSlackConnectionConfig(value.connection) : null;
-      if (!connection) return { ok: false, kind: "error", message: "Unexpected Slack connection payload from host." };
+      if (!connection) {
+        return { ok: false, kind: "error", message: tr("settings.slack.host.unexpectedConnectionPayload") };
+      }
       return { ok: true, connection };
     },
 
@@ -426,7 +438,9 @@ export function createHostSlackSettingsClient(client: HostClient | null): SlackS
       });
       if (!result.ok) return mapCommandFailure(result);
       const parsed = parseSlackLinkCodeResult(result.value);
-      if (!parsed) return { ok: false, kind: "error", message: "Unexpected link code response from host." };
+      if (!parsed) {
+        return { ok: false, kind: "error", message: tr("settings.slack.host.unexpectedLinkCodeResponse") };
+      }
       return { ok: true, result: parsed };
     },
 
@@ -439,7 +453,7 @@ export function createHostSlackSettingsClient(client: HostClient | null): SlackS
       });
       if (!result.ok) return mapCommandFailure(result);
       const value = asCommandPayload(result.value);
-      if (!value) return { ok: false, kind: "error", message: "Unexpected response from host." };
+      if (!value) return { ok: false, kind: "error", message: tr("settings.slack.host.unexpectedResponse") };
       return {
         ok: true,
         unlinked: asBoolean(value.unlinked, true),
@@ -496,9 +510,14 @@ export function useHostSlackSettings(options: UseHostSlackSettingsOptions): Slac
   const [loadError, setLoadError] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState<number>(0);
 
-  const activeAdapter = injectedAdapter ?? createHostSlackSettingsClient(hostClient);
+  const mutationVersionRef = useRef<number>(0);
+  const activeMutationsRef = useRef<number>(0);
+  const onConnectionUpdatedRef = useRef(onConnectionUpdated);
+  onConnectionUpdatedRef.current = onConnectionUpdated;
 
-  // oxlint-disable-next-line goat/react-effect-budget -- synchronizes Slack settings from HostClient WS RPC on mount, reconnect, and retry
+  const activeAdapter = injectedAdapter ?? createHostSlackSettingsClient(hostClient, webT);
+
+  // oxlint-disable-next-line goat/react-effect-budget -- synchronizes Slack settings and polls live connection status from HostClient WS RPC
   useEffect(() => {
     if (!hasHostBinding || controlledConfig) return;
     if (!injectedAdapter && hostConnection !== "open") {
@@ -507,38 +526,71 @@ export function useHostSlackSettings(options: UseHostSlackSettingsOptions): Slac
         setLoadError(null);
       } else {
         setLoading(false);
-        setLoadError(webT("settings.slack.host.disconnected"));
+        setLoadError(defaultWebT("settings.slack.host.disconnected"));
       }
       return;
     }
 
     let active = true;
+    let inFlight = false;
+    let pollId: ReturnType<typeof globalThis.setInterval> | null = null;
     const clientAdapter = injectedAdapter ?? createHostSlackSettingsClient(hostClient);
-    setLoading(true);
-    setLoadError(null);
-    void clientAdapter
-      .getSettings()
-      .then((res) => {
-        if (!active) return;
-        if (res.ok) {
-          setLoadedConfig(res.connection);
-          setLoadedLinkedUsers(res.linkedUsers);
-          setLoadError(null);
-          onConnectionUpdated?.(res.connection);
-        } else {
-          setLoadError(failureMessage(res, "settings.slack.host.loadFallback", webT));
-        }
-      })
-      .catch((error: unknown) => {
-        if (!active) return;
-        setLoadError(errorMessageOf(error, webT("settings.slack.host.loadFallback")));
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
+
+    const stopPolling = () => {
+      if (pollId !== null) {
+        globalThis.clearInterval(pollId);
+        pollId = null;
+      }
+    };
+
+    const fetchSettings = (isBackground: boolean) => {
+      if (!active || inFlight) return;
+      if (isBackground && activeMutationsRef.current > 0) return;
+      inFlight = true;
+      const startedVersion = mutationVersionRef.current;
+      if (!isBackground) {
+        setLoading(true);
+        setLoadError(null);
+      }
+      void clientAdapter
+        .getSettings()
+        .then((res) => {
+          if (!active) return;
+          if (isBackground && startedVersion !== mutationVersionRef.current) return;
+          if (res.ok) {
+            setLoadedConfig(res.connection);
+            setLoadedLinkedUsers(res.linkedUsers);
+            setLoadError(null);
+            onConnectionUpdatedRef.current?.(res.connection);
+          } else {
+            if (res.kind === "unavailable") stopPolling();
+            if (!isBackground) {
+              setLoadError(failureMessage(res, "settings.slack.host.loadFallback", defaultWebT));
+            }
+          }
+        })
+        .catch((error: unknown) => {
+          if (!active) return;
+          if (!isBackground) {
+            setLoadError(errorMessageOf(error, defaultWebT("settings.slack.host.loadFallback")));
+          }
+        })
+        .finally(() => {
+          inFlight = false;
+          if (active && !isBackground) setLoading(false);
+        });
+    };
+
+    fetchSettings(false);
+    pollId = globalThis.setInterval(() => {
+      if (!active || inFlight) return;
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      fetchSettings(true);
+    }, SLACK_STATUS_POLL_INTERVAL_MS);
 
     return () => {
       active = false;
+      stopPolling();
     };
   }, [hasHostBinding, controlledConfig, injectedAdapter, hostClient, hostConnection, reloadNonce]);
 
@@ -553,8 +605,18 @@ export function useHostSlackSettings(options: UseHostSlackSettingsOptions): Slac
     return { ...pageProps, config: pageProps.config ?? null, availableBots: derivedBots };
   }
 
+  const runMutation = async <T,>(fn: () => Promise<T>): Promise<T> => {
+    mutationVersionRef.current += 1;
+    activeMutationsRef.current += 1;
+    try {
+      return await fn();
+    } finally {
+      activeMutationsRef.current = Math.max(0, activeMutationsRef.current - 1);
+    }
+  };
+
   const handleSave = async (payload: SlackSettingsSavePayload): Promise<void> => {
-    const res = await activeAdapter.saveSettings(payload);
+    const res = await runMutation(() => activeAdapter.saveSettings(payload));
     if (!res.ok) throw new Error(failureMessage(res, "settings.slack.save.saveError", webT));
     setLoadedConfig(res.connection);
     setLoadedLinkedUsers(res.linkedUsers);
@@ -568,14 +630,14 @@ export function useHostSlackSettings(options: UseHostSlackSettingsOptions): Slac
   };
 
   const handleReconnect = async (connectionId: string): Promise<void> => {
-    const res = await activeAdapter.reconnect(connectionId);
+    const res = await runMutation(() => activeAdapter.reconnect(connectionId));
     if (!res.ok) throw new Error(failureMessage(res, "settings.slack.action.reconnectFallbackError", webT));
     setLoadedConfig(res.connection);
     onConnectionUpdated?.(res.connection);
   };
 
   const handleDisconnect = async (connectionId: string): Promise<void> => {
-    const res = await activeAdapter.disconnect(connectionId);
+    const res = await runMutation(() => activeAdapter.disconnect(connectionId));
     if (!res.ok) throw new Error(failureMessage(res, "settings.slack.action.disconnectFallbackError", webT));
     setLoadedConfig(res.connection);
     onConnectionUpdated?.(res.connection);
@@ -588,9 +650,12 @@ export function useHostSlackSettings(options: UseHostSlackSettingsOptions): Slac
   };
 
   const handleUnlinkUser = async (connectionId: string, slackUserId: string): Promise<void> => {
-    const res = await activeAdapter.unlinkUser(slackUserId, connectionId);
+    const res = await runMutation(() => activeAdapter.unlinkUser(slackUserId, connectionId));
     if (!res.ok) {
-      throw new Error(res.message?.trim() || webT("settings.slack.linking.unlinkError", { slackUserId }));
+      if (res.message && res.message.trim().length > 0) throw new Error(res.message.trim());
+      if (res.kind === "disconnected") throw new Error(webT("settings.slack.host.disconnected"));
+      if (res.kind === "unavailable") throw new Error(webT("settings.slack.host.unavailable"));
+      throw new Error(webT("settings.slack.linking.unlinkError", { slackUserId }));
     }
     setLoadedLinkedUsers(res.linkedUsers);
   };

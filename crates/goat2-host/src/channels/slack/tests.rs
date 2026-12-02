@@ -700,13 +700,19 @@ fn manager_lifecycle_ingest_outbox_and_secret_redaction() {
     assert!(cfg.has_bot_token);
     assert!(cfg.has_signing_secret);
 
-    // Start acquires lease and sets Connected.
+    // Start acquires lease and sets Connecting (honest until a live sidecar confirms Connected).
     let started = mgr.start_connection("slack-main", "mac-1", T0).unwrap();
-    assert_eq!(started.status, SlackConnectionStatus::Connected);
+    assert_eq!(started.status, SlackConnectionStatus::Connecting);
     let lease1 = started.lease.as_ref().expect("lease present");
     assert!(lease1.active);
     let seq1 = lease1.lease_seq;
 
+    let ping_connecting = mgr.test_ping("slack-main", T0 + 50).unwrap();
+    assert!(!ping_connecting.ready);
+
+    // Once the live sidecar reports Connected, test_ping reports ready.
+    mgr.mark_status("slack-main", SlackConnectionStatus::Connected, None)
+        .unwrap();
     let ping = mgr.test_ping("slack-main", T0 + 100).unwrap();
     assert!(ping.ready);
     assert_eq!(ping.lease_seq, Some(seq1));
@@ -724,11 +730,11 @@ fn manager_lifecycle_ingest_outbox_and_secret_redaction() {
     assert!(!redacted.contains("abcdef1234567890"));
     assert!(!redacted.contains("signsec-super-secret-value-987654321"));
 
-    // Reconnect bumps lease_seq strictly monotonically and clears transient error.
+    // Reconnect bumps lease_seq strictly monotonically and clears transient error (status Connecting).
     let reconnected = mgr
         .reconnect_connection("slack-main", "mac-1", T0 + 500)
         .unwrap();
-    assert_eq!(reconnected.status, SlackConnectionStatus::Connected);
+    assert_eq!(reconnected.status, SlackConnectionStatus::Connecting);
     assert!(reconnected.last_error.is_none());
     let seq2 = reconnected.lease.as_ref().unwrap().lease_seq;
     assert!(seq2 > seq1);
@@ -1047,7 +1053,7 @@ fn reopen_seeds_lease_backend_above_persisted_outbox_fence() {
         seq_after_restart >= 4,
         "expected fence >= 4 after restart, got {seq_after_restart}"
     );
-    assert_eq!(started2.status, SlackConnectionStatus::Connected);
+    assert_eq!(started2.status, SlackConnectionStatus::Connecting);
 
     // Outbox enqueue succeeds under the new higher fence.
     let enq = mgr2
@@ -1464,9 +1470,12 @@ fn token_verifier_populates_identity_rejects_mismatch_and_redacts_invalid_tokens
         } if expected == "T_EXPECTED_OTHER" && actual == "T_VERIFIED"
     ));
 
-    // test_ping succeeds with valid verifier.
+    // test_ping succeeds with valid verifier once live sidecar reports Connected.
     valid_mgr
         .start_connection("slack-verify", "mac-1", T0 + 20)
+        .unwrap();
+    valid_mgr
+        .mark_status("slack-verify", SlackConnectionStatus::Connected, None)
         .unwrap();
     let ping = valid_mgr.test_ping("slack-verify", T0 + 30).unwrap();
     assert!(ping.ready);
@@ -2429,7 +2438,7 @@ async fn slack_reply_loop_enqueues_assistant_reply_with_deterministic_idempotenc
         })
         .await
         .expect("save slack settings");
-    assert_eq!(saved.status, SlackConnectionStatus::Connected);
+    assert_eq!(saved.status, SlackConnectionStatus::Connecting);
 
     // Create a thread and send a turn triggered by InputSource::Slack.
     let card = create_thread(
@@ -2574,4 +2583,1557 @@ async fn slack_reply_loop_enqueues_assistant_reply_with_deterministic_idempotenc
     );
 
     host.shutdown().await;
+}
+
+// ============================================================================
+// R1 Review Fix Verification Suite (P1-1..5, P2-6..11, P3-1..5)
+// ============================================================================
+
+mod r1_runtime_tests {
+    use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use async_trait::async_trait;
+    use goat2_contracts::{
+        BotId, EngineConfig, FollowUpMode, InputSource, ModelSelection, ProviderCapabilities,
+        ProviderInstanceId, ReplyAddress, RuntimeMode, SlackAuthMode, SlackBotBinding,
+        SlackChannelScope, SlackConnectionStatus, SlackOutboxStatus, ThreadId, ThreadKind,
+    };
+    use serde_json::json;
+    use tempfile::TempDir;
+    use tokio::sync::mpsc;
+
+    use crate::channels::slack::lease::{
+        LeaseError, OpenRaftControlLeaseBackend, SlackLeaseBackend,
+    };
+    use crate::channels::slack::runtime::{SlackRuntime, SlackRuntimeOptions, now_ms};
+    use crate::channels::slack::sidecar::{
+        SlackSidecarEvent, SlackSidecarFactory, SlackSidecarInbound, SlackSidecarPingResult,
+        SlackSidecarSession, SlackSidecarStartParams, SlackSidecarStartResult, parse_sidecar_event,
+    };
+    use crate::channels::slack::{
+        SlackConfigureRequest, SlackCredentialsUpdate, SlackDeliveryResult, SlackInboundEvent,
+        SlackIngestOutcome, SlackLeaseRenewOutcome,
+    };
+    use crate::control_plane::{ControlPlaneConfig, ControlPlaneHandle};
+    use crate::core::actor::{Msg, NewInput};
+    use crate::core::commands::{NewThread, create_thread};
+    use crate::core::{Host, HostOptions};
+    use crate::engine::fake::{FakeEngine, FakeScript};
+    use crate::engine::{
+        EngineError, EngineEvent, EngineFactory, EngineHandle, EngineInput, EngineSession,
+        RequestAnswer, SessionSpec, SteerResult, TurnOutcome, TurnSettings, TurnStartResult,
+    };
+    use crate::stall::StallRecorder;
+    use crate::store::LaneAStore;
+
+    use super::{T0, fake_token};
+
+    async fn wait_until<F>(timeout: Duration, mut pred: F)
+    where
+        F: FnMut() -> bool,
+    {
+        let deadline = tokio::time::Instant::now() + timeout;
+        while !pred() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for test condition"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    type SendHandler =
+        Arc<dyn Fn(u64, &ReplyAddress, &str) -> Result<SlackDeliveryResult, String> + Send + Sync>;
+
+    struct MockSidecarSession {
+        id: usize,
+        connected_on_start: bool,
+        start_delay: Duration,
+        events_tx: Mutex<Option<mpsc::UnboundedSender<SlackSidecarEvent>>>,
+        started_params: Arc<Mutex<Vec<SlackSidecarStartParams>>>,
+        tracked_threads: Arc<Mutex<Vec<(String, String)>>>,
+        sent_messages: Arc<Mutex<Vec<(u64, ReplyAddress, String)>>>,
+        send_handler: Mutex<SendHandler>,
+        live_count: Arc<AtomicUsize>,
+        stopped: AtomicBool,
+    }
+
+    impl MockSidecarSession {
+        fn emit(&self, event: SlackSidecarEvent) {
+            if let Some(tx) = self
+                .events_tx
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .as_ref()
+            {
+                let _ = tx.send(event);
+            }
+        }
+
+        fn crash_channel(&self) {
+            self.events_tx
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .take();
+        }
+
+        fn is_stopped(&self) -> bool {
+            self.stopped.load(Ordering::SeqCst)
+        }
+    }
+
+    #[async_trait]
+    impl SlackSidecarSession for MockSidecarSession {
+        async fn start(
+            &self,
+            params: SlackSidecarStartParams,
+        ) -> Result<SlackSidecarStartResult, String> {
+            if !self.start_delay.is_zero() {
+                tokio::time::sleep(self.start_delay).await;
+            }
+            self.started_params
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push(params.clone());
+            Ok(SlackSidecarStartResult {
+                team_id: params.team_id.or_else(|| Some("T01MOCK".into())),
+                bot_user_id: params.bot_user_id.or_else(|| Some("U01BOTMOCK".into())),
+                team_name: Some("Mock Workspace".into()),
+                connected: self.connected_on_start,
+            })
+        }
+
+        async fn renew_lease(
+            &self,
+            _connection_id: &str,
+            _lease_seq: u64,
+            _expires_at_ms: Option<u64>,
+        ) -> Result<bool, String> {
+            Ok(true)
+        }
+
+        async fn send(
+            &self,
+            lease_seq: u64,
+            reply_address: &ReplyAddress,
+            text: &str,
+        ) -> Result<SlackDeliveryResult, String> {
+            self.sent_messages
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push((lease_seq, reply_address.clone(), text.to_owned()));
+            let handler = Arc::clone(&self.send_handler.lock().unwrap_or_else(|p| p.into_inner()));
+            handler(lease_seq, reply_address, text)
+        }
+
+        async fn ping(&self, _bot_token: Option<&str>) -> Result<SlackSidecarPingResult, String> {
+            Ok(SlackSidecarPingResult {
+                ok: true,
+                ready: self.connected_on_start,
+                latency_ms: 1,
+                team_id: Some("T01MOCK".into()),
+                team_name: Some("Mock Workspace".into()),
+                bot_user_id: Some("U01BOTMOCK".into()),
+                message: "ready".into(),
+            })
+        }
+
+        async fn track_thread(&self, channel_id: &str, thread_ts: &str) -> Result<(), String> {
+            self.tracked_threads
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push((channel_id.to_owned(), thread_ts.to_owned()));
+            Ok(())
+        }
+
+        async fn stop(&self, _reason: &str) -> Result<(), String> {
+            if !self.stopped.swap(true, Ordering::SeqCst) {
+                self.live_count.fetch_sub(1, Ordering::SeqCst);
+            }
+            self.events_tx
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .take();
+            let _ = self.id;
+            Ok(())
+        }
+    }
+
+    struct MockSidecarFactory {
+        connected_on_start: bool,
+        start_delay: Duration,
+        sessions: Mutex<Vec<Arc<MockSidecarSession>>>,
+        started_params: Arc<Mutex<Vec<SlackSidecarStartParams>>>,
+        tracked_threads: Arc<Mutex<Vec<(String, String)>>>,
+        sent_messages: Arc<Mutex<Vec<(u64, ReplyAddress, String)>>>,
+        send_handler: Mutex<SendHandler>,
+        live_count: Arc<AtomicUsize>,
+        spawn_count: AtomicUsize,
+    }
+
+    impl MockSidecarFactory {
+        fn new(connected_on_start: bool) -> Arc<Self> {
+            let default_handler: SendHandler = Arc::new(|_, _, _| {
+                Ok(SlackDeliveryResult::Delivered {
+                    slack_message_ts: "1700009999.000100".into(),
+                })
+            });
+            Arc::new(Self {
+                connected_on_start,
+                start_delay: Duration::ZERO,
+                sessions: Mutex::new(Vec::new()),
+                started_params: Arc::new(Mutex::new(Vec::new())),
+                tracked_threads: Arc::new(Mutex::new(Vec::new())),
+                sent_messages: Arc::new(Mutex::new(Vec::new())),
+                send_handler: Mutex::new(default_handler),
+                live_count: Arc::new(AtomicUsize::new(0)),
+                spawn_count: AtomicUsize::new(0),
+            })
+        }
+
+        fn with_start_delay(connected_on_start: bool, start_delay: Duration) -> Arc<Self> {
+            let default_handler: SendHandler = Arc::new(|_, _, _| {
+                Ok(SlackDeliveryResult::Delivered {
+                    slack_message_ts: "1700009999.000100".into(),
+                })
+            });
+            Arc::new(Self {
+                connected_on_start,
+                start_delay,
+                sessions: Mutex::new(Vec::new()),
+                started_params: Arc::new(Mutex::new(Vec::new())),
+                tracked_threads: Arc::new(Mutex::new(Vec::new())),
+                sent_messages: Arc::new(Mutex::new(Vec::new())),
+                send_handler: Mutex::new(default_handler),
+                live_count: Arc::new(AtomicUsize::new(0)),
+                spawn_count: AtomicUsize::new(0),
+            })
+        }
+
+        fn set_send_handler(&self, handler: SendHandler) {
+            *self.send_handler.lock().unwrap_or_else(|p| p.into_inner()) = handler;
+        }
+
+        fn spawn_count(&self) -> usize {
+            self.spawn_count.load(Ordering::SeqCst)
+        }
+
+        fn live_count(&self) -> usize {
+            self.live_count.load(Ordering::SeqCst)
+        }
+
+        fn session(&self, index: usize) -> Option<Arc<MockSidecarSession>> {
+            self.sessions
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(index)
+                .cloned()
+        }
+
+        fn latest_session(&self) -> Option<Arc<MockSidecarSession>> {
+            self.sessions
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .last()
+                .cloned()
+        }
+    }
+
+    impl SlackSidecarFactory for MockSidecarFactory {
+        fn spawn(
+            &self,
+            events_tx: mpsc::UnboundedSender<SlackSidecarEvent>,
+        ) -> Result<Arc<dyn SlackSidecarSession>, String> {
+            let id = self.spawn_count.fetch_add(1, Ordering::SeqCst) + 1;
+            self.live_count.fetch_add(1, Ordering::SeqCst);
+            let handler = Arc::clone(&self.send_handler.lock().unwrap_or_else(|p| p.into_inner()));
+            let session = Arc::new(MockSidecarSession {
+                id,
+                connected_on_start: self.connected_on_start,
+                start_delay: self.start_delay,
+                events_tx: Mutex::new(Some(events_tx)),
+                started_params: Arc::clone(&self.started_params),
+                tracked_threads: Arc::clone(&self.tracked_threads),
+                sent_messages: Arc::clone(&self.sent_messages),
+                send_handler: Mutex::new(handler),
+                live_count: Arc::clone(&self.live_count),
+                stopped: AtomicBool::new(false),
+            });
+            self.sessions
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push(Arc::clone(&session));
+            Ok(session)
+        }
+    }
+
+    type RecordedModes = Arc<Mutex<Vec<(ThreadId, RuntimeMode, Vec<String>)>>>;
+    type RecordedSteers = Arc<Mutex<Vec<(ThreadId, Vec<String>)>>>;
+
+    struct ModeRecordingSession {
+        thread_id: ThreadId,
+        inner: Box<dyn EngineSession>,
+        recorded_modes: RecordedModes,
+        recorded_steers: RecordedSteers,
+    }
+
+    #[async_trait]
+    impl EngineSession for ModeRecordingSession {
+        async fn start_turn(
+            &self,
+            inputs: Vec<EngineInput>,
+            settings: &TurnSettings,
+        ) -> TurnStartResult {
+            let texts: Vec<String> = inputs.iter().map(|i| i.text.clone()).collect();
+            self.recorded_modes
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push((self.thread_id.clone(), settings.runtime_mode.clone(), texts));
+            self.inner.start_turn(inputs, settings).await
+        }
+
+        async fn steer(&self, turn_id: &str, inputs: Vec<EngineInput>) -> SteerResult {
+            let texts: Vec<String> = inputs.iter().map(|i| i.text.clone()).collect();
+            self.recorded_steers
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push((self.thread_id.clone(), texts));
+            self.inner.steer(turn_id, inputs).await
+        }
+
+        async fn interrupt(&self, turn_id: &str) -> Result<(), EngineError> {
+            self.inner.interrupt(turn_id).await
+        }
+
+        async fn answer_request(
+            &self,
+            key: &str,
+            answer: RequestAnswer,
+        ) -> Result<(), EngineError> {
+            self.inner.answer_request(key, answer).await
+        }
+
+        fn reports_turn_started(&self) -> bool {
+            self.inner.reports_turn_started()
+        }
+
+        async fn shutdown(&self) {
+            self.inner.shutdown().await;
+        }
+    }
+
+    struct ModeRecordingEngineFactory {
+        inner: Arc<FakeEngine>,
+        recorded_modes: RecordedModes,
+        recorded_steers: RecordedSteers,
+    }
+
+    impl ModeRecordingEngineFactory {
+        fn new(inner: Arc<FakeEngine>) -> Arc<Self> {
+            Arc::new(Self {
+                inner,
+                recorded_modes: Arc::new(Mutex::new(Vec::new())),
+                recorded_steers: Arc::new(Mutex::new(Vec::new())),
+            })
+        }
+    }
+
+    #[async_trait]
+    impl EngineFactory for ModeRecordingEngineFactory {
+        async fn start(&self, spec: SessionSpec) -> Result<EngineHandle, EngineError> {
+            let thread_id = spec.thread_id.clone();
+            let handle = self.inner.start(spec).await?;
+            Ok(EngineHandle {
+                engine_ref: handle.engine_ref,
+                session: Box::new(ModeRecordingSession {
+                    thread_id,
+                    inner: handle.session,
+                    recorded_modes: Arc::clone(&self.recorded_modes),
+                    recorded_steers: Arc::clone(&self.recorded_steers),
+                }),
+                events: handle.events,
+            })
+        }
+
+        fn capabilities(&self) -> ProviderCapabilities {
+            self.inner.capabilities()
+        }
+    }
+
+    fn open_test_host(dir: &std::path::Path, engine: Arc<dyn EngineFactory>) -> Host {
+        let (lane_store, _) = LaneAStore::open_unsynced(dir).unwrap();
+        let store: Arc<dyn crate::store::ThreadStore> = Arc::new(lane_store);
+        let opts = HostOptions::new(
+            dir.to_path_buf(),
+            1,
+            "test-token".into(),
+            dir.display().to_string(),
+        );
+        let mut factories: BTreeMap<String, Arc<dyn EngineFactory>> = BTreeMap::new();
+        factories.insert("codex".into(), engine);
+        Host::open_with_factories(opts, store, factories, StallRecorder::open(dir).unwrap())
+            .unwrap()
+    }
+
+    fn fast_options() -> SlackRuntimeOptions {
+        SlackRuntimeOptions {
+            backoff_base: Duration::from_millis(15),
+            backoff_max: Duration::from_millis(60),
+            outbox_poll_interval: Duration::from_millis(20),
+        }
+    }
+
+    fn ready_save_req(connection_id: &str, auth_mode: SlackAuthMode) -> SlackConfigureRequest {
+        SlackConfigureRequest {
+            connection_id: connection_id.into(),
+            enabled: true,
+            credentials: Some(SlackCredentialsUpdate {
+                app_token: Some(fake_token("xapp", "1-A123-456-testapp")),
+                bot_token: Some(fake_token("xoxb", "123-456-testbot")),
+                signing_secret: Some("signsec-r1-test".into()),
+                clear_credentials: false,
+            }),
+            team_id: Some("T01MOCK".into()),
+            bot_user_id: Some("U01BOTMOCK".into()),
+            auth_mode: Some(auth_mode),
+            unlinked_runtime_mode_ceiling: Some(RuntimeMode::ApprovalRequired),
+            channel_scope: Some(SlackChannelScope::All),
+            allowed_channel_ids: Some(Vec::new()),
+            bot_bindings: Some(Vec::new()),
+        }
+    }
+
+    // 1. Boot auto-resume + idle unconfigured host + dynamic machine_id (R1-P1-1, P3-3)
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn slack_boot_idle_when_unconfigured_and_auto_resumes_enabled_on_restart() {
+        let dir = TempDir::new().unwrap();
+        let fake = Arc::new(FakeEngine::new(FakeScript::default()));
+
+        // Fresh unconfigured host: Host::start MUST stay completely idle (no SlackRuntime init, no SQLite).
+        let host1 = open_test_host(dir.path(), fake.clone());
+        host1.start(&[]).await.unwrap();
+        assert!(
+            !host1.has_slack_runtime(),
+            "unconfigured host must not init SlackRuntime"
+        );
+        assert!(
+            !dir.path().join("slack").join("state.sqlite").exists(),
+            "unconfigured host must not create slack/state.sqlite"
+        );
+
+        // Configure an enabled Slack connection and verify dynamic machine_id updates after set_machine (P3-3).
+        let rt1 = host1.slack_runtime();
+        let initial_mid = rt1.machine_id();
+        assert!(initial_mid.starts_with("host-"));
+        host1.set_machine(
+            serde_json::from_value(json!({ "nodeId": "mac-dynamic-42", "name": "Dev Mac" }))
+                .unwrap(),
+        );
+        assert_eq!(rt1.machine_id(), "mac-dynamic-42");
+
+        let factory1 = MockSidecarFactory::new(true);
+        rt1.set_sidecar_factory(Some(factory1.clone()));
+        let saved = rt1
+            .save_settings(ready_save_req("default", SlackAuthMode::Linked))
+            .await
+            .unwrap();
+        assert_eq!(saved.status, SlackConnectionStatus::Connected);
+        assert_eq!(factory1.spawn_count(), 1);
+        host1.shutdown().await;
+        drop(host1);
+
+        // Restart host against the same data dir: pre-install mock factory and verify Host::start auto-resumes!
+        let host2 = open_test_host(dir.path(), fake);
+        let factory2 = MockSidecarFactory::new(true);
+        host2
+            .slack_runtime()
+            .set_sidecar_factory(Some(factory2.clone()));
+        host2.start(&[]).await.unwrap();
+
+        wait_until(Duration::from_secs(3), || factory2.spawn_count() == 1).await;
+        let resumed = host2
+            .slack_runtime()
+            .manager()
+            .get_connection("default", now_ms())
+            .unwrap()
+            .unwrap();
+        assert_eq!(resumed.status, SlackConnectionStatus::Connected);
+        assert!(resumed.lease.as_ref().is_some_and(|l| l.active));
+        host2.shutdown().await;
+    }
+
+    // 2. Supervisor crash / lease-loss recovery & permanent stop on Revoked (R1-P1-1)
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn slack_supervisor_recovers_from_crash_and_lease_loss_and_stops_on_revoked() {
+        let dir = TempDir::new().unwrap();
+        let cp = ControlPlaneHandle::disabled();
+        let backend = Arc::new(OpenRaftControlLeaseBackend::new(cp));
+        let rt = SlackRuntime::open(dir.path(), "mac-recover", backend);
+        rt.set_options(fast_options());
+
+        let factory = MockSidecarFactory::new(true);
+        rt.set_sidecar_factory(Some(factory.clone()));
+
+        let saved = rt
+            .save_settings(ready_save_req("default", SlackAuthMode::Linked))
+            .await
+            .unwrap();
+        assert_eq!(saved.status, SlackConnectionStatus::Connected);
+        assert_eq!(factory.spawn_count(), 1);
+
+        // Simulate sidecar crash (events channel closes unexpectedly) -> must recover and spawn session #2!
+        let s1 = factory.session(0).unwrap();
+        s1.crash_channel();
+        wait_until(Duration::from_secs(3), || {
+            factory.spawn_count() >= 2 && s1.is_stopped()
+        })
+        .await;
+        assert_eq!(factory.live_count(), 1);
+
+        // Simulate LeaseLost event on session #2 -> must recover and spawn session #3!
+        let s2 = factory.session(1).unwrap();
+        s2.emit(SlackSidecarEvent::LeaseLost {
+            lease_seq: 1,
+            reason: "lease_expired".into(),
+        });
+        wait_until(Duration::from_secs(3), || {
+            factory.spawn_count() >= 3 && s2.is_stopped()
+        })
+        .await;
+        assert_eq!(factory.live_count(), 1);
+
+        // Simulate Revoked event on session #3 -> must transition to Error and STOP retrying!
+        let s3 = factory.session(2).unwrap();
+        s3.emit(SlackSidecarEvent::Revoked {
+            kind: "tokens_revoked".into(),
+        });
+        wait_until(Duration::from_secs(3), || {
+            rt.active_connection_count() == 0 && s3.is_stopped()
+        })
+        .await;
+        let after_revoke = rt
+            .manager()
+            .get_connection("default", now_ms())
+            .unwrap()
+            .unwrap();
+        assert_eq!(after_revoke.status, SlackConnectionStatus::Error);
+        assert!(
+            after_revoke
+                .last_error
+                .as_deref()
+                .is_some_and(|e| e.contains("revoked"))
+        );
+        // Confirm no extra spawns happen after permanent revocation.
+        let count_after_revoke = factory.spawn_count();
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert_eq!(factory.spawn_count(), count_after_revoke);
+        rt.shutdown().await;
+    }
+
+    // 3. Send transport error / RPC timeout -> non-retryable Ambiguous dead_letter (R1-P1-2)
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn slack_send_transport_error_becomes_ambiguous_dead_letter_never_retried() {
+        let dir = TempDir::new().unwrap();
+        let backend = Arc::new(OpenRaftControlLeaseBackend::new(
+            ControlPlaneHandle::disabled(),
+        ));
+        let rt = SlackRuntime::open(dir.path(), "mac-ambig", backend);
+        rt.set_options(fast_options());
+
+        let factory = MockSidecarFactory::new(true);
+        let send_calls = Arc::new(AtomicUsize::new(0));
+        let send_calls_clone = Arc::clone(&send_calls);
+        factory.set_send_handler(Arc::new(move |_, _, _| {
+            send_calls_clone.fetch_add(1, Ordering::SeqCst);
+            Err("Slack sidecar RPC slack.send timed out".into())
+        }));
+        rt.set_sidecar_factory(Some(factory.clone()));
+
+        rt.save_settings(ready_save_req("default", SlackAuthMode::Linked))
+            .await
+            .unwrap();
+
+        rt.on_turn_completed(
+            &ThreadId::from("thr-ambig"),
+            &goat2_contracts::RunId::new("run-ambig"),
+            None,
+            "default",
+            ReplyAddress {
+                channel_id: "C01AMBIG".into(),
+                thread_ts: Some("1700000100.000100".into()),
+                team_id: Some("T01MOCK".into()),
+                reply_broadcast: false,
+            },
+            "Do not duplicate me",
+        )
+        .await;
+
+        wait_until(Duration::from_secs(3), || {
+            rt.manager()
+                .outbox()
+                .list_by_connection("default")
+                .unwrap()
+                .first()
+                .is_some_and(|e| e.status == SlackOutboxStatus::DeadLetter)
+        })
+        .await;
+
+        // Wait multiple outbox poll intervals to prove it is NEVER retried!
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert_eq!(send_calls.load(Ordering::SeqCst), 1);
+        let entries = rt.manager().outbox().list_by_connection("default").unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].status, SlackOutboxStatus::DeadLetter);
+        assert!(
+            entries[0]
+                .last_error
+                .as_deref()
+                .is_some_and(|e| e.contains("ambiguous_transport"))
+        );
+        rt.shutdown().await;
+    }
+
+    // 4. Top-level channel @mention replies in-thread; top-level DM stays unthreaded (R1-P1-3)
+    #[test]
+    fn slack_top_level_channel_mention_replies_in_thread_while_dm_stays_unthreaded() {
+        let (_dir, mgr) = super::new_test_manager();
+        super::configure_ready_connection(&mgr, "slack-thread", Some(SlackAuthMode::Workspace));
+        let started = mgr.start_connection("slack-thread", "mac-1", T0).unwrap();
+        let seq = started.lease.unwrap().lease_seq;
+
+        // Top-level channel @mention (`is_direct_message = false`, `thread_ts = None`) -> MUST reply in-thread!
+        let mention_out = mgr
+            .ingest_event(
+                SlackInboundEvent {
+                    connection_id: "slack-thread".into(),
+                    holder_machine_id: "mac-1".into(),
+                    lease_seq: seq,
+                    event_id: Some("EvMentionTop".into()),
+                    client_msg_id: None,
+                    team_id: "T01234567".into(),
+                    channel_id: "C01234567".into(),
+                    is_direct_message: false,
+                    user_id: "U_ALICE".into(),
+                    thread_ts: None,
+                    message_ts: "1700001111.000200".into(),
+                    reply_broadcast: false,
+                    text: "hello channel".into(),
+                    requested_runtime_mode: None,
+                    from_me: false,
+                    is_bot_message: false,
+                },
+                T0 + 10,
+            )
+            .unwrap();
+        match mention_out {
+            SlackIngestOutcome::Accepted(accepted) => match accepted.input_source {
+                InputSource::Slack { reply_address, .. } => {
+                    assert_eq!(
+                        reply_address.thread_ts.as_deref(),
+                        Some("1700001111.000200"),
+                        "top-level channel @mention must reply in-thread under message_ts"
+                    );
+                }
+                other => panic!("expected Slack input source, got {other:?}"),
+            },
+            other => panic!("expected Accepted, got {other:?}"),
+        }
+
+        // Top-level DM (`is_direct_message = true`, `thread_ts = None`) -> stays unthreaded (`None`)!
+        let dm_out = mgr
+            .ingest_event(
+                SlackInboundEvent {
+                    connection_id: "slack-thread".into(),
+                    holder_machine_id: "mac-1".into(),
+                    lease_seq: seq,
+                    event_id: Some("EvDmTop".into()),
+                    client_msg_id: None,
+                    team_id: "T01234567".into(),
+                    channel_id: "D0999888777".into(),
+                    is_direct_message: true,
+                    user_id: "U_ALICE".into(),
+                    thread_ts: None,
+                    message_ts: "1700002222.000300".into(),
+                    reply_broadcast: false,
+                    text: "hello dm".into(),
+                    requested_runtime_mode: None,
+                    from_me: false,
+                    is_bot_message: false,
+                },
+                T0 + 20,
+            )
+            .unwrap();
+        match dm_out {
+            SlackIngestOutcome::Accepted(accepted) => match accepted.input_source {
+                InputSource::Slack { reply_address, .. } => {
+                    assert_eq!(reply_address.thread_ts, None);
+                }
+                other => panic!("expected Slack input source, got {other:?}"),
+            },
+            other => panic!("expected Accepted, got {other:?}"),
+        }
+    }
+
+    // 5. CRITICAL SECURITY (R1-P1-4): Enforce per-user ceiling on existing FullAccess threads,
+    //    FullAccess bound bot threads, AND block steering lower-privilege inputs into higher-privilege turns!
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn slack_security_ceiling_clamps_existing_thread_bound_bot_and_blocks_privileged_steer() {
+        let dir = TempDir::new().unwrap();
+        let fake = Arc::new(FakeEngine::new(FakeScript {
+            turn_ms: 15,
+            ..FakeScript::default()
+        }));
+        let recorder = ModeRecordingEngineFactory::new(fake.clone());
+        let host = open_test_host(dir.path(), recorder.clone());
+        host.start(&[]).await.unwrap();
+
+        let slack = host.slack_runtime();
+        let factory = MockSidecarFactory::new(true);
+        slack.set_sidecar_factory(Some(factory.clone()));
+
+        // Create a high-privilege (FullAccess) bound bot thread for channel C_BOTCHAN.
+        let bot_id = BotId::from("bot-highpriv");
+        let bot_card = create_thread(
+            &host,
+            None,
+            NewThread {
+                kind: ThreadKind::Bot,
+                title: "High-Priv Ops Bot".into(),
+                bot_id: Some(bot_id.clone()),
+                parent: None,
+                launched_by: None,
+                side_chat_of: None,
+                engine: EngineConfig {
+                    provider_instance_id: ProviderInstanceId("codex".into()),
+                    model_selection: ModelSelection {
+                        instance_id: ProviderInstanceId("codex".into()),
+                        model: "gpt-6-astra".into(),
+                        options: None,
+                    },
+                    runtime_mode: RuntimeMode::FullAccess,
+                    cwd: dir.path().display().to_string(),
+                },
+                project_id: None,
+            },
+        )
+        .unwrap();
+
+        let mut req = ready_save_req("default", SlackAuthMode::Workspace);
+        req.bot_bindings = Some(vec![SlackBotBinding {
+            channel_id: "C_BOTCHAN".into(),
+            bot_id,
+        }]);
+        let saved = slack.save_settings(req).await.unwrap();
+        let lease_seq = saved.lease.unwrap().lease_seq;
+
+        // Link an admin user with FullAccess ceiling.
+        let code = slack
+            .manager()
+            .issue_link_code_with_ceiling(
+                "default",
+                "admin-owner",
+                RuntimeMode::FullAccess,
+                RuntimeMode::FullAccess,
+                now_ms(),
+                60_000,
+            )
+            .unwrap();
+        slack
+            .manager()
+            .auth()
+            .redeem_link_code("default", "T01MOCK", "U_ADMIN", &code.code, now_ms())
+            .unwrap();
+
+        let session = factory.session(0).unwrap();
+
+        // Scenario A: Linked FullAccess admin creates a Slack thread (runs FullAccess), then an
+        // unlinked workspace member posts into the SAME thread -> MUST run ApprovalRequired!
+        session.emit(SlackSidecarEvent::Inbound(SlackSidecarInbound {
+            connection_id: "default".into(),
+            lease_seq,
+            event_id: Some("EvSec1".into()),
+            client_msg_id: None,
+            team_id: "T01MOCK".into(),
+            channel_id: "C_SHARED".into(),
+            is_direct_message: false,
+            user_id: "U_ADMIN".into(),
+            thread_ts: None,
+            reply_thread_ts: Some("1700005000.000100".into()),
+            message_ts: "1700005000.000100".into(),
+            reply_broadcast: false,
+            text: "admin starts thread".into(),
+            from_me: false,
+            is_bot_message: false,
+        }));
+        wait_until(Duration::from_secs(3), || {
+            recorder.recorded_modes.lock().unwrap().len() == 1
+        })
+        .await;
+        assert_eq!(
+            recorder.recorded_modes.lock().unwrap()[0].1,
+            RuntimeMode::FullAccess
+        );
+        let shared_thread_id = recorder.recorded_modes.lock().unwrap()[0].0.clone();
+
+        // Wait for admin turn to finish before unlinked user posts.
+        wait_until(Duration::from_secs(3), || {
+            !host
+                .runtime_of(&shared_thread_id)
+                .is_some_and(|rt| rt.busy || rt.active_run.is_some())
+        })
+        .await;
+
+        // Unlinked member posts in the SAME thread!
+        session.emit(SlackSidecarEvent::Inbound(SlackSidecarInbound {
+            connection_id: "default".into(),
+            lease_seq,
+            event_id: Some("EvSec2".into()),
+            client_msg_id: None,
+            team_id: "T01MOCK".into(),
+            channel_id: "C_SHARED".into(),
+            is_direct_message: false,
+            user_id: "U_UNLINKED".into(),
+            thread_ts: Some("1700005000.000100".into()),
+            reply_thread_ts: Some("1700005000.000100".into()),
+            message_ts: "1700005001.000200".into(),
+            reply_broadcast: false,
+            text: "unlinked follow up".into(),
+            from_me: false,
+            is_bot_message: false,
+        }));
+        wait_until(Duration::from_secs(3), || {
+            recorder.recorded_modes.lock().unwrap().len() == 2
+        })
+        .await;
+        {
+            let modes = recorder.recorded_modes.lock().unwrap();
+            assert_eq!(modes[1].0, shared_thread_id);
+            assert_eq!(
+                modes[1].1,
+                RuntimeMode::ApprovalRequired,
+                "unlinked user on existing FullAccess thread MUST be clamped to ApprovalRequired!"
+            );
+        }
+
+        // Scenario B: Unlinked user posts in channel bound to FullAccess bot -> MUST clamp to ApprovalRequired!
+        session.emit(SlackSidecarEvent::Inbound(SlackSidecarInbound {
+            connection_id: "default".into(),
+            lease_seq,
+            event_id: Some("EvSecBot1".into()),
+            client_msg_id: None,
+            team_id: "T01MOCK".into(),
+            channel_id: "C_BOTCHAN".into(),
+            is_direct_message: false,
+            user_id: "U_UNLINKED".into(),
+            thread_ts: None,
+            reply_thread_ts: Some("1700006000.000100".into()),
+            message_ts: "1700006000.000100".into(),
+            reply_broadcast: false,
+            text: "run deploy on ops bot".into(),
+            from_me: false,
+            is_bot_message: false,
+        }));
+        wait_until(Duration::from_secs(3), || {
+            recorder.recorded_modes.lock().unwrap().len() == 3
+        })
+        .await;
+        {
+            let modes = recorder.recorded_modes.lock().unwrap();
+            assert_eq!(modes[2].0, bot_card.id);
+            assert_eq!(
+                modes[2].1,
+                RuntimeMode::ApprovalRequired,
+                "unlinked user on FullAccess bound bot thread MUST be clamped to ApprovalRequired!"
+            );
+        }
+
+        // Scenario C: Steering downgrade prevention — while a FullAccess turn is actively running
+        // on a steer-mode thread, a lower-privilege Slack input MUST NOT steer into it; it must
+        // queue as a follow-up and run in its own ApprovalRequired turn!
+        let dir2 = TempDir::new().unwrap();
+        let manual_fake = Arc::new(FakeEngine::new(FakeScript {
+            auto_finish: false,
+            ..FakeScript::default()
+        }));
+        let manual_rec = ModeRecordingEngineFactory::new(manual_fake.clone());
+        let host2 = open_test_host(dir2.path(), manual_rec.clone());
+        host2.start(&[]).await.unwrap();
+        let steer_card = create_thread(
+            &host2,
+            None,
+            NewThread {
+                kind: ThreadKind::User,
+                title: "Steer Security Thread".into(),
+                bot_id: None,
+                parent: None,
+                launched_by: None,
+                side_chat_of: None,
+                engine: EngineConfig {
+                    provider_instance_id: ProviderInstanceId("codex".into()),
+                    model_selection: ModelSelection {
+                        instance_id: ProviderInstanceId("codex".into()),
+                        model: "gpt-6-astra".into(),
+                        options: None,
+                    },
+                    runtime_mode: RuntimeMode::FullAccess,
+                    cwd: dir2.path().display().to_string(),
+                },
+                project_id: None,
+            },
+        )
+        .unwrap();
+        // Set thread follow_up_mode = Steer.
+        host2
+            .append(
+                &steer_card.id,
+                vec![goat2_contracts::LogEvent::ThreadChanged(Box::new(
+                    goat2_contracts::ThreadChanged {
+                        follow_up_mode: Some(FollowUpMode::Steer),
+                        ..Default::default()
+                    },
+                ))],
+            )
+            .unwrap();
+
+        // Start a FullAccess turn by a normal user.
+        let (tx1, rx1) = tokio::sync::oneshot::channel();
+        host2.send(
+            &steer_card.id,
+            Msg::Input(
+                NewInput {
+                    caller_run: None,
+                    from: InputSource::User,
+                    created_by: None,
+                    sender_thread_id: None,
+                    creation_source: None,
+                    text: "full access turn".into(),
+                    attachments: Vec::new(),
+                    mode: None,
+                    client_request_id: "steer-sec-1".into(),
+                    kind: None,
+                    source: None,
+                    request_hash: None,
+                    target_boundary: None,
+                },
+                tx1,
+            ),
+        );
+        let _ = rx1.await.unwrap().unwrap();
+        wait_until(Duration::from_secs(3), || {
+            manual_rec.recorded_modes.lock().unwrap().len() == 1
+        })
+        .await;
+        assert_eq!(
+            manual_rec.recorded_modes.lock().unwrap()[0].1,
+            RuntimeMode::FullAccess
+        );
+
+        // Send a lower-privilege ApprovalRequired Slack input while FullAccess turn is running!
+        let (tx2, rx2) = tokio::sync::oneshot::channel();
+        host2.send(
+            &steer_card.id,
+            Msg::InputWithCeiling {
+                input: NewInput {
+                    caller_run: None,
+                    from: InputSource::Slack {
+                        connection_id: "default".into(),
+                        team_id: "T01MOCK".into(),
+                        channel_id: "C_SEC".into(),
+                        user_id: "U_UNLINKED".into(),
+                        thread_ts: Some("1700007000.000100".into()),
+                        message_ts: "1700007001.000200".into(),
+                        reply_address: ReplyAddress {
+                            channel_id: "C_SEC".into(),
+                            thread_ts: Some("1700007000.000100".into()),
+                            team_id: Some("T01MOCK".into()),
+                            reply_broadcast: false,
+                        },
+                    },
+                    created_by: None,
+                    sender_thread_id: None,
+                    creation_source: None,
+                    text: "unlinked attempt to steer".into(),
+                    attachments: Vec::new(),
+                    mode: Some(goat2_contracts::InputMode::Steer),
+                    client_request_id: "steer-sec-2".into(),
+                    kind: None,
+                    source: None,
+                    request_hash: None,
+                    target_boundary: None,
+                },
+                runtime_mode_ceiling: RuntimeMode::ApprovalRequired,
+                reply: tx2,
+            },
+        );
+        let ack2 = rx2.await.unwrap().unwrap();
+        assert!(
+            ack2.run_id.is_none(),
+            "lower-privilege input must NOT join the FullAccess running turn via steer"
+        );
+        assert!(
+            manual_rec.recorded_steers.lock().unwrap().is_empty(),
+            "engine steer() must never be called for a lower-privilege input"
+        );
+
+        // Finish turn 1 -> turn 2 starts cleanly with ApprovalRequired!
+        let first_turn_id = manual_fake
+            .calls()
+            .into_iter()
+            .find_map(|c| match c {
+                crate::engine::fake::FakeCall::Turn { turn_id, .. } => Some(turn_id),
+                _ => None,
+            })
+            .unwrap();
+        manual_fake.emit(
+            &steer_card.id,
+            EngineEvent::TurnFinished {
+                turn_id: first_turn_id,
+                outcome: TurnOutcome::Done,
+            },
+        );
+        wait_until(Duration::from_secs(3), || {
+            manual_rec.recorded_modes.lock().unwrap().len() == 2
+        })
+        .await;
+        assert_eq!(
+            manual_rec.recorded_modes.lock().unwrap()[1].1,
+            RuntimeMode::ApprovalRequired
+        );
+
+        host2.shutdown().await;
+        host.shutdown().await;
+    }
+
+    // 6. Concurrent save_settings / reconnect serialized with zero orphan sidecars (R1-P2-6)
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn slack_concurrent_save_and_reconnect_serialized_zero_orphan_sidecars() {
+        let dir = TempDir::new().unwrap();
+        let backend = Arc::new(OpenRaftControlLeaseBackend::new(
+            ControlPlaneHandle::disabled(),
+        ));
+        let rt = SlackRuntime::open(dir.path(), "mac-conc", backend);
+        let factory = MockSidecarFactory::with_start_delay(true, Duration::from_millis(25));
+        rt.set_sidecar_factory(Some(factory.clone()));
+
+        rt.save_settings(ready_save_req("default", SlackAuthMode::Linked))
+            .await
+            .unwrap();
+
+        let mut joins = Vec::new();
+        for idx in 0..6 {
+            let rt_clone = Arc::clone(&rt);
+            joins.push(tokio::spawn(async move {
+                if idx % 2 == 0 {
+                    let _ = rt_clone
+                        .save_settings(ready_save_req("default", SlackAuthMode::Linked))
+                        .await;
+                } else {
+                    let _ = rt_clone.reconnect("default").await;
+                }
+            }));
+        }
+        for j in joins {
+            j.await.unwrap();
+        }
+
+        assert_eq!(
+            factory.live_count(),
+            1,
+            "expected exactly 1 live sidecar after concurrent saves/reconnects (zero orphans)"
+        );
+        assert_eq!(rt.active_connection_count(), 1);
+        rt.shutdown().await;
+        assert_eq!(factory.live_count(), 0);
+    }
+
+    // 7. Honest status: no helper -> NOT Connected; lease renewal preserves helper status (R1-P2-7)
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn slack_honest_status_never_connected_without_helper_and_renewal_preserves_helper_status()
+     {
+        let dir = TempDir::new().unwrap();
+        let backend = Arc::new(OpenRaftControlLeaseBackend::new(
+            ControlPlaneHandle::disabled(),
+        ));
+        let rt = SlackRuntime::open(dir.path(), "mac-honest", backend);
+        rt.set_sidecar_factory(None);
+
+        let saved = rt
+            .save_settings(ready_save_req("default", SlackAuthMode::Linked))
+            .await
+            .unwrap();
+        assert_eq!(saved.status, SlackConnectionStatus::Connecting);
+        let ping = rt.test_ping("default").await.unwrap();
+        assert!(
+            !ping.ready,
+            "test_ping must not report ready without live helper"
+        );
+        assert!(!ping.ok);
+
+        // Lease renewal MUST NOT overwrite helper-reported Reconnecting / Error status!
+        let seq = saved.lease.unwrap().lease_seq;
+        rt.manager()
+            .mark_status(
+                "default",
+                SlackConnectionStatus::Reconnecting,
+                Some("socket drop"),
+            )
+            .unwrap();
+        let renewed = rt
+            .manager()
+            .renew_lease("default", "mac-honest", seq, now_ms())
+            .unwrap();
+        assert!(matches!(renewed, SlackLeaseRenewOutcome::Renewed(_)));
+        let after_renew = rt
+            .manager()
+            .get_connection("default", now_ms())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            after_renew.status,
+            SlackConnectionStatus::Reconnecting,
+            "renew_lease must preserve helper-reported Reconnecting status"
+        );
+        rt.shutdown().await;
+    }
+
+    // 8. Outbox durability: enqueue without lease + 1-by-1 claim prevents unsent dead_letter (R1-P2-8)
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn slack_outbox_enqueues_without_lease_and_claims_one_by_one_preserving_unsent_rows() {
+        let dir = TempDir::new().unwrap();
+        let backend = Arc::new(OpenRaftControlLeaseBackend::new(
+            ControlPlaneHandle::disabled(),
+        ));
+        let rt = SlackRuntime::open(dir.path(), "mac-outbox", backend);
+        rt.set_options(fast_options());
+
+        // Configure connection WITHOUT starting (no active lease!).
+        let mut req = ready_save_req("default", SlackAuthMode::Linked);
+        req.enabled = false;
+        rt.save_settings(req).await.unwrap();
+
+        // Enqueue 2 replies during the lease gap -> MUST persist as Pending (never dropped!).
+        for idx in 1..=2 {
+            rt.on_turn_completed(
+                &ThreadId::from("thr-gap"),
+                &goat2_contracts::RunId::new(format!("run-gap-{idx}")),
+                None,
+                "default",
+                ReplyAddress {
+                    channel_id: "C01GAP".into(),
+                    thread_ts: Some("1700008000.000100".into()),
+                    team_id: Some("T01MOCK".into()),
+                    reply_broadcast: false,
+                },
+                &format!("Reply {idx}"),
+            )
+            .await;
+        }
+        let queued = rt.manager().outbox().list_by_connection("default").unwrap();
+        assert_eq!(queued.len(), 2);
+        assert!(
+            queued
+                .iter()
+                .all(|e| e.status == SlackOutboxStatus::Pending)
+        );
+
+        // Now install a mock sidecar whose 1st send releases the lease mid-loop!
+        // Because flush_connection_outbox claims 1-by-1, entry #2 MUST stay Pending (NOT in_flight / dead_letter)!
+        let factory = MockSidecarFactory::new(true);
+        let mgr_for_cb = Arc::clone(rt.manager());
+        let first_done = Arc::new(AtomicBool::new(false));
+        let first_done_cb = Arc::clone(&first_done);
+        factory.set_send_handler(Arc::new(move |lease_seq, _, _| {
+            if !first_done_cb.swap(true, Ordering::SeqCst) {
+                let _ = mgr_for_cb
+                    .leases()
+                    .release("default", "mac-outbox", lease_seq, now_ms());
+            }
+            Ok(SlackDeliveryResult::Delivered {
+                slack_message_ts: format!("1700008100.{lease_seq:06}"),
+            })
+        }));
+        rt.set_sidecar_factory(Some(factory.clone()));
+
+        // Re-enable connection -> flushes entry #1, hits fence break before claiming entry #2,
+        // then recovery reacquires lease and delivers entry #2 without dead-lettering it!
+        rt.save_settings(ready_save_req("default", SlackAuthMode::Linked))
+            .await
+            .unwrap();
+
+        wait_until(Duration::from_secs(3), || {
+            rt.manager()
+                .outbox()
+                .list_by_connection("default")
+                .unwrap()
+                .iter()
+                .all(|e| e.status == SlackOutboxStatus::Delivered)
+        })
+        .await;
+
+        let final_rows = rt.manager().outbox().list_by_connection("default").unwrap();
+        assert_eq!(final_rows.len(), 2);
+        assert!(
+            final_rows
+                .iter()
+                .all(|e| e.status == SlackOutboxStatus::Delivered)
+        );
+        rt.shutdown().await;
+    }
+
+    // 9. Persisted conversation-to-thread map + trackedThreadKeys + track_thread + denied unlinked
+    //    reply + failed Slack run status reply (R1-P2-9, R1-P2-10)
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn slack_persisted_conversation_map_tracked_threads_denied_unlinked_reply_and_failed_run_reply()
+     {
+        let dir = TempDir::new().unwrap();
+        let fake1 = Arc::new(FakeEngine::new(FakeScript {
+            turn_ms: 10,
+            ..FakeScript::default()
+        }));
+        let host1 = open_test_host(dir.path(), fake1.clone());
+        host1.start(&[]).await.unwrap();
+
+        let factory1 = MockSidecarFactory::new(true);
+        host1
+            .slack_runtime()
+            .set_sidecar_factory(Some(factory1.clone()));
+        host1.slack_runtime().set_options(fast_options());
+
+        let saved = host1
+            .slack_runtime()
+            .save_settings(ready_save_req("default", SlackAuthMode::Linked))
+            .await
+            .unwrap();
+        let lease_seq = saved.lease.unwrap().lease_seq;
+
+        let session1 = factory1.session(0).unwrap();
+
+        // A. Unlinked user in Linked mode -> denied AND receives deduplicated link-instructions reply!
+        session1.emit(SlackSidecarEvent::Inbound(SlackSidecarInbound {
+            connection_id: "default".into(),
+            lease_seq,
+            event_id: Some("EvDeniedUnlinked".into()),
+            client_msg_id: None,
+            team_id: "T01MOCK".into(),
+            channel_id: "C01TEAM".into(),
+            is_direct_message: false,
+            user_id: "U_STRANGER".into(),
+            thread_ts: None,
+            reply_thread_ts: Some("1700009000.000100".into()),
+            message_ts: "1700009000.000100".into(),
+            reply_broadcast: false,
+            text: "hi".into(),
+            from_me: false,
+            is_bot_message: false,
+        }));
+        wait_until(Duration::from_secs(3), || {
+            !factory1.sent_messages.lock().unwrap().is_empty()
+        })
+        .await;
+        {
+            let sent = factory1.sent_messages.lock().unwrap();
+            assert!(
+                sent[0].2.contains("Settings") && sent[0].2.contains("link <CODE>"),
+                "expected link instructions reply, got {:?}",
+                sent[0].2
+            );
+            assert_eq!(sent[0].1.thread_ts.as_deref(), Some("1700009000.000100"));
+        }
+
+        // B. Link user -> send channel @mention -> creates thread, persists mapping, calls track_thread!
+        let code = host1
+            .slack_runtime()
+            .manager()
+            .issue_link_code("default", "owner-1", now_ms(), 60_000)
+            .unwrap();
+        host1
+            .slack_runtime()
+            .manager()
+            .auth()
+            .redeem_link_code("default", "T01MOCK", "U_LINKED1", &code.code, now_ms())
+            .unwrap();
+
+        session1.emit(SlackSidecarEvent::Inbound(SlackSidecarInbound {
+            connection_id: "default".into(),
+            lease_seq,
+            event_id: Some("EvConv1".into()),
+            client_msg_id: None,
+            team_id: "T01MOCK".into(),
+            channel_id: "C01TEAM".into(),
+            is_direct_message: false,
+            user_id: "U_LINKED1".into(),
+            thread_ts: None,
+            reply_thread_ts: Some("1700009100.000100".into()),
+            message_ts: "1700009100.000100".into(),
+            reply_broadcast: false,
+            text: "start conversation".into(),
+            from_me: false,
+            is_bot_message: false,
+        }));
+        wait_until(Duration::from_secs(3), || {
+            !factory1.tracked_threads.lock().unwrap().is_empty()
+                && factory1.sent_messages.lock().unwrap().len() >= 2
+        })
+        .await;
+        assert_eq!(
+            factory1.tracked_threads.lock().unwrap()[0],
+            ("C01TEAM".to_owned(), "1700009100.000100".to_owned())
+        );
+        let mapped_thread_1 = host1
+            .slack_runtime()
+            .manager()
+            .get_conversation_thread("default", "C01TEAM", "1700009100.000100")
+            .unwrap()
+            .expect("conversation thread persisted in SQLite");
+        host1.shutdown().await;
+        drop(host1);
+
+        // C. Restart host: verify trackedThreadKeys sent in slack.start AND follow-up maps to SAME thread!
+        //    Also use auto_finish: false and emit TurnFinished(Failed) with no assistant text ->
+        //    verify Slack receives a concise failure reply!
+        let fake2 = Arc::new(FakeEngine::new(FakeScript {
+            auto_finish: false,
+            ..FakeScript::default()
+        }));
+        let host2 = open_test_host(dir.path(), fake2.clone());
+        let factory2 = MockSidecarFactory::new(true);
+        host2
+            .slack_runtime()
+            .set_sidecar_factory(Some(factory2.clone()));
+        host2.slack_runtime().set_options(fast_options());
+        host2.start(&[]).await.unwrap();
+
+        wait_until(Duration::from_secs(3), || {
+            !factory2.started_params.lock().unwrap().is_empty()
+        })
+        .await;
+        {
+            let params = factory2.started_params.lock().unwrap();
+            assert!(
+                params[0]
+                    .tracked_thread_keys
+                    .contains(&"C01TEAM:1700009100.000100".to_owned()),
+                "persisted trackedThreadKeys must be passed on slack.start: {:?}",
+                params[0].tracked_thread_keys
+            );
+        }
+
+        let seq2 = host2
+            .slack_runtime()
+            .manager()
+            .get_connection("default", now_ms())
+            .unwrap()
+            .unwrap()
+            .lease
+            .unwrap()
+            .lease_seq;
+        let session2 = factory2.latest_session().unwrap();
+        session2.emit(SlackSidecarEvent::Inbound(SlackSidecarInbound {
+            connection_id: "default".into(),
+            lease_seq: seq2,
+            event_id: Some("EvConv2AfterRestart".into()),
+            client_msg_id: None,
+            team_id: "T01MOCK".into(),
+            channel_id: "C01TEAM".into(),
+            is_direct_message: false,
+            user_id: "U_LINKED1".into(),
+            thread_ts: Some("1700009100.000100".into()),
+            reply_thread_ts: Some("1700009100.000100".into()),
+            message_ts: "1700009200.000200".into(),
+            reply_broadcast: false,
+            text: "follow up after restart".into(),
+            from_me: false,
+            is_bot_message: false,
+        }));
+        wait_until(Duration::from_secs(3), || {
+            fake2.calls().iter().any(|c| {
+                matches!(
+                    c,
+                    crate::engine::fake::FakeCall::Turn { thread_id, .. }
+                        if thread_id.as_str() == mapped_thread_1
+                )
+            })
+        })
+        .await;
+
+        let turn_id = fake2
+            .calls()
+            .into_iter()
+            .find_map(|c| match c {
+                crate::engine::fake::FakeCall::Turn { turn_id, .. } => Some(turn_id),
+                _ => None,
+            })
+            .unwrap();
+        fake2.emit(
+            &ThreadId::from(mapped_thread_1.as_str()),
+            EngineEvent::TurnFinished {
+                turn_id,
+                outcome: TurnOutcome::Failed {
+                    reason: "provider crashed".into(),
+                },
+            },
+        );
+        wait_until(Duration::from_secs(3), || {
+            factory2
+                .sent_messages
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(_, _, text)| text.contains("failed before producing a reply"))
+        })
+        .await;
+
+        host2.shutdown().await;
+    }
+
+    // 10. parse_sidecar_event unit tests + CurrentThread OpenRaft fail-fast (P3-1, P3-2, R1-P2-11)
+    #[test]
+    fn slack_parse_sidecar_event_all_variants() {
+        // inbound with replyAddress.threadTs, fromMe, isBotMessage
+        let inbound = parse_sidecar_event(&json!({
+            "type": "inbound",
+            "envelope": {
+                "connectionId": "default",
+                "leaseSeq": 7,
+                "isDirectMessage": false,
+                "fromMe": true,
+                "isBotMessage": true,
+                "text": "hello world",
+                "replyAddress": {
+                    "channelId": "C01",
+                    "threadTs": "1700000001.000100",
+                    "replyBroadcast": true
+                },
+                "dedup": {
+                    "eventId": "Ev123",
+                    "clientMsgId": "cm-1",
+                    "teamId": "T01",
+                    "channelId": "C01",
+                    "userId": "U01",
+                    "messageTs": "1700000001.000100"
+                }
+            }
+        }))
+        .expect("inbound parsed");
+        match inbound {
+            SlackSidecarEvent::Inbound(ev) => {
+                assert_eq!(ev.connection_id, "default");
+                assert_eq!(ev.lease_seq, 7);
+                assert_eq!(ev.thread_ts, None);
+                assert_eq!(ev.reply_thread_ts.as_deref(), Some("1700000001.000100"));
+                assert!(ev.reply_broadcast);
+                assert!(ev.from_me);
+                assert!(ev.is_bot_message);
+            }
+            other => panic!("expected Inbound, got {other:?}"),
+        }
+
+        // interactive
+        assert!(matches!(
+            parse_sidecar_event(&json!({
+                "type": "interactive",
+                "event": {
+                    "connectionId": "default",
+                    "leaseSeq": 2,
+                    "envelopeId": "env-1",
+                    "interactionType": "block_actions",
+                    "teamId": "T01",
+                    "channelId": "C01",
+                    "userId": "U01",
+                    "actionId": "approve",
+                    "actionValue": "yes"
+                }
+            })),
+            Some(SlackSidecarEvent::Interactive(_))
+        ));
+
+        // slash_command
+        assert!(matches!(
+            parse_sidecar_event(&json!({
+                "type": "slash_command",
+                "event": {
+                    "connectionId": "default",
+                    "leaseSeq": 2,
+                    "envelopeId": "env-2",
+                    "teamId": "T01",
+                    "channelId": "C01",
+                    "userId": "U01",
+                    "command": "/goat",
+                    "text": "status"
+                }
+            })),
+            Some(SlackSidecarEvent::SlashCommand(_))
+        ));
+
+        // status (with token redaction)
+        match parse_sidecar_event(&json!({
+            "type": "status",
+            "status": {
+                "state": "reconnecting",
+                "lastError": "failed with xoxb-123456-789012-secretval"
+            }
+        })) {
+            Some(SlackSidecarEvent::Status { state, last_error }) => {
+                assert_eq!(state, "reconnecting");
+                assert!(!last_error.unwrap().contains("secretval"));
+            }
+            other => panic!("expected Status, got {other:?}"),
+        }
+
+        // lease_lost
+        assert!(matches!(
+            parse_sidecar_event(&json!({
+                "type": "lease_lost",
+                "leaseSeq": 3,
+                "reason": "lease_expired"
+            })),
+            Some(SlackSidecarEvent::LeaseLost { lease_seq: 3, .. })
+        ));
+
+        // revocation / revoked
+        assert!(matches!(
+            parse_sidecar_event(&json!({
+                "type": "revocation",
+                "kind": "app_uninstalled"
+            })),
+            Some(SlackSidecarEvent::Revoked { ref kind }) if kind == "app_uninstalled"
+        ));
+
+        // error
+        assert!(matches!(
+            parse_sidecar_event(&json!({
+                "type": "error",
+                "code": "ws_err",
+                "message": "boom",
+                "retryable": false
+            })),
+            Some(SlackSidecarEvent::Error {
+                retryable: false,
+                ..
+            })
+        ));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn slack_openraft_sync_call_fails_fast_on_current_thread_runtime_no_deadlock() {
+        let dir = TempDir::new().unwrap();
+        let cp = ControlPlaneHandle::start(ControlPlaneConfig::standalone(
+            dir.path().to_path_buf(),
+            "mac-ct".into(),
+        ))
+        .await
+        .unwrap();
+        let backend = OpenRaftControlLeaseBackend::new(cp.clone());
+        let err = backend.current_lease("slack.socket/default").expect_err(
+            "sync OpenRaft call on current_thread runtime must fail fast instead of deadlocking",
+        );
+        assert!(
+            matches!(err, LeaseError::Backend(ref m) if m.contains("current-thread")),
+            "expected explicit current-thread error, got {err:?}"
+        );
+        cp.shutdown().await;
+    }
 }

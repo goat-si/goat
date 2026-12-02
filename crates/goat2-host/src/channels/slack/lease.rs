@@ -15,9 +15,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use goat2_contracts::SlackLeaseState;
+use goat2_control::node::ProposeError;
 use goat2_control::state::{Command, ControlEntry, ControlState, Lease, Response};
 
-use crate::control_plane::{ControlPlaneHandle, ControlPlaneState};
+use crate::control_plane::{ControlPlaneError, ControlPlaneHandle, ControlPlaneState};
 
 /// Default TTL (milliseconds) for a Slack Socket Mode control lease.
 pub const DEFAULT_SLACK_LEASE_TTL_MS: u64 = 15_000;
@@ -50,6 +51,8 @@ pub enum LeaseError {
     NotHeld,
     #[error("slack socket lease holder mismatch: expected {expected}, actual {actual}")]
     WrongHolder { expected: String, actual: String },
+    #[error("node is not the OpenRaft cluster leader (leader: {leader_id:?})")]
+    NotLeader { leader_id: Option<u64> },
     #[error("lease backend error: {0}")]
     Backend(String),
 }
@@ -231,10 +234,7 @@ impl OpenRaftControlLeaseBackend {
                         "control plane reported active without a live node".into(),
                     ));
                 }
-                let (_index, resp) = cp
-                    .propose(cmd)
-                    .await
-                    .map_err(|err| LeaseError::Backend(err.to_string()))?;
+                let (_index, resp) = cp.propose(cmd).await.map_err(map_control_plane_error)?;
                 Ok(resp)
             }
             ControlPlaneState::Disabled => self.fallback.apply_command(now_ms, cmd),
@@ -244,7 +244,11 @@ impl OpenRaftControlLeaseBackend {
         }
     }
 
-    /// Async version of [`SlackLeaseBackend::current_lease`].
+    /// Linearizable async version of [`SlackLeaseBackend::current_lease`].
+    ///
+    /// When the OpenRaft control plane is active, commits a linearizable barrier through the
+    /// quorum-backed leader before reading the state machine so a partitioned former leader can
+    /// never serve stale lease state.
     pub async fn current_lease_async(&self, key: &str) -> Result<Option<Lease>, LeaseError> {
         let cp = self.control_plane();
         match cp.state() {
@@ -254,6 +258,15 @@ impl OpenRaftControlLeaseBackend {
                         "control plane reported active without a live node".into(),
                     ));
                 };
+                node.raft().write_blank().await.map_err(|raft_err| {
+                    if let Some(fwd) = raft_err.forward_to_leader() {
+                        LeaseError::NotLeader {
+                            leader_id: fwd.leader_id,
+                        }
+                    } else {
+                        LeaseError::Backend(raft_err.to_string())
+                    }
+                })?;
                 let key = key.to_owned();
                 Ok(node.read(|s| s.leases.get(&key).cloned()).await)
             }
@@ -262,6 +275,43 @@ impl OpenRaftControlLeaseBackend {
                 "control plane unavailable for lease read ({other:?})"
             ))),
         }
+    }
+
+    /// Waits up to `timeout` for an OpenRaft leadership or term change (or returns immediately if
+    /// this node is already the leader). Falls back to sleeping `timeout` when Raft is disabled.
+    pub async fn wait_leadership_change(&self, timeout: Duration) -> bool {
+        let cp = self.control_plane();
+        let Some(node) = cp.node() else {
+            tokio::time::sleep(timeout).await;
+            return false;
+        };
+        let snap = node
+            .raft()
+            .wait(Some(Duration::from_millis(200)))
+            .metrics(|_| true, "slack leadership snapshot")
+            .await
+            .ok();
+        let Some(snap) = snap else {
+            tokio::time::sleep(timeout).await;
+            return false;
+        };
+        if snap.state.is_leader() {
+            return true;
+        }
+        let prev_leader = snap.current_leader;
+        let prev_term = snap.current_term;
+        node.raft()
+            .wait(Some(timeout))
+            .metrics(
+                |m| {
+                    m.state.is_leader()
+                        || m.current_leader != prev_leader
+                        || m.current_term != prev_term
+                },
+                "slack leadership change",
+            )
+            .await
+            .is_ok()
     }
 
     /// Async version of [`SlackLeaseBackend::clock_ms`].
@@ -330,23 +380,9 @@ impl OpenRaftControlLeaseBackend {
             Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
                 tokio::task::block_in_place(|| handle.block_on(bounded))
             }
-            Ok(handle) => {
-                // Current-thread Tokio runtime: `block_in_place` panics here, and calling
-                // `handle.block_on` directly on a runtime-entered thread also panics. Offload to
-                // a plain OS thread with a bounded wait so `spawn_blocking` callers succeed
-                // cleanly without ever panicking or deadlocking.
-                let (tx, rx) = std::sync::mpsc::sync_channel(1);
-                std::thread::spawn(move || {
-                    let res = handle.block_on(bounded);
-                    let _ = tx.send(res);
-                });
-                rx.recv_timeout(timeout + Duration::from_millis(500))
-                    .map_err(|_| {
-                        LeaseError::Backend(
-                            "control plane lease bridge timed out on current_thread runtime".into(),
-                        )
-                    })?
-            }
+            Ok(_) => Err(LeaseError::Backend(
+                "synchronous OpenRaft lease call is not supported on a current-thread Tokio runtime; use async or spawn_blocking".into(),
+            )),
             Err(_) => {
                 if let Some(handle) = self.runtime.clone() {
                     handle.block_on(bounded)
@@ -362,6 +398,17 @@ impl OpenRaftControlLeaseBackend {
     }
 }
 
+fn map_control_plane_error(err: ControlPlaneError) -> LeaseError {
+    if let ControlPlaneError::Propose(ProposeError::Raft(ref raft_err)) = err
+        && let Some(fwd) = raft_err.forward_to_leader()
+    {
+        return LeaseError::NotLeader {
+            leader_id: fwd.leader_id,
+        };
+    }
+    LeaseError::Backend(err.to_string())
+}
+
 impl SlackLeaseBackend for OpenRaftControlLeaseBackend {
     fn apply_command(&self, now_ms: u64, cmd: Command) -> Result<Response, LeaseError> {
         let cp = self.control_plane();
@@ -373,10 +420,7 @@ impl SlackLeaseBackend for OpenRaftControlLeaseBackend {
                     ));
                 }
                 self.run_async(async move {
-                    let (_idx, resp) = cp
-                        .propose(cmd)
-                        .await
-                        .map_err(|err| LeaseError::Backend(err.to_string()))?;
+                    let (_idx, resp) = cp.propose(cmd).await.map_err(map_control_plane_error)?;
                     Ok(resp)
                 })
             }
@@ -397,7 +441,18 @@ impl SlackLeaseBackend for OpenRaftControlLeaseBackend {
                     ));
                 };
                 let key = key.to_owned();
-                self.run_async(async move { Ok(node.read(|s| s.leases.get(&key).cloned()).await) })
+                self.run_async(async move {
+                    node.raft().write_blank().await.map_err(|raft_err| {
+                        if let Some(fwd) = raft_err.forward_to_leader() {
+                            LeaseError::NotLeader {
+                                leader_id: fwd.leader_id,
+                            }
+                        } else {
+                            LeaseError::Backend(raft_err.to_string())
+                        }
+                    })?;
+                    Ok(node.read(|s| s.leases.get(&key).cloned()).await)
+                })
             }
             ControlPlaneState::Disabled => self.fallback.current_lease(key),
             other => Err(LeaseError::Backend(format!(

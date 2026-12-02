@@ -239,6 +239,87 @@ impl SlackOutboxLedger {
         })
     }
 
+    /// Idempotently enqueues a pending outbound Slack reply without requiring a live lease fence
+    /// at enqueue time (stamped with `lease_seq = 0`). Delivery remains strictly fenced because
+    /// [`Self::claim_due`] verifies and stamps the active `current_lease_seq` before sending.
+    pub fn enqueue_pending(
+        &self,
+        mut req: OutboxEnqueueRequest,
+        now_ms: u64,
+    ) -> Result<OutboxEnqueueOutcome, OutboxError> {
+        if req.connection_id.trim().is_empty() {
+            return Err(OutboxError::InvalidInput("empty connection_id".into()));
+        }
+        if req.idempotency_key.trim().is_empty() {
+            return Err(OutboxError::InvalidInput("empty idempotency_key".into()));
+        }
+        if req.reply_address.channel_id.trim().is_empty() {
+            return Err(OutboxError::InvalidInput("empty reply channel_id".into()));
+        }
+        req.lease_seq = 0;
+
+        let mut conn = self
+            .conn
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+
+        if let Some(existing) = fetch_by_idempotency(&tx, &req.connection_id, &req.idempotency_key)?
+        {
+            tx.commit()?;
+            return Ok(OutboxEnqueueOutcome {
+                entry: existing,
+                created: false,
+            });
+        }
+
+        let outbox_id = format!("outbox-{}", uuid::Uuid::new_v4());
+        let max_attempts = req.max_attempts.unwrap_or(self.config.max_attempts).max(1);
+        let reply_json = serde_json::to_string(&req.reply_address)?;
+        let now_i64 = u64_to_i64(now_ms);
+        tx.execute(
+            "INSERT INTO slack_outbox (
+                outbox_id, connection_id, idempotency_key, lease_seq,
+                reply_address_json, text, status, attempts, max_attempts,
+                next_attempt_at_ms, created_at_ms, updated_at_ms,
+                last_error, slack_message_ts
+             ) VALUES (?1, ?2, ?3, 0, ?4, ?5, ?6, 0, ?7, ?8, ?9, ?10, NULL, NULL)",
+            params![
+                outbox_id,
+                req.connection_id,
+                req.idempotency_key,
+                reply_json,
+                req.text,
+                status_to_str(SlackOutboxStatus::Pending),
+                max_attempts,
+                now_i64,
+                now_i64,
+                now_i64,
+            ],
+        )?;
+        let entry = SlackOutboxEntry {
+            outbox_id,
+            connection_id: req.connection_id,
+            idempotency_key: req.idempotency_key,
+            lease_seq: 0,
+            reply_address: req.reply_address,
+            text: req.text,
+            status: SlackOutboxStatus::Pending,
+            attempts: 0,
+            max_attempts,
+            next_attempt_at_ms: now_ms,
+            created_at_ms: now_ms,
+            updated_at_ms: now_ms,
+            last_error: None,
+            slack_message_ts: None,
+        };
+        tx.commit()?;
+        Ok(OutboxEnqueueOutcome {
+            entry,
+            created: true,
+        })
+    }
+
     /// Claims up to `limit` due `pending` entries for `connection_id`, marking them `in_flight`
     /// under `current_lease_seq`. Rejects stale `current_lease_seq`.
     pub fn claim_due(

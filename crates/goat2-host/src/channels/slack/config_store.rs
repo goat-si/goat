@@ -9,7 +9,7 @@ use std::sync::Mutex;
 use goat2_contracts::{
     RuntimeMode, SlackAuthMode, SlackBotBinding, SlackChannelScope, SlackDeliveryError,
 };
-use rusqlite::{Connection, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 
 /// Non-secret persisted Slack connection record stored in `slack_connections`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,6 +131,89 @@ impl SlackConfigStore {
         }
         Ok(out)
     }
+
+    /// Persists a mapping from a Slack conversation `(connection_id, channel_id, root_ts)` to a
+    /// GOAT `thread_id` so restarts preserve thread continuity and tracked-thread follow-ups.
+    pub fn upsert_conversation_thread(
+        &self,
+        connection_id: &str,
+        channel_id: &str,
+        root_ts: &str,
+        thread_id: &str,
+        now_ms: u64,
+    ) -> Result<(), SlackConfigStoreError> {
+        let conn = self
+            .conn
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        conn.execute(
+            "INSERT OR REPLACE INTO slack_conversation_threads (
+                connection_id, channel_id, root_ts, thread_id, updated_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                connection_id.trim(),
+                channel_id.trim(),
+                root_ts.trim(),
+                thread_id.trim(),
+                now_ms.min(i64::MAX as u64) as i64,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Looks up the persisted GOAT `thread_id` for `(connection_id, channel_id, root_ts)`.
+    pub fn get_conversation_thread(
+        &self,
+        connection_id: &str,
+        channel_id: &str,
+        root_ts: &str,
+    ) -> Result<Option<String>, SlackConfigStoreError> {
+        let conn = self
+            .conn
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let found = conn
+            .query_row(
+                "SELECT thread_id FROM slack_conversation_threads
+                 WHERE connection_id = ?1 AND channel_id = ?2 AND root_ts = ?3",
+                params![connection_id.trim(), channel_id.trim(), root_ts.trim()],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        Ok(found)
+    }
+
+    /// Lists up to `limit` most recently active `"<channel_id>:<root_ts>"` keys for `connection_id`
+    /// so the Socket Mode sidecar routes thread follow-ups without requiring `@mention`.
+    pub fn list_tracked_thread_keys(
+        &self,
+        connection_id: &str,
+        limit: usize,
+    ) -> Result<Vec<String>, SlackConfigStoreError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let conn = self
+            .conn
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut stmt = conn.prepare(
+            "SELECT channel_id, root_ts FROM slack_conversation_threads
+             WHERE connection_id = ?1
+             ORDER BY updated_at_ms DESC
+             LIMIT ?2",
+        )?;
+        let mut rows = stmt.query(params![connection_id.trim(), limit as i64])?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next()? {
+            let channel_id: String = row.get(0)?;
+            let root_ts: String = row.get(1)?;
+            if !channel_id.is_empty() && !root_ts.is_empty() {
+                out.push(format!("{channel_id}:{root_ts}"));
+            }
+        }
+        Ok(out)
+    }
 }
 
 fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
@@ -147,7 +230,17 @@ fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
             bot_bindings_json TEXT NOT NULL,
             last_error TEXT,
             last_delivery_error_json TEXT
-        );",
+        );
+        CREATE TABLE IF NOT EXISTS slack_conversation_threads (
+            connection_id TEXT NOT NULL,
+            channel_id TEXT NOT NULL,
+            root_ts TEXT NOT NULL,
+            thread_id TEXT NOT NULL,
+            updated_at_ms INTEGER NOT NULL,
+            PRIMARY KEY (connection_id, channel_id, root_ts)
+        );
+        CREATE INDEX IF NOT EXISTS idx_slack_conv_threads_conn
+            ON slack_conversation_threads (connection_id, updated_at_ms DESC);",
     )
 }
 

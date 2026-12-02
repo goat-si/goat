@@ -7,6 +7,7 @@ import type { CommandBody, CommandResult } from "../host/wire.ts";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import { ChannelsSettingsMain } from "./ChannelsSettingsPage.tsx";
 import {
+  SLACK_STATUS_POLL_INTERVAL_MS,
   createHostSlackSettingsClient,
   type SlackSettingsHostAdapter,
 } from "./slackHostAdapter.ts";
@@ -69,6 +70,7 @@ afterEach(async () => {
   }
   setWebLocaleForTest(null);
   document.documentElement.lang = "en";
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -762,27 +764,11 @@ describe("slackHostAdapter (all 7 WS RPCs + error states)", () => {
     const { client, calls } = makeFakeHostClient("open", async (body) => {
       switch (body.type) {
         case "slack_get_settings":
-          return {
-            ok: true,
-            value: {
-              connection: { ...conn, appToken: "SHOULD_NOT_LEAK" },
-              connections: [conn],
-              linkedUsers: [{ slackUserId: "U01A", displayName: "Minji", goatAccountId: "acct-1" }],
-            },
-          };
+          return { ok: true, value: { connection: { ...conn, appToken: "SHOULD_NOT_LEAK" }, connections: [conn], linkedUsers: [{ slackUserId: "U01A", displayName: "Minji", goatAccountId: "acct-1" }] } };
         case "slack_save_settings":
-          return {
-            ok: true,
-            value: {
-              connection: { ...conn, authMode: body.authMode },
-              linkedUsers: [],
-            },
-          };
+          return { ok: true, value: { connection: { ...conn, authMode: body.authMode }, linkedUsers: [] } };
         case "slack_test_ping":
-          return {
-            ok: true,
-            value: { ok: true, latencyMs: 24, teamName: "CoreOps", botUserId: "U01BOTUSER" },
-          };
+          return { ok: true, value: { ok: true, latencyMs: 24, teamName: "CoreOps", botUserId: "U01BOTUSER" } };
         case "slack_reconnect":
           return { ok: true, value: { connection: { ...conn, status: "connecting" } } };
         case "slack_disconnect":
@@ -797,7 +783,6 @@ describe("slackHostAdapter (all 7 WS RPCs + error states)", () => {
     });
 
     const adapter = createHostSlackSettingsClient(client);
-
     const loaded = await adapter.getSettings("slack-main");
     expect(loaded.ok).toBe(true);
     if (loaded.ok) {
@@ -805,74 +790,67 @@ describe("slackHostAdapter (all 7 WS RPCs + error states)", () => {
       expect("appToken" in (loaded.connection ?? {})).toBe(false);
       expect(loaded.linkedUsers).toHaveLength(1);
     }
-
     const saved = await adapter.saveSettings({
-      connectionId: "slack-main",
-      enabled: true,
-      authMode: "workspace",
-      unlinkedRuntimeModeCeiling: "approval-required",
-      channelScope: "all",
-      allowedChannelIds: [],
-      botBindings: [],
+      connectionId: "slack-main", enabled: true, authMode: "workspace", unlinkedRuntimeModeCeiling: "approval-required",
+      channelScope: "all", allowedChannelIds: [], botBindings: [],
     });
-    expect(saved.ok).toBe(true);
-    if (saved.ok) expect(saved.connection.authMode).toBe("workspace");
-
+    expect(saved.ok && saved.connection.authMode).toBe("workspace");
     const ping = await adapter.testPing("slack-main");
     expect(ping.ok && ping.result.latencyMs).toBe(24);
-
     const rec = await adapter.reconnect("slack-main");
     expect(rec.ok && rec.connection.status).toBe("connecting");
-
     const disc = await adapter.disconnect("slack-main");
     expect(disc.ok && disc.connection.status).toBe("disabled");
-
     const code = await adapter.generateLinkCode("slack-main", "acct-1");
     expect(code.ok && code.result.code).toBe("GOAT-4K2M");
-
     const unlink = await adapter.unlinkUser("U01A", "slack-main");
     expect(unlink.ok && unlink.unlinked && unlink.linkedUsers.length === 0).toBe(true);
-
     expect(calls.map((c) => c.type)).toEqual([
-      "slack_get_settings",
-      "slack_save_settings",
-      "slack_test_ping",
-      "slack_reconnect",
-      "slack_disconnect",
-      "slack_generate_link_code",
-      "slack_unlink_user",
+      "slack_get_settings", "slack_save_settings", "slack_test_ping", "slack_reconnect",
+      "slack_disconnect", "slack_generate_link_code", "slack_unlink_user",
     ]);
   });
 
-  it("handles null client, disconnected client, unsupported command, and error responses honestly", async () => {
-    const nullAdapter = createHostSlackSettingsClient(null);
-    expect(await nullAdapter.getSettings()).toEqual({ ok: false, kind: "disconnected" });
+  it("handles null, disconnected, unsupported, error, and localized EN/KO malformed host responses", async () => {
+    expect(await createHostSlackSettingsClient(null).getSettings()).toEqual({ ok: false, kind: "disconnected" });
 
     const { client: closedClient } = makeFakeHostClient("closed", async () => ({ ok: true }));
-    expect(await createHostSlackSettingsClient(closedClient).testPing("slack-main")).toEqual({
-      ok: false,
-      kind: "disconnected",
-    });
+    expect(await createHostSlackSettingsClient(closedClient).testPing("slack-main")).toEqual({ ok: false, kind: "disconnected" });
 
     const { client: unsupportedClient } = makeFakeHostClient("open", async () => ({
-      ok: false,
-      error: { code: "bad_frame", reason: "not_available", message: "Unsupported command" },
+      ok: false, error: { code: "bad_frame", reason: "not_available", message: "Unsupported command" },
     }));
     expect(await createHostSlackSettingsClient(unsupportedClient).getSettings()).toEqual({
-      ok: false,
-      kind: "unavailable",
-      message: "Unsupported command",
+      ok: false, kind: "unavailable", message: "Unsupported command",
     });
 
     const { client: errorClient } = makeFakeHostClient("open", async () => ({
-      ok: false,
-      error: { code: "internal", message: "Storage write failed" },
+      ok: false, error: { code: "internal", message: "Storage write failed" },
     }));
     expect(await createHostSlackSettingsClient(errorClient).reconnect("slack-main")).toEqual({
-      ok: false,
-      kind: "error",
-      message: "Storage write failed",
+      ok: false, kind: "error", message: "Storage write failed",
     });
+
+    // Malformed host payloads return localized error strings in both EN and KO
+    const { client: badPayloadClient } = makeFakeHostClient("open", async () => ({ ok: true, value: {} }));
+    const { client: emptyValueClient } = makeFakeHostClient("open", async () => ({ ok: true }));
+    const enBad = createHostSlackSettingsClient(badPayloadClient);
+    expect(await createHostSlackSettingsClient(emptyValueClient).unlinkUser("U01A")).toMatchObject({ ok: false, message: "Unexpected response from host." });
+    expect(await enBad.testPing("slack-main")).toMatchObject({ ok: false, message: "Unexpected ping response from host." });
+    expect(await enBad.reconnect("slack-main")).toMatchObject({ ok: false, message: "Unexpected Slack connection payload from host." });
+    expect(await enBad.generateLinkCode("slack-main")).toMatchObject({ ok: false, message: "Unexpected link code response from host." });
+
+    setWebLocaleForTest("ko");
+    const koBad = createHostSlackSettingsClient(badPayloadClient);
+    expect(await createHostSlackSettingsClient(emptyValueClient).unlinkUser("U01A")).toMatchObject({ ok: false, message: "호스트에서 예상하지 못한 응답을 받았어요." });
+    expect(await koBad.testPing("slack-main")).toMatchObject({ ok: false, message: "호스트에서 예상하지 못한 연결 테스트 응답을 받았어요." });
+    expect(await koBad.reconnect("slack-main")).toMatchObject({ ok: false, message: "호스트에서 올바르지 않은 Slack 연결 정보를 받았어요." });
+    expect(await koBad.generateLinkCode("slack-main")).toMatchObject({ ok: false, message: "호스트에서 예상하지 못한 연결 코드 응답을 받았어요." });
+    const koView = await mount(<SlackSettingsMain adapter={koBad} />);
+    await act(async () => {
+      koView.container.querySelector<HTMLButtonElement>('button[aria-label="Slack 설정 저장"]')?.click();
+    });
+    expect(koView.container.textContent).toContain("호스트에서 올바르지 않은 Slack 연결 정보를 받았어요.");
   });
 });
 
@@ -880,17 +858,8 @@ describe("SlackSettingsMain & ChannelsSettingsMain breadcrumb drill-in", () => {
   it("loads live config via adapter, wires mutations, and navigates Settings > Channels > Slack breadcrumb", async () => {
     const liveConn = connectedConfig({ status: "connected", teamId: "T99LIVE" });
     const adapter: SlackSettingsHostAdapter = {
-      getSettings: vi.fn().mockResolvedValue({
-        ok: true,
-        connection: liveConn,
-        connections: [liveConn],
-        linkedUsers: [{ slackUserId: "U01MINJI", displayName: "Minji", goatAccountId: "acct-minji" }],
-      }),
-      saveSettings: vi.fn().mockResolvedValue({
-        ok: true,
-        connection: { ...liveConn, authMode: "workspace" },
-        linkedUsers: [{ slackUserId: "U01MINJI", displayName: "Minji", goatAccountId: "acct-minji" }],
-      }),
+      getSettings: vi.fn().mockResolvedValue({ ok: true, connection: liveConn, connections: [liveConn], linkedUsers: [{ slackUserId: "U01MINJI", displayName: "Minji", goatAccountId: "acct-minji" }] }),
+      saveSettings: vi.fn().mockResolvedValue({ ok: true, connection: { ...liveConn, authMode: "workspace" }, linkedUsers: [{ slackUserId: "U01MINJI", displayName: "Minji", goatAccountId: "acct-minji" }] }),
       testPing: vi.fn().mockResolvedValue({ ok: true, result: { ok: true, latencyMs: 19, teamName: "LiveTeam" } }),
       reconnect: vi.fn().mockResolvedValue({ ok: true, connection: { ...liveConn, status: "connecting" } }),
       disconnect: vi.fn().mockResolvedValue({ ok: true, connection: { ...liveConn, enabled: false, status: "disabled" } }),
@@ -899,21 +868,14 @@ describe("SlackSettingsMain & ChannelsSettingsMain breadcrumb drill-in", () => {
     };
 
     const onChannelChange = vi.fn();
-    const { container } = await mount(
-      <ChannelsSettingsMain slackAdapter={adapter} onChannelChange={onChannelChange} />,
-    );
-
-    // Overview shows live Slack status ("Connected") and Configure button
+    const { container } = await mount(<ChannelsSettingsMain slackAdapter={adapter} onChannelChange={onChannelChange} />);
     const slackCard = container.querySelector('[data-channel-card="slack"]');
     expect(slackCard?.textContent).toContain("Connected");
     expect(slackCard?.textContent).toContain("T99LIVE");
     expect(container.querySelector('[data-channel-card="telegram"]')?.textContent).toContain("Coming soon");
 
-    // Click Configure -> drills into Settings › Channels › Slack
-    const configureBtn = container.querySelector<HTMLButtonElement>('button[data-channel-configure="slack"]');
-    expect(configureBtn).not.toBeNull();
     await act(async () => {
-      configureBtn?.click();
+      container.querySelector<HTMLButtonElement>('button[data-channel-configure="slack"]')?.click();
     });
     expect(onChannelChange).toHaveBeenCalledWith("slack");
 
@@ -924,20 +886,60 @@ describe("SlackSettingsMain & ChannelsSettingsMain breadcrumb drill-in", () => {
     expect(breadcrumb?.textContent).toContain("Slack");
     expect(container.querySelector('[data-slack-linked-count=""]')?.textContent).toBe("1 linked");
 
-    // Unlink via real adapter updates state
     await act(async () => {
       container.querySelector<HTMLButtonElement>('button[aria-label="Unlink Slack user U01MINJI"]')?.click();
     });
     expect(adapter.unlinkUser).toHaveBeenCalledWith("U01MINJI", "slack-main");
     expect(container.querySelector('[data-slack-linked-count=""]')?.textContent).toBe("0 linked");
 
-    // Click Channels in breadcrumb -> returns to Channels overview
-    const backBtn = container.querySelector<HTMLButtonElement>('button[data-channels-breadcrumb-back=""]');
-    expect(backBtn).not.toBeNull();
     await act(async () => {
-      backBtn?.click();
+      container.querySelector<HTMLButtonElement>('button[data-channels-breadcrumb-back=""]')?.click();
     });
     expect(onChannelChange).toHaveBeenCalledWith(null);
     expect(container.querySelector('[data-settings-page="channels"]')).not.toBeNull();
+  });
+
+  it("polls live Slack status periodically without resetting unsaved edits or typed tokens, and pauses while hidden", async () => {
+    vi.useFakeTimers();
+    const first = connectedConfig({ status: "connecting", authMode: "linked" });
+    const updated = connectedConfig({
+      status: "error", authMode: "linked", lastError: "token_revoked",
+      lastDeliveryError: { code: "not_in_channel", at: "2026-12-02T15:00:00Z", channelId: "C0123456789" },
+    });
+    const getSettings = vi
+      .fn<SlackSettingsHostAdapter["getSettings"]>()
+      .mockResolvedValueOnce({ ok: true, connection: first, connections: [first], linkedUsers: [] })
+      .mockResolvedValue({ ok: true, connection: updated, connections: [updated], linkedUsers: [] });
+    const adapter: SlackSettingsHostAdapter = {
+      getSettings, saveSettings: vi.fn(), testPing: vi.fn(), reconnect: vi.fn(),
+      disconnect: vi.fn(), generateLinkCode: vi.fn(), unlinkUser: vi.fn(),
+    };
+
+    const { container } = await mount(<SlackSettingsMain adapter={adapter} />);
+    expect(container.querySelector('[data-slack-status-label=""]')?.textContent).toBe("Connecting");
+    expect(getSettings).toHaveBeenCalledTimes(1);
+
+    const appInput = container.querySelector<HTMLInputElement>('input[type="password"]');
+    const typedToken = ["xapp", "poll", "draft"].join("-");
+    await act(async () => {
+      if (appInput) setInputValue(appInput, typedToken);
+      container.querySelector<HTMLButtonElement>('button[data-auth-mode="workspace"]')?.click();
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SLACK_STATUS_POLL_INTERVAL_MS);
+    });
+    expect(getSettings).toHaveBeenCalledTimes(2);
+    expect(container.querySelector('[data-slack-status-label=""]')?.textContent).toBe("Error");
+    expect(container.querySelector('[data-slack-delivery-error=""]')?.textContent).toContain("C0123456789");
+    expect(appInput?.value).toBe(typedToken);
+    expect(container.querySelector('button[data-auth-mode="workspace"]')?.getAttribute("aria-checked")).toBe("true");
+
+    const visSpy = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(SLACK_STATUS_POLL_INTERVAL_MS);
+    });
+    expect(getSettings).toHaveBeenCalledTimes(2);
+    visSpy.mockRestore();
   });
 });

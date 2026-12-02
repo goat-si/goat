@@ -517,4 +517,301 @@ describe("Slack NDJSON IPC server", () => {
     assert.equal(serializedAll.includes(appToken), false);
     assert.equal(serializedAll.includes(botToken), false);
   });
+
+  it("returns retryable with retryAfterMs immediately on HTTP 429 and ambiguous on post-send network/transport errors", async () => {
+    const clock = new FakeClock();
+    const socket = new FakeWebSocket();
+    const lines: Array<Record<string, unknown>> = [];
+    let postCall = 0;
+
+    const fetchImpl: SlackHttpFetch = async (url) => {
+      if (url.endsWith("/auth.test")) {
+        return makeHttpResponse(200, {
+          ok: true,
+          team_id: "T01IPC429",
+          user_id: "U01BOT429",
+        });
+      }
+      if (url.endsWith("/apps.connections.open")) {
+        return makeHttpResponse(200, { ok: true, url: "wss://wss-primary.slack.com/link/?ticket=t" });
+      }
+      if (url.endsWith("/chat.postMessage")) {
+        postCall += 1;
+        if (postCall === 1) {
+          // 120s Retry-After: MUST return immediately without sleeping 120s!
+          return makeHttpResponse(429, { ok: false, error: "ratelimited" }, { "retry-after": "120" });
+        }
+        if (postCall === 2) {
+          // Unclassified network reset after dispatch -> MUST be ambiguous (never retryable)!
+          throw new Error("ECONNRESET socket hang up");
+        }
+        if (postCall === 3) {
+          // HTTP 502 bad gateway -> MUST be ambiguous (Slack may have accepted POST)!
+          return makeHttpResponse(502, "Bad Gateway");
+        }
+        // Explicit Slack API JSON error service_unavailable -> safe to retry!
+        return makeHttpResponse(200, { ok: false, error: "service_unavailable" });
+      }
+      return makeHttpResponse(404, { ok: false, error: "not_found" });
+    };
+
+    const server = createSlackIpcServer({
+      write: (line, done) => {
+        lines.push(JSON.parse(line) as Record<string, unknown>);
+        done?.();
+      },
+      exit: () => {},
+      fetchImpl,
+      webSocketFactory: () => socket,
+      clock,
+    });
+
+    const responseById = (id: number): Record<string, unknown> => {
+      const found = lines.find((l) => l.id === id);
+      assert.ok(found, `expected response for id=${id}`);
+      return found;
+    };
+
+    server.handleLine(
+      JSON.stringify({
+        id: 1,
+        method: "slack.start",
+        params: {
+          connectionId: "default",
+          appToken: "xapp-1-A123-456-rateapp",
+          botToken: "xoxb-123-456-ratebot",
+          initialLeaseSeq: 1,
+        },
+      }),
+    );
+    await flushMicrotasks();
+    await flushMicrotasks();
+    socket.receiveJson({ type: "hello" });
+
+    // 1. HTTP 429 with Retry-After: 120 returns immediately WITHOUT advancing clock by 120s!
+    server.handleLine(
+      JSON.stringify({
+        id: 2,
+        method: "slack.send",
+        params: {
+          leaseSeq: 1,
+          replyAddress: { channelId: "C429A" },
+          text: "first",
+        },
+      }),
+    );
+    await flushMicrotasks();
+    await flushMicrotasks();
+    const res429 = responseById(2).result as Record<string, unknown>;
+    assert.equal(res429.outcome, "retryable");
+    assert.equal(res429.code, "rate_limited");
+    assert.equal(res429.retryAfterMs, 120_000);
+    assert.equal(postCall, 1);
+
+    // 2. Network error on a different channel -> ambiguous (never retried!)
+    clock.advance(121_000);
+    server.handleLine(
+      JSON.stringify({
+        id: 3,
+        method: "slack.send",
+        params: {
+          leaseSeq: 1,
+          replyAddress: { channelId: "C429B" },
+          text: "network fail",
+        },
+      }),
+    );
+    await flushMicrotasks();
+    await flushMicrotasks();
+    const resNet = responseById(3).result as Record<string, unknown>;
+    assert.equal(resNet.outcome, "ambiguous");
+    assert.equal(resNet.code, "network_unknown");
+    assert.deepEqual(resNet.deliveredTimestamps, []);
+
+    // 3. HTTP 502 -> ambiguous!
+    server.handleLine(
+      JSON.stringify({
+        id: 4,
+        method: "slack.send",
+        params: {
+          leaseSeq: 1,
+          replyAddress: { channelId: "C429C" },
+          text: "http 502",
+        },
+      }),
+    );
+    await flushMicrotasks();
+    await flushMicrotasks();
+    const res502 = responseById(4).result as Record<string, unknown>;
+    assert.equal(res502.outcome, "ambiguous");
+    assert.equal(res502.code, "partial_unknown");
+    assert.deepEqual(res502.deliveredTimestamps, []);
+
+    // 4. Explicit Slack API JSON error `service_unavailable` -> retryable!
+    server.handleLine(
+      JSON.stringify({
+        id: 5,
+        method: "slack.send",
+        params: {
+          leaseSeq: 1,
+          replyAddress: { channelId: "C429D" },
+          text: "service unavailable",
+        },
+      }),
+    );
+    await flushMicrotasks();
+    await flushMicrotasks();
+    const resSvc = responseById(5).result as Record<string, unknown>;
+    assert.equal(resSvc.outcome, "retryable");
+    assert.equal(resSvc.code, "service_unavailable");
+
+    server.handleLine(JSON.stringify({ id: 6, method: "shutdown" }));
+    await flushMicrotasks();
+  });
+
+  it("tracks active threads via slack.start trackedThreadKeys and slack.track_thread so follow-ups route without @mention", async () => {
+    const clock = new FakeClock();
+    const socket = new FakeWebSocket();
+    const lines: Array<Record<string, unknown>> = [];
+
+    const fetchImpl: SlackHttpFetch = async (url) => {
+      if (url.endsWith("/auth.test")) {
+        return makeHttpResponse(200, {
+          ok: true,
+          team_id: "T01TRK",
+          user_id: "U01BOTTRK",
+        });
+      }
+      if (url.endsWith("/apps.connections.open")) {
+        return makeHttpResponse(200, { ok: true, url: "wss://wss-primary.slack.com/link/?ticket=t" });
+      }
+      return makeHttpResponse(404, { ok: false, error: "not_found" });
+    };
+
+    const server = createSlackIpcServer({
+      write: (line, done) => {
+        lines.push(JSON.parse(line) as Record<string, unknown>);
+        done?.();
+      },
+      exit: () => {},
+      fetchImpl,
+      webSocketFactory: () => socket,
+      clock,
+    });
+
+    server.handleLine(
+      JSON.stringify({
+        id: 1,
+        method: "slack.start",
+        params: {
+          connectionId: "default",
+          appToken: "xapp-1-A123-456-trkapp",
+          botToken: "xoxb-123-456-trkbot",
+          initialLeaseSeq: 1,
+          trackedThreadKeys: ["C100:1700000001.000100"],
+        },
+      }),
+    );
+    await flushMicrotasks();
+    await flushMicrotasks();
+    socket.receiveJson({ type: "hello" });
+
+    // Follow-up in pre-tracked thread (no @mention!) -> routed!
+    socket.receiveJson({
+      type: "events_api",
+      envelope_id: "env-trk-1",
+      payload: {
+        type: "event_callback",
+        team_id: "T01TRK",
+        event_id: "EvTrk1",
+        event: {
+          type: "message",
+          channel: "C100",
+          channel_type: "channel",
+          user: "U01ALICE",
+          text: "follow up without mention",
+          ts: "1700000002.000200",
+          thread_ts: "1700000001.000100",
+        },
+      },
+    });
+    await flushMicrotasks();
+
+    // Untracked thread follow-up without @mention -> ignored!
+    socket.receiveJson({
+      type: "events_api",
+      envelope_id: "env-trk-2",
+      payload: {
+        type: "event_callback",
+        team_id: "T01TRK",
+        event_id: "EvTrk2",
+        event: {
+          type: "message",
+          channel: "C200",
+          channel_type: "channel",
+          user: "U01ALICE",
+          text: "untracked thread message",
+          ts: "1700000003.000300",
+          thread_ts: "1700000003.000100",
+        },
+      },
+    });
+    await flushMicrotasks();
+
+    const inboundsBefore = lines.filter(
+      (l) =>
+        typeof l.slackEvent === "object" &&
+        l.slackEvent !== null &&
+        (l.slackEvent as Record<string, unknown>).type === "inbound",
+    );
+    assert.equal(inboundsBefore.length, 1);
+
+    // Dynamically register thread via slack.track_thread RPC
+    server.handleLine(
+      JSON.stringify({
+        id: 2,
+        method: "slack.track_thread",
+        params: {
+          channelId: "C200",
+          threadTs: "1700000003.000100",
+        },
+      }),
+    );
+    await flushMicrotasks();
+    const trackRes = lines.find((l) => l.id === 2)?.result as Record<string, unknown>;
+    assert.equal(trackRes.ok, true);
+    assert.equal(trackRes.tracked, true);
+
+    // Now follow-up in C200:1700000003.000100 without @mention routes cleanly!
+    socket.receiveJson({
+      type: "events_api",
+      envelope_id: "env-trk-3",
+      payload: {
+        type: "event_callback",
+        team_id: "T01TRK",
+        event_id: "EvTrk3",
+        event: {
+          type: "message",
+          channel: "C200",
+          channel_type: "channel",
+          user: "U01ALICE",
+          text: "now tracked follow up",
+          ts: "1700000004.000400",
+          thread_ts: "1700000003.000100",
+        },
+      },
+    });
+    await flushMicrotasks();
+
+    const inboundsAfter = lines.filter(
+      (l) =>
+        typeof l.slackEvent === "object" &&
+        l.slackEvent !== null &&
+        (l.slackEvent as Record<string, unknown>).type === "inbound",
+    );
+    assert.equal(inboundsAfter.length, 2);
+
+    server.handleLine(JSON.stringify({ id: 3, method: "shutdown" }));
+    await flushMicrotasks();
+  });
 });

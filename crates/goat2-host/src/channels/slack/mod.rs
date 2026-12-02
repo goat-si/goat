@@ -353,6 +353,7 @@ pub struct SlackChannelManager {
     config_store: Option<Arc<SlackConfigStore>>,
     token_verifier: Option<Arc<dyn SlackTokenVerifier>>,
     connections: Mutex<BTreeMap<String, StoredSlackConnection>>,
+    conversation_threads: Mutex<BTreeMap<(String, String, String), String>>,
 }
 
 impl SlackChannelManager {
@@ -372,6 +373,7 @@ impl SlackChannelManager {
             config_store: None,
             token_verifier: None,
             connections: Mutex::new(BTreeMap::new()),
+            conversation_threads: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -412,6 +414,7 @@ impl SlackChannelManager {
             config_store: Some(config_store),
             token_verifier: None,
             connections: Mutex::new(restored),
+            conversation_threads: Mutex::new(BTreeMap::new()),
         })
     }
 
@@ -578,7 +581,7 @@ impl SlackChannelManager {
     }
 
     /// Updates connection runtime status with optional redacted error summary.
-    pub(crate) fn mark_status(
+    pub fn mark_status(
         &self,
         connection_id: &str,
         status: SlackConnectionStatus,
@@ -587,6 +590,82 @@ impl SlackChannelManager {
         let redacted = raw_error.map(|e| self.redact_for_connection(connection_id, e));
         let _ = self.set_status(connection_id, status, redacted)?;
         Ok(())
+    }
+
+    /// Looks up the persisted GOAT thread id mapped to `(connection_id, channel_id, root_ts)`.
+    pub fn get_conversation_thread(
+        &self,
+        connection_id: &str,
+        channel_id: &str,
+        root_ts: &str,
+    ) -> Result<Option<String>, SlackManagerError> {
+        if let Some(store) = &self.config_store {
+            return Ok(store.get_conversation_thread(connection_id, channel_id, root_ts)?);
+        }
+        Ok(self
+            .conversation_threads
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&(
+                connection_id.trim().to_owned(),
+                channel_id.trim().to_owned(),
+                root_ts.trim().to_owned(),
+            ))
+            .cloned())
+    }
+
+    /// Persists the mapping from `(connection_id, channel_id, root_ts)` to `thread_id`.
+    pub fn set_conversation_thread(
+        &self,
+        connection_id: &str,
+        channel_id: &str,
+        root_ts: &str,
+        thread_id: &str,
+        now_ms: u64,
+    ) -> Result<(), SlackManagerError> {
+        if let Some(store) = &self.config_store {
+            store.upsert_conversation_thread(
+                connection_id,
+                channel_id,
+                root_ts,
+                thread_id,
+                now_ms,
+            )?;
+        }
+        self.conversation_threads
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(
+                (
+                    connection_id.trim().to_owned(),
+                    channel_id.trim().to_owned(),
+                    root_ts.trim().to_owned(),
+                ),
+                thread_id.trim().to_owned(),
+            );
+        Ok(())
+    }
+
+    /// Lists up to `limit` tracked `"<channel_id>:<root_ts>"` thread keys for `connection_id`.
+    pub fn list_tracked_thread_keys(
+        &self,
+        connection_id: &str,
+        limit: usize,
+    ) -> Result<Vec<String>, SlackManagerError> {
+        if let Some(store) = &self.config_store {
+            return Ok(store.list_tracked_thread_keys(connection_id, limit)?);
+        }
+        let cid = connection_id.trim();
+        let keys: Vec<String> = self
+            .conversation_threads
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .keys()
+            .filter(|(c, _, _)| c == cid)
+            .take(limit)
+            .map(|(_, ch, root)| format!("{ch}:{root}"))
+            .collect();
+        Ok(keys)
     }
 
     /// Creates or updates a Slack connection's configuration and write-only credentials.
@@ -855,9 +934,10 @@ impl SlackChannelManager {
         Ok(out)
     }
 
-    /// Validates stored credentials, acquires the `slack.socket/<connectionId>` lease, transitions
-    /// `Connecting -> Connected`, advances the outbox fence, and requeues any stale in-flight
-    /// outbox rows from older leases.
+    /// Validates stored credentials, acquires the `slack.socket/<connectionId>` lease, sets status
+    /// to [`SlackConnectionStatus::Connecting`] (never [`SlackConnectionStatus::Connected`] until
+    /// a live Socket Mode sidecar confirms connection), advances the outbox fence, and settles any
+    /// stale in-flight outbox rows from older leases.
     ///
     /// If any post-acquire step (such as advancing the outbox fence) fails, the acquired lease is
     /// immediately released and the connection transitions to [`SlackConnectionStatus::Error`]
@@ -884,7 +964,7 @@ impl SlackChannelManager {
                         now_ms,
                     )?;
                     let stored =
-                        self.set_status(connection_id, SlackConnectionStatus::Connected, None)?;
+                        self.set_status(connection_id, SlackConnectionStatus::Connecting, None)?;
                     self.build_public_config(&stored, now_ms)
                 })();
                 match post_acquire {
@@ -904,7 +984,9 @@ impl SlackChannelManager {
             }
             Err(err) => {
                 let status = match &err {
-                    LeaseError::HeldByOther { .. } => SlackConnectionStatus::Reconnecting,
+                    LeaseError::HeldByOther { .. } | LeaseError::NotLeader { .. } => {
+                        SlackConnectionStatus::Reconnecting
+                    }
                     _ => SlackConnectionStatus::Error,
                 };
                 let _ = self.record_error_with_status(connection_id, status, &err.to_string());
@@ -913,8 +995,10 @@ impl SlackChannelManager {
         }
     }
 
-    /// Renews the Socket Mode control lease. If the lease was lost or superseded by a higher
-    /// fence, transitions status to `Reconnecting` and signals sidecar shutdown.
+    /// Renews the Socket Mode control lease without overwriting helper-reported connection status
+    /// (`Connected`, `Connecting`, `Reconnecting`, or `Error`). If the lease was lost or
+    /// superseded by a higher fence, transitions status to `Reconnecting` and signals sidecar
+    /// shutdown.
     pub fn renew_lease(
         &self,
         connection_id: &str,
@@ -927,10 +1011,7 @@ impl SlackChannelManager {
             .leases
             .renew(connection_id, machine_id, lease_seq, now_ms)
         {
-            Ok(state) => {
-                self.set_status(connection_id, SlackConnectionStatus::Connected, None)?;
-                Ok(SlackLeaseRenewOutcome::Renewed(state))
-            }
+            Ok(state) => Ok(SlackLeaseRenewOutcome::Renewed(state)),
             Err(err) => {
                 let redacted = self.redact_for_connection(connection_id, &err.to_string());
                 let _ = self.set_status(
@@ -954,13 +1035,16 @@ impl SlackChannelManager {
         now_ms: u64,
     ) -> Result<SlackConnectionConfig, SlackManagerError> {
         self.ensure_exists(connection_id)?;
-        if let Some(current) = self.leases.state(connection_id, now_ms)?
-            && current.active
-            && current.holder_machine_id.as_deref() == Some(machine_id)
-        {
-            let _ = self
-                .leases
-                .release(connection_id, machine_id, current.lease_seq, now_ms);
+        match self.leases.state(connection_id, now_ms) {
+            Ok(Some(current))
+                if current.active && current.holder_machine_id.as_deref() == Some(machine_id) =>
+            {
+                let _ = self
+                    .leases
+                    .release(connection_id, machine_id, current.lease_seq, now_ms);
+            }
+            Ok(_) | Err(LeaseError::NotLeader { .. }) => {}
+            Err(err) => return Err(SlackManagerError::Lease(err)),
         }
         let stored = self.set_status(connection_id, SlackConnectionStatus::Disabled, None)?;
         self.build_public_config(&stored, now_ms)
@@ -980,6 +1064,7 @@ impl SlackChannelManager {
         self.set_status(connection_id, SlackConnectionStatus::Reconnecting, None)?;
         let current = match self.leases.state(connection_id, now_ms) {
             Ok(state) => state,
+            Err(LeaseError::NotLeader { .. }) => None,
             Err(err) => {
                 let _ = self.record_error_with_status(
                     connection_id,
@@ -1313,9 +1398,16 @@ impl SlackChannelManager {
         }
 
         // 4. Emit validated InputSource::Slack + AcceptedSlackInput.
+        // Top-level channel @mentions MUST reply in-thread under `message_ts` (never at channel
+        // root); top-level DMs stay unthreaded unless the user posted inside a DM thread.
+        let reply_thread_ts = event
+            .thread_ts
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| (!event.is_direct_message).then(|| event.message_ts.clone()));
         let reply_address = ReplyAddress {
             channel_id: event.channel_id.clone(),
-            thread_ts: event.thread_ts.clone(),
+            thread_ts: reply_thread_ts,
             team_id: Some(event.team_id.clone()),
             reply_broadcast: event.reply_broadcast,
         };
@@ -1359,6 +1451,33 @@ impl SlackChannelManager {
                 connection_id: connection_id.to_owned(),
                 idempotency_key: idempotency_key.into(),
                 lease_seq,
+                reply_address,
+                text: text.into(),
+                max_attempts: None,
+            },
+            now_ms,
+        )?;
+        Ok(outcome)
+    }
+
+    /// Idempotently enqueues an outbound Slack reply into the durable SQLite outbox without
+    /// requiring a live lease at enqueue time (so replies finishing during a brief lease gap or
+    /// failover are never dropped). Actual delivery strictly verifies and stamps the active lease
+    /// fence before calling `chat.postMessage`.
+    pub fn enqueue_reply_pending(
+        &self,
+        connection_id: &str,
+        idempotency_key: impl Into<String>,
+        reply_address: ReplyAddress,
+        text: impl Into<String>,
+        now_ms: u64,
+    ) -> Result<OutboxEnqueueOutcome, SlackManagerError> {
+        self.ensure_exists(connection_id)?;
+        let outcome = self.outbox.enqueue_pending(
+            OutboxEnqueueRequest {
+                connection_id: connection_id.to_owned(),
+                idempotency_key: idempotency_key.into(),
+                lease_seq: 0,
                 reply_address,
                 text: text.into(),
                 max_attempts: None,
@@ -1733,7 +1852,11 @@ impl SlackChannelManager {
         let has_app_token = self.has_secret(&app_token_secret_name(&stored.connection_id))?;
         let has_bot_token = self.has_secret(&bot_token_secret_name(&stored.connection_id))?;
         let has_signing_secret = self.has_secret(&signing_secret_name(&stored.connection_id))?;
-        let lease = self.leases.state(&stored.connection_id, now_ms)?;
+        let lease = match self.leases.state(&stored.connection_id, now_ms) {
+            Ok(lease) => lease,
+            Err(LeaseError::NotLeader { .. }) => None,
+            Err(err) => return Err(SlackManagerError::Lease(err)),
+        };
         Ok(SlackConnectionConfig {
             connection_id: stored.connection_id.clone(),
             enabled: stored.enabled,

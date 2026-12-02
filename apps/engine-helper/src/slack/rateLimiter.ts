@@ -157,6 +157,12 @@ export interface SlackRateLimitQueueOptions {
   readonly sleep?: SlackSleepFn;
   readonly maxRetries?: number;
   readonly defaultRetryAfterMs?: number;
+  /**
+   * Maximum duration (ms) the queue will sleep inline for a rate-limit window or HTTP 429
+   * `Retry-After` before failing fast with {@link SlackHttp429Error} so an external durable
+   * outbox can schedule the retry without racing an RPC timeout.
+   */
+  readonly maxInlineWaitMs?: number;
 }
 
 interface TokenBucketState {
@@ -195,6 +201,7 @@ export class SlackRateLimitQueue {
   private readonly customSleep?: SlackSleepFn;
   private readonly defaultMaxRetries: number;
   private readonly defaultRetryAfterMs: number;
+  private readonly maxInlineWaitMs?: number;
   private readonly methodBuckets = new Map<string, TokenBucketState>();
   private readonly channelBuckets = new Map<string, TokenBucketState>();
   private readonly lanes = new Map<string, QueueLane>();
@@ -210,6 +217,9 @@ export class SlackRateLimitQueue {
     }
     this.defaultMaxRetries = options.maxRetries ?? DEFAULT_MAX_429_RETRIES;
     this.defaultRetryAfterMs = options.defaultRetryAfterMs ?? DEFAULT_RETRY_AFTER_MS;
+    if (options.maxInlineWaitMs !== undefined) {
+      this.maxInlineWaitMs = Math.max(0, options.maxInlineWaitMs);
+    }
   }
 
   /** Pauses all lanes globally for `durationMs` (e.g., workspace-wide 429 backoff). */
@@ -386,6 +396,12 @@ export class SlackRateLimitQueue {
         }
         return;
       }
+      if (this.maxInlineWaitMs !== undefined && waitMs > this.maxInlineWaitMs) {
+        throw new SlackHttp429Error({
+          message: `Slack rate limit window (${waitMs}ms) exceeds inline wait limit`,
+          retryAfterMs: waitMs,
+        });
+      }
       await this.sleepWithAbort(waitMs, signal);
     }
   }
@@ -485,7 +501,10 @@ export class SlackRateLimitQueue {
               this.globalBlockedUntilMs = Math.max(this.globalBlockedUntilMs, blockedUntil);
             }
 
-            if (item.attempt <= item.maxRetries) {
+            if (
+              item.attempt <= item.maxRetries &&
+              (this.maxInlineWaitMs === undefined || retryAfterMs <= this.maxInlineWaitMs)
+            ) {
               this.totalRetries += 1;
               // Leave item at head of lane to preserve FIFO order across retries.
               continue;
@@ -494,7 +513,18 @@ export class SlackRateLimitQueue {
             if (lane.items[0] === item) {
               lane.items.shift();
             }
-            item.reject(new SlackRateLimitExceededError(item.method, item.attempt, retryAfterMs));
+            if (item.maxRetries === 0 || (this.maxInlineWaitMs !== undefined && retryAfterMs > this.maxInlineWaitMs)) {
+              item.reject(
+                new SlackHttp429Error({
+                  message: error.message,
+                  retryAfterHeader: error.retryAfterHeader,
+                  retryAfterMs,
+                  isGlobal: error.isGlobal,
+                }),
+              );
+            } else {
+              item.reject(new SlackRateLimitExceededError(item.method, item.attempt, retryAfterMs));
+            }
             continue;
           }
 

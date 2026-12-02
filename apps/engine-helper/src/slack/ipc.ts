@@ -57,6 +57,25 @@ const PERMANENT_SLACK_API_ERRORS: ReadonlySet<string> = new Set([
   "invalid_arguments",
 ]);
 
+/**
+ * Explicit Slack Web API JSON `{ ok: false, error }` codes that prove Slack rejected the call
+ * without posting the message, making a subsequent outbox retry safe against duplicates.
+ */
+const RETRYABLE_SLACK_API_ERRORS: ReadonlySet<string> = new Set([
+  "rate_limited",
+  "ratelimited",
+  "service_unavailable",
+  "internal_error",
+  "fatal_error",
+  "request_timeout",
+]);
+
+/**
+ * Cap inline rate-limiter waits in IPC mode so HTTP 429 `Retry-After` windows are handed back to
+ * the host's durable SQLite outbox immediately instead of racing the host RPC timeout.
+ */
+const IPC_MAX_INLINE_RATE_LIMIT_WAIT_MS = 5_000;
+
 export interface SlackIpcServerOptions {
   readonly write: (line: string, done?: () => void) => void;
   readonly exit: (code: number) => void;
@@ -130,6 +149,7 @@ export function createSlackIpcServer(options: SlackIpcServerOptions): SlackIpcSe
   let activeApiBaseUrl = defaultApiBaseUrl;
   let activeSecrets: string[] = [];
   let activeAuthInfo: SlackAuthInfo | null = null;
+  const activeTrackedThreads = new Set<string>();
   let ended = false;
 
   const sanitize = (raw: string): string => redactWithSecrets(raw, activeSecrets);
@@ -147,6 +167,15 @@ export function createSlackIpcServer(options: SlackIpcServerOptions): SlackIpcSe
 
   const emitSlackEvent = (event: SlackSidecarEvent) => {
     if (ended) return;
+    if (event.type === "inbound" && !event.envelope.isDirectMessage) {
+      const rootTs =
+        event.envelope.replyAddress.threadTs ??
+        event.envelope.dedup.threadTs ??
+        event.envelope.dedup.messageTs;
+      if (rootTs.length > 0) {
+        activeTrackedThreads.add(`${event.envelope.dedup.channelId}:${rootTs}`);
+      }
+    }
     send({ slackEvent: event });
   };
 
@@ -158,6 +187,7 @@ export function createSlackIpcServer(options: SlackIpcServerOptions): SlackIpcSe
     activeConnectionId = null;
     activeAuthInfo = null;
     activeSecrets = [];
+    activeTrackedThreads.clear();
   };
 
   const fail = (reason: string) => {
@@ -205,6 +235,10 @@ export function createSlackIpcServer(options: SlackIpcServerOptions): SlackIpcSe
     const channelScopeRaw = readString(params, "channelScope");
     const channelScope = channelScopeRaw === "listed" ? "listed" : "all";
     const allowedChannels = readStringArray(params, "allowedChannelIds");
+    const trackedThreadKeys = readStringArray(params, "trackedThreadKeys");
+    for (const key of trackedThreadKeys) {
+      activeTrackedThreads.add(key.trim());
+    }
     const verifyCredentials = readBoolean(params, "verifyCredentials") ?? true;
 
     const sidecarOpts: SlackSocketSidecarOptions = {
@@ -218,6 +252,12 @@ export function createSlackIpcServer(options: SlackIpcServerOptions): SlackIpcSe
       apiBaseUrl: activeApiBaseUrl,
       channelScope,
       ...(allowedChannels.length > 0 ? { allowedChannelIds: new Set(allowedChannels) } : {}),
+      isTrackedThread: (channelId, threadTs) =>
+        activeTrackedThreads.has(`${channelId}:${threadTs}`),
+      rateLimitOptions: {
+        maxRetries: 0,
+        maxInlineWaitMs: IPC_MAX_INLINE_RATE_LIMIT_WAIT_MS,
+      },
       fetchImpl,
       ...(options.webSocketFactory !== undefined ? { webSocketFactory: options.webSocketFactory } : {}),
       clock,
@@ -348,7 +388,7 @@ export function createSlackIpcServer(options: SlackIpcServerOptions): SlackIpcSe
           outcome: "retryable",
           code: "rate_limited",
           message: sanitize(redactSlackError(error)),
-          retryAfterMs: error instanceof SlackHttp429Error ? error.retryAfterMs : undefined,
+          retryAfterMs: error.retryAfterMs,
         };
       }
       if (error instanceof SlackLeaseFenceError || error instanceof SlackSidecarShutdownError) {
@@ -363,20 +403,23 @@ export function createSlackIpcServer(options: SlackIpcServerOptions): SlackIpcSe
         if (PERMANENT_SLACK_API_ERRORS.has(error.slackError)) {
           return { outcome: "permanent", code: error.slackError, message };
         }
-        if (error.slackError === "network_error" && /abort|timeout|timed out/i.test(message)) {
-          return {
-            outcome: "ambiguous",
-            code: "network_timeout_unknown",
-            message,
-            deliveredTimestamps: [],
-          };
+        if (RETRYABLE_SLACK_API_ERRORS.has(error.slackError)) {
+          return { outcome: "retryable", code: error.slackError, message };
         }
-        return { outcome: "retryable", code: error.slackError, message };
+        // Network errors, HTTP 5xx/transport failures, invalid JSON, or unknown post-send
+        // errors may have already been accepted by Slack; never auto-retry to prevent duplicates.
+        return {
+          outcome: "ambiguous",
+          code: error.slackError === "network_error" ? "network_unknown" : "partial_unknown",
+          message,
+          deliveredTimestamps: [],
+        };
       }
       return {
-        outcome: "retryable",
-        code: "delivery_error",
+        outcome: "ambiguous",
+        code: "partial_unknown",
         message: sanitize(redactSlackError(error)),
+        deliveredTimestamps: [],
       };
     }
   };
@@ -443,6 +486,16 @@ export function createSlackIpcServer(options: SlackIpcServerOptions): SlackIpcSe
     }
   };
 
+  const handleTrackThread = (params: Record<string, unknown>): unknown => {
+    const channelId = readString(params, "channelId")?.trim();
+    const threadTs = readString(params, "threadTs")?.trim();
+    if (!channelId || !threadTs) {
+      throw new SlackIpcError("bad_request", "missing channelId or threadTs");
+    }
+    activeTrackedThreads.add(`${channelId}:${threadTs}`);
+    return { ok: true, tracked: true };
+  };
+
   const handleStop = (params: Record<string, unknown>): unknown => {
     const reason = readString(params, "reason") ?? "stopped";
     stopActiveSidecar(reason);
@@ -460,6 +513,8 @@ export function createSlackIpcServer(options: SlackIpcServerOptions): SlackIpcSe
         return handleSend(params);
       case "slack.ping":
         return handlePing(params);
+      case "slack.track_thread":
+        return handleTrackThread(params);
       case "slack.stop":
         return handleStop(params);
       case "shutdown":

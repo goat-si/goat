@@ -757,9 +757,14 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
     const activeSettingsLabel = activeSettingsSection
       ? webT(activeSettingsSection.labelKey)
       : webT("settings.section.providers");
-    const top = renderTopBar(
-      <TopBarTitle>{webT("settings.topbar.breadcrumb", { section: activeSettingsLabel })}</TopBarTitle>,
-    );
+    const activeSettingsTopLabel =
+      effectiveSettingsPath === SETTINGS_CHANNELS_PATH && effectiveSettingsChannel === "slack"
+        ? webT("settings.topbar.breadcrumbDetail", {
+            section: activeSettingsLabel,
+            detail: webT("settings.slack.title"),
+          })
+        : webT("settings.topbar.breadcrumb", { section: activeSettingsLabel });
+    const top = renderTopBar(<TopBarTitle>{activeSettingsTopLabel}</TopBarTitle>);
     const openSettingsPath = (path: string) => {
       if (path === SETTINGS_SLACK_PATH || path === `${SETTINGS_SLACK_PATH}/`) {
         setUi({ settingsPath: SETTINGS_CHANNELS_PATH, settingsSearch: { channel: "slack" } });

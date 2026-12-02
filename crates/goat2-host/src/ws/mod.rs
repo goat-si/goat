@@ -11383,17 +11383,19 @@ mod tests {
         assert_eq!(saved["value"]["connection"]["hasAppToken"], true);
         assert_eq!(saved["value"]["connection"]["hasBotToken"], true);
         assert_eq!(saved["value"]["connection"]["hasSigningSecret"], true);
-        assert_eq!(saved["value"]["connection"]["status"], "connected");
+        // R1-P2-7: without a live sidecar helper, status must stay honestly `connecting`, never `connected`.
+        assert_eq!(saved["value"]["connection"]["status"], "connecting");
         let seq1 = saved["value"]["connection"]["lease"]["leaseSeq"]
             .as_u64()
             .expect("leaseSeq set");
         assert!(seq1 >= 1);
 
-        // 3. slack_test_ping -> ready, leaseActive, leaseSeq, latencyMs, never echoes tokens.
+        // 3. slack_test_ping -> honest readiness (not ready without live helper), leaseActive, leaseSeq, latencyMs, never echoes tokens.
         let ping = rpc(&mut ws, "s3", json!({"type": "slack_test_ping"})).await;
         assert_eq!(ping["ok"], true, "{ping}");
-        assert_eq!(ping["value"]["ok"], true);
-        assert_eq!(ping["value"]["ready"], true);
+        assert_eq!(ping["value"]["ok"], false);
+        assert_eq!(ping["value"]["ready"], false);
+        assert_eq!(ping["value"]["status"], "connecting");
         assert_eq!(ping["value"]["connectionId"], "default");
         assert_eq!(ping["value"]["leaseActive"], true);
         assert_eq!(ping["value"]["leaseSeq"], json!(seq1));

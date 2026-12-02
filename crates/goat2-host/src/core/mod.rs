@@ -1435,6 +1435,7 @@ impl Host {
         self.inner.scheduled_tasks.start_background(self);
         self.spawn_memory_sync_trigger_loop();
         self.spawn_stray_scan_loop();
+        self.maybe_resume_slack_on_start().await;
         let host = self.clone();
         let cleanup = tokio::spawn(async move {
             crate::worktree::wiring::cleanup_orphan_forks(&host).await;
@@ -1638,6 +1639,32 @@ impl Host {
 
     pub(crate) fn from_inner(inner: Arc<Inner>) -> Self {
         Self { inner }
+    }
+
+    /// Auto-resumes persisted enabled Slack connections at host boot without touching SQLite or
+    /// initializing [`crate::channels::slack::runtime::SlackRuntime`] on unconfigured hosts.
+    async fn maybe_resume_slack_on_start(&self) {
+        let slack_dir = self.inner.opts.data_dir.join("slack");
+        if !slack_dir.join("state.sqlite").exists() && !slack_dir.join("config.json").exists() {
+            return;
+        }
+        let rt = self.slack_runtime();
+        rt.resume_enabled_connections().await;
+    }
+
+    /// Returns `true` if `SlackRuntime` has been lazily initialized on this host.
+    #[cfg(test)]
+    pub(crate) fn has_slack_runtime(&self) -> bool {
+        self.inner.slack.get().is_some()
+    }
+
+    pub(crate) fn resolved_machine_node_id(&self) -> Option<String> {
+        self.inner
+            .machine
+            .get()
+            .and_then(|r| r.as_ref().ok())
+            .map(|m| m.node_id.clone())
+            .filter(|id| !id.trim().is_empty())
     }
 
     /// Access this host's Slack channel runtime (`<dataDir>/slack`), backed by OpenRaft when the

@@ -20,6 +20,9 @@ use tokio::sync::{Mutex, mpsc, oneshot};
 use super::{SlackDeliveryResult, redact_slack_error};
 
 const SIDECAR_RPC_TIMEOUT: Duration = Duration::from_secs(15);
+const SIDECAR_SEND_RPC_TIMEOUT: Duration = Duration::from_secs(30);
+const SIDECAR_STOP_RPC_TIMEOUT: Duration = Duration::from_millis(1_500);
+const SIDECAR_STOP_WAIT_TIMEOUT: Duration = Duration::from_millis(1_500);
 
 /// Parameters sent over stdin JSON to start a Socket Mode connection inside `engine-helper`.
 #[derive(Clone)]
@@ -33,6 +36,7 @@ pub struct SlackSidecarStartParams {
     pub initial_lease_expires_at_ms: Option<u64>,
     pub channel_scope: SlackChannelScope,
     pub allowed_channel_ids: Vec<String>,
+    pub tracked_thread_keys: Vec<String>,
 }
 
 impl std::fmt::Debug for SlackSidecarStartParams {
@@ -82,9 +86,14 @@ pub struct SlackSidecarInbound {
     pub is_direct_message: bool,
     pub user_id: String,
     pub thread_ts: Option<String>,
+    /// Reply destination thread timestamp emitted in `envelope.replyAddress.threadTs` (e.g.
+    /// `Some(message_ts)` for top-level channel `@mention`s so replies land in-thread).
+    pub reply_thread_ts: Option<String>,
     pub message_ts: String,
     pub reply_broadcast: bool,
     pub text: String,
+    pub from_me: bool,
+    pub is_bot_message: bool,
 }
 
 /// Normalized interactive action emitted by the sidecar.
@@ -161,6 +170,9 @@ pub trait SlackSidecarSession: Send + Sync {
         text: &str,
     ) -> Result<SlackDeliveryResult, String>;
     async fn ping(&self, bot_token: Option<&str>) -> Result<SlackSidecarPingResult, String>;
+    async fn track_thread(&self, _channel_id: &str, _thread_ts: &str) -> Result<(), String> {
+        Ok(())
+    }
     async fn stop(&self, reason: &str) -> Result<(), String>;
 }
 
@@ -309,6 +321,17 @@ impl EngineHelperSidecarProcess {
         params: Value,
         extra_secrets: &[&str],
     ) -> Result<Value, String> {
+        self.call_with_timeout(method, params, extra_secrets, SIDECAR_RPC_TIMEOUT)
+            .await
+    }
+
+    async fn call_with_timeout(
+        &self,
+        method: &str,
+        params: Value,
+        extra_secrets: &[&str],
+        timeout: Duration,
+    ) -> Result<Value, String> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         self.pending.lock().await.insert(id, tx);
@@ -337,7 +360,7 @@ impl EngineHelperSidecarProcess {
             let _ = stdin.flush().await;
         }
 
-        match tokio::time::timeout(SIDECAR_RPC_TIMEOUT, rx).await {
+        match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(Ok(val))) => Ok(val),
             Ok(Ok(Err(msg))) => Err(redact_slack_error(&msg, extra_secrets)),
             Ok(Err(_)) => Err("Slack sidecar closed before answering".to_owned()),
@@ -373,6 +396,7 @@ impl SlackSidecarSession for EngineHelperSidecarProcess {
                     "initialLeaseExpiresAtMs": params.initial_lease_expires_at_ms,
                     "channelScope": scope,
                     "allowedChannelIds": params.allowed_channel_ids,
+                    "trackedThreadKeys": params.tracked_thread_keys,
                 }),
                 &secrets,
             )
@@ -430,7 +454,7 @@ impl SlackSidecarSession for EngineHelperSidecarProcess {
         text: &str,
     ) -> Result<SlackDeliveryResult, String> {
         let result = self
-            .call(
+            .call_with_timeout(
                 "slack.send",
                 json!({
                     "leaseSeq": lease_seq,
@@ -443,6 +467,7 @@ impl SlackSidecarSession for EngineHelperSidecarProcess {
                     "text": text,
                 }),
                 &[],
+                SIDECAR_SEND_RPC_TIMEOUT,
             )
             .await?;
         Ok(parse_send_result(&result))
@@ -484,15 +509,32 @@ impl SlackSidecarSession for EngineHelperSidecarProcess {
         })
     }
 
+    async fn track_thread(&self, channel_id: &str, thread_ts: &str) -> Result<(), String> {
+        let _ = self
+            .call(
+                "slack.track_thread",
+                json!({
+                    "channelId": channel_id,
+                    "threadTs": thread_ts,
+                }),
+                &[],
+            )
+            .await?;
+        Ok(())
+    }
+
     async fn stop(&self, reason: &str) -> Result<(), String> {
-        let _ = tokio::time::timeout(
-            Duration::from_secs(2),
-            self.call("shutdown", json!({ "reason": reason }), &[]),
-        )
-        .await;
+        let _ = self
+            .call_with_timeout(
+                "shutdown",
+                json!({ "reason": reason }),
+                &[],
+                SIDECAR_STOP_RPC_TIMEOUT,
+            )
+            .await;
         *self.stdin.lock().await = None;
         if let Some(mut child) = self.child.lock().await.take() {
-            let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+            let _ = tokio::time::timeout(SIDECAR_STOP_WAIT_TIMEOUT, child.wait()).await;
             let _ = child.start_kill();
         }
         if let Some(handle) = self.reader_task.lock().await.take() {
@@ -572,7 +614,7 @@ fn parse_send_result(value: &Value) -> SlackDeliveryResult {
     }
 }
 
-fn parse_sidecar_event(value: &Value) -> Option<SlackSidecarEvent> {
+pub(crate) fn parse_sidecar_event(value: &Value) -> Option<SlackSidecarEvent> {
     let kind = value.get("type").and_then(Value::as_str)?;
     match kind {
         "inbound" => {
@@ -604,6 +646,11 @@ fn parse_sidecar_event(value: &Value) -> Option<SlackSidecarEvent> {
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned),
+                reply_thread_ts: reply
+                    .and_then(|r| r.get("threadTs"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned),
                 message_ts: dedup.get("messageTs")?.as_str()?.to_owned(),
                 reply_broadcast: reply
                     .and_then(|r| r.get("replyBroadcast"))
@@ -614,6 +661,11 @@ fn parse_sidecar_event(value: &Value) -> Option<SlackSidecarEvent> {
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_owned(),
+                from_me: env.get("fromMe").and_then(Value::as_bool).unwrap_or(false),
+                is_bot_message: env
+                    .get("isBotMessage")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
             }))
         }
         "interactive" => {
