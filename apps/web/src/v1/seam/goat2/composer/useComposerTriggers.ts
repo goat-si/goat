@@ -422,7 +422,11 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     (event: KeyboardEvent): boolean => {
       const s = stateRef.current;
       const liveTrigger = triggerState.getActiveTrigger();
-      const isOpen = !s.suspended && liveTrigger !== null;
+      // The trigger machine updates synchronously, but menu items belong to the last React render.
+      // Never accept an old suggestion for a query (or token) the user has already changed.
+      const isOpen = !s.suspended && s.open && liveTrigger !== null && s.activeTrigger !== null &&
+        liveTrigger.kind === s.activeTrigger.kind && liveTrigger.query === s.activeTrigger.query &&
+        liveTrigger.pmFrom === s.activeTrigger.pmFrom && liveTrigger.pmTo === s.activeTrigger.pmTo;
       if (
         !isOpen &&
         event.key === "Escape" &&
