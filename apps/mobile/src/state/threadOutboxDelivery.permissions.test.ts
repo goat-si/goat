@@ -15,10 +15,7 @@ import { threadOutboxRetryDelayMs, type QueuedThreadMessage } from "./thread-out
 const state = vi.hoisted(() => ({
   draftText: "Keep this draft separate",
   cleanups: [] as Array<() => void>,
-  delivery: null as {
-    readonly drain: () => void;
-    readonly dispose: () => void;
-  } | null,
+  delivery: null as { readonly drain: () => void; readonly dispose: () => void } | null,
   start: vi.fn(),
   metadata: vi.fn(),
   runtime: vi.fn(),
@@ -86,7 +83,8 @@ vi.mock("./server", async () => {
 });
 vi.mock("./threads", async () => {
   const { Atom, AsyncResult } = await import("effect/reactivity");
-  state.threadShells = Atom.make<ReadonlyArray<unknown>>([state.thread]).pipe(Atom.keepAlive);
+  const shells = Atom.make<ReadonlyArray<unknown>>([state.thread]).pipe(Atom.keepAlive);
+  state.threadShells = shells;
   return {
     threadEnvironment: {
       startTurn: state.start,
@@ -94,7 +92,7 @@ vi.mock("./threads", async () => {
       setRuntimeMode: state.runtime,
       setInteractionMode: state.interaction,
     },
-    environmentThreadShells: { threadShellsAtom: state.threadShells },
+    environmentThreadShells: { threadShellsAtom: shells, quietThreadShellsAtom: shells },
     threadFamilies: {
       mount: state.familyMount,
       familyAtom: () => Atom.make(AsyncResult.success({})),

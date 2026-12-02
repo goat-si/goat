@@ -13,6 +13,8 @@ import okio.ByteString
 import okio.ByteString.Companion.toByteString
 import java.net.URI
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -21,6 +23,11 @@ class GoatPenSocketModule : Module() {
     @Volatile
     var webSocket: WebSocket? = null
     val closed = AtomicBoolean(false)
+    val batchLock = Any()
+    val pendingFrames = ArrayList<Map<String, Any>>()
+    var pendingBytes = 0
+    var flushTask: ScheduledFuture<*>? = null
+    var lastEmitNs = 0L
   }
 
   private val client: OkHttpClient = OkHttpClient.Builder()
@@ -49,14 +56,88 @@ class GoatPenSocketModule : Module() {
 
   private companion object {
     private val LOOPBACK_HOSTS = setOf("127.0.0.1", "localhost", "::1", "[::1]")
+    private const val BATCH_WINDOW_NS = 8_000_000L
+    private const val BATCH_WINDOW_MS = 8L
+    private const val MAX_BATCH_FRAMES = 64
+    private const val MAX_BATCH_BYTES = 256 * 1024
   }
 
   private val sockets = ConcurrentHashMap<Int, SocketSlot>()
+  private val batchScheduler = Executors.newSingleThreadScheduledExecutor { runnable ->
+    Thread(runnable, "goat-pen-socket-batch").apply { isDaemon = true }
+  }
+
+  private fun enqueueMessage(id: Int, slot: SocketSlot, data: Any, binary: Boolean, byteCount: Int) {
+    synchronized(slot.batchLock) {
+      if (slot.closed.get() || sockets[id] !== slot) return
+      val nowNs = System.nanoTime()
+      if (slot.pendingFrames.isEmpty() && (slot.lastEmitNs == 0L || nowNs - slot.lastEmitNs >= BATCH_WINDOW_NS)) {
+        slot.lastEmitNs = nowNs
+        sendEvent("message", mapOf("id" to id, "data" to data, "binary" to binary))
+        return
+      }
+      slot.pendingFrames.add(mapOf("data" to data, "binary" to binary))
+      slot.pendingBytes += byteCount
+      if (slot.pendingFrames.size >= MAX_BATCH_FRAMES || slot.pendingBytes >= MAX_BATCH_BYTES) {
+        flushPendingLocked(id, slot, nowNs)
+        return
+      }
+      if (slot.flushTask == null) {
+        slot.flushTask = batchScheduler.schedule(
+          { flushPending(id, slot) },
+          BATCH_WINDOW_MS,
+          TimeUnit.MILLISECONDS,
+        )
+      }
+    }
+  }
+
+  private fun flushPending(id: Int, slot: SocketSlot) {
+    synchronized(slot.batchLock) {
+      // If closed concurrently, leave queued frames for the close/failure path to flush in order.
+      if (slot.closed.get() || sockets[id] !== slot) return
+      flushPendingLocked(id, slot, System.nanoTime())
+    }
+  }
+
+  // Must be called while holding `slot.batchLock`.
+  private fun flushPendingLocked(id: Int, slot: SocketSlot, nowNs: Long) {
+    slot.flushTask?.cancel(false)
+    slot.flushTask = null
+    slot.pendingBytes = 0
+    if (slot.pendingFrames.isEmpty()) return
+    val frames = ArrayList(slot.pendingFrames)
+    slot.pendingFrames.clear()
+    slot.lastEmitNs = nowNs
+    if (frames.size == 1) {
+      val single = frames[0]
+      sendEvent(
+        "message",
+        mapOf("id" to id, "data" to (single["data"] ?: ""), "binary" to (single["binary"] ?: false)),
+      )
+    } else {
+      sendEvent("messages", mapOf("id" to id, "frames" to frames))
+    }
+  }
+
+  // Must be called while holding `slot.batchLock`.
+  private fun clearPendingLocked(slot: SocketSlot) {
+    slot.flushTask?.cancel(false)
+    slot.flushTask = null
+    slot.pendingBytes = 0
+    slot.pendingFrames.clear()
+  }
+
+  private fun clearPending(slot: SocketSlot) {
+    synchronized(slot.batchLock) {
+      clearPendingLocked(slot)
+    }
+  }
 
   override fun definition() = ModuleDefinition {
     Name("GoatPenSocket")
 
-    Events("open", "message", "close", "error")
+    Events("open", "message", "messages", "close", "error")
 
     Function("connect") { id: Int, url: String ->
       val uri = try {
@@ -72,6 +153,7 @@ class GoatPenSocketModule : Module() {
       if (scheme == "ws" && host !in LOOPBACK_HOSTS) {
         sockets.remove(id)?.let { previous ->
           previous.closed.set(true)
+          clearPending(previous)
           previous.webSocket?.cancel()
         }
         val message = "Plaintext ws:// is only allowed for loopback hosts"
@@ -85,6 +167,7 @@ class GoatPenSocketModule : Module() {
       val slot = SocketSlot()
       sockets.put(id, slot)?.let { previous ->
         previous.closed.set(true)
+        clearPending(previous)
         previous.webSocket?.cancel()
       }
 
@@ -110,12 +193,13 @@ class GoatPenSocketModule : Module() {
 
         override fun onMessage(webSocket: WebSocket, text: String) {
           if (slot.closed.get() || sockets[id] !== slot) return
-          sendEvent("message", mapOf("id" to id, "data" to text, "binary" to false))
+          enqueueMessage(id, slot, text, false, text.length)
         }
 
         override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
           if (slot.closed.get() || sockets[id] !== slot) return
-          sendEvent("message", mapOf("id" to id, "data" to bytes.toByteArray(), "binary" to true))
+          val array = bytes.toByteArray()
+          enqueueMessage(id, slot, array, true, array.size)
         }
 
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -130,7 +214,10 @@ class GoatPenSocketModule : Module() {
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
           if (!slot.closed.compareAndSet(false, true)) return
           sockets.remove(id, slot)
-          sendEvent("close", mapOf("id" to id, "code" to code, "reason" to reason))
+          synchronized(slot.batchLock) {
+            flushPendingLocked(id, slot, System.nanoTime())
+            sendEvent("close", mapOf("id" to id, "code" to code, "reason" to reason))
+          }
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
@@ -139,8 +226,11 @@ class GoatPenSocketModule : Module() {
           val baseMessage = t.message ?: t.javaClass.simpleName
           val status = response?.code
           val message = if (status != null && status != 101) "$baseMessage (HTTP $status)" else baseMessage
-          sendEvent("error", mapOf("id" to id, "message" to message))
-          sendEvent("close", mapOf("id" to id, "code" to 1006, "reason" to message))
+          synchronized(slot.batchLock) {
+            flushPendingLocked(id, slot, System.nanoTime())
+            sendEvent("error", mapOf("id" to id, "message" to message))
+            sendEvent("close", mapOf("id" to id, "code" to 1006, "reason" to message))
+          }
         }
       }
 
@@ -173,7 +263,10 @@ class GoatPenSocketModule : Module() {
         if (slot.closed.compareAndSet(false, true)) {
           sockets.remove(id, slot)
           socket?.cancel()
-          sendEvent("close", mapOf("id" to id, "code" to (code ?: 1006), "reason" to text))
+          synchronized(slot.batchLock) {
+            clearPendingLocked(slot)
+            sendEvent("close", mapOf("id" to id, "code" to (code ?: 1006), "reason" to text))
+          }
         }
         return@Function
       }
@@ -182,14 +275,20 @@ class GoatPenSocketModule : Module() {
           if (slot.closed.compareAndSet(false, true)) {
             sockets.remove(id, slot)
             socket.cancel()
-            sendEvent("close", mapOf("id" to id, "code" to code, "reason" to text))
+            synchronized(slot.batchLock) {
+              clearPendingLocked(slot)
+              sendEvent("close", mapOf("id" to id, "code" to code, "reason" to text))
+            }
           }
         }
       } catch (_: IllegalArgumentException) {
         if (slot.closed.compareAndSet(false, true)) {
           sockets.remove(id, slot)
           socket.cancel()
-          sendEvent("close", mapOf("id" to id, "code" to code, "reason" to text))
+          synchronized(slot.batchLock) {
+            clearPendingLocked(slot)
+            sendEvent("close", mapOf("id" to id, "code" to code, "reason" to text))
+          }
         }
       }
     }
@@ -199,8 +298,10 @@ class GoatPenSocketModule : Module() {
       sockets.clear()
       for (slot in active) {
         slot.closed.set(true)
+        clearPending(slot)
         slot.webSocket?.cancel()
       }
+      batchScheduler.shutdownNow()
     }
   }
 }

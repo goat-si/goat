@@ -1472,10 +1472,11 @@ export function subscribeComposerDraftModelReconciliation(input: {
     (refs) => new Set(refs.map(scopedThreadKey)),
   );
   const matchesAtom = Atom.make((get) => {
-    const threadKeys = get(threadKeysAtom);
     const matches: Array<readonly [string, ComposerDraft]> = [];
+    let threadKeys: ReadonlySet<string> | undefined;
     for (const [key, draft] of Object.entries(get(draftsAtom))) {
       if (!draft.modelSelection || isNewTaskDraftKey(key) || isQueuedEditDraftKey(key)) continue;
+      threadKeys ??= get(threadKeysAtom);
       const ref = parseScopedThreadKey(key);
       if (!ref || !threadKeys.has(key)) continue;
       const thread = get(input.threadShellAtom(ref));
@@ -1486,15 +1487,9 @@ export function subscribeComposerDraftModelReconciliation(input: {
         AsyncResult.value(get(input.shellStateAtom(ref.environmentId))),
       );
       if (shell?.status !== "live") continue;
-      const authoritativeThread = Option.getOrNull(shell.snapshot)?.threads.find(
-        (candidate) => candidate.id === ref.threadId,
-      );
-      if (
-        authoritativeThread &&
-        draftModelPickMatchesThread(draft.modelSelection, authoritativeThread.modelSelection)
-      ) {
+      const auth = Option.getOrNull(shell.snapshot)?.threads.find((c) => c.id === ref.threadId);
+      if (auth && draftModelPickMatchesThread(draft.modelSelection, auth.modelSelection))
         matches.push([key, draft]);
-      }
     }
     return matches;
   });

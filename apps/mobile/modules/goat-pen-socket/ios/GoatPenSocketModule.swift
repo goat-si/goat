@@ -15,7 +15,7 @@ public final class GoatPenSocketModule: Module {
   public func definition() -> ModuleDefinition {
     Name("GoatPenSocket")
 
-    Events("open", "message", "close", "error")
+    Events("open", "message", "messages", "close", "error")
 
     Function("connect") { (id: Int, url: String) throws in
       guard
@@ -63,14 +63,56 @@ public final class GoatPenSocketModule: Module {
 private typealias GoatPenSocketEmitter = (_ event: String, _ payload: [String: Any]) -> Void
 
 private final class PenConnectionEntry {
+  let id: Int
+  let queue: DispatchQueue
   let connection: NWConnection
   let emitter: GoatPenSocketEmitter
+  // Socket lifecycle and inbound batching state; only accessed on `queue`.
   var isOpen = false
   var closing = false
+  var finished = false
+  var pendingFrames: [[String: Any]] = []
+  var pendingBytes = 0
+  var flushWork: DispatchWorkItem?
+  var lastEmitNs: UInt64 = 0
 
-  init(connection: NWConnection, emitter: @escaping GoatPenSocketEmitter) {
+  private let bufferedLock = NSLock()
+  private var bufferedBytes = 0
+  private var bufferedClosed = false
+
+  init(id: Int, queue: DispatchQueue, connection: NWConnection, emitter: @escaping GoatPenSocketEmitter) {
+    self.id = id
+    self.queue = queue
     self.connection = connection
     self.emitter = emitter
+  }
+
+  func bufferedAmount() -> Int {
+    bufferedLock.lock()
+    defer { bufferedLock.unlock() }
+    return bufferedClosed ? 0 : bufferedBytes
+  }
+
+  func addBuffered(_ delta: Int) -> Bool {
+    bufferedLock.lock()
+    defer { bufferedLock.unlock() }
+    if bufferedClosed { return false }
+    bufferedBytes += delta
+    return true
+  }
+
+  func subtractBuffered(_ delta: Int) {
+    bufferedLock.lock()
+    defer { bufferedLock.unlock() }
+    if bufferedClosed { return }
+    bufferedBytes = max(0, bufferedBytes - delta)
+  }
+
+  func clearBuffered() {
+    bufferedLock.lock()
+    bufferedClosed = true
+    bufferedBytes = 0
+    bufferedLock.unlock()
   }
 }
 
@@ -78,48 +120,63 @@ private final class GoatPenSocketConnections {
   // Pen's relay message cap is 1 MiB; allowing up to 2 MiB on receive lets relayClient.ts
   // observe oversized frames (> 1 MiB) and close with 1009 as the contract specifies.
   private static let maximumMessageSize = 2 * 1024 * 1024
+  private static let batchWindowNs: UInt64 = 8_000_000
+  private static let maxBatchFrames = 64
+  private static let maxBatchBytes = 256 * 1024
 
-  private let queue = DispatchQueue(label: "si.goat.mobile.pen-socket")
-  private let bufferedLock = NSLock()
-  private var bufferedById: [Int: Int] = [:]
+  private let entriesLock = NSLock()
   private var entriesById: [Int: PenConnectionEntry] = [:]
 
   func open(id: Int, url: URL, secure: Bool, emitter: @escaping GoatPenSocketEmitter) {
-    setInitialBuffered(id: id)
-    queue.async {
-      if let existing = self.entriesById.removeValue(forKey: id) {
+    let tcpOptions = NWProtocolTCP.Options()
+    tcpOptions.noDelay = true
+    let tlsOptions: NWProtocolTLS.Options? = secure ? NWProtocolTLS.Options() : nil
+    let parameters = NWParameters(tls: tlsOptions, tcp: tcpOptions)
+
+    let wsOptions = NWProtocolWebSocket.Options()
+    wsOptions.autoReplyPing = false
+    wsOptions.maximumMessageSize = Self.maximumMessageSize
+    parameters.defaultProtocolStack.applicationProtocols.insert(wsOptions, at: 0)
+
+    let connection = NWConnection(to: .url(url), using: parameters)
+    let entryQueue = DispatchQueue(label: "si.goat.mobile.pen-socket.\(id)", qos: .userInitiated)
+    let entry = PenConnectionEntry(id: id, queue: entryQueue, connection: connection, emitter: emitter)
+
+    entriesLock.lock()
+    let existing = entriesById.updateValue(entry, forKey: id)
+    entriesLock.unlock()
+
+    if let existing {
+      existing.clearBuffered()
+      existing.queue.async {
+        existing.finished = true
+        existing.closing = true
+        existing.flushWork?.cancel()
+        existing.flushWork = nil
+        existing.pendingFrames.removeAll()
+        existing.pendingBytes = 0
         existing.connection.stateUpdateHandler = nil
         existing.connection.cancel()
       }
+    }
 
-      let tcpOptions = NWProtocolTCP.Options()
-      tcpOptions.noDelay = true
-      let tlsOptions: NWProtocolTLS.Options? = secure ? NWProtocolTLS.Options() : nil
-      let parameters = NWParameters(tls: tlsOptions, tcp: tcpOptions)
-
-      let wsOptions = NWProtocolWebSocket.Options()
-      wsOptions.autoReplyPing = false
-      wsOptions.maximumMessageSize = Self.maximumMessageSize
-      parameters.defaultProtocolStack.applicationProtocols.insert(wsOptions, at: 0)
-
-      let connection = NWConnection(to: .url(url), using: parameters)
-      let entry = PenConnectionEntry(connection: connection, emitter: emitter)
-      self.entriesById[id] = entry
-
+    entry.queue.async { [weak self] in
+      guard let self, !entry.finished else { return }
       connection.stateUpdateHandler = { [weak self] state in
         guard let self else { return }
-        self.handleStateChangeLocked(id: id, state: state)
+        self.handleStateChangeLocked(entry: entry, state: state)
       }
-      connection.start(queue: self.queue)
+      connection.start(queue: entry.queue)
     }
   }
 
   func sendBinary(id: Int, data: Data) {
+    guard let entry = lookupEntry(id: id) else { return }
     let byteCount = data.count
-    guard addBuffered(id: id, delta: byteCount) else { return }
-    queue.async {
-      guard let entry = self.entriesById[id], entry.isOpen, !entry.closing else {
-        self.subtractBuffered(id: id, delta: byteCount)
+    guard entry.addBuffered(byteCount) else { return }
+    entry.queue.async { [weak self] in
+      guard let self, !entry.finished, entry.isOpen, !entry.closing else {
+        entry.subtractBuffered(byteCount)
         return
       }
       let metadata = NWProtocolWebSocket.Metadata(opcode: .binary)
@@ -130,11 +187,11 @@ private final class GoatPenSocketConnections {
         isComplete: true,
         completion: .contentProcessed { [weak self] error in
           guard let self else { return }
-          self.subtractBuffered(id: id, delta: byteCount)
-          if let error, let current = self.entriesById[id], !current.closing {
+          entry.subtractBuffered(byteCount)
+          if let error, !entry.finished, !entry.closing {
+            self.flushPendingLocked(entry: entry)
             self.emitLocked(
-              entry: current,
-              id: id,
+              entry: entry,
               event: "error",
               payload: ["message": error.localizedDescription]
             )
@@ -145,12 +202,13 @@ private final class GoatPenSocketConnections {
   }
 
   func sendText(id: Int, text: String) {
+    guard let entry = lookupEntry(id: id) else { return }
     let data = Data(text.utf8)
     let byteCount = data.count
-    guard addBuffered(id: id, delta: byteCount) else { return }
-    queue.async {
-      guard let entry = self.entriesById[id], entry.isOpen, !entry.closing else {
-        self.subtractBuffered(id: id, delta: byteCount)
+    guard entry.addBuffered(byteCount) else { return }
+    entry.queue.async { [weak self] in
+      guard let self, !entry.finished, entry.isOpen, !entry.closing else {
+        entry.subtractBuffered(byteCount)
         return
       }
       let metadata = NWProtocolWebSocket.Metadata(opcode: .text)
@@ -161,11 +219,11 @@ private final class GoatPenSocketConnections {
         isComplete: true,
         completion: .contentProcessed { [weak self] error in
           guard let self else { return }
-          self.subtractBuffered(id: id, delta: byteCount)
-          if let error, let current = self.entriesById[id], !current.closing {
+          entry.subtractBuffered(byteCount)
+          if let error, !entry.finished, !entry.closing {
+            self.flushPendingLocked(entry: entry)
             self.emitLocked(
-              entry: current,
-              id: id,
+              entry: entry,
               event: "error",
               payload: ["message": error.localizedDescription]
             )
@@ -176,18 +234,18 @@ private final class GoatPenSocketConnections {
   }
 
   func bufferedAmount(id: Int) -> Int {
-    bufferedLock.lock()
-    defer { bufferedLock.unlock() }
-    return bufferedById[id] ?? 0
+    guard let entry = lookupEntry(id: id) else { return 0 }
+    return entry.bufferedAmount()
   }
 
   func close(id: Int, code: Int?, reason: String) {
-    queue.async {
-      guard let entry = self.entriesById[id], !entry.closing else { return }
+    guard let entry = lookupEntry(id: id) else { return }
+    entry.queue.async { [weak self] in
+      guard let self, !entry.finished, !entry.closing else { return }
       entry.closing = true
 
       guard entry.isOpen, let code, let wsCloseCode = Self.makeCloseCode(code) else {
-        self.finishLocked(id: id, code: code ?? 1006, reason: reason)
+        self.finishLocked(entry: entry, code: code ?? 1006, reason: reason)
         return
       }
 
@@ -197,61 +255,76 @@ private final class GoatPenSocketConnections {
       let reasonData = reason.isEmpty ? nil : reason.data(using: .utf8)
       // Bound close completion so a half-open relay TCP path cannot leak NWConnection or entries.
       let timeoutWork = DispatchWorkItem { [weak self] in
-        self?.finishLocked(id: id, code: 1006, reason: reason)
+        self?.finishLocked(entry: entry, code: 1006, reason: reason)
       }
-      self.queue.asyncAfter(deadline: .now() + .seconds(3), execute: timeoutWork)
+      entry.queue.asyncAfter(deadline: .now() + .seconds(3), execute: timeoutWork)
       entry.connection.send(
         content: reasonData,
         contentContext: context,
         isComplete: true,
         completion: .contentProcessed { [weak self] _ in
           timeoutWork.cancel()
-          self?.finishLocked(id: id, code: code, reason: reason)
+          self?.finishLocked(entry: entry, code: code, reason: reason)
         }
       )
     }
   }
 
   func cancelAll() {
-    bufferedLock.lock()
-    bufferedById.removeAll()
-    bufferedLock.unlock()
+    entriesLock.lock()
+    let entries = Array(entriesById.values)
+    entriesById.removeAll()
+    entriesLock.unlock()
 
-    queue.async {
-      for entry in self.entriesById.values {
+    for entry in entries {
+      entry.clearBuffered()
+      entry.queue.async {
+        entry.finished = true
+        entry.closing = true
+        entry.flushWork?.cancel()
+        entry.flushWork = nil
+        entry.pendingFrames.removeAll()
+        entry.pendingBytes = 0
         entry.connection.stateUpdateHandler = nil
         entry.connection.cancel()
       }
-      self.entriesById.removeAll()
     }
   }
 
-  // Must be called on `queue`.
-  private func handleStateChangeLocked(id: Int, state: NWConnection.State) {
-    guard let entry = entriesById[id] else { return }
+  private func lookupEntry(id: Int) -> PenConnectionEntry? {
+    entriesLock.lock()
+    defer { entriesLock.unlock() }
+    return entriesById[id]
+  }
+
+  // Must be called on `entry.queue`.
+  private func handleStateChangeLocked(entry: PenConnectionEntry, state: NWConnection.State) {
+    guard !entry.finished else { return }
     switch state {
     case .ready:
       guard !entry.closing, !entry.isOpen else { return }
       entry.isOpen = true
-      emitLocked(entry: entry, id: id, event: "open", payload: ["extensions": ""])
-      receiveLoopLocked(id: id, entry: entry)
+      emitLocked(entry: entry, event: "open", payload: ["extensions": ""])
+      receiveLoopLocked(entry: entry)
     case .waiting(let error):
       guard !entry.closing else { return }
       entry.closing = true
       let message = error.localizedDescription
-      emitLocked(entry: entry, id: id, event: "error", payload: ["message": message])
-      finishLocked(id: id, code: 1006, reason: message)
+      flushPendingLocked(entry: entry)
+      emitLocked(entry: entry, event: "error", payload: ["message": message])
+      finishLocked(entry: entry, code: 1006, reason: message)
     case .failed(let error):
       guard !entry.closing else {
-        finishLocked(id: id, code: 1006, reason: error.localizedDescription)
+        finishLocked(entry: entry, code: 1006, reason: error.localizedDescription)
         return
       }
       entry.closing = true
       let message = error.localizedDescription
-      emitLocked(entry: entry, id: id, event: "error", payload: ["message": message])
-      finishLocked(id: id, code: 1006, reason: message)
+      flushPendingLocked(entry: entry)
+      emitLocked(entry: entry, event: "error", payload: ["message": message])
+      finishLocked(entry: entry, code: 1006, reason: message)
     case .cancelled:
-      finishLocked(id: id, code: 1006, reason: "")
+      finishLocked(entry: entry, code: 1006, reason: "")
     case .setup, .preparing:
       break
     @unknown default:
@@ -259,18 +332,18 @@ private final class GoatPenSocketConnections {
     }
   }
 
-  // Must be called on `queue`.
-  private func receiveLoopLocked(id: Int, entry: PenConnectionEntry) {
+  // Must be called on `entry.queue`.
+  private func receiveLoopLocked(entry: PenConnectionEntry) {
     entry.connection.receiveMessage { [weak self] content, contentContext, isComplete, error in
-      guard let self else { return }
-      guard let current = self.entriesById[id] else { return }
+      guard let self, !entry.finished else { return }
 
       if let error {
-        if !current.closing {
-          current.closing = true
+        if !entry.closing {
+          entry.closing = true
           let message = error.localizedDescription
-          self.emitLocked(entry: current, id: id, event: "error", payload: ["message": message])
-          self.finishLocked(id: id, code: 1006, reason: message)
+          self.flushPendingLocked(entry: entry)
+          self.emitLocked(entry: entry, event: "error", payload: ["message": message])
+          self.finishLocked(entry: entry, code: 1006, reason: message)
         }
         return
       }
@@ -280,25 +353,16 @@ private final class GoatPenSocketConnections {
       ) as? NWProtocolWebSocket.Metadata {
         switch wsMetadata.opcode {
         case .binary:
-          self.emitLocked(
-            entry: current,
-            id: id,
-            event: "message",
-            payload: ["data": content ?? Data(), "binary": true]
-          )
+          let data = content ?? Data()
+          self.enqueueMessageLocked(entry: entry, data: data, binary: true, byteCount: data.count)
         case .text:
           let text = content.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-          self.emitLocked(
-            entry: current,
-            id: id,
-            event: "message",
-            payload: ["data": text, "binary": false]
-          )
+          self.enqueueMessageLocked(entry: entry, data: text, binary: false, byteCount: text.utf8.count)
         case .close:
           let code = Self.rawCloseCode(wsMetadata.closeCode)
           let reason = content.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-          current.closing = true
-          self.finishLocked(id: id, code: code, reason: reason)
+          entry.closing = true
+          self.finishLocked(entry: entry, code: code, reason: reason)
           return
         case .ping, .pong, .cont:
           break
@@ -306,62 +370,81 @@ private final class GoatPenSocketConnections {
           break
         }
       } else if isComplete && content == nil {
-        current.closing = true
-        self.finishLocked(id: id, code: 1006, reason: "")
+        entry.closing = true
+        self.finishLocked(entry: entry, code: 1006, reason: "")
         return
       }
 
-      guard let next = self.entriesById[id], !next.closing else { return }
-      self.receiveLoopLocked(id: id, entry: next)
+      guard !entry.finished, !entry.closing else { return }
+      self.receiveLoopLocked(entry: entry)
     }
   }
 
-  // Must be called on `queue`.
-  private func finishLocked(id: Int, code: Int, reason: String) {
-    guard let entry = entriesById.removeValue(forKey: id) else { return }
-    removeBuffered(id: id)
-    entry.connection.stateUpdateHandler = nil
-    entry.connection.cancel()
-    emitLocked(entry: entry, id: id, event: "close", payload: ["code": code, "reason": reason])
+  // Must be called on `entry.queue`. Single idle frames pass through immediately; bursts coalesce within 8ms.
+  private func enqueueMessageLocked(entry: PenConnectionEntry, data: Any, binary: Bool, byteCount: Int) {
+    let nowNs = DispatchTime.now().uptimeNanoseconds
+    if entry.pendingFrames.isEmpty && (entry.lastEmitNs == 0 || nowNs - entry.lastEmitNs >= Self.batchWindowNs) {
+      entry.lastEmitNs = nowNs
+      emitLocked(entry: entry, event: "message", payload: ["data": data, "binary": binary])
+      return
+    }
+    entry.pendingFrames.append(["data": data, "binary": binary])
+    entry.pendingBytes += byteCount
+    if entry.pendingFrames.count >= Self.maxBatchFrames || entry.pendingBytes >= Self.maxBatchBytes {
+      flushPendingLocked(entry: entry)
+      return
+    }
+    if entry.flushWork == nil {
+      let work = DispatchWorkItem { [weak self] in
+        guard let self, !entry.finished else { return }
+        self.flushPendingLocked(entry: entry)
+      }
+      entry.flushWork = work
+      entry.queue.asyncAfter(deadline: .now() + .milliseconds(8), execute: work)
+    }
   }
 
-  // Must be called on `queue`.
+  // Must be called on `entry.queue`.
+  private func flushPendingLocked(entry: PenConnectionEntry) {
+    entry.flushWork?.cancel()
+    entry.flushWork = nil
+    entry.pendingBytes = 0
+    guard !entry.pendingFrames.isEmpty else { return }
+    let frames = entry.pendingFrames
+    entry.pendingFrames.removeAll(keepingCapacity: true)
+    entry.lastEmitNs = DispatchTime.now().uptimeNanoseconds
+    if frames.count == 1, let single = frames.first {
+      emitLocked(entry: entry, event: "message", payload: single)
+    } else {
+      emitLocked(entry: entry, event: "messages", payload: ["frames": frames])
+    }
+  }
+
+  // Must be called on `entry.queue`.
+  private func finishLocked(entry: PenConnectionEntry, code: Int, reason: String) {
+    guard !entry.finished else { return }
+    flushPendingLocked(entry: entry)
+    entry.finished = true
+    entry.clearBuffered()
+    entriesLock.lock()
+    if entriesById[entry.id] === entry {
+      entriesById.removeValue(forKey: entry.id)
+    }
+    entriesLock.unlock()
+    entry.connection.stateUpdateHandler = nil
+    entry.connection.cancel()
+    emitLocked(entry: entry, event: "close", payload: ["code": code, "reason": reason])
+  }
+
+  // Must be called on `entry.queue`.
   private func emitLocked(
     entry: PenConnectionEntry,
-    id: Int,
     event: String,
     payload: [String: Any]
   ) {
     var enriched = payload
-    enriched["id"] = id
+    enriched["id"] = entry.id
     entry.emitter(event, enriched)
-  }
-
-  private func setInitialBuffered(id: Int) {
-    bufferedLock.lock()
-    bufferedById[id] = 0
-    bufferedLock.unlock()
-  }
-
-  private func addBuffered(id: Int, delta: Int) -> Bool {
-    bufferedLock.lock()
-    defer { bufferedLock.unlock() }
-    guard let current = bufferedById[id] else { return false }
-    bufferedById[id] = current + delta
-    return true
-  }
-
-  private func subtractBuffered(id: Int, delta: Int) {
-    bufferedLock.lock()
-    defer { bufferedLock.unlock() }
-    guard let current = bufferedById[id] else { return }
-    bufferedById[id] = max(0, current - delta)
-  }
-
-  private func removeBuffered(id: Int) {
-    bufferedLock.lock()
-    bufferedById.removeValue(forKey: id)
-    bufferedLock.unlock()
   }
 
   private static func makeCloseCode(_ code: Int) -> NWProtocolWebSocket.CloseCode? {
