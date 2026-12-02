@@ -1,3 +1,5 @@
+import { useGT, useMessages } from "gt-react";
+import { useUsageNumberFormatters } from "./useUsageNumberFormatters";
 import { ChatGptUsageButton } from "../settings/ChatGptUsageButton";
 import { usesChatGptSharing } from "@goat/shared/usageLimits";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
@@ -51,14 +53,11 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import {
   enumerateDays,
   enumerateHourStarts,
-  formatCount,
   formatDateTimeShort,
   formatDayShort,
   formatHourShort,
   formatPercent,
-  formatTokens,
   formatUsageContractMismatch,
-  formatUsd,
   usageSourceMessages,
 } from "@goat/shared/usageFormat";
 import { Button, InlineButton } from "../ui/button";
@@ -180,12 +179,14 @@ function UsageModelDialogHost({
 }
 
 export function UsagePage() {
+  const gt = useGT();
+  const m = useMessages();
+  const windows = WINDOW_OPTIONS.map((option) => ({ ...option, label: m(option.label) }));
+  const metrics = METRIC_OPTIONS.map((option) => ({ ...option, label: m(option.label) }));
   const [preferences, setPreferences] = useState(readUsagePagePreferences);
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const hour12 = usePrimarySettings((settings) => resolveHour12(settings.timestampFormat));
-  const shortcutTitle = (
-    option: (typeof METRIC_OPTIONS)[number] | (typeof WINDOW_OPTIONS)[number],
-  ) => {
+  const shortcutTitle = (option: (typeof metrics)[number] | (typeof windows)[number]) => {
     const shortcut = shortcutLabelForCommand(keybindings, option.command, {
       context: { usagePageOpen: true },
     });
@@ -349,9 +350,9 @@ export function UsagePage() {
       : `${formatDayShort(shownWindow.sinceDay)} to ${formatDayShort(shownWindow.untilDay)}`;
   const topbarContent = (
     <div className="grid w-full min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 py-2 @4xl/usage-header:flex">
-      <WorkspaceBreadcrumb ariaLabel="Usage breadcrumb" className="min-w-0">
+      <WorkspaceBreadcrumb ariaLabel={gt("Usage breadcrumb")} className="min-w-0">
         <WorkspaceBreadcrumbItem>
-          <h1>Usage</h1>
+          <h1>{gt("Usage")}</h1>
         </WorkspaceBreadcrumbItem>
         <WorkspaceBreadcrumbSeparator />
         <WorkspaceBreadcrumbItem className="min-w-10 shrink">
@@ -383,7 +384,7 @@ export function UsagePage() {
       ) : null}
       <div className="ms-auto hidden shrink-0 items-center justify-end gap-2 @4xl/usage-header:flex">
         <ToggleGroup
-          aria-label="Usage period"
+          aria-label={gt("Usage period")}
           variant="segmented"
           value={[String(windowDays)]}
           disabled={showingLimits}
@@ -395,14 +396,14 @@ export function UsagePage() {
             if (value) selectWindow(Number(value));
           }}
         >
-          {WINDOW_OPTIONS.map((option) => (
+          {windows.map((option) => (
             <Toggle key={option.days} value={String(option.days)} title={shortcutTitle(option)}>
               {option.label}
             </Toggle>
           ))}
         </ToggleGroup>
         <ToggleGroup
-          aria-label="Usage metric"
+          aria-label={gt("Usage metric")}
           variant="segmented"
           value={[metric]}
           onValueChange={(next) => {
@@ -410,7 +411,7 @@ export function UsagePage() {
             if (isUsageMetric(value)) selectMetric(value);
           }}
         >
-          {METRIC_OPTIONS.map((option) => (
+          {metrics.map((option) => (
             <Toggle key={option.value} value={option.value} title={shortcutTitle(option)}>
               {option.label}
             </Toggle>
@@ -418,7 +419,7 @@ export function UsagePage() {
         </ToggleGroup>
         <Button
           onClick={refreshWindow}
-          aria-label={showingLimits ? "Refresh limits" : "Refresh usage"}
+          aria-label={showingLimits ? gt("Refresh limits") : gt("Refresh usage")}
           aria-busy={isRefreshing}
           disabled={
             isRefreshing || (!showingLimits && (periodSelectionPending || !canReadDiagnostics))
@@ -436,17 +437,15 @@ export function UsagePage() {
           onValueChange={(value) => selectWindow(Number(value))}
         >
           <SelectTrigger
-            aria-label="Usage period"
+            aria-label={gt("Usage period")}
             size="compact"
             variant="ghost"
             className={cn("w-auto min-w-0", showingLimits && "redesign:hidden")}
           >
-            <SelectValue>
-              {WINDOW_OPTIONS.find((option) => option.days === windowDays)?.label}
-            </SelectValue>
+            <SelectValue>{windows.find((option) => option.days === windowDays)?.label}</SelectValue>
           </SelectTrigger>
           <SelectPopup align="end" alignItemWithTrigger={false}>
-            {WINDOW_OPTIONS.map((option) => (
+            {windows.map((option) => (
               <SelectItem
                 key={option.days}
                 value={String(option.days)}
@@ -464,17 +463,15 @@ export function UsagePage() {
           }}
         >
           <SelectTrigger
-            aria-label="Usage metric"
+            aria-label={gt("Usage metric")}
             size="compact"
             variant="ghost"
             className="w-auto min-w-0"
           >
-            <SelectValue>
-              {METRIC_OPTIONS.find((option) => option.value === metric)?.label}
-            </SelectValue>
+            <SelectValue>{metrics.find((option) => option.value === metric)?.label}</SelectValue>
           </SelectTrigger>
           <SelectPopup align="end" alignItemWithTrigger={false}>
-            {METRIC_OPTIONS.map((option) => (
+            {metrics.map((option) => (
               <SelectItem key={option.value} value={option.value} title={shortcutTitle(option)}>
                 {option.label}
               </SelectItem>
@@ -483,7 +480,7 @@ export function UsagePage() {
         </Select>
         <Button
           onClick={refreshWindow}
-          aria-label={showingLimits ? "Refresh limits" : "Refresh usage"}
+          aria-label={showingLimits ? gt("Refresh limits") : gt("Refresh usage")}
           aria-busy={isRefreshing}
           disabled={
             isRefreshing || (!showingLimits && (periodSelectionPending || !canReadDiagnostics))
@@ -498,7 +495,7 @@ export function UsagePage() {
   );
 
   return (
-    <AppRouteModal label="Usage" actionsRef={modalActionsRef}>
+    <AppRouteModal label={gt("Usage")} actionsRef={modalActionsRef}>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <header className="@container/usage-header flex min-h-12 shrink-0 items-center gap-1 border-b ps-5 pe-2">
           {topbarContent}
@@ -635,6 +632,8 @@ function UsageOverview({
   readonly onCursorEnabled: () => void;
   readonly onSelectModel: (key: string) => void;
 }) {
+  const gt = useGT();
+  const { formatTokens, formatUsd, formatCount } = useUsageNumberFormatters();
   const [breakdown, setBreakdown] = useState<"model" | "time">("model");
   const shownHourly = shownWindow.resolution === "hour";
   const loading = usageLoading(showingKept, selectedEnvironments, refreshingUsage, hiddenProviders);
@@ -870,20 +869,20 @@ function UsageOverview({
         >
           {metric === "tokens" ? (
             <UsageShareBar
-              label="Tokens by type"
+              label={gt("Tokens by type")}
               segments={tokenTypeSegments(merged)}
               format={formatTokens}
             />
           ) : (
             <>
               <UsageShareBar
-                label="Cost by type"
+                label={gt("Cost by type")}
                 segments={costTypeSegments(merged.categoryCost)}
                 format={formatUsd}
               />
               {merged.speedCost.fast + merged.speedCost.ultrafast > 0 ? (
                 <UsageShareBar
-                  label="Cost by speed"
+                  label={gt("Cost by speed")}
                   segments={speedCostSegments(merged.speedCost)}
                   format={formatUsd}
                   aside={<SpeedPremium premiumUsd={merged.speedCost.premium} />}
@@ -1312,12 +1311,13 @@ function UsageEnvironmentFilter({
   readonly contractMismatches: MergedUsage["contractMismatches"];
   readonly onOpenModelPrices: () => void;
 }) {
+  const gt = useGT();
   const allSelected = selectedEnvironmentIds === null;
   const label = allSelected
-    ? "All environments"
+    ? gt("All environments")
     : selectedEnvironments.length === 1
       ? selectedEnvironments[0]!.label
-      : `${selectedEnvironments.length} environments`;
+      : gt("{count} environments", { count: selectedEnvironments.length });
   const hasIssue =
     selectedEnvironments.some((environment) => environment.error !== null) ||
     contractMismatches.length > 0;
@@ -1346,7 +1346,7 @@ function UsageEnvironmentFilter({
           closeOnClick={false}
           onCheckedChange={(checked) => onSelectionChange(checked ? null : new Set())}
         >
-          All environments
+          {gt("All environments")}
         </MenuCheckboxItem>
         <MenuSeparator />
         {environments.map((environment) => {
@@ -1432,15 +1432,16 @@ function UsageProviderFilter({
   readonly hiddenProviders: ReadonlySet<UsageProviderKind>;
   readonly onChange: (hiddenProviders: readonly UsageProviderKind[]) => void;
 }) {
+  const gt = useGT();
   const visible = PROVIDER_ORDER.filter((provider) => !hiddenProviders.has(provider));
   const label =
     visible.length === PROVIDER_ORDER.length
-      ? "All providers"
+      ? gt("All providers")
       : visible.length === 0
-        ? "No providers"
+        ? gt("No providers")
         : visible.length === 1
           ? PROVIDER_PRESENTATION[visible[0]!].label
-          : `${visible.length} providers`;
+          : gt("{count} providers", { count: visible.length });
 
   return (
     <Menu>
@@ -1457,7 +1458,7 @@ function UsageProviderFilter({
           closeOnClick={false}
           onCheckedChange={(checked) => onChange(checked ? [] : PROVIDER_ORDER)}
         >
-          All providers
+          {gt("All providers")}
         </MenuCheckboxItem>
         <MenuSeparator />
         {PROVIDER_ORDER.map((provider) => (

@@ -1,3 +1,5 @@
+import { GTProvider } from "gt-react";
+import zh from "../../i18n/translations/zh.json";
 import { describe, expect, it } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
@@ -6,7 +8,7 @@ import { UsageModelDialog } from "./UsageModelDialog";
 
 describe("UsageModelDialog", () => {
   it("exposes each stat as its own label and value to screen readers", async () => {
-    await using _screen = await render(
+    const modelDialog = (
       <UsageModelDialog
         model={{
           model: "claude-sonnet-4-5",
@@ -38,8 +40,14 @@ describe("UsageModelDialog", () => {
         }}
         onSetPrice={() => {}}
         onClose={() => {}}
-      />,
+      />
     );
+    const inLocale = (locale: string) => (
+      <GTProvider locale={locale} translations={{ zh }}>
+        {modelDialog}
+      </GTProvider>
+    );
+    await using screen = await render(inLocale("en"));
 
     const dialog = page.getByRole("dialog");
     for (const [label, value] of [
@@ -55,5 +63,11 @@ describe("UsageModelDialog", () => {
         .element(dialog.getByRole("definition").getByText(value, { exact: true }).first())
         .toBeVisible();
     }
+    await screen.rerender(inLocale("zh"));
+    await expect.element(dialog.getByRole("term").getByText("缓存命中率")).toBeVisible();
+    await expect
+      .element(dialog.getByRole("definition").getByText("100万", { exact: true }))
+      .toBeVisible();
+    await expect.element(dialog.getByRole("heading", { name: "按类型统计 Token" })).toBeVisible();
   });
 });
