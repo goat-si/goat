@@ -127,12 +127,36 @@ fn macos_isolation_probe_child() {
         std::io::Error::last_os_error().raw_os_error(),
         Some(libc::EPERM)
     );
+    // On macOS Seatbelt, `(deny network*)` blocks `network-outbound`/`network-bind` (e.g.
+    // `connect`/`bind`) with EPERM even when an fd slot is free after closing stdin.
     let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0) };
-    assert_eq!(fd, -1);
-    assert_eq!(
-        std::io::Error::last_os_error().raw_os_error(),
-        Some(libc::EPERM)
-    );
+    if fd >= 0 {
+        let addr = libc::sockaddr_in {
+            sin_len: std::mem::size_of::<libc::sockaddr_in>() as u8,
+            sin_family: libc::AF_INET as libc::sa_family_t,
+            sin_port: 80u16.to_be(),
+            sin_addr: libc::in_addr {
+                s_addr: u32::from_be_bytes([127, 0, 0, 1]).to_be(),
+            },
+            sin_zero: [0; 8],
+        };
+        let rc = unsafe {
+            libc::connect(
+                fd,
+                (&addr as *const libc::sockaddr_in).cast(),
+                std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
+            )
+        };
+        let connect_err = std::io::Error::last_os_error().raw_os_error();
+        unsafe { libc::close(fd) };
+        assert_eq!(rc, -1, "Seatbelt must deny outbound connect");
+        assert_eq!(connect_err, Some(libc::EPERM));
+    } else {
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::EPERM)
+        );
+    }
     let pid = unsafe { libc::fork() };
     if pid == 0 {
         unsafe { libc::_exit(1) }
