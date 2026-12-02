@@ -1,3 +1,4 @@
+import { machineTransportId, threadMachineKey } from "../fleet/threadMachine";
 import { uuidv4 } from "../../lib/uuid";
 import { ThreadUndoNotice } from "./ThreadUndoNotice";
 import { homeListFilterEnvironments } from "./home-list-filter-menu";
@@ -152,8 +153,12 @@ export function HomeRouteScreen() {
     [workspaceEnvironments],
   );
   const availableEnvironmentIds = useMemo(
-    () => new Set(environments.map((environment) => environment.environmentId)),
-    [environments],
+    () =>
+      new Set([
+        ...environments.map((environment) => environment.environmentId),
+        ...threads.map(threadMachineKey),
+      ]),
+    [environments, threads],
   );
   const {
     options: listOptions,
@@ -176,7 +181,8 @@ export function HomeRouteScreen() {
       homeProjectFilterOptions(
         buildHomeProjectScopes({
           projects,
-          environmentId: selectedEnvironmentId,
+          environmentId:
+            selectedEnvironmentId === null ? null : machineTransportId(selectedEnvironmentId),
           projectGroupingMode: listOptions.projectGroupingMode,
         }),
         threads,
@@ -245,9 +251,7 @@ export function HomeRouteScreen() {
           <AndroidScreenHeader
             title={legacyBotSplit ? "GOAT Bot" : "Threads"}
             trailing={
-              legacyBotSplit && botModel ? (
-                <GoatBotModelAndroidMenu menu={botModel} />
-              ) : null
+              legacyBotSplit && botModel ? <GoatBotModelAndroidMenu menu={botModel} /> : null
             }
           />
         ) : null}
@@ -284,7 +288,11 @@ export function HomeRouteScreen() {
       onStartNewTask={startNewTask}
     />
   );
-  if (botHome.mode === "bot" && workspace === null && (!layout.usesSplitView || nativePrimaryColumn))
+  if (
+    botHome.mode === "bot" &&
+    workspace === null &&
+    (!layout.usesSplitView || nativePrimaryColumn)
+  )
     return (
       <>
         {workspace !== null && Platform.OS === "ios" ? null : (

@@ -5,6 +5,7 @@ type Result = Extract<HostFrame, { type: "command_result" }>;
 type WithoutSubId<T> = T extends { subId: string } ? Omit<T, "subId"> : T extends { type: "error" } ? Omit<T, "subId" | "reqId"> : never;
 type SubType =
   | "subscribe_cards"
+  | "subscribe_fleet"
   | "subscribe_thread"
   | "subscribe_projects"
   | "subscribe_inbox"
@@ -31,6 +32,10 @@ const resolveSubscription = (
   frame: Extract<ClientFrame, { type: SubType }>,
 ): ReadonlyArray<WithoutSubId<HostFrame>> => {
   switch (frame.type) {
+    case "subscribe_fleet": {
+      const entry = subs?.subscribe_fleet;
+      return typeof entry === "function" ? entry(frame) : (entry ?? []);
+    }
     case "subscribe_cards": {
       const entry = subs?.subscribe_cards;
       return typeof entry === "function" ? entry(frame) : (entry ?? []);
@@ -117,6 +122,7 @@ export function makeHostDouble(options: Options = {}) {
         }
       } else if (
         frame.type === "subscribe_cards" ||
+        frame.type === "subscribe_fleet" ||
         frame.type === "subscribe_thread" ||
         frame.type === "subscribe_projects" ||
         frame.type === "subscribe_inbox" ||

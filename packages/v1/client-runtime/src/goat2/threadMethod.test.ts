@@ -108,6 +108,96 @@ const createdLine = (seq = 1): LogLine =>
   });
 
 describe("subscribeGoat2Thread", () => {
+  it("opens and resumes same-id threads independently and routes remote history", async () => {
+    const cursorStore = createGoat2ThreadCursorStore();
+    const remoteId = ThreadId.make("goat2-remote:peer-1:t-1");
+    const machine = { nodeId: "peer-1", name: "Peer" };
+    const host = makeHostDouble({
+      subscriptions: {
+        subscribe_thread: (frame) => [
+          { type: "thread_event", threadId: "t-1", ...(frame.machine ? { machine } : {}), line: createdLine(1) },
+          { type: "thread_event", threadId: "t-1", ...(frame.machine ? { machine } : {}), line: line(2, { type: "item.completed", runId: "run-1", item: { ...baseItem("answer"), type: "assistant_message", messageId: "answer", text: "Hello", streaming: false }, engineLocator: null, v: 1, seq: 2, at: AT }) },
+          { type: "thread_caught_up", threadId: "t-1", ...(frame.machine ? { machine } : {}), cursor: { epoch: frame.machine ? "remote" : "local", seq: 2 } },
+        ],
+      },
+      read: (frame) => frame.type === "read_page"
+        ? { type: "page", reqId: frame.reqId, threadId: frame.threadId, machine, lines: [], hasMore: false }
+        : undefined,
+    });
+    const snapshots = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const wire = yield* makeGoat2Wire(host.socket);
+      const local = yield* Stream.runCollect(Stream.take(subscribeGoat2Thread(wire, { threadId: TID }, { cursorStore }), 2));
+      const remote = yield* Stream.runCollect(Stream.take(subscribeGoat2Thread(wire, { threadId: remoteId }, { cursorStore }), 2));
+      const page = yield* readGoat2ThreadPage(wire, emptyThreadState(remoteId), { before: 2 });
+      return { local: Array.from(local), remote: Array.from(remote), page };
+    })));
+    expect(snapshots.remote[0]).toMatchObject({ kind: "snapshot", projection: { thread: { id: remoteId, projectId: "goat2-remote:peer-1:proj-1" } } });
+    if (snapshots.remote[0]?.kind !== "snapshot") throw new Error("missing remote snapshot");
+    expect(snapshots.remote[0].projection.turnItems).toEqual(expect.arrayContaining([expect.objectContaining({ id: "answer", threadId: remoteId })]));
+    expect(snapshots.page.state.threadId).toBe(remoteId);
+    expect(host.sent.find((f) => f.type === "read_page")).toMatchObject({ threadId: "t-1", machine: { nodeId: "peer-1" } });
+    expect(cursorStore.get("machine", TID)?.cursor.epoch).toBe("local");
+    expect(cursorStore.get("machine", remoteId)?.cursor.epoch).toBe("remote");
+    const snapshot = snapshots.remote[0];
+    if (snapshot?.kind !== "snapshot") throw new Error("missing remote snapshot");
+    const resumedHost = makeHostDouble({ subscriptions: { subscribe_thread: [{ type: "thread_caught_up", threadId: "t-1", machine, cursor: { epoch: "remote", seq: 2 } }] } });
+    await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const wire = yield* makeGoat2Wire(resumedHost.socket);
+      yield* Stream.runCollect(Stream.take(subscribeGoat2Thread(wire, { threadId: remoteId, afterSequence: snapshot.snapshotSequence }, { cursorStore }), 1));
+    })));
+    expect(resumedHost.sent.find((f) => f.type === "subscribe_thread")).toMatchObject({ threadId: "t-1", machine: { nodeId: "peer-1" }, after: { epoch: "remote", seq: 2 } });
+  });
+
+  it("loads earlier remote history on the active subscription", async () => {
+    const remoteId = ThreadId.make("goat2-remote:peer-1:t-1");
+    const machine = { nodeId: "peer-1", name: "Peer" };
+    const host = makeHostDouble({
+      subscriptions: { subscribe_thread: [
+        { type: "thread_event", threadId: "t-1", machine, line: line(2, { type: "input.accepted", inputId: "in-1", from: { kind: "user" }, mode: "followup", text: "hello", clientRequestId: "c-1", v: 1, seq: 2, at: AT }) },
+        { type: "thread_caught_up", threadId: "t-1", machine, cursor: { epoch: "remote", seq: 2 } },
+      ] },
+      read: (frame) => frame.type === "read_page"
+        ? { type: "page", reqId: frame.reqId, threadId: "t-1", machine, lines: [createdLine(1)], hasMore: false }
+        : undefined,
+    });
+    const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const wire = yield* makeGoat2Wire(host.socket);
+      const queue = yield* Queue.unbounded<OrchestrationV2ThreadStreamItem>();
+      yield* Effect.forkChild(Stream.runForEach(subscribeGoat2Thread(wire, { threadId: remoteId, acceptBoundedSnapshot: true }), (item) => Queue.offer(queue, item)));
+      yield* Queue.take(queue);
+      yield* Queue.take(queue);
+      return yield* loadEarlierGoat2ThreadHistory(wire, { threadId: remoteId });
+    })));
+    expect(result).toEqual({ _tag: "loaded" });
+    expect(host.sent.find((frame) => frame.type === "read_page")).toMatchObject({ threadId: "t-1", machine: { nodeId: "peer-1" }, before: 2 });
+  });
+
+  it("resyncs a remote streaming gap through its subscription", async () => {
+    const remoteId = ThreadId.make("goat2-remote:peer-1:t-1");
+    const machine = { nodeId: "peer-1", name: "Peer" };
+    let reportResync: (value: unknown) => void = () => {};
+    const resync = new Promise<unknown>((resolve) => { reportResync = resolve; });
+    const host = makeHostDouble({
+      subscriptions: { subscribe_thread: [
+        { type: "thread_event", threadId: "t-1", machine, line: createdLine(1) },
+        { type: "thread_caught_up", threadId: "t-1", machine, cursor: { epoch: "remote", seq: 1 } },
+      ] },
+      onSend: (frame) => { if (frame.type === "resync_item") reportResync(frame); },
+    });
+    const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const wire = yield* makeGoat2Wire(host.socket);
+      const queue = yield* Queue.unbounded<OrchestrationV2ThreadStreamItem>();
+      yield* Effect.forkChild(Stream.runForEach(subscribeGoat2Thread(wire, { threadId: remoteId }), (item) => Queue.offer(queue, item)));
+      yield* Queue.take(queue);
+      yield* Queue.take(queue);
+      const sub = host.sent.find((frame) => frame.type === "subscribe_thread");
+      if (!sub || sub.type !== "subscribe_thread") throw new Error("missing subscription");
+      host.push({ type: "text_append", subId: sub.subId, threadId: "t-1", machine, itemId: "i", offset: 7, text: "gap" });
+      return { frame: yield* Effect.promise(() => resync), subId: sub.subId };
+    })));
+    expect(result.frame).toMatchObject({ type: "resync_item", subId: result.subId, itemId: "i" });
+  });
+
   it("replays a full run with requests and emits snapshot + synchronized, then live streaming, resync, completion, and reset", async () => {
     const host = makeHostDouble({
       subscriptions: {

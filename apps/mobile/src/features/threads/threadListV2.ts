@@ -38,6 +38,7 @@ import type { EnvironmentId, ProjectId, SnoozePresetSetting } from "@goat/contra
 import { isSideChatThread } from "@goat/contracts";
 
 import type { ThreadListProvider } from "../../state/thread-list-environments";
+import { threadMachineKey } from "../fleet/threadMachine";
 import type { ThreadListV2FoldedUnseen, ThreadListV2Item } from "./threadListV2Types";
 
 export type { ThreadListV2FoldedUnseen, ThreadListV2Item } from "./threadListV2Types";
@@ -423,7 +424,7 @@ export function buildThreadListV2Items(input: {
       thread.lineage.relationshipToParent !== "subagent" &&
       !isSideChatThread(thread) &&
       hiddenBotThreadKeys?.has(`${thread.environmentId}:${thread.id}`) !== true &&
-      (input.environmentId === null || thread.environmentId === input.environmentId) &&
+      (input.environmentId === null || threadMachineKey(thread) === input.environmentId) &&
       (projectKeys === null ||
         projectKeys.has(`${thread.environmentId}:${thread.projectId}`) ||
         isActiveThreadWork(thread) ||

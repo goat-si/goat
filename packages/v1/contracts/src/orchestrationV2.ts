@@ -1981,6 +1981,8 @@ export type OrchestrationV2NativeSubagentSummary = typeof OrchestrationV2NativeS
 
 export const OrchestrationV2ThreadShell = Schema.Struct({
   ...OrchestrationV2CreationFields,
+  /** Machine owning a GOAT 2 remote card; environmentId remains its transport. */
+  remoteMachine: Schema.optional(Schema.Struct({ nodeId: Schema.String, name: Schema.String })),
   id: ThreadId,
   projectId: ProjectId,
   title: Schema.String,

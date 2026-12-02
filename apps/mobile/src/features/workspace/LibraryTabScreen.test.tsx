@@ -5,6 +5,7 @@ import { createRoot } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 const mocks = vi.hoisted(() => ({
+  fleetSnapshots: [] as Array<unknown>,
   navigate: vi.fn(),
   openSettings: vi.fn(),
   summaryAtom: Symbol("summaryAtom"),
@@ -222,6 +223,11 @@ vi.mock("../../state/threads", () => ({
 vi.mock("../../state/workspace", () => ({
   useWorkspaceState: () => mocks.workspace,
 }));
+vi.mock("@goat/client-runtime/goat2/fleet-interest", () => ({
+  getMobileFleetSnapshots: () => mocks.fleetSnapshots,
+  subscribeMobileFleetSnapshots: () => () => {},
+  selectMobileFleetMachine: () => {},
+}));
 vi.mock("../goat-bot/MobileBotLibrary", () => ({
   MobileBotLibrary: (props: {
     environmentId: string | null;
@@ -279,6 +285,7 @@ vi.mock("./WorkspaceMuseDock", () => ({
 }));
 
 import { getFleetUiState, resetFleetUiState, selectFleetMachine } from "../fleet/fleetModel";
+import { remoteMachineKey } from "../fleet/threadMachine";
 import { defaultHotShellKvStore } from "../../persistence/hot-shell-store";
 
 const { LibraryTabScreen } = await import("./LibraryTabScreen");
@@ -301,6 +308,7 @@ function renderLibrary() {
 describe("LibraryTabScreen live production data", () => {
   beforeEach(() => {
     resetFleetUiState();
+    mocks.fleetSnapshots = [];
     defaultHotShellKvStore.deleteKeySync("goat.library.machine.v1");
     mocks.navigate.mockReset();
     mocks.openSettings.mockReset();
@@ -717,6 +725,75 @@ describe("LibraryTabScreen live production data", () => {
     expect(pill.textContent).toContain("Only machine");
     expect(pill.tagName).not.toBe("BUTTON");
     expect(pill.querySelector('[data-symbol="chevron.down"]')).toBeNull();
+    unmount();
+  });
+
+  it("names a selected remote machine and says its files and memory are not browsable", () => {
+    mocks.workspace.environments = [
+      { environmentId: "paired", environmentLabel: "Paired Mac", connectionState: "connected" },
+    ];
+    mocks.fleetSnapshots = [{ environmentId: "paired", localNodeId: "paired-node", machines: [
+      { status: { machine: { nodeId: "peer", name: "Peer Mac" }, state: "online" } },
+    ] }];
+    selectFleetMachine(remoteMachineKey(EnvironmentId.make("paired"), "peer"));
+    const { host, unmount } = renderLibrary();
+    expect(host.querySelector('[data-testid="library-machine-pill"]')?.textContent).toContain("Peer Mac");
+    expect(host.textContent).not.toContain("Paired Mac");
+    expect(host.textContent).toContain("Memory is not available for this machine.");
+    expect(mocks.hostMemoryMounts).toHaveLength(0);
+    expect(getFleetUiState().selectedEnvironmentId).toBe(remoteMachineKey(EnvironmentId.make("paired"), "peer"));
+    unmount();
+  });
+
+  it("keeps the last browsable Library machine when a remote machine is picked", () => {
+    mocks.workspace.environments = [
+      { environmentId: "mac-a", environmentLabel: "Mac A", connectionState: "connected" },
+      { environmentId: "mac-b", environmentLabel: "Mac B", connectionState: "connected" },
+    ];
+    mocks.fleetSnapshots = [{ environmentId: "mac-a", localNodeId: "a-node", machines: [
+      { status: { machine: { nodeId: "peer", name: "Peer Mac" }, state: "online" } },
+    ] }];
+    const first = renderLibrary();
+    const openSheet = () =>
+      act(() => (first.host.querySelector('[data-testid="library-machine-pill"]') as HTMLButtonElement).click());
+    const row = (label: string) =>
+      Array.from(first.host.querySelectorAll('[data-testid^="fleet-machine-"]')).find((el) =>
+        el.getAttribute("aria-label")?.startsWith(label),
+      ) as HTMLButtonElement;
+    openSheet();
+    act(() => row("Mac B").click());
+    openSheet();
+    act(() => row("Peer Mac").click());
+    expect(first.host.querySelector('[data-testid="library-machine-pill"]')?.textContent).toContain("Peer Mac");
+    first.unmount();
+    const second = renderLibrary();
+    expect(second.host.querySelector('[data-testid="library-machine-pill"]')?.textContent).toContain("Mac B");
+    second.unmount();
+  });
+
+  it("falls back to the paired machine when a remote machine sorts first", () => {
+    mocks.workspace.environments = [
+      { environmentId: "paired", environmentLabel: "Paired Mac", connectionState: "disconnected" },
+    ];
+    mocks.fleetSnapshots = [{ environmentId: "paired", localNodeId: "paired-node", machines: [
+      { status: { machine: { nodeId: "peer", name: "Peer Mac" }, state: "online" } },
+    ] }];
+    const { host, unmount } = renderLibrary();
+    expect(host.querySelector('[data-testid="library-machine-pill"]')?.textContent).toContain("Paired Mac");
+    expect(host.textContent).not.toContain("Pair a machine");
+    unmount();
+  });
+
+  it("ignores a remote machine saved as Library's last-used machine", () => {
+    mocks.workspace.environments = [
+      { environmentId: "paired", environmentLabel: "Paired Mac", connectionState: "connected" },
+    ];
+    mocks.fleetSnapshots = [{ environmentId: "paired", localNodeId: "paired-node", machines: [
+      { status: { machine: { nodeId: "peer", name: "Peer Mac" }, state: "online" } },
+    ] }];
+    defaultHotShellKvStore.setStringSync("goat.library.machine.v1", remoteMachineKey(EnvironmentId.make("paired"), "peer"));
+    const { host, unmount } = renderLibrary();
+    expect(host.querySelector('[data-testid="library-machine-pill"]')?.textContent).toContain("Paired Mac");
     unmount();
   });
 
