@@ -2,6 +2,9 @@
 //! content SHA-256 reconciliation, Obsidian/VSCode atomic-rename support, and
 //! 5-minute external-edit history autosave coalescing.
 
+pub use goat2_contracts::limits::{
+    MEMORY_HISTORY_AUTOSAVE_COALESCE_SECS, MEMORY_WATCHER_DEBOUNCE_MS,
+};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::fs;
@@ -16,12 +19,6 @@ use notify::event::Flag;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
-
-/// Default quiet-period debounce window before reconciling filesystem bursts.
-pub const MEMORY_WATCHER_DEBOUNCE_MS: u64 = 750;
-
-/// Minimum interval between `.history/` snapshots for repeated external edits to the same page.
-pub const MEMORY_HISTORY_AUTOSAVE_COALESCE_SECS: u64 = 300;
 
 /// Internal/editor directory components that must never be walked or reconciled.
 const IGNORED_DIR_COMPONENTS: &[&str] = &[

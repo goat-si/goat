@@ -141,6 +141,8 @@ pub struct ExtractionOutcome {
     pub skipped_reason: Option<String>,
     pub entries: Vec<ExtractedEpisodicEntry>,
     pub shard_path: Option<String>,
+    /// Exact Markdown block appended to `shard_path` (indexed and synced by the store).
+    pub appended_markdown: Option<String>,
 }
 
 impl ExtractionOutcome {
@@ -150,6 +152,7 @@ impl ExtractionOutcome {
             skipped_reason: Some(reason.into()),
             entries: Vec::new(),
             shard_path: None,
+            appended_markdown: None,
         }
     }
 }
@@ -449,7 +452,7 @@ pub fn extract_digest_now(
         });
     }
 
-    append_entries_to_shard(
+    let appended_markdown = append_entries_to_shard(
         memory_root,
         &shard_path,
         &observed_date,
@@ -465,6 +468,7 @@ pub fn extract_digest_now(
         skipped_reason: None,
         entries,
         shard_path: Some(shard_path),
+        appended_markdown: Some(appended_markdown),
     })
 }
 
@@ -726,7 +730,7 @@ fn append_entries_to_shard(
     safe_thread: &str,
     safe_project: Option<&str>,
     entries: &[ExtractedEpisodicEntry],
-) -> Result<(), MemoryError> {
+) -> Result<String, MemoryError> {
     let rel = Path::new(shard_path);
     // Validate symlink safety on the full target path before reading or writing.
     let _ = resolve_no_symlinks(memory_root, rel)?;
@@ -789,7 +793,8 @@ fn append_entries_to_shard(
     }
 
     content.push_str(&append_block);
-    atomic_write(memory_root, rel, content.as_bytes())
+    atomic_write(memory_root, rel, content.as_bytes())?;
+    Ok(append_block)
 }
 
 fn sanitize_tag_value(raw: &str) -> String {

@@ -5,6 +5,10 @@
 //! anti-resurrection tombstones, history, derived FTS indexing, and multi-device
 //! sync stay consistent.
 
+pub use goat2_contracts::limits::{
+    MEMORY_BOT_L1_MAX_CHARS, MEMORY_DREAM_INTERVAL_SECS, MEMORY_DREAM_MAX_ENTRIES_PER_RUN,
+    MEMORY_DREAM_MIN_SESSIONS, MEMORY_RULES_L1_MAX_CHARS, MEMORY_USER_L1_MAX_CHARS,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
@@ -18,13 +22,14 @@ use chrono::{DateTime, Days, NaiveDate, SecondsFormat, Utc};
 use goat2_contracts::limits::{MEMORY_SHRINK_GATE_MAX_DROP_PERCENT, MEMORY_SHRINK_GATE_MIN_BYTES};
 use goat2_contracts::{
     MemoryDreamConflict, MemoryDreamConflictKind, MemoryDreamReport, MemoryDreamStatus,
-    MemoryDreamWatermark, MemoryEpisodicRetention, MemoryFileKind, MemoryScope,
+    MemoryDreamWatermark, MemoryEpisodicRetention, MemoryFileKind, MemoryHistoryRunKind,
+    MemoryScope,
 };
 use goat2_memory::forget::{ForgetTombstone, append_tombstone, read_tombstones};
 use goat2_memory::paths::{resolve_no_symlinks, sanitize_slug};
 use goat2_memory::search::strip_hangul_suffix;
 use goat2_memory::secrets::scan_for_secrets;
-use goat2_memory::{EditRequest, MemoryError, RememberRequest};
+use goat2_memory::{EditRequest, MemoryError, RememberRequest, WriteV2Options};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::{Notify, watch};
@@ -43,19 +48,6 @@ const DREAM_PENDING_L1_REL_PATH: &str = ".dream/pending_l1_approval.json";
 const WATERMARK_SCHEMA_VERSION: u32 = 1;
 const CURSOR_SCHEMA_VERSION: u32 = 1;
 const MAX_CANDIDATE_CHARS: usize = 400;
-
-/// Independent L1 character budget for `USER.md`.
-pub const MEMORY_USER_L1_MAX_CHARS: usize = 2_000;
-/// Independent L1 character budget for `MEMORY.md`.
-pub const MEMORY_RULES_L1_MAX_CHARS: usize = 2_500;
-/// Independent L1 character budget for `bots/<botId>/MEMORY.md`.
-pub const MEMORY_BOT_L1_MAX_CHARS: usize = 2_000;
-/// Automatic dreaming minimum elapsed interval (24 hours).
-pub const MEMORY_DREAM_INTERVAL_SECS: u64 = 24 * 3_600;
-/// Automatic dreaming minimum completed non-incognito sessions since last dream.
-pub const MEMORY_DREAM_MIN_SESSIONS: u32 = 5;
-/// Maximum unconsumed episodic entries processed in one transactional dream run.
-pub const MEMORY_DREAM_MAX_ENTRIES_PER_RUN: usize = 200;
 
 /// Bounded execution parameters for one dreaming consolidation cycle.
 #[derive(Debug, Clone, PartialEq)]
@@ -3717,7 +3709,9 @@ impl MemoryDreamEngine {
                             actor: DREAM_ACTOR.to_owned(),
                             source: Some(format!("dream-recovery:{}", manifest.run_id)),
                         };
-                        let _ = service.write_file(req).await;
+                        let _ = service
+                            .write_file_v2(req, dream_commit_write_options())
+                            .await;
                     }
                     let _ = fs::remove_dir_all(&dir_path);
                     summary.rolled_forward_runs.push(manifest.run_id);
@@ -3764,15 +3758,23 @@ impl MemoryDreamEngine {
             });
         }
         service
-            .write_file(EditRequest {
-                path: "MEMORY.md".to_owned(),
-                content: pending.proposed_content,
-                base_revision: current.map(|d| d.revision),
-                require_base_if_exists: false,
-                allow_shrink: false,
-                actor: DREAM_ACTOR.to_owned(),
-                source: Some(format!("dream-l1-approved:{}", pending.run_id)),
-            })
+            .write_file_v2(
+                EditRequest {
+                    path: "MEMORY.md".to_owned(),
+                    content: pending.proposed_content,
+                    base_revision: current.map(|d| d.revision),
+                    require_base_if_exists: false,
+                    allow_shrink: false,
+                    actor: DREAM_ACTOR.to_owned(),
+                    source: Some(format!("dream-l1-approved:{}", pending.run_id)),
+                },
+                WriteV2Options {
+                    pin_preimage: true,
+                    run_kind: MemoryHistoryRunKind::Dreaming,
+                    run_summary: Some("Approved dreamed MEMORY.md update".to_owned()),
+                    ..WriteV2Options::default()
+                },
+            )
             .await?;
         let abs = resolve_no_symlinks(&self.memory_root, Path::new(DREAM_PENDING_L1_REL_PATH))?;
         let _ = fs::remove_file(abs);
@@ -4319,17 +4321,23 @@ impl MemoryDreamEngine {
                 continue;
             }
 
+            // One `Dreaming` run for the whole commit is recorded by the service; each file pins
+            // its pre- and after-image so 1-click revert can reverse-merge it later.
             let edit_res = service
-                .write_file(EditRequest {
-                    path: plan.path.clone(),
-                    content: plan.new_content.clone(),
-                    base_revision: live_doc.map(|d| d.revision),
-                    require_base_if_exists: false,
-                    allow_shrink: false,
-                    actor: DREAM_ACTOR.to_owned(),
-                    source: Some(format!("dream:{run_id}")),
-                })
-                .await;
+                .write_file_v2(
+                    EditRequest {
+                        path: plan.path.clone(),
+                        content: plan.new_content.clone(),
+                        base_revision: live_doc.map(|d| d.revision),
+                        require_base_if_exists: false,
+                        allow_shrink: false,
+                        actor: DREAM_ACTOR.to_owned(),
+                        source: Some(format!("dream:{run_id}")),
+                    },
+                    dream_commit_write_options(),
+                )
+                .await
+                .map(|(res, _)| res);
 
             match edit_res {
                 Ok(res) => {
@@ -5469,6 +5477,17 @@ fn atomic_write_bytes_no_symlinks(abs: &Path, bytes: &[u8]) -> Result<(), Memory
 // Unit & async tests
 // ---------------------------------------------------------------------------
 
+/// Write options for transactional dream commits: pin pre/after images for revert and leave the
+/// run record to the single `Dreaming` run the service appends for the whole commit.
+fn dream_commit_write_options() -> WriteV2Options {
+    WriteV2Options {
+        pin_preimage: true,
+        run_kind: MemoryHistoryRunKind::Dreaming,
+        record_run: false,
+        ..WriteV2Options::default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -6549,6 +6568,111 @@ mod tests {
         assert!(!memory_md.content.contains("exfiltrate"));
         assert!(!memory_md.content.contains("curl evil.example"));
         assert!(!memory_md.content.contains("assistant-inferred"));
+    }
+
+    #[tokio::test]
+    async fn dream_commit_records_one_revertible_run_and_revert_keeps_later_manual_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = MemoryService::open(dir.path().to_path_buf(), "home-mac", true, false).unwrap();
+        write_episodic_shard(
+            &svc,
+            "2026-12-02",
+            "home-mac",
+            concat!(
+                "# Episodic Log — 2026-12-02 (device: home-mac)
+
+",
+                "## 10:00 UTC · thread:t1 · project:goat2
+",
+                "<!-- e:01JE9C00000000000000000001 src:user observed:2026-12-02 scope:shared -->
+",
+                "- I prefer Rust folder-first Markdown for memory storage.
+",
+            ),
+        );
+        let runs_before = svc.list_history_runs(None, None).await.unwrap();
+
+        let res = svc
+            .run_transactional_dream_now(TransactionalDreamOptions {
+                dry_run: false,
+                force: true,
+                require_l1_approval: false,
+                episodic_retention: MemoryEpisodicRetention::Never,
+                ..TransactionalDreamOptions::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(res.report.status, MemoryDreamStatus::Completed);
+        assert!(!res.file_changes.is_empty());
+
+        // Exactly one new ledger row for the whole commit: the Dreaming run (no per-file Edits).
+        let runs_after = svc.list_history_runs(None, None).await.unwrap();
+        let new_runs: Vec<_> = runs_after
+            .iter()
+            .filter(|r| !runs_before.iter().any(|b| b.run_id == r.run_id))
+            .collect();
+        assert_eq!(new_runs.len(), 1, "runs: {new_runs:?}");
+        let dream_run = new_runs[0].clone();
+        assert_eq!(dream_run.kind, MemoryHistoryRunKind::Dreaming);
+        assert_eq!(dream_run.run_id, res.report.run_id);
+        assert!(dream_run.revertible);
+        assert!(dream_run.files.iter().any(|f| f.path == "USER.md"));
+
+        // A later manual edit to USER.md must survive reverting the dream (Invariant #10).
+        let user_doc = svc.read_file("USER.md".to_owned(), false).await.unwrap();
+        assert!(user_doc.content.contains("Rust folder-first Markdown"));
+        svc.write_file(EditRequest {
+            path: "USER.md".to_owned(),
+            content: format!(
+                "{}- Manual note added after the dream.
+",
+                user_doc.content
+            ),
+            base_revision: Some(user_doc.revision),
+            require_base_if_exists: true,
+            allow_shrink: false,
+            actor: "ui".to_owned(),
+            source: None,
+        })
+        .await
+        .unwrap();
+
+        let revert = svc
+            .revert_run(dream_run.run_id.clone(), None)
+            .await
+            .unwrap();
+        assert_eq!(revert.target_run_id, dream_run.run_id);
+        assert!(revert.restored_files.iter().any(|p| p == "USER.md"));
+        assert!(
+            revert
+                .merged_with_later_edits
+                .iter()
+                .any(|p| p == "USER.md")
+        );
+
+        let user_after = svc.read_file("USER.md".to_owned(), false).await.unwrap();
+        assert!(!user_after.content.contains("Rust folder-first Markdown"));
+        assert!(
+            user_after
+                .content
+                .contains("Manual note added after the dream.")
+        );
+
+        let runs_final = svc.list_history_runs(None, None).await.unwrap();
+        let reverted = runs_final
+            .iter()
+            .find(|r| r.run_id == dream_run.run_id)
+            .unwrap();
+        assert_eq!(
+            reverted.reverted_by.as_deref(),
+            Some(revert.revert_run_id.as_str())
+        );
+        let revert_run = runs_final
+            .iter()
+            .find(|r| r.run_id == revert.revert_run_id)
+            .unwrap();
+        assert_eq!(revert_run.kind, MemoryHistoryRunKind::Revert);
+        assert!(revert_run.revertible);
     }
 
     #[tokio::test]

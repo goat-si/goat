@@ -12,11 +12,11 @@ use ts_rs::TS;
 use crate::bot::{BotFace, BotProfile};
 use crate::card::{FollowUpMode, FollowUpModeKnown, ThreadCard, ThreadKind, ThreadKindKnown};
 use crate::ids::{BotId, Epoch, InputId, ItemId, RequestId, RunId, ThreadId};
+use crate::log::{InputMode, InputModeKnown, LogLine, RequestOutcome, RequestOutcomeKnown};
 use crate::memory::{
     MemoryEffectivePromptPreview, MemoryHistoryRun, MemoryHistoryRunKind, MemoryRevertResult,
     MemorySemanticStatus,
 };
-use crate::log::{InputMode, InputModeKnown, LogLine, RequestOutcome, RequestOutcomeKnown};
 use crate::model::{ModelSelection, RuntimeMode, RuntimeModeKnown};
 use crate::turn_item::{BlobRef, ChatAttachment, ChatAttachmentTypeKnown, TurnItem};
 use crate::{

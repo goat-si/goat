@@ -5,10 +5,11 @@
 //!   non-zero sizes, unique filenames).
 //! - Per-artifact resumable `.part` downloads over HTTP `Range`, constant-time SHA-256
 //!   verification, symlink rejection, and atomic `sync_all` + rename promotion.
-//! - Live status broadcasting (`watch::Receiver<BekkoModelStatus>`) with aggregate progress
+//! - Live status broadcasting (`watch::Receiver<MemorySemanticStatus>`) with aggregate progress
 //!   across all manifest artifacts, proxy/offline error classification, metered-network deferral,
 //!   and 10-minute idle auto-unload that never unloads while any session is active.
 
+pub use goat2_memory::semantic::BEKKO_MODEL_ID;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -18,6 +19,8 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use goat2_contracts::{MemorySemanticState, MemorySemanticStatus};
+use goat2_memory::semantic::{BekkoInferenceBackend, BekkoOnnxConfig, BekkoOnnxEmbedder, Embedder};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, DuplexStream, ReadBuf};
@@ -25,9 +28,6 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 
 use crate::http_guard::constant_time_eq;
-
-/// Hugging Face model repository identifier for the default GOAT 2 local embedder.
-pub const BEKKO_MODEL_ID: &str = "hotchpotch/bekko-embedding-v1-a8m";
 
 /// Default pinned Hugging Face commit revision for `hotchpotch/bekko-embedding-v1-a8m`
 /// under `<data_dir>/models/bekko-embedding-v1-a8m/`.
@@ -43,9 +43,6 @@ Model: hotchpotch/bekko-embedding-v1-a8m\n\
 Revision: c721113d59a1d91b447450324f51c4b3332c924a\n\
 License: MIT\n\
 Source: https://huggingface.co/hotchpotch/bekko-embedding-v1-a8m\n";
-
-/// Default idle duration before unloading the model from RAM when `active_sessions == 0`.
-pub const BEKKO_IDLE_UNLOAD_SECS: u64 = 600;
 
 /// Estimated resident set size (~89 MiB) when `bekko-embedding-v1-a8m` ONNX int8 is loaded.
 pub const BEKKO_ESTIMATED_RAM_BYTES: u64 = 89 * 1024 * 1024;
@@ -203,52 +200,24 @@ pub enum BekkoDownloadError {
     Io(#[from] std::io::Error),
 }
 
-/// Lifecycle state of the local Bekko semantic embedding model (mirrors Blueprint §8.2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BekkoSemanticState {
-    Disabled,
-    NotDownloaded,
-    Downloading,
-    ReadyWarm,
-    ReadyUnloaded,
-    FallbackFtsOnly,
-    Error,
-}
-
-/// Self-contained status snapshot of the local Bekko semantic model (mirrors Blueprint §8.2
-/// `MemorySemanticStatus` so coordinator can wire a trivial `From` conversion).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BekkoModelStatus {
-    pub enabled: bool,
-    pub state: BekkoSemanticState,
-    pub model_id: String,
-    pub download_percent: Option<u8>,
-    pub indexed_chunks: u32,
-    pub stale_files: u32,
-    pub ram_bytes: u64,
-    pub error: Option<String>,
-}
-
 /// Detailed install outcome returned by [`BekkoModelManager::ensure_downloaded`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BekkoInstallOutcome {
     /// Every artifact in the manifest was already on disk with verified size and SHA-256.
     AlreadyInstalled {
         model_dir: PathBuf,
-        status: BekkoModelStatus,
+        status: MemorySemanticStatus,
     },
     /// One or more artifacts were downloaded (or resumed), verified, and atomically promoted.
     Downloaded {
         model_dir: PathBuf,
         resumed_from_bytes: u64,
-        status: BekkoModelStatus,
+        status: MemorySemanticStatus,
     },
 }
 
 impl BekkoInstallOutcome {
-    pub fn status(&self) -> &BekkoModelStatus {
+    pub fn status(&self) -> &MemorySemanticStatus {
         match self {
             Self::AlreadyInstalled { status, .. } | Self::Downloaded { status, .. } => status,
         }
@@ -419,8 +388,11 @@ pub struct BekkoModelManager {
     idle_unload_after: Duration,
     download_lock: tokio::sync::Mutex<()>,
     cancel_tx: Mutex<watch::Sender<bool>>,
-    status_tx: watch::Sender<BekkoModelStatus>,
-    status_state: Mutex<BekkoModelStatus>,
+    status_tx: watch::Sender<MemorySemanticStatus>,
+    status_state: Mutex<MemorySemanticStatus>,
+    /// M1 ONNX embedder over `model_dir`; it only reaches `ReadyWarm` once an inference backend
+    /// is attached with [`Self::set_inference_backend`] and loads the verified artifacts.
+    embedder: Mutex<BekkoOnnxEmbedder>,
 }
 
 impl BekkoModelManager {
@@ -437,7 +409,7 @@ impl BekkoModelManager {
             enabled,
             manifest,
             source,
-            Duration::from_secs(BEKKO_IDLE_UNLOAD_SECS),
+            Duration::from_secs(goat2_contracts::limits::MEMORY_SEMANTIC_IDLE_UNLOAD_SECS),
         )
     }
 
@@ -461,13 +433,13 @@ impl BekkoModelManager {
 
         let installed = check_manifest_installed_sync(&model_dir, &manifest);
         let initial_state = if !enabled {
-            BekkoSemanticState::Disabled
+            MemorySemanticState::Disabled
         } else if installed {
-            BekkoSemanticState::ReadyUnloaded
+            MemorySemanticState::ReadyUnloaded
         } else {
-            BekkoSemanticState::NotDownloaded
+            MemorySemanticState::NotDownloaded
         };
-        let initial_status = BekkoModelStatus {
+        let initial_status = MemorySemanticStatus {
             enabled,
             state: initial_state,
             model_id: manifest.model_id.clone(),
@@ -481,6 +453,7 @@ impl BekkoModelManager {
         let (status_tx, _) = watch::channel(initial_status.clone());
         let (cancel_tx, _) = watch::channel(false);
 
+        let model_dir_for_embedder = model_dir.clone();
         Arc::new(Self {
             model_dir,
             manifest,
@@ -495,7 +468,37 @@ impl BekkoModelManager {
             cancel_tx: Mutex::new(cancel_tx),
             status_tx,
             status_state: Mutex::new(initial_status),
+            embedder: Mutex::new(BekkoOnnxEmbedder::new(BekkoOnnxConfig::new(
+                model_dir_for_embedder,
+            ))),
         })
+    }
+
+    /// Attaches the ONNX inference backend (`ort` + `tokenizers` session) that turns the verified
+    /// Bekko artifacts into embeddings. Without one, [`Self::prewarm`] reports `FallbackFtsOnly`
+    /// and search runs the Exact + FTS5 lanes only.
+    pub fn set_inference_backend(&self, backend: Arc<dyn BekkoInferenceBackend>) {
+        let mut guard = self.embedder.lock().unwrap_or_else(|p| p.into_inner());
+        guard.unload();
+        *guard =
+            BekkoOnnxEmbedder::with_backend(BekkoOnnxConfig::new(self.model_dir.clone()), backend);
+        drop(guard);
+        self.loaded.store(false, Ordering::SeqCst);
+    }
+
+    /// Runs `f` with the loaded Bekko embedder when semantic search is enabled and warm, or with
+    /// `None` (Exact + FTS5 lanes only) otherwise.
+    pub fn with_ready_embedder<R>(&self, f: impl FnOnce(Option<&dyn Embedder>) -> R) -> R {
+        if !self.is_vector_ready() {
+            return f(None);
+        }
+        self.touch_used();
+        let guard = self.embedder.lock().unwrap_or_else(|p| p.into_inner());
+        if guard.is_ready() {
+            f(Some(&*guard as &dyn Embedder))
+        } else {
+            f(None)
+        }
     }
 
     /// Returns `<data_dir>/models/bekko-embedding-v1-a8m/<rev>/`.
@@ -513,10 +516,14 @@ impl BekkoModelManager {
         self.enabled.store(enabled, Ordering::SeqCst);
         if !enabled {
             self.loaded.store(false, Ordering::SeqCst);
+            self.embedder
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .unload();
             self.cancel_download();
             self.update_status(|st| {
                 st.enabled = false;
-                st.state = BekkoSemanticState::Disabled;
+                st.state = MemorySemanticState::Disabled;
                 st.ram_bytes = 0;
                 st.error = None;
             });
@@ -526,9 +533,9 @@ impl BekkoModelManager {
                 st.enabled = true;
                 st.error = None;
                 st.state = if installed {
-                    BekkoSemanticState::ReadyUnloaded
+                    MemorySemanticState::ReadyUnloaded
                 } else {
-                    BekkoSemanticState::NotDownloaded
+                    MemorySemanticState::NotDownloaded
                 };
                 if installed {
                     st.download_percent = Some(100);
@@ -584,7 +591,7 @@ impl BekkoModelManager {
     }
 
     /// Returns the latest status snapshot.
-    pub fn status(&self) -> BekkoModelStatus {
+    pub fn status(&self) -> MemorySemanticStatus {
         self.status_state
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -592,7 +599,7 @@ impl BekkoModelManager {
     }
 
     /// Subscribes to live status transitions (download progress, warm/unloaded, errors).
-    pub fn watch_status(&self) -> watch::Receiver<BekkoModelStatus> {
+    pub fn watch_status(&self) -> watch::Receiver<MemorySemanticStatus> {
         self.status_tx.subscribe()
     }
 
@@ -611,13 +618,13 @@ impl BekkoModelManager {
     }
 
     /// Downloads (or resumes) all manifest artifacts, deferring cleanly if on a metered network.
-    pub async fn download(&self) -> Result<BekkoModelStatus, BekkoDownloadError> {
+    pub async fn download(&self) -> Result<MemorySemanticStatus, BekkoDownloadError> {
         let rx = self.reset_cancel_channel();
         self.download_with_cancel(rx, false).await
     }
 
     /// Downloads (or resumes) all manifest artifacts, bypassing metered-network deferral.
-    pub async fn download_forced(&self) -> Result<BekkoModelStatus, BekkoDownloadError> {
+    pub async fn download_forced(&self) -> Result<MemorySemanticStatus, BekkoDownloadError> {
         let rx = self.reset_cancel_channel();
         self.download_with_cancel(rx, true).await
     }
@@ -627,7 +634,7 @@ impl BekkoModelManager {
         &self,
         cancel: watch::Receiver<bool>,
         force_on_metered: bool,
-    ) -> Result<BekkoModelStatus, BekkoDownloadError> {
+    ) -> Result<MemorySemanticStatus, BekkoDownloadError> {
         let outcome = self.ensure_downloaded(cancel, force_on_metered).await?;
         Ok(outcome.status().clone())
     }
@@ -680,7 +687,7 @@ impl BekkoModelManager {
         if self.is_metered_network() && !force_on_metered {
             self.update_status(|st| {
                 if st.enabled {
-                    st.state = BekkoSemanticState::FallbackFtsOnly;
+                    st.state = MemorySemanticState::FallbackFtsOnly;
                     st.error = Some(BekkoDownloadError::MeteredNetworkDeferred.to_string());
                 }
             });
@@ -703,7 +710,7 @@ impl BekkoModelManager {
         let mut downloaded_any = false;
 
         self.update_status(|st| {
-            st.state = BekkoSemanticState::Downloading;
+            st.state = MemorySemanticState::Downloading;
             st.download_percent = Some(0);
             st.error = None;
         });
@@ -732,9 +739,9 @@ impl BekkoModelManager {
                 Err(BekkoDownloadError::Cancelled) => {
                     self.update_status(|st| {
                         st.state = if st.enabled {
-                            BekkoSemanticState::FallbackFtsOnly
+                            MemorySemanticState::FallbackFtsOnly
                         } else {
-                            BekkoSemanticState::Disabled
+                            MemorySemanticState::Disabled
                         };
                         st.error = None;
                     });
@@ -777,43 +784,72 @@ impl BekkoModelManager {
     ///
     /// Never blocks on network downloads: if the model is not installed yet, transitions to
     /// `FallbackFtsOnly` (or preserves `Downloading`).
-    pub fn prewarm(&self) -> BekkoModelStatus {
+    pub fn prewarm(&self) -> MemorySemanticStatus {
         if !self.is_enabled() {
             return self.status();
         }
         self.touch_used();
         if check_manifest_installed_sync(&self.model_dir, &self.manifest) {
-            self.loaded.store(true, Ordering::SeqCst);
-            return self.update_status(|st| {
-                st.state = BekkoSemanticState::ReadyWarm;
-                st.download_percent = Some(100);
-                st.ram_bytes = BEKKO_ESTIMATED_RAM_BYTES;
-                st.error = None;
-            });
+            let loaded = {
+                let mut guard = self.embedder.lock().unwrap_or_else(|p| p.into_inner());
+                guard.refresh_status();
+                guard
+                    .prewarm()
+                    .map(|()| guard.status_snapshot(0, 0).ram_bytes)
+                    .map_err(|err| err.to_string())
+            };
+            return match loaded {
+                Ok(ram_bytes) => {
+                    self.loaded.store(true, Ordering::SeqCst);
+                    self.update_status(|st| {
+                        st.state = MemorySemanticState::ReadyWarm;
+                        st.download_percent = Some(100);
+                        st.ram_bytes = if ram_bytes > 0 {
+                            ram_bytes
+                        } else {
+                            BEKKO_ESTIMATED_RAM_BYTES
+                        };
+                        st.error = None;
+                    })
+                }
+                Err(err) => {
+                    self.loaded.store(false, Ordering::SeqCst);
+                    self.update_status(|st| {
+                        st.state = MemorySemanticState::FallbackFtsOnly;
+                        st.download_percent = Some(100);
+                        st.ram_bytes = 0;
+                        st.error = Some(err);
+                    })
+                }
+            };
         }
 
         self.loaded.store(false, Ordering::SeqCst);
         self.update_status(|st| {
             st.ram_bytes = 0;
-            if st.state != BekkoSemanticState::Downloading {
-                st.state = BekkoSemanticState::FallbackFtsOnly;
+            if st.state != MemorySemanticState::Downloading {
+                st.state = MemorySemanticState::FallbackFtsOnly;
             }
         })
     }
 
     /// Unloads the model from memory (`ReadyUnloaded`, `ram_bytes = 0`).
-    pub fn unload(&self) -> BekkoModelStatus {
+    pub fn unload(&self) -> MemorySemanticStatus {
         self.loaded.store(false, Ordering::SeqCst);
+        self.embedder
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .unload();
         let enabled = self.is_enabled();
         let installed = check_manifest_installed_sync(&self.model_dir, &self.manifest);
         self.update_status(|st| {
             st.ram_bytes = 0;
             st.state = if !enabled {
-                BekkoSemanticState::Disabled
+                MemorySemanticState::Disabled
             } else if installed {
-                BekkoSemanticState::ReadyUnloaded
+                MemorySemanticState::ReadyUnloaded
             } else {
-                BekkoSemanticState::NotDownloaded
+                MemorySemanticState::NotDownloaded
             };
         })
     }
@@ -1068,8 +1104,8 @@ impl BekkoModelManager {
     fn set_download_progress(&self, downloaded: u64, total: u64) {
         let pct = ((downloaded.saturating_mul(100)) / total.max(1)).min(100) as u8;
         let mut guard = self.status_state.lock().unwrap_or_else(|p| p.into_inner());
-        if guard.download_percent != Some(pct) || guard.state != BekkoSemanticState::Downloading {
-            guard.state = BekkoSemanticState::Downloading;
+        if guard.download_percent != Some(pct) || guard.state != MemorySemanticState::Downloading {
+            guard.state = MemorySemanticState::Downloading;
             guard.download_percent = Some(pct);
             let snapshot = guard.clone();
             drop(guard);
@@ -1077,32 +1113,32 @@ impl BekkoModelManager {
         }
     }
 
-    fn mark_download_complete(&self) -> BekkoModelStatus {
+    fn mark_download_complete(&self) -> MemorySemanticStatus {
         let loaded = self.loaded.load(Ordering::SeqCst);
         let enabled = self.is_enabled();
         self.update_status(|st| {
             st.download_percent = Some(100);
             st.error = None;
             st.state = if !enabled {
-                BekkoSemanticState::Disabled
+                MemorySemanticState::Disabled
             } else if loaded {
-                BekkoSemanticState::ReadyWarm
+                MemorySemanticState::ReadyWarm
             } else {
-                BekkoSemanticState::ReadyUnloaded
+                MemorySemanticState::ReadyUnloaded
             };
         })
     }
 
     fn record_error_status(&self, err: &BekkoDownloadError) {
         self.update_status(|st| {
-            st.state = BekkoSemanticState::Error;
+            st.state = MemorySemanticState::Error;
             st.error = Some(err.to_string());
         });
     }
 
-    fn update_status<F>(&self, f: F) -> BekkoModelStatus
+    fn update_status<F>(&self, f: F) -> MemorySemanticStatus
     where
-        F: FnOnce(&mut BekkoModelStatus),
+        F: FnOnce(&mut MemorySemanticStatus),
     {
         let mut guard = self.status_state.lock().unwrap_or_else(|p| p.into_inner());
         f(&mut guard);
@@ -1466,6 +1502,35 @@ mod tests {
         }
     }
 
+    /// Deterministic in-process stand-in for the `ort` session: loads instantly and reports the
+    /// estimated Bekko RAM footprint.
+    #[derive(Default)]
+    struct FakeInferenceBackend {
+        loaded: AtomicBool,
+    }
+
+    impl BekkoInferenceBackend for FakeInferenceBackend {
+        fn load(&self, _model: &Path, _tokenizer: &Path) -> Result<u64, goat2_memory::MemoryError> {
+            self.loaded.store(true, AtomicOrdering::SeqCst);
+            Ok(BEKKO_ESTIMATED_RAM_BYTES)
+        }
+        fn unload(&self) {
+            self.loaded.store(false, AtomicOrdering::SeqCst);
+        }
+        fn is_loaded(&self) -> bool {
+            self.loaded.load(AtomicOrdering::SeqCst)
+        }
+        fn embed_batch(
+            &self,
+            texts: &[String],
+        ) -> Result<Vec<Vec<f32>>, goat2_memory::MemoryError> {
+            Ok(texts
+                .iter()
+                .map(|_| vec![0.0; goat2_memory::semantic::BEKKO_EMBEDDING_DIM])
+                .collect())
+        }
+    }
+
     fn build_test_manifest(
         model_bytes: &[u8],
         tok_bytes: &[u8],
@@ -1591,7 +1656,7 @@ mod tests {
             true,
             manifest.clone(),
             source.clone(),
-            Duration::from_secs(BEKKO_IDLE_UNLOAD_SECS),
+            Duration::from_secs(goat2_contracts::limits::MEMORY_SEMANTIC_IDLE_UNLOAD_SECS),
         );
 
         assert_eq!(
@@ -1601,7 +1666,7 @@ mod tests {
                 .join("bekko-embedding-v1-a8m")
                 .join(BEKKO_DEFAULT_REVISION)
         );
-        assert_eq!(mgr.status().state, BekkoSemanticState::NotDownloaded);
+        assert_eq!(mgr.status().state, MemorySemanticState::NotDownloaded);
 
         let (_tx, rx1) = watch::channel(false);
         let first = mgr.ensure_downloaded(rx1, false).await.unwrap();
@@ -1613,7 +1678,7 @@ mod tests {
             }
         ));
         assert_eq!(source.calls(), 3);
-        assert_eq!(mgr.status().state, BekkoSemanticState::ReadyUnloaded);
+        assert_eq!(mgr.status().state, MemorySemanticState::ReadyUnloaded);
         assert_eq!(mgr.status().download_percent, Some(100));
 
         // Second call must hit AlreadyInstalled with zero additional HTTP calls.
@@ -1625,11 +1690,22 @@ mod tests {
         ));
         assert_eq!(source.calls(), 3);
 
-        // Prewarm transitions cleanly to ReadyWarm with estimated RAM footprint.
+        // Without an ONNX inference backend, verified artifacts alone never claim ReadyWarm:
+        // prewarm reports the Exact + FTS5 fallback with an explicit reason.
+        let cold = mgr.prewarm();
+        assert_eq!(cold.state, MemorySemanticState::FallbackFtsOnly);
+        assert_eq!(cold.ram_bytes, 0);
+        assert!(cold.error.as_deref().is_some_and(|e| e.contains("backend")));
+        assert!(!mgr.is_vector_ready());
+        assert!(mgr.with_ready_embedder(|e| e.is_none()));
+
+        // With a backend attached, prewarm loads the verified artifacts and turns ReadyWarm.
+        mgr.set_inference_backend(Arc::new(FakeInferenceBackend::default()));
         let warm = mgr.prewarm();
-        assert_eq!(warm.state, BekkoSemanticState::ReadyWarm);
+        assert_eq!(warm.state, MemorySemanticState::ReadyWarm);
         assert_eq!(warm.ram_bytes, BEKKO_ESTIMATED_RAM_BYTES);
         assert!(mgr.is_vector_ready());
+        assert!(mgr.with_ready_embedder(|e| e.is_some_and(|e| e.is_ready())));
     }
 
     #[tokio::test]
@@ -1669,7 +1745,7 @@ mod tests {
             true,
             manifest.clone(),
             source.clone(),
-            Duration::from_secs(BEKKO_IDLE_UNLOAD_SECS),
+            Duration::from_secs(goat2_contracts::limits::MEMORY_SEMANTIC_IDLE_UNLOAD_SECS),
         );
 
         // First attempt drops after 12 KiB -> SizeMismatch, `.part` preserved.
@@ -1739,12 +1815,12 @@ mod tests {
             true,
             manifest.clone(),
             source,
-            Duration::from_secs(BEKKO_IDLE_UNLOAD_SECS),
+            Duration::from_secs(goat2_contracts::limits::MEMORY_SEMANTIC_IDLE_UNLOAD_SECS),
         );
 
         let err = mgr.download().await.unwrap_err();
         assert!(matches!(err, BekkoDownloadError::ChecksumMismatch { .. }));
-        assert_eq!(mgr.status().state, BekkoSemanticState::Error);
+        assert_eq!(mgr.status().state, MemorySemanticState::Error);
         assert!(
             !mgr.artifact_part_path(&manifest.artifacts[0])
                 .unwrap()
@@ -1771,12 +1847,12 @@ mod tests {
             true,
             manifest.clone(),
             proxy_source,
-            Duration::from_secs(BEKKO_IDLE_UNLOAD_SECS),
+            Duration::from_secs(goat2_contracts::limits::MEMORY_SEMANTIC_IDLE_UNLOAD_SECS),
         );
         let err = mgr.download().await.unwrap_err();
         assert!(matches!(err, BekkoDownloadError::ProxyError(_)));
         let st = mgr.status();
-        assert_eq!(st.state, BekkoSemanticState::Error);
+        assert_eq!(st.state, MemorySemanticState::Error);
         assert!(st.error.as_deref().unwrap_or("").contains("407"));
 
         // Offline error surfaces Error state.
@@ -1788,11 +1864,11 @@ mod tests {
             true,
             manifest.clone(),
             offline_source,
-            Duration::from_secs(BEKKO_IDLE_UNLOAD_SECS),
+            Duration::from_secs(goat2_contracts::limits::MEMORY_SEMANTIC_IDLE_UNLOAD_SECS),
         );
         let err = mgr_offline.download().await.unwrap_err();
         assert!(matches!(err, BekkoDownloadError::OfflineOrNetwork(_)));
-        assert_eq!(mgr_offline.status().state, BekkoSemanticState::Error);
+        assert_eq!(mgr_offline.status().state, MemorySemanticState::Error);
 
         // Metered network defers cleanly to FallbackFtsOnly without hitting source.
         let metered_source = Arc::new(MockByteSource::new(HashMap::new()));
@@ -1801,14 +1877,14 @@ mod tests {
             true,
             manifest,
             metered_source.clone(),
-            Duration::from_secs(BEKKO_IDLE_UNLOAD_SECS),
+            Duration::from_secs(goat2_contracts::limits::MEMORY_SEMANTIC_IDLE_UNLOAD_SECS),
         );
         mgr_metered.set_metered_network(true);
         let err = mgr_metered.download().await.unwrap_err();
         assert!(matches!(err, BekkoDownloadError::MeteredNetworkDeferred));
         assert_eq!(
             mgr_metered.status().state,
-            BekkoSemanticState::FallbackFtsOnly
+            MemorySemanticState::FallbackFtsOnly
         );
         assert_eq!(metered_source.calls(), 0);
     }
@@ -1849,23 +1925,30 @@ mod tests {
             true,
             manifest,
             Arc::new(MockByteSource::new(files)),
-            Duration::from_secs(BEKKO_IDLE_UNLOAD_SECS),
+            Duration::from_secs(goat2_contracts::limits::MEMORY_SEMANTIC_IDLE_UNLOAD_SECS),
         );
         mgr.download().await.unwrap();
+        mgr.set_inference_backend(Arc::new(FakeInferenceBackend::default()));
         mgr.prewarm();
         assert!(mgr.is_vector_ready());
         assert_eq!(mgr.status().ram_bytes, BEKKO_ESTIMATED_RAM_BYTES);
 
         // Start a session and advance past 10 minutes: MUST NOT unload while active_sessions > 0.
         mgr.on_session_started();
-        tokio::time::advance(Duration::from_secs(BEKKO_IDLE_UNLOAD_SECS + 120)).await;
+        tokio::time::advance(Duration::from_secs(
+            goat2_contracts::limits::MEMORY_SEMANTIC_IDLE_UNLOAD_SECS + 120,
+        ))
+        .await;
         assert!(!mgr.maybe_unload_if_idle());
         assert!(mgr.is_vector_ready());
-        assert_eq!(mgr.status().state, BekkoSemanticState::ReadyWarm);
+        assert_eq!(mgr.status().state, MemorySemanticState::ReadyWarm);
 
         // End session: countdown starts fresh, so before 10 min it MUST stay warm.
         mgr.on_session_ended();
-        tokio::time::advance(Duration::from_secs(BEKKO_IDLE_UNLOAD_SECS - 1)).await;
+        tokio::time::advance(Duration::from_secs(
+            goat2_contracts::limits::MEMORY_SEMANTIC_IDLE_UNLOAD_SECS - 1,
+        ))
+        .await;
         assert!(!mgr.maybe_unload_if_idle());
         assert!(mgr.is_vector_ready());
 
@@ -1873,7 +1956,7 @@ mod tests {
         tokio::time::advance(Duration::from_secs(2)).await;
         assert!(mgr.maybe_unload_if_idle());
         assert!(!mgr.is_vector_ready());
-        assert_eq!(mgr.status().state, BekkoSemanticState::ReadyUnloaded);
+        assert_eq!(mgr.status().state, MemorySemanticState::ReadyUnloaded);
         assert_eq!(mgr.status().ram_bytes, 0);
 
         // Calling again when already unloaded returns false.
@@ -1916,19 +1999,23 @@ mod tests {
             true,
             manifest,
             Arc::new(MockByteSource::new(files)),
-            Duration::from_secs(BEKKO_IDLE_UNLOAD_SECS),
+            Duration::from_secs(goat2_contracts::limits::MEMORY_SEMANTIC_IDLE_UNLOAD_SECS),
         );
         mgr.download().await.unwrap();
+        mgr.set_inference_backend(Arc::new(FakeInferenceBackend::default()));
         mgr.prewarm();
         assert!(mgr.is_vector_ready());
 
         let reaper = mgr.start_idle_reaper(Duration::from_secs(30));
         tokio::task::yield_now().await;
-        tokio::time::advance(Duration::from_secs(BEKKO_IDLE_UNLOAD_SECS + 35)).await;
+        tokio::time::advance(Duration::from_secs(
+            goat2_contracts::limits::MEMORY_SEMANTIC_IDLE_UNLOAD_SECS + 35,
+        ))
+        .await;
         tokio::task::yield_now().await;
 
         assert!(!mgr.is_vector_ready());
-        assert_eq!(mgr.status().state, BekkoSemanticState::ReadyUnloaded);
+        assert_eq!(mgr.status().state, MemorySemanticState::ReadyUnloaded);
 
         // Dropping the last Arc stops the weak-referenced reaper cleanly on the next tick.
         drop(mgr);

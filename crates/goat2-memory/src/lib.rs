@@ -725,13 +725,7 @@ impl MemoryStore {
 
         // Determine stable page ID (prefer frontmatter ULID `id`, fall back to existing frontmatter
         // `id`, else deterministic NFC path slug).
-        let page_id = if parse_frontmatter(&content).id().is_some() {
-            page_id_for_doc(&info.path, &content)
-        } else if let Some(ref prev) = existing {
-            page_id_for_doc(&info.path, prev)
-        } else {
-            page_id_for_doc(&info.path, &content)
-        };
+        let page_id = crate::io::resolve_page_id(&info.path, &content, existing.as_deref());
 
         // Pin existing pre-image before writing if requested (e.g. Dreaming or Revert).
         if opts.pin_preimage
@@ -989,6 +983,113 @@ impl MemoryStore {
             }],
         };
         append_history_run(&self.root, run, self.config.history_global_max_bytes)
+    }
+
+    /// Appends one run manifest to `.history/runs.jsonl` under the configured 16 MiB global
+    /// `.history/` cap (day-grouping `Extraction` runs per device).
+    pub fn append_history_run(
+        &self,
+        run: MemoryHistoryRun,
+    ) -> Result<MemoryHistoryRun, MemoryError> {
+        append_history_run(&self.root, run, self.config.history_global_max_bytes)
+    }
+
+    /// Records a change an external editor (Obsidian, VS Code, Finder) already made on disk.
+    ///
+    /// `content: Some(..)` is a save: the new content is appended to `.history/<pageId>.jsonl`
+    /// as a coalesced autosave snapshot (at most one per 5-minute window per page) and a
+    /// non-revertible `Edit` run carrying the diff against the latest recorded revision is
+    /// appended to `.history/runs.jsonl`. `content: None` is a deletion and records a
+    /// non-revertible `Remove` run against the latest recorded revision. Returns `None` when
+    /// the path is not a writable memory page or the content equals the latest recorded revision.
+    pub fn record_external_change(
+        &mut self,
+        path: &str,
+        content: Option<&str>,
+        actor: &str,
+    ) -> Result<Option<MemoryHistoryRun>, MemoryError> {
+        let info = classify_path(path)?;
+        if !info.writable_by_edit {
+            return Ok(None);
+        }
+        let slug_page_id = path_to_slug(&info.path);
+        let page_id =
+            content.map_or_else(|| slug_page_id.clone(), |c| page_id_for_doc(&info.path, c));
+        let previous = crate::history::read_history_for_page(&self.root, &page_id, &info.path)?
+            .pop()
+            .or(if page_id == slug_page_id {
+                None
+            } else {
+                crate::history::read_history_for_page(&self.root, &slug_page_id, &info.path)?.pop()
+            });
+        let previous_revision = previous.as_ref().map(|e| e.revision.clone());
+        let previous_content = previous.as_ref().map_or("", |e| e.content.as_str());
+        let now_str = now_rfc3339();
+
+        let (kind, after_revision, after_content, summary) = match content {
+            Some(c) => {
+                let revision = revision_for(c.as_bytes());
+                if previous_revision.as_deref() == Some(revision.as_str()) {
+                    return Ok(None);
+                }
+                append_history_for_page(
+                    &self.root,
+                    &page_id,
+                    &info.path,
+                    MemoryHistoryEntry {
+                        revision: revision.clone(),
+                        previous_revision: previous_revision.clone(),
+                        at: now_str.clone(),
+                        actor: actor.to_owned(),
+                        source: Some("external_edit".to_owned()),
+                        content: c.to_owned(),
+                    },
+                    self.config.history_max_versions,
+                    self.config.history_max_bytes_per_file,
+                    AppendHistoryOptions {
+                        pinned: false,
+                        autosave: true,
+                        coalesce_window_secs: self.config.history_autosave_coalesce_secs,
+                        global_max_bytes: self.config.history_global_max_bytes,
+                    },
+                )?;
+                (
+                    MemoryHistoryRunKind::Edit,
+                    Some(revision),
+                    c,
+                    format!("Edited {} outside GOAT", info.path),
+                )
+            }
+            None => (
+                MemoryHistoryRunKind::Remove,
+                None,
+                "",
+                format!("Removed {} outside GOAT", info.path),
+            ),
+        };
+
+        let computed = compute_unified_diff(&info.path, previous_content, after_content);
+        let run = MemoryHistoryRun {
+            run_id: format!("run-{}", generate_ulid()),
+            kind,
+            at: now_str,
+            actor: actor.to_owned(),
+            device_id: self.device_id.clone(),
+            summary,
+            revertible: false,
+            reverted_by: None,
+            files: vec![MemoryHistoryRunFileDiff {
+                page_id,
+                path: info.path,
+                before_revision: previous_revision,
+                after_revision,
+                unified_diff: computed.unified_diff,
+                facts_added: computed.facts_added,
+                facts_moved_to_history: computed.facts_moved_to_history,
+                facts_removed: computed.facts_removed,
+            }],
+        };
+        append_history_run(&self.root, run, self.config.history_global_max_bytes).map(Some)
     }
 
     /// Lists recorded history runs from `.history/runs.jsonl` (newest first).
@@ -1611,6 +1712,45 @@ impl MemoryStore {
         Ok(rel_path)
     }
 
+    /// Indexes and syncs Markdown episodic entries that the host's post-session extractor already
+    /// appended to `shard_path` (`episodic/YYYY-MM-DD/<device>.md` or
+    /// `bots/<botId>/episodic/YYYY-MM-DD/<device>.md`): re-indexes the shard (the merged day view
+    /// for shared shards) and, for synced shards, emits an `AppendEpisodic` op whose body is the
+    /// appended Markdown so peers merge the same entries.
+    pub fn record_local_episodic_append(
+        &mut self,
+        shard_path: &str,
+        appended_markdown: &str,
+    ) -> Result<(), MemoryError> {
+        let info = classify_path(shard_path)?;
+        if info.kind != MemoryFileKind::Episodic || !info.path.ends_with(".md") {
+            return Err(MemoryError::InvalidPath {
+                path: info.path,
+                reason: "episodic append must target a Markdown episodic shard".to_owned(),
+            });
+        }
+        if info.path.starts_with("episodic/") {
+            if let Some(date) = episodic_date_from_path(&info.path).map(str::to_owned) {
+                self.reindex_episodic_date(&date)?;
+            }
+        } else {
+            self.reindex_regular_file(&info.path)?;
+        }
+        if info.synced && !appended_markdown.trim().is_empty() {
+            let sha = sha256_hex(appended_markdown.as_bytes());
+            self.sync_db.append_local_op(
+                &info.path,
+                MemoryOpKind::AppendEpisodic,
+                Some(sha),
+                Some(appended_markdown.to_owned()),
+                None,
+                None,
+                now_ms(),
+            )?;
+        }
+        Ok(())
+    }
+
     /// Forgets and purges matching content across L1, scoped pages, episodic shards, conflicts,
     /// `.history/`, `.index/`, and unACKed sync journal/inbox ops. Emits a synced `Forget` op.
     /// ALWAYS allowed even when over the 64 MiB hard file budget!
@@ -2010,6 +2150,14 @@ impl MemoryStore {
         opts: &L1ContextV2Options,
     ) -> Result<Option<L1ContextV2Result>, MemoryError> {
         context::build_l1_context_v2(&self.root, opts)
+    }
+
+    /// Builds a wire-ready Effective Prompt Preview from the exact options a session uses.
+    pub fn effective_prompt_preview_with(
+        &self,
+        opts: &L1ContextV2Options,
+    ) -> Result<MemoryEffectivePromptPreview, MemoryError> {
+        context::build_effective_prompt_preview(&self.root, opts)
     }
 
     /// Builds a wire-ready Effective Prompt Preview for shared or per-bot scope.

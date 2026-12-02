@@ -51,10 +51,9 @@ pub use extract::{
     scan_for_secrets_and_pii,
 };
 pub use model_manager::{
-    BEKKO_DEFAULT_REVISION, BEKKO_ESTIMATED_RAM_BYTES, BEKKO_IDLE_UNLOAD_SECS, BEKKO_LICENSE,
-    BEKKO_MODEL_ID, BekkoArtifactSpec, BekkoByteSource, BekkoByteStream, BekkoDownloadError,
-    BekkoInstallOutcome, BekkoModelManager, BekkoModelManifest, BekkoModelStatus,
-    BekkoSemanticState, ReqwestBekkoByteSource,
+    BEKKO_DEFAULT_REVISION, BEKKO_ESTIMATED_RAM_BYTES, BEKKO_LICENSE, BEKKO_MODEL_ID,
+    BekkoArtifactSpec, BekkoByteSource, BekkoByteStream, BekkoDownloadError, BekkoInstallOutcome,
+    BekkoModelManager, BekkoModelManifest, ReqwestBekkoByteSource,
 };
 pub use receipts::{TurnMemoryReceiptStore, to_turn_memory_envelope};
 pub use service::{MemoryService, TombstonePurgeProgress};

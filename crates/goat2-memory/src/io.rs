@@ -432,6 +432,20 @@ pub fn page_id_for_doc(logical_path: &str, content: &str) -> String {
     crate::paths::path_to_slug(logical_path)
 }
 
+/// Resolves the stable page ID a write of `new_content` to `logical_path` is recorded under:
+/// the new content's frontmatter `id` when present, else the existing content's `id`, else the
+/// deterministic NFC path slug. Shared by `MemoryStore::write_file_v2` and host-side run ledgers
+/// so `.history/<pageId>.jsonl` and `.history/runs.jsonl` always agree on the key.
+pub fn resolve_page_id(logical_path: &str, new_content: &str, existing: Option<&str>) -> String {
+    if parse_frontmatter(new_content).id().is_some() {
+        page_id_for_doc(logical_path, new_content)
+    } else if let Some(prev) = existing {
+        page_id_for_doc(logical_path, prev)
+    } else {
+        page_id_for_doc(logical_path, new_content)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

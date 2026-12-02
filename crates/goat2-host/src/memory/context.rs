@@ -80,3 +80,17 @@ fn extract_first_injected_fact(block: &str) -> Option<String> {
         })
         .map(ToOwned::to_owned)
 }
+
+/// Options for the frozen L1 block of a session (or its Settings preview) scoped to `bot_id`.
+/// Sessions and `memory_effective_prompt` both build L1 from these options so the preview always
+/// shows exactly what a session receives.
+pub fn l1_options_for(
+    _memory_root: &std::path::Path,
+    bot_id: Option<String>,
+    exclude_shared_memory: bool,
+) -> goat2_memory::context::L1ContextV2Options {
+    goat2_memory::context::L1ContextV2Options {
+        bot_id,
+        exclude_shared_memory,
+    }
+}
