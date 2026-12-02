@@ -1,4 +1,4 @@
-// Direct main-process emergency stop for Computer Use (UX-CUA-TRAY-KILL-CLOSE).
+// Direct main-process emergency stop for Computer Use.
 // Sends the host's closed `stop_computer_use` WebSocket command directly from Electron main so
 // clicking "Stop all computer use" in the tray halts automation even when zero BrowserWindows
 // are open or a renderer is closed/destroyed. No Electron imports: runs under `node --test`.
@@ -166,11 +166,17 @@ export function stopComputerUseOnHost(options: StopComputerUseOptions): Promise<
           finish({ ok: true });
           return;
         }
-        const errorRecord = frame["error"] as { readonly reason?: unknown } | undefined;
+        const errorRecord = frame["error"] as
+          | { readonly reason?: unknown; readonly code?: unknown; readonly message?: unknown }
+          | undefined;
         const failureReason =
           typeof errorRecord?.reason === "string" && errorRecord.reason.length > 0
             ? errorRecord.reason
-            : "command_refused";
+            : typeof errorRecord?.code === "string" && errorRecord.code.length > 0
+              ? errorRecord.code
+              : typeof errorRecord?.message === "string" && errorRecord.message.length > 0
+                ? errorRecord.message
+                : "command_refused";
         finish({ ok: false, reason: failureReason });
       }
     };
@@ -183,4 +189,31 @@ export function stopComputerUseOnHost(options: StopComputerUseOptions): Promise<
       finish({ ok: false, reason: "socket_closed" });
     };
   });
+}
+
+export interface HandleTrayStopComputerUseOptions<A extends { readonly kind: string }> {
+  readonly action: A;
+  readonly stopOnHost: () => Promise<StopComputerUseOutcome>;
+  readonly dispatch: (action: A, onUndeliveredPassive: (failedAction: A) => void) => boolean;
+  readonly onUndeliveredFailure: (reason: string) => void;
+}
+
+/**
+ * Coordinates the tray "Stop all computer use" action:
+ * 1. Sends `stop_computer_use` directly to the local host from main.
+ * 2. On failure, falls back to a live renderer via `dispatch` without stealing focus.
+ * 3. If no live renderer exists either, invokes `onUndeliveredFailure(reason)` so the failure
+ *    is surfaced visibly (notification/dialog + opening GOAT to retry) rather than silently lost.
+ */
+export async function handleTrayStopComputerUse<A extends { readonly kind: string }>(
+  options: HandleTrayStopComputerUseOptions<A>,
+): Promise<StopComputerUseOutcome> {
+  const outcome = await options.stopOnHost();
+  if (outcome.ok) {
+    return outcome;
+  }
+  options.dispatch(options.action, () => {
+    options.onUndeliveredFailure(outcome.reason);
+  });
+  return outcome;
 }

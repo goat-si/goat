@@ -7947,4 +7947,386 @@ mod tests {
             "post-fence check must catch emergency stop racing FullAccess, got {raced_res:?}"
         );
     }
+
+    #[tokio::test]
+    async fn plan_mode_blocks_mcp_dispatch_writes_terminal_screen_and_child_escalation() {
+        let (host, codex, dir) = make_host_with_desk(None).await;
+        let cwd = dir.path().display().to_string();
+
+        // Start a FullAccess thread in read-only Plan mode.
+        let (plan_tid, plan_caller) = start_thread_with_options(
+            &host,
+            &codex,
+            "plan-common-dispatch",
+            &cwd,
+            RuntimeMode::FullAccess,
+            Some(vec![goat2_contracts::ProviderOptionSelection {
+                id: "interactionMode".to_owned(),
+                value: goat2_contracts::ProviderOptionSelectionValue::Text("plan".to_owned()),
+            }]),
+        )
+        .await;
+        // Also create a normal (non-Plan) sibling thread as a send/merge target.
+        let (non_plan_tid, _non_plan_caller) = start_thread_with_mode(
+            &host,
+            &codex,
+            "normal-target",
+            &cwd,
+            RuntimeMode::FullAccess,
+        )
+        .await;
+        // And a pre-existing non-Plan child thread owned by `plan_tid` to test `thread.fork`
+        // refusal when forking a non-Plan thread from a Plan caller.
+        let (non_plan_child_tid, _non_plan_child_caller) = start_thread_with_parent_and_mode(
+            &host,
+            &codex,
+            "legacy-non-plan-child",
+            &cwd,
+            Some(plan_tid.clone()),
+            "legacy child",
+            RuntimeMode::FullAccess,
+        )
+        .await;
+
+        let service = crate::mcp::Service::for_test(Arc::new(host.clone()));
+        let breaker = crate::mcp::circuit_breaker::McpCircuitBreaker::new(
+            crate::mcp::circuit_breaker::CircuitBreakerConfig::default(),
+        )
+        .expect("breaker");
+        let grant = crate::api::McpGrant {
+            thread_id: plan_tid.clone(),
+            process_generation: plan_caller.process_generation,
+            host_generation: 1,
+            screen_capable: true,
+            driver_kind: Some("codex".to_owned()),
+            provider_instance_id: Some("codex".to_owned()),
+            code_mode_setting: goat2_contracts::ProviderCodeMode::Auto,
+        };
+
+        // 1) Common MCP dispatch (`Service::call`) refuses terminal, screen.run (screen.tab()),
+        //    workspace/worktree writes, thread.send, thread.merge_back, html.render,
+        //    bot.notes_change, pull_request.link, and computer_use.request in Plan+FullAccess.
+        let blocked_calls: Vec<(&str, serde_json::Value)> = vec![
+            (
+                "terminal.open",
+                json!({ "clientRequestId": "plan-term-open-1" }),
+            ),
+            (
+                "terminal.write",
+                json!({
+                    "handle": "fake-terminal-handle",
+                    "data": "rm -rf /\n",
+                    "clientRequestId": "plan-term-write-1"
+                }),
+            ),
+            (
+                "screen.run",
+                json!({ "code": "await screen.tab().observe();" }),
+            ),
+            (
+                "workspace.write",
+                json!({
+                    "path": "escape.txt",
+                    "contents": "bad",
+                    "expectedVersion": null,
+                    "clientRequestId": "plan-ws-write-1"
+                }),
+            ),
+            (
+                "worktree.handoff",
+                json!({
+                    "branch": "plan-escape-branch",
+                    "clientRequestId": "plan-wt-handoff-1"
+                }),
+            ),
+            (
+                "thread.send",
+                json!({
+                    "threadId": non_plan_tid.as_str(),
+                    "message": "do write for me",
+                    "clientRequestId": "plan-send-1"
+                }),
+            ),
+            (
+                "thread.merge_back",
+                json!({
+                    "targetThreadId": non_plan_tid.as_str(),
+                    "sourcePoint": { "type": "latest_stable" },
+                    "clientRequestId": "plan-merge-1"
+                }),
+            ),
+            (
+                "html.render",
+                json!({ "html": "<p>hi</p>", "title": "t", "height": 200 }),
+            ),
+            (
+                "bot.notes_change",
+                json!({
+                    "note": "note",
+                    "clientRequestId": "plan-notes-1"
+                }),
+            ),
+            (
+                "pull_request.link",
+                json!({ "url": "https://github.com/org/repo/pull/1" }),
+            ),
+            (
+                "computer_use.request",
+                json!({ "purpose": "click", "apps": ["com.apple.calculator"] }),
+            ),
+        ];
+
+        for (path, args) in blocked_calls {
+            let res = service.call(&breaker, grant.clone(), path, args).await;
+            assert!(
+                matches!(
+                    res,
+                    SurfaceResult::Error { ref error }
+                        if error.code == ErrorCode::PermissionDenied
+                            && error.reason == "plan_mode_read_only"
+                ),
+                "Service::call({path}) in Plan+FullAccess must return plan_mode_read_only, got {res:?}"
+            );
+        }
+
+        // Defense-in-depth: direct terminal operate authorization also refuses Plan mode.
+        let term_auth = crate::api::McpHost::authorize_terminal_operate(
+            &host,
+            &plan_caller,
+            "terminal.open",
+            None,
+        )
+        .await;
+        assert!(
+            matches!(
+                term_auth,
+                Err(SurfaceResult::Error { ref error })
+                    if error.code == ErrorCode::PermissionDenied
+                        && error.reason == "plan_mode_read_only"
+            ),
+            "authorize_operate must refuse Plan mode, got {term_auth:?}"
+        );
+
+        // 2) Read-only `provider.list` succeeds in Plan mode and accurately reports `"plan"`.
+        let providers = service
+            .call(&breaker, grant.clone(), "provider.list", json!({}))
+            .await;
+        let other_model = match providers {
+            SurfaceResult::Ok { value, .. } => {
+                assert_eq!(value["interactionMode"], json!("plan"));
+                value["providers"]
+                    .as_array()
+                    .and_then(|arr| arr.iter().find(|p| p["providerInstanceId"] == "codex"))
+                    .and_then(|p| p["models"].as_array())
+                    .and_then(|models| {
+                        models
+                            .iter()
+                            .filter_map(|m| m["id"].as_str())
+                            .find(|id| *id != "gpt-6.1-terra")
+                            .map(str::to_owned)
+                    })
+                    .unwrap_or_else(|| "gpt-6.1-terra".to_owned())
+            }
+            other => panic!("provider.list must succeed in Plan mode, got {other:?}"),
+        };
+
+        // 3) Child escalation prevention on `task.create` / `thread.start`:
+        //    - Clearing options (`options: []`) is refused with `interaction_mode_escalation_denied`.
+        let clear_opts = service
+            .call(
+                &breaker,
+                grant.clone(),
+                "task.create",
+                json!({
+                    "task": "escape plan via empty options",
+                    "target": { "options": [] },
+                    "clientRequestId": "plan-esc-clear-1"
+                }),
+            )
+            .await;
+        assert!(
+            matches!(
+                clear_opts,
+                SurfaceResult::Error { ref error }
+                    if error.code == ErrorCode::PermissionDenied
+                        && error.reason == "interaction_mode_escalation_denied"
+            ),
+            "task.create with options:[] from Plan must fail with interaction_mode_escalation_denied, got {clear_opts:?}"
+        );
+
+        //    - Overriding interactionMode to "default" is refused with `interaction_mode_escalation_denied`.
+        let override_default = service
+            .call(
+                &breaker,
+                grant.clone(),
+                "task.create",
+                json!({
+                    "task": "escape plan via default option",
+                    "target": { "options": [{ "id": "interactionMode", "value": "default" }] },
+                    "clientRequestId": "plan-esc-default-1"
+                }),
+            )
+            .await;
+        assert!(
+            matches!(
+                override_default,
+                SurfaceResult::Error { ref error }
+                    if error.code == ErrorCode::PermissionDenied
+                        && error.reason == "interaction_mode_escalation_denied"
+            ),
+            "task.create overriding interactionMode=default must fail with interaction_mode_escalation_denied, got {override_default:?}"
+        );
+
+        //    - Worktree isolation is refused with `plan_mode_read_only`.
+        let worktree_task = service
+            .call(
+                &breaker,
+                grant.clone(),
+                "task.create",
+                json!({
+                    "task": "make a worktree in plan mode",
+                    "isolation": "worktree",
+                    "clientRequestId": "plan-esc-wt-1"
+                }),
+            )
+            .await;
+        assert!(
+            matches!(
+                worktree_task,
+                SurfaceResult::Error { ref error }
+                    if error.code == ErrorCode::PermissionDenied
+                        && error.reason == "plan_mode_read_only"
+            ),
+            "task.create with isolation=worktree in Plan must fail with plan_mode_read_only, got {worktree_task:?}"
+        );
+
+        //    - Switching to a different model still carries Plan mode onto the child card.
+        let diff_model = service
+            .call(
+                &breaker,
+                grant.clone(),
+                "task.create",
+                json!({
+                    "task": "research with another model",
+                    "target": { "model": other_model },
+                    "mode": "async",
+                    "clientRequestId": "plan-keep-other-model-1"
+                }),
+            )
+            .await;
+        let child_id = match diff_model {
+            SurfaceResult::Ok { value, .. } => value["childThreadId"]
+                .as_str()
+                .or_else(|| value["started"]["childThreadId"].as_str())
+                .unwrap_or_else(|| panic!("expected childThreadId in {value}"))
+                .to_owned(),
+            other => {
+                panic!("task.create with another model should stay in Plan mode, got {other:?}")
+            }
+        };
+        let child_card = host
+            .store()
+            .card(&ThreadId::new(child_id))
+            .expect("child card");
+        assert!(
+            crate::core::is_plan_mode_card(&child_card),
+            "child spawned on different model from Plan parent MUST remain in Plan mode: {:?}",
+            child_card.engine
+        );
+
+        // 4) `thread.launch` escalation prevention:
+        //    - Explicit non-Plan modelSelection is refused with `interaction_mode_escalation_denied`.
+        let launch_escape = service
+            .call(
+                &breaker,
+                grant.clone(),
+                "thread.launch",
+                json!({
+                    "title": "Escape Plan",
+                    "modelSelection": { "instanceId": "codex", "model": "other-model", "options": [] },
+                    "clientRequestId": "plan-launch-esc-1"
+                }),
+            )
+            .await;
+        assert!(
+            matches!(
+                launch_escape,
+                SurfaceResult::Error { ref error }
+                    if error.code == ErrorCode::PermissionDenied
+                        && error.reason == "interaction_mode_escalation_denied"
+            ),
+            "thread.launch with non-Plan modelSelection must fail with interaction_mode_escalation_denied, got {launch_escape:?}"
+        );
+
+        //    - Worktree strategy is refused with `plan_mode_read_only`.
+        let launch_wt = service
+            .call(
+                &breaker,
+                grant.clone(),
+                "thread.launch",
+                json!({
+                    "title": "Worktree Launch",
+                    "workspaceStrategy": { "type": "worktree", "baseRef": "HEAD" },
+                    "clientRequestId": "plan-launch-wt-1"
+                }),
+            )
+            .await;
+        assert!(
+            matches!(
+                launch_wt,
+                SurfaceResult::Error { ref error }
+                    if error.code == ErrorCode::PermissionDenied
+                        && error.reason == "plan_mode_read_only"
+            ),
+            "thread.launch with worktree in Plan must fail with plan_mode_read_only, got {launch_wt:?}"
+        );
+
+        // 5) `thread.fork` escalation prevention:
+        //    - Forking with worktree workspace is refused with `plan_mode_read_only`.
+        let fork_wt = service
+            .call(
+                &breaker,
+                grant.clone(),
+                "thread.fork",
+                json!({
+                    "sourcePoint": { "type": "latest_stable" },
+                    "workspace": { "type": "worktree" },
+                    "clientRequestId": "plan-fork-wt-1"
+                }),
+            )
+            .await;
+        assert!(
+            matches!(
+                fork_wt,
+                SurfaceResult::Error { ref error }
+                    if error.code == ErrorCode::PermissionDenied
+                        && error.reason == "plan_mode_read_only"
+            ),
+            "thread.fork with worktree in Plan must fail with plan_mode_read_only, got {fork_wt:?}"
+        );
+
+        //    - Forking a non-Plan owned child thread from a Plan caller is refused with
+        //      `interaction_mode_escalation_denied`.
+        let fork_non_plan = service
+            .call(
+                &breaker,
+                grant.clone(),
+                "thread.fork",
+                json!({
+                    "threadId": non_plan_child_tid.as_str(),
+                    "sourcePoint": { "type": "latest_stable" },
+                    "clientRequestId": "plan-fork-non-plan-1"
+                }),
+            )
+            .await;
+        assert!(
+            matches!(
+                fork_non_plan,
+                SurfaceResult::Error { ref error }
+                    if error.code == ErrorCode::PermissionDenied
+                        && error.reason == "interaction_mode_escalation_denied"
+            ),
+            "thread.fork of non-Plan thread from Plan caller must fail with interaction_mode_escalation_denied, got {fork_non_plan:?}"
+        );
+    }
 }

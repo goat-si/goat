@@ -1391,6 +1391,38 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             false,
         );
     }
+    let caller_is_plan = crate::core::is_plan_mode_card(&caller_card);
+    if caller_is_plan
+        && matches!(
+            args.workspace_strategy,
+            Some(WorkspaceStrategy::Worktree { .. })
+        )
+    {
+        return crate::core::plan_mode_read_only_error("thread.launch (worktree)");
+    }
+    let effective_runtime_mode = start_runtime_mode(
+        args.runtime_mode.clone(),
+        Some(&caller_card.engine.runtime_mode),
+    );
+    let mut forwarded_model_selection = args.model_selection;
+    if caller_is_plan {
+        match &forwarded_model_selection {
+            Some(sel) => {
+                if !crate::core::is_plan_mode_selection(&effective_runtime_mode, sel) {
+                    return crate::core::interaction_mode_escalation_denied_error("thread.launch");
+                }
+            }
+            None => {
+                if !crate::core::is_plan_mode_selection(
+                    &effective_runtime_mode,
+                    &caller_card.engine.model_selection,
+                ) {
+                    return crate::core::interaction_mode_escalation_denied_error("thread.launch");
+                }
+                forwarded_model_selection = Some(caller_card.engine.model_selection.clone());
+            }
+        }
+    }
     let remote_host = match resolve_target_host(host, args.host.as_deref()) {
         Ok(h) => h,
         Err(e) => return e,
@@ -1399,6 +1431,11 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
     let report_delivery = args.report_delivery.unwrap_or_default();
 
     if let Some(peer_host) = remote_host {
+        let forwarded_runtime_mode = if caller_is_plan {
+            Some(effective_runtime_mode.clone())
+        } else {
+            args.runtime_mode
+        };
         return launch_on_remote_peer(
             host,
             caller,
@@ -1409,8 +1446,8 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             args.project_id,
             args.cwd,
             args.scratch,
-            args.model_selection,
-            args.runtime_mode,
+            forwarded_model_selection,
+            forwarded_runtime_mode,
             args.workspace_strategy,
             args.message,
             notify_on_completion,
@@ -1451,11 +1488,9 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         }
     }
     let cwd = cwd.unwrap_or_else(|| caller_card.engine.cwd.clone());
-    let selection = args
-        .model_selection
-        .unwrap_or_else(|| caller_card.engine.model_selection.clone());
-    let runtime_mode =
-        start_runtime_mode(args.runtime_mode, Some(&caller_card.engine.runtime_mode));
+    let selection =
+        forwarded_model_selection.unwrap_or_else(|| caller_card.engine.model_selection.clone());
+    let runtime_mode = effective_runtime_mode;
 
     let correlation_id = new_id("corr");
     let launched_by = ProjectText::parse(caller.thread_id.as_str())
@@ -1705,7 +1740,18 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
             .as_ref()
             .and_then(|t| t.options.as_ref())
             .map(options_to_vec);
-        let model_selection = if requested_model.is_some()
+        let caller_is_plan = crate::core::is_plan_mode_card(&caller_card);
+        if caller_is_plan && args.isolation == Some(ThreadStartMcpIsolation::Worktree) {
+            return crate::core::plan_mode_read_only_error("task.create (worktree)");
+        }
+        if caller_is_plan
+            && requested_options
+                .as_ref()
+                .is_some_and(|opts| opts.is_empty() || crate::core::options_drop_plan_mode(opts))
+        {
+            return crate::core::interaction_mode_escalation_denied_error("Remote task");
+        }
+        let mut model_selection = if requested_model.is_some()
             || requested_instance.is_some()
             || requested_options.is_some()
         {
@@ -1727,6 +1773,29 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
         } else {
             None
         };
+        if caller_is_plan {
+            let effective_runtime_mode = start_runtime_mode(
+                args.runtime_mode.clone(),
+                Some(&caller_card.engine.runtime_mode),
+            );
+            let sel =
+                model_selection.get_or_insert_with(|| caller_card.engine.model_selection.clone());
+            if !crate::core::is_plan_mode_selection(&effective_runtime_mode, sel) {
+                let plan_opts = crate::core::plan_mode_options_of(&caller_card);
+                if plan_opts.is_empty() {
+                    return crate::core::interaction_mode_escalation_denied_error("Remote task");
+                }
+                let mut merged = sel.options.clone().unwrap_or_default();
+                for opt in plan_opts {
+                    merged.retain(|existing| existing.id != opt.id);
+                    merged.push(opt);
+                }
+                sel.options = Some(merged);
+            }
+            if !crate::core::is_plan_mode_selection(&effective_runtime_mode, sel) {
+                return crate::core::interaction_mode_escalation_denied_error("Remote task");
+            }
+        }
         let workspace_strategy = match args.isolation {
             Some(ThreadStartMcpIsolation::Worktree) => Some(WorkspaceStrategy::Worktree {
                 base_ref: GitRefName::parse("HEAD").expect("HEAD is a valid git ref"),
@@ -1740,6 +1809,14 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
             .title
             .unwrap_or_else(|| clamp_chars(args.task.lines().next().unwrap_or("Task").trim(), 80));
         let remote_task = crate::core::mcp_ops::task_with_role_prefix(&args.task, args.role);
+        let forwarded_runtime_mode = if caller_is_plan {
+            Some(start_runtime_mode(
+                args.runtime_mode.clone(),
+                Some(&caller_card.engine.runtime_mode),
+            ))
+        } else {
+            args.runtime_mode
+        };
         return launch_on_remote_peer(
             host,
             caller,
@@ -1751,7 +1828,7 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
             args.cwd,
             None,
             model_selection,
-            args.runtime_mode,
+            forwarded_runtime_mode,
             workspace_strategy,
             Some(remote_task),
             true,

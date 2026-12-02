@@ -333,6 +333,14 @@ pub(crate) async fn authorize_operate(
     path: &str,
     handle: Option<&str>,
 ) -> Result<(), SurfaceResult> {
+    if host
+        .inner
+        .store
+        .card(&caller.thread_id)
+        .is_some_and(|card| crate::core::is_plan_mode_card(&card))
+    {
+        return Err(crate::core::plan_mode_read_only_error(path));
+    }
     require_grant(host, caller, Grant::TerminalOperate, path).await?;
     let permit = permit_for(host, caller)?;
     if let Some(raw) = handle {

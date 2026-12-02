@@ -38,6 +38,7 @@ import {
   nativeImage,
   nativeTheme,
   Menu,
+  Notification,
   Tray,
   powerSaveBlocker,
   powerMonitor,
@@ -53,7 +54,12 @@ import { installDesktopSystemWake } from "./app/DesktopSystemWake.ts";
 import { installDesktopTray } from "./tray/DesktopTray.ts";
 import { createTrayPicks, dispatchTrayAction } from "./tray/trayPicks.ts";
 import { parseTrayMenuPayload, type TrayAction, type TrayComputerUse } from "./tray/trayMenuPayload.ts";
-import { resolveHostEmergencyStopTarget, stopComputerUseOnHost } from "./tray/stopComputerUse.ts";
+import {
+  handleTrayStopComputerUse,
+  resolveHostEmergencyStopTarget,
+  stopComputerUseOnHost,
+  type StopComputerUseOutcome,
+} from "./tray/stopComputerUse.ts";
 import { QUIT_BUTTONS, quitDialogText, quitPrompt } from "./quitPrompt.ts";
 import { applyEngineHelperEnv } from "./backend/engineHelperEnv.ts";
 import { applyForgeHelperEnv } from "./backend/forgeHelperEnv.ts";
@@ -584,7 +590,7 @@ ipcMain.on(IPC_CHANNELS.TRAY_MENU, (event, value: unknown) => {
   desktopTray?.update(menu);
 });
 
-async function stopAllComputerUseFromMain(): Promise<{ readonly ok: boolean }> {
+async function stopAllComputerUseFromMain(): Promise<StopComputerUseOutcome> {
   const target = resolveHostEmergencyStopTarget(supervisor.state, () => readHostRecord(DATA_DIR));
   const outcome = await stopComputerUseOnHost({ target, log });
   if (outcome.ok) {
@@ -596,16 +602,36 @@ async function stopAllComputerUseFromMain(): Promise<{ readonly ok: boolean }> {
   return outcome;
 }
 
+function notifyTrayStopComputerUseFailed(action: TrayAction, reason: string): void {
+  const title = "Could not stop computer use";
+  const body = `Could not reach the GOAT host (${reason}). Opening GOAT to retry.`;
+  activateTrayWindow();
+  trayPicks.pick(action);
+  try {
+    if (Notification.isSupported()) {
+      const notice = new Notification({ title, body });
+      notice.on("click", () => activateTrayWindow());
+      notice.show();
+      return;
+    }
+  } catch {
+    // Fall back to a native error dialog if notifications fail.
+  }
+  dialog.showErrorBox(title, body);
+}
+
 function activateTrayWindow(): void {
   const win = mainWindow() ?? createWindow();
   if (!win.isDestroyed()) reveal(win);
 }
 function pickTrayAction(action: TrayAction): void {
   if (action.kind === "stop-all-computer-use") {
-    void stopAllComputerUseFromMain().then((outcome) => {
-      if (!outcome.ok) {
-        dispatchTrayAction(action, trayPicks, activateTrayWindow);
-      }
+    void handleTrayStopComputerUse({
+      action,
+      stopOnHost: stopAllComputerUseFromMain,
+      dispatch: (pending, onUndeliveredPassive) =>
+        dispatchTrayAction(pending, trayPicks, activateTrayWindow, onUndeliveredPassive),
+      onUndeliveredFailure: (reason) => notifyTrayStopComputerUseFailed(action, reason),
     });
     return;
   }

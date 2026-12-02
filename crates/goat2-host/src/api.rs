@@ -1602,6 +1602,11 @@ pub trait McpHost: Send + Sync + 'static {
     /// The caller for a grant: the thread's active run now. Refuses (no effect) when no run is
     /// active, or when the process or host generation is old.
     async fn caller(&self, grant: &McpGrant) -> Result<Caller, SurfaceError>;
+    /// Returns `true` when the calling thread is in read-only Plan mode.
+    async fn is_plan_mode(&self, caller: &Caller) -> bool {
+        let _ = caller;
+        false
+    }
     /// Admit one screen request from the active caller.
     async fn screen_run(
         &self,

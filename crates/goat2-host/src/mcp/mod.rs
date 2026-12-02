@@ -862,6 +862,35 @@ macro_rules! decode {
         }
     };
 }
+/// Returns `true` when a thread in read-only Plan mode is allowed to reach `path`.
+/// Every registry `effect == "read"` path is allowed; among non-read paths only the read-only
+/// QuickJS batch container (`code.run`, whose inner `goat.call`s re-enter `Service::call` and
+/// hit this guard), non-mutating user questions/reports, and child-delegation paths (which
+/// enforce Plan-mode inheritance and refuse escalation with `interaction_mode_escalation_denied`)
+/// may proceed. Every other `write` and `destructive` path (including `screen.run`,
+/// `computer_use.*`, `terminal.{open,write,clear,restart,close}`, `workspace.write`, `worktree.*`
+/// mutations, `thread.{send,merge_back,...}`, `pull_request.link`, `html.render`,
+/// `bot.notes_change`, etc.) is hard-refused with `plan_mode_read_only`.
+pub(crate) fn plan_mode_allows_path(path: &str, entry: &Value) -> bool {
+    if entry["effect"].as_str() == Some("read") {
+        return true;
+    }
+    matches!(
+        path,
+        "code.run"
+            | "request.ask"
+            | "decision.request"
+            | "decision.escalate"
+            | "origin.report"
+            | "thread.report_result"
+            | "user.send"
+            | "thread.start"
+            | "task.create"
+            | "thread.launch"
+            | "thread.fork"
+    )
+}
+
 async fn dispatch(
     service: &Service,
     caller: &api::Caller,
@@ -1344,6 +1373,20 @@ impl Service {
         match self.host.keys() {
             Some(handle) => handle.0,
             None => self.own_keys.clone(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(host: Arc<dyn McpHost>) -> Self {
+        Self {
+            own_keys: match host.keys() {
+                Some(_) => Keys::Memory,
+                None => keys::open_handle(host.data_dir()).0,
+            },
+            operations: operations::OperationRegistry::new(host.data_dir()),
+            host,
+            reservations: Arc::new(Mutex::new(HashMap::new())),
+            producer_entry: None,
         }
     }
 
@@ -2282,6 +2325,9 @@ impl Service {
             Ok(c) => c,
             Err(err) => return err.into(),
         };
+        if self.host.is_plan_mode(&caller).await && !plan_mode_allows_path(path, e) {
+            return crate::core::plan_mode_read_only_error(path);
+        }
         if path == "code.run" {
             if let Some(reason) = self.host.sandbox_gate_reason() {
                 return SurfaceResult::err(
@@ -3526,6 +3572,91 @@ mod core_signature_tests {
             "common paths exceeded 1500 UTF-16 budget: {}",
             added.encode_utf16().count()
         );
+    }
+
+    #[test]
+    fn plan_mode_blocks_every_non_read_listed_path_except_explicit_allowlist() {
+        const EXPLICIT_NON_READ_ALLOWLIST: &[&str] = &[
+            "code.run",
+            "request.ask",
+            "decision.request",
+            "decision.escalate",
+            "origin.report",
+            "thread.report_result",
+            "user.send",
+            "thread.start",
+            "task.create",
+            "thread.launch",
+            "thread.fork",
+        ];
+        let mut checked_reads = 0usize;
+        let mut checked_blocked = 0usize;
+        for entry in registry() {
+            let path = entry["path"].as_str().expect("registry path");
+            let effect = entry["effect"].as_str().expect("registry effect");
+            let allowed = plan_mode_allows_path(path, entry);
+            if effect == "read" {
+                assert!(
+                    allowed,
+                    "read-only path {path} must stay allowed in Plan mode"
+                );
+                checked_reads += 1;
+            } else if EXPLICIT_NON_READ_ALLOWLIST.contains(&path) {
+                assert!(
+                    allowed,
+                    "allowlisted path {path} must reach its dedicated Plan-mode handler"
+                );
+            } else {
+                assert!(
+                    !allowed,
+                    "non-read path {path} (effect={effect}) must be blocked by Plan mode guard"
+                );
+                checked_blocked += 1;
+            }
+        }
+        assert!(
+            checked_reads >= 40,
+            "expected >=40 read paths, saw {checked_reads}"
+        );
+        assert!(
+            checked_blocked >= 60,
+            "expected >=60 blocked write/destructive paths, saw {checked_blocked}"
+        );
+        // Spot-check every concrete bypass called out in security review.
+        for must_block in [
+            "terminal.open",
+            "terminal.write",
+            "terminal.clear",
+            "terminal.restart",
+            "terminal.close",
+            "screen.run",
+            "computer_use.request",
+            "computer_use.update",
+            "workspace.write",
+            "worktree.handoff",
+            "worktree.remove",
+            "worktree.cleanup",
+            "thread.send",
+            "thread.send_attachments",
+            "thread.merge_back",
+            "thread.interrupt",
+            "thread.stop",
+            "thread.organize",
+            "pull_request.link",
+            "html.render",
+            "bot.notes_change",
+            "ssh.thread_launch",
+            "remote_update.pre_stage",
+            "remote_update.apply_staged_restart",
+            "remote_update.rollback",
+        ] {
+            let entry =
+                entry(must_block).unwrap_or_else(|| panic!("missing registry entry {must_block}"));
+            assert!(
+                !plan_mode_allows_path(must_block, entry),
+                "{must_block} must be blocked in Plan mode"
+            );
+        }
     }
 
     #[test]

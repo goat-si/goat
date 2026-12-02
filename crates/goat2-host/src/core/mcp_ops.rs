@@ -895,6 +895,15 @@ impl Host {
             Ok(c) => c,
             Err(e) => return *e,
         };
+        if self
+            .inner
+            .store
+            .card(&caller.thread_id)
+            .is_some_and(|parent| crate::core::is_plan_mode_card(&parent))
+            && !crate::core::is_plan_mode_card(&child)
+        {
+            return crate::core::interaction_mode_escalation_denied_error("continueFrom");
+        }
         if child.archived_at.is_some() {
             return err(
                 ErrorCode::FailedPrecondition,
@@ -1874,7 +1883,7 @@ impl McpHost for Host {
             "inheritedModel": safe(&inherited.model).then_some(&inherited.model),
             "inheritedOptions": inherited_options,
             "runtimeMode": card.engine.runtime_mode,
-            "interactionMode": "default",
+            "interactionMode": if crate::core::is_plan_mode_card(&card) { "plan" } else { "default" },
             "providers": rows,
             "features": {"appOwnedSubagents": true, "asyncPolling": true, "cancellation": false,
                 "batchThreadCreation": false, "threadManagement": true, "incrementalThreadRead": false,
@@ -3252,6 +3261,13 @@ impl McpHost for Host {
         })
     }
 
+    async fn is_plan_mode(&self, caller: &Caller) -> bool {
+        self.inner
+            .store
+            .card(&caller.thread_id)
+            .is_some_and(|card| crate::core::is_plan_mode_card(&card))
+    }
+
     async fn screen_run(
         &self,
         caller: &Caller,
@@ -3462,6 +3478,12 @@ impl McpHost for Host {
         let Some(parent_card) = self.inner.store.card(&caller.thread_id) else {
             return internal("caller thread missing");
         };
+        let parent_is_plan = crate::core::is_plan_mode_card(&parent_card);
+        if parent_is_plan
+            && args.isolation == Some(goat2_contracts::ThreadStartMcpIsolation::Worktree)
+        {
+            return crate::core::plan_mode_read_only_error("thread.start (worktree)");
+        }
         let selection = match child_selection(self, &parent_card, &args) {
             Ok(selection) => selection,
             Err(e) => return *e,
@@ -3480,6 +3502,13 @@ impl McpHost for Host {
                     parent_card.engine.runtime_mode.as_str()
                 ),
             );
+        }
+        let child_runtime_mode = crate::core::commands::start_runtime_mode(
+            args.runtime_mode.clone(),
+            Some(&parent_card.engine.runtime_mode),
+        );
+        if parent_is_plan && !crate::core::is_plan_mode_selection(&child_runtime_mode, &selection) {
+            return crate::core::interaction_mode_escalation_denied_error("Child task");
         }
         let Some(reservation) = self.reserve_child(&caller.thread_id) else {
             return SurfaceResult::err(
@@ -5082,6 +5111,25 @@ impl McpHost for Host {
         };
         if let Err(e) = self.mcp_fork_target(caller, args.thread_id.as_ref()) {
             return (*e).into();
+        }
+        if self
+            .inner
+            .store
+            .card(&caller.thread_id)
+            .is_some_and(|caller_card| crate::core::is_plan_mode_card(&caller_card))
+        {
+            if fork_worktree_options(args.workspace.clone()).is_some() {
+                return crate::core::plan_mode_read_only_error("thread.fork (worktree)");
+            }
+            let source_id = args.thread_id.as_ref().unwrap_or(&caller.thread_id);
+            if self
+                .inner
+                .store
+                .card(source_id)
+                .is_none_or(|src| !crate::core::is_plan_mode_card(&src))
+            {
+                return crate::core::interaction_mode_escalation_denied_error("thread.fork");
+            }
         }
         // The coordinator asks the source actor only when that source is idle. If it is the
         // caller, this fence keeps its active run published, so that actor is never awaited.
@@ -9341,7 +9389,41 @@ fn child_selection(
         }
         _ => base,
     };
-    let options = override_options(base, requested_options);
+    let options = override_options(base, requested_options.clone());
+    // Plan-mode callers can never escalate a child out of Plan mode by clearing options,
+    // overriding a Plan option to non-Plan, or switching to a model/provider that drops Plan.
+    let options = if crate::core::is_plan_mode_card(parent) {
+        if requested_options
+            .as_ref()
+            .is_some_and(|req| req.is_empty() || crate::core::options_drop_plan_mode(req))
+        {
+            return Err(Box::new(
+                crate::core::interaction_mode_escalation_denied_error("Child task"),
+            ));
+        }
+        let child_runtime_mode = crate::core::commands::start_runtime_mode(
+            args.runtime_mode.clone(),
+            Some(&parent.engine.runtime_mode),
+        );
+        let candidate = goat2_contracts::ModelSelection {
+            instance_id: wanted.clone().into(),
+            model: model.clone(),
+            options: options.clone(),
+        };
+        if crate::core::is_plan_mode_selection(&child_runtime_mode, &candidate) {
+            options
+        } else {
+            let plan_opts = crate::core::plan_mode_options_of(parent);
+            if plan_opts.is_empty() {
+                return Err(Box::new(
+                    crate::core::interaction_mode_escalation_denied_error("Child task"),
+                ));
+            }
+            override_options(options, Some(plan_opts))
+        }
+    } else {
+        options
+    };
     Ok(goat2_contracts::ModelSelection {
         instance_id: wanted.into(),
         model,

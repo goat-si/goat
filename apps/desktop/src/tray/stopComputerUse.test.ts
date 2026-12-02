@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import {
+  handleTrayStopComputerUse,
   resolveHostEmergencyStopTarget,
   stopComputerUseOnHost,
   TRAY_STOP_COMPUTER_USE_REASON,
   type StopComputerUseSocket,
 } from "./stopComputerUse.ts";
+import { createTrayPicks, dispatchTrayAction } from "./trayPicks.ts";
 
 class FakeStopSocket implements StopComputerUseSocket {
   readonly sent: string[] = [];
@@ -123,4 +125,56 @@ it("fails closed without throwing when host is unavailable, refuses, disconnects
   assert.deepEqual(timedOut, { ok: false, reason: "timeout" });
   assert.equal(hungSocket.closed, true);
   assert.equal(logs.some((line) => line.includes(secretToken)), false);
+});
+
+it("surfaces failure visibly via onUndeliveredFailure when direct host stop fails with zero open windows", async () => {
+  type Action = { readonly kind: "stop-all-computer-use" };
+  const action: Action = { kind: "stop-all-computer-use" };
+  const picks = createTrayPicks<Action, { isDestroyed(): boolean; send(ch: string, a: Action): void }>(
+    "tray-action",
+    () => {},
+  );
+  let activated = 0;
+  const failures: string[] = [];
+
+  // 1. Direct stop fails with zero windows -> invokes onUndeliveredFailure with exact reason.
+  const failedOutcome = await handleTrayStopComputerUse({
+    action,
+    stopOnHost: async () => ({ ok: false, reason: "timeout" }),
+    dispatch: (a, onUndelivered) =>
+      dispatchTrayAction(a, picks, () => { activated += 1; }, onUndelivered),
+    onUndeliveredFailure: (reason) => failures.push(reason),
+  });
+  assert.deepEqual(failedOutcome, { ok: false, reason: "timeout" });
+  assert.deepEqual(failures, ["timeout"]);
+  assert.equal(activated, 0);
+
+  // 2. Direct stop fails with a live renderer -> delivers to renderer instead of firing undelivered failure.
+  const sentToRenderer: Action[] = [];
+  picks.listening({
+    isDestroyed: () => false,
+    send: (_ch, a) => sentToRenderer.push(a),
+  });
+  await handleTrayStopComputerUse({
+    action,
+    stopOnHost: async () => ({ ok: false, reason: "host_unavailable" }),
+    dispatch: (a, onUndelivered) =>
+      dispatchTrayAction(a, picks, () => { activated += 1; }, onUndelivered),
+    onUndeliveredFailure: (reason) => failures.push(reason),
+  });
+  assert.deepEqual(sentToRenderer, [action]);
+  assert.deepEqual(failures, ["timeout"]);
+  assert.equal(activated, 0);
+
+  // 3. Direct stop succeeds -> neither renderer fallback nor failure notice runs.
+  const okOutcome = await handleTrayStopComputerUse({
+    action,
+    stopOnHost: async () => ({ ok: true }),
+    dispatch: (a, onUndelivered) =>
+      dispatchTrayAction(a, picks, () => { activated += 1; }, onUndelivered),
+    onUndeliveredFailure: (reason) => failures.push(reason),
+  });
+  assert.deepEqual(okOutcome, { ok: true });
+  assert.equal(sentToRenderer.length, 1);
+  assert.deepEqual(failures, ["timeout"]);
 });
