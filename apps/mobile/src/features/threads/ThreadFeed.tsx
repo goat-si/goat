@@ -1852,6 +1852,12 @@ const IsolatedFeedEntry = memo(
     readonly entry: ThreadFeedRow;
     readonly index: number;
     readonly appearanceKey: object;
+    readonly failedRunIds: ReadonlySet<string>;
+    readonly terminalAssistantMessageIds: ReadonlySet<string>;
+    readonly compactionLabelsByEntryId: ReadonlyMap<
+      string,
+      { readonly title: string; readonly compacting: string }
+    >;
     readonly render: () => ReactNode;
   }) {
     return props.render();
@@ -1859,7 +1865,10 @@ const IsolatedFeedEntry = memo(
   (prev, next) =>
     prev.entry === next.entry &&
     prev.index === next.index &&
-    prev.appearanceKey === next.appearanceKey,
+    prev.appearanceKey === next.appearanceKey &&
+    prev.failedRunIds === next.failedRunIds &&
+    prev.terminalAssistantMessageIds === next.terminalAssistantMessageIds &&
+    prev.compactionLabelsByEntryId === next.compactionLabelsByEntryId,
 );
 
 export const ThreadFeed = memo(function ThreadFeed({
@@ -3064,6 +3073,9 @@ export const ThreadFeed = memo(function ThreadFeed({
                 entry={info.item}
                 index={info.index}
                 appearanceKey={listAppearanceData}
+                failedRunIds={failedRunIds}
+                terminalAssistantMessageIds={terminalAssistantMessageIds}
+                compactionLabelsByEntryId={compactionLabelsByEntryId}
                 render={() =>
                   renderFeedEntry(info, {
                     setupFoldRowId,

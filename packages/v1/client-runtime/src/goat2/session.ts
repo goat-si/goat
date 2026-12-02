@@ -219,6 +219,9 @@ export const makeGoat2RpcSession = (
     // Paths, platform, auth and settings are stand-ins until GOAT 2 exposes configuration.
     const initialConfigWithRevision = Effect.gen(function* () {
       const h = yield* getHello;
+      const hostCapabilities = new Set(h.hello.capabilities);
+      const attachmentsSupported =
+        hostCapabilities.has("attachments") || hostCapabilities.has("http_tunnel");
       const { revision, providers } = yield* Ref.get(liveProvidersRef);
       const config = Schema.decodeUnknownSync(ServerConfig)({
         environment: {
@@ -231,8 +234,13 @@ export const makeGoat2RpcSession = (
             threadStop: true,
             threadForkWorkspace: true,
             vcsBranchStatus: true,
-            attachmentUploads: true,
-            fileAttachments: { maxUploadBytes: PROVIDER_SEND_TURN_MAX_FILE_BYTES },
+            ...(attachmentsSupported
+              ? {
+                  attachmentUploads: true,
+                  fileAttachments: { maxUploadBytes: PROVIDER_SEND_TURN_MAX_FILE_BYTES },
+                  goatBotAttachments: true,
+                }
+              : {}),
             pullRequests: true,
             pullRequestChecks: true,
             threadPullRequests: true,
@@ -256,7 +264,6 @@ export const makeGoat2RpcSession = (
             goatBotNotes: true,
             goatBotInstructions: true,
             goatBotProfileColor: true,
-            goatBotAttachments: true,
           },
         },
         auth: {

@@ -50,7 +50,18 @@ const KNOWN_FILE_FAILURES: ReadonlySet<string> = new Set<ProjectFileFailure>([
 ]);
 
 function wireDetail(error: unknown, fallback: string): string {
-  if (error instanceof Goat2CommandError || error instanceof Goat2WireError) {
+  if (error instanceof Goat2CommandError) {
+    if (
+      error.code === "not_allowed" ||
+      error.code === "unsupported" ||
+      error.reason === "not_allowed" ||
+      error.reason === "not_available"
+    ) {
+      return error.message || "This operation is not supported on this connection";
+    }
+    return error.message || fallback;
+  }
+  if (error instanceof Goat2WireError) {
     return error.message || fallback;
   }
   if (error instanceof Goat2WireClosedError || error instanceof Goat2ResultUnknownError) {

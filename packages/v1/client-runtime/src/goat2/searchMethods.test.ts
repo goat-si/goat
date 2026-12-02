@@ -6,6 +6,7 @@ import {
 } from "@goat/contracts";
 import * as Effect from "effect/Effect";
 import { registerGoat2SearchMethods, searchGoat2Threads } from "./searchMethods.ts";
+import { recordGoat2ThreadCardMeta } from "./threadRegistry.ts";
 import { makeHostDouble } from "./testing/hostDouble.ts";
 import { makeGoat2Wire } from "./wire.ts";
 
@@ -132,7 +133,6 @@ describe("GOAT 2 search methods", () => {
                 },
                 {
                   threadId: "t-repo-a",
-                  cwd: "/repo-a",
                   title: "Repo A hit",
                   status: "idle",
                   updatedAt: "2026-12-01T10:00:00.000Z",
@@ -144,7 +144,6 @@ describe("GOAT 2 search methods", () => {
                 },
                 {
                   threadId: "t-repo-other",
-                  cwd: "/repo-c",
                   title: "Repo C hit",
                   status: "idle",
                   updatedAt: "2026-12-01T10:00:00.000Z",
@@ -153,13 +152,13 @@ describe("GOAT 2 search methods", () => {
                   snippet: "Matched inside /repo-c",
                 },
                 {
-                  threadId: "t-folderless-no-cwd",
-                  title: "Legacy folderless hit",
+                  threadId: "t-folderless-unknown",
+                  title: "Unknown folderless hit",
                   status: "idle",
                   updatedAt: "2026-12-01T10:00:00.000Z",
                   archived: false,
                   source: "title",
-                  snippet: "No cwd returned by host",
+                  snippet: "Thread not in registry",
                 },
               ],
               total: 4,
@@ -174,8 +173,20 @@ describe("GOAT 2 search methods", () => {
     });
     const { res, sent } = await run(
       scoped(
-        (h, wire) =>
-          Effect.map(
+        (h, wire) => {
+          recordGoat2ThreadCardMeta(wire, {
+            threadId: "t-repo-a",
+            appliedSeq: 1,
+            cwd: "/repo-a",
+            projectId: null,
+          });
+          recordGoat2ThreadCardMeta(wire, {
+            threadId: "t-repo-other",
+            appliedSeq: 1,
+            cwd: "/repo-c",
+            projectId: null,
+          });
+          return Effect.map(
             searchGoat2Threads(wire, {
               query: "sidebar",
               limit: 2,
@@ -185,7 +196,8 @@ describe("GOAT 2 search methods", () => {
               ],
             }),
             (res) => ({ res, sent: h.sent }),
-          ),
+          );
+        },
         host,
       ),
     );
@@ -202,13 +214,6 @@ describe("GOAT 2 search methods", () => {
           snippet: "Matched inside /repo-a",
           messageCreatedAt: "2026-12-01T09:50:00.000Z",
           messageId: "m-a",
-        },
-        {
-          threadId: "t-folderless-no-cwd",
-          projectId: "goat2-folder:",
-          source: "user",
-          snippet: "No cwd returned by host",
-          messageCreatedAt: null,
         },
       ],
     });
@@ -246,7 +251,6 @@ describe("GOAT 2 search methods", () => {
                 },
                 {
                   threadId: "t-folder-hit",
-                  cwd: "/repo",
                   title: "Folder hit",
                   status: "idle",
                   updatedAt: "2026-12-01T10:00:00.000Z",
@@ -256,7 +260,6 @@ describe("GOAT 2 search methods", () => {
                 },
                 {
                   threadId: "t-folder-miss",
-                  cwd: "/other",
                   title: "Other folder hit",
                   status: "idle",
                   updatedAt: "2026-12-01T10:00:00.000Z",
@@ -277,8 +280,20 @@ describe("GOAT 2 search methods", () => {
     });
     const { res, sent } = await run(
       scoped(
-        (h, wire) =>
-          Effect.map(
+        (h, wire) => {
+          recordGoat2ThreadCardMeta(wire, {
+            threadId: "t-folder-hit",
+            appliedSeq: 1,
+            cwd: "/repo",
+            projectId: null,
+          });
+          recordGoat2ThreadCardMeta(wire, {
+            threadId: "t-folder-miss",
+            appliedSeq: 1,
+            cwd: "/other",
+            projectId: null,
+          });
+          return Effect.map(
             searchGoat2Threads(wire, {
               query: "sidebar",
               limit: 10,
@@ -286,7 +301,8 @@ describe("GOAT 2 search methods", () => {
               projectIds: [ProjectId.make("proj-1"), ProjectId.make("goat2-folder:/repo")],
             }),
             (res) => ({ res, sent: h.sent }),
-          ),
+          );
+        },
         host,
       ),
     );

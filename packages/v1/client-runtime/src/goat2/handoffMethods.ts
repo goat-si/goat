@@ -70,6 +70,18 @@ function mapSecretError(error: unknown): SecretRequestError {
     if (error.code === "invalid_request") {
       return new SecretRequestError({ reason: "answer_mismatch", cause: error });
     }
+    if (
+      error.code === "not_allowed" ||
+      error.code === "unsupported" ||
+      error.code === "unavailable" ||
+      error.reason === "not_allowed" ||
+      error.reason === "not_available"
+    ) {
+      return new SecretRequestError({
+        reason: "load_failed",
+        cause: new Error("Secret requests are not supported on this connection"),
+      });
+    }
   }
   return new SecretRequestError({ reason: "store_failed", cause: error });
 }
@@ -129,18 +141,24 @@ export function answerGoat2SecretRequest(
   wire: Goat2Wire,
   input: SecretRequestAnswerInput,
 ): Effect.Effect<void, SecretRequestError> {
-  return wire
-    .command({
+  return Effect.gen(function* () {
+    const hello = yield* wire.hello;
+    if (!hello.hello.capabilities.includes("secret_requests")) {
+      return yield* Effect.fail(
+        new SecretRequestError({
+          reason: "load_failed",
+          cause: new Error("Secret requests are not supported on this connection"),
+        }),
+      );
+    }
+    yield* wire.command({
       type: "answer_secret_request",
       threadId: input.threadId,
       requestId: input.turnItemId,
       answer: toWireSecretAnswer(input.answer),
-    })
-    .pipe(
-      Effect.tap(() => Effect.sync(() => clearGoat2OpenRequest(wire, input.threadId, input.turnItemId))),
-      Effect.asVoid,
-      Effect.mapError(mapSecretError),
-    );
+    });
+    clearGoat2OpenRequest(wire, input.threadId, input.turnItemId);
+  }).pipe(Effect.mapError(mapSecretError));
 }
 
 function buildProjectedHandoff(input: {

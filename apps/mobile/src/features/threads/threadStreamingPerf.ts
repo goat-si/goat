@@ -50,31 +50,23 @@ export function useStreamingSettlingGuard(
   const [phase, setPhase] = useState<StreamingSettlePhase>(() =>
     streaming ? "streaming" : "idle",
   );
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const wasStreamingRef = useRef(streaming);
 
   useEffect(() => {
-    if (timerRef.current !== null) {
-      clearTimeout(timerRef.current);
-      timerRef.current = null;
-    }
     if (streaming) {
-      // oxlint-disable-next-line react/set-state-in-effect -- Streaming transition arms the guard immediately and cancels any pending settle timer.
+      wasStreamingRef.current = true;
+      // oxlint-disable-next-line react/set-state-in-effect -- Streaming transition arms the guard immediately.
       setPhase((current) => (current === "streaming" ? current : "streaming"));
       return;
     }
-    setPhase((current) => {
-      if (current === "idle") return current;
-      timerRef.current = setTimeout(() => {
-        timerRef.current = null;
-        setPhase("idle");
-      }, guardMs);
-      return "settling";
-    });
+    if (!wasStreamingRef.current) return;
+    wasStreamingRef.current = false;
+    setPhase("settling");
+    const timer = setTimeout(() => {
+      setPhase("idle");
+    }, guardMs);
     return () => {
-      if (timerRef.current !== null) {
-        clearTimeout(timerRef.current);
-        timerRef.current = null;
-      }
+      clearTimeout(timer);
     };
   }, [streaming, guardMs]);
 

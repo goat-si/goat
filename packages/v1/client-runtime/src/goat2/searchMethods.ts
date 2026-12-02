@@ -11,6 +11,7 @@ import {
 import type { ThreadSearchHit } from "@goat2/contracts-rs";
 import * as Effect from "effect/Effect";
 import { isGoat2FolderProjectId } from "./shellProjection.ts";
+import { getGoat2ThreadCwd } from "./threadRegistry.ts";
 import {
   Goat2CommandError,
   Goat2ResultUnknownError,
@@ -20,7 +21,6 @@ import {
 } from "./wire.ts";
 
 type Wire = Effect.Success<ReturnType<typeof makeGoat2Wire>>;
-type SearchHitWithOptionalCwd = ThreadSearchHit & { readonly cwd?: string | null };
 
 const FOLDER_PROJECT_PREFIX = "goat2-folder:";
 const FALLBACK_PROJECT_ID = ProjectId.make(FOLDER_PROJECT_PREFIX);
@@ -36,15 +36,19 @@ function wireDetail(error: unknown, fallback: string): string {
   return fallback;
 }
 
-function resolveHitProject(hit: SearchHitWithOptionalCwd): {
+function resolveHitProject(
+  wire: Wire,
+  hit: ThreadSearchHit,
+): {
   readonly projectId: ProjectId;
   readonly known: boolean;
 } {
   if (hit.projectId && hit.projectId.length > 0) {
     return { projectId: ProjectId.make(hit.projectId), known: true };
   }
-  if (typeof hit.cwd === "string") {
-    return { projectId: ProjectId.make(`${FOLDER_PROJECT_PREFIX}${hit.cwd}`), known: true };
+  const cwd = getGoat2ThreadCwd(wire, hit.threadId);
+  if (cwd !== undefined && cwd.length > 0) {
+    return { projectId: ProjectId.make(`${FOLDER_PROJECT_PREFIX}${cwd}`), known: true };
   }
   return { projectId: FALLBACK_PROJECT_ID, known: false };
 }
@@ -83,11 +87,10 @@ export function searchGoat2Threads(
           );
         }
         const filtered: Array<OrchestrationThreadSearchMatch> = [];
-        for (const rawHit of result.matches) {
-          const hit = rawHit as SearchHitWithOptionalCwd;
-          const resolved = resolveHitProject(hit);
+        for (const hit of result.matches) {
+          const resolved = resolveHitProject(wire, hit);
           if (requestedProjectIdSet !== null) {
-            if (resolved.known && !requestedProjectIdSet.has(resolved.projectId)) {
+            if (!resolved.known || !requestedProjectIdSet.has(resolved.projectId)) {
               continue;
             }
           }

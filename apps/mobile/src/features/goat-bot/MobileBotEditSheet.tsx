@@ -61,6 +61,7 @@ export function MobileBotEditSheet(props: {
           onChange={setModel}
           mainName={props.mainName}
           isMainBot={bot.role === "main"}
+          allowAutomatic={false}
         />
       ) : null}
     </MobileBotProfileSheet>

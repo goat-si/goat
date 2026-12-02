@@ -208,11 +208,45 @@ describe("GOAT 2 mobile RPC methods", () => {
     );
   });
 
-  it("wires secret answers, handoff take-over, and handoff responses", async () => {
+  it("refuses secret answers locally without transmitting when host does not advertise secret_requests, and sends them when advertised", async () => {
+    const blocked = await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const host = makeHostDouble({
+            command: () => ({ type: "command_result", ok: true }),
+          });
+          const wire = yield* makeGoat2Wire(host.socket);
+          yield* wire.hello;
+          const error = yield* Effect.flip(
+            answerGoat2SecretRequest(wire, {
+              threadId: ThreadId.make("t-1"),
+              turnItemId: TurnItemId.make("sec-blocked"),
+              answer: { type: "save", secret: "super-secret-value" },
+            }),
+          );
+          return { error, sent: host.sent };
+        }),
+      ),
+    );
+    expect(blocked.error.reason).toBe("load_failed");
+    expect(blocked.sent).toHaveLength(0);
+
     const result = await run(
       Effect.scoped(
         Effect.gen(function* () {
           const host = makeHostDouble({
+            hello: {
+              type: "phone_hello",
+              hello: {
+                protocolVersion: 1,
+                minProtocolVersion: 1,
+                capabilities: ["secret_requests"],
+                hostVersion: "test",
+              },
+              environmentId: "machine",
+              label: "Machine",
+              phoneId: "abcdefghijklmnopqrstuvwxyz",
+            },
             command: () => ({ type: "command_result", ok: true }),
           });
           const wire = yield* makeGoat2Wire(host.socket);
@@ -505,17 +539,51 @@ describe("GOAT 2 mobile RPC methods", () => {
       goatBotInstructions: true,
       goatBotStatus: true,
       goatBotTaskChanges: true,
-      attachmentUploads: true,
       pullRequests: true,
       threadPinning: true,
       threadSnooze: true,
       threadSettlement: true,
     });
+    // Attachment capabilities stay off until the host advertises them in phone_hello.capabilities.
+    expect(result.config.environment.capabilities.attachmentUploads).toBeUndefined();
+    expect(result.config.environment.capabilities.fileAttachments).toBeUndefined();
+    expect(result.config.environment.capabilities.goatBotAttachments).toBeUndefined();
     const statusEvent = result.events.find((e) => e.type === "providerStatuses");
     expect(statusEvent?.type).toBe("providerStatuses");
     if (statusEvent?.type === "providerStatuses") {
       expect(statusEvent.payload.providers[0]?.continuation).toEqual({ groupKey: "goat2-handoff" });
       expect(statusEvent.payload.providers[0]?.supportsConversationRollback).toBe(true);
     }
+
+    // When the host advertises "attachments" in phone_hello.capabilities, all three flags turn on.
+    const withAttachments = await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const host = makeHostDouble({
+            hello: {
+              type: "phone_hello",
+              hello: {
+                protocolVersion: 1,
+                minProtocolVersion: 1,
+                capabilities: ["attachments"],
+                hostVersion: "test",
+              },
+              environmentId: "machine",
+              label: "Machine",
+              phoneId: "abcdefghijklmnopqrstuvwxyz",
+            },
+          });
+          const session = yield* makeGoat2RpcSession(makePrepared(), host.socket, {
+            recordIdentity: false,
+            subscribeProvidersOnConnect: false,
+          });
+          yield* session.ready;
+          return yield* session.client[WS_METHODS.serverGetConfig]({});
+        }),
+      ),
+    );
+    expect(withAttachments.environment.capabilities.attachmentUploads).toBe(true);
+    expect(withAttachments.environment.capabilities.fileAttachments).toBeDefined();
+    expect(withAttachments.environment.capabilities.goatBotAttachments).toBe(true);
   });
 });

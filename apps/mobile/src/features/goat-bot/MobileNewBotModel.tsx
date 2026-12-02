@@ -106,6 +106,8 @@ export function MobileNewBotModel(props: {
   readonly onChange: (model: ModelSelection | null) => void;
   readonly mainName?: string;
   readonly isMainBot?: boolean;
+  /** False on update_bot paths where clearing defaultModelSelection to null is unsupported. */
+  readonly allowAutomatic?: boolean;
 }) {
   const gt = useSafeGT();
   const config = useEnvironmentServerConfig(props.environmentId);
@@ -114,6 +116,7 @@ export function MobileNewBotModel(props: {
     settings: config.settings,
     providers: config.providers,
   });
+  const showDefaultOption = !(props.isMainBot === true && props.allowAutomatic === false);
   const defaultOption: ModelOptionEntry =
     props.isMainBot === true
       ? {
@@ -164,13 +167,15 @@ export function MobileNewBotModel(props: {
     <View className="gap-3.5">
       <View className="gap-2.5">
         <Text className="text-sm font-goat-medium text-foreground">{gt("Model")}</Text>
-        <View className="overflow-hidden rounded-xl border border-border-subtle bg-grouped-card">
-          <ModelOptionRow
-            option={defaultOption}
-            isSelected={selected(defaultOption.selection)}
-            onPress={() => props.onChange(defaultOption.selection)}
-          />
-        </View>
+        {showDefaultOption ? (
+          <View className="overflow-hidden rounded-xl border border-border-subtle bg-grouped-card">
+            <ModelOptionRow
+              option={defaultOption}
+              isSelected={selected(defaultOption.selection)}
+              onPress={() => props.onChange(defaultOption.selection)}
+            />
+          </View>
+        ) : null}
         {providerGroups.map((group) => (
           <View key={group.providerLabel} className="gap-1">
             <Text className="px-1 text-xs font-goat-medium text-foreground-muted">

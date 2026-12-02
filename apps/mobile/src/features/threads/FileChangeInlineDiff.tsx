@@ -127,6 +127,11 @@ export function FileChangeInlineDiff(props: {
     if (ownPatch !== undefined && item.type === "file_change") {
       const targetPath = fileChangeTargetPaths(item)[0] ?? item.fileName;
       const displayPath = workspaceRelativeFilePath(targetPath, workspaceRoot) ?? targetPath;
+      const lines = ownPatch.split("\n");
+      const truncated = lines.length > INLINE_DIFF_MAX_LINES;
+      const boundedPatch = truncated
+        ? `${lines.slice(0, INLINE_DIFF_MAX_LINES).join("\n")}\n… (${lines.length - INLINE_DIFF_MAX_LINES} more lines)`
+        : ownPatch;
       return (
         <View className="ml-7 overflow-hidden rounded-lg border border-border-subtle">
           <View className="min-h-9 flex-row items-center gap-2 border-b border-border-subtle pl-3 pr-1.5">
@@ -140,7 +145,7 @@ export function FileChangeInlineDiff(props: {
             <CopyTextButton accessibilityLabel="Copy diff" text={ownPatch} iconSize={13} />
           </View>
           <Text selectable className="p-3 font-mono text-2xs leading-normal text-foreground-muted">
-            {ownPatch}
+            {boundedPatch}
           </Text>
         </View>
       );

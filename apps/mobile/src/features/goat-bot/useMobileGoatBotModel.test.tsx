@@ -155,20 +155,20 @@ it("switches the main bot across all seven providers via channel.updateBot on GO
   }
   expect(harness.updateSettings).not.toHaveBeenCalled();
 
-  // Switching back to Automatic clears defaultModelSelection via updateBot.
+  // On update_bot hosts, Automatic is omitted from the menu and attempting to clear fails honestly
+  // instead of sending a silent no-op update_bot.
   harness.mainDefaultModelSelection = {
     instanceId: ProviderInstanceId.make("claudeAgent"),
     model: "claude-opus-5-5",
   };
   const claudeMenu = await renderMenu();
   expect(claudeMenu.label).toBe("Claude Opus 5.5");
+  expect(claudeMenu.items.some((item) => item.id === "automatic")).toBe(false);
+  const callCountBefore = harness.updateBot.mock.calls.length;
   await act(async () => claudeMenu.select("automatic"));
-  expect(harness.updateBot).toHaveBeenLastCalledWith({
-    environmentId: envId,
-    input: { botId: "main", defaultModelSelection: null },
-  });
+  expect(harness.updateBot).toHaveBeenCalledTimes(callCountBefore);
   expect(harness.updateSettings).not.toHaveBeenCalled();
-  expect(harness.alert).not.toHaveBeenCalled();
+  expect(harness.alert).toHaveBeenCalledTimes(1);
 });
 
 it("falls back to server.updateSettings on older servers without goatBotMemberModelEdit", async () => {

@@ -241,4 +241,25 @@ describe("GOAT 2 bot frames and channel bot methods", () => {
       ]),
     );
   });
+
+  it("refuses clearing defaultModelSelection to null instead of sending a silent no-op update_bot", async () => {
+    const res = await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const host = makeHostDouble({ command: () => ({ type: "command_result", ok: true }) });
+          const wire = yield* makeGoat2Wire(host.socket);
+          yield* wire.hello;
+          const err = yield* Effect.flip(
+            updateGoat2Bot(wire, {
+              botId: BotId.make("main"),
+              defaultModelSelection: null,
+            }),
+          );
+          return { err, sent: host.sent };
+        }),
+      ),
+    );
+    expect(res.err.reason).toBe("invalid_input");
+    expect(res.sent).toHaveLength(0);
+  });
 });

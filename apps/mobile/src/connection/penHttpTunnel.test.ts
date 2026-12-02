@@ -88,9 +88,11 @@ import {
   extractPenRequestPath,
   fetchPenAssetToCache,
   fetchPenToSink,
+  isPenHttpTunnelEnabled,
   isPenHttpUrl,
   isPenTarget,
   penAwareFetch,
+  setPenHttpTunnelEnabled,
   uploadPenBody,
   uploadPenFile,
 } from "./penHttpTunnel";
@@ -108,6 +110,7 @@ const penTarget = {
 } as unknown as Goat2PenConnectionTarget;
 
 beforeEach(() => {
+  setPenHttpTunnelEnabled(true);
   mocks.getItemAsync.mockReset().mockResolvedValue("A".repeat(43));
   mocks.allowedRelays.mockReset().mockResolvedValue(["wss://relay.example"]);
   mocks.fetchToSink.mockReset();
@@ -125,6 +128,19 @@ beforeEach(() => {
 });
 
 describe("penHttpTunnel", () => {
+  it("stays gated off by default until host HTTP tunnel routes are enabled", async () => {
+    setPenHttpTunnelEnabled(null);
+    expect(isPenHttpTunnelEnabled()).toBe(false);
+    await expect(
+      fetchPenToSink({
+        target: penTarget,
+        path: "/api/assets/tok/a.png",
+        sinkPath: "file:///cache/a.png",
+      }),
+    ).rejects.toThrow("Pen HTTP tunnel is not enabled for this host yet.");
+    expect(mocks.fetchToSink).not.toHaveBeenCalled();
+  });
+
   it("identifies Pen targets, Pen HTTP URLs, and extracts validated request paths", () => {
     expect(isPenTarget(penTarget)).toBe(true);
     expect(isPenTarget(null)).toBe(false);

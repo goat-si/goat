@@ -185,13 +185,6 @@ function toEngineDriver(driver: string): EngineDriver {
   return { acpRegistry: { agentId: driver } };
 }
 
-function parseTurnFromCheckpointId(checkpointId: string): number | undefined {
-  const match = /(?:^|[:-])(\d+)$/.exec(checkpointId.trim());
-  if (!match?.[1]) return undefined;
-  const parsed = Number.parseInt(match[1], 10);
-  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : undefined;
-}
-
 function computeReorderedQueue(
   current: ReadonlyArray<string>,
   runId: string,
@@ -207,7 +200,9 @@ function computeReorderedQueue(
     next.splice(index, 0, runId);
     return next;
   }
-  return [runId, beforeRunId, ...next];
+  // Never fabricate an unknown beforeRunId that is not in the queue.
+  next.push(runId);
+  return next;
 }
 
 function buildCommandBody(
@@ -286,7 +281,8 @@ function buildCommandBody(
       return Effect.succeed<CommandBody>({
         type: "mark_read",
         threadId: input.threadId,
-        seq: getGoat2ThreadSeq(wire, input.threadId) ?? 1,
+        // Host clamps seq to the latest log sequence when the card seq has not been observed yet.
+        seq: getGoat2ThreadSeq(wire, input.threadId) ?? Number.MAX_SAFE_INTEGER,
       });
     case "thread.metadata.update": {
       if (input.regenerateTitle === true) {
@@ -401,13 +397,19 @@ function buildCommandBody(
         inputId: input.queuedRunId,
       });
     case "checkpoint.rollback": {
-      const turn =
-        getGoat2CheckpointTurn(wire, input.threadId, input.checkpointId) ??
-        parseTurnFromCheckpointId(input.checkpointId);
+      const turn = getGoat2CheckpointTurn(wire, input.threadId, input.checkpointId);
+      if (turn === undefined) {
+        return Effect.fail(
+          dispatchError(
+            input,
+            "Checkpoint turn is unknown; refusing to roll back without an authoritative turn",
+          ),
+        );
+      }
       return Effect.succeed<CommandBody>({
         type: "revert_checkpoint",
         threadId: input.threadId,
-        ...(turn !== undefined ? { turn } : {}),
+        turn,
         restoreFiles: input.restoreFiles ?? true,
       });
     }
@@ -545,6 +547,19 @@ function mapDispatchError(input: OrchestrationV2Command, error: unknown): unknow
     if (error.code === "unknown_outcome") {
       return new Goat2ResultUnknownError({ code: 0, reason: error.reason });
     }
+    if (
+      error.code === "not_allowed" ||
+      error.code === "unsupported" ||
+      error.reason === "not_allowed" ||
+      error.reason === "not_available"
+    ) {
+      return dispatchError(
+        input,
+        error.message || "This operation is not supported on this connection",
+        "unsupported",
+        error,
+      );
+    }
     return dispatchError(input, error.message, error.reason, error);
   }
   if (error instanceof Goat2WireClosedError) {
@@ -562,6 +577,45 @@ export function dispatchGoat2Command(
   wire: Wire,
   input: OrchestrationV2Command,
 ): Effect.Effect<OrchestrationV2DispatchCommandResult, unknown> {
+  if (
+    input.type === "thread.metadata.update" &&
+    input.regenerateTitle !== true &&
+    input.title !== undefined &&
+    (input.worktreePath !== undefined || input.branch !== undefined)
+  ) {
+    const renameBody: CommandBody = {
+      type: "rename_thread",
+      threadId: input.threadId,
+      title: input.title,
+    };
+    const workspaceStrategy: WorkspaceStrategy =
+      typeof input.worktreePath === "string" && input.worktreePath.trim().length > 0
+        ? {
+            type: "existing_worktree",
+            worktreePath: input.worktreePath,
+            ...(typeof input.branch === "string" ? { branch: input.branch } : {}),
+          }
+        : {
+            type: "root",
+            ...(typeof input.branch === "string" ? { branch: input.branch } : {}),
+          };
+    const workspaceBody: CommandBody = {
+      type: "change_thread_workspace",
+      threadId: input.threadId,
+      workspaceStrategy,
+      ...(input.expectedWorktreePath !== undefined
+        ? { expectedWorktreePath: input.expectedWorktreePath }
+        : {}),
+      ...(input.expectedBranch !== undefined ? { expectedBranch: input.expectedBranch } : {}),
+    };
+    return wire.command(renameBody, { clientRequestId: `${input.commandId}:title` }).pipe(
+      Effect.andThen(
+        wire.command(workspaceBody, { clientRequestId: `${input.commandId}:workspace` }),
+      ),
+      Effect.map((): OrchestrationV2DispatchCommandResult => ({ sequence: nextSequence() })),
+      Effect.mapError((error) => mapDispatchError(input, error)),
+    );
+  }
   return buildCommandBody(wire, input).pipe(
     Effect.flatMap((body) =>
       wire.command(body, { clientRequestId: input.commandId }).pipe(

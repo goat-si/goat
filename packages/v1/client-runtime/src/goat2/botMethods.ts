@@ -247,8 +247,11 @@ export function updateGoat2Bot(
       input.avatar !== undefined || input.color !== undefined
         ? toGoat2Face({ avatar: input.avatar, color: input.color, existing: existing?.face })
         : undefined;
+    if (input.defaultModelSelection === null) {
+      return yield* Effect.fail(new ChannelGatewayError({ reason: "invalid_input" }));
+    }
     const defaultModelSelection =
-      input.defaultModelSelection != null
+      input.defaultModelSelection !== undefined
         ? toGoat2ModelSelection(input.defaultModelSelection)
         : undefined;
     const value = yield* wire.command({

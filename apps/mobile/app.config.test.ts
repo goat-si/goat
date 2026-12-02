@@ -111,6 +111,13 @@ it("enables iOS remote-notification background mode, safe local ATS, Android REC
   expect(ats).toBeDefined();
   expect(ats?.NSAllowsArbitraryLoads).toBeUndefined();
   expect(ats?.NSAllowsLocalNetworking).toBe(true);
+  expect(ats?.NSAllowsArbitraryLoadsInWebContent).toBe(true);
+  expect(ats?.NSExceptionDomains).toEqual({
+    "ts.net": {
+      NSIncludesSubdomains: true,
+      NSExceptionAllowsInsecureHTTPLoads: true,
+    },
+  });
 
   const audioOptions = getPluginOptions(config, "expo-audio");
   expect(audioOptions?.recordAudioAndroid).toBe(true);

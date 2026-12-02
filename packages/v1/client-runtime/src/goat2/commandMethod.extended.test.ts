@@ -309,4 +309,67 @@ describe("extended GOAT 2 command mappings", () => {
       ]),
     );
   });
+
+  it("fails closed on checkpoint.rollback when turn is not in threadRegistry and handles unknown visit seq and title+branch updates", async () => {
+    const result = await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const host = makeHostDouble({
+            command: () => ({ type: "command_result", ok: true }),
+          });
+          const wire = yield* makeGoat2Wire(host.socket);
+          yield* wire.hello;
+
+          const rollbackErr = yield* Effect.flip(
+            dispatchGoat2Command(wire, {
+              type: "checkpoint.rollback",
+              commandId: cid("c-cp-unknown"),
+              threadId: tid("t-unknown"),
+              scopeId: CheckpointScopeId.make("scope-1"),
+              checkpointId: CheckpointId.make("cp-turn-99"),
+              restoreFiles: true,
+            }),
+          );
+
+          yield* dispatchGoat2Command(wire, {
+            type: "thread.visit",
+            commandId: cid("c-visit-unknown"),
+            threadId: tid("t-unknown"),
+            visitedAt: "2026-12-01T12:00:00.000Z",
+          });
+
+          yield* dispatchGoat2Command(wire, {
+            type: "thread.metadata.update",
+            commandId: cid("c-meta-both"),
+            threadId: tid("t-unknown"),
+            title: "Renamed",
+            branch: "feat/new",
+          });
+
+          return { rollbackErr, sent: host.sent };
+        }),
+      ),
+    );
+
+    expect(result.rollbackErr).toMatchObject({
+      commandType: "checkpoint.rollback",
+      message: expect.stringContaining("Checkpoint turn is unknown"),
+    });
+    expect(result.sent.some((f) => f.type === "revert_checkpoint")).toBe(false);
+    expect(result.sent).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: "mark_read",
+          threadId: "t-unknown",
+          seq: Number.MAX_SAFE_INTEGER,
+        }),
+        expect.objectContaining({ type: "rename_thread", threadId: "t-unknown", title: "Renamed" }),
+        expect.objectContaining({
+          type: "change_thread_workspace",
+          threadId: "t-unknown",
+          workspaceStrategy: { type: "root", branch: "feat/new" },
+        }),
+      ]),
+    );
+  });
 });

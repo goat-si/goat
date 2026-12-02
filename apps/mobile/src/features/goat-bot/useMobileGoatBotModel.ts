@@ -70,13 +70,17 @@ export function useMobileGoatBotModel(
     if (environmentId === null || saving) return Promise.resolve(false);
     if (isGoatBotModelOnlyPatch(patch) && supportsBotModelUpdate) {
       if (!mayUpdateBot) return Promise.resolve(false);
+      if (patch.goatBotModelSelection == null) {
+        setError("Clearing GOAT Bot's model back to Automatic is not supported on this host.");
+        return Promise.resolve(false);
+      }
       setSaving(true);
       setError(null);
       return updateBot({
         environmentId,
         input: {
           botId: mainBot?.botId ?? BotId.make(MAIN_BOT_ID),
-          defaultModelSelection: patch.goatBotModelSelection ?? null,
+          defaultModelSelection: patch.goatBotModelSelection,
         },
       })
         .then((result) => result._tag === "Success")
@@ -106,6 +110,7 @@ export function useMobileGoatBotModel(
     error,
     allowed: canWrite && !saving,
     modelAllowed,
+    supportsBotModelUpdate,
     save,
   };
 }
@@ -124,8 +129,13 @@ export function useMobileGoatBotModelMenu() {
     main,
   );
   if (model === null) return null;
+  const rawMenu = goatBotModelMenu(model.state, goatBotName(main));
   return {
-    ...goatBotModelMenu(model.state, goatBotName(main)),
+    ...rawMenu,
+    // `update_bot` cannot clear defaultModelSelection back to null, so omit Automatic on that path.
+    items: model.supportsBotModelUpdate
+      ? rawMenu.items.filter((item) => item.id !== "automatic")
+      : rawMenu.items,
     disabled: !model.modelAllowed,
     select: (id: string) => {
       const patch = goatBotModelMenuPatch(model.state, id);

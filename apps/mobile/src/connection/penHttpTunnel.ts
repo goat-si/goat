@@ -9,6 +9,29 @@ export const PEN_HTTP_HOST = "pen.invalid";
 export const PEN_HTTP_SERVICE = "goat2";
 const DEFAULT_PEN_HTTP_TIMEOUT_MS = 60_000;
 const PEN_MEDIA_CACHE_DIRECTORY = "goat-pen-media-cache";
+const PEN_HTTP_TUNNEL_DISABLED_ERROR = "Pen HTTP tunnel is not enabled for this host yet.";
+
+let penHttpTunnelEnabledOverride: boolean | null = null;
+
+/**
+ * Split-lane switch (AGENTS.md): stays off by default until the host phone router serves
+ * HTTP attachment/asset/voice routes alongside `/ws`, or `EXPO_PUBLIC_GOAT_MOBILE_PEN_HTTP_TUNNEL=1`
+ * is explicitly enabled.
+ */
+export function isPenHttpTunnelEnabled(): boolean {
+  if (penHttpTunnelEnabledOverride !== null) return penHttpTunnelEnabledOverride;
+  return process.env.EXPO_PUBLIC_GOAT_MOBILE_PEN_HTTP_TUNNEL === "1";
+}
+
+export function setPenHttpTunnelEnabled(enabled: boolean | null): void {
+  penHttpTunnelEnabledOverride = enabled;
+}
+
+function assertPenHttpTunnelEnabled(): void {
+  if (!isPenHttpTunnelEnabled()) {
+    throw new Error(PEN_HTTP_TUNNEL_DISABLED_ERROR);
+  }
+}
 
 const FORBIDDEN_TUNNEL_HEADERS = new Set([
   "host",
@@ -132,18 +155,21 @@ export async function resolvePenTarget(
   }
   const { environmentPresentations } = await import("../state/presentation");
   const presentations = appAtomRegistry.get(environmentPresentations.presentationsAtom);
-  let fallback: Goat2PenConnectionTarget | null = null;
+  const connectedTargets: Array<Goat2PenConnectionTarget> = [];
+  const allTargets: Array<Goat2PenConnectionTarget> = [];
   for (const [candidateId, presentation] of presentations) {
     const prepared = appAtomRegistry.get(
       environmentSession.preparedConnectionValueAtom(candidateId),
     );
     if (!Option.isSome(prepared) || !isPenTarget(prepared.value.target)) continue;
+    allTargets.push(prepared.value.target);
     if (presentation.connection.phase === "connected") {
-      return prepared.value.target;
+      connectedTargets.push(prepared.value.target);
     }
-    fallback ??= prepared.value.target;
   }
-  return fallback;
+  if (connectedTargets.length === 1) return connectedTargets[0] ?? null;
+  if (connectedTargets.length === 0 && allTargets.length === 1) return allTargets[0] ?? null;
+  return null;
 }
 
 async function loadPenNodeOptions(
@@ -151,6 +177,7 @@ async function loadPenNodeOptions(
   timeoutMs: number,
   signal?: AbortSignal,
 ): Promise<{ readonly Pen: typeof PenModule; readonly node: PenModule.NodeOptions }> {
+  assertPenHttpTunnelEnabled();
   throwIfAborted(signal);
   const [secureStore, Pen, allowed] = await Promise.all([
     import("expo-secure-store"),
@@ -300,6 +327,36 @@ function safeExtensionFromPath(path: string): string {
   return match ? match[0].toLowerCase() : "";
 }
 
+function canonicalAssetCachePath(path: string): string {
+  try {
+    const parsed = new URL(path, `http://${PEN_HTTP_HOST}`);
+    parsed.searchParams.delete("token");
+    parsed.searchParams.delete("auth");
+    return `${parsed.pathname}${parsed.search}`;
+  } catch {
+    return path;
+  }
+}
+
+function awaitWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(createAbortError());
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(createAbortError());
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
 const inFlightAssetFetches = new Map<string, Promise<string>>();
 
 /**
@@ -313,10 +370,12 @@ export async function fetchPenAssetToCache(input: {
   readonly timeoutMs?: number;
   readonly signal?: AbortSignal;
 }): Promise<string> {
+  assertPenHttpTunnelEnabled();
+  throwIfAborted(input.signal);
   const path = extractPenRequestPath(input.relativeUrl);
-  const cacheKey = `${input.target.nodeId}:${path}`;
+  const cacheKey = `${input.target.nodeId}:${canonicalAssetCachePath(path)}`;
   const existing = inFlightAssetFetches.get(cacheKey);
-  if (existing !== undefined) return existing;
+  if (existing !== undefined) return awaitWithSignal(existing, input.signal);
 
   const task = (async () => {
     const { Directory, File, Paths } = await import("expo-file-system");
@@ -327,12 +386,12 @@ export async function fetchPenAssetToCache(input: {
     if (sinkFile.exists) {
       return sinkFile.uri;
     }
+    // Never bind the shared cache task to a single caller's AbortSignal.
     const result = await fetchPenToSink({
       target: input.target,
       path,
       sinkPath: sinkFile.uri,
       timeoutMs: input.timeoutMs,
-      signal: input.signal,
     });
     if (result.status < 200 || result.status >= 300) {
       throw new Error(`Pen asset request failed (${result.status}).`);
@@ -342,7 +401,7 @@ export async function fetchPenAssetToCache(input: {
 
   inFlightAssetFetches.set(cacheKey, task);
   try {
-    return await task;
+    return await awaitWithSignal(task, input.signal);
   } finally {
     if (inFlightAssetFetches.get(cacheKey) === task) {
       inFlightAssetFetches.delete(cacheKey);
@@ -395,6 +454,8 @@ export async function penAwareFetch(
       bodyBase64 = uint8ArrayToBase64(
         new Uint8Array(rawBody.buffer, rawBody.byteOffset, rawBody.byteLength),
       );
+    } else if (rawBody !== undefined && rawBody !== null) {
+      throw new TypeError("Unsupported Pen HTTP request body type.");
     }
     const result = await uploadPenBody({
       target,

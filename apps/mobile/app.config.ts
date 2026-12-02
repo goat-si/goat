@@ -261,9 +261,17 @@ const config: ExpoConfig = {
         "UIInterfaceOrientationLandscapeLeft",
         "UIInterfaceOrientationLandscapeRight",
       ],
-      // Enforce ATS on public endpoints while permitting local LAN/loopback/tailnet servers.
+      // Enforce ATS on public endpoints while permitting local LAN/.local servers, plain-HTTP
+      // Tailscale MagicDNS (*.ts.net) hostnames learned by routes.ts, and WebView dev previews.
       NSAppTransportSecurity: {
         NSAllowsLocalNetworking: true,
+        NSAllowsArbitraryLoadsInWebContent: true,
+        NSExceptionDomains: {
+          "ts.net": {
+            NSIncludesSubdomains: true,
+            NSExceptionAllowsInsecureHTTPLoads: true,
+          },
+        },
       },
       NSLocalNetworkUsageDescription:
         "Allow GOAT 2 to connect to GOAT 2 servers on your local network or tailnet.",
