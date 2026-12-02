@@ -170,7 +170,7 @@ export function MemoryFileTree({
             <span
               data-memory-filing-tag=""
               style={{
-                ...text(11, FAINT),
+                ...text(12, FAINT),
                 backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
                 border: "1px solid var(--goat2-border, #ECECEC)",
                 borderRadius: 999,
@@ -199,7 +199,7 @@ export function MemoryFileTree({
           ) : null}
           <span
             style={{
-              ...text(11, FAINT),
+              ...text(12, FAINT),
               whiteSpace: "nowrap",
               fontVariantNumeric: "tabular-nums",
             }}
@@ -315,7 +315,7 @@ export function MemoryFileTree({
                 <div
                   style={{
                     padding: "2px 8px 4px",
-                    ...text(11, FAINT, 600),
+                    ...text(12, FAINT, 600),
                     letterSpacing: "0.02em",
                     textTransform: "uppercase",
                   }}
@@ -363,14 +363,14 @@ export function MemoryFileTree({
                           border: "1px solid var(--goat2-status-warn, #C27A0E)",
                           borderRadius: 999,
                           padding: "0 6px",
-                          ...text(11, "var(--goat2-status-warn, #C27A0E)", 600),
+                          ...text(12, "var(--goat2-status-warn, #C27A0E)", 600),
                           fontVariantNumeric: "tabular-nums",
                         }}
                       >
                         {group.files.length}
                       </span>
                     ) : (
-                      <span style={{ ...text(11, FAINT), fontVariantNumeric: "tabular-nums" }}>
+                      <span style={{ ...text(12, FAINT), fontVariantNumeric: "tabular-nums" }}>
                         {group.files.length}
                       </span>
                     )}
@@ -431,7 +431,7 @@ export function MemoryFileTree({
                                 {month.label}
                               </span>
                             </span>
-                            <span style={{ ...text(11, FAINT), fontVariantNumeric: "tabular-nums" }}>
+                            <span style={{ ...text(12, FAINT), fontVariantNumeric: "tabular-nums" }}>
                               {month.files.length}
                             </span>
                           </button>
@@ -587,7 +587,7 @@ export function MemoryFileTree({
           style={{
             padding: "8px 8px 0",
             borderTop: `1px solid ${LINE}`,
-            ...text(11, FAINT),
+            ...text(12, FAINT),
           }}
         >
           {webT("settings.memory.tree.truncated")}

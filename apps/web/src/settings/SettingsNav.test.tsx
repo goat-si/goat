@@ -61,6 +61,17 @@ afterEach(() => {
 });
 
 describe("SettingsNav keyword search & Planned badge", () => {
+  it("shows a neutral Memory review badge only when a proposal is pending", () => {
+    const host = render(createElement(SettingsNav, {
+      path: SETTINGS_GENERAL_PATH,
+      onOpen: () => {},
+      memoryReviewPending: true,
+    }));
+    const badge = host.querySelector<HTMLElement>('[data-settings-section="/settings/memory"] [data-settings-memory-review]');
+    expect(badge?.textContent).toBe("Review");
+    expect(badge?.getAttribute("style") ?? "").not.toContain("danger");
+  });
+
   it("finds individual settings for font, snooze, worktree, diff, sound, licenses, and memory", () => {
     expect(searchSettingsNav("font").some((i) => i.id === "interface-font" && i.path === SETTINGS_APPEARANCE_PATH)).toBe(true);
     expect(searchSettingsNav("snooze").some((i) => i.id === "general-snooze-options" && i.path === SETTINGS_GENERAL_PATH)).toBe(true);

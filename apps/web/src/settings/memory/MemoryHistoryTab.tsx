@@ -181,7 +181,7 @@ function FileDiffCard({
         {stripped.hiddenLineCount > 0 ? (
           <div style={{ display: "inline-flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
             {!showMeta ? (
-              <span style={{ ...text(11, FAINT), fontVariantNumeric: "tabular-nums" }}>
+              <span style={{ ...text(12, FAINT), fontVariantNumeric: "tabular-nums" }}>
                 {webT("settings.memory.history.hiddenMeta", { count: stripped.hiddenLineCount })}
               </span>
             ) : null}
@@ -189,7 +189,7 @@ function FileDiffCard({
               type="button"
               data-memory-diff-meta-toggle={`${runId}:${file.path}`}
               onClick={onToggleMeta}
-              style={{ all: "unset", boxSizing: "border-box", cursor: "pointer", padding: "2px 7px", borderRadius: 6, backgroundColor: "var(--goat2-surface, #FFFFFF)", border: "1px solid var(--goat2-border, #ECECEC)", ...text(11, MUTED, 500) }}
+              style={{ all: "unset", boxSizing: "border-box", cursor: "pointer", padding: "2px 7px", borderRadius: 6, backgroundColor: "var(--goat2-surface, #FFFFFF)", border: "1px solid var(--goat2-border, #ECECEC)", ...text(12, MUTED, 500) }}
             >
               {showMeta ? webT("settings.memory.history.hideMeta") : webT("settings.memory.history.showMeta")}
             </button>
@@ -402,7 +402,7 @@ export function MemoryHistoryTab({
                             <span style={{ ...text(14, INK, 500), fontVariantNumeric: "tabular-nums", maxWidth: "65ch" }}>
                               {formatRunFactsSummary(run)}
                             </span>
-                            <span style={{ ...text(11, MUTED, 500), ...PILL_STYLE, fontVariantNumeric: "tabular-nums" }}>
+                            <span style={{ ...text(12, MUTED, 500), ...PILL_STYLE, fontVariantNumeric: "tabular-nums" }}>
                               {fileCountLabel}
                             </span>
                           </div>
@@ -414,7 +414,7 @@ export function MemoryHistoryTab({
                             <span aria-hidden="true" style={text(12, FAINT)}>·</span>
                             <span style={{ overflowWrap: "anywhere" }}>{actorDetail}</span>
                             {run.revertedBy ? (
-                              <span data-memory-run-reverted="" style={{ ...PILL_STYLE, border: "1px solid var(--goat2-border-strong, #DFDFDF)", ...text(11, MUTED, 600) }}>
+                              <span data-memory-run-reverted="" style={{ ...PILL_STYLE, border: "1px solid var(--goat2-border-strong, #DFDFDF)", ...text(12, MUTED, 600) }}>
                                 {webT("settings.memory.history.revertedBadge")}
                               </span>
                             ) : null}
@@ -437,7 +437,6 @@ export function MemoryHistoryTab({
                           {canRevert && isConfirming ? (
                             <>
                               <ActionButton
-                                danger
                                 disabled={revertingRunId !== null}
                                 onClick={() => { setConfirmRevertRunId(null); onRevertRun(run.runId); }}
                                 dataAttrs={{ "data-memory-run-revert-confirm": run.runId }}

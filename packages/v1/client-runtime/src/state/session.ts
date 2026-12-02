@@ -278,6 +278,17 @@ function makeEnvironmentSessionAtoms<R, E>(
       );
   });
 
+  /** The live RPC session for typed host-specific adapters such as GOAT 2 Memory. */
+  const transportSessionValueAtom = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get) =>
+      Option.getOrElse(AsyncResult.value(get(transportSessionAtom(environmentId))), () =>
+        Option.none(),
+      ),
+    ).pipe(
+      Atom.withLabel(`environment-transport-session-value:${environmentId}`),
+    ),
+  );
+
   const sessionStateValueAtom = Atom.family((environmentId: EnvironmentId) =>
     Atom.make(
       (get): AuthSessionState | null =>
@@ -290,6 +301,7 @@ function makeEnvironmentSessionAtoms<R, E>(
     initialConfigValueAtom,
     preparedConnectionAtom,
     preparedConnectionValueAtom,
+    transportSessionValueAtom,
     sessionStateAtom,
     sessionStateValueAtom,
   };

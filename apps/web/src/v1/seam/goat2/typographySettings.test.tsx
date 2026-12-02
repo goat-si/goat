@@ -46,6 +46,8 @@ function mockGhosttySurfacePending() {
 
 beforeEach(() => {
   localStorage.clear();
+  // Keep curated-font assertions independent of the fonts installed on the test host.
+  vi.spyOn(appearanceFonts, "isFontFamilyAvailable").mockReturnValue(true);
   __resetThemeStoreForTests();
   __resetAppearancePrefsForTests();
   disposeClientSettings = __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS });

@@ -609,6 +609,7 @@ pub struct MemoryDreamEngine {
     stage_tx: watch::Sender<Option<DreamStage>>,
     leader_oracle: Mutex<Arc<dyn DreamLeaderOracle>>,
     last_report: Mutex<Option<MemoryDreamReport>>,
+    pending_l1_lock: tokio::sync::Mutex<()>,
 }
 
 impl MemoryDreamEngine {
@@ -633,6 +634,7 @@ impl MemoryDreamEngine {
             stage_tx,
             leader_oracle: Mutex::new(Arc::new(LocalStandaloneLeaderOracle::new("local"))),
             last_report: Mutex::new(None),
+            pending_l1_lock: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -3727,7 +3729,7 @@ impl MemoryDreamEngine {
     }
 
     /// Loads any pending `MEMORY.md` approval staged by dreaming.
-    pub fn pending_l1_approval(&self) -> Result<Option<PendingL1Approval>, MemoryError> {
+    fn read_pending_l1_approval(&self) -> Result<Option<PendingL1Approval>, MemoryError> {
         let abs = resolve_no_symlinks(&self.memory_root, Path::new(DREAM_PENDING_L1_REL_PATH))?;
         match fs::read_to_string(&abs) {
             Ok(raw) if !raw.trim().is_empty() => Ok(Some(serde_json::from_str(&raw)?)),
@@ -3737,11 +3739,36 @@ impl MemoryDreamEngine {
         }
     }
 
+    fn lock_pending_l1(&self) -> Result<tokio::sync::MutexGuard<'_, ()>, MemoryError> {
+        self.pending_l1_lock
+            .try_lock()
+            .map_err(|_| MemoryError::Conflict {
+                current_revision: "dream_l1_pending".to_owned(),
+                current_content: String::new(),
+            })
+    }
+
+    pub fn pending_l1_approval(&self) -> Result<Option<PendingL1Approval>, MemoryError> {
+        let _guard = self.lock_pending_l1()?;
+        self.read_pending_l1_approval()
+    }
+
     /// Approves and commits a staged `MEMORY.md` update after verifying optimistic SHA-256.
-    pub async fn approve_pending_l1(&self, service: &MemoryService) -> Result<bool, MemoryError> {
-        let Some(pending) = self.pending_l1_approval()? else {
+    pub async fn approve_pending_l1(
+        &self,
+        service: &MemoryService,
+        expected_run_id: Option<String>,
+    ) -> Result<bool, MemoryError> {
+        let _guard = self.lock_pending_l1()?;
+        let Some(pending) = self.read_pending_l1_approval()? else {
             return Ok(false);
         };
+        if expected_run_id
+            .as_deref()
+            .is_some_and(|id| id != pending.run_id.as_str())
+        {
+            return Ok(false);
+        }
         let current = match service.read_file("MEMORY.md".to_owned(), false).await {
             Ok(doc) => Some(doc),
             Err(MemoryError::NotFound { .. }) => None,
@@ -3776,13 +3803,25 @@ impl MemoryDreamEngine {
                 },
             )
             .await?;
+        // Do not delete a newer proposal staged during the awaited write.
+        let current = self.read_pending_l1_approval()?;
+        if current.as_ref().map(|p| p.run_id.as_str()) != Some(pending.run_id.as_str()) {
+            return Ok(false);
+        }
         let abs = resolve_no_symlinks(&self.memory_root, Path::new(DREAM_PENDING_L1_REL_PATH))?;
         let _ = fs::remove_file(abs);
         Ok(true)
     }
 
     /// Dismisses any pending `MEMORY.md` approval without modifying `MEMORY.md`.
-    pub fn dismiss_pending_l1(&self) -> Result<bool, MemoryError> {
+    pub fn dismiss_pending_l1(&self, expected_run_id: Option<String>) -> Result<bool, MemoryError> {
+        let _guard = self.lock_pending_l1()?;
+        if let Some(expected_run_id) = expected_run_id {
+            let pending = self.read_pending_l1_approval()?;
+            if pending.as_ref().map(|p| p.run_id.as_str()) != Some(expected_run_id.as_str()) {
+                return Ok(false);
+            }
+        }
         let abs = resolve_no_symlinks(&self.memory_root, Path::new(DREAM_PENDING_L1_REL_PATH))?;
         match fs::remove_file(&abs) {
             Ok(()) => Ok(true),
@@ -4386,6 +4425,7 @@ impl MemoryDreamEngine {
         // Persist pending MEMORY.md approval queue if enabled and non-empty.
         if let Some(ref pending) = pending_l1 {
             ensure_dir_no_symlinks(&self.memory_root, Path::new(WATERMARK_DIR))?;
+            let _pending_guard = self.lock_pending_l1()?;
             let abs = resolve_no_symlinks(&self.memory_root, Path::new(DREAM_PENDING_L1_REL_PATH))?;
             atomic_write_bytes_no_symlinks(&abs, &serde_json::to_vec_pretty(pending)?)?;
         }
@@ -6911,8 +6951,58 @@ mod tests {
         let shard_after_sha = sha256_str_hex(&fs::read_to_string(&shard_path).unwrap());
         assert_eq!(shard_before_sha, shard_after_sha);
 
-        // Approving pending L1 commits MEMORY.md cleanly!
-        assert!(svc.dream_engine().approve_pending_l1(&svc).await.unwrap());
+        // The UI wire exposes the same proposal and approval path without widening phone access.
+        let pending = crate::memory::commands::dream_pending(&svc)
+            .await
+            .unwrap()
+            .memory_dream_pending
+            .expect("pending proposal");
+        assert_eq!(pending.run_id, auto_run.report.run_id);
+        assert!(pending.unified_diff.contains("unique alpha check"));
+        let wrong_run =
+            crate::memory::commands::resolve_dream(&svc, true, Some("dream-other".to_owned()))
+                .await
+                .unwrap();
+        assert_eq!(wrong_run.memory_dream_resolved, Some(false));
+        assert!(
+            crate::memory::commands::dream_pending(&svc)
+                .await
+                .unwrap()
+                .memory_dream_pending
+                .is_some()
+        );
+        assert!(
+            !svc.dream_engine()
+                .approve_pending_l1(&svc, Some("dream-other".to_owned()))
+                .await
+                .unwrap()
+        );
+        assert!(
+            !svc.dream_engine()
+                .dismiss_pending_l1(Some("dream-other".to_owned()))
+                .unwrap()
+        );
+        assert!(
+            crate::memory::commands::dream_pending(&svc)
+                .await
+                .unwrap()
+                .memory_dream_pending
+                .is_some()
+        );
+        let mut status_rx = svc.watch_status();
+        let resolved =
+            crate::memory::commands::resolve_dream(&svc, true, Some(pending.run_id.clone()))
+                .await
+                .unwrap();
+        assert_eq!(resolved.memory_dream_resolved, Some(true));
+        status_rx.changed().await.unwrap();
+        assert!(
+            crate::memory::commands::dream_pending(&svc)
+                .await
+                .unwrap()
+                .memory_dream_pending
+                .is_none()
+        );
         let mem_doc = svc.read_file("MEMORY.md".to_owned(), false).await.unwrap();
         assert!(mem_doc.content.contains("unique alpha check"));
 

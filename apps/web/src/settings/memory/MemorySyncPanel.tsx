@@ -52,7 +52,7 @@ function PeerStatusBadge({ peer }: { readonly peer: MemoryPeerDisplay }) {
         border: "1px solid var(--goat2-border, #ECECEC)",
         borderRadius: 999,
         padding: "2px 9px",
-        ...text(11, INK, 600),
+        ...text(12, INK, 600),
         whiteSpace: "nowrap",
       }}
     >
@@ -198,9 +198,9 @@ export function MemorySyncPanel({
 
             {status.sync.snapshotNeeded ? (
               <>
-                <span style={text(12, FAINT)}>Sync refresh</span>
+                <span style={text(12, FAINT)}>{webT("settings.memory.sync.refresh")}</span>
                 <span style={text(12, "var(--goat2-status-warn, #C27A0E)", 500)}>
-                  A full refresh is needed for one or more devices.
+                  {webT("settings.memory.sync.fullRefreshNeeded")}
                 </span>
               </>
             ) : null}
@@ -230,17 +230,17 @@ export function MemorySyncPanel({
               >
                 <thead>
                   <tr>
-                    <th style={{ textAlign: "left", padding: "6px 8px 6px 0", borderBottom: `1px solid ${LINE}`, ...text(11, FAINT, 600) }}>
-                      Device
+                    <th style={{ textAlign: "left", padding: "6px 8px 6px 0", borderBottom: `1px solid ${LINE}`, ...text(12, FAINT, 600) }}>
+                      {webT("settings.memory.sync.columnDevice")}
                     </th>
-                    <th style={{ textAlign: "left", padding: "6px 8px", borderBottom: `1px solid ${LINE}`, ...text(11, FAINT, 600) }}>
-                      Status
+                    <th style={{ textAlign: "left", padding: "6px 8px", borderBottom: `1px solid ${LINE}`, ...text(12, FAINT, 600) }}>
+                      {webT("settings.memory.sync.columnStatus")}
                     </th>
-                    <th style={{ textAlign: "left", padding: "6px 8px", borderBottom: `1px solid ${LINE}`, ...text(11, FAINT, 600) }}>
-                      Details
+                    <th style={{ textAlign: "left", padding: "6px 8px", borderBottom: `1px solid ${LINE}`, ...text(12, FAINT, 600) }}>
+                      {webT("settings.memory.sync.columnDetails")}
                     </th>
-                    <th style={{ textAlign: "right", padding: "6px 0 6px 8px", borderBottom: `1px solid ${LINE}`, ...text(11, FAINT, 600) }}>
-                      Last synced
+                    <th style={{ textAlign: "right", padding: "6px 0 6px 8px", borderBottom: `1px solid ${LINE}`, ...text(12, FAINT, 600) }}>
+                      {webT("settings.memory.sync.columnLastSynced")}
                     </th>
                   </tr>
                 </thead>
@@ -259,7 +259,7 @@ export function MemorySyncPanel({
                             <span style={text(12, INK, 500)}>{peer.name}</span>
                             <code
                               style={{
-                                ...text(11, FAINT),
+                                ...text(12, FAINT),
                                 fontFamily: "var(--font-mono, ui-monospace, monospace)",
                               }}
                             >
@@ -276,7 +276,7 @@ export function MemorySyncPanel({
                               {peer.syncSummary}
                             </span>
                             {peer.errorText ? (
-                              <span style={text(11, "var(--goat2-danger, #D83A3A)")}>
+                              <span style={text(12, "var(--goat2-danger, #D83A3A)")}>
                                 {peer.errorText}
                               </span>
                             ) : null}

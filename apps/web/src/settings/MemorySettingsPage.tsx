@@ -1,5 +1,4 @@
-// Settings > Memory (Memory v2 3-Tab IA: Overview | History | Configure).
-// Calm achromatic productivity surface following $dev-design and frozen Memory v2 contracts.
+// Settings > Memory: calm achromatic 3-tab surface following $dev-design and frozen contracts.
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { setV1Location, V1Boundary } from "@v1/surfaces";
 import { useHostContext, useHostSelector } from "../host/HostProvider.tsx";
@@ -56,9 +55,10 @@ import {
   type MemoryOverviewScopeFilter,
 } from "./memory/memoryViewModel.ts";
 import "./memory/memoryStyles.css";
+import { MemoryDreamReviewCard } from "./memory/MemoryDreamReviewCard.tsx";
+import { useMemoryDreamReview } from "./memory/useMemoryDreamReview.ts";
 
-export { SETTINGS_MEMORY_PATH };
-export type { MemorySettingsTab };
+export { SETTINGS_MEMORY_PATH }; export type { MemorySettingsTab };
 
 export interface MemorySettingsMainProps {
   readonly onOpenThread?: ((threadId: string) => void) | undefined;
@@ -73,6 +73,7 @@ export function MemorySettingsMain({
   const hostCtx = useHostContext();
   const { client } = hostCtx;
   const memoryTransport = hostCtx.rawTransport ?? hostCtx.transport ?? null;
+  const dreamReview = useMemoryDreamReview();
   const nowDate = hostCtx.now();
   const nowMs = nowDate.getTime();
   const nowIso = nowDate.toISOString();
@@ -687,14 +688,20 @@ export function MemorySettingsMain({
     setSyncNotice(null);
     const shouldRebuildSemantic = Boolean(detail?.hasV2Fields && detail.semantic.enabled);
     void memoryRebuildIndex(client, memoryTransport).then(async (outcome) => {
-      if (shouldRebuildSemantic) {
-        await memorySemanticAction(client, { action: "rebuild" }, memoryTransport);
-      }
-      setRebuildingIndex(false);
       if (!outcome.ok) {
+        setRebuildingIndex(false);
         setSyncActionError(outcome.message);
         return;
       }
+      if (shouldRebuildSemantic) {
+        const semanticOutcome = await memorySemanticAction(client, { action: "rebuild" }, memoryTransport);
+        if (!semanticOutcome.ok) {
+          setRebuildingIndex(false);
+          setSyncActionError(semanticOutcome.message);
+          return;
+        }
+      }
+      setRebuildingIndex(false);
       setSyncNotice(
         outcome.value.indexState === "building"
           ? webT("settings.memory.sync.rebuildStarted")
@@ -773,6 +780,7 @@ export function MemorySettingsMain({
 
         {status && detail ? (
           <>
+            {activeTab === "overview" ? <MemoryDreamReviewCard review={dreamReview} /> : null}
             {activeTab === "overview" ? (
               <MemoryOverviewTab
                 status={status}

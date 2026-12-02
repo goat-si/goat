@@ -1998,6 +1998,14 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+        let wire_receipt = crate::memory::commands::turn_receipt(
+            &svc,
+            caller.thread_id.clone(),
+            "run-alpha".to_owned(),
+        )
+        .await
+        .expect("turn_receipt command");
+        assert_eq!(wire_receipt.memory_turn_receipt, Some(receipt));
     }
 
     #[tokio::test]
@@ -2447,6 +2455,23 @@ mod tests {
             .await
             .expect("effective_prompt");
         assert!(prompt_val.memory_effective_prompt.is_some());
+
+        let pending = crate::memory::commands::dream_pending(&svc)
+            .await
+            .expect("dream_pending");
+        assert!(pending.memory_dream_pending.is_none());
+        let resolved = crate::memory::commands::resolve_dream(&svc, true, None)
+            .await
+            .expect("resolve without pending");
+        assert_eq!(resolved.memory_dream_resolved, Some(false));
+        let missing = crate::memory::commands::turn_receipt(
+            &svc,
+            ThreadId::new("thread-missing"),
+            "run-missing".to_owned(),
+        )
+        .await
+        .expect("missing turn receipt");
+        assert!(missing.memory_turn_receipt.is_none());
     }
 
     struct GatedMockByteSource {

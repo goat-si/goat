@@ -10,9 +10,9 @@ import {
   MEMORY_BOT_L1_MAX_CHARS, MEMORY_HISTORY_GLOBAL_MAX_BYTES,
 } from "@goat2/contracts-rs";
 import type {
-  MemoryDreamReport, MemoryEffectivePromptPreview, MemoryEffectivePromptSlot,
+  MemoryDreamPendingApproval, MemoryDreamReport, MemoryEffectivePromptPreview, MemoryEffectivePromptSlot,
   MemoryEpisodicRetention, MemoryHistoryRun, MemoryHistoryRunFileDiff, MemoryHistoryRunKind,
-  MemoryRemoveResult, MemoryRevertResult, MemorySemanticState, MemorySemanticStatus,
+  MemoryRemoveResult, MemoryRevertResult, MemorySemanticState, MemorySemanticStatus, TurnMemoryReceipt,
 } from "@goat2/contracts-rs";
 import type {
   ClientFrame, CommandBody, CommandResult, HostFrame, MemoryBudgetSnapshot, MemoryCompactResult,
@@ -34,9 +34,9 @@ export {
 };
 
 export type {
-  MemoryDreamReport, MemoryEffectivePromptPreview, MemoryEffectivePromptSlot,
+  MemoryDreamPendingApproval, MemoryDreamReport, MemoryEffectivePromptPreview, MemoryEffectivePromptSlot,
   MemoryEpisodicRetention, MemoryHistoryRun, MemoryHistoryRunFileDiff, MemoryHistoryRunKind,
-  MemoryRemoveResult, MemoryRevertResult, MemorySemanticState, MemorySemanticStatus,
+  MemoryRemoveResult, MemoryRevertResult, MemorySemanticState, MemorySemanticStatus, TurnMemoryReceipt,
 };
 
 export type {
@@ -126,15 +126,15 @@ const HISTORY_RUN_KINDS: ReadonlySet<string> = new Set<MemoryHistoryRunKind>([
 
 let memorySubSeq = 0;
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function readString(value: unknown): string | null {
+export function readString(value: unknown): string | null {
   return typeof value === "string" ? value : null;
 }
 
-function readNonEmptyString(value: unknown): string | null {
+export function readNonEmptyString(value: unknown): string | null {
   return typeof value === "string" && value.trim().length > 0 ? value : null;
 }
 
@@ -142,20 +142,20 @@ function readNonNegativeNumber(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
 }
 
-function readBool(value: unknown, fallback: boolean): boolean {
+export function readBool(value: unknown, fallback: boolean): boolean {
   return typeof value === "boolean" ? value : fallback;
 }
 
-function readStringArray(value: unknown): string[] {
+export function readStringArray(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
 }
 
 /** Spreads `{ [key]: value }` only when present, matching the generated optional wire fields. */
-function optionalField<K extends string, V>(key: K, value: V | null): { [P in K]?: V } {
+export function optionalField<K extends string, V>(key: K, value: V | null): { [P in K]?: V } {
   return (value === null ? {} : { [key]: value }) as { [P in K]?: V };
 }
 
-function pickField(record: Record<string, unknown>, camel: string, snake?: string): unknown {
+export function pickField(record: Record<string, unknown>, camel: string, snake?: string): unknown {
   return record[camel] !== undefined ? record[camel] : snake !== undefined ? record[snake] : undefined;
 }
 
@@ -175,7 +175,7 @@ function unwrapPayload(
   return val;
 }
 
-function buildBody(type: string, fields?: Record<string, unknown>): CommandBody {
+export function buildBody(type: string, fields?: Record<string, unknown>): CommandBody {
   const out: Record<string, unknown> = { type };
   if (fields) {
     for (const [key, value] of Object.entries(fields)) {
@@ -365,7 +365,7 @@ export function watchMemoryStatus(
   };
 }
 
-function classifyError(result: CommandResult): {
+export function classifyError(result: CommandResult): {
   readonly kind: MemoryCommandErrorKind;
   readonly message: string;
 } {
@@ -423,7 +423,7 @@ function classifyThrownCommandError(
   return { ok: false, kind: "failed", message: msg };
 }
 
-async function runCommand<T extends CommandBody>(
+export async function runCommand<T extends CommandBody>(
   client: MemoryClientLike,
   body: T,
   transport?: Transport | null,
@@ -454,7 +454,7 @@ async function runCommand<T extends CommandBody>(
   });
 }
 
-async function execCommand<T>(
+export async function execCommand<T>(
   client: MemoryClientLike,
   body: CommandBody,
   transport: Transport | null | undefined,
@@ -472,10 +472,10 @@ function parseSemanticStatus(raw: unknown): MemorySemanticStatus {
   const rec = isRecord(raw) ? raw : {};
   const rawState = readString(pickField(rec, "state"));
   const state: MemorySemanticState =
-    rawState !== null && SEMANTIC_STATES.has(rawState) ? (rawState as MemorySemanticState) : "fallback_fts_only";
+    rawState !== null && SEMANTIC_STATES.has(rawState) ? (rawState as MemorySemanticState) : "not_downloaded";
   const dlRaw = readNonNegativeNumber(pickField(rec, "downloadPercent", "download_percent"));
   return {
-    enabled: readBool(pickField(rec, "enabled"), true),
+    enabled: readBool(pickField(rec, "enabled"), false),
     state,
     modelId: readNonEmptyString(pickField(rec, "modelId", "model_id")) ?? MEMORY_DEFAULT_SEMANTIC_MODEL_ID,
     ...(dlRaw === null ? {} : { downloadPercent: Math.min(100, Math.round(dlRaw)) }),
@@ -504,8 +504,8 @@ export function readMemoryStatusDetail(status: MemoryStatusSnapshot): MemoryStat
     semantic: parseSemanticStatus(pickField(rec, "semantic")),
     episodicRetention:
       retRaw !== null && EPISODIC_RETENTIONS.has(retRaw) ? (retRaw as MemoryEpisodicRetention) : "90d",
-    dreamEnabled: readBool(pickField(rec, "dreamEnabled", "dream_enabled"), true),
-    dreamRequireL1Approval: readBool(pickField(rec, "dreamRequireL1Approval", "dream_require_l1_approval"), true),
+    dreamEnabled: readBool(pickField(rec, "dreamEnabled", "dream_enabled"), false),
+    dreamRequireL1Approval: readBool(pickField(rec, "dreamRequireL1Approval", "dream_require_l1_approval"), false),
     dreamLeaderDevice: readNonEmptyString(pickField(rec, "dreamLeaderDevice", "dream_leader_device")),
     dreamPendingSessions: readInt(rec, "dreamPendingSessions", "dream_pending_sessions"),
     dreamLastRunAt: readNonEmptyString(pickField(rec, "dreamLastRunAt", "dream_last_run_at")),
@@ -792,6 +792,7 @@ export async function memoryCancelDream(
 ): Promise<MemoryCommandOutcome<void>> {
   return execCommand(client, buildBody("memory_cancel_dream"), transport, DEFAULT_FAILED_MESSAGE, () => undefined);
 }
+
 
 export async function memoryListHistoryRuns(
   client: MemoryClientLike,

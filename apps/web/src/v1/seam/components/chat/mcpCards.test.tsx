@@ -671,6 +671,88 @@ describe("UserMessageTurnMemory", () => {
     expect(container.textContent).toContain("Query: deploy policy");
   });
 
+  it("loads and merges a real host turn receipt and offers retry on failure", async () => {
+    const { client, command } = makeMockClient();
+    command.mockImplementation(async (body) => {
+      if (body.type !== "memory_turn_receipt") throw new Error("unexpected command");
+      return {
+        type: "command_result",
+        reqId: "r-receipt",
+        ok: true,
+        value: {
+          memoryTurnReceipt: {
+            threadId: THREAD_ID,
+            turnId: "run-mem-1",
+            entries: [{
+              id: "mem-live",
+              kind: "provided",
+              path: "USER.md",
+              excerpt: "Likes tea",
+              recordedAt: "2026-12-02T00:00:00Z",
+            }],
+            recalledIds: [],
+            writtenIds: [],
+            truncated: false,
+            incomplete: false,
+            updatedAt: "2026-12-02T00:00:00Z",
+          },
+        },
+      };
+    });
+    const mounted = mount(
+      <TimelineThreadContext.Provider value={THREAD_ID}>
+        <UserMessageTurnMemory row={makeUserRow()} />
+      </TimelineThreadContext.Provider>,
+      client,
+    );
+    await act(async () => {});
+    act(() => mounted.container.querySelector<HTMLButtonElement>("[data-turn-memory-trigger]")?.click());
+    await act(async () => {});
+    expect(mounted.container.querySelector("[data-turn-memory-trigger]")?.textContent).toContain("Memory · 1 recalled");
+    expect(command).toHaveBeenCalledWith(expect.objectContaining({
+      type: "memory_turn_receipt",
+      threadId: THREAD_ID,
+      turnId: "run-mem-1",
+    }));
+
+    const failure = makeMockClient();
+    failure.command.mockResolvedValue({
+      type: "command_result",
+      reqId: "r-error",
+      ok: false,
+      error: { code: "internal", reason: "internal", message: "Offline", retryable: true },
+    });
+    const failed = mount(
+      <TimelineThreadContext.Provider value={THREAD_ID}>
+        <UserMessageTurnMemory row={makeUserRow()} />
+      </TimelineThreadContext.Provider>,
+      failure.client,
+    );
+    await act(async () => {});
+    act(() => failed.container.querySelector<HTMLButtonElement>("[data-turn-memory-trigger]")?.click());
+    await act(async () => {});
+    const retry = failed.container.querySelector<HTMLButtonElement>("[data-turn-memory-retry]");
+    expect(retry?.textContent).toContain("Could not load memory details. Try again.");
+    act(() => retry?.click());
+    await act(async () => {});
+    expect(failure.command.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("skips steer rows without fetching a receipt", async () => {
+    const { client, command } = makeMockClient();
+    const row = makeUserRow();
+    row.message.inputIntent = "steer";
+    const mounted = mount(
+      <TimelineThreadContext.Provider value={THREAD_ID}>
+        <UserMessageTurnMemory row={row} />
+      </TimelineThreadContext.Provider>,
+      client,
+    );
+    await act(async () => {});
+    expect(mounted.container.innerHTML).toBe("");
+    expect(command).not.toHaveBeenCalled();
+  });
+
   it("recognizes goat_call and memory_recall invocations from HostClient thread lines", () => {
     const lines: LogLine[] = [
       fakeLine(1, "2026-12-01T10:00:01.000Z", {

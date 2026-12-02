@@ -803,6 +803,10 @@
       "types": "./src/goat2/machineIdentity.ts",
       "default": "./src/goat2/machineIdentity.ts"
     },
+    "./goat2/memory": {
+      "types": "./src/goat2/memoryMethods.ts",
+      "default": "./src/goat2/memoryMethods.ts"
+    },
     "./goat2/phone-hello": {
       "types": "./src/goat2/phoneHello.ts",
       "default": "./src/goat2/phoneHello.ts"

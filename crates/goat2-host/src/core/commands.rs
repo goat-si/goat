@@ -2675,6 +2675,9 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::MemoryRebuildIndex { .. }
         | Command::MemoryDreamNow { .. }
         | Command::MemoryCancelDream { .. }
+        | Command::MemoryDreamPending { .. }
+        | Command::MemoryDreamResolve { .. }
+        | Command::MemoryTurnReceipt { .. }
         | Command::MemoryListHistoryRuns { .. }
         | Command::MemoryRevertRun { .. }
         | Command::MemoryRemoveFile { .. }
@@ -3190,6 +3193,15 @@ async fn execute_11(host: &Host, frame: Command) -> Executed {
             crate::memory::commands::dream_now(mem, dry_run).await
         }
         Command::MemoryCancelDream { .. } => crate::memory::commands::cancel_dream(mem).await,
+        Command::MemoryDreamPending { .. } => crate::memory::commands::dream_pending(mem).await,
+        Command::MemoryDreamResolve {
+            approve,
+            expected_run_id,
+            ..
+        } => crate::memory::commands::resolve_dream(mem, approve, expected_run_id).await,
+        Command::MemoryTurnReceipt {
+            thread_id, turn_id, ..
+        } => crate::memory::commands::turn_receipt(mem, thread_id, turn_id).await,
         Command::MemoryListHistoryRuns { limit, kind, .. } => {
             crate::memory::commands::list_history_runs(mem, limit, kind).await
         }

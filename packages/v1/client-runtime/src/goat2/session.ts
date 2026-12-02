@@ -38,6 +38,7 @@ import { registerGoat2BotMethods } from "./botMethods.ts";
 import { registerGoat2GitMethods } from "./gitMethods.ts";
 import { registerGoat2HandoffMethods } from "./handoffMethods.ts";
 import { registerGoat2MediaMethods } from "./mediaMethods.ts";
+import { registerGoat2MemoryMethods } from "./memoryMethods.ts";
 import { registerGoat2PrMethods } from "./prMethods.ts";
 import { registerGoat2ProjectMethods } from "./projectMethods.ts";
 import { registerGoat2ScheduledTaskMethods } from "./scheduledTasksMethods.ts";
@@ -412,6 +413,7 @@ export const goat2Methods: Record<
   registerGoat2SearchMethods(),
   registerGoat2BotMethods(),
   registerGoat2MediaMethods(),
+  registerGoat2MemoryMethods(),
   registerGoat2HandoffMethods(),
   registerGoat2PrMethods(),
   registerGoat2ProjectMethods(),

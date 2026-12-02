@@ -2,7 +2,7 @@
 // Surfaces turn memory provenance (recalled memories, reads, and writes) under a user message row
 // via a compact neutral progressive-disclosure trigger, returning null when no provenance exists.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import { useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import type { LogLine } from "../../../../host/wire.ts";
@@ -15,6 +15,7 @@ import {
   useTimelineCopyToComposer,
   useTimelineThreadId,
 } from "../../goat2/timeline/threadContext.ts";
+import { memoryTurnReceipt } from "../../../../host/memoryReview.ts";
 
 export type TurnMemoryEntryKind = "recalled" | "provided" | "read" | "write" | "forgotten";
 
@@ -169,6 +170,10 @@ function extractFromContainer(container: Record<string, unknown> | null, prefix:
   return { entries, truncated, incomplete };
 }
 
+export function turnMemoryProvenanceFromReceipt(receipt: unknown): TurnMemoryProvenance | null {
+  return extractFromContainer(asRecord({ turnMemory: receipt }), "host");
+}
+
 const GOAT_CALL_TOOL_RE =
   /^(?:(?:mcp[-_]{1,2})?goat(?:__|[-_.:/ ]|\s*·\s*)|goat-\S+_)?goat[._]call$/iu;
 
@@ -314,6 +319,10 @@ export function UserMessageTurnMemory({
   const t = useWebT();
   const [open, setOpen] = useState(false);
   const client = useOptionalHostClient();
+  const [remoteProvenance, setRemoteProvenance] = useState<TurnMemoryProvenance | null>(null);
+  const [receiptError, setReceiptError] = useState<string | null>(null);
+  const [receiptLoading, setReceiptLoading] = useState(false);
+  const [receiptRetry, setReceiptRetry] = useState(0);
   const timelineThreadId = useTimelineThreadId();
   const threadId = row.projectedItem?.item.threadId ?? timelineThreadId ?? null;
   const canReadSnapshot =
@@ -326,116 +335,199 @@ export function UserMessageTurnMemory({
     canReadSnapshot ? client.subscribe : NO_SUBSCRIBE,
     () => (canReadSnapshot ? (client.getSnapshot().state.threads[threadId]?.lines ?? EMPTY_LINES) : EMPTY_LINES),
   );
-
+  const connection = useSyncExternalStore(
+    canReadSnapshot ? client.subscribe : NO_SUBSCRIBE,
+    () => (canReadSnapshot ? client.getSnapshot().connection : "closed"),
+  );
+  const inputIntent = row.message.inputIntent;
+  const isSteer = inputIntent === "steer" || inputIntent === "promoted_queued_to_steer";
   const onCopyToComposer = useTimelineCopyToComposer();
   const showCopyToComposer =
     onCopyToComposer !== null &&
     row.message.role === "user" &&
     row.revertTurnCount === undefined &&
     row.message.text.trim().length > 0;
-  const provenance = extractTurnMemoryProvenance(row, logLines);
-  if (provenance === null && !showCopyToComposer) return null;
+  const copyButton = showCopyToComposer ? (
+    <button
+      type="button"
+      data-copy-to-composer=""
+      aria-label="Copy to composer"
+      onClick={() => onCopyToComposer(row.message.text)}
+      className="inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-2xs font-medium text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+    >
+      Copy to composer
+    </button>
+  ) : null;
 
-  const triggerLabel = provenance ? summaryLabelFor(provenance, t) : null;
+  const runId = row.message.runId;
+  const runFinished = logLines.some((line) => line.type === "run.finished" && line.runId === runId);
+  // oxlint-disable-next-line goat/react-effect-budget -- Load the structured receipt for this user turn and ignore late replies after row or session changes.
+  useEffect(() => {
+    if (!open || isSteer || !client || !threadId || !runId || connection !== "open" || typeof client.command !== "function") {
+      setReceiptError(null);
+      setReceiptLoading(false);
+      return;
+    }
+    let active = true;
+    setReceiptLoading(true);
+    void memoryTurnReceipt(client, { threadId, turnId: runId }).then((outcome) => {
+      if (!active) return;
+      setReceiptLoading(false);
+      if (outcome.ok) {
+        setRemoteProvenance(outcome.value ? turnMemoryProvenanceFromReceipt(outcome.value) : null);
+        setReceiptError(null);
+      } else if (outcome.kind === "unavailable") {
+        setRemoteProvenance(null);
+        setReceiptError(null);
+      } else {
+        setReceiptError(outcome.message);
+      }
+    });
+    return () => { active = false; };
+  }, [client, connection, open, isSteer, receiptRetry, runFinished, runId, threadId]);
+
+  const localProvenance = extractTurnMemoryProvenance(row, logLines);
+  const provenance = (() => {
+    if (!remoteProvenance) return localProvenance;
+    const entries = [...(localProvenance?.entries ?? [])];
+    const seen = new Set(entries.map((entry) => entry.id));
+    for (const entry of remoteProvenance.entries) {
+      if (!seen.has(entry.id)) entries.push(entry);
+    }
+    return {
+      entries,
+      truncated: localProvenance?.truncated === true || remoteProvenance.truncated === true,
+      incomplete: localProvenance?.incomplete === true || remoteProvenance.incomplete === true,
+    };
+  })();
+  if (provenance === null && receiptError && connection === "open") {
+    return (
+      <button
+        type="button"
+        data-turn-memory-retry=""
+        onClick={() => setReceiptRetry((value) => value + 1)}
+        className="ml-auto mt-1 block min-h-11 min-w-11 rounded-md px-2 py-1 text-xs text-muted-foreground underline focus-visible:outline-2 focus-visible:outline-ring"
+      >
+        {t("turnMemory.loadError")}
+      </button>
+    );
+  }
+  if (provenance === null && (!client || isSteer)) {
+    return copyButton ? (
+      <div className="ml-auto mt-1 flex w-fit max-w-full flex-col items-end gap-1 text-xs text-muted-foreground">
+        {copyButton}
+      </div>
+    ) : null;
+  }
+
+  const triggerLabel = provenance ? summaryLabelFor(provenance, t) : t("turnMemory.title");
+
+  if (open && provenance === null) {
+    return (
+      <div data-turn-memory="" className="ml-auto mt-1 flex w-fit max-w-full flex-col items-end gap-1 text-xs text-muted-foreground">
+        {copyButton}
+        <button type="button" aria-expanded="true" data-turn-memory-trigger="" onClick={() => setOpen(false)} className="inline-flex items-center gap-1.5 rounded-md border border-border/60 bg-card/40 px-2 py-0.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
+          <BrainIcon aria-hidden="true" className="size-3 shrink-0" />
+          <span>{triggerLabel}</span>
+          <ChevronDownIcon aria-hidden="true" className="size-3 shrink-0 rotate-180 transition-transform" />
+        </button>
+        <div data-turn-memory-panel="" className="mt-1.5 w-full max-w-md space-y-2 rounded-lg border border-border/70 bg-card/60 p-2.5 text-left text-xs text-foreground shadow-xs">
+          <p className="text-muted-foreground">
+            {receiptLoading
+              ? t("turnMemory.loading")
+              : connection !== "open"
+                ? t("turnMemory.offline")
+                : t("turnMemory.noActivity")}
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div
-      data-turn-memory={provenance !== null ? "" : undefined}
+      data-turn-memory=""
       className="ml-auto mt-1 flex w-fit max-w-full flex-col items-end gap-1 text-xs text-muted-foreground"
     >
-      {showCopyToComposer ? (
-        <button
-          type="button"
-          data-copy-to-composer=""
-          aria-label="Copy to composer"
-          onClick={() => onCopyToComposer(row.message.text)}
-          className="inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-2xs font-medium text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+      {copyButton}
+      <button
+        type="button"
+        aria-expanded={open}
+        data-turn-memory-trigger=""
+        onClick={() => setOpen((value) => !value)}
+        className="inline-flex items-center gap-1.5 rounded-md border border-border/60 bg-card/40 px-2 py-0.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+      >
+        <BrainIcon aria-hidden="true" className="size-3 shrink-0" />
+        <span>{triggerLabel}</span>
+        <ChevronDownIcon
+          aria-hidden="true"
+          className={cn("size-3 shrink-0 transition-transform", open && "rotate-180")}
+        />
+      </button>
+
+      {open && provenance ? (
+        <div
+          data-turn-memory-panel=""
+          className="mt-1.5 w-full max-w-md space-y-2 rounded-lg border border-border/70 bg-card/60 p-2.5 text-left text-xs text-foreground shadow-xs"
         >
-          Copy to composer
-        </button>
-      ) : null}
-      {provenance !== null && triggerLabel !== null ? (
-        <>
-          <button
-            type="button"
-            aria-expanded={open}
-            data-turn-memory-trigger=""
-            onClick={() => setOpen((value) => !value)}
-            className="inline-flex items-center gap-1.5 rounded-md border border-border/60 bg-card/40 px-2 py-0.5 text-2xs font-medium text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-          >
-            <BrainIcon aria-hidden="true" className="size-3 shrink-0" />
-            <span>{triggerLabel}</span>
-            <ChevronDownIcon
-              aria-hidden="true"
-              className={cn("size-3 shrink-0 transition-transform", open && "rotate-180")}
-            />
-          </button>
+          {provenance.entries.length === 0 ? (
+            <p className="text-muted-foreground">
+              {t("turnMemory.empty")}
+            </p>
+          ) : (
+            <ul className="space-y-1.5">
+              {provenance.entries.map((entry) => (
+                <li
+                  key={entry.id}
+                  data-turn-memory-entry=""
+                  className="space-y-1 rounded-md border border-border/50 bg-background/70 px-2.5 py-1.5"
+                >
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Badge size="sm" variant="secondary">
+                      {t(ENTRY_KIND_LABEL_KEY[entry.kind])}
+                    </Badge>
+                    {entry.scope ? (
+                      <span
+                        data-turn-memory-scope=""
+                        className="rounded-sm bg-muted px-1.5 py-0.5 text-xs text-muted-foreground"
+                      >
+                        {entry.scope}
+                      </span>
+                    ) : null}
+                    {entry.source ? (
+                      <code
+                        data-turn-memory-source=""
+                        className="min-w-0 truncate font-mono text-xs text-muted-foreground"
+                      >
+                        {entry.source}
+                        {entry.revisionId ? ` · rev ${entry.revisionId}` : ""}
+                      </code>
+                    ) : null}
+                  </div>
+                  {entry.query ? (
+                    <p className="text-xs text-muted-foreground">
+                      {t("turnMemory.query", { query: entry.query })}
+                    </p>
+                  ) : null}
+                  {entry.excerpt ? (
+                    <p className="leading-relaxed text-foreground/90">{entry.excerpt}</p>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          )}
 
-          {open ? (
-            <div
-              data-turn-memory-panel=""
-              className="mt-1.5 w-full max-w-md space-y-2 rounded-lg border border-border/70 bg-card/60 p-2.5 text-left text-xs text-foreground shadow-xs"
-            >
-              {provenance.entries.length === 0 ? (
-                <p className="text-muted-foreground">
-                  {t("turnMemory.empty")}
-                </p>
-              ) : (
-                <ul className="space-y-1.5">
-                  {provenance.entries.map((entry) => (
-                    <li
-                      key={entry.id}
-                      data-turn-memory-entry=""
-                      className="space-y-1 rounded-md border border-border/50 bg-background/70 px-2.5 py-1.5"
-                    >
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <Badge size="sm" variant="secondary">
-                          {t(ENTRY_KIND_LABEL_KEY[entry.kind])}
-                        </Badge>
-                        {entry.scope ? (
-                          <span
-                            data-turn-memory-scope=""
-                            className="rounded-sm bg-muted px-1.5 py-0.5 text-3xs text-muted-foreground"
-                          >
-                            {entry.scope}
-                          </span>
-                        ) : null}
-                        {entry.source ? (
-                          <code
-                            data-turn-memory-source=""
-                            className="min-w-0 truncate font-mono text-3xs text-muted-foreground"
-                          >
-                            {entry.source}
-                            {entry.revisionId ? ` · rev ${entry.revisionId}` : ""}
-                          </code>
-                        ) : null}
-                      </div>
-                      {entry.query ? (
-                        <p className="text-2xs text-muted-foreground">
-                          {t("turnMemory.query", { query: entry.query })}
-                        </p>
-                      ) : null}
-                      {entry.excerpt ? (
-                        <p className="leading-relaxed text-foreground/90">{entry.excerpt}</p>
-                      ) : null}
-                    </li>
-                  ))}
-                </ul>
-              )}
-
-              {provenance.truncated ? (
-                <p className="text-2xs text-muted-foreground">
-                  {t("turnMemory.truncated")}
-                </p>
-              ) : null}
-              {provenance.incomplete ? (
-                <p className="text-2xs text-muted-foreground">
-                  {t("turnMemory.incomplete")}
-                </p>
-              ) : null}
-            </div>
+          {provenance.truncated ? (
+            <p className="text-xs text-muted-foreground">
+              {t("turnMemory.truncated")}
+            </p>
           ) : null}
-        </>
+          {provenance.incomplete ? (
+            <p className="text-xs text-muted-foreground">
+              {t("turnMemory.incomplete")}
+            </p>
+          ) : null}
+        </div>
       ) : null}
     </div>
   );

@@ -10,6 +10,8 @@
 //! - `memory_rebuild_index`
 //! - `memory_dream_now`
 //! - `memory_cancel_dream`
+//! - `memory_dream_pending` / `memory_dream_resolve`
+//! - `memory_turn_receipt`
 //! - `memory_list_history_runs`
 //! - `memory_revert_run`
 //! - `memory_semantic_action`
@@ -329,6 +331,73 @@ pub async fn cancel_dream(service: &MemoryService) -> CommandReply {
     let cancelled = service.cancel_dream();
     Ok(CommandValue {
         memory_dream_cancelled: Some(cancelled),
+        ..CommandValue::default()
+    })
+}
+
+pub async fn dream_pending(service: &MemoryService) -> CommandReply {
+    let pending = service
+        .dream_engine()
+        .pending_l1_approval()
+        .map_err(map_cmd_err)?;
+    Ok(CommandValue {
+        memory_dream_pending: pending.map(|pending| goat2_contracts::MemoryDreamPendingApproval {
+            run_id: pending.run_id,
+            at: pending.at,
+            base_sha256: pending.base_sha256,
+            proposed_content: pending.proposed_content,
+            unified_diff: pending.unified_diff,
+        }),
+        ..CommandValue::default()
+    })
+}
+
+pub async fn resolve_dream(
+    service: &MemoryService,
+    approve: bool,
+    expected_run_id: Option<String>,
+) -> CommandReply {
+    if let Some(ref expected_run_id) = expected_run_id {
+        let staged_run_id = service
+            .dream_engine()
+            .pending_l1_approval()
+            .map_err(map_cmd_err)?
+            .map(|pending| pending.run_id);
+        if staged_run_id.as_deref() != Some(expected_run_id.as_str()) {
+            return Ok(CommandValue {
+                memory_dream_resolved: Some(false),
+                ..CommandValue::default()
+            });
+        }
+    }
+    let resolved = if approve {
+        service
+            .dream_engine()
+            .approve_pending_l1(service, expected_run_id.clone())
+            .await
+            .map_err(map_cmd_err)?
+    } else {
+        service
+            .dream_engine()
+            .dismiss_pending_l1(expected_run_id)
+            .map_err(map_cmd_err)?
+    };
+    if resolved && let Err(error) = service.refresh_status_now().await {
+        tracing::warn!(%error, "memory status refresh after dream resolution failed");
+    }
+    Ok(CommandValue {
+        memory_dream_resolved: Some(resolved),
+        ..CommandValue::default()
+    })
+}
+
+pub async fn turn_receipt(
+    service: &MemoryService,
+    thread_id: goat2_contracts::ThreadId,
+    turn_id: String,
+) -> CommandReply {
+    Ok(CommandValue {
+        memory_turn_receipt: service.turn_receipt(&thread_id, &turn_id),
         ..CommandValue::default()
     })
 }

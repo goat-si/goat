@@ -7,7 +7,7 @@ import { scrollToSettingsTarget, setV1Location } from "@v1/surfaces";
 import {
   ArchiveIcon, BellIcon, BlocksIcon, BotIcon, BrainIcon, CalendarClockIcon, CodeIcon, FolderIcon, GitBranchIcon, HardDriveIcon, InfoIcon, KeyboardIcon, LockIcon, MessageCircleIcon, MessagesSquareIcon, MonitorIcon, PaletteIcon, ServerIcon, Settings2Icon, SnapShotIcon, UserRoundIcon, XIcon,
 } from "../v1/components/solar/index.tsx";
-import { FAINT, INK, text } from "../providers/ui.tsx";
+import { FAINT, INK, MUTED, text } from "../providers/ui.tsx";
 import { SETTINGS_ABOUT_PATH, SETTINGS_ACCOUNT_PATH, SETTINGS_APPEARANCE_PATH, SETTINGS_ARCHIVED_PATH, SETTINGS_CHANNELS_PATH, SETTINGS_COMPUTER_USE_PATH, SETTINGS_DEVELOPER_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_INTEGRATIONS_PATH, SETTINGS_KEYBINDINGS_PATH, SETTINGS_MEMORY_PATH, SETTINGS_PROJECTS_PATH, SETTINGS_PROVIDERS_PATH, SETTINGS_ROUTINES_PATH, SETTINGS_SECRETS_PATH, SETTINGS_SNAP_SHOT_PATH, SETTINGS_SOURCE_CONTROL_PATH, SETTINGS_STORAGE_PATH, SETTINGS_VOICE_PATH } from "./SettingsMode.tsx";
 import { VoiceMicIcon } from "./VoiceSettingsPage.tsx";
 
@@ -437,7 +437,7 @@ function sectionIconForPath(targetPath: string): ComponentType<{ size?: number }
   return settingsSection(targetPath)?.icon ?? Settings2Icon;
 }
 
-export function SettingsNav({ path, onOpen }: { path: string; onOpen: (path: string) => void }) {
+export function SettingsNav({ path, onOpen, memoryReviewPending = false }: { path: string; onOpen: (path: string) => void; memoryReviewPending?: boolean }) {
   const locale = useWebLocale();
   const webT = useWebT();
   const [query, setQuery] = useState("");
@@ -541,7 +541,7 @@ export function SettingsNav({ path, onOpen }: { path: string; onOpen: (path: str
         {isSearching ? (
           <button
             type="button"
-            aria-label="Clear settings search"
+            aria-label={webT("settings.nav.clearSearchAria")}
             onClick={() => {
               clearSearch();
               input.current?.focus();
@@ -551,7 +551,7 @@ export function SettingsNav({ path, onOpen }: { path: string; onOpen: (path: str
             <XIcon size={12} />
           </button>
         ) : (
-          <span aria-hidden="true" style={{ border: "1px solid var(--goat2-border-strong, #DADADA)", borderRadius: 4, paddingBlock: 1, paddingInline: 5, ...text(11, FAINT), lineHeight: "14px" }}>/</span>
+          <span aria-hidden="true" style={{ border: "1px solid var(--goat2-border-strong, #DADADA)", borderRadius: 4, paddingBlock: 1, paddingInline: 5, ...text(12, FAINT), lineHeight: "14px" }}>/</span>
         )}
       </label>
 
@@ -562,7 +562,7 @@ export function SettingsNav({ path, onOpen }: { path: string; onOpen: (path: str
           <div
             id={RESULTS_LISTBOX_ID}
             role="listbox"
-            aria-label="Settings search results"
+            aria-label={webT("settings.nav.resultsAria")}
             style={{ display: "flex", flexDirection: "column", gap: 2, paddingTop: 8 }}
           >
             {results.map((item, index) => {
@@ -605,7 +605,7 @@ export function SettingsNav({ path, onOpen }: { path: string; onOpen: (path: str
                     <span style={{ fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 13, fontWeight: 500, lineHeight: "16px", color: INK, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                       {item.title}
                     </span>
-                    <span style={{ ...text(11, FAINT), lineHeight: "14px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    <span style={{ ...text(12, FAINT), lineHeight: "14px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                       {subtitle}
                     </span>
                   </span>
@@ -662,11 +662,26 @@ export function SettingsNav({ path, onOpen }: { path: string; onOpen: (path: str
                     >
                       {s.displayLabel}
                     </span>
+                    {s.path === SETTINGS_MEMORY_PATH && memoryReviewPending ? (
+                      <span
+                        data-settings-memory-review=""
+                        style={{
+                          ...text(12, MUTED, 600),
+                          backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
+                          border: "1px solid var(--goat2-border-strong, #DADADA)",
+                          borderRadius: 999,
+                          flexShrink: 0,
+                          padding: "1px 6px",
+                        }}
+                      >
+                        {webT("settings.memory.dreamReview.pendingBadge")}
+                      </span>
+                    ) : null}
                     {!s.live ? (
                       <span
                         data-settings-planned=""
                         style={{
-                          ...text(11, FAINT),
+                          ...text(12, FAINT),
                           border: "1px solid var(--goat2-border-strong, #DADADA)",
                           borderRadius: 4,
                           flexShrink: 0,

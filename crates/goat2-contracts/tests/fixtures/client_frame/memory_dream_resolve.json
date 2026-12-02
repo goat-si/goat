@@ -1,0 +1,7 @@
+{
+  "type": "memory_dream_resolve",
+  "reqId": "req-mem-resolve",
+  "clientRequestId": "creq-mem-resolve",
+  "approve": true,
+  "expectedRunId": "dream-review-1"
+}
