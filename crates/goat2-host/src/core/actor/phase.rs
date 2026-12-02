@@ -158,8 +158,12 @@ pub(super) enum StoppingTransition {
         run_id: RunId,
         turn_id: Option<String>,
     },
-    /// Already in `Stopping`; first `interrupted_by` preserved, do not interrupt engine again.
-    AlreadyStopping { run_id: RunId },
+    /// Already in `Stopping`; first `interrupted_by` preserved (`Msg::Interrupt` does not retry
+    /// the engine interrupt; `Msg::Stop` and `InputMode::Interrupt` do).
+    AlreadyStopping {
+        run_id: RunId,
+        turn_id: Option<String>,
+    },
     /// Not in `Running` or `Stopping`.
     NotRunning,
 }

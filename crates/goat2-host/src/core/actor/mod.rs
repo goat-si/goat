@@ -430,6 +430,7 @@ impl Actor {
                 });
                 StoppingTransition::AlreadyStopping {
                     run_id: stopping.run.run_id.clone(),
+                    turn_id: stopping.run.turn_id.clone(),
                 }
             }
             _ => StoppingTransition::NotRunning,

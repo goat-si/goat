@@ -717,7 +717,7 @@ impl Actor {
             }
             // A run a Stop or an earlier interrupt already reached is not interrupted again: a
             // second engine interrupt that fails would stop the whole session (H7).
-            StoppingTransition::AlreadyStopping { run_id } => run_id,
+            StoppingTransition::AlreadyStopping { run_id, .. } => run_id,
             StoppingTransition::NotRunning => unreachable!("matched an active run"),
         };
         InterruptOutcome {
@@ -786,7 +786,10 @@ impl Actor {
                 let transition = self.transition_to_stopping(false, by, false);
                 self.stop_screen().await;
                 match transition {
-                    StoppingTransition::NewlyStopping { run_id, turn_id } => {
+                    // A person's Stop while an earlier stop is still ending retries the engine
+                    // interrupt (intended), while keeping the first stopper's `interrupted_by`.
+                    StoppingTransition::NewlyStopping { run_id, turn_id }
+                    | StoppingTransition::AlreadyStopping { run_id, turn_id } => {
                         self.stop_wait_children(&run_id);
                         match turn_id {
                             Some(turn) => self.interrupt_or_fence(&turn).await,
@@ -798,10 +801,6 @@ impl Actor {
                                 .await;
                             }
                         }
-                        Some(run_id)
-                    }
-                    StoppingTransition::AlreadyStopping { run_id } => {
-                        self.stop_wait_children(&run_id);
                         Some(run_id)
                     }
                     StoppingTransition::NotRunning => unreachable!("matched Running or Stopping"),

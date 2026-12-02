@@ -740,8 +740,8 @@ async fn stopping_preserves_first_interrupted_by_and_blocks_steer_and_double_int
         .unwrap_err();
     assert_eq!(err.code, Reason::SteerRefused);
 
-    // 4. Second Interrupt and subsequent Stop must NOT send a second engine interrupt and must
-    //    NOT overwrite the first `InterruptedBy`.
+    // 4. Second Interrupt must NOT send a second engine interrupt and must NOT overwrite the
+    //    first `InterruptedBy`.
     let out2 = env
         .actor
         .interrupt(
@@ -752,18 +752,30 @@ async fn stopping_preserves_first_interrupted_by_and_blocks_steer_and_double_int
         )
         .await;
     assert_eq!(out2.status, InterruptStatus::Interrupted);
-    let stopped_id = env.actor.stop(true).await;
-    assert_eq!(stopped_id, Some(run_id.clone()));
-
-    let interrupt_calls = env
+    let interrupt_calls_after_double_interrupt = env
         .fake
         .calls()
         .into_iter()
         .filter(|c| matches!(c, FakeCall::Interrupt { .. }))
         .count();
     assert_eq!(
-        interrupt_calls, 1,
-        "double interrupt / stop while Stopping must not interrupt the engine twice"
+        interrupt_calls_after_double_interrupt, 1,
+        "double interrupt while Stopping must not interrupt the engine twice"
+    );
+
+    // 5. A subsequent person Stop retries the engine interrupt (intended) but still preserves the
+    //    first `InterruptedBy`.
+    let stopped_id = env.actor.stop(true).await;
+    assert_eq!(stopped_id, Some(run_id.clone()));
+    let interrupt_calls_after_stop = env
+        .fake
+        .calls()
+        .into_iter()
+        .filter(|c| matches!(c, FakeCall::Interrupt { .. }))
+        .count();
+    assert_eq!(
+        interrupt_calls_after_stop, 2,
+        "person Stop while Stopping retries the engine interrupt while preserving InterruptedBy"
     );
 
     // Finish the turn as Interrupted -> RunFinished carries the FIRST InterruptedBy.

@@ -556,7 +556,8 @@ impl Actor {
                 run_id = self.steer_now(&queued).await?;
             }
             InputMode::Interrupt => {
-                if let StoppingTransition::NewlyStopping { run_id, turn_id } =
+                if let StoppingTransition::NewlyStopping { run_id, turn_id }
+                | StoppingTransition::AlreadyStopping { run_id, turn_id } =
                     self.transition_to_stopping(false, None, false)
                 {
                     self.stop_wait_children(&run_id);
