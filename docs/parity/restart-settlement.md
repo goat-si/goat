@@ -133,6 +133,37 @@ INFERRED — These are specific stale-write guards, not evidence that every prov
 
 ## GOAT 2 mapping
 
+Lane O1 implements these additional GOAT 2 recovery boundaries: a resumed textual question is
+answered as a new same-thread message with the original question and options, or dismissed without
+a run; callback-only approvals and textless or provider-native questions remain closed. An accepted
+unread steer is held for an explicit resend decision. Explicit child reports retain their outcome
+and summary; a registered round with no newly accepted input reports not_started. MCP and direct
+human child follow-ups register with the parent again, and a torn child result is rechecked even
+when the parent completed. Optional request, producer, report and registration fields leave old
+log records readable; no new log event kind or version is needed. V1's matching
+message-mode projection and dismissal behavior are in
+`packages/v1/client-runtime/src/state/threadRequests.ts:459-480`.
+
+OBSERVED — recovered_question_answer_is_single_use_and_starts_a_new_run,
+recovered_question_dismiss_closes_without_starting_a_run,
+a_new_question_supersedes_a_recovered_message_question,
+restart_cancels_requests_without_textual_recovery_provenance,
+direct_child_followup_registers_before_restart, mcp_child_followup_registers_before_restart,
+persisted_blocked_report_wins_over_latest_answer_after_restart,
+accepted_unread_steer_is_held_after_restart,
+preregistered_second_round_without_input_is_not_started, and
+completed_parent_recovers_a_torn_child_report_once cover the restart paths. Each fix's regression
+failed on the clean base and passes with the implementation.
+completed_wait_result_is_not_rewoken_after_restart guards the live-wait boundary;
+two_questions_in_one_dead_run_both_survive_without_silent_resolution and
+request_ask_explicitly_supersedes_a_recovered_question prove durable supersession without fold-only
+deletion. The completed-parent scan pages backward from the log tail and stops at the last finished
+run instead of reading the whole history.
+continued_round_without_accepted_input_does_not_reuse_its_previous_report covers continueFrom's
+pre-admission crash, including stale report clearing and per-round input-count registration.
+report_result_append_failure_is_not_acknowledged covers the write failure. Producer tests cover
+Codex raw-empty/native exclusion and textual ACP/Claude/Pi questions.
+
 OBSERVED: Part 1 has 15 planned log events: 14 currently in `goat2/crates/goat2-contracts/src/log.rs:62-94`, plus owner-approved `input.changed` (`goat2-design/prd-src/decisions.md:73`). This durable log is distinct from the semantic trace below.
 
 | v1 rule | v1 observable | Part 1 status (same / deliberate difference / deferred / pending) | GOAT 2 evidence (log event or command/MCP reply) | coverage (scenario name or source-only) |

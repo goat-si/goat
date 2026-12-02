@@ -3029,7 +3029,8 @@ impl Actor {
                     ordinal,
                     now,
                 );
-                let (item, ids) = approvals::user_input_item(&ctx, &p.questions);
+                let (item, ids) =
+                    approvals::user_input_item(&ctx, &p.questions, subagent_thread.is_some());
                 (item, RequestKind::Question, PendingKind::UserInput { ids })
             }
             ServerRequest::Elicitation(p) => {

@@ -19,6 +19,7 @@ mod mcp_terminal;
 mod mcp_terminal_tests;
 pub(crate) mod pr_watch;
 pub(crate) mod queue_policy;
+mod restart_recovery_helpers;
 pub mod sched;
 pub(crate) mod secret_ledger;
 pub mod settle;
@@ -728,6 +729,8 @@ pub(crate) struct Inner {
     pub wait_mode: Mutex<HashMap<RunId, HashSet<ThreadId>>>,
     /// Child slots reserved by in-flight starts, per parent (atomic cap check).
     pub child_reservations: Mutex<HashMap<ThreadId, usize>>,
+    /// Serializes follow-up child.started read-check-append across MCP and direct human sends.
+    pub child_registrations: Mutex<()>,
     /// Per-thread run fence: a run ends and MCP writes for that run commit under this lock, so
     /// a write either lands inside its run or is refused.
     fences: Mutex<HashMap<ThreadId, Arc<tokio::sync::Mutex<()>>>>,
@@ -1288,6 +1291,7 @@ impl Host {
                 waiters: Mutex::new(HashMap::new()),
                 wait_mode: Mutex::new(HashMap::new()),
                 child_reservations: Mutex::new(HashMap::new()),
+                child_registrations: Mutex::new(()),
                 fences: Mutex::new(HashMap::new()),
                 sessions: Mutex::new(HashMap::new()),
                 shutting_down: std::sync::atomic::AtomicBool::new(false),

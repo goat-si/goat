@@ -678,9 +678,15 @@ async fn structured_numeric_answer_uses_custom_followup() {
             ..
         } = next(&mut h).await
         {
-            let TurnItemBody::UserInputRequest { questions, .. } = &item.body else {
+            let TurnItemBody::UserInputRequest {
+                questions,
+                restart_message_eligible,
+                ..
+            } = &item.body
+            else {
                 panic!("expected question")
             };
+            assert_eq!(*restart_message_eligible, Some(true));
             assert_eq!(questions[0].header, "H");
             assert_eq!(questions[0].options[0].label, "A");
             break key;

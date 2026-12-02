@@ -370,6 +370,14 @@ impl LaneAStore {
         Self::open_with(data_dir, StoreOptions::default())
     }
 
+    #[cfg(test)]
+    pub(crate) fn open_with_options(
+        data_dir: &Path,
+        options: StoreOptions,
+    ) -> StoreResult<(Self, StartupReport)> {
+        Self::open_with(data_dir, options)
+    }
+
     /// [LaneAStore::open] without fsync, for tests that generate large fixtures (lane A's
     /// `StoreOptions::fsync`: off only for generated fixtures). 10,000 creates with fsync take
     /// minutes on macOS.

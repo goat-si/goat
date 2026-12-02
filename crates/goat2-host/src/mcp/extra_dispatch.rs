@@ -887,6 +887,9 @@ fn extra_write_standing_or_open(
         },
     };
     let opened = RequestOpened {
+        response_mode: None,
+        restart_questions: None,
+        resumed_after_restart: None,
         opened_at: None,
         computer_use_app: None,
         request_id: id.clone(),
@@ -2977,6 +2980,9 @@ fn revoke_app_without_desk(
         .map_or(0, |n| n.saturating_add(1));
     let id = cua_attempt_id(&revoke_base, next_attempt);
     let opened = RequestOpened {
+        response_mode: None,
+        restart_questions: None,
+        resumed_after_restart: None,
         code_cell_approval: None,
         computer_use_app: Some(app.clone()),
         opened_at: None,
@@ -3152,6 +3158,9 @@ fn build_cua_approval_request_opened(
     };
     let clamped_context = clamp_chars(&context, REQUEST_CONTEXT_MAX_CHARS);
     let opened = RequestOpened {
+        response_mode: None,
+        restart_questions: None,
+        resumed_after_restart: None,
         code_cell_approval,
         computer_use_app: Some(app.clone()),
         opened_at: None,
@@ -7098,6 +7107,9 @@ mod tests {
             &thread_id,
             vec![
                 LogEvent::RequestOpened(RequestOpened {
+                    response_mode: None,
+                    restart_questions: None,
+                    resumed_after_restart: None,
                     code_cell_approval: None,
                     computer_use_app: Some(ComputerUseApp {
                         app: "com.apple.TextEdit".to_owned(),
@@ -9900,6 +9912,9 @@ mod tests {
             &tid,
             vec![
                 LogEvent::RequestOpened(RequestOpened {
+                    response_mode: None,
+                    restart_questions: None,
+                    resumed_after_restart: None,
                     code_cell_approval: None,
                     computer_use_app: Some(ComputerUseApp {
                         app: "com.apple.TextEdit".to_owned(),

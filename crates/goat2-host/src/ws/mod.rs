@@ -6387,6 +6387,9 @@ mod tests {
             make_input("ri1", "long running turn".into()),
             make_started("run-live", "ri1"),
             LogEvent::RequestOpened(goat2_contracts::RequestOpened {
+                response_mode: None,
+                restart_questions: None,
+                resumed_after_restart: None,
                 code_cell_approval: None,
                 request_id: "req-early".into(),
                 run_id: Some("run-live".into()),

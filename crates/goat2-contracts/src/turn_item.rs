@@ -1457,6 +1457,11 @@ pub enum TurnItemBody {
     UserInputRequest {
         request_id: RequestId,
         questions: Vec<UserInputQuestion>,
+        /// Durable producer evidence that every source question had text and the request was not
+        /// made by a provider-native subagent. Absent/false fails closed during host recovery.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        restart_message_eligible: Option<bool>,
     },
     ApprovalRequest {
         request_id: RequestId,

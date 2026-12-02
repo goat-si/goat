@@ -126,6 +126,9 @@ impl HostDesk {
             .map_or(0, |n| n.saturating_add(1));
         let id = attempt_id(&base, next_attempt);
         let opened = RequestOpened {
+            response_mode: None,
+            restart_questions: None,
+            resumed_after_restart: None,
             computer_use_app: Some(ComputerUseApp { app: named.clone() }),
             opened_at: None,
             request_id: id.clone(),
@@ -195,6 +198,9 @@ fn record_emergency_stop_on_host(host: &Host, thread: &ThreadId, reason: &str) {
     let summary = clamp_summary(normalized.to_owned());
     let id = RequestId::new(format!("cua_esc_stop_{}", uuid::Uuid::new_v4().simple()));
     let opened = RequestOpened {
+        response_mode: None,
+        restart_questions: None,
+        resumed_after_restart: None,
         code_cell_approval: None,
         computer_use_app: None,
         opened_at: None,
@@ -673,6 +679,9 @@ impl HostDesk {
             (context, None)
         };
         let opened = RequestOpened {
+            response_mode: None,
+            restart_questions: None,
+            resumed_after_restart: None,
             computer_use_app,
             opened_at: None,
             request_id: id,
@@ -1900,6 +1909,9 @@ mod tests {
 
     fn opened(id: RequestId, run: &str, origin: RequestOrigin) -> LogEvent {
         LogEvent::RequestOpened(RequestOpened {
+            response_mode: None,
+            restart_questions: None,
+            resumed_after_restart: None,
             computer_use_app: None,
             opened_at: None,
             request_id: id,

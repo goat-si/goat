@@ -561,6 +561,9 @@ impl Host {
             },
         };
         let opened = RequestOpened {
+            response_mode: None,
+            restart_questions: None,
+            resumed_after_restart: None,
             opened_at: None,
             computer_use_app: None,
             request_id: id.clone(),
@@ -669,6 +672,9 @@ mod tests {
     }
     fn opened(id: &RequestId, run: &str, origin: RequestOrigin) -> LogEvent {
         LogEvent::RequestOpened(RequestOpened {
+            response_mode: None,
+            restart_questions: None,
+            resumed_after_restart: None,
             opened_at: None,
             computer_use_app: None,
             request_id: id.clone(),

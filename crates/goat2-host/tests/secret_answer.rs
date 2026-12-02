@@ -819,6 +819,9 @@ async fn refusals_expiry_run_end_and_drop_cleanup_work_deterministically() {
         .append(
             &thread_id,
             vec![LogEvent::RequestOpened(RequestOpened {
+                response_mode: None,
+                restart_questions: None,
+                resumed_after_restart: None,
                 computer_use_app: None,
                 opened_at: None,
                 request_id: idle_req_id.clone(),
@@ -1092,6 +1095,9 @@ async fn p1_1_ended_runtime_run_rejects_answer_even_while_fold_active_run_remain
                     engine_ref: None,
                 }),
                 LogEvent::RequestOpened(RequestOpened {
+                    response_mode: None,
+                    restart_questions: None,
+                    resumed_after_restart: None,
                     computer_use_app: None,
                     opened_at: None,
                     request_id: req_id.clone(),

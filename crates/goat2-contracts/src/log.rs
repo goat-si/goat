@@ -276,6 +276,19 @@ fn present_request_hash<'de, D: serde::Deserializer<'de>>(
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadChanged {
+    /// Per-round child registration metadata accompanying child.started on the parent log.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub child_registration: Option<ChildRegistration>,
+    /// Explicit child result, retained independently of the run's final assistant message.
+    #[serde(
+        default,
+        deserialize_with = "crate::serde_util::present_nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Option<ThreadReport>")]
+    pub report: Option<Option<ThreadReport>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -431,6 +444,34 @@ pub struct ThreadChanged {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub kind: Option<ThreadKind>,
+}
+
+crate::open_enum! {
+    pub enum ThreadReportOutcome {
+    Succeeded => "succeeded",
+    Failed => "failed",
+    Blocked => "blocked",
+    Cancelled => "cancelled",
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadReport {
+    pub run_id: RunId,
+    pub outcome: ThreadReportOutcome,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ChildRegistration {
+    pub child_thread_id: ThreadId,
+    /// Child lifetime input count when this round was registered. Equality after a restart proves
+    /// that this round accepted no input, even when earlier rounds ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub accepted_inputs_before: Option<u64>,
 }
 
 /// Who put an input in the mailbox.
@@ -813,6 +854,18 @@ pub struct CodeCellApprovalMeta {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RequestOpened {
+    /// The answer is submitted as a new message after the original session has ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub response_mode: Option<RequestResponseMode>,
+    /// Validated source questions that may reopen in message mode after a restart. Present only
+    /// when the producer proved non-empty text and non-native-subagent origin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub restart_questions: Option<Vec<crate::UserInputQuestion>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub resumed_after_restart: Option<bool>,
     /// Fold-only opening time, copied from the log line; absent in old caches means unknown.
     #[serde(
         default,
@@ -904,6 +957,12 @@ pub struct RequestOpened {
     #[ts(optional)]
     #[schemars(with = "crate::CodeCellApprovalMeta")]
     pub code_cell_approval: Option<Box<CodeCellApprovalMeta>>,
+}
+
+crate::open_enum! {
+    pub enum RequestResponseMode {
+    Message => "message",
+    }
 }
 
 /// One choice of a `decision` request.
@@ -1045,6 +1104,8 @@ crate::open_enum! {
     KnownUnknown => "unknown",
     /// The host restarted while the child ran.
     InterruptedByRestart => "interrupted_by_restart",
+    /// The registered child round accepted no input before the host restarted.
+    NotStarted => "not_started",
     }
 }
 
@@ -1112,6 +1173,12 @@ pub struct UserNotified {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Fold {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub report: Option<ThreadReport>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<ChildRegistration>>")]
+    pub running_child_registrations: Vec<ChildRegistration>,
     /// The run between `run.started` and `run.finished`, if any.
     pub active_run_id: Option<RunId>,
     /// The active run's `run.started` `at` (C5-25): set with `activeRunId` and cleared with it

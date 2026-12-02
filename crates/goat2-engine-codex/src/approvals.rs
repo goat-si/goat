@@ -629,7 +629,12 @@ pub fn approval_item(
 pub fn user_input_item(
     ctx: &WaitingCtx<'_>,
     questions: &[UserInputQuestion],
+    provider_native: bool,
 ) -> (TurnItem, Vec<(String, String)>) {
+    let restart_message_eligible = (!provider_native
+        && !questions.is_empty()
+        && questions.iter().all(|q| !q.question.trim().is_empty()))
+    .then_some(true);
     let mut ids = Vec::new();
     let q = questions
         .iter()
@@ -670,6 +675,7 @@ pub fn user_input_item(
             ctx,
             ItemId::new(ctx.native_item_id),
             TurnItemBody::UserInputRequest {
+                restart_message_eligible,
                 request_id: ctx.request_id.clone(),
                 questions: q,
             },

@@ -111,14 +111,50 @@ fn questions_round_trip() {
         json!({"id":"","header":"","question":"","options":[{"label":"","description":""}]}),
     )
     .unwrap();
-    let (item, ids) = user_input_item(&ctx, &[q]);
-    if let TurnItemBody::UserInputRequest { questions, .. } = &item.body {
+    let (item, ids) = user_input_item(&ctx, &[q], false);
+    if let TurnItemBody::UserInputRequest {
+        questions,
+        restart_message_eligible,
+        ..
+    } = &item.body
+    {
         assert_eq!(questions[0].header, "Question");
         assert_eq!(questions[0].options[0].label, "Option 1");
+        assert_eq!(*restart_message_eligible, None);
     } else {
         panic!()
     }
     assert_eq!(summary(&item), "Choose an answer.");
+    let mut textual: UserInputQuestion =
+        serde_json::from_value(json!({"id":"q","header":"Question","question":"Which release?"}))
+            .unwrap();
+    let (textual_item, _) = user_input_item(&ctx, &[textual.clone()], false);
+    assert!(matches!(
+        textual_item.body,
+        TurnItemBody::UserInputRequest {
+            restart_message_eligible: Some(true),
+            ..
+        }
+    ));
+    textual.question = " ".into();
+    let (empty_item, _) = user_input_item(&ctx, &[textual], false);
+    let (native_item, _) = user_input_item(
+        &ctx,
+        &[serde_json::from_value(
+            json!({"id":"q","header":"Question","question":"Native question?"}),
+        )
+        .unwrap()],
+        true,
+    );
+    for item in [empty_item, native_item] {
+        assert!(matches!(
+            item.body,
+            TurnItemBody::UserInputRequest {
+                restart_message_eligible: None,
+                ..
+            }
+        ));
+    }
     let answers = json!({"question-1":["yes",42]});
     let result = user_input_answers(answers.as_object().unwrap(), &ids);
     assert_eq!(result, json!({"answers":{"":{"answers":["yes","42"]}}}));

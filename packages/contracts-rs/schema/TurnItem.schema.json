@@ -1592,6 +1592,13 @@
         "requestId": {
           "$ref": "#/$defs/RequestId"
         },
+        "restartMessageEligible": {
+          "description": "Durable producer evidence that every source question had text and the request was not\nmade by a provider-native subagent. Absent/false fails closed during host recovery.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "type": {
           "const": "user_input_request",
           "type": "string"

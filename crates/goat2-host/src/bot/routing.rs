@@ -451,6 +451,9 @@ mod tests {
 
     fn open_request(id: &str, kind: RequestKind, summary: &str) -> RequestOpened {
         RequestOpened {
+            response_mode: None,
+            restart_questions: None,
+            resumed_after_restart: None,
             computer_use_app: None,
             code_cell_approval: None,
             opened_at: None,

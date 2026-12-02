@@ -298,6 +298,41 @@ describe("useV1RequestDock", () => {
     expect(rMount.resolved).toEqual([{ requestId: "resend:1", outcome: "dropped" }]);
   });
 
+  it("keeps the primary action enabled for a recovered custom-text question", async () => {
+    const questionItem = item("t-1", "r1", "it-restarted", T, {
+      type: "user_input_request",
+      requestId: "req-restarted",
+      questions: [
+        { id: "notes", header: "Notes", question: "Any extra context?", options: [], allowCustomAnswer: true },
+      ],
+    });
+    const mount = mountDock({
+      openRequests: [
+        {
+          requestId: "req-restarted",
+          runId: "r1",
+          itemId: "it-restarted",
+          kind: "question",
+          summary: "Any extra context?",
+          responseMode: "message",
+          resumedAfterRestart: true,
+          at: T,
+        },
+      ],
+      requestItems: { "req-restarted": questionItem },
+    });
+    act(() => mount.state.dock?.onInput("Ship after QA"));
+    const submit = Array.from(
+      mount.container.querySelectorAll<HTMLButtonElement>('button[type="submit"]'),
+    ).find((button) => button.textContent?.includes("Submit"));
+    expect(submit).toBeDefined();
+    expect(submit?.disabled).toBe(false);
+    await act(async () => submit?.click());
+    expect(mount.resolved).toEqual([
+      { requestId: "req-restarted", outcome: "answered", answers: { notes: "Ship after QA" } },
+    ]);
+  });
+
   it("accepts optional onInterrupt and isRunning props without error", () => {
     const onInterrupt = vi.fn();
     const questionItem = item("t-1", "r1", "it-q", T, {

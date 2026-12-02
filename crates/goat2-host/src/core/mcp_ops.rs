@@ -1242,18 +1242,61 @@ impl Host {
         } else {
             false
         };
-        if !already_recorded
+        let _registration = self
+            .inner
+            .child_registrations
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let child_fold = self.inner.store.fold(&child.id);
+        let accepted_inputs_before = child_fold.as_ref().map(|fold| fold.counters.inputs);
+        if child_fold.is_some_and(|fold| fold.report.is_some())
             && let Err(e) = self.append(
-                &caller.thread_id,
-                vec![LogEvent::ChildStarted(ChildStarted {
-                    child_thread_id: child.id.clone(),
-                    task: args.task.clone(),
-                    by_item_id,
-                })],
+                &child.id,
+                vec![LogEvent::ThreadChanged(Box::new(
+                    goat2_contracts::ThreadChanged {
+                        report: Some(None),
+                        ..Default::default()
+                    },
+                ))],
             )
         {
             return internal(e);
         }
+        let registration_known = self
+            .inner
+            .store
+            .fold(&caller.thread_id)
+            .is_some_and(|fold| {
+                fold.running_child_registrations.iter().any(|registration| {
+                    registration.child_thread_id == child.id
+                        && registration.accepted_inputs_before == accepted_inputs_before
+                })
+            });
+        let mut events = Vec::new();
+        if !registration_known {
+            events.push(LogEvent::ThreadChanged(Box::new(
+                goat2_contracts::ThreadChanged {
+                    child_registration: Some(goat2_contracts::ChildRegistration {
+                        child_thread_id: child.id.clone(),
+                        accepted_inputs_before,
+                    }),
+                    ..Default::default()
+                },
+            )));
+        }
+        if !already_recorded {
+            events.push(LogEvent::ChildStarted(ChildStarted {
+                child_thread_id: child.id.clone(),
+                task: args.task.clone(),
+                by_item_id,
+            }));
+        }
+        if !events.is_empty()
+            && let Err(e) = self.append(&caller.thread_id, events)
+        {
+            return internal(e);
+        }
+        drop(_registration);
         if self
             .inner
             .scheduled_tasks
@@ -4067,6 +4110,61 @@ impl McpHost for Host {
                 }
             }
         };
+        // Register a new round before admitting its input; a retry sees the parent's folded
+        // registration if a crash interrupts admission.
+        if !child_busy && let Some(parent) = &child.parent {
+            let _registration = self
+                .inner
+                .child_registrations
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if let Some(parent_fold) = self.inner.store.fold(&parent.thread_id)
+                && !parent_fold.running_child_ids.contains(&child.id)
+            {
+                let child_fold = self.inner.store.fold(&child.id);
+                let accepted_inputs_before = child_fold.as_ref().map(|fold| fold.counters.inputs);
+                if child_fold.is_some_and(|fold| fold.report.is_some())
+                    && let Err(e) = self.append(
+                        &child.id,
+                        vec![LogEvent::ThreadChanged(Box::new(
+                            goat2_contracts::ThreadChanged {
+                                report: Some(None),
+                                ..Default::default()
+                            },
+                        ))],
+                    )
+                {
+                    return internal(e);
+                }
+                let by_item_id = ItemId::new(format!(
+                    "mcp:{}:thread.send:{}:{}",
+                    caller.run_id,
+                    child.id,
+                    args.client_request_id
+                        .clone()
+                        .unwrap_or_else(|| new_id("call"))
+                ));
+                if let Err(e) = self.append(
+                    &parent.thread_id,
+                    vec![
+                        LogEvent::ThreadChanged(Box::new(goat2_contracts::ThreadChanged {
+                            child_registration: Some(goat2_contracts::ChildRegistration {
+                                child_thread_id: child.id.clone(),
+                                accepted_inputs_before,
+                            }),
+                            ..Default::default()
+                        })),
+                        LogEvent::ChildStarted(ChildStarted {
+                            child_thread_id: child.id.clone(),
+                            task: args.text.clone(),
+                            by_item_id,
+                        }),
+                    ],
+                ) {
+                    return internal(e);
+                }
+            }
+        }
         if self
             .inner
             .scheduled_tasks
@@ -4986,6 +5084,27 @@ impl McpHost for Host {
             &full_summary,
             goat2_contracts::limits::CHILD_SUMMARY_MAX_BYTES,
         );
+        let outcome = match args.outcome {
+            crate::api::ReportOutcome::Succeeded => goat2_contracts::ThreadReportOutcome::Succeeded,
+            crate::api::ReportOutcome::Failed => goat2_contracts::ThreadReportOutcome::Failed,
+            crate::api::ReportOutcome::Blocked => goat2_contracts::ThreadReportOutcome::Blocked,
+            crate::api::ReportOutcome::Cancelled => goat2_contracts::ThreadReportOutcome::Cancelled,
+        };
+        if let Err(e) = self.append(
+            &caller.thread_id,
+            vec![LogEvent::ThreadChanged(Box::new(
+                goat2_contracts::ThreadChanged {
+                    report: Some(Some(goat2_contracts::ThreadReport {
+                        run_id: caller.run_id.clone(),
+                        outcome,
+                        summary: summary.clone(),
+                    })),
+                    ..Default::default()
+                },
+            ))],
+        ) {
+            return internal(e);
+        }
         self.runtime_update(&caller.thread_id, |rt| {
             rt.report = Some((args.outcome, summary))
         });
@@ -6117,7 +6236,17 @@ impl McpHost for Host {
         }
         // Questions with choices: the waiting item goes into the timeline first, so the card
         // renders them (as for an engine's user_input_request), and the request points at it.
-        let mut events = Vec::new();
+        let mut events = if kind == RequestKind::Question {
+            let open = self
+                .inner
+                .store
+                .fold(&caller.thread_id)
+                .map(|fold| fold.open_requests)
+                .unwrap_or_default();
+            super::restart_recovery_helpers::supersede_message_questions(&open)
+        } else {
+            Vec::new()
+        };
         let item_id = (!args.questions.is_empty()).then(|| {
             let item = crate::bot::asks::question_item(
                 &caller.thread_id,
@@ -6137,6 +6266,9 @@ impl McpHost for Host {
             id
         });
         let opened = RequestOpened {
+            response_mode: None,
+            restart_questions: None,
+            resumed_after_restart: None,
             computer_use_app: None,
             opened_at: None,
             request_id: request_id.clone(),
@@ -6733,6 +6865,9 @@ impl McpHost for Host {
                 .unwrap_or_else(chrono::Utc::now)
                 .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
                 let opened = RequestOpened {
+                    response_mode: None,
+                    restart_questions: None,
+                    resumed_after_restart: None,
                     computer_use_app: None,
                     opened_at: None,
                     request_id: request_id.clone(),
@@ -7858,6 +7993,9 @@ impl McpHost for Host {
             }
         }
         let opened = RequestOpened {
+            response_mode: None,
+            restart_questions: None,
+            resumed_after_restart: None,
             computer_use_app: None,
             opened_at: None,
             request_id: request_id.clone(),
@@ -8909,6 +9047,9 @@ mod handoff_tests {
         let attempt = RequestId::new(format!("{base}_1"));
         let opened = |id: &RequestId| {
             LogEvent::RequestOpened(RequestOpened {
+                response_mode: None,
+                restart_questions: None,
+                resumed_after_restart: None,
                 computer_use_app: None,
                 opened_at: None,
                 request_id: id.clone(),
@@ -9782,6 +9923,9 @@ mod handoff_tests {
 
         // Browser/desktop RequestKind::Handoff cannot be withdrawn via handoff.withdraw.
         let browser_handoff = RequestOpened {
+            response_mode: None,
+            restart_questions: None,
+            resumed_after_restart: None,
             computer_use_app: None,
             opened_at: None,
             request_id: RequestId::new("ho_browser_1"),
@@ -10632,12 +10776,35 @@ mod mcp3b_contract_tests {
     use crate::store::{LaneAStore, ThreadStore};
 
     fn make_host() -> (tempfile::TempDir, Host, ThreadId, Caller) {
+        make_host_with_faults(goat2_thread_store::Faults::default())
+    }
+
+    fn make_host_with_faults(
+        faults: goat2_thread_store::Faults,
+    ) -> (tempfile::TempDir, Host, ThreadId, Caller) {
         let dir = tempfile::tempdir().unwrap();
-        make_host_in(dir)
+        make_host_in_with_faults(dir, faults)
     }
 
     fn make_host_in(dir: tempfile::TempDir) -> (tempfile::TempDir, Host, ThreadId, Caller) {
-        let store: Arc<dyn ThreadStore> = Arc::new(LaneAStore::open(dir.path()).unwrap().0);
+        make_host_in_with_faults(dir, goat2_thread_store::Faults::default())
+    }
+
+    fn make_host_in_with_faults(
+        dir: tempfile::TempDir,
+        faults: goat2_thread_store::Faults,
+    ) -> (tempfile::TempDir, Host, ThreadId, Caller) {
+        let store: Arc<dyn ThreadStore> = Arc::new(
+            LaneAStore::open_with_options(
+                dir.path(),
+                goat2_thread_store::StoreOptions {
+                    faults,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .0,
+        );
         let opts = HostOptions::new(
             dir.path().to_path_buf(),
             1,
@@ -10866,13 +11033,29 @@ mod mcp3b_contract_tests {
         assert!(serialized.get("text").is_some());
         assert!(serialized.get("message").is_none());
 
-        let SurfaceResult::Ok { value, .. } = host.thread_send(&caller, args).await else {
+        let SurfaceResult::Ok { value, .. } = host.thread_send(&caller, args.clone()).await else {
             panic!("thread_send failed");
         };
         assert_eq!(value["threadId"], child_id.as_str());
         assert_eq!(value["messageId"], value["inputId"]);
         assert_eq!(value["runId"], value["steeredInto"]);
         assert!(value["inputId"].is_string());
+
+        let SurfaceResult::Ok { value: retry, .. } = host.thread_send(&caller, args).await else {
+            panic!("keyed retry failed");
+        };
+        assert_eq!(retry["inputId"], value["inputId"]);
+        assert_eq!(retry["deduplicated"], true);
+        let lines = host.inner.store.read_after(&parent_id, 0).unwrap();
+        let starts: Vec<_> = lines
+            .iter()
+            .filter_map(|line| match &line.event {
+                LogEvent::ChildStarted(start) if start.child_thread_id == child_id => Some(start),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(starts.len(), 1);
+        assert_eq!(starts[0].task, "Run tests via GOAT 1 alias");
 
         host.shutdown().await;
     }
@@ -11384,7 +11567,64 @@ mod mcp3b_contract_tests {
         assert!(stored.1.contains("Commits: deadbeef"));
         assert!(stored.1.contains("https://github.com/acme/repo/pull/99"));
         assert!(stored.1.contains("cargo test -p goat2-host"));
+        let lines = host.inner.store.read_after(&child_id, 0).unwrap();
+        let report = lines
+            .iter()
+            .find_map(|line| match &line.event {
+                LogEvent::ThreadChanged(change) => change.report.as_ref().and_then(|r| r.as_ref()),
+                _ => None,
+            })
+            .expect("successful report must be appended to the child log");
+        assert_eq!(report.run_id, worker_run);
+        assert_eq!(
+            report.outcome,
+            goat2_contracts::ThreadReportOutcome::Succeeded
+        );
+        assert_eq!(report.summary, stored.1);
 
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn report_result_append_failure_is_not_acknowledged() {
+        let (dir, host, parent_id, _caller) = make_host_with_faults(goat2_thread_store::Faults {
+            fail_log_syncs: true,
+            ..Default::default()
+        });
+        let child_id = make_child(&host, &dir, &parent_id, "Failed Report Child", None);
+        let worker_run = RunId::new("run_worker_report_failure");
+        host.runtime_update(&child_id, |rt| {
+            rt.kind = Some(ThreadKind::Worker);
+            rt.active_run = Some(worker_run.clone());
+            rt.session_alive = true;
+            rt.process_generation = 1;
+        });
+        let caller = Caller {
+            thread_id: child_id.clone(),
+            run_id: worker_run,
+            kind: ThreadKind::Worker,
+            process_generation: 1,
+        };
+        let result = host
+            .report_result(
+                &caller,
+                ReportResultArgs {
+                    outcome: ReportOutcome::Blocked,
+                    summary: "must not acknowledge".into(),
+                    branch: None,
+                    commits: None,
+                    pull_requests: None,
+                    tests: None,
+                    run_id: None,
+                },
+            )
+            .await;
+        assert!(matches!(result, SurfaceResult::Error { .. }), "{result:?}");
+        assert!(
+            host.runtime_of(&child_id)
+                .and_then(|rt| rt.report)
+                .is_none()
+        );
         host.shutdown().await;
     }
 
