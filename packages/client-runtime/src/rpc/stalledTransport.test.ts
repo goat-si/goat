@@ -76,8 +76,8 @@ const decodeMessage = Schema.decodeUnknownSync(
 const encodeConfig = Schema.encodeSync(ServerConfig);
 
 it.effect.each([
-  ["a remote host", "https://stalled.example.test/", 45],
-  ["this device's own server", "", 45],
+  ["a remote host", "https://stalled.example.test/", 300],
+  ["this device's own server", "", 300],
 ] as const)("leaves connected after %s exceeds its RPC silence budget", ([, remote, seconds]) =>
   Effect.gen(function* () {
     const peer = yield* makeWebSocketPeer((message) => {
@@ -199,7 +199,7 @@ it.effect.each([
     const failure = yield* Fiber.join(disconnected);
     expect(failure).toMatchObject({
       reason: "transport",
-      detail: `Stalled environment stopped responding for 45s. It may be overloaded, asleep, or off the network.`,
+      detail: `Stalled environment stopped responding for 300s. It may be overloaded, asleep, or off the network.`,
     });
     expect(yield* SubscriptionRef.get(supervisor.state)).toMatchObject({
       phase: "backoff",

@@ -16,7 +16,9 @@ import * as ConnectionWakeups from "./wakeups.ts";
 
 type QueuedSignal = SupervisorSignal & { readonly attemptSequence: number };
 const BETTER_ROUTE_CHECK_INTERVAL = "60 seconds";
-const UNANSWERED_REQUEST_CHECK_EVERY = "2500 millis";
+// Two silent ticks (3.5s–7.0s) exceed the default 5s ping cadence, so healthy slow
+// unary RPCs receive a Pong before triggering a probe while dead sockets recover fast.
+const UNANSWERED_REQUEST_CHECK_EVERY = "3500 millis";
 
 export function makeConnectedLeaseMonitor<
   Lease extends ConnectionDriver.EnvironmentConnectionLease,

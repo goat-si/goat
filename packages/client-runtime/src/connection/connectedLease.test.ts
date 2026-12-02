@@ -289,12 +289,12 @@ it.effect(
       expect(yield* Ref.get(probeSocketOpens)).toBe(0);
       expect(yield* Ref.get(h.sessionCount)).toBe(1);
 
-      // Once a request is awaiting a reply with zero inbound frames across two 2500ms ticks,
+      // Once a request is awaiting a reply with zero inbound frames across two 3500ms ticks,
       // RequestUnanswered fires, probing and replacing the silent socket.
       yield* Ref.set(awaiting, true);
-      yield* TestClock.adjust("2500 millis");
+      yield* TestClock.adjust("3500 millis");
       expect(yield* Ref.get(probes)).toBe(0);
-      yield* TestClock.adjust("2500 millis");
+      yield* TestClock.adjust("3500 millis");
       expect(yield* Ref.get(probes)).toBe(1);
       expect(yield* Ref.get(probeSocketOpens)).toBe(1);
 
@@ -318,10 +318,10 @@ it.effect(
         openProbeSocket: opened(),
       });
 
-      yield* TestClock.adjust("2500 millis");
+      yield* TestClock.adjust("3500 millis");
       expect(yield* Ref.get(probes)).toBe(0);
       yield* Ref.update(frames, (n) => n + 1);
-      yield* TestClock.adjust("2500 millis");
+      yield* TestClock.adjust("3500 millis");
       expect(yield* Ref.get(probes)).toBe(0);
       expect(yield* Ref.get(h.sessionCount)).toBe(1);
     }),

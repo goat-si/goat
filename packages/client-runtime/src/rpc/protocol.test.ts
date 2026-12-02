@@ -29,7 +29,7 @@ it("installs every hub node RPC for web, desktop and mobile clients", () => {
 });
 
 it.effect(
-  "saturated server, no network event: socket kept through 44 s of silence, torn down at 45 s",
+  "saturated server, no network event: socket kept through 299 s of silence, torn down at 300 s",
   () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -55,7 +55,7 @@ it.effect(
         );
         yield* protocol.run(1, () => Effect.void).pipe(Effect.forkScoped);
         yield* Deferred.await(entered);
-        yield* TestClock.adjust("44 seconds");
+        yield* TestClock.adjust("299 seconds");
         expect(yield* Deferred.isDone(expired)).toBe(false);
         yield* TestClock.adjust("1 second");
         expect(yield* Deferred.isDone(expired)).toBe(true);

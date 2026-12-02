@@ -810,7 +810,7 @@ describe("RpcSessionFactory", () => {
           expect(closed.pollUnsafe()).toBeUndefined();
 
           socket.serverMessage(encodeJson({ _tag: "Pong" }));
-          yield* clock.adjust("44 seconds");
+          yield* clock.adjust("299 seconds");
           expect(closed.pollUnsafe()).toBeUndefined();
           yield* clock.adjust("6 seconds");
           expect(yield* Fiber.join(closed)).toMatchObject({ _tag: "Failure" });
@@ -863,7 +863,7 @@ describe("RpcSessionFactory", () => {
         }
         yield* lateTick;
         expect(closed.pollUnsafe()).toBeUndefined();
-        yield* clock.adjust("50 seconds");
+        yield* clock.adjust("305 seconds");
         expect(yield* Fiber.join(closed)).toMatchObject({ _tag: "Failure" });
       }).pipe(Effect.provideService(Clock.Clock, frozenClock));
     }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
@@ -881,13 +881,13 @@ describe("RpcSessionFactory", () => {
       yield* Fiber.join(ready);
       yield* TestClock.adjust("10 seconds");
       socket.serverMessage("[]");
-      yield* TestClock.adjust("44 seconds");
+      yield* TestClock.adjust("299 seconds");
       expect(closed.pollUnsafe()).toBeUndefined();
       yield* TestClock.adjust("6 seconds");
       expect(yield* Fiber.join(closed)).toMatchObject({
         reason: "transport",
         detail:
-          "Test environment stopped responding for 45s. It may be overloaded, asleep, or off the network.",
+          "Test environment stopped responding for 300s. It may be overloaded, asleep, or off the network.",
       });
     }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
   );

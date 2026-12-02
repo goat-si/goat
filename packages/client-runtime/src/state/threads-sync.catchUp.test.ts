@@ -311,4 +311,46 @@ describe("EnvironmentThreads catch-up coalescing and bounded loadEarlier", () =>
         });
       }),
   );
+
+  it.effect(
+    "cold open renders a socket snapshot immediately before synchronized while buffering trailing replay events",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeHarness({
+          completionMarker: true,
+          initialConnectionState: CONNECTED_STATE,
+        });
+        yield* SubscriptionRef.changes(harness.subscriptionCount).pipe(
+          Stream.filter((count) => count >= 1),
+          Stream.runHead,
+        );
+        yield* Queue.clear(harness.observed);
+
+        yield* Queue.offerAll(harness.inputs, [
+          {
+            kind: "snapshot",
+            snapshotSequence: CACHED_SNAPSHOT_SEQUENCE,
+            projection: BASE_PROJECTION,
+            historyCursor: "cursor-1",
+            hasMoreHistory: true,
+          },
+          titleUpdated("Trailing replay title", CACHED_SNAPSHOT_SEQUENCE + 1),
+        ]);
+
+        const rendered = yield* awaitThreadState(harness.observed, (value) =>
+          Option.isSome(value.data),
+        );
+        expect(rendered.status).toBe("synchronizing");
+        expect(Option.getOrThrow(rendered.data).thread.title).toBe(BASE_PROJECTION.thread.title);
+        expect(rendered.history).toMatchObject({
+          historyCursor: "cursor-1",
+          hasMoreHistory: true,
+        });
+
+        yield* Queue.offer(harness.inputs, synchronized());
+        const live = yield* awaitThreadState(harness.observed, (value) => value.status === "live");
+        expect(Option.getOrThrow(live.data).thread.title).toBe("Trailing replay title");
+        expect(live.sequence).toBe(CACHED_SNAPSHOT_SEQUENCE + 1);
+      }),
+  );
 });
