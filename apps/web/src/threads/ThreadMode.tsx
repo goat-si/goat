@@ -52,7 +52,8 @@ import { AgentHistoryRecovery } from "../agents/agentHistory.ts";
 import { AgentDetail, agentName, type LoadAgentDetail } from "../agents/AgentDetail.tsx";
 import { loadNativeAgentDetail } from "../agents/loadNativeDetail.ts";
 import type { AgentEntry } from "../agents/model.ts";
-import { INITIAL_COMPUTER_USE_STATE, type HostClient } from "../host/client.ts";
+import { INITIAL_COMPUTER_USE_STATE, newId, type HostClient } from "../host/client.ts";
+import { shortcutActionToast } from "@v1/surfaces";
 import { isDesktopComputerUseCursor } from "../host/agentCursor.ts";
 import { pushSidebarUndo } from "../v1/seam/components/sidebar/sidebarUndoStore.ts";
 import { ChildThreadApprovals } from "../v1/seam/goat2/composer/ChildThreadApprovals.tsx";
@@ -917,15 +918,16 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
     ...(fenced ? [] : thread.starting).map((s) => ({ id: s.clientRequestId, text: s.text, createdAt: s.at })),
     ...outbox.map((o) => ({ id: o.clientRequestId, text: o.text, createdAt: o.createdAt })),
   ], [outbox, thread.starting, fenced]);
-  const run = async (body: Parameters<typeof client.command>[0]) => {
+  const run = async (body: Parameters<typeof client.command>[0], clientRequestId?: string) => {
     setError(null);
-    const r = await client.command(body);
+    const r = await client.command(body, clientRequestId);
     if (!r.ok) setError(r.error?.message ?? "The host did not take this.");
     return r;
   };
   // P5-W Retry: one retry_thread per failed preparation run until the host answers (v1 retryingWorkspacePreparationRunIds,
   // useWorktreeSetup.ts:142-148); a second click while it is in flight sends nothing.
   const retryingPreparation = useRef(new Set<string>());
+  const startAttempt = useRef<{ fingerprint: string; clientRequestId: string } | null>(null);
   const retryPreparation = (runId: string) => {
     if (!card || retryingPreparation.current.has(runId)) return;
     retryingPreparation.current.add(runId);
@@ -1107,14 +1109,23 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
     const startable = startableSelection(newSelection, providerEntries, providersRefused);
     if (!startable.ok) { setError(startable.reason); return; }
     const title = (text || sentAttachments[0]?.name || "Attachment").slice(0, 80);
-    const r = await run({ type: "start_thread", kind: "user", title, modelSelection: selectionToSend(startable.selection, providerEntries ?? []), runtimeMode: newRuntimeMode, text, ...(sentAttachments.length > 0 ? { attachments: [...sentAttachments] } : {}), ...(newTarget.cwd ? { cwd: newTarget.cwd } : {}), ...(newTarget.projectId ? { projectId: newTarget.projectId } : {}), ...(newTarget.workspaceStrategy ? { workspaceStrategy: newTarget.workspaceStrategy } : {}) });
+    const body = { type: "start_thread" as const, kind: "user" as const, title, modelSelection: selectionToSend(startable.selection, providerEntries ?? []), runtimeMode: newRuntimeMode, text, ...(sentAttachments.length > 0 ? { attachments: [...sentAttachments] } : {}), ...(newTarget.machine ? { machine: newTarget.machine } : {}), ...(newTarget.cwd ? { cwd: newTarget.cwd } : {}), ...(newTarget.projectId ? { projectId: newTarget.projectId } : {}), ...(newTarget.workspaceStrategy ? { workspaceStrategy: newTarget.workspaceStrategy } : {}) };
+    const fingerprint = JSON.stringify(body);
+    // Only remote starts need a retained key for an uncertain network outcome. Local failures
+    // keep the prior behavior: a person's deliberate retry gets a fresh key and can recover.
+    if (newTarget.machine === null || startAttempt.current?.fingerprint !== fingerprint) {
+      startAttempt.current = newTarget.machine === null ? null : { fingerprint, clientRequestId: newId() };
+    }
+    const r = await run(body, startAttempt.current?.clientRequestId ?? newId());
     // Clear persisted __new_thread__ draft on success even if the user switched away while start_thread was in flight.
     if (r.ok && r.value?.threadId) {
+      startAttempt.current = null;
       if (text) composer.recordSent(text);
       composer.clearAfterSend(snapshot.text, snapshot.largePastes);
       if (sentAttachments.length > 0) uploads.clearSent(sentAttachments.map((a) => a.id));
       resetNewThreadWorkspace();
-      if (mounted.current) { replaceNextPlace(); onStarted(r.value.threadId); }
+      if (newTarget.machine) shortcutActionToast("success", webT("thread.remoteStarted", { name: newTarget.machine.name || newTarget.machine.nodeId }, locale));
+      else if (mounted.current) { replaceNextPlace(); onStarted(r.value.threadId); }
     } else if (!r.ok) {
       composer.restoreAfterFailedSend(snapshot);
     }

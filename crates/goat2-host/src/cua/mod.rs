@@ -11,6 +11,7 @@
 
 pub mod action_outcome;
 pub mod approvals;
+pub mod audit_log;
 pub mod cursor_sync;
 pub mod desk;
 pub mod desktop;

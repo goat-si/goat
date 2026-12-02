@@ -1359,15 +1359,26 @@ impl Host {
             _ => goat2_contracts::ScreenRunStatus::Failed,
         };
         let possibly_landed: Vec<_> = landed_calls.lock().unwrap().iter().copied().collect();
-        // Screenshots reach the model only when the cell returned their imageRef (v1 attached
-        // reply.image to the result the same way); the rest are dropped here and never stored.
-        let images = attached_images(
-            status.clone(),
-            frame.get("value"),
-            std::mem::take(&mut *held_images.lock().unwrap()),
-        );
+        // Live replies include returned refs only; failed cells retain recent diagnostic images.
+        let held = std::mem::take(&mut *held_images.lock().unwrap());
+        let (images, diagnostics) = if status == goat2_contracts::ScreenRunStatus::Completed {
+            (
+                attached_images(status.clone(), frame.get("value"), held),
+                Vec::new(),
+            )
+        } else {
+            (
+                Vec::new(),
+                history_images(status.clone(), frame.get("value"), held),
+            )
+        };
+        let history = if status == goat2_contracts::ScreenRunStatus::Completed {
+            &images
+        } else {
+            &diagnostics
+        };
         let thumbnails =
-            keep_screen_thumbnails(&self.inner.assets, &caller.thread_id, &cell_id, &images);
+            keep_screen_thumbnails(&self.inner.assets, &caller.thread_id, &cell_id, history);
         let completed_at = crate::util::now_rfc3339();
         let item = goat2_contracts::TurnItem {
             id: ItemId::from(cell_id.as_str()),
@@ -1532,13 +1543,10 @@ impl Host {
 /// that ignore the status.
 const PERMISSION_PENDING_TITLE: &str = "Computer use is waiting for the person to allow it in System Settings. GOAT asked the person to allow computer use; end your turn and call again after they do.";
 
-/// Keeps up to [goat2_contracts::SCREEN_CELL_MAX_IMAGES] of the screenshots a completed cell
-/// returned as the row's thumbnails (decision 2026-11-30: the ScreenCell row holds image refs only;
-/// the bytes go to the thread's asset store, never the log). Only images the engine already
-/// redacted at capture reach here (AppImage obligations: P3-V masking, none while secure input is
-/// focused), and only those the cell returned, so nothing is kept that the model did not see. An
-/// image whose size cannot be read, or that the store refuses, is left out; the cell's result is
-/// unaffected.
+/// Keeps up to [goat2_contracts::SCREEN_CELL_MAX_IMAGES] selected screenshots as thumbnails.
+/// Completed cells retain returned images; other terminal states retain recent diagnostics even
+/// when the model did not see them. Bytes go to the thread's asset store, never the log. Only
+/// capture-time redacted images reach here; invalid or refused images are omitted.
 fn keep_screen_thumbnails(
     assets: &crate::assets::AssetService,
     thread_id: &ThreadId,
@@ -1637,7 +1645,7 @@ fn image_size(mime: &str, bytes: &[u8]) -> Option<(std::num::NonZeroU32, std::nu
 
 /// The screenshots a finished cell's live result carries: only for a completed cell, and only
 /// those whose imageRef appears in the value it returned. A failed, stopped or timed-out cell
-/// carries none, even if its frame holds a value; everything not attached is dropped here.
+/// carries none, even if its frame holds a value; history is selected separately.
 fn attached_images(
     status: goat2_contracts::ScreenRunStatus,
     returned: Option<&serde_json::Value>,
@@ -1651,6 +1659,21 @@ fn attached_images(
     held.into_iter()
         .filter(|image| refs.contains(image.image_ref.as_str()))
         .collect()
+}
+
+/// Completed history follows the live selection; other terminal states keep recent diagnostics.
+fn history_images(
+    status: goat2_contracts::ScreenRunStatus,
+    returned: Option<&serde_json::Value>,
+    held: Vec<crate::screen::app_port::AppImage>,
+) -> Vec<crate::screen::app_port::AppImage> {
+    if status == goat2_contracts::ScreenRunStatus::Completed {
+        return attached_images(status, returned, held);
+    }
+    let skip = held
+        .len()
+        .saturating_sub(goat2_contracts::SCREEN_CELL_MAX_IMAGES);
+    held.into_iter().skip(skip).collect()
 }
 
 /// Every string anywhere in a JSON value (keys excluded).
@@ -7851,6 +7874,25 @@ mod handoff_tests {
             assert!(
                 super::attached_images(status.clone(), Some(&returned), held()).is_empty(),
                 "{status:?} carries no images"
+            );
+        }
+        for status in [
+            ScreenRunStatus::Failed,
+            ScreenRunStatus::Stopped,
+            ScreenRunStatus::Deadline,
+            ScreenRunStatus::ResourceExhausted,
+        ] {
+            let six = vec![
+                image("a"),
+                image("b"),
+                image("c"),
+                image("d"),
+                image("e"),
+                image("f"),
+            ];
+            assert_eq!(
+                super::history_images(status, Some(&returned), six),
+                vec![image("c"), image("d"), image("e"), image("f")]
             );
         }
         assert!(super::attached_images(ScreenRunStatus::Completed, None, held()).is_empty());

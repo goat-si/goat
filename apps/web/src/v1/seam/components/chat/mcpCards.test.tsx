@@ -14,6 +14,7 @@ import {
 } from "@goat/contracts";
 import * as DateTime from "effect/DateTime";
 import type { HostClient, HostSnapshot } from "../../../../host/client.ts";
+import { extractComputerUseHistory } from "./ComputerUseHistorySection.tsx";
 import { item as fakeItem, line as fakeLine } from "../../../../host/fakeHost.ts";
 import { HostProvider } from "../../../../host/HostProvider.tsx";
 import type { CommandBody, CommandResult, LogLine } from "../../../../host/wire.ts";
@@ -465,6 +466,18 @@ describe("ComputerUseRunCard", () => {
     expect(ids[0]).toBeTruthy();
     expect(ids[1]).toBeTruthy();
     expect(new Set(ids).size).toBe(2);
+  });
+});
+
+describe("computer use history deduplication", () => {
+  it("keeps the latest cell, suppresses only its matching screen call, and retains other tools", () => {
+    const at = "2026-12-01T10:15:30.000Z";
+    const make = (seq: number, id: string, body: Record<string, unknown>) => fakeLine(seq, at, { type: "item.completed", runId: "r", engineLocator: null, item: { ...fakeItem(THREAD_ID, "r", id, at, body as never), startedAt: at, completedAt: at } as never });
+    const cell = (status: string) => make(1, "cell", { type: "screen_cell", cellStatus: status, action: "observe", durationMs: 1, images: [] });
+    const lines = [cell("completed"), make(2, "tool", { type: "dynamic_tool", toolName: "goat_screen_run", input: null, outputOmitted: true }), make(3, "preview", { type: "dynamic_tool", toolName: "goat_preview_read", input: null }), cell("deadline")];
+    const rows = extractComputerUseHistory(lines);
+    expect(rows.map((row) => row.id)).toEqual(["preview", "cell"]);
+    expect(rows[1]?.status).toBe("failed");
   });
 });
 
