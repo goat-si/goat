@@ -573,6 +573,10 @@ pub fn is_screen_tool_call(name: Option<&str>, input: &serde_json::Value) -> boo
                 "goat__goat_screen_run",
                 "mcp__goat__goat_screen_run",
                 "mcp_goat_goat_screen_run",
+                "goat_run",
+                "goat__goat_run",
+                "mcp__goat__goat_run",
+                "mcp_goat_goat_run",
             ],
         )
     }
@@ -632,7 +636,12 @@ pub fn is_screen_tool_call(name: Option<&str>, input: &serde_json::Value) -> boo
             && goat_call_target(input)
                 .get("path")
                 .and_then(Value::as_str)
-                .is_none_or(|path| matches!(path, "screen.run" | "goat_screen_run"))
+                .is_none_or(|path| {
+                    matches!(
+                        path,
+                        "screen.run" | "goat_screen_run" | "code.run" | "goat_run"
+                    )
+                })
         {
             return true;
         }
@@ -709,7 +718,10 @@ pub fn is_screen_tool_call(name: Option<&str>, input: &serde_json::Value) -> boo
         level = next;
     }
     match goat_call_target(args).get("path").and_then(Value::as_str) {
-        Some(path) => matches!(path, "screen.run" | "goat_screen_run"),
+        Some(path) => matches!(
+            path,
+            "screen.run" | "goat_screen_run" | "code.run" | "goat_run"
+        ),
         None => true,
     }
 }

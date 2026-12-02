@@ -1,6 +1,8 @@
 use std::path::PathBuf;
 
-use goat2_contracts::{AgentSurfaceErrorCode, CommandError, MachineInterest, UsageLedgerWindow};
+use goat2_contracts::{
+    AgentSurfaceErrorCode, CommandError, MachineInterest, ProviderCodeMode, UsageLedgerWindow,
+};
 use serde_json::{Value, json};
 
 use super::args::{CliCommand, ParsedCli, parse};
@@ -53,6 +55,32 @@ fn parses_all_subcommands_cleanly() {
             .command,
         CliCommand::ProviderDisable {
             instance_id: "claude".into(),
+        }
+    );
+    assert_eq!(
+        parse_slice(&["provider", "update", "claude", "--code-mode", "off"])
+            .unwrap()
+            .command,
+        CliCommand::ProviderUpdate {
+            instance_id: "claude".into(),
+            enabled: None,
+            code_mode: Some(ProviderCodeMode::Off),
+        }
+    );
+    assert_eq!(
+        parse_slice(&[
+            "provider",
+            "update",
+            "--enabled=false",
+            "--code-mode=auto",
+            "codex",
+        ])
+        .unwrap()
+        .command,
+        CliCommand::ProviderUpdate {
+            instance_id: "codex".into(),
+            enabled: Some(false),
+            code_mode: Some(ProviderCodeMode::Auto),
         }
     );
     assert_eq!(

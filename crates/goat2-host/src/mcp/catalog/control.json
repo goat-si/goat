@@ -184,6 +184,61 @@
     }
   },
   {
+    "path": "provider.update",
+    "name": "goat_provider_update",
+    "summary": "Update a provider instance's enabled state or Code Mode preference.",
+    "description": "Update a configured provider instance on this machine (enabled toggle and/or codeMode: auto | off). Requires clientRequestId and settings.write authorization. Reconcile with provider.list after an uncertain outcome.",
+    "guide": "Update a provider instance's enabled flag and/or Code Mode preference ('auto' or 'off'). Provide at least one of enabled or codeMode along with instanceId and clientRequestId. Outside full-access, opens an inline approval card without consuming the key. Reconcile with provider.list.",
+    "effect": "destructive",
+    "capability": "settings.write",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "provider.list",
+    "requires": "either",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "instanceId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Provider instance identifier."
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "Optional enabled state for the provider instance."
+        },
+        "codeMode": {
+          "type": "string",
+          "enum": ["auto", "off"],
+          "description": "Optional Code Mode preference for the provider instance ('auto' or 'off')."
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Caller-generated idempotency key."
+        }
+      },
+      "required": ["instanceId", "clientRequestId"]
+    },
+    "examples": [
+      {
+        "title": "Turn off Code Mode for a provider instance",
+        "args": {
+          "instanceId": "claude",
+          "codeMode": "off",
+          "clientRequestId": "provider-update-1"
+        }
+      }
+    ],
+    "annotations": {
+      "title": "Update provider instance settings",
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
     "path": "provider.set_default",
     "name": "goat_provider_set_default",
     "summary": "Set the default provider instance and optional default model.",

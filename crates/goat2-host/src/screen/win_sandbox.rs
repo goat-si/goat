@@ -1,0 +1,1329 @@
+//! Phase 1.5 Windows zero-UAC AppContainer-0 sandbox for `goat2-screen-cell` (`D-2026-12-01-R` §9.4)
+//! plus cross-platform policy, environment, mitigation-flag, and first-run probe helpers.
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+/// Telemetry / diagnostic tag identifying the active OS sandbox mechanism for `goat2-screen-cell`.
+pub fn sandbox_tag() -> &'static str {
+    #[cfg(target_os = "windows")]
+    {
+        "win-appcontainer-v1"
+    }
+    #[cfg(target_os = "macos")]
+    {
+        "macos-seatbelt-v1"
+    }
+    #[cfg(target_os = "linux")]
+    {
+        "linux-seccomp-v1"
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    {
+        "unsupported"
+    }
+}
+
+/// Generate a fresh per-spawn random profileless AppContainer name (`Goat2.Cell.<32-hex>`).
+/// Fixed AppContainer profile names are forbidden (W1): they create writable package folders and
+/// shared `AppContainerNamedObjects\<SID>` cross-cell channels.
+pub fn random_appcontainer_name() -> String {
+    format!("Goat2.Cell.{}", uuid::Uuid::new_v4().simple())
+}
+
+/// Build a Windows `CREATE_UNICODE_ENVIRONMENT` block containing ONLY `SystemRoot=<system_root>`,
+/// terminated by double NUL (`0u16, 0u16`). Rejects embedded NULs or newlines by stripping them.
+pub fn build_minimal_env_block(system_root: &str) -> Vec<u16> {
+    let clean: String = system_root
+        .chars()
+        .filter(|&c| c != '\0' && c != '\r' && c != '\n')
+        .collect();
+    let entry = format!("SystemRoot={clean}");
+    let mut block: Vec<u16> = entry.encode_utf16().collect();
+    block.push(0);
+    block.push(0);
+    block
+}
+
+// Windows `PROCESS_CREATION_MITIGATION_POLICY_*` bit masks (WinBase.h).
+pub const MITIGATION_HEAP_TERMINATE_ALWAYS_ON: u64 = 0x1u64 << 12;
+pub const MITIGATION_BOTTOM_UP_ASLR_ALWAYS_ON: u64 = 0x1u64 << 16;
+pub const MITIGATION_HIGH_ENTROPY_ASLR_ALWAYS_ON: u64 = 0x1u64 << 20;
+pub const MITIGATION_STRICT_HANDLE_CHECKS_ALWAYS_ON: u64 = 0x1u64 << 24;
+pub const MITIGATION_WIN32K_SYSTEM_CALL_DISABLE_ALWAYS_ON: u64 = 0x1u64 << 28;
+pub const MITIGATION_EXTENSION_POINT_DISABLE_ALWAYS_ON: u64 = 0x1u64 << 32;
+pub const MITIGATION_PROHIBIT_DYNAMIC_CODE_ALWAYS_ON: u64 = 0x1u64 << 36;
+pub const MITIGATION_FONT_DISABLE_NONSYSTEM_FONTS: u64 = 0x1u64 << 48;
+pub const MITIGATION_IMAGE_LOAD_NO_REMOTE_ALWAYS_ON: u64 = 0x1u64 << 52;
+pub const MITIGATION_IMAGE_LOAD_NO_LOW_LABEL_ALWAYS_ON: u64 = 0x1u64 << 56;
+pub const MITIGATION_IMAGE_LOAD_PREFER_SYSTEM32_ALWAYS_ON: u64 = 0x1u64 << 60;
+
+/// Builder for the Windows `PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY` `DWORD64[2]` payload.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WinMitigationFlags {
+    pub prohibit_dynamic_code: bool,
+    /// Toggleable for EDR environments that inject win32k-calling DLLs (W5 fallback flag).
+    pub win32k_system_call_disable: bool,
+    pub font_disable_nonsystem: bool,
+    pub extension_point_disable: bool,
+    pub image_load_no_remote: bool,
+    pub image_load_no_low_label: bool,
+    pub strict_handle_checks: bool,
+    pub heap_terminate: bool,
+    pub bottom_up_aslr: bool,
+    pub high_entropy_aslr: bool,
+    pub prefer_system32: bool,
+}
+
+impl Default for WinMitigationFlags {
+    fn default() -> Self {
+        Self::strict()
+    }
+}
+
+impl WinMitigationFlags {
+    /// Default hardened mitigation set for `goat2-screen-cell` (JIT-free QuickJS).
+    pub const fn strict() -> Self {
+        Self {
+            prohibit_dynamic_code: true,
+            win32k_system_call_disable: true,
+            font_disable_nonsystem: true,
+            extension_point_disable: true,
+            image_load_no_remote: true,
+            image_load_no_low_label: true,
+            strict_handle_checks: true,
+            heap_terminate: true,
+            bottom_up_aslr: true,
+            high_entropy_aslr: true,
+            prefer_system32: true,
+        }
+    }
+
+    /// Toggle `WIN32K_SYSTEM_CALL_DISABLE_ALWAYS_ON` (for EDR compatibility fallback).
+    pub const fn with_win32k_disable(mut self, enabled: bool) -> Self {
+        self.win32k_system_call_disable = enabled;
+        self
+    }
+
+    /// Encode into the two-word `DWORD64[2]` array expected by
+    /// `UpdateProcThreadAttribute(PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY)`.
+    pub const fn to_dword64_pair(self) -> [u64; 2] {
+        let mut word0 = 0u64;
+        if self.heap_terminate {
+            word0 |= MITIGATION_HEAP_TERMINATE_ALWAYS_ON;
+        }
+        if self.bottom_up_aslr {
+            word0 |= MITIGATION_BOTTOM_UP_ASLR_ALWAYS_ON;
+        }
+        if self.high_entropy_aslr {
+            word0 |= MITIGATION_HIGH_ENTROPY_ASLR_ALWAYS_ON;
+        }
+        if self.strict_handle_checks {
+            word0 |= MITIGATION_STRICT_HANDLE_CHECKS_ALWAYS_ON;
+        }
+        if self.win32k_system_call_disable {
+            word0 |= MITIGATION_WIN32K_SYSTEM_CALL_DISABLE_ALWAYS_ON;
+        }
+        if self.extension_point_disable {
+            word0 |= MITIGATION_EXTENSION_POINT_DISABLE_ALWAYS_ON;
+        }
+        if self.prohibit_dynamic_code {
+            word0 |= MITIGATION_PROHIBIT_DYNAMIC_CODE_ALWAYS_ON;
+        }
+        if self.font_disable_nonsystem {
+            word0 |= MITIGATION_FONT_DISABLE_NONSYSTEM_FONTS;
+        }
+        if self.image_load_no_remote {
+            word0 |= MITIGATION_IMAGE_LOAD_NO_REMOTE_ALWAYS_ON;
+        }
+        if self.image_load_no_low_label {
+            word0 |= MITIGATION_IMAGE_LOAD_NO_LOW_LABEL_ALWAYS_ON;
+        }
+        if self.prefer_system32 {
+            word0 |= MITIGATION_IMAGE_LOAD_PREFER_SYSTEM32_ALWAYS_ON;
+        }
+        // Word 1 holds extended mitigation policy 2 bits (reserved 0 for maximum Win10/11 compat).
+        [word0, 0]
+    }
+}
+
+/// Result of a machine-level first-run sandbox probe, cached per `(binary_sha256, os_build)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SandboxProbeOutcome {
+    Ok,
+    Failed(String),
+}
+
+impl SandboxProbeOutcome {
+    pub fn is_ok(&self) -> bool {
+        matches!(self, Self::Ok)
+    }
+}
+
+/// Fail-closed cache for machine-level first-run sandbox probes keyed by `(binary_sha256, os_build)`.
+#[derive(Default)]
+pub struct SandboxProbeState {
+    inner: Mutex<ProbeCacheInner>,
+}
+
+#[derive(Default)]
+struct ProbeCacheInner {
+    active_key: Option<(String, String)>,
+    cache: HashMap<(String, String), SandboxProbeOutcome>,
+}
+
+impl SandboxProbeState {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn set_active_key(&self, binary_sha256: String, os_build: String) {
+        self.inner.lock().unwrap().active_key = Some((binary_sha256, os_build));
+    }
+
+    pub fn get(&self, binary_sha256: &str, os_build: &str) -> Option<SandboxProbeOutcome> {
+        self.inner
+            .lock()
+            .unwrap()
+            .cache
+            .get(&(binary_sha256.to_owned(), os_build.to_owned()))
+            .cloned()
+    }
+
+    pub fn record(&self, binary_sha256: &str, os_build: &str, outcome: SandboxProbeOutcome) {
+        let mut guard = self.inner.lock().unwrap();
+        let key = (binary_sha256.to_owned(), os_build.to_owned());
+        guard.cache.insert(key.clone(), outcome);
+        guard.active_key = Some(key);
+    }
+
+    /// Record a probe failure (for tests or runtime startup failures) so `gate_reason()` fails
+    /// closed immediately.
+    pub fn record_failure(&self, reason: impl Into<String>) {
+        self.record(
+            "active",
+            "current",
+            SandboxProbeOutcome::Failed(reason.into()),
+        );
+    }
+
+    /// Returns `None` when `goat_run` is allowed to run under this host's sandbox probe state, or
+    /// `Some(reason)` when Code Mode must be gated off (fail-closed).
+    ///
+    /// - On non-Windows (Linux/macOS): returns `None` unless a probe failure was recorded.
+    /// - On Windows: returns `None` ONLY when a verified `Ok` probe entry exists for the active
+    ///   helper binary; returns `Some("windows_sandbox_probe_unverified")` while unverified or
+    ///   `Some(reason)` on failure.
+    pub fn gate_reason(&self) -> Option<String> {
+        let guard = self.inner.lock().unwrap();
+        if let Some(ref key) = guard.active_key {
+            return match guard.cache.get(key) {
+                Some(SandboxProbeOutcome::Ok) => None,
+                Some(SandboxProbeOutcome::Failed(reason)) => Some(reason.clone()),
+                None => {
+                    #[cfg(windows)]
+                    {
+                        Some("windows_sandbox_probe_unverified".to_owned())
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        None
+                    }
+                }
+            };
+        }
+        if let Some(reason) = guard.cache.values().find_map(|o| match o {
+            SandboxProbeOutcome::Failed(r) => Some(r.clone()),
+            SandboxProbeOutcome::Ok => None,
+        }) {
+            return Some(reason);
+        }
+        #[cfg(windows)]
+        {
+            if guard.cache.values().any(|o| o.is_ok()) {
+                None
+            } else {
+                Some("windows_sandbox_probe_unverified".to_owned())
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            None
+        }
+    }
+
+    /// Run `probe` once per `(binary_sha256, os_build)` and cache its outcome.
+    /// Any error or failed check is cached as `Failed(reason)` (fail-closed, never bypassed).
+    pub fn get_or_probe(
+        &self,
+        binary_sha256: &str,
+        os_build: &str,
+        probe: impl FnOnce() -> Result<(), String>,
+    ) -> SandboxProbeOutcome {
+        if let Some(existing) = self.get(binary_sha256, os_build) {
+            return existing;
+        }
+        let outcome = match probe() {
+            Ok(()) => SandboxProbeOutcome::Ok,
+            Err(reason) => SandboxProbeOutcome::Failed(reason),
+        };
+        self.record(binary_sha256, os_build, outcome.clone());
+        outcome
+    }
+
+    pub fn clear(&self) {
+        let mut guard = self.inner.lock().unwrap();
+        guard.cache.clear();
+        guard.active_key = None;
+    }
+}
+
+#[cfg(windows)]
+pub mod platform {
+    use super::*;
+    use std::ffi::OsStr;
+    use std::io;
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::{FromRawHandle, RawHandle};
+    use std::path::Path;
+    use std::ptr;
+    use std::sync::Mutex;
+
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, FALSE, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE,
+        SetHandleInformation, TRUE, WAIT_TIMEOUT,
+    };
+    use windows_sys::Win32::Security::{
+        FreeSid, GetTokenInformation, PSID, SECURITY_ATTRIBUTES, SECURITY_CAPABILITIES,
+        TOKEN_GROUPS, TOKEN_QUERY, TokenCapabilities, TokenIsAppContainer,
+    };
+    use windows_sys::Win32::System::JobObjects::{
+        CreateJobObjectW, IsProcessInJob, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
+        JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOB_OBJECT_LIMIT_PROCESS_MEMORY, JOB_OBJECT_LIMIT_PROCESS_TIME, JOB_OBJECT_UILIMIT_ALL,
+        JOBOBJECT_BASIC_UI_RESTRICTIONS, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JobObjectBasicUIRestrictions, JobObjectExtendedLimitInformation, SetInformationJobObject,
+        TerminateJobObject,
+    };
+    use windows_sys::Win32::System::Threading::{
+        BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW, CREATE_SUSPENDED,
+        CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
+        EXTENDED_STARTUPINFO_PRESENT, InitializeProcThreadAttributeList,
+        LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcessToken, PROCESS_INFORMATION, ResumeThread,
+        STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW, TerminateProcess,
+        UpdateProcThreadAttribute, WaitForSingleObject,
+    };
+
+    const PROC_THREAD_ATTRIBUTE_HANDLE_LIST: usize = 0x0002_0002;
+    const PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY: usize = 0x0002_0007;
+    const PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES: usize = 0x0002_0009;
+    const PROC_THREAD_ATTRIBUTE_JOB_LIST: usize = 0x0002_000D;
+    const PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY: usize = 0x0002_000E;
+    const PROCESS_CREATION_CHILD_PROCESS_RESTRICTED: u32 = 1;
+
+    const JOB_MEMORY_LIMIT_BYTES: usize = 512 * 1024 * 1024;
+    // 60 seconds in 100-nanosecond intervals.
+    const JOB_PROCESS_TIME_100NS: i64 = 60 * 10_000_000;
+
+    // Process mitigation policy queries for pre-flight verification.
+    const PROCESS_DYNAMIC_CODE_POLICY: i32 = 2;
+    const PROCESS_CHILD_PROCESS_POLICY: i32 = 13;
+
+    #[repr(C)]
+    struct ProcessMitigationDynamicCodePolicy {
+        flags: u32,
+    }
+
+    #[repr(C)]
+    struct ProcessMitigationChildProcessPolicy {
+        flags: u32,
+    }
+
+    #[link(name = "userenv")]
+    unsafe extern "system" {
+        fn DeriveAppContainerSidFromAppContainerName(
+            psz_app_container_name: *const u16,
+            ppsid_app_container_sid: *mut PSID,
+        ) -> i32;
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreatePipe(
+            h_read_pipe: *mut HANDLE,
+            h_write_pipe: *mut HANDLE,
+            lp_pipe_attributes: *const SECURITY_ATTRIBUTES,
+            n_size: u32,
+        ) -> i32;
+
+        fn CreateFileW(
+            lp_file_name: *const u16,
+            dw_desired_access: u32,
+            dw_share_mode: u32,
+            lp_security_attributes: *const SECURITY_ATTRIBUTES,
+            dw_creation_disposition: u32,
+            dw_flags_and_attributes: u32,
+            h_template_file: HANDLE,
+        ) -> HANDLE;
+
+        fn GetProcessMitigationPolicy(
+            h_process: HANDLE,
+            mitigation_policy: i32,
+            lp_buffer: *mut core::ffi::c_void,
+            dw_length: usize,
+        ) -> i32;
+    }
+
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const FILE_SHARE_READ: u32 = 0x0000_0001;
+    const FILE_SHARE_WRITE: u32 = 0x0000_0002;
+    const OPEN_EXISTING: u32 = 3;
+    const FILE_ATTRIBUTE_NORMAL: u32 = 0x0000_0080;
+
+    /// Global critical section protecting pipe inheritance & `CreateProcessW` so concurrent spawns
+    /// in the host can never inherit each other's pipe handles (W3).
+    static SPAWN_LOCK: Mutex<()> = Mutex::new(());
+
+    /// Owned Win32 `HANDLE` closed on drop.
+    pub struct OwnedHandle(HANDLE);
+
+    // SAFETY: Win32 process/job/pipe handles are kernel handles safe to send across threads.
+    unsafe impl Send for OwnedHandle {}
+    unsafe impl Sync for OwnedHandle {}
+
+    impl OwnedHandle {
+        pub fn raw(&self) -> HANDLE {
+            self.0
+        }
+
+        fn into_raw(self) -> HANDLE {
+            let h = self.0;
+            std::mem::forget(self);
+            h
+        }
+    }
+
+    impl Drop for OwnedHandle {
+        fn drop(&mut self) {
+            if !self.0.is_null() && self.0 != INVALID_HANDLE_VALUE {
+                // SAFETY: owned valid handle.
+                unsafe {
+                    CloseHandle(self.0);
+                }
+            }
+        }
+    }
+
+    /// Guard for the child's Job Object: calls `TerminateJobObject` + `CloseHandle` on `kill()` / `Drop`.
+    pub struct WinJobGuard {
+        handle: HANDLE,
+    }
+
+    unsafe impl Send for WinJobGuard {}
+    unsafe impl Sync for WinJobGuard {}
+
+    impl WinJobGuard {
+        pub fn raw(&self) -> HANDLE {
+            self.handle
+        }
+
+        pub fn terminate(&self) {
+            if !self.handle.is_null() && self.handle != INVALID_HANDLE_VALUE {
+                // SAFETY: valid job handle owned by this guard.
+                unsafe {
+                    TerminateJobObject(self.handle, 1);
+                }
+            }
+        }
+    }
+
+    impl Drop for WinJobGuard {
+        fn drop(&mut self) {
+            self.terminate();
+            if !self.handle.is_null() && self.handle != INVALID_HANDLE_VALUE {
+                // SAFETY: owned valid handle.
+                unsafe {
+                    CloseHandle(self.handle);
+                }
+                self.handle = ptr::null_mut();
+            }
+        }
+    }
+
+    struct OwnedSid(PSID);
+    impl Drop for OwnedSid {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: SID allocated by `DeriveAppContainerSidFromAppContainerName`.
+                unsafe {
+                    FreeSid(self.0);
+                }
+            }
+        }
+    }
+
+    struct AttrListGuard {
+        buf: Vec<u8>,
+        initialized: bool,
+    }
+
+    impl AttrListGuard {
+        fn new(count: u32) -> io::Result<Self> {
+            let mut size = 0usize;
+            // SAFETY: querying required buffer size.
+            unsafe {
+                InitializeProcThreadAttributeList(ptr::null_mut(), count, 0, &mut size);
+            }
+            if size == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let mut buf = vec![0u8; size];
+            // SAFETY: buffer has the exact size returned by Windows.
+            let ok = unsafe {
+                InitializeProcThreadAttributeList(
+                    buf.as_mut_ptr() as LPPROC_THREAD_ATTRIBUTE_LIST,
+                    count,
+                    0,
+                    &mut size,
+                )
+            };
+            if ok == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Self {
+                buf,
+                initialized: true,
+            })
+        }
+
+        fn as_mut_ptr(&mut self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
+            self.buf.as_mut_ptr() as LPPROC_THREAD_ATTRIBUTE_LIST
+        }
+    }
+
+    impl Drop for AttrListGuard {
+        fn drop(&mut self) {
+            if self.initialized {
+                // SAFETY: list was initialized above.
+                unsafe {
+                    DeleteProcThreadAttributeList(self.as_mut_ptr());
+                }
+            }
+        }
+    }
+
+    /// Sandboxed Windows `goat2-screen-cell` child process with stdio pipes and Job guard.
+    pub struct SandboxedWinChild {
+        pub process: OwnedHandle,
+        pub job: WinJobGuard,
+        pub stdin: tokio::fs::File,
+        pub stdout: tokio::fs::File,
+    }
+
+    impl SandboxedWinChild {
+        pub fn is_alive(&self) -> io::Result<bool> {
+            // SAFETY: valid process handle.
+            let wait = unsafe { WaitForSingleObject(self.process.raw(), 0) };
+            Ok(wait == WAIT_TIMEOUT)
+        }
+
+        pub fn kill_sync(&self) {
+            self.job.terminate();
+            // SAFETY: valid process handle.
+            unsafe {
+                TerminateProcess(self.process.raw(), 1);
+            }
+        }
+    }
+
+    fn to_wide_nul(s: &OsStr) -> Vec<u16> {
+        s.encode_wide().chain(std::iter::once(0)).collect()
+    }
+
+    fn create_non_inheritable_pipe() -> io::Result<(OwnedHandle, OwnedHandle)> {
+        let sa = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: ptr::null_mut(),
+            bInheritHandle: FALSE,
+        };
+        let mut r: HANDLE = ptr::null_mut();
+        let mut w: HANDLE = ptr::null_mut();
+        // SAFETY: valid pointers.
+        let ok = unsafe { CreatePipe(&mut r, &mut w, &sa, 0) };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok((OwnedHandle(r), OwnedHandle(w)))
+    }
+
+    fn create_job_object() -> io::Result<WinJobGuard> {
+        // SAFETY: anonymous job object with default security.
+        let job = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
+        if job.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let guard = WinJobGuard { handle: job };
+
+        // Strictly NO `JOB_OBJECT_LIMIT_BREAKAWAY_OK` or `SILENT_BREAKAWAY_OK`.
+        let mut extended: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+        extended.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            | JOB_OBJECT_LIMIT_ACTIVE_PROCESS
+            | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION
+            | JOB_OBJECT_LIMIT_PROCESS_MEMORY
+            | JOB_OBJECT_LIMIT_PROCESS_TIME;
+        extended.BasicLimitInformation.ActiveProcessLimit = 1;
+        extended.BasicLimitInformation.PerProcessUserTimeLimit = JOB_PROCESS_TIME_100NS;
+        extended.ProcessMemoryLimit = JOB_MEMORY_LIMIT_BYTES;
+
+        // SAFETY: valid job handle and matching struct size.
+        let ok = unsafe {
+            SetInformationJobObject(
+                guard.raw(),
+                JobObjectExtendedLimitInformation,
+                &extended as *const _ as *const _,
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+
+        let ui = JOBOBJECT_BASIC_UI_RESTRICTIONS {
+            UIRestrictionsClass: JOB_OBJECT_UILIMIT_ALL,
+        };
+        let ok = unsafe {
+            SetInformationJobObject(
+                guard.raw(),
+                JobObjectBasicUIRestrictions,
+                &ui as *const _ as *const _,
+                std::mem::size_of::<JOBOBJECT_BASIC_UI_RESTRICTIONS>() as u32,
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+
+        Ok(guard)
+    }
+
+    /// Host-side fail-closed pre-flight verification BEFORE sending the first protocol frame (W6).
+    /// Verifies `TokenIsAppContainer == 1`, `TokenCapabilities.GroupCount == 0`,
+    /// `IsProcessInJob == TRUE`, and Dynamic Code + Child Process mitigation policies.
+    pub fn verify_child_sandbox(process_handle: HANDLE, job_handle: HANDLE) -> io::Result<()> {
+        let mut token_raw: HANDLE = ptr::null_mut();
+        // SAFETY: querying token of child process we just created.
+        if unsafe { OpenProcessToken(process_handle, TOKEN_QUERY, &mut token_raw) } == 0 {
+            return Err(io::Error::other(format!(
+                "sandbox verify failed: OpenProcessToken: {}",
+                io::Error::last_os_error()
+            )));
+        }
+        let token = OwnedHandle(token_raw);
+
+        // 1. TokenIsAppContainer == 1
+        let mut is_app_container: u32 = 0;
+        let mut ret_len: u32 = 0;
+        if unsafe {
+            GetTokenInformation(
+                token.raw(),
+                TokenIsAppContainer,
+                &mut is_app_container as *mut _ as *mut _,
+                std::mem::size_of::<u32>() as u32,
+                &mut ret_len,
+            )
+        } == 0
+            || is_app_container != 1
+        {
+            return Err(io::Error::other(
+                "sandbox verify failed: child token is not an AppContainer",
+            ));
+        }
+
+        // 2. TokenCapabilities.GroupCount == 0 (0-capability AppContainer)
+        let mut cap_len: u32 = 0;
+        unsafe {
+            GetTokenInformation(
+                token.raw(),
+                TokenCapabilities,
+                ptr::null_mut(),
+                0,
+                &mut cap_len,
+            );
+        }
+        if cap_len < std::mem::size_of::<u32>() as u32 {
+            return Err(io::Error::other(
+                "sandbox verify failed: TokenCapabilities query failed",
+            ));
+        }
+        let mut cap_buf = vec![0u8; cap_len as usize];
+        if unsafe {
+            GetTokenInformation(
+                token.raw(),
+                TokenCapabilities,
+                cap_buf.as_mut_ptr() as *mut _,
+                cap_len,
+                &mut cap_len,
+            )
+        } == 0
+        {
+            return Err(io::Error::other(format!(
+                "sandbox verify failed: GetTokenInformation(TokenCapabilities): {}",
+                io::Error::last_os_error()
+            )));
+        }
+        // SAFETY: buffer is sized per Windows and starts with `TOKEN_GROUPS::GroupCount`.
+        let group_count = unsafe { (*(cap_buf.as_ptr() as *const TOKEN_GROUPS)).GroupCount };
+        if group_count != 0 {
+            return Err(io::Error::other(format!(
+                "sandbox verify failed: expected 0 AppContainer capabilities, got {group_count}"
+            )));
+        }
+
+        // 3. IsProcessInJob == TRUE
+        let mut in_job: i32 = 0;
+        if unsafe { IsProcessInJob(process_handle, job_handle, &mut in_job) } == 0 || in_job == 0 {
+            return Err(io::Error::other(
+                "sandbox verify failed: child is not assigned to the sandbox Job Object",
+            ));
+        }
+
+        // 4. ProcessDynamicCodePolicy: ProhibitDynamicCode (bit 0) must be active.
+        let mut dyn_code = ProcessMitigationDynamicCodePolicy { flags: 0 };
+        if unsafe {
+            GetProcessMitigationPolicy(
+                process_handle,
+                PROCESS_DYNAMIC_CODE_POLICY,
+                &mut dyn_code as *mut _ as *mut _,
+                std::mem::size_of::<ProcessMitigationDynamicCodePolicy>(),
+            )
+        } == 0
+            || (dyn_code.flags & 0x1) == 0
+        {
+            return Err(io::Error::other(
+                "sandbox verify failed: ProhibitDynamicCode mitigation not active",
+            ));
+        }
+
+        // 5. ProcessChildProcessPolicy: NoChildProcessCreation (bit 0) must be active.
+        let mut child_proc = ProcessMitigationChildProcessPolicy { flags: 0 };
+        if unsafe {
+            GetProcessMitigationPolicy(
+                process_handle,
+                PROCESS_CHILD_PROCESS_POLICY,
+                &mut child_proc as *mut _ as *mut _,
+                std::mem::size_of::<ProcessMitigationChildProcessPolicy>(),
+            )
+        } == 0
+            || (child_proc.flags & 0x1) == 0
+        {
+            return Err(io::Error::other(
+                "sandbox verify failed: NoChildProcessCreation mitigation not active",
+            ));
+        }
+
+        Ok(())
+    }
+
+    /// Spawn `goat2-screen-cell` inside a profileless random-SID 0-capability AppContainer with an
+    /// atomic Job Object, strict Process Mitigation Policies, minimal `{SystemRoot}` environment,
+    /// `%SystemRoot%\System32` CWD, and host-side pre-flight verification before resuming execution.
+    pub fn spawn_sandboxed(path: &Path) -> io::Result<SandboxedWinChild> {
+        let win32k_disable = std::env::var("GOAT2_WIN_SANDBOX_DISABLE_WIN32K_MITIGATION")
+            .ok()
+            .as_deref()
+            != Some("1");
+        let mitigations = WinMitigationFlags::strict().with_win32k_disable(win32k_disable);
+
+        // 1. Profileless random-SID 0-capability AppContainer (fail-closed, NO fixed profile fallback).
+        let ac_name = random_appcontainer_name();
+        let ac_name_w = to_wide_nul(OsStr::new(&ac_name));
+        let mut sid_raw: PSID = ptr::null_mut();
+        // SAFETY: valid NUL-terminated UTF-16 name and out pointer.
+        let hr =
+            unsafe { DeriveAppContainerSidFromAppContainerName(ac_name_w.as_ptr(), &mut sid_raw) };
+        if hr < 0 || sid_raw.is_null() {
+            return Err(io::Error::other(format!(
+                "DeriveAppContainerSidFromAppContainerName failed: HRESULT 0x{:08x}",
+                hr as u32
+            )));
+        }
+        let sid = OwnedSid(sid_raw);
+
+        // 2. Atomic Job Object (no BREAKAWAY_OK).
+        let job = create_job_object()?;
+
+        // 3. Minimal environment `{SystemRoot}` and CWD `%SystemRoot%\System32`.
+        let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
+        let mut env_block = build_minimal_env_block(&system_root);
+        let cwd_w = to_wide_nul(OsStr::new(&format!(r"{system_root}\System32")));
+        let app_w = to_wide_nul(path.as_os_str());
+        let mut cmdline_w = to_wide_nul(OsStr::new(&format!("\"{}\"", path.display())));
+
+        // 4. Global spawn critical section protecting inheritable handles.
+        let (stdin_w, stdout_r, process_handle, thread_handle) = {
+            let _guard = SPAWN_LOCK.lock().unwrap();
+            let (stdin_r, stdin_w) = create_non_inheritable_pipe()?;
+            let (stdout_r, stdout_w) = create_non_inheritable_pipe()?;
+
+            let nul_w_name = to_wide_nul(OsStr::new("NUL"));
+            let sa_nul = SECURITY_ATTRIBUTES {
+                nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: ptr::null_mut(),
+                bInheritHandle: TRUE,
+            };
+            // SAFETY: opening Windows NUL device for stderr.
+            let nul_raw = unsafe {
+                CreateFileW(
+                    nul_w_name.as_ptr(),
+                    GENERIC_WRITE,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    &sa_nul,
+                    OPEN_EXISTING,
+                    FILE_ATTRIBUTE_NORMAL,
+                    ptr::null_mut(),
+                )
+            };
+            if nul_raw == INVALID_HANDLE_VALUE || nul_raw.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let nul_w = OwnedHandle(nul_raw);
+
+            // Mark ONLY the three child stdio handles inheritable while holding SPAWN_LOCK.
+            for h in [stdin_r.raw(), stdout_w.raw(), nul_w.raw()] {
+                if unsafe { SetHandleInformation(h, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) } == 0
+                {
+                    return Err(io::Error::last_os_error());
+                }
+            }
+
+            let mut attr_list = AttrListGuard::new(5)?;
+
+            let mut sec_caps = SECURITY_CAPABILITIES {
+                AppContainerSid: sid.0,
+                Capabilities: ptr::null_mut(),
+                CapabilityCount: 0,
+                Reserved: 0,
+            };
+            if unsafe {
+                UpdateProcThreadAttribute(
+                    attr_list.as_mut_ptr(),
+                    0,
+                    PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
+                    &mut sec_caps as *mut _ as *mut _,
+                    std::mem::size_of::<SECURITY_CAPABILITIES>(),
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                )
+            } == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+
+            let mut job_handles = [job.raw()];
+            if unsafe {
+                UpdateProcThreadAttribute(
+                    attr_list.as_mut_ptr(),
+                    0,
+                    PROC_THREAD_ATTRIBUTE_JOB_LIST,
+                    job_handles.as_mut_ptr() as *mut _,
+                    std::mem::size_of_val(&job_handles),
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                )
+            } == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+
+            let mut inherit_handles = [stdin_r.raw(), stdout_w.raw(), nul_w.raw()];
+            if unsafe {
+                UpdateProcThreadAttribute(
+                    attr_list.as_mut_ptr(),
+                    0,
+                    PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                    inherit_handles.as_mut_ptr() as *mut _,
+                    std::mem::size_of_val(&inherit_handles),
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                )
+            } == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+
+            let mut policy_pair = mitigations.to_dword64_pair();
+            let mut single_policy = policy_pair[0];
+            let mitigation_ok = unsafe {
+                UpdateProcThreadAttribute(
+                    attr_list.as_mut_ptr(),
+                    0,
+                    PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY,
+                    policy_pair.as_mut_ptr() as *mut _,
+                    std::mem::size_of_val(&policy_pair),
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                )
+            };
+            if mitigation_ok == 0 {
+                // Fallback to single DWORD64 mitigation policy on older Windows builds.
+                if unsafe {
+                    UpdateProcThreadAttribute(
+                        attr_list.as_mut_ptr(),
+                        0,
+                        PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY,
+                        &mut single_policy as *mut _ as *mut _,
+                        std::mem::size_of::<u64>(),
+                        ptr::null_mut(),
+                        ptr::null_mut(),
+                    )
+                } == 0
+                {
+                    return Err(io::Error::last_os_error());
+                }
+            }
+
+            let mut child_policy: u32 = PROCESS_CREATION_CHILD_PROCESS_RESTRICTED;
+            if unsafe {
+                UpdateProcThreadAttribute(
+                    attr_list.as_mut_ptr(),
+                    0,
+                    PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY,
+                    &mut child_policy as *mut _ as *mut _,
+                    std::mem::size_of::<u32>(),
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                )
+            } == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+
+            let mut startup: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
+            startup.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
+            startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+            startup.StartupInfo.hStdInput = stdin_r.raw();
+            startup.StartupInfo.hStdOutput = stdout_w.raw();
+            startup.StartupInfo.hStdError = nul_w.raw();
+            startup.lpAttributeList = attr_list.as_mut_ptr();
+
+            let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+            let flags = EXTENDED_STARTUPINFO_PRESENT
+                | CREATE_NO_WINDOW
+                | CREATE_UNICODE_ENVIRONMENT
+                | BELOW_NORMAL_PRIORITY_CLASS
+                | CREATE_SUSPENDED;
+
+            // SAFETY: all pointers and buffers stay live for the duration of `CreateProcessW`.
+            let created = unsafe {
+                CreateProcessW(
+                    app_w.as_ptr(),
+                    cmdline_w.as_mut_ptr(),
+                    ptr::null(),
+                    ptr::null(),
+                    TRUE,
+                    flags,
+                    env_block.as_mut_ptr() as *const _,
+                    cwd_w.as_ptr(),
+                    &startup.StartupInfo as *const STARTUPINFOW,
+                    &mut pi,
+                )
+            };
+            // Drop child-side handles immediately before unlocking SPAWN_LOCK.
+            drop(stdin_r);
+            drop(stdout_w);
+            drop(nul_w);
+
+            if created == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            (
+                stdin_w,
+                stdout_r,
+                OwnedHandle(pi.hProcess),
+                OwnedHandle(pi.hThread),
+            )
+        };
+
+        // 5. Pre-flight verification BEFORE resuming the child or sending any frame (fail-closed).
+        if let Err(err) = verify_child_sandbox(process_handle.raw(), job.raw()) {
+            job.terminate();
+            return Err(err);
+        }
+
+        // 6. Verification passed — resume the sandboxed child.
+        if unsafe { ResumeThread(thread_handle.raw()) } == u32::MAX {
+            let err = io::Error::last_os_error();
+            job.terminate();
+            return Err(err);
+        }
+        drop(thread_handle);
+
+        // SAFETY: transfer ownership of the raw Win32 pipe handles into `std::fs::File` -> `tokio::fs::File`.
+        let stdin_std = unsafe { std::fs::File::from_raw_handle(stdin_w.into_raw() as RawHandle) };
+        let stdout_std =
+            unsafe { std::fs::File::from_raw_handle(stdout_r.into_raw() as RawHandle) };
+
+        Ok(SandboxedWinChild {
+            process: process_handle,
+            job,
+            stdin: tokio::fs::File::from_std(stdin_std),
+            stdout: tokio::fs::File::from_std(stdout_std),
+        })
+    }
+
+    const SE_FILE_OBJECT: u32 = 1;
+    const DACL_SECURITY_INFORMATION: u32 = 0x0000_0004;
+    const GRANT_ACCESS: u32 = 1;
+    const NO_INHERITANCE: u32 = 0;
+    const TRUSTEE_IS_SID: u32 = 0;
+    const TRUSTEE_IS_WELL_KNOWN_GROUP: u32 = 5;
+    const GENERIC_READ: u32 = 0x8000_0000;
+    const GENERIC_EXECUTE: u32 = 0x2000_0000;
+
+    #[repr(C)]
+    struct TrusteeW {
+        p_multiple_trustee: *mut core::ffi::c_void,
+        multiple_trustee_operation: u32,
+        trustee_form: u32,
+        trustee_type: u32,
+        ptstr_name: *mut core::ffi::c_void,
+    }
+
+    #[repr(C)]
+    struct ExplicitAccessW {
+        grf_access_permissions: u32,
+        grf_access_mode: u32,
+        grf_inheritance: u32,
+        trustee: TrusteeW,
+    }
+
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn ConvertStringSidToSidW(string_sid: *const u16, sid: *mut PSID) -> i32;
+        fn GetNamedSecurityInfoW(
+            p_object_name: *const u16,
+            object_type: u32,
+            security_info: u32,
+            ppsid_owner: *mut PSID,
+            ppsid_group: *mut PSID,
+            pp_dacl: *mut *mut core::ffi::c_void,
+            pp_sacl: *mut *mut core::ffi::c_void,
+            pp_security_descriptor: *mut *mut core::ffi::c_void,
+        ) -> u32;
+        fn SetEntriesInAclW(
+            c_count_of_explicit_entries: u32,
+            p_list_of_explicit_entries: *const ExplicitAccessW,
+            old_acl: *mut core::ffi::c_void,
+            new_acl: *mut *mut core::ffi::c_void,
+        ) -> u32;
+        fn SetNamedSecurityInfoW(
+            p_object_name: *mut u16,
+            object_type: u32,
+            security_info: u32,
+            psid_owner: PSID,
+            psid_group: PSID,
+            p_dacl: *mut core::ffi::c_void,
+            p_sacl: *mut core::ffi::c_void,
+        ) -> u32;
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn LocalFree(h_mem: *mut core::ffi::c_void) -> *mut core::ffi::c_void;
+    }
+
+    struct LocalMemGuard(*mut core::ffi::c_void);
+    impl Drop for LocalMemGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: pointer allocated by Windows LocalAlloc-backed APIs.
+                unsafe {
+                    LocalFree(self.0);
+                }
+            }
+        }
+    }
+
+    /// Verify `binary_path` resides in a dedicated cell subfolder (never granting ACE to
+    /// `%LOCALAPPDATA%\Goat2` root!) and apply/verify an `S-1-15-2-1` (`ALL APPLICATION PACKAGES`)
+    /// Read+Execute ACE on `binary_path` fail-closed.
+    pub fn ensure_cell_binary_ace(binary_path: &Path) -> io::Result<()> {
+        if !binary_path.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "cell helper binary does not exist",
+            ));
+        }
+        let canonical = std::fs::canonicalize(binary_path)?;
+        let parent = canonical.parent().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "refusing to grant ACE: helper binary has no parent directory",
+            )
+        })?;
+        if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+            let forbidden_root = std::fs::canonicalize(Path::new(&local_app_data).join("Goat2"))
+                .unwrap_or_else(|_| Path::new(&local_app_data).join("Goat2"));
+            if parent == forbidden_root || parent == Path::new(&local_app_data) {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "refusing to grant ALL APPLICATION PACKAGES ACE at %LOCALAPPDATA%\\Goat2 root; helper must live in a dedicated subfolder",
+                ));
+            }
+        }
+
+        let sid_str = to_wide_nul(OsStr::new("S-1-15-2-1"));
+        let mut aap_sid: PSID = ptr::null_mut();
+        // SAFETY: valid NUL-terminated UTF-16 SID string and out pointer.
+        if unsafe { ConvertStringSidToSidW(sid_str.as_ptr(), &mut aap_sid) } == 0
+            || aap_sid.is_null()
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let _sid_guard = LocalMemGuard(aap_sid as *mut core::ffi::c_void);
+
+        let mut path_w = to_wide_nul(canonical.as_os_str());
+        let mut old_dacl: *mut core::ffi::c_void = ptr::null_mut();
+        let mut sd: *mut core::ffi::c_void = ptr::null_mut();
+        // SAFETY: valid NUL-terminated path and out pointers.
+        let status = unsafe {
+            GetNamedSecurityInfoW(
+                path_w.as_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                &mut old_dacl,
+                ptr::null_mut(),
+                &mut sd,
+            )
+        };
+        if status != 0 {
+            return Err(io::Error::from_raw_os_error(status as i32));
+        }
+        let _sd_guard = LocalMemGuard(sd);
+
+        let ea = ExplicitAccessW {
+            grf_access_permissions: GENERIC_READ | GENERIC_EXECUTE,
+            grf_access_mode: GRANT_ACCESS,
+            grf_inheritance: NO_INHERITANCE,
+            trustee: TrusteeW {
+                p_multiple_trustee: ptr::null_mut(),
+                multiple_trustee_operation: 0,
+                trustee_form: TRUSTEE_IS_SID,
+                trustee_type: TRUSTEE_IS_WELL_KNOWN_GROUP,
+                ptstr_name: aap_sid as *mut core::ffi::c_void,
+            },
+        };
+        let mut new_dacl: *mut core::ffi::c_void = ptr::null_mut();
+        // SAFETY: valid ExplicitAccessW and old_dacl pointer.
+        let acl_status = unsafe { SetEntriesInAclW(1, &ea, old_dacl, &mut new_dacl) };
+        if acl_status != 0 || new_dacl.is_null() {
+            return Err(io::Error::from_raw_os_error(acl_status as i32));
+        }
+        let _acl_guard = LocalMemGuard(new_dacl);
+
+        // SAFETY: valid path and newly constructed DACL.
+        let set_status = unsafe {
+            SetNamedSecurityInfoW(
+                path_w.as_mut_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                new_dacl,
+                ptr::null_mut(),
+            )
+        };
+        if set_status != 0 {
+            return Err(io::Error::from_raw_os_error(set_status as i32));
+        }
+        Ok(())
+    }
+
+    fn helper_sha256_hex(helper_path: &Path) -> io::Result<String> {
+        use sha2::{Digest, Sha256};
+        let bytes = std::fs::read(helper_path)?;
+        let digest = Sha256::digest(&bytes);
+        let mut out = String::with_capacity(digest.len() * 2);
+        for b in digest {
+            use std::fmt::Write;
+            let _ = write!(&mut out, "{b:02x}");
+        }
+        Ok(out)
+    }
+
+    fn windows_os_build() -> String {
+        std::env::var("OS")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "windows".to_owned())
+    }
+
+    /// Execute the machine-level first-run Windows AppContainer sandbox probe:
+    /// 1. Ensure `S-1-15-2-1` RX ACE on `helper_path` (in a dedicated subfolder).
+    /// 2. Spawn a real sandboxed child via `spawn_sandboxed` (which verifies AppContainer + 0 caps
+    ///    + Job Object + ProhibitDynamicCode + NoChildProcessCreation before resume).
+    /// 3. Verify `hello` -> `boot` -> `ready` handshake and a trivial JS cell evaluation.
+    /// 4. Cache `Ok` or `Failed(reason)` in `probe_state` keyed by `(binary_sha256, os_build)`.
+    pub async fn run_first_run_probe(
+        probe_state: &SandboxProbeState,
+        helper_path: &Path,
+    ) -> Result<(), String> {
+        let binary_sha256 = match helper_sha256_hex(helper_path) {
+            Ok(h) => h,
+            Err(err) => {
+                let reason = format!("helper_hash_failed: {err}");
+                probe_state.record_failure(reason.clone());
+                return Err(reason);
+            }
+        };
+        let os_build = windows_os_build();
+        probe_state.set_active_key(binary_sha256.clone(), os_build.clone());
+        if let Some(cached) = probe_state.get(&binary_sha256, &os_build) {
+            return match cached {
+                SandboxProbeOutcome::Ok => Ok(()),
+                SandboxProbeOutcome::Failed(reason) => Err(reason),
+            };
+        }
+
+        let probe_res: Result<(), String> = async {
+            ensure_cell_binary_ace(helper_path)
+                .map_err(|e| format!("cell_binary_ace_failed: {e}"))?;
+            let mut child = crate::screen::child::ScreenChild::spawn(helper_path)
+                .await
+                .map_err(|e| format!("sandbox_spawn_failed: {e}"))?;
+            let frame = child
+                .run(crate::screen::child::CellRequest {
+                    run_id: "probe",
+                    turn_id: "probe",
+                    cell_id: "probe_1",
+                    code: "return 1 + 1;",
+                    reset: true,
+                    limits: serde_json::json!({}),
+                    wall_ms: 5_000,
+                    mode: crate::screen::goat_port::CellMode::Code,
+                    code_ctx: None,
+                })
+                .await
+                .map_err(|e| format!("sandbox_probe_eval_failed: {e}"))?;
+            child.kill().await;
+            if frame["status"] != "completed" || frame["value"] != serde_json::json!(2) {
+                return Err(format!(
+                    "sandbox_probe_unexpected_frame: {}",
+                    frame["status"]
+                ));
+            }
+            Ok(())
+        }
+        .await;
+
+        match &probe_res {
+            Ok(()) => probe_state.record(&binary_sha256, &os_build, SandboxProbeOutcome::Ok),
+            Err(reason) => probe_state.record(
+                &binary_sha256,
+                &os_build,
+                SandboxProbeOutcome::Failed(reason.clone()),
+            ),
+        }
+        probe_res
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn random_appcontainer_names_are_unique_and_well_formed() {
+        let a = random_appcontainer_name();
+        let b = random_appcontainer_name();
+        assert_ne!(a, b);
+        for name in [&a, &b] {
+            let suffix = name.strip_prefix("Goat2.Cell.").expect("prefix");
+            assert_eq!(suffix.len(), 32);
+            assert!(suffix.bytes().all(|b| b.is_ascii_hexdigit()));
+        }
+    }
+
+    #[test]
+    fn minimal_env_block_contains_only_system_root_double_nul_terminated() {
+        let block = build_minimal_env_block(r"C:\Windows");
+        assert!(block.ends_with(&[0, 0]));
+        let decoded = String::from_utf16(&block[..block.len() - 2]).unwrap();
+        assert_eq!(decoded, r"SystemRoot=C:\Windows");
+        assert!(!decoded.contains('\0'));
+
+        let sanitized = build_minimal_env_block("C:\\Windows\0\r\nEXTRA=1");
+        let decoded2 = String::from_utf16(&sanitized[..sanitized.len() - 2]).unwrap();
+        assert_eq!(decoded2, r"SystemRoot=C:\WindowsEXTRA=1");
+    }
+
+    #[test]
+    fn mitigation_flags_encode_strict_and_edr_fallback_masks() {
+        let strict = WinMitigationFlags::strict().to_dword64_pair();
+        assert_eq!(strict[1], 0);
+        for bit in [
+            MITIGATION_HEAP_TERMINATE_ALWAYS_ON,
+            MITIGATION_BOTTOM_UP_ASLR_ALWAYS_ON,
+            MITIGATION_HIGH_ENTROPY_ASLR_ALWAYS_ON,
+            MITIGATION_STRICT_HANDLE_CHECKS_ALWAYS_ON,
+            MITIGATION_WIN32K_SYSTEM_CALL_DISABLE_ALWAYS_ON,
+            MITIGATION_EXTENSION_POINT_DISABLE_ALWAYS_ON,
+            MITIGATION_PROHIBIT_DYNAMIC_CODE_ALWAYS_ON,
+            MITIGATION_FONT_DISABLE_NONSYSTEM_FONTS,
+            MITIGATION_IMAGE_LOAD_NO_REMOTE_ALWAYS_ON,
+            MITIGATION_IMAGE_LOAD_NO_LOW_LABEL_ALWAYS_ON,
+            MITIGATION_IMAGE_LOAD_PREFER_SYSTEM32_ALWAYS_ON,
+        ] {
+            assert_ne!(strict[0] & bit, 0, "missing mitigation bit 0x{bit:x}");
+        }
+
+        let edr = WinMitigationFlags::strict()
+            .with_win32k_disable(false)
+            .to_dword64_pair();
+        assert_eq!(edr[0] & MITIGATION_WIN32K_SYSTEM_CALL_DISABLE_ALWAYS_ON, 0);
+        assert_ne!(edr[0] & MITIGATION_PROHIBIT_DYNAMIC_CODE_ALWAYS_ON, 0);
+    }
+
+    #[test]
+    fn sandbox_tag_matches_current_platform() {
+        #[cfg(target_os = "linux")]
+        assert_eq!(sandbox_tag(), "linux-seccomp-v1");
+        #[cfg(target_os = "macos")]
+        assert_eq!(sandbox_tag(), "macos-seatbelt-v1");
+        #[cfg(target_os = "windows")]
+        assert_eq!(sandbox_tag(), "win-appcontainer-v1");
+    }
+
+    #[test]
+    fn sandbox_probe_state_caches_and_fails_closed() {
+        let state = SandboxProbeState::new();
+        let mut runs = 0u32;
+        let first = state.get_or_probe("sha_a", "22631", || {
+            runs += 1;
+            Err("socket connect unexpectedly succeeded".to_owned())
+        });
+        assert_eq!(
+            first,
+            SandboxProbeOutcome::Failed("socket connect unexpectedly succeeded".to_owned())
+        );
+        assert!(!first.is_ok());
+
+        // Cached failure is returned immediately without re-running probe (fail-closed).
+        let second = state.get_or_probe("sha_a", "22631", || {
+            runs += 1;
+            Ok(())
+        });
+        assert_eq!(second, first);
+        assert_eq!(runs, 1);
+
+        // New binary hash re-probes cleanly.
+        let third = state.get_or_probe("sha_b", "22631", || {
+            runs += 1;
+            Ok(())
+        });
+        assert_eq!(third, SandboxProbeOutcome::Ok);
+        assert_eq!(runs, 2);
+    }
+}

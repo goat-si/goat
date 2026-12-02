@@ -773,6 +773,7 @@ async fn all_live_record_states_expire_at_handle_deadline() {
                     target_path: "thread.start".into(),
                 },
                 next: None,
+                cell_abort: None,
             }
         })
         .await;

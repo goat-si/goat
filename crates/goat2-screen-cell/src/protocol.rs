@@ -18,7 +18,12 @@ use std::{
 const FRAME: usize = 256 * 1024;
 const MAX_BINDINGS: usize = 4096;
 const MAX_BINDING_BYTES: usize = 2048;
+const CODE_MODE_MAX_CALLS: usize = 64;
+const CODE_MODE_DEFAULT_PENDING: usize = 8;
+const MAX_GOAT_CALLS_PER_TOOL: usize = 16;
+const MAX_GOAT_TASKS_PER_CELL: usize = 4;
 const PRELUDE: &str = include_str!("prelude.js");
+const GOAT_PRELUDE: &str = include_str!("goat_prelude.js");
 const NOTES: &str = include_str!("notes.js");
 /// v1 ScreenCellScope.ts (cells run as async function bodies, top-level bindings kept), trusted
 /// context only.
@@ -122,29 +127,141 @@ fn send(value: &Json) -> io::Result<()> {
     }
 }
 
+fn try_parse_buffered_frame(bytes: &mut Vec<u8>) -> io::Result<Option<Json>> {
+    if let Some(index) = bytes.iter().position(|b| *b == b'\n') {
+        if index > FRAME {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "frame too large",
+            ));
+        }
+        let line: Vec<u8> = bytes.drain(..=index).collect();
+        return serde_json::from_slice(&line).map(Some).map_err(Into::into);
+    }
+    if bytes.len() > FRAME {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "frame too large",
+        ));
+    }
+    Ok(None)
+}
+
+#[cfg(any(not(unix), test))]
+enum ReadChunk {
+    Data(Vec<u8>),
+    Eof,
+    Err(io::Error),
+}
+
+/// Non-blocking deadline-aware framed reader backed by a dedicated reader thread and bounded
+/// channel. Used on Windows (where stdin cannot be `poll()`ed) and unit-tested cross-platform.
+#[cfg(any(not(unix), test))]
+struct ChannelInput {
+    bytes: Vec<u8>,
+    rx: std::sync::mpsc::Receiver<ReadChunk>,
+}
+
+#[cfg(any(not(unix), test))]
+impl ChannelInput {
+    fn from_receiver(rx: std::sync::mpsc::Receiver<ReadChunk>) -> Self {
+        Self {
+            bytes: Vec::new(),
+            rx,
+        }
+    }
+
+    fn from_reader<R: io::Read + Send + 'static>(mut reader: R) -> Self {
+        let (tx, rx) = std::sync::mpsc::sync_channel(16);
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) => {
+                        let _ = tx.send(ReadChunk::Eof);
+                        break;
+                    }
+                    Ok(n) => {
+                        if tx.send(ReadChunk::Data(buf[..n].to_vec())).is_err() {
+                            break;
+                        }
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(e) => {
+                        let _ = tx.send(ReadChunk::Err(e));
+                        break;
+                    }
+                }
+            }
+        });
+        Self::from_receiver(rx)
+    }
+
+    fn read(&mut self, until: Option<Instant>) -> io::Result<Option<Json>> {
+        loop {
+            if let Some(frame) = try_parse_buffered_frame(&mut self.bytes)? {
+                return Ok(Some(frame));
+            }
+            let chunk = match until {
+                Some(end) => {
+                    let remaining = end.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        return Ok(None);
+                    }
+                    match self.rx.recv_timeout(remaining) {
+                        Ok(chunk) => chunk,
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => return Ok(None),
+                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                            return Err(io::Error::new(
+                                io::ErrorKind::UnexpectedEof,
+                                "input closed",
+                            ));
+                        }
+                    }
+                }
+                None => match self.rx.recv() {
+                    Ok(chunk) => chunk,
+                    Err(std::sync::mpsc::RecvError) => {
+                        return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "input closed"));
+                    }
+                },
+            };
+            match chunk {
+                ReadChunk::Data(data) => self.bytes.extend_from_slice(&data),
+                ReadChunk::Eof => {
+                    return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "input closed"));
+                }
+                ReadChunk::Err(e) => return Err(e),
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
 struct Input {
     bytes: Vec<u8>,
 }
+
+#[cfg(unix)]
 impl Input {
+    fn stdin() -> Self {
+        Self { bytes: Vec::new() }
+    }
+
+    fn empty() -> Self {
+        Self { bytes: Vec::new() }
+    }
+
+    #[cfg(test)]
+    fn from_bytes(bytes: Vec<u8>) -> Self {
+        Self { bytes }
+    }
+
     fn read(&mut self, until: Option<Instant>) -> io::Result<Option<Json>> {
         loop {
-            if let Some(index) = self.bytes.iter().position(|b| *b == b'\n') {
-                if index > FRAME {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "frame too large",
-                    ));
-                }
-                let line: Vec<u8> = self.bytes.drain(..=index).collect();
-                return serde_json::from_slice(&line).map(Some).map_err(Into::into);
+            if let Some(frame) = try_parse_buffered_frame(&mut self.bytes)? {
+                return Ok(Some(frame));
             }
-            if self.bytes.len() > FRAME {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "frame too large",
-                ));
-            }
-            #[cfg(unix)]
             if let Some(end) = until {
                 let remaining = end.saturating_duration_since(Instant::now());
                 if remaining.is_zero() {
@@ -172,7 +289,6 @@ impl Input {
                 }
             }
             let mut buf = [0u8; 4096];
-            #[cfg(unix)]
             let n = {
                 let n = unsafe { libc::read(0, buf.as_mut_ptr().cast(), buf.len()) };
                 if n < 0 {
@@ -184,11 +300,6 @@ impl Input {
                 }
                 n as usize
             };
-            #[cfg(not(unix))]
-            let n = {
-                use std::io::Read;
-                io::stdin().read(&mut buf)?
-            };
             if n == 0 {
                 return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "input closed"));
             }
@@ -196,6 +307,56 @@ impl Input {
         }
     }
 }
+
+#[cfg(not(unix))]
+struct Input {
+    inner: ChannelInput,
+}
+
+#[cfg(not(unix))]
+impl Input {
+    fn stdin() -> Self {
+        Self {
+            inner: ChannelInput::from_reader(io::stdin()),
+        }
+    }
+
+    fn empty() -> Self {
+        let (_tx, rx) = std::sync::mpsc::sync_channel(1);
+        Self {
+            inner: ChannelInput::from_receiver(rx),
+        }
+    }
+
+    #[cfg(test)]
+    fn from_bytes(bytes: Vec<u8>) -> Self {
+        let mut input = Self::empty();
+        input.inner.bytes = bytes;
+        input
+    }
+
+    fn read(&mut self, until: Option<Instant>) -> io::Result<Option<Json>> {
+        self.inner.read(until)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CellMode {
+    Screen,
+    Code,
+}
+
+impl CellMode {
+    fn parse(v: Option<&Json>) -> Result<Self, &'static str> {
+        match v {
+            None => Ok(Self::Screen),
+            Some(Json::String(s)) if s == "screen" => Ok(Self::Screen),
+            Some(Json::String(s)) if s == "code" => Ok(Self::Code),
+            _ => Err("invalid cell mode"),
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Limits {
     source: usize,
@@ -209,13 +370,21 @@ struct Limits {
     wall: u64,
 }
 impl Limits {
-    fn parse(v: &Json) -> Result<Self, String> {
+    fn parse(v: &Json, mode: CellMode) -> Result<Self, String> {
+        let (max_calls, default_pending, max_pending) = match mode {
+            CellMode::Screen => (16u64, 4usize, 4u64),
+            CellMode::Code => (
+                CODE_MODE_MAX_CALLS as u64,
+                CODE_MODE_DEFAULT_PENDING,
+                CODE_MODE_DEFAULT_PENDING as u64,
+            ),
+        };
         let mut out = Self {
             source: 65536,
             heap: 16 * 1024 * 1024,
             stack: STACK_BYTES,
             calls: 16,
-            pending: 4,
+            pending: default_pending,
             args: 65536,
             output: 65536,
             console: 16384,
@@ -227,8 +396,8 @@ impl Limits {
                 "sourceBytes" => out.source as u64,
                 "heapBytes" => out.heap as u64,
                 "stackBytes" => out.stack as u64,
-                "callsPerCell" => out.calls as u64,
-                "pendingCalls" => out.pending as u64,
+                "callsPerCell" => max_calls,
+                "pendingCalls" => max_pending,
                 "argBytes" => out.args as u64,
                 "returnBytes" => out.output as u64,
                 "consoleBytes" => out.console as u64,
@@ -268,6 +437,9 @@ struct Bridge {
     deadline_ms: u64,
     next_id: u64,
     count: usize,
+    tool_counts: BTreeMap<String, usize>,
+    task_count: usize,
+    aborted: Rc<Cell<bool>>,
     limits: Limits,
     pending: BTreeMap<u64, Pending>,
     bindings: BTreeMap<u64, Json>,
@@ -400,12 +572,46 @@ impl Bridge {
         }
     }
 }
+fn throw_json_error(ctx: &Ctx<'_>, payload: &str) -> rquickjs::Error {
+    match rquickjs::String::from_str(ctx.clone(), payload) {
+        Ok(s) => ctx.throw(s.into_value()),
+        Err(err) => err,
+    }
+}
+
+fn is_forbidden_goat_path(path: &str) -> bool {
+    if path.is_empty() || path.len() > 256 || path.trim() != path {
+        return true;
+    }
+    let lower = path.to_ascii_lowercase();
+    lower == "wait"
+        || lower.ends_with(".wait")
+        || lower.ends_with("_wait")
+        || matches!(
+            lower.as_str(),
+            "surface.call"
+                | "goat_call"
+                | "code.run"
+                | "goat_run"
+                | "screen.run"
+                | "goat_screen_run"
+        )
+}
+
+fn is_task_goat_path(path: &str) -> bool {
+    matches!(
+        path.to_ascii_lowercase().as_str(),
+        "task.create" | "goat_task_create" | "thread.start" | "goat_thread_start"
+    )
+}
+
 struct Engine {
     dispatch: Option<Persistent<Function<'static>>>,
     receipt: Option<Persistent<Function<'static>>>,
     /// {plainCell, sloppyProbe, keptCell} from CELL_SCOPE, in the trusted context.
     scope: Option<Persistent<rquickjs::Object<'static>>>,
     bridge: Rc<RefCell<Bridge>>,
+    aborted: Rc<Cell<bool>>,
     deadline: Rc<Cell<Option<Instant>>>,
     slice_deadline: Rc<Cell<Option<SyncSliceDeadline>>>,
     slice_tripped: Rc<Cell<bool>>,
@@ -418,10 +624,12 @@ struct Engine {
 }
 impl Drop for Engine {
     fn drop(&mut self) {
+        self.rt.set_interrupt_handler(None);
         // Break the cross-realm references before releasing the two contexts.
         self.ctx.as_ref().unwrap().with(|ctx| {
             let _ = ctx.globals().remove("screen");
             let _ = ctx.globals().remove("console");
+            let _ = ctx.globals().remove("goat");
         });
         self.tracked.borrow_mut().clear();
         self.dispatch.take();
@@ -446,13 +654,18 @@ impl Engine {
         let rt = Runtime::new()?;
         rt.set_memory_limit(16 * 1024 * 1024);
         rt.set_max_stack_size(STACK_BYTES);
+        let aborted = Rc::new(Cell::new(false));
         let deadline = Rc::new(Cell::new(None::<Instant>));
         let slice_deadline = Rc::new(Cell::new(None::<SyncSliceDeadline>));
         let slice_tripped = Rc::new(Cell::new(false));
+        let ab = aborted.clone();
         let d = deadline.clone();
         let sd = slice_deadline.clone();
         let st = slice_tripped.clone();
         rt.set_interrupt_handler(Some(Box::new(move || {
+            if ab.get() {
+                return true;
+            }
             let now = Instant::now();
             if d.get().is_some_and(|t| now >= t) {
                 return true;
@@ -504,7 +717,10 @@ impl Engine {
             deadline_ms: 0,
             next_id,
             count: 0,
-            limits: Limits::parse(&json!({})).unwrap(),
+            tool_counts: BTreeMap::new(),
+            task_count: 0,
+            aborted: aborted.clone(),
+            limits: Limits::parse(&json!({}), CellMode::Screen).unwrap(),
             pending: BTreeMap::new(),
             bindings: BTreeMap::new(),
             next_binding: 0,
@@ -519,15 +735,18 @@ impl Engine {
             console_bytes: 0,
             console_truncated: false,
         }));
-        let (dispatch, receipt, screen, console, scope) = trusted.with(|ctx| -> rquickjs::Result<_> {
+        let (dispatch, receipt, screen, console, goat, scope) = trusted.with(|ctx| -> rquickjs::Result<_> {
             strip_dangerous_globals(&ctx)?;
             let b=bridge.clone();
             let host=Function::new(ctx.clone(), move |ctx: Ctx<'_>, method:String, args:Option<String>, binding:Option<u64>| {
                 let args=args.unwrap_or_else(||"null".into());
                 let mut b=b.borrow_mut();
+                if b.aborted.get() {
+                    return Err(throw_json_error(&ctx, r#"{"code":"aborted","message":"Cell aborted by host.","effectStarted":false}"#));
+                }
                 let grouped = b.group.as_ref().is_some_and(|g| g.expected.get(g.index).is_some_and(|(m,a,k)| m == &method && a == &args && *k == binding));
                 if b.group.is_some() && !grouped { b.group = None; return Err(Exception::throw_message(&ctx,"invalid admitted batch")); }
-                if b.count>=b.limits.calls || (!grouped && b.pending_places()>=b.limits.pending) || args.len()>b.limits.args { return Err(ctx.throw(rquickjs::String::from_str(ctx.clone(), r#"{"code":"call_limit","message":"The screen cell call limit was reached.","effectStarted":false}"#)?.into_value())); }
+                if b.count>=b.limits.calls || (!grouped && b.pending_places()>=b.limits.pending) || args.len()>b.limits.args { return Err(throw_json_error(&ctx, r#"{"code":"call_limit","message":"The screen cell call limit was reached.","effectStarted":false}"#)); }
                 let (data,target)=b.arguments(&args,binding).map_err(|e| Exception::throw_message(&ctx,e))?;
                 b.next_id+=1; b.count+=1; let id=b.next_id;
                 let mut frame=json!({"t":"call","runId":b.run,"turnId":b.turn,"cellId":b.cell,"callId":id,"method":method,"args":data,"deadlineMs":b.deadline_ms});
@@ -538,11 +757,83 @@ impl Engine {
                 b.pending.insert(id,Pending { method, place, binding });
                 Ok(id)
             })?;
+            let b=bridge.clone();
+            let goat_host=Function::new(ctx.clone(), move |ctx: Ctx<'_>, method:String, path:String, args:Option<String>, parallel:bool, call_line:Option<u32>| {
+                let mut b=b.borrow_mut();
+                if b.aborted.get() {
+                    return Err(throw_json_error(&ctx, r#"{"code":"aborted","reason":"aborted","message":"Cell aborted by host.","retryable":false,"effectStarted":false}"#));
+                }
+                if !matches!(method.as_str(), "goat.call" | "goat.describe" | "goat.task") || is_forbidden_goat_path(&path) {
+                    return Err(throw_json_error(&ctx, r#"{"code":"invalid_argument","reason":"invalid_argument","message":"Invalid goat call target.","retryable":false,"effectStarted":false}"#));
+                }
+                let args=args.unwrap_or_else(||"[{}]".into());
+                if b.count>=b.limits.calls || b.pending_places()>=b.limits.pending || args.len()>b.limits.args {
+                    return Err(throw_json_error(&ctx, r#"{"code":"call_limit","reason":"call_limit","message":"The code cell call limit was reached.","retryable":false,"effectStarted":false}"#));
+                }
+                if b.tool_counts.get(&path).copied().unwrap_or(0) >= MAX_GOAT_CALLS_PER_TOOL {
+                    return Err(throw_json_error(&ctx, r#"{"code":"call_limit","reason":"tool_call_limit","message":"Per-tool call limit (16) reached for this cell.","retryable":false,"effectStarted":false}"#));
+                }
+                let is_task = method == "goat.task" || is_task_goat_path(&path);
+                let data: Json = serde_json::from_str(&args)
+                    .map_err(|_| throw_json_error(&ctx, r#"{"code":"invalid_argument","reason":"invalid_argument","message":"Invalid goat arguments.","retryable":false,"effectStarted":false}"#))?;
+                let Some(arg_obj) = data
+                    .as_array()
+                    .filter(|arr| arr.len() == 1)
+                    .and_then(|arr| arr[0].as_object())
+                else {
+                    return Err(throw_json_error(&ctx, r#"{"code":"invalid_argument","reason":"invalid_argument","message":"Goat arguments must be a single object.","retryable":false,"effectStarted":false}"#));
+                };
+                if is_task
+                    && arg_obj
+                        .get("mode")
+                        .and_then(Json::as_str)
+                        .is_some_and(|m| m.trim().eq_ignore_ascii_case("wait"))
+                {
+                    return Err(throw_json_error(&ctx, r#"{"code":"invalid_argument","reason":"wait_forbidden","message":"Wait mode is forbidden in code cells; use async mode and let GOAT wake you.","retryable":false,"effectStarted":false}"#));
+                }
+                if is_task && b.task_count >= MAX_GOAT_TASKS_PER_CELL {
+                    return Err(throw_json_error(&ctx, r#"{"code":"call_limit","reason":"task_call_limit","message":"Per-cell task creation limit (4) reached.","retryable":false,"effectStarted":false}"#));
+                }
+                if serde_json::to_vec(&data).map(|v| v.len()).unwrap_or(usize::MAX) > b.limits.args {
+                    return Err(throw_json_error(&ctx, r#"{"code":"call_limit","reason":"call_limit","message":"The code cell argument limit was reached.","retryable":false,"effectStarted":false}"#));
+                }
+                b.next_id += 1;
+                b.count += 1;
+                *b.tool_counts.entry(path.clone()).or_insert(0) += 1;
+                if is_task {
+                    b.task_count += 1;
+                }
+                let id = b.next_id;
+                let mut frame = json!({
+                    "t": "call",
+                    "runId": b.run,
+                    "turnId": b.turn,
+                    "cellId": b.cell,
+                    "callId": id,
+                    "method": method,
+                    "path": path,
+                    "args": data,
+                    "deadlineMs": b.deadline_ms
+                });
+                if parallel {
+                    frame["parallel"] = json!(true);
+                }
+                if let Some(line) = call_line.filter(|&l| l > 0) {
+                    frame["callLine"] = json!(line);
+                }
+                if send(&frame).is_err() {
+                    b.output_failed = true;
+                    return Err(Exception::throw_message(&ctx, "host output failed"));
+                }
+                b.pending.insert(id, Pending { method, place: id, binding: None });
+                Ok(id)
+            })?;
             let b=bridge.clone(); let log=Function::new(ctx.clone(), move |line:String| { let mut b=b.borrow_mut(); if b.console.len()>=64 || line.len()>b.limits.console.saturating_sub(b.console_bytes) { b.console_truncated=true; } else { b.console_bytes+=line.len(); b.console.push(line); } })?;
             let b=bridge.clone();
             let group=Function::new(ctx.clone(), move |raw:String, binding:Option<u64>| {
                 let Ok(Json::Array(entries))=serde_json::from_str::<Json>(&raw) else { return false; };
                 let mut b=b.borrow_mut();
+                if b.aborted.get() { return false; }
                 if entries.len() < 2 || entries.len() > 16 || entries.len() > b.limits.calls.saturating_sub(b.count) || b.pending_places() >= b.limits.pending || b.group.is_some() { return false; }
                 let mut expected = Vec::with_capacity(entries.len());
                 for entry in entries {
@@ -562,17 +853,20 @@ impl Engine {
                 args.len() <= b.limits.args && b.limits.calls.saturating_sub(b.count) >= 2
             })?;
             let guest = Array::new(ctx.clone())?; guest.set(0, guest_object.restore(&ctx)?)?; guest.set(1, guest_array.restore(&ctx)?)?; guest.set(2, guest_state.restore(&ctx)?)?; guest.set(3, guest_promise.restore(&ctx)?)?; guest.set(4, guest_error.restore(&ctx)?)?;
-            let install:Function=ctx.eval(format!("(__native,__log,__hostGroup,__platform,__bytes,__guest,__inputFits) => {{ const __guestObjectPrototype = __guest[0], __guestArrayPrototype = __guest[1], __guestState = __guest[2], __guestPromise = __guest[3], __guestError = __guest[4]; const pending = new Map(); const receipts = new WeakMap(); const partials = new WeakMap(); const __rememberPartial = Function.prototype.call.bind(WeakMap.prototype.set, partials); const __readPartial = Function.prototype.call.bind(WeakMap.prototype.get, partials); const __rememberReceipt = Function.prototype.call.bind(WeakMap.prototype.set, receipts); const __readReceipt = Function.prototype.call.bind(WeakMap.prototype.get, receipts); const __host = (method,args,key) => {{ const id=__native(method,args,key); return new Promise((resolve,reject)=>pending.set(id,[resolve,reject])); }}; {NOTES}\n{PRELUDE}\n return [(id,ok,payload,bindingKey) => {{ const pair=pending.get(id); if(pair) {{ pending.delete(id); if (ok) pair[0]({{payload,bindingKey,callId:id}}); else pair[1]({{payload,callId:id}}); }} }}, (error) => {{ const partial = __readPartial(error); return partial === undefined ? __readReceipt(error) : 'partial:' + partial; }}]; }}"))?; let platform = if cfg!(target_os = "macos") { "darwin" } else { std::env::consts::OS }; let functions: Array=install.call((host,log,group,platform,bytes,guest,input_fits))?; let dispatch: Function=functions.get(0)?; let receipt: Function=functions.get(1)?;
+            let native_fns = Array::new(ctx.clone())?; native_fns.set(0, host)?; native_fns.set(1, goat_host)?;
+            let install:Function=ctx.eval(format!("(__natives,__log,__hostGroup,__platform,__bytes,__guest,__inputFits) => {{ const __native = __natives[0], __goatNative = __natives[1]; const __guestObjectPrototype = __guest[0], __guestArrayPrototype = __guest[1], __guestState = __guest[2], __guestPromise = __guest[3], __guestError = __guest[4]; const pending = new Map(); const receipts = new WeakMap(); const partials = new WeakMap(); const __rememberPartial = Function.prototype.call.bind(WeakMap.prototype.set, partials); const __readPartial = Function.prototype.call.bind(WeakMap.prototype.get, partials); const __rememberReceipt = Function.prototype.call.bind(WeakMap.prototype.set, receipts); const __readReceipt = Function.prototype.call.bind(WeakMap.prototype.get, receipts); const __host = (method,args,key) => {{ const id=__native(method,args,key); return new Promise((resolve,reject)=>pending.set(id,[resolve,reject])); }}; const __goatHost = (method,path,args,parallel,callLine) => {{ const id=__goatNative(method,path,args,parallel,callLine); return new Promise((resolve,reject)=>pending.set(id,[resolve,reject])); }}; {NOTES}\n{PRELUDE}\n{GOAT_PRELUDE}\n return [(id,ok,payload,bindingKey) => {{ const pair=pending.get(id); if(pair) {{ pending.delete(id); if (ok) pair[0]({{payload,bindingKey,callId:id}}); else pair[1]({{payload,callId:id}}); }} }}, (error) => {{ const partial = __readPartial(error); return partial === undefined ? __readReceipt(error) : 'partial:' + partial; }}]; }}"))?; let platform = if cfg!(target_os = "macos") { "darwin" } else { std::env::consts::OS }; let functions: Array=install.call((native_fns,log,group,platform,bytes,guest,input_fits))?; let dispatch: Function=functions.get(0)?; let receipt: Function=functions.get(1)?;
             let screen: Value = ctx.globals().get("screen")?;
             let console: Value = ctx.globals().get("console")?;
+            let goat: Value = ctx.globals().get("goat")?;
             let scope: rquickjs::Object = ctx.eval(CELL_SCOPE)?;
             ctx.eval::<(), _>(include_str!("freeze_intrinsics.js"))?;
-            Ok((Persistent::save(&ctx,dispatch), Persistent::save(&ctx,receipt), Persistent::save(&ctx,screen), Persistent::save(&ctx,console), Persistent::save(&ctx,scope)))
+            Ok((Persistent::save(&ctx,dispatch), Persistent::save(&ctx,receipt), Persistent::save(&ctx,screen), Persistent::save(&ctx,console), Persistent::save(&ctx,goat), Persistent::save(&ctx,scope)))
         })?;
         ctx.with(|ctx| -> rquickjs::Result<()> {
             ctx.globals().set("screen", screen.restore(&ctx)?)?;
             ctx.globals().set("console", console.restore(&ctx)?)?;
-            // After screen and console, so both count as the runtime's own names.
+            ctx.globals().set("goat", goat.restore(&ctx)?)?;
+            // After screen, console and goat, so all count as the runtime's own names.
             ctx.eval::<(), _>(KEEP_DECLARATIONS)?;
             Ok(())
         })?;
@@ -581,6 +875,7 @@ impl Engine {
             trusted: Some(trusted),
             rt,
             bridge,
+            aborted,
             deadline,
             slice_deadline,
             slice_tripped,
@@ -862,7 +1157,9 @@ fn evaluate(
     let id = frame["cellId"].as_str().unwrap_or("");
     let source = frame["code"].as_str().unwrap_or("");
     if engine.poisoned {
-        return failure(id, "failed", "Reset is required before another cell.");
+        let mut out = failure(id, "failed", "Reset is required before another cell.");
+        out["poisoned"] = json!(true);
+        return out;
     }
     if source.len() > limits.source {
         return failure(id, "failed", "Source limit exceeded.");
@@ -888,6 +1185,8 @@ fn evaluate(
             .unwrap_or(0)
             .min(now_ms().saturating_add(limits.wall));
         b.count = 0;
+        b.tool_counts.clear();
+        b.task_count = 0;
         b.group = None;
         b.last_host_error = None;
         b.host_errors.clear();
@@ -915,6 +1214,7 @@ fn evaluate(
     };
     engine.arm_sync_slice(end);
     let mut thrown_receipt = None;
+    let mut aborted_info: Option<(String, Option<u64>)> = None;
     let mut result = engine.ctx.as_ref().unwrap().with(|ctx| {
         let mut work = || -> rquickjs::Result<Option<Json>> {
             let (mut promise, mut saver) = start_cell(&ctx, &cell)?;
@@ -985,6 +1285,30 @@ fn evaluate(
                 let Some(reply) = reply_read.map_err(|_| rquickjs::Error::Unknown)? else {
                     return Err(rquickjs::Error::WouldBlock);
                 };
+                if reply["t"] == "abort" {
+                    let Some(abort_cell) = reply["cellId"].as_str() else {
+                        return Err(rquickjs::Error::new_from_js_message(
+                            "frame",
+                            "abort",
+                            "invalid cellId",
+                        ));
+                    };
+                    if abort_cell != id {
+                        continue;
+                    }
+                    // Triple uncatchable abort: mark sticky abort flag, never dispatch into JS,
+                    // drop saver without running save_after(), and exit immediately.
+                    engine.aborted.set(true);
+                    aborted_info = Some((
+                        reply
+                            .get("reason")
+                            .and_then(Json::as_str)
+                            .unwrap_or("aborted")
+                            .to_owned(),
+                        reply.get("callId").and_then(Json::as_u64),
+                    ));
+                    return Ok(None);
+                }
                 if reply["t"] != "reply" {
                     return Err(rquickjs::Error::new_from_js_message(
                         "frame",
@@ -1111,6 +1435,34 @@ fn evaluate(
             }
         }
     });
+    if let Some((reason, call_id)) = aborted_info {
+        engine.poisoned = true;
+        engine.deadline.set(None);
+        engine.disarm_sync_slice();
+        engine.slice_tripped.set(false);
+        OUTPUT_DEADLINE.with(|deadline| deadline.set(None));
+        engine.tracked.borrow_mut().clear();
+        let mut b = engine.bridge.borrow_mut();
+        let unawaited: Vec<u64> = b.pending.keys().copied().collect();
+        let aborted_result = json!({
+            "t": "result",
+            "cellId": id,
+            "status": "aborted",
+            "abortReason": reason,
+            "abortCallId": call_id,
+            "poisoned": true,
+            "error": {"name": "AbortError", "message": "Cell aborted by host."},
+            "unawaitedCallIds": unawaited,
+            "console": b.console,
+            "consoleTruncated": b.console_truncated,
+            "valueTruncated": false,
+            "hostErrors": b.host_errors,
+            "hostErrorsTruncated": b.host_errors_truncated,
+            "hostErrorsMayHaveLanded": b.host_errors_may_have_landed,
+        });
+        b.pending.clear();
+        return aborted_result;
+    }
     let suspended = engine.ctx.as_ref().unwrap().with(|ctx| {
         std::mem::take(&mut *engine.tracked.borrow_mut())
             .into_iter()
@@ -1147,8 +1499,14 @@ fn evaluate(
             "A promise remains suspended; reset is required."
         }});
     }
-    engine.poisoned =
-        suspended || !unawaited.is_empty() || engine.overflow.get() || engine.rt.is_job_pending();
+    engine.poisoned = engine.aborted.get()
+        || suspended
+        || !unawaited.is_empty()
+        || engine.overflow.get()
+        || engine.rt.is_job_pending();
+    if engine.poisoned {
+        result["poisoned"] = json!(true);
+    }
     result["unawaitedCallIds"] = json!(unawaited);
     result["console"] = json!(b.console);
     result["consoleTruncated"] = json!(b.console_truncated);
@@ -1175,7 +1533,7 @@ fn evaluate(
 pub fn run() -> io::Result<()> {
     prepare_stdout()?;
     send(&json!({"t":"hello","version":1}))?;
-    let mut input = Input { bytes: Vec::new() };
+    let mut input = Input::stdin();
     let boot = input
         .read(None)?
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing boot"))?;
@@ -1212,6 +1570,12 @@ pub fn run() -> io::Result<()> {
             }
             continue;
         }
+        if frame["t"] == "abort" {
+            if !valid_id(&frame["cellId"]) {
+                send(&json!({"t":"error","message":"Invalid abort frame."}))?;
+            }
+            continue;
+        }
         if frame["t"] != "cell" {
             send(&json!({"t":"error","message":"Expected a cell."}))?;
             continue;
@@ -1233,7 +1597,14 @@ pub fn run() -> io::Result<()> {
             send(&failure(id, "failed", "Invalid cell frame."))?;
             continue;
         }
-        let limits = match Limits::parse(frame.get("limits").unwrap_or(&json!({}))) {
+        let mode = match CellMode::parse(frame.get("mode")) {
+            Ok(mode) => mode,
+            Err(e) => {
+                send(&failure(id, "failed", e))?;
+                continue;
+            }
+        };
+        let limits = match Limits::parse(frame.get("limits").unwrap_or(&json!({})), mode) {
             Ok(v) => v,
             Err(e) => {
                 send(&failure(id, "failed", &e))?;
@@ -1281,15 +1652,15 @@ pub fn run() -> io::Result<()> {
 /// slice interrupt, and absence of `WebAssembly`/`Atomics`/`SharedArrayBuffer` across both realms).
 pub fn selftest() -> io::Result<()> {
     let mut engine = Engine::new(0).map_err(io::Error::other)?;
-    let mut input = Input { bytes: Vec::new() };
-    let limits = Limits::parse(&json!({})).map_err(io::Error::other)?;
+    let mut input = Input::empty();
+    let limits = Limits::parse(&json!({}), CellMode::Screen).map_err(io::Error::other)?;
     if limits.stack != STACK_BYTES {
         return Err(io::Error::other(format!(
             "selftest: expected default stack cap {STACK_BYTES}, got {}",
             limits.stack
         )));
     }
-    if Limits::parse(&json!({"stackBytes": STACK_BYTES + 1})).is_ok() {
+    if Limits::parse(&json!({"stackBytes": STACK_BYTES + 1}), CellMode::Screen).is_ok() {
         return Err(io::Error::other(
             "selftest: stackBytes limit above 256 KiB was not rejected",
         ));
@@ -1461,8 +1832,8 @@ mod tests {
     #[test]
     fn evaluation_retains_state_and_distinguishes_null() {
         let mut engine = Engine::new(0).unwrap();
-        let mut input = Input { bytes: Vec::new() };
-        let limits = Limits::parse(&json!({})).unwrap();
+        let mut input = Input::empty();
+        let limits = Limits::parse(&json!({}), CellMode::Screen).unwrap();
         let frame = json!({"cellId":"a", "code":"screen.state.n = 2; return null", "deadlineMs":now_ms()+5000});
         let out = evaluate(
             &mut engine,
@@ -1490,14 +1861,14 @@ mod tests {
     #[test]
     fn cells_run_as_async_function_bodies_and_keep_their_declarations() {
         let mut engine = Engine::new(0).unwrap();
-        let mut input = Input { bytes: Vec::new() };
+        let mut input = Input::empty();
         let mut run = |id: &str, code: &str| {
             let frame = json!({"cellId":id, "code":code, "deadlineMs":now_ms()+5000});
             evaluate(
                 &mut engine,
                 &mut input,
                 &frame,
-                Limits::parse(&json!({})).unwrap(),
+                Limits::parse(&json!({}), CellMode::Screen).unwrap(),
                 Instant::now() + Duration::from_secs(5),
             )
         };
@@ -1559,13 +1930,13 @@ mod tests {
     #[test]
     fn host_promise_ignores_stale_replies_and_resolves() {
         let mut engine = Engine::new(0).unwrap();
-        let mut input = Input { bytes: b"{\"t\":\"reply\",\"cellId\":\"old\",\"callId\":1,\"result\":[1]}\n{\"t\":\"reply\",\"cellId\":\"a\",\"callId\":1,\"result\":[2]}\n".to_vec() };
+        let mut input = Input::from_bytes(b"{\"t\":\"reply\",\"cellId\":\"old\",\"callId\":1,\"result\":[1]}\n{\"t\":\"reply\",\"cellId\":\"a\",\"callId\":1,\"result\":[2]}\n".to_vec());
         let frame = json!({"cellId":"a", "code":"return await screen.listTabs()", "deadlineMs":now_ms()+5000});
         let out = evaluate(
             &mut engine,
             &mut input,
             &frame,
-            Limits::parse(&json!({})).unwrap(),
+            Limits::parse(&json!({}), CellMode::Screen).unwrap(),
             Instant::now() + Duration::from_secs(5),
         );
         assert_eq!(out["status"], "completed", "{out}");
@@ -1574,13 +1945,13 @@ mod tests {
     #[test]
     fn reset_drops_a_suspended_context() {
         let mut engine = Engine::new(0).unwrap();
-        let mut input = Input { bytes: Vec::new() };
+        let mut input = Input::empty();
         let frame = json!({"cellId":"a", "code":"new Promise(() => {}); return 1", "deadlineMs":now_ms()+5000});
         let out = evaluate(
             &mut engine,
             &mut input,
             &frame,
-            Limits::parse(&json!({})).unwrap(),
+            Limits::parse(&json!({}), CellMode::Screen).unwrap(),
             Instant::now() + Duration::from_secs(5),
         );
         assert_eq!(out["status"], "failed", "{out}");
@@ -1590,9 +1961,122 @@ mod tests {
             &mut engine,
             &mut input,
             &frame,
-            Limits::parse(&json!({})).unwrap(),
+            Limits::parse(&json!({}), CellMode::Screen).unwrap(),
             Instant::now() + Duration::from_secs(5),
         );
         assert_eq!(out["value"], 2, "{out}");
+    }
+
+    #[test]
+    fn channel_input_timeout_framing_eof_and_oversized() {
+        // 1. Timeout returns Ok(None) cleanly without busy-looping.
+        let (tx, rx) = std::sync::mpsc::sync_channel(8);
+        let mut input = ChannelInput::from_receiver(rx);
+        let start = Instant::now();
+        let res = input
+            .read(Some(Instant::now() + Duration::from_millis(25)))
+            .unwrap();
+        assert!(res.is_none());
+        assert!(start.elapsed() >= Duration::from_millis(15));
+
+        // 2. Split chunks and multi-frame chunks decode cleanly.
+        tx.send(ReadChunk::Data(b"{\"t\":\"one\"".to_vec()))
+            .unwrap();
+        tx.send(ReadChunk::Data(
+            b",\"n\":1}\n{\"t\":\"two\",\"n\":2}\n".to_vec(),
+        ))
+        .unwrap();
+        assert_eq!(
+            input
+                .read(Some(Instant::now() + Duration::from_secs(1)))
+                .unwrap(),
+            Some(json!({"t": "one", "n": 1}))
+        );
+        assert_eq!(
+            input
+                .read(Some(Instant::now() + Duration::from_secs(1)))
+                .unwrap(),
+            Some(json!({"t": "two", "n": 2}))
+        );
+
+        // 3. EOF returns UnexpectedEof.
+        tx.send(ReadChunk::Eof).unwrap();
+        let err = input.read(None).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+
+        // 4. Oversized frame returns InvalidData.
+        let oversized = vec![b'a'; FRAME + 2];
+        let mut reader_input = ChannelInput::from_reader(std::io::Cursor::new(oversized));
+        let err = reader_input.read(None).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+
+        // 5. from_reader decodes framed lines then reports UnexpectedEof at EOF.
+        let mut cursor_input =
+            ChannelInput::from_reader(std::io::Cursor::new(b"{\"ok\":true}\n".to_vec()));
+        assert_eq!(cursor_input.read(None).unwrap(), Some(json!({"ok": true})));
+        let err = cursor_input.read(None).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+    }
+
+    #[test]
+    fn code_mode_limits_keep_screen_defaults_and_allow_code_ceilings() {
+        let screen = Limits::parse(&json!({}), CellMode::Screen).unwrap();
+        assert_eq!(screen.calls, 16);
+        assert_eq!(screen.pending, 4);
+        assert!(Limits::parse(&json!({"callsPerCell": 17}), CellMode::Screen).is_err());
+        assert!(Limits::parse(&json!({"pendingCalls": 5}), CellMode::Screen).is_err());
+
+        let code = Limits::parse(&json!({}), CellMode::Code).unwrap();
+        assert_eq!(code.calls, 16);
+        assert_eq!(code.pending, 8);
+        let code_high = Limits::parse(
+            &json!({"callsPerCell": 64, "pendingCalls": 8}),
+            CellMode::Code,
+        )
+        .unwrap();
+        assert_eq!(code_high.calls, 64);
+        assert_eq!(code_high.pending, 8);
+        assert!(Limits::parse(&json!({"callsPerCell": 65}), CellMode::Code).is_err());
+        assert!(Limits::parse(&json!({"pendingCalls": 9}), CellMode::Code).is_err());
+    }
+
+    #[test]
+    fn forbidden_wait_and_task_goat_paths_match_both_dot_and_underscore_names() {
+        for path in [
+            "wait",
+            "thread.wait",
+            "operation.wait",
+            "goat_thread_wait",
+            "goat_operation_wait",
+            "GOAT_THREAD_WAIT",
+            "custom_wait",
+            "surface.call",
+            "goat_call",
+            "goat_run",
+            "goat_screen_run",
+        ] {
+            assert!(
+                is_forbidden_goat_path(path),
+                "expected {path} to be forbidden"
+            );
+        }
+        for path in ["thread.list", "task.create", "goat_task_create", "waitlist"] {
+            assert!(
+                !is_forbidden_goat_path(path),
+                "expected {path} to be allowed"
+            );
+        }
+        for path in [
+            "task.create",
+            "goat_task_create",
+            "thread.start",
+            "goat_thread_start",
+            "GOAT_TASK_CREATE",
+            "Thread.Start",
+        ] {
+            assert!(is_task_goat_path(path), "expected {path} to be a task path");
+        }
+        assert!(!is_task_goat_path("thread.read"));
+        assert!(!is_task_goat_path("task.list"));
     }
 }

@@ -42,6 +42,11 @@ fn availability(entry: &Value, caller: &api::Caller) -> Value {
     }
 }
 
+fn visible_in_describe(e: &Value, screen_capable: bool, code_mode_exposed: bool) -> bool {
+    let p = e["path"].as_str().unwrap_or("");
+    (screen_capable || p != "screen.run") && (code_mode_exposed || p != "code.run")
+}
+
 fn described(e: &Value, detail: &str, path: bool, caller: &api::Caller) -> Value {
     if detail == "full" && path {
         let mut out = e.clone();
@@ -54,7 +59,7 @@ fn described(e: &Value, detail: &str, path: bool, caller: &api::Caller) -> Value
     }
     let mut result = json!({"path": e["path"], "name": e["name"], "summary": e["summary"]});
     if detail != "names" {
-        for key in ["effect", "requires", "description"] {
+        for key in ["effect", "requires", "description", "requiresApproval"] {
             if let Some(value) = e.get(key) {
                 result[key] = value.clone();
             }
@@ -115,7 +120,7 @@ fn entry_spellings(e: &Value) -> Vec<String> {
 
 /// Top 3 nearest visible registry paths by Levenshtein edit distance across `path`, `name`,
 /// generated `goat_<resource>_<verb>`, and `aliases`.
-fn nearest(query: &str, screen_capable: bool) -> Vec<&'static str> {
+fn nearest(query: &str, screen_capable: bool, code_mode_exposed: bool) -> Vec<&'static str> {
     let needle: String = query
         .trim()
         .to_lowercase()
@@ -128,7 +133,7 @@ fn nearest(query: &str, screen_capable: bool) -> Vec<&'static str> {
     let needle_prefix = needle.split(['.', '_']).next().unwrap_or("");
     let mut scored: Vec<(usize, bool, bool, &'static str)> = registry()
         .iter()
-        .filter(|e| screen_capable || e["path"] != "screen.run")
+        .filter(|e| visible_in_describe(e, screen_capable, code_mode_exposed))
         .filter_map(|e| {
             let path = e["path"].as_str()?;
             let spellings = entry_spellings(e);
@@ -348,7 +353,12 @@ fn resolve_describe_path(obj: &serde_json::Map<String, Value>) -> Result<Option<
     Ok(Some(first))
 }
 
-pub(super) fn describe(args: &Value, caller: &api::Caller, screen_capable: bool) -> SurfaceResult {
+pub(super) fn describe(
+    args: &Value,
+    caller: &api::Caller,
+    screen_capable: bool,
+    code_mode_exposed: bool,
+) -> SurfaceResult {
     let describe_entry = entry("surface.describe").expect("registry has surface.describe");
     let Some(obj) = args.as_object() else {
         return invalid(describe_entry, "Expected object arguments".into());
@@ -439,7 +449,9 @@ pub(super) fn describe(args: &Value, caller: &api::Caller, screen_capable: bool)
                     "each item in paths must be a non-empty string".into(),
                 );
             };
-            if let Some(e) = entry(s).filter(|e| screen_capable || e["path"] != "screen.run") {
+            if let Some(e) =
+                entry(s).filter(|e| visible_in_describe(e, screen_capable, code_mode_exposed))
+            {
                 if !found
                     .iter()
                     .any(|existing: &Value| existing["path"] == e["path"])
@@ -447,7 +459,9 @@ pub(super) fn describe(args: &Value, caller: &api::Caller, screen_capable: bool)
                     found.push(described(e, detail, true, caller));
                 }
             } else {
-                missing.push(json!({"path": s, "nearest": nearest(s, screen_capable)}));
+                missing.push(
+                    json!({"path": s, "nearest": nearest(s, screen_capable, code_mode_exposed)}),
+                );
             }
         }
         return SurfaceResult::ok(json!({"depth": "paths", "entries": found, "missing": missing}));
@@ -473,6 +487,9 @@ pub(super) fn describe(args: &Value, caller: &api::Caller, screen_capable: bool)
                     .as_str()
                     .is_none_or(|p| p.split('.').next() != Some(resource))
             {
+                continue;
+            }
+            if !code_mode_exposed && e["path"] == "code.run" {
                 continue;
             }
             if !screen_capable && e["path"] == "screen.run" {
@@ -628,7 +645,7 @@ pub(super) fn describe(args: &Value, caller: &api::Caller, screen_capable: bool)
             }
         });
         if mode == "none" {
-            result["nearest"] = json!(nearest(q_trimmed, screen_capable));
+            result["nearest"] = json!(nearest(q_trimmed, screen_capable, code_mode_exposed));
             result["next"] = json!(NONE_NEXT_HINT);
         }
         if next < total {
@@ -647,7 +664,9 @@ pub(super) fn describe(args: &Value, caller: &api::Caller, screen_capable: bool)
     }
 
     if let Some(path) = resolved_path.as_deref() {
-        if let Some(e) = entry(path).filter(|e| screen_capable || e["path"] != "screen.run") {
+        if let Some(e) =
+            entry(path).filter(|e| visible_in_describe(e, screen_capable, code_mode_exposed))
+        {
             return SurfaceResult::ok(
                 json!({"depth": "path", "entry": described(e, detail, true, caller)}),
             );
@@ -655,7 +674,7 @@ pub(super) fn describe(args: &Value, caller: &api::Caller, screen_capable: bool)
         let selected: Vec<_> = entries
             .iter()
             .filter(|e| {
-                if !screen_capable && e["path"] == "screen.run" {
+                if !visible_in_describe(e, screen_capable, code_mode_exposed) {
                     return false;
                 }
                 e["path"]
@@ -672,7 +691,7 @@ pub(super) fn describe(args: &Value, caller: &api::Caller, screen_capable: bool)
                 ),
                 false,
             )
-            .with_details(json!({"nearest": nearest(path, screen_capable)}))
+            .with_details(json!({"nearest": nearest(path, screen_capable, code_mode_exposed)}))
             .into();
         }
         let selected: Vec<_> = selected
@@ -686,7 +705,7 @@ pub(super) fn describe(args: &Value, caller: &api::Caller, screen_capable: bool)
 
     let mut resources: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for e in entries {
-        if !screen_capable && e["path"] == "screen.run" {
+        if !visible_in_describe(e, screen_capable, code_mode_exposed) {
             continue;
         }
         if let Some((r, v)) = e["path"].as_str().and_then(|s| s.split_once('.')) {
@@ -740,6 +759,7 @@ mod tests {
             &json!({"query": "send a message to a thread"}),
             &caller,
             true,
+            false,
         );
         let val = serde_json::to_value(res).unwrap();
         assert_eq!(val["status"], "ok");
@@ -753,7 +773,12 @@ mod tests {
     #[test]
     fn multi_tier_retention_keeps_exact_all_and_partial_in_order() {
         let caller = test_caller(ThreadKind::Bot);
-        let res = describe(&json!({"query": "thread.send", "limit": 50}), &caller, true);
+        let res = describe(
+            &json!({"query": "thread.send", "limit": 50}),
+            &caller,
+            true,
+            false,
+        );
         let val = serde_json::to_value(res).unwrap();
         assert_eq!(val["value"]["mode"], "exact");
         let entries = val["value"]["entries"].as_array().unwrap();
@@ -781,13 +806,13 @@ mod tests {
 
     #[test]
     fn levenshtein_nearest_suggests_typos_and_hides_screen_when_incapable() {
-        let send_near = nearest("thred.send", true);
+        let send_near = nearest("thred.send", true, false);
         assert_eq!(send_near.first().copied(), Some("thread.send"));
-        let launch_near = nearest("thread.launc", true);
+        let launch_near = nearest("thread.launc", true, false);
         assert_eq!(launch_near.first().copied(), Some("thread.launch"));
-        let screen_ok = nearest("screen.ru", true);
+        let screen_ok = nearest("screen.ru", true, false);
         assert_eq!(screen_ok.first().copied(), Some("screen.run"));
-        let screen_hidden = nearest("screen.ru", false);
+        let screen_hidden = nearest("screen.ru", false, false);
         assert!(!screen_hidden.contains(&"screen.run"));
     }
 
@@ -799,6 +824,7 @@ mod tests {
         let bot_res = serde_json::to_value(describe(
             &json!({"query": "report result", "limit": 50}),
             &bot,
+            false,
             false,
         ))
         .unwrap();
@@ -815,14 +841,23 @@ mod tests {
         );
         assert_eq!(bot_res["value"]["coverage"]["unavailableToCaller"], 1);
 
-        // An unrelated query ("memory forget") does not match screen.run -> notServed == 0.
-        let unrelated =
-            serde_json::to_value(describe(&json!({"query": "memory forget"}), &bot, false))
-                .unwrap();
+        // An unrelated query ("memory forget") does not match screen.run or code.run -> notServed == 0.
+        let unrelated = serde_json::to_value(describe(
+            &json!({"query": "memory forget"}),
+            &bot,
+            false,
+            false,
+        ))
+        .unwrap();
         assert_eq!(unrelated["value"]["coverage"]["notServed"], 0);
 
-        let screen_hidden =
-            serde_json::to_value(describe(&json!({"query": "screen cell"}), &bot, false)).unwrap();
+        let screen_hidden = serde_json::to_value(describe(
+            &json!({"query": "screen cell"}),
+            &bot,
+            false,
+            true,
+        ))
+        .unwrap();
         assert_eq!(screen_hidden["value"]["coverage"]["notServed"], 1);
         assert!(
             screen_hidden["value"]["entries"]
@@ -836,6 +871,7 @@ mod tests {
             &json!({"path": "thread.report_result"}),
             &worker,
             true,
+            false,
         ))
         .unwrap();
         assert_eq!(
@@ -848,8 +884,13 @@ mod tests {
     fn describe_aliases_remote_host_refusal_and_bounds() {
         let caller = test_caller(ThreadKind::Bot);
         // Resource alone and resource+verb and name/tool aliases.
-        let by_resource =
-            serde_json::to_value(describe(&json!({"resource": "thread"}), &caller, true)).unwrap();
+        let by_resource = serde_json::to_value(describe(
+            &json!({"resource": "thread"}),
+            &caller,
+            true,
+            false,
+        ))
+        .unwrap();
         assert_eq!(by_resource["value"]["depth"], "resource");
         assert_eq!(by_resource["value"]["resource"], "thread");
 
@@ -857,6 +898,7 @@ mod tests {
             &json!({"resource": "thread", "verb": "send"}),
             &caller,
             true,
+            false,
         ))
         .unwrap();
         assert_eq!(by_rv["value"]["depth"], "path");
@@ -866,6 +908,7 @@ mod tests {
             &json!({"name": "goat_thread_send", "tool": "thread.send"}),
             &caller,
             true,
+            false,
         ))
         .unwrap();
         assert_eq!(by_name["value"]["entry"]["path"], "thread.send");
@@ -877,7 +920,7 @@ mod tests {
             json!({"query": "thread", "limit": 0}),
             json!({"query": "a".repeat(MAX_QUERY_CHARS + 1)}),
         ] {
-            let res = serde_json::to_value(describe(&bad, &caller, true)).unwrap();
+            let res = serde_json::to_value(describe(&bad, &caller, true, false)).unwrap();
             assert_eq!(res["error"]["reason"], "invalid_params", "{bad}: {res}");
         }
 
@@ -886,6 +929,7 @@ mod tests {
             &json!({"query": "thread", "host": "mac-studio"}),
             &caller,
             true,
+            false,
         ))
         .unwrap();
         assert_eq!(remote["status"], "error");

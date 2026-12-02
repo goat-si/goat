@@ -238,6 +238,7 @@ fn open_request(
         expires_at: None,
         secret: None,
         handoff: None,
+        code_cell_approval: None,
     })
 }
 
@@ -1026,6 +1027,7 @@ async fn inbox_cost_with_2000_cards_and_50_open_requests() {
                                     expires_at: None,
                                     secret: None,
                                     handoff: None,
+                                    code_cell_approval: None,
                                 })],
                             )
                             .unwrap();

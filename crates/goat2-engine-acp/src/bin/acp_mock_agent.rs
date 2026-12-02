@@ -432,6 +432,11 @@ fn handle_request(agent: Arc<Agent>, id: Value, method: String, params: Value) {
             if flag("GOAT_ACP_SESSION_DELETE") {
                 caps["sessionCapabilities"]["delete"] = json!({});
             }
+            if let Some(meta_json) = env("GOAT_ACP_CAPABILITIES_META_JSON")
+                && let Ok(meta) = serde_json::from_str::<Value>(&meta_json)
+            {
+                caps["_meta"] = meta;
+            }
             // The lower of the client's offer and the version this mock speaks
             // (`GOAT_ACP_PROTOCOL_VERSION`, default 1), as an ACP agent answers, unless
             // `GOAT_ACP_FORCE_PROTOCOL_VERSION` forces a specific answer (e.g. a v3-only agent).

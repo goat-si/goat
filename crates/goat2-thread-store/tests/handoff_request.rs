@@ -23,6 +23,7 @@ fn handoff_request(id: &str, kind: RequestKind, handoff: Option<RequestHandoff>)
         expires_at: Some("2026-11-30T00:30:00.000Z".into()),
         secret: None,
         handoff,
+        code_cell_approval: None,
     })
 }
 

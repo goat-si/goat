@@ -589,6 +589,13 @@ pub enum EngineEvent {
         turn_id: String,
         outcome: TurnOutcome,
     },
+    /// Layer-1 runtime capability probe: reports whether this engine session has native
+    /// Code Mode enabled (e.g. Codex `config/read` `features.code_mode`, ACP `initialize`
+    /// `agentCapabilities._meta`), anchored to the session's `(thread_id, process_generation)`.
+    NativeCodeModeDetected {
+        has_native_code_mode: bool,
+        source: String,
+    },
     /// The process ended. Nothing more follows.
     Exited { reason: String },
 }

@@ -143,6 +143,7 @@ impl HostDesk {
             expires_at: None,
             secret: None,
             handoff: None,
+            code_cell_approval: None,
         };
         let resolved = goat2_contracts::RequestResolved {
             request_id: id,
@@ -194,6 +195,7 @@ fn record_emergency_stop_on_host(host: &Host, thread: &ThreadId, reason: &str) {
     let summary = clamp_summary(normalized.to_owned());
     let id = RequestId::new(format!("cua_esc_stop_{}", uuid::Uuid::new_v4().simple()));
     let opened = RequestOpened {
+        code_cell_approval: None,
         computer_use_app: None,
         opened_at: None,
         request_id: id.clone(),
@@ -617,6 +619,7 @@ impl HostDesk {
             expires_at: None,
             secret: None,
             handoff: None,
+            code_cell_approval: None,
         };
         host.append(thread, vec![LogEvent::RequestOpened(opened)])
             .map(|_| ())
@@ -1807,6 +1810,7 @@ mod tests {
             expires_at: None,
             secret: None,
             handoff: None,
+            code_cell_approval: None,
         })
     }
 

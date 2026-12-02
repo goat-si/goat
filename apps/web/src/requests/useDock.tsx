@@ -5,6 +5,7 @@ import { V1Boundary, useV1RequestDock, type ThreadComputerUseDockState } from "@
 import { useClient, useHostSelector } from "../host/HostProvider.tsx";
 import type { RequestOpened, TurnItem } from "../host/wire.ts";
 import { webT } from "../i18n/index.ts";
+import { CodeCellApprovalContext } from "./CodeCellApprovalContext.tsx";
 
 export interface ComposerDock {
   readonly active: "approval" | "question" | null;
@@ -62,6 +63,7 @@ export function useComposerDock(input: {
       : {}),
     ...(input.locale !== undefined ? { locale: input.locale } : {}),
     ...(onImplementPlanInNewThread ? { onImplementPlanInNewThread } : {}),
+    renderCodeCellApproval: (meta) => <CodeCellApprovalContext threadId={input.threadId} meta={meta} />,
     resolve: async (body) => {
       if (!threadId) return webT("dock.error.noHostThread");
       const r = await client.command({ type: "resolve_request", threadId, ...body });

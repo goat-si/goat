@@ -2868,3 +2868,38 @@ async fn acp_tool_fallback_hint_and_env_follow_active_mcp_session() {
     assert!(seen_no_mcp["GOAT_ACP_MCP_AUTHORIZATION"].is_null());
     assert!(seen_no_mcp["GOAT_ACP_MCP_CALL"].is_null());
 }
+
+#[tokio::test]
+async fn initialize_emits_native_code_mode_detected_for_meta_true_false_and_absent() {
+    let cases = [
+        (None, false, "acp_initialize_absent"),
+        (Some(r#"{"codeMode": true}"#), true, "acp_initialize_meta"),
+        (
+            Some(r#"{"capabilities": {"code_mode": false}}"#),
+            false,
+            "acp_initialize_meta",
+        ),
+    ];
+
+    for (meta_json, expected_flag, expected_source) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let flavor = match meta_json {
+            Some(json_str) => MockFlavor::new(&[("GOAT_ACP_CAPABILITIES_META_JSON", json_str)]),
+            None => MockFlavor::new(&[]),
+        };
+        let mut handle = start(flavor, spec(dir.path(), RuntimeMode::FullAccess)).await;
+        let event = handle
+            .events
+            .try_recv()
+            .expect("NativeCodeModeDetected must be emitted immediately after initialize");
+        assert_eq!(
+            event,
+            EngineEvent::NativeCodeModeDetected {
+                has_native_code_mode: expected_flag,
+                source: expected_source.into(),
+            },
+            "meta={meta_json:?}"
+        );
+        handle.session.shutdown().await;
+    }
+}

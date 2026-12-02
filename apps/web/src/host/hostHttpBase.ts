@@ -10,3 +10,10 @@ export function hostHttpBase(loc: Location | undefined = typeof window !== "unde
     return url.origin;
   } catch { return null; }
 }
+
+/** The host UI bearer token from desktop preload or `?token=`; null when absent. */
+export function hostAuthToken(loc: Location | undefined = typeof window !== "undefined" ? window.location : undefined): string | null {
+  const injected = typeof window !== "undefined" ? window.goat2Host?.token : undefined;
+  const token = injected || (loc ? new URLSearchParams(loc.search).get("token") : null);
+  return token && token.length > 0 ? token : null;
+}

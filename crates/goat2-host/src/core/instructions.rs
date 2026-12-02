@@ -25,7 +25,9 @@ use goat2_contracts::{
     QueuedInput, ThreadId,
 };
 
-use crate::skills::builtin::{COMPUTER_USE_SKILL_CORE, SCREEN_CODE_SKILL_CORE, browser_skill_core};
+use crate::skills::builtin::{
+    CODE_MODE_SKILL_CORE, COMPUTER_USE_SKILL_CORE, SCREEN_CODE_SKILL_CORE, browser_skill_core,
+};
 
 /// v1 GOAT_DEVELOPMENT_INSTRUCTIONS, verbatim: the completion contract every agent gets, with or
 /// without GOAT's tools.
@@ -297,6 +299,9 @@ pub struct SessionInstructionsContext {
     pub browser: bool,
     /// True when `computer-use` built-in skill is active for this session.
     pub computer_use: bool,
+    /// True when Universal Code Mode (`goat_run`) is active for this provider/driver session
+    /// (false for native Code Mode drivers like Codex/OpenCode/Pi and `ProviderCodeMode::Off`).
+    pub code_mode_listed: bool,
     /// Optional `<goat_memory>` L1 prompt block (<= 60 lines / 2,500 chars; untrusted data).
     pub memory_block: Option<String>,
 }
@@ -419,6 +424,9 @@ pub fn compose_session_instructions(
     let mut sections: Vec<String> = vec![DEVELOPMENT.to_owned()];
     if ctx.has_goat_tools {
         sections.push(orchestration_with_options(&listed, ctx.native_subagents));
+        if ctx.code_mode_listed && listed("code.run") {
+            sections.push(CODE_MODE_SKILL_CORE.to_owned());
+        }
         if ctx.browser && listed("screen.run") {
             sections.push(browser_skill_core(&listed));
         }
@@ -687,6 +695,7 @@ mod tests {
             )),
             browser: true,
             computer_use: true,
+            code_mode_listed: false,
             memory_block: None,
         };
         assert!(runtime_info_text(&ctx, |_| true).len() < 4000);
@@ -937,6 +946,7 @@ mod tests {
             screen_code_skill_path: None,
             browser: false,
             computer_use: false,
+            code_mode_listed: false,
             memory_block: None,
         };
         let minimal = compose_session_instructions(&base, crate::mcp::listed);
@@ -1000,7 +1010,7 @@ mod tests {
         // Without GOAT MCP tools, orchestration & capability sections are omitted, runtime_info stays.
         let no_mcp = SessionInstructionsContext {
             has_goat_tools: false,
-            ..full_caps
+            ..full_caps.clone()
         };
         let text_no_mcp = compose_session_instructions(&no_mcp, crate::mcp::listed);
         assert!(text_no_mcp.contains("## GOAT development discipline"));
@@ -1008,6 +1018,20 @@ mod tests {
         assert!(!text_no_mcp.contains("## GOAT orchestration"));
         assert!(!text_no_mcp.contains("<browser>"));
         assert!(!text_no_mcp.contains("<screen_code>"));
+        assert!(!text_no_mcp.contains("<code_mode>"));
+
+        // <code_mode> is injected iff has_goat_tools && ctx.code_mode_listed && listed("code.run").
+        assert!(!minimal.contains("<code_mode>"));
+        let with_code_mode = SessionInstructionsContext {
+            code_mode_listed: true,
+            ..full_caps.clone()
+        };
+        assert!(
+            compose_session_instructions(&with_code_mode, crate::mcp::listed)
+                .contains("<code_mode>")
+        );
+        let without_code_mode = compose_session_instructions(&with_code_mode, |p| p != "code.run");
+        assert!(!without_code_mode.contains("<code_mode>"));
     }
 
     #[test]

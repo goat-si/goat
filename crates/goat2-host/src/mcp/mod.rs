@@ -27,6 +27,8 @@ use tokio::sync::{Mutex, watch};
 
 mod catalog;
 pub mod circuit_breaker;
+pub mod code_mode;
+pub(crate) mod code_run;
 mod describe;
 pub(crate) mod extra_dispatch;
 pub(crate) mod host_status;
@@ -179,6 +181,19 @@ fn registry() -> &'static Vec<Value> {
         } else {
             json!(format!("{base_guide}\n\n{SCREEN_TARGET_API}"))
         };
+        let code = entries
+            .iter_mut()
+            .find(|e| e["path"] == "code.run")
+            .expect("registry has code.run");
+        code["inputSchema"] =
+            goat2_contracts::codegen::schema_value::<goat2_contracts::CodeRunRequest>();
+        for e in &mut entries {
+            if e["effect"].as_str().is_some_and(|eff| eff != "read")
+                && e["capability"].as_str().is_some_and(|cap| cap != "none")
+            {
+                e["requiresApproval"] = json!(true);
+            }
+        }
         entries
     })
 }
@@ -564,6 +579,7 @@ async fn dispatch(
     service: &Service,
     caller: &api::Caller,
     screen_capable: bool,
+    code_mode_exposed: bool,
     path: &str,
     args: Value,
     e: &Value,
@@ -880,7 +896,7 @@ async fn dispatch(
             )
             .await
         }
-        "surface.describe" => describe(&args, caller, screen_capable),
+        "surface.describe" => describe(&args, caller, screen_capable, code_mode_exposed),
         "html.render" => {
             host.html_render(caller, decode!(args, e, api::HtmlRenderArgs))
                 .await
@@ -936,6 +952,10 @@ async fn dispatch(
         }
         "provider.set_enabled" => {
             host.provider_set_enabled(caller, decode!(args, e, api::ProviderSetEnabledArgs))
+                .await
+        }
+        "provider.update" => {
+            host.provider_update(caller, decode!(args, e, api::ProviderUpdateArgs))
                 .await
         }
         "provider.set_default" => {
@@ -1004,10 +1024,12 @@ impl Service {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn execute(
         &self,
         caller: api::Caller,
         screen_capable: bool,
+        code_mode_exposed: bool,
         path: &str,
         args: Value,
         e: &'static Value,
@@ -1034,12 +1056,30 @@ impl Service {
             return self
                 .operations
                 .start(kind, &principal, self.host.clone(), settled, async move {
-                    dispatch(&svc, &caller, screen_capable, &path, args, e).await
+                    dispatch(
+                        &svc,
+                        &caller,
+                        screen_capable,
+                        code_mode_exposed,
+                        &path,
+                        args,
+                        e,
+                    )
+                    .await
                 })
                 .await;
         }
         (
-            dispatch(self, &caller, screen_capable, path, args, e).await,
+            dispatch(
+                self,
+                &caller,
+                screen_capable,
+                code_mode_exposed,
+                path,
+                args,
+                e,
+            )
+            .await,
             None,
         )
     }
@@ -1076,6 +1116,9 @@ impl Service {
             "screen.run" => {
                 serde_json::from_value::<goat2_contracts::ScreenRunRequest>(args.clone())
                     .map(|_| ())
+            }
+            "code.run" => {
+                serde_json::from_value::<goat2_contracts::CodeRunRequest>(args.clone()).map(|_| ())
             }
             "thread.start" => {
                 serde_json::from_value::<api::ThreadStartMcpInput>(args.clone()).map(|_| ())
@@ -1242,6 +1285,9 @@ impl Service {
             "provider.set_enabled" => {
                 serde_json::from_value::<api::ProviderSetEnabledArgs>(args.clone()).map(|_| ())
             }
+            "provider.update" => {
+                serde_json::from_value::<api::ProviderUpdateArgs>(args.clone()).map(|_| ())
+            }
             "provider.set_default" => {
                 serde_json::from_value::<api::ProviderSetDefaultArgs>(args.clone()).map(|_| ())
             }
@@ -1298,6 +1344,8 @@ impl Service {
         if let Err(err) = valid {
             let message = if path == "screen.run" {
                 "invalid screen run arguments".into()
+            } else if path == "code.run" {
+                "invalid code run arguments".into()
             } else {
                 err.to_string()
             };
@@ -1613,6 +1661,22 @@ impl Service {
                     return invalid(e, "invalid instanceId".into());
                 }
             }
+            "provider.update" => {
+                let decoded: api::ProviderUpdateArgs =
+                    serde_json::from_value(args.clone()).expect("decoded");
+                if !valid_control_key(&decoded.client_request_id) {
+                    return invalid(e, "clientRequestId is required".into());
+                }
+                if !crate::control::provider::validate_instance_id(&decoded.instance_id) {
+                    return invalid(e, "invalid instanceId".into());
+                }
+                if decoded.enabled.is_none() && decoded.code_mode.is_none() {
+                    return invalid(
+                        e,
+                        "at least one of enabled or codeMode must be provided".into(),
+                    );
+                }
+            }
             "provider.set_default" => {
                 let decoded: api::ProviderSetDefaultArgs =
                     serde_json::from_value(args.clone()).expect("decoded");
@@ -1793,8 +1857,35 @@ impl Service {
             Ok(c) => c,
             Err(err) => return err.into(),
         };
+        if path == "code.run" {
+            if let Some(reason) = self.host.sandbox_gate_reason() {
+                return SurfaceResult::err(
+                    ErrorCode::Unavailable,
+                    "code_mode_unavailable",
+                    format!("Code Mode (goat_run) is unavailable: {reason}"),
+                    false,
+                );
+            }
+            let exposed = self.host.resolve_code_mode_exposed(&grant).await;
+            if !exposed {
+                return SurfaceResult::err(
+                    ErrorCode::Unavailable,
+                    "code_mode_disabled",
+                    "Code Mode (goat_run) is not enabled for this provider session.",
+                    false,
+                );
+            }
+            let request: goat2_contracts::CodeRunRequest =
+                serde_json::from_value(args).expect("decoded");
+            return code_run::execute_code_run(self, grant, &caller, request).await;
+        }
         // Bound to the engine when its process started; never taken from the caller's arguments.
         let screen_capable = grant.screen_capable;
+        let code_mode_exposed = if path == "surface.describe" {
+            self.host.resolve_code_mode_exposed(&grant).await
+        } else {
+            false
+        };
         if path == "workspace.write" {
             let decoded = serde_json::from_value(args.clone()).expect("decoded");
             if let Err(error) = self.host.authorize_workspace_write(&caller, &decoded).await {
@@ -1830,6 +1921,7 @@ impl Service {
             path,
             "environment.settings_update"
                 | "provider.set_enabled"
+                | "provider.update"
                 | "provider.set_default"
                 | "provider.check"
                 | "machine.connect"
@@ -2211,7 +2303,8 @@ impl Service {
             drop(map);
             let svc = self.clone();
             let path = path.to_owned();
-            tokio::spawn(async move {
+            let active_code_cell = code_run::current_active_code_cell();
+            let run_keyed = async move {
                 // An earlier start may have kept this key's outcome.
                 // One store for the whole call: the reservation and the settlement.
                 let keys = svc.keys();
@@ -2246,6 +2339,7 @@ impl Service {
                     .execute(
                         caller,
                         screen_capable,
+                        code_mode_exposed,
                         &path,
                         args,
                         e,
@@ -2354,7 +2448,12 @@ impl Service {
                 if tx.borrow().is_none() {
                     tx.send_replace(Some(result));
                 }
-            });
+            };
+            if let Some(ctx) = active_code_cell {
+                tokio::spawn(code_run::ACTIVE_CODE_CELL_CALL.scope(ctx, run_keyed));
+            } else {
+                tokio::spawn(run_keyed);
+            }
             loop {
                 if let Some(result) = rx.borrow().clone() {
                     return result;
@@ -2369,9 +2468,17 @@ impl Service {
                 }
             }
         }
-        self.execute(caller, screen_capable, path, args, e, None)
-            .await
-            .0
+        self.execute(
+            caller,
+            screen_capable,
+            code_mode_exposed,
+            path,
+            args,
+            e,
+            None,
+        )
+        .await
+        .0
     }
 }
 fn listed_tools(entries: &[Value]) -> Vec<Tool> {
@@ -2446,16 +2553,38 @@ impl ServerHandler for Service {
             info
         }
     }
+    async fn initialize(
+        &self,
+        request: rmcp::model::InitializeRequestParams,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::InitializeResult, ErrorData> {
+        if let Some(grant) = ctx
+            .extensions
+            .get::<axum::http::request::Parts>()
+            .and_then(|p| p.extensions.get::<McpGrant>())
+        {
+            let (client_name, has_native) = code_mode::detect_mcp_init_native_code_mode(&request);
+            self.host
+                .record_mcp_initialize(grant, client_name.as_deref(), has_native);
+        }
+        ctx.peer.set_peer_info(request.clone());
+        self.negotiate_initialize(&request)
+    }
     async fn list_tools(
         &self,
         _: Option<PaginatedRequestParams>,
         ctx: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        let screen_capable = ctx
+        let grant = ctx
             .extensions
             .get::<axum::http::request::Parts>()
             .and_then(|p| p.extensions.get::<McpGrant>())
-            .is_some_and(|g| g.screen_capable);
+            .cloned();
+        let screen_capable = grant.as_ref().is_some_and(|g| g.screen_capable);
+        let code_mode_exposed = match grant.as_ref() {
+            Some(g) => self.host.resolve_code_mode_exposed(g).await,
+            None => false,
+        };
         let mut tools = listed_tools(registry());
         // goat_screen_run is listed after the core pair, only for engines that may run cells.
         if screen_capable {
@@ -2479,6 +2608,21 @@ impl ServerHandler for Service {
                     }),
             );
         }
+        // goat_run is listed only when the 2-layer capability probe exposes Code Mode.
+        if code_mode_exposed {
+            tools.extend(
+                registry()
+                    .iter()
+                    .filter(|e| e["listing"] == "code_mode")
+                    .map(|e| {
+                        Tool::new(
+                            e["name"].as_str().unwrap_or("").to_owned(),
+                            e["description"].as_str().unwrap_or("").to_owned(),
+                            e["inputSchema"].as_object().cloned().unwrap_or_default(),
+                        )
+                    }),
+            );
+        }
         Ok(ListToolsResult::with_all_items(tools))
     }
     async fn call_tool(
@@ -2499,9 +2643,16 @@ impl ServerHandler for Service {
                 self.call(grant, "screen.run", args).await,
                 is_write_effect(entry("screen.run")),
             ),
+            // `code.run` returns arbitrary JS results and enforces its own per-call write receipts
+            // and replay journal; apply the caller's outbound `max_bytes` cap (e.g. 8 KiB for
+            // Antigravity, 32 KiB default) rather than the 256 KiB write-receipt bypass.
+            Some("code.run") => (self.call(grant, "code.run", args).await, false),
             Some("surface.describe") => (
                 match self.host.caller(&grant).await {
-                    Ok(caller) => describe(&args, &caller, grant.screen_capable),
+                    Ok(caller) => {
+                        let code_mode_exposed = self.host.resolve_code_mode_exposed(&grant).await;
+                        describe(&args, &caller, grant.screen_capable, code_mode_exposed)
+                    }
                     Err(e) => e.into(),
                 },
                 false,

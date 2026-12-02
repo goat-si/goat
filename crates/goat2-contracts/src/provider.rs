@@ -470,6 +470,15 @@ fn set_names_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
         "items": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": r"\S"}})
 }
 
+/// Per-provider Code Mode setting (`goat_run`, D-2026-12-01-R).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum ProviderCodeMode {
+    #[default]
+    Auto,
+    Off,
+}
+
 /// One row of the `providers` frame: the v1 `ServerProvider` fields the UI needs, with the probe result
 /// and any running sign-in or install flow.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
@@ -528,6 +537,14 @@ pub struct ServerProviderEntry {
     #[ts(optional, as = "Option<Vec<String>>")]
     #[schemars(schema_with = "set_names_schema")]
     pub environment: Vec<String>,
+    /// Code Mode preference for this provider instance (`auto` or `off`); absent means `auto`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub code_mode: Option<ProviderCodeMode>,
+    /// Human-readable status note for Code Mode (e.g. `"Native Code Mode active"` or `"Auto (currently Off: ...)"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub code_mode_note: Option<String>,
 }
 
 fn deserialize_true<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {

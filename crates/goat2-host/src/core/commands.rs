@@ -6710,7 +6710,8 @@ mod dedupe_tests {
             serde_json::from_value(value).unwrap()
         };
         if case == "fence-late-start" {
-            fake.hold_turn_started(&caller_id, true);
+            return Box::pin(async {
+                fake.hold_turn_started(&caller_id, true);
             fake.hold_interrupts(true);
             let start = serde_json::from_value(serde_json::json!({
                 "type":"send_input", "reqId":"r", "clientRequestId":"late-start-input",
@@ -6806,9 +6807,11 @@ mod dedupe_tests {
             assert_eq!(count, 0, "no admitting or rejected receipt remains");
             assert_eq!(fake.release_interrupts(&caller_id), 1);
             host.shutdown().await;
-            return;
+            })
+            .await;
         }
         if case.starts_with("fence-") {
+            return Box::pin(async {
             async fn active(host: &Host, id: &ThreadId) -> CallerRun {
                 tokio::time::timeout(std::time::Duration::from_secs(10), async {
                     loop {
@@ -6965,7 +6968,8 @@ mod dedupe_tests {
                 &line.event, LogEvent::InputAccepted(input) if input.kind == Some(InputKind::MergeBack)
             )).count(), 1);
             host.shutdown().await;
-            return;
+            })
+            .await;
         }
         if case == "settlement" {
             MERGE_TEST_FAIL_SETTLEMENT

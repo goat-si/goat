@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use crate::api::{
     Caller, ErrorCode, ProviderCheckArgs, ProviderSetDefaultArgs, ProviderSetEnabledArgs,
-    SurfaceResult, WsHost,
+    ProviderUpdateArgs, SurfaceResult, WsHost,
 };
 use crate::core::Host;
 
@@ -111,6 +111,84 @@ pub(crate) async fn set_enabled(
     let mut out = json!({
         "instanceId": args.instance_id,
         "enabled": args.enabled,
+    });
+    crate::control::redact_host_value(host, &mut out);
+    SurfaceResult::ok(out)
+}
+
+/// `provider.update`: update an existing provider instance's enabled state and/or Code Mode
+/// setting (`auto` or `off`) while preserving its driver, agent id, display name, and secrets.
+pub(crate) async fn update(
+    host: &Host,
+    caller: &Caller,
+    args: ProviderUpdateArgs,
+) -> SurfaceResult {
+    const PATH: &str = "provider.update";
+
+    if !validate_instance_id(&args.instance_id) {
+        return SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "invalid_instance_id",
+            "instanceId must start with a letter and use only letters, digits, '_' or '-' (1 to 64 characters).",
+            false,
+        );
+    }
+    if args.enabled.is_none() && args.code_mode.is_none() {
+        return SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "invalid_params",
+            "at least one of enabled or codeMode must be provided.",
+            false,
+        );
+    }
+
+    let _fenced =
+        match crate::control::gate::fence_and_authorize_write(host, caller, PATH, None).await {
+            Ok(guard) => guard,
+            Err(res) => return res,
+        };
+
+    let entry = match lookup_provider(host, &args.instance_id) {
+        Ok(entry) => entry,
+        Err(res) => return res,
+    };
+
+    let next_enabled = args.enabled.unwrap_or(entry.enabled);
+    let mut config = ProviderConfigPatch::default();
+    if let Some(mode) = args.code_mode {
+        let val = match mode {
+            goat2_contracts::ProviderCodeMode::Auto => "auto",
+            goat2_contracts::ProviderCodeMode::Off => "off",
+        };
+        config.0.insert(
+            crate::providers::settings::CODE_MODE.to_owned(),
+            Some(val.to_owned()),
+        );
+    }
+
+    let frame = ClientFrame::SetProviderInstance {
+        req_id: "mcp".to_owned(),
+        client_request_id: crate::control::command_key(caller, PATH, &args.client_request_id),
+        instance_id: entry.instance_id.clone(),
+        driver: entry.driver.clone(),
+        acp_agent_id: entry.acp_agent_id.clone(),
+        enabled: next_enabled,
+        display_name: entry.display_name.clone(),
+        config,
+        environment: Vec::new(),
+    };
+    if let Err(error) = WsHost::command(host, frame).await {
+        return crate::control::command_error_to_surface(host, error);
+    }
+
+    let effective_code_mode = args
+        .code_mode
+        .or(entry.code_mode)
+        .unwrap_or(goat2_contracts::ProviderCodeMode::Auto);
+    let mut out = json!({
+        "instanceId": args.instance_id,
+        "enabled": next_enabled,
+        "codeMode": effective_code_mode,
     });
     crate::control::redact_host_value(host, &mut out);
     SurfaceResult::ok(out)

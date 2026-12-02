@@ -24,6 +24,7 @@ fn secret_request(id: &str, kind: RequestKind, secret: Option<RequestSecret>) ->
         expires_at: Some("2026-11-30T00:00:00.000Z".into()),
         secret,
         handoff: None,
+        code_cell_approval: None,
     })
 }
 

@@ -1,0 +1,10 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Per-provider Code Mode setting (`goat_run`, D-2026-12-01-R).",
+  "enum": [
+    "auto",
+    "off"
+  ],
+  "title": "ProviderCodeMode",
+  "type": "string"
+}

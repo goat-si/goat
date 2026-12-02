@@ -18,6 +18,12 @@ pub const SCREEN_IMAGE_BYTES: u32 = 2 * 1024 * 1024;
 pub const SCREEN_JOURNAL_ENTRIES: u32 = 64;
 pub const SCREEN_ACTIVE_CHILDREN: u32 = 4;
 
+pub const CODE_CALLS_PER_CELL_MAX: u32 = 64;
+pub const CODE_PENDING_CALLS_MAX: u32 = 8;
+pub const CODE_TASKS_PER_CELL_MAX: u32 = 4;
+pub const CODE_TASKS_PER_TURN_MAX: u32 = 8;
+pub const CODE_PER_TOOL_CALLS_MAX: u32 = 16;
+
 fn non_null<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
     T::deserialize(d).map(Some)
 }
@@ -162,6 +168,31 @@ limit!(tree_bytes, SCREEN_TREE_BYTES);
 limit!(image_bytes, SCREEN_IMAGE_BYTES);
 limit!(journal_entries, SCREEN_JOURNAL_ENTRIES);
 limit!(active_children, SCREEN_ACTIVE_CHILDREN);
+limit!(code_calls_per_cell, CODE_CALLS_PER_CELL_MAX);
+limit!(code_pending_calls, CODE_PENDING_CALLS_MAX);
+
+mod lineage_id {
+    use super::*;
+    fn valid(s: &str) -> bool {
+        !s.is_empty()
+            && s.len() <= 128
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+        let s = String::deserialize(d)?;
+        if !valid(&s) {
+            return Err(de::Error::custom("invalid lineage id"));
+        }
+        Ok(Some(s))
+    }
+    pub fn serialize<S: Serializer>(s: &Option<String>, ser: S) -> Result<S::Ok, S::Error> {
+        if s.as_deref().is_some_and(|s| !valid(s)) {
+            return Err(ser::Error::custom("invalid lineage id"));
+        }
+        s.serialize(ser)
+    }
+}
 
 /// Lower one or more runtime ceilings. All present values must be positive and at most the ceiling.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, TS, JsonSchema)]
@@ -304,6 +335,127 @@ impl std::fmt::Debug for ScreenRunRequest {
                 "invocation_token",
                 &self.invocation_token.as_ref().map(|_| "[REDACTED]"),
             )
+            .finish()
+    }
+}
+
+/// Lower one or more Code Mode (`goat_run`) runtime ceilings. All present values must be positive
+/// and at most the ceiling.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CodeRunLimitsInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "source_bytes"
+    )]
+    #[ts(as = "Option<u32>", optional)]
+    #[schemars(with = "u32", range(min = 1, max = 65536))]
+    pub source_bytes: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "arg_bytes")]
+    #[ts(as = "Option<u32>", optional)]
+    #[schemars(with = "u32", range(min = 1, max = 65536))]
+    pub arg_bytes: Option<u32>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "return_bytes"
+    )]
+    #[ts(as = "Option<u32>", optional)]
+    #[schemars(with = "u32", range(min = 1, max = 65536))]
+    pub return_bytes: Option<u32>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "console_bytes"
+    )]
+    #[ts(as = "Option<u32>", optional)]
+    #[schemars(with = "u32", range(min = 1, max = 16384))]
+    pub console_bytes: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "heap_bytes")]
+    #[ts(as = "Option<u32>", optional)]
+    #[schemars(with = "u32", range(min = 1, max = 16777216))]
+    pub heap_bytes: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "stack_bytes")]
+    #[ts(as = "Option<u32>", optional)]
+    #[schemars(with = "u32", range(min = 1, max = 1048576))]
+    pub stack_bytes: Option<u32>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "cell_wall_ms"
+    )]
+    #[ts(as = "Option<u32>", optional)]
+    #[schemars(with = "u32", range(min = 1, max = 30000))]
+    pub cell_wall_ms: Option<u32>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "code_calls_per_cell"
+    )]
+    #[ts(as = "Option<u32>", optional)]
+    #[schemars(with = "u32", range(min = 1, max = 64))]
+    pub calls_per_cell: Option<u32>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "code_pending_calls"
+    )]
+    #[ts(as = "Option<u32>", optional)]
+    #[schemars(with = "u32", range(min = 1, max = 8))]
+    pub pending_calls: Option<u32>,
+}
+
+/// MCP request for Universal Code Mode (`goat_run` / `code.run`).
+/// Raw source code and title are redacted from Debug output.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CodeRunRequest {
+    /// JavaScript source, at most 65536 UTF-8 bytes.
+    #[serde(with = "source")]
+    #[ts(as = "String")]
+    #[schemars(with = "String", length(min = 1, max = 65536))]
+    pub code: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "non_null"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "bool")]
+    pub reset: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "title")]
+    #[ts(as = "Option<String>", optional)]
+    #[schemars(schema_with = "title_schema")]
+    pub title: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "non_null"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "CodeRunLimitsInput")]
+    pub limits: Option<CodeRunLimitsInput>,
+    /// Optional lineage identifier (1..=128 ASCII `[A-Za-z0-9_-]`) for deterministic replay
+    /// across `needs_human` approval resumptions.
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "lineage_id")]
+    #[ts(as = "Option<String>", optional)]
+    #[schemars(
+        with = "String",
+        length(min = 1, max = 128),
+        regex(pattern = "^[A-Za-z0-9_-]{1,128}$")
+    )]
+    pub lineage_id: Option<String>,
+}
+
+impl std::fmt::Debug for CodeRunRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CodeRunRequest")
+            .field("code_bytes", &self.code.len())
+            .field("reset", &self.reset)
+            .field("title", &self.title.as_ref().map(|_| "[REDACTED]"))
+            .field("limits", &self.limits)
+            .field("lineage_id", &self.lineage_id)
             .finish()
     }
 }

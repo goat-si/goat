@@ -49,6 +49,7 @@ import { scopeThreadRef } from "@goat/client-runtime/environment";
 import { HandoffCard, type HandoffResolveAction } from "../../components/chat/HandoffCard.tsx";
 import { SecretRequestCard, type SecretRequestTurnItem } from "../../components/chat/SecretRequestCard.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
+import type { CodeCellApprovalMeta } from "@goat2/contracts-rs";
 import {
   ComputerUseApprovalDock,
   ComputerUsePermissionDock,
@@ -63,6 +64,7 @@ import {
   resolveBody,
   type Goat2DockHandoffEntry,
   type Goat2DockSecretEntry,
+  SINGLE_CALL_APPROVAL_DECISIONS,
   type Goat2OpenRequest,
   type Goat2Resolve,
 } from "./requests.ts";
@@ -200,6 +202,8 @@ export interface V1RequestDockInput {
   readonly onOpenComputerUseSettings?: () => void;
   /** Optional locale override for Computer Use dock copy. */
   readonly locale?: CuaLocale;
+  /** Optional Code Mode (`goat_run`) approval context panel rendered beneath the active approval row. */
+  readonly renderCodeCellApproval?: (meta: CodeCellApprovalMeta) => ReactNode;
 }
 
 export interface V1RequestDock {
@@ -342,7 +346,10 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
   };
 
   const onRespondToApproval = async (requestId: RuntimeRequestId, decision: ProviderApprovalDecision) => {
-    if (!KNOWN_APPROVAL_DECISIONS.has(decision)) return;
+    const allowedDecisions = dock.codeCellApprovals.has(requestId)
+      ? SINGLE_CALL_APPROVAL_DECISIONS
+      : KNOWN_APPROVAL_DECISIONS;
+    if (!allowedDecisions.has(decision)) return; // never send a decision this client does not allow
     await send({ requestId, outcome: decision });
   };
 
@@ -508,6 +515,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
   const threadRef = threadId ? scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId)) : null;
   const signinPrompt = activeQuestion?.question ?? t("dock.signin.defaultPrompt");
   const signinUrl = isSignin ? extractSafeHttpsUrl(signinPrompt) : null;
+  const activeCodeCellMeta = approval ? (dock.codeCellApprovals.get(approval.requestId) ?? null) : null;
   const canTakeOverHandoff = Boolean(
     handoffEntry &&
       threadId !== null &&
@@ -614,6 +622,11 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
             />
           </ComposerBanner.Actions>
         </ComposerBanner.Row>
+        {activeCodeCellMeta && input.renderCodeCellApproval ? (
+          <div data-code-cell-approval-drawer="" style={{ paddingInline: 12, paddingBottom: 10 }}>
+            {input.renderCodeCellApproval(activeCodeCellMeta)}
+          </div>
+        ) : null}
       </ComposerBanner.Root>
     </ComposerBanner.Attachment>
   ) : userInput && secretEntry ? (

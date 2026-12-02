@@ -334,6 +334,7 @@ fn standing_or_open(
         },
     };
     let opened = RequestOpened {
+        code_cell_approval: None,
         opened_at: None,
         computer_use_app: None,
         request_id: id.clone(),
@@ -453,6 +454,7 @@ pub(crate) async fn fence_and_authorize_schedule_write(
 
 fn needs_human(id: &RequestId, path: &str) -> SurfaceResult {
     SurfaceResult::NeedsHuman {
+        cell_abort: None,
         handoff: Handoff {
             handoff_id: id.to_string(),
             kind: "approval".to_owned(),

@@ -108,6 +108,96 @@ fn preserved_error(value: &Value) -> Option<Value> {
     Some(Value::Object(preserved))
 }
 
+fn compact_cell_abort(raw: &Value, args_summary_cap: usize) -> Option<Value> {
+    let obj = raw.as_object()?;
+    let mut out = Map::new();
+    for key in ["journalId", "lineageId", "completedCount"] {
+        if let Some(v) = obj.get(key) {
+            out.insert(key.to_owned(), v.clone());
+        }
+    }
+    if let Some(keys) = obj.get("recentKeys").and_then(Value::as_array) {
+        let tail: Vec<Value> = if keys.len() > crate::screen::journal::MAX_RECENT_KEYS {
+            keys[keys.len() - crate::screen::journal::MAX_RECENT_KEYS..].to_vec()
+        } else {
+            keys.clone()
+        };
+        if !tail.is_empty() {
+            out.insert("recentKeys".to_owned(), Value::Array(tail));
+        }
+    }
+    if let Some(ids) = obj.get("possiblyLandedCallIds").and_then(Value::as_array)
+        && !ids.is_empty()
+    {
+        out.insert(
+            "possiblyLandedCallIds".to_owned(),
+            Value::Array(ids.clone()),
+        );
+    }
+    if let Some(blocked) = obj.get("blockedCall").and_then(Value::as_object) {
+        let mut b = Map::new();
+        for key in ["stepIndex", "path", "line"] {
+            if let Some(v) = blocked.get(key) {
+                b.insert(key.to_owned(), v.clone());
+            }
+        }
+        if let Some(summary) = blocked.get("argsSummary").and_then(Value::as_str)
+            && args_summary_cap > 0
+        {
+            b.insert(
+                "argsSummary".to_owned(),
+                Value::String(utf8_prefix(summary, args_summary_cap).to_owned()),
+            );
+        }
+        out.insert("blockedCall".to_owned(), Value::Object(b));
+    }
+    Some(Value::Object(out))
+}
+
+fn compact_handoff(raw: &Value, title_cap: usize) -> Option<Value> {
+    let obj = raw.as_object()?;
+    let mut out = Map::new();
+    for key in ["handoffId", "kind", "state", "expiresAt", "targetPath"] {
+        if let Some(v) = obj.get(key) {
+            out.insert(key.to_owned(), v.clone());
+        }
+    }
+    if let Some(title) = obj.get("title").and_then(Value::as_str) {
+        out.insert(
+            "title".to_owned(),
+            Value::String(utf8_prefix(title, title_cap).to_owned()),
+        );
+    }
+    Some(Value::Object(out))
+}
+
+fn attach_needs_human_fields(
+    out: &mut Value,
+    value: &Value,
+    title_cap: usize,
+    args_summary_cap: usize,
+    include_next: bool,
+) {
+    if value.get("status").and_then(Value::as_str) != Some("needs_human") {
+        return;
+    }
+    if let Some(handoff) = value
+        .get("handoff")
+        .and_then(|h| compact_handoff(h, title_cap))
+    {
+        out["handoff"] = handoff;
+    }
+    if include_next && let Some(next) = value.get("next") {
+        out["next"] = next.clone();
+    }
+    if let Some(abort) = value
+        .get("cellAbort")
+        .and_then(|a| compact_cell_abort(a, args_summary_cap))
+    {
+        out["cellAbort"] = abort;
+    }
+}
+
 fn build_truncated_envelope(
     value: &Value,
     original_bytes: usize,
@@ -127,6 +217,13 @@ fn build_truncated_envelope(
     if let Some(err) = preserved_error(value) {
         out["error"] = err;
     }
+    attach_needs_human_fields(
+        &mut out,
+        value,
+        512,
+        crate::screen::journal::MAX_ARGS_SUMMARY_BYTES,
+        true,
+    );
     if let Some(paging_map) = paging
         && !paging_map.is_empty()
         && let Some(obj) = out.as_object_mut()
@@ -164,6 +261,7 @@ fn truncate_value_to_cap(
             if let Some(err) = preserved_error(value) {
                 no_preview["error"] = err;
             }
+            attach_needs_human_fields(&mut no_preview, value, 256, 128, true);
             if let Some(paging_map) = paging
                 && !paging_map.is_empty()
                 && let Some(obj) = no_preview.as_object_mut()
@@ -182,18 +280,20 @@ fn truncate_value_to_cap(
                 "maxBytes": max_bytes,
                 "hint": TRUNCATED_HINT,
             });
+            attach_needs_human_fields(&mut minimal, value, 256, 128, true);
             if let Some(obj) = minimal.as_object_mut() {
                 attach_cursor_keys(obj, paging);
             }
             if minimal.to_string().len() <= max_bytes {
                 return minimal;
             }
-            // Fallback B: smallest possible envelope, still NEVER dropping cursor keys.
+            // Fallback B: smallest possible envelope, still NEVER dropping cursor keys or handoff/cellAbort.
             let mut bare = json!({
                 "status": status,
                 "truncated": true,
                 "originalBytes": original_bytes,
             });
+            attach_needs_human_fields(&mut bare, value, 128, 0, false);
             if let Some(obj) = bare.as_object_mut() {
                 attach_cursor_keys(obj, paging);
             }
@@ -232,8 +332,10 @@ pub(super) fn tool_result_with_policy(
 ) -> Result<CallToolResult, ErrorData> {
     let is_error = result.is_error();
     // Write receipts (`Ok` from a write/destructive tool) stay untruncated up to the hard safety
-    // ceiling; `NeedsHuman` handoffs are never truncated; errors are always bounded by `max_bytes`.
-    let effective_max_bytes = if result.is_needs_human() {
+    // ceiling; standard `NeedsHuman` handoffs are never truncated; `goat_run` cell-abort
+    // `NeedsHuman` envelopes stay bounded by `max_bytes` while preserving compacted `handoff` +
+    // `cellAbort` resume metadata; errors are always bounded by `max_bytes`.
+    let effective_max_bytes = if result.is_needs_human() && !result.has_cell_abort() {
         usize::MAX
     } else if is_write && result.is_ok() {
         max_bytes.max(WRITE_RECEIPT_HARD_MAX_BYTES)

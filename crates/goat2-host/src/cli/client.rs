@@ -498,6 +498,11 @@ pub async fn execute(data_dir: &Path, command: &CliCommand) -> CliOutcome {
         CliCommand::ProviderDisable { instance_id } => {
             execute_provider_toggle(data_dir, instance_id, false).await
         }
+        CliCommand::ProviderUpdate {
+            instance_id,
+            enabled,
+            code_mode,
+        } => execute_provider_update(data_dir, instance_id, *enabled, *code_mode).await,
         CliCommand::ProviderDefault { instance_id, model } => {
             execute_provider_default(data_dir, instance_id, model.as_deref()).await
         }
@@ -624,7 +629,7 @@ async fn execute_settings_set(data_dir: &Path, key: &str, raw_value: &str) -> Cl
 }
 
 fn summarize_provider(entry: &ServerProviderEntry) -> Value {
-    json!({
+    let mut out = json!({
         "instanceId": entry.instance_id.as_str(),
         "driver": entry.driver,
         "enabled": entry.enabled,
@@ -632,7 +637,14 @@ fn summarize_provider(entry: &ServerProviderEntry) -> Value {
         "state": entry.probe.status,
         "authStatus": entry.probe.auth.status,
         "modelCount": entry.probe.models.len(),
-    })
+    });
+    if let Some(code_mode) = entry.code_mode {
+        out["codeMode"] = json!(code_mode);
+    }
+    if let Some(note) = &entry.code_mode_note {
+        out["codeModeNote"] = json!(note);
+    }
+    out
 }
 
 async fn execute_provider_list(data_dir: &Path) -> CliOutcome {
@@ -709,6 +721,84 @@ async fn execute_provider_toggle(data_dir: &Path, instance_id: &str, enabled: bo
     CliOutcome::Applied(json!({
         "instanceId": instance_id,
         "enabled": enabled,
+    }))
+}
+
+async fn execute_provider_update(
+    data_dir: &Path,
+    instance_id: &str,
+    enabled: Option<bool>,
+    code_mode: Option<goat2_contracts::ProviderCodeMode>,
+) -> CliOutcome {
+    let mut client = match HostClient::connect(data_dir).await {
+        Ok(c) => c,
+        Err(err) => return err,
+    };
+
+    let providers = match client.get_providers().await {
+        Ok(p) => p,
+        Err(err) => {
+            client.close().await;
+            return err;
+        }
+    };
+
+    let Some(entry) = providers
+        .into_iter()
+        .find(|p| p.instance_id.as_str() == instance_id)
+    else {
+        let secrets = client.secrets.clone();
+        client.close().await;
+        return CliOutcome::error(
+            "provider_not_found",
+            scrub_text(
+                &format!("provider instance not found: {instance_id}"),
+                &secrets,
+            ),
+        );
+    };
+
+    let next_enabled = enabled.unwrap_or(entry.enabled);
+    let mut config = ProviderConfigPatch::default();
+    if let Some(mode) = code_mode {
+        let val = match mode {
+            goat2_contracts::ProviderCodeMode::Auto => "auto",
+            goat2_contracts::ProviderCodeMode::Off => "off",
+        };
+        config.0.insert(
+            crate::providers::settings::CODE_MODE.to_owned(),
+            Some(val.to_owned()),
+        );
+    }
+
+    let req_id = client.next_id("provider-update");
+    let client_request_id = client.next_id("req");
+    let frame = ClientFrame::SetProviderInstance {
+        req_id: req_id.clone(),
+        client_request_id,
+        instance_id: entry.instance_id,
+        driver: entry.driver,
+        acp_agent_id: entry.acp_agent_id,
+        enabled: next_enabled,
+        display_name: entry.display_name,
+        config,
+        environment: Vec::new(),
+    };
+
+    let res = client.send_command(&req_id, &frame, COMMAND_TIMEOUT).await;
+    client.close().await;
+
+    if let Err(err) = res {
+        return err;
+    }
+
+    let effective_code_mode = code_mode
+        .or(entry.code_mode)
+        .unwrap_or(goat2_contracts::ProviderCodeMode::Auto);
+    CliOutcome::Applied(json!({
+        "instanceId": instance_id,
+        "enabled": next_enabled,
+        "codeMode": effective_code_mode,
     }))
 }
 

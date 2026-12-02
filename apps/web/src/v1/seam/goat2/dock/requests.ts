@@ -14,7 +14,7 @@
 // it names. A request whose item is not loaded yet (an older page) fails closed: it docks with its summary, can only be
 // dismissed, and no answer is built for it (unloaded); the dock loads older pages to find the item.
 import { RuntimeRequestId, type ProviderApprovalOption, type ProviderRequestKind } from "@goat/contracts";
-import { isKnownTurnItem, type RequestHandoff, type RequestSecret } from "@goat2/contracts-rs";
+import { isKnownTurnItem, type CodeCellApprovalMeta, type RequestHandoff, type RequestSecret } from "@goat2/contracts-rs";
 import type { ThreadPendingApproval, ThreadPendingUserInput, ThreadUserInputQuestion } from "@goat/client-runtime/state/thread-requests";
 import { webT } from "../../../../i18n/index.ts";
 import type { RequestOpened, TurnItem } from "../../../../host/wire.ts";
@@ -73,6 +73,8 @@ export interface Goat2DockRequests {
   readonly decisionOptionIds: ReadonlyMap<string, ReadonlyMap<string, string>>;
   /** Bot decisions that declare a requiredProfile (e.g. "person", "owner"). */
   readonly decisionRequiredProfiles: ReadonlyMap<string, string>;
+  /** Code Mode (`goat_run`) approval metadata: request id -> blocked call / script blob context. */
+  readonly codeCellApprovals: ReadonlyMap<string, CodeCellApprovalMeta>;
   /** GOAT 2 resend asks (answered resend / dropped). */
   readonly resendRequests: ReadonlySet<string>;
   /** Provider sign-in asks (confirmed with outcome accept or cancelled with outcome cancel; never sends answers). */
@@ -94,6 +96,17 @@ export const KNOWN_APPROVAL_DECISIONS: ReadonlySet<string> = new Set([
   "decline",
   "cancel",
 ]);
+/** Code Mode (`goat_run`) approvals allow single-call decisions only (D-2026-12-01-R §9.5 #3). */
+export const SINGLE_CALL_APPROVAL_DECISIONS: ReadonlySet<string> = new Set([
+  "accept",
+  "decline",
+  "cancel",
+]);
+const DEFAULT_SINGLE_CALL_APPROVAL_OPTIONS: ReadonlyArray<ProviderApprovalOption> = [
+  { decision: "cancel", label: "Cancel" },
+  { decision: "decline", label: "Decline" },
+  { decision: "accept", label: "Approve" },
+];
 export const RESEND_QUESTION_ID = "resend";
 export const SIGNIN_QUESTION_ID = "signin";
 export const SECRET_QUESTION_ID = "secret";
@@ -128,8 +141,9 @@ const SITE_TARGET_PATTERN = /^https?:\/\/|^[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d+)?(
 
 function knownOptions(
   options: ReadonlyArray<{ readonly decision: string; readonly label: string }>,
+  allowed: ReadonlySet<string> = KNOWN_APPROVAL_DECISIONS,
 ): ReadonlyArray<ProviderApprovalOption> {
-  const known = options.filter((o) => KNOWN_APPROVAL_DECISIONS.has(o.decision)) as unknown as ReadonlyArray<ProviderApprovalOption>;
+  const known = options.filter((o) => allowed.has(o.decision)) as unknown as ReadonlyArray<ProviderApprovalOption>;
   return known.length > 0 ? known : [{ decision: "cancel", label: webT("dock.approval.dismiss") }];
 }
 
@@ -251,6 +265,7 @@ export function dockRequests(
   const computerUseResumes: ComputerUseResumeDockItem[] = [];
   const decisionOptionIds = new Map<string, ReadonlyMap<string, string>>();
   const decisionRequiredProfiles = new Map<string, string>();
+  const codeCellApprovals = new Map<string, CodeCellApprovalMeta>();
   const resendRequests = new Set<string>();
   const signinRequests = new Set<string>();
   const secretRequests = new Map<string, Goat2DockSecretEntry>();
@@ -363,6 +378,15 @@ export function dockRequests(
       if (cuaMeta) {
         computerUseApprovals.set(r.requestId, cuaMeta);
       }
+      const codeCellMeta = r.codeCellApproval;
+      if (codeCellMeta) {
+        codeCellApprovals.set(r.requestId, codeCellMeta);
+      }
+      const options = a.options
+        ? knownOptions(a.options, codeCellMeta ? SINGLE_CALL_APPROVAL_DECISIONS : KNOWN_APPROVAL_DECISIONS)
+        : codeCellMeta
+          ? DEFAULT_SINGLE_CALL_APPROVAL_OPTIONS
+          : undefined;
       approvals.push({
         requestId,
         requestKind: a.requestKind as ProviderRequestKind,
@@ -371,7 +395,8 @@ export function dockRequests(
         ...(a.reason ? { reason: a.reason } : {}),
         // Only decisions this client knows are offered: a newer one is never sent. If the engine offered only newer
         // ones, the person can still dismiss (cancel), never approve something the engine did not offer.
-        ...(a.options ? { options: knownOptions(a.options) } : {}),
+        // Code Mode (`goat_run`) approvals strip session/always decisions so approval applies to 1 call only.
+        ...(options ? { options } : {}),
         responseCapability: "live",
         supportsFeedback: false,
       });
@@ -518,6 +543,7 @@ export function dockRequests(
     computerUseResumes,
     decisionOptionIds,
     decisionRequiredProfiles,
+    codeCellApprovals,
     resendRequests,
     signinRequests,
     secretRequests,

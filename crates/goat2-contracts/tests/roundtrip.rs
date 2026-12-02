@@ -201,6 +201,10 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
         "memory_dream_report" => roundtrip::<MemoryDreamReport>(value),
         "turn_memory_receipt" => roundtrip::<TurnMemoryReceipt>(value),
         "bot_note_search_result" => roundtrip::<BotNoteSearchResult>(value),
+        "code_run_request" => roundtrip::<CodeRunRequest>(value),
+        "code_run_limits_input" => roundtrip::<CodeRunLimitsInput>(value),
+        "provider_code_mode" => roundtrip::<ProviderCodeMode>(value),
+        "code_cell_approval_meta" => roundtrip::<CodeCellApprovalMeta>(value),
         _ => panic!("unknown root {root}"),
     }
 }
@@ -395,6 +399,10 @@ fn schema(root: &str) -> Value {
         "memory_dream_report" => s!(MemoryDreamReport),
         "turn_memory_receipt" => s!(TurnMemoryReceipt),
         "bot_note_search_result" => s!(BotNoteSearchResult),
+        "code_run_request" => s!(CodeRunRequest),
+        "code_run_limits_input" => s!(CodeRunLimitsInput),
+        "provider_code_mode" => s!(ProviderCodeMode),
+        "code_cell_approval_meta" => s!(CodeCellApprovalMeta),
         _ => panic!("unknown root {root}"),
     }
 }

@@ -581,7 +581,17 @@ pub(crate) struct Inner {
     /// or setup process outlives the host. An aborted preparation is settled at the next start.
     pub preparations: Mutex<HashMap<ThreadId, tokio::task::JoinHandle<()>>>,
     pub tokens: Mutex<HashMap<String, McpGrant>>,
-    pub screen: crate::screen::supervisor::Supervisor,
+    pub screen: Arc<crate::screen::supervisor::Supervisor>,
+    /// Host-authoritative cell replay journals for Universal Code Mode (`goat_run`).
+    pub cell_journals: Arc<crate::screen::journal::CellJournalStore>,
+    /// Ephemeral redacted code-cell script blobs (never persisted to `goat.jsonl`).
+    pub ephemeral_scripts: Arc<crate::screen::journal::EphemeralScriptStore>,
+    /// 2-layer capability probe & frozen `tools/list` decisions per `(thread_id, process_generation)`.
+    pub code_mode_probes: Arc<crate::mcp::code_mode::CodeModeProbeStore>,
+    /// Machine-level fail-closed OS sandbox probe state (`goat2-screen-cell`).
+    pub sandbox_probe: Arc<crate::screen::win_sandbox::SandboxProbeState>,
+    /// Per-turn shared `goat.task` counters enforcing `CODE_TASKS_PER_TURN_MAX` (8).
+    pub turn_code_task_counts: Mutex<HashMap<ThreadId, Arc<std::sync::atomic::AtomicU32>>>,
     /// The desktop tab relay (P3-S slice 2a): its credential goes only to host.json.
     pub screen_relay: Arc<crate::screen::relay::TabRelay>,
     pub approval_values: Arc<crate::secrets::approval_values::ApprovalValues>,
@@ -990,6 +1000,16 @@ impl Host {
                 .clone()
                 .unwrap_or_else(crate::assets::uploads::system_clock),
         ));
+        let cell_journals = match crate::screen::journal::CellJournalStore::open(
+            &opts.data_dir.join("code_cell_journals.sqlite"),
+        ) {
+            Ok(store) => Arc::new(store),
+            Err(err) => {
+                tracing::warn!(error = %err, "code_cell_journals.sqlite failed to open; falling back to in-memory journal");
+                Arc::new(crate::screen::journal::CellJournalStore::new())
+            }
+        };
+        let sandbox_probe = Arc::new(crate::screen::win_sandbox::SandboxProbeState::new());
         let held_queues = load_held_queues(&opts.data_dir);
         let pen_links: Arc<std::sync::Mutex<Option<Arc<crate::pen_links::PenLinks>>>> =
             Arc::default();
@@ -1047,30 +1067,37 @@ impl Host {
                 preparations: Mutex::new(HashMap::new()),
                 runtime: Mutex::new(HashMap::new()),
                 tokens: Mutex::new(HashMap::new()),
-                screen: crate::screen::supervisor::Supervisor::with_app_engine(
-                    {
-                        let mut path =
-                            crate::screen::child::helper_path().expect("host executable path");
-                        // Integration-test executables live in target/debug/deps; packaged hosts
-                        // and their helper are siblings.
-                        if path
-                            .parent()
-                            .and_then(|p| p.file_name())
-                            .is_some_and(|n| n == "deps")
+                screen: Arc::new(
+                    crate::screen::supervisor::Supervisor::with_app_engine(
                         {
-                            path = path
+                            let mut path =
+                                crate::screen::child::helper_path().expect("host executable path");
+                            // Integration-test executables live in target/debug/deps; packaged hosts
+                            // and their helper are siblings.
+                            if path
                                 .parent()
-                                .and_then(|p| p.parent())
-                                .unwrap()
-                                .join(path.file_name().unwrap());
-                        }
-                        path
-                    },
-                    app_engine,
-                )
-                .with_tab_port(Some(
-                    screen_relay.clone() as Arc<dyn crate::screen::relay::TabPort>
-                )),
+                                .and_then(|p| p.file_name())
+                                .is_some_and(|n| n == "deps")
+                            {
+                                path = path
+                                    .parent()
+                                    .and_then(|p| p.parent())
+                                    .unwrap()
+                                    .join(path.file_name().unwrap());
+                            }
+                            path
+                        },
+                        app_engine,
+                    )
+                    .with_tab_port(Some(
+                        screen_relay.clone() as Arc<dyn crate::screen::relay::TabPort>
+                    )),
+                ),
+                cell_journals,
+                ephemeral_scripts: Arc::new(crate::screen::journal::EphemeralScriptStore::new()),
+                code_mode_probes: Arc::new(crate::mcp::code_mode::CodeModeProbeStore::new()),
+                sandbox_probe,
+                turn_code_task_counts: Mutex::new(HashMap::new()),
                 screen_relay,
                 approval_values: Arc::new(
                     crate::secrets::approval_values::ApprovalValues::default(),
@@ -2341,6 +2368,19 @@ impl Host {
         for line in &appended.lines {
             if let LogEvent::RunFinished(done) = &line.event {
                 self.inner.html_renders.end_run(id, &done.run_id);
+                self.inner
+                    .turn_code_task_counts
+                    .lock()
+                    .expect("turn_code_task_counts")
+                    .remove(id);
+            }
+            if let LogEvent::RequestResolved(resolved) = &line.event {
+                self.inner
+                    .ephemeral_scripts
+                    .purge_request(resolved.request_id.as_str());
+                self.inner
+                    .cell_journals
+                    .unpin_for_request(resolved.request_id.as_str());
             }
         }
         crate::bot::attention::noted(self, id, &appended.lines);
@@ -2899,17 +2939,36 @@ impl Host {
         process_generation: u64,
         screen_capable: bool,
     ) -> String {
-        let driver_kind = self.inner.store.card(id).and_then(|card| {
-            let instance_id = card.engine.provider_instance_id.as_str();
-            self.inner
-                .providers
-                .instance(instance_id)
-                .map(|inst| inst.driver)
-                .or_else(|| {
-                    matches!(instance_id, "antigravity" | "acpRegistry" | "grok" | "fx")
-                        .then(|| instance_id.to_owned())
-                })
-        });
+        let (provider_instance_id, driver_kind, code_mode_setting) = self
+            .inner
+            .store
+            .card(id)
+            .map(|card| {
+                let instance_id = card.engine.provider_instance_id.as_str();
+                let inst = self.inner.providers.instance(instance_id);
+                let driver = inst.as_ref().map(|i| i.driver.clone()).or_else(|| {
+                    matches!(
+                        instance_id,
+                        "codex"
+                            | "claudeAgent"
+                            | "opencode"
+                            | "opencode2"
+                            | "pi"
+                            | "antigravity"
+                            | "acpRegistry"
+                            | "grok"
+                            | "cursor"
+                            | "fx"
+                    )
+                    .then(|| instance_id.to_owned())
+                });
+                let code_mode = inst
+                    .as_ref()
+                    .map(|i| crate::providers::settings::code_mode_of(&i.config))
+                    .unwrap_or(goat2_contracts::ProviderCodeMode::Auto);
+                (Some(instance_id.to_owned()), driver, code_mode)
+            })
+            .unwrap_or((None, None, goat2_contracts::ProviderCodeMode::Auto));
         let token = crate::util::new_token();
         let mut tokens = self.inner.tokens.lock().expect("tokens");
         tokens.retain(|_, g| &g.thread_id != id);
@@ -2921,6 +2980,8 @@ impl Host {
                 host_generation: self.inner.opts.host_generation,
                 screen_capable,
                 driver_kind,
+                provider_instance_id,
+                code_mode_setting,
             },
         );
         token
@@ -2932,6 +2993,50 @@ impl Host {
             .lock()
             .expect("tokens")
             .retain(|_, g| &g.thread_id != id);
+        self.inner.code_mode_probes.clear_thread(id);
+        self.inner.ephemeral_scripts.purge_thread(id.as_str());
+    }
+
+    /// Machine-level fail-closed OS sandbox probe state (`goat2-screen-cell`).
+    pub fn sandbox_probe(&self) -> &Arc<crate::screen::win_sandbox::SandboxProbeState> {
+        &self.inner.sandbox_probe
+    }
+
+    /// Build `CodeCellApprovalMeta` and bind the ephemeral redacted script + journal pin when an
+    /// approval request is opened from inside an active `goat_run` code cell (`ACTIVE_CODE_CELL_CALL`).
+    pub(crate) fn code_cell_approval_for_request(
+        &self,
+        thread: &ThreadId,
+        request_id: &RequestId,
+        active: &crate::api::ActiveCodeCellCall,
+    ) -> goat2_contracts::CodeCellApprovalMeta {
+        self.inner.cell_journals.pin_for_request(
+            thread.as_str(),
+            &active.lineage_id,
+            request_id.as_str(),
+            None,
+        );
+        let script_blob_id = self
+            .inner
+            .ephemeral_scripts
+            .blob_id_for_request(request_id.as_str())
+            .unwrap_or_else(|| {
+                self.inner.ephemeral_scripts.insert(
+                    thread.as_str(),
+                    request_id.as_str(),
+                    active.redacted_script.as_ref().clone(),
+                )
+            });
+        goat2_contracts::CodeCellApprovalMeta {
+            cell_id: active.cell_id.clone(),
+            lineage_id: active.lineage_id.clone(),
+            blocked_step: active.step_index,
+            blocked_path: active.path.clone(),
+            blocked_line: active.call_line,
+            blocked_args_summary: active.args_summary.clone(),
+            completed_steps: active.completed_steps.clone(),
+            script_blob_id: Some(script_blob_id),
+        }
     }
 
     /// Register a live value for exact-match removal from approval text. The issuer retains the

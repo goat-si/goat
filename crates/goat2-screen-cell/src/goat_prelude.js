@@ -1,0 +1,286 @@
+// Guest `goat.*` API for Universal Code Mode (D-2026-12-01-R).
+// Runs in the trusted prelude realm alongside prelude.js and installs a frozen
+// `globalThis.goat` object that is exposed into the guest realm before KEEP_DECLARATIONS.
+
+const __goatForbiddenPaths = new Set([
+  'surface.call',
+  'goat_call',
+  'code.run',
+  'goat_run',
+  'screen.run',
+  'goat_screen_run',
+]);
+
+const __goatTaskPaths = new Set([
+  'task.create',
+  'goat_task_create',
+  'thread.start',
+  'goat_thread_start',
+]);
+
+class GoatError extends __guestError {
+  constructor(code, message, effectStarted, extra) {
+    super(message);
+    Object.defineProperty(this, 'name', { value: 'GoatError', writable: true, configurable: true });
+    Object.defineProperty(this, 'code', { value: code, enumerable: true, writable: true, configurable: true });
+    const safety = extra && extra.safety;
+    const safe = safety === undefined || (safety !== null && typeof safety === 'object' && !Array.isArray(safety)
+      && (safety.possibleCommit === undefined || safety.possibleCommit === false));
+    const nothingSent = effectStarted === false && safe;
+    Object.defineProperty(this, 'nothingSent', { value: nothingSent, enumerable: true, writable: true, configurable: true });
+    if (typeof effectStarted === 'boolean') {
+      Object.defineProperty(this, 'effectStarted', { value: effectStarted, enumerable: true, writable: true, configurable: true });
+    }
+    const reason = extra && extra.reason !== undefined ? __guestValue(extra.reason) : undefined;
+    Object.defineProperty(this, 'reason', { value: reason, enumerable: true, writable: true, configurable: true });
+    const retryable = extra && typeof extra.retryable === 'boolean' ? extra.retryable : false;
+    Object.defineProperty(this, 'retryable', { value: retryable, enumerable: true, writable: true, configurable: true });
+    if (extra) {
+      for (const key of ['callId', 'nextStep', 'safety', 'refused', 'detail', 'evidence', 'receipts', 'limit']) {
+        if (extra[key] !== undefined) {
+          Object.defineProperty(this, key, { value: __guestValue(extra[key]), enumerable: true, writable: true, configurable: true });
+        }
+      }
+    }
+  }
+}
+Object.freeze(GoatError.prototype);
+Object.freeze(GoatError);
+
+const __goatInvalid = (message, reason = 'invalid_argument') =>
+  new GoatError('invalid_argument', message, false, { reason, retryable: false });
+
+const __goatError = (raw) => {
+  if (raw instanceof GoatError) return raw;
+  let host;
+  try { host = typeof raw === 'string' ? __jsonParse(raw) : undefined; } catch (_) { host = undefined; }
+  if (!host || typeof host.code !== 'string') {
+    return new GoatError('unknown_outcome', String(raw), undefined, { reason: 'unknown_outcome', retryable: false });
+  }
+  const effectStarted = typeof host.effectStarted === 'boolean' ? host.effectStarted : undefined;
+  const message = host.message ?? host.reason ?? host.nextStep ?? host.code;
+  const error = new GoatError(host.code, String(message), effectStarted, host);
+  __rememberReceipt(error, String(raw));
+  return error;
+};
+
+const __goatCaptureLine = () => {
+  const stack = new Error().stack;
+  if (typeof stack !== 'string') return undefined;
+  const lines = stack.split('\n');
+  const frames = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (/^\s*at\s/.test(lines[i])) frames.push(lines[i]);
+  }
+  // frames[0] is __goatCaptureLine, frames[1] is the public goat.<method> wrapper.
+  for (let i = 2; i < frames.length; i++) {
+    const frame = frames[i];
+    if (frame.includes('(native)')) continue;
+    const match = /:(\d+)(?::\d+)?\)\s*$/.exec(frame);
+    if (match) {
+      const rawLine = Number(match[1]);
+      // cell_scope.js plainCell and keptCell both prepend exactly 1 wrapper line before `\n${source}\n`.
+      const adjusted = rawLine - 1;
+      return adjusted >= 1 ? adjusted : undefined;
+    }
+  }
+  return undefined;
+};
+
+const __goatValidatePath = (path) => {
+  if (typeof path !== 'string' || path.length === 0 || path.length > 256 || path.trim() !== path) {
+    throw __goatInvalid('path must be a non-empty string up to 256 characters.');
+  }
+  const lower = path.toLowerCase();
+  if (lower === 'wait' || lower.endsWith('.wait') || lower.endsWith('_wait')) {
+    throw __goatInvalid(
+      "Wait calls ('" + path + "') are forbidden in code cells; return and let GOAT wake you.",
+      'wait_forbidden',
+    );
+  }
+  if (__goatForbiddenPaths.has(lower)) {
+    throw __goatInvalid(
+      "Recursive or meta call '" + path + "' is forbidden inside code cells.",
+      'recursive_call_forbidden',
+    );
+  }
+  return path;
+};
+
+const __goatCheckTaskWaitMode = (path, argsJson) => {
+  if (!__goatTaskPaths.has(path.toLowerCase())) return;
+  const parsed = __jsonParse(argsJson);
+  const obj = parsed && parsed[0];
+  if (
+    obj &&
+    Object.prototype.hasOwnProperty.call(obj, 'mode') &&
+    typeof obj.mode === 'string' &&
+    obj.mode.trim().toLowerCase() === 'wait'
+  ) {
+    throw __goatInvalid(
+      "Wait mode ('mode: \"wait\"') is forbidden for '" + path + "' in code cells; use async mode and let GOAT wake you.",
+      'wait_forbidden',
+    );
+  }
+};
+
+const __goatIsPlainObject = (value) => {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === null || proto === Object.prototype || proto === __guestObjectPrototype;
+};
+
+const __goatSerializeArgs = (args, label) => {
+  if (args === undefined) return '[{}]';
+  if (!__goatIsPlainObject(args)) {
+    throw __goatInvalid(label + ' must be a plain object.');
+  }
+  try {
+    return __safeStringify([args]);
+  } catch (error) {
+    throw __goatInvalid(label + ' must be plain JSON data: ' + (error && error.message ? error.message : String(error)));
+  }
+};
+
+const __goatSend = async (method, path, argsJson, parallel, callLine) => {
+  let out;
+  try {
+    out = await __goatHost(method, path, argsJson, parallel === true, callLine);
+  } catch (raw) {
+    throw __goatError(raw && typeof raw === 'object' && 'payload' in raw ? raw.payload : raw);
+  }
+  const reply = __jsonParse(out.payload);
+  return reply.v;
+};
+
+const __goatCallImpl = async (path, args, callLine) => {
+  const validPath = __goatValidatePath(path);
+  const argsJson = __goatSerializeArgs(args, 'goat.call arguments');
+  __goatCheckTaskWaitMode(validPath, argsJson);
+  return __goatSend('goat.call', validPath, argsJson, false, callLine);
+};
+
+const __goatDescribeImpl = async (queryOrArgs, callLine) => {
+  let argsJson;
+  if (queryOrArgs === undefined) {
+    argsJson = '[{}]';
+  } else if (typeof queryOrArgs === 'string') {
+    argsJson = __jsonStringify([{ query: queryOrArgs }]);
+  } else if (__goatIsPlainObject(queryOrArgs)) {
+    argsJson = __goatSerializeArgs(queryOrArgs, 'goat.describe arguments');
+  } else {
+    throw __goatInvalid('goat.describe expects a query string, plain object, or no arguments.');
+  }
+  return __goatSend('goat.describe', 'surface.describe', argsJson, false, callLine);
+};
+
+const __goatParallelImpl = async (calls, callLine) => {
+  if (!Array.isArray(calls)) {
+    throw __goatInvalid('goat.parallel expects an array of call specifications.');
+  }
+  const len = calls.length;
+  if (len === 0) return [];
+  if (len > 8) {
+    throw __goatInvalid('goat.parallel accepts at most 8 concurrent calls.');
+  }
+  // Validate and serialize ALL entries up-front before dispatching any frame.
+  const prepared = [];
+  for (let i = 0; i < len; i++) {
+    const desc = Object.getOwnPropertyDescriptor(calls, i);
+    if (!desc || !('value' in desc)) {
+      throw __goatInvalid('goat.parallel entries must be plain values.');
+    }
+    const spec = desc.value;
+    let entryPath;
+    let entryArgs;
+    if (Array.isArray(spec)) {
+      if (spec.length < 1 || spec.length > 2) {
+        throw __goatInvalid('goat.parallel tuple entry must be [path] or [path, args].');
+      }
+      const d0 = Object.getOwnPropertyDescriptor(spec, 0);
+      if (!d0 || !('value' in d0)) {
+        throw __goatInvalid('goat.parallel tuple entry must contain a plain path value.');
+      }
+      entryPath = __goatValidatePath(d0.value);
+      if (spec.length === 2) {
+        const d1 = Object.getOwnPropertyDescriptor(spec, 1);
+        if (!d1 || !('value' in d1)) {
+          throw __goatInvalid('goat.parallel tuple entry must contain a plain args value.');
+        }
+        entryArgs = d1.value;
+      }
+    } else if (__goatIsPlainObject(spec)) {
+      const keys = Reflect.ownKeys(spec);
+      let hasPath = false;
+      for (let k = 0; k < keys.length; k++) {
+        const key = keys[k];
+        if (typeof key !== 'string' || (key !== 'path' && key !== 'args')) {
+          throw __goatInvalid('goat.parallel entry object only accepts path and args.');
+        }
+        const field = Object.getOwnPropertyDescriptor(spec, key);
+        if (!field || !('value' in field) || !field.enumerable) {
+          throw __goatInvalid('goat.parallel entry object must have plain enumerable properties.');
+        }
+        if (key === 'path') {
+          hasPath = true;
+          entryPath = __goatValidatePath(field.value);
+        } else if (key === 'args') {
+          entryArgs = field.value;
+        }
+      }
+      if (!hasPath) {
+        throw __goatInvalid('goat.parallel entry object requires a path property.');
+      }
+    } else {
+      throw __goatInvalid('Each goat.parallel entry must be {path, args} or [path, args].');
+    }
+    const entryJson = __goatSerializeArgs(entryArgs, 'goat.parallel entry arguments');
+    __goatCheckTaskWaitMode(entryPath, entryJson);
+    prepared.push([entryPath, entryJson]);
+  }
+  const promises = [];
+  for (let i = 0; i < prepared.length; i++) {
+    promises.push(__goatSend('goat.call', prepared[i][0], prepared[i][1], true, callLine));
+  }
+  return Promise.all(promises);
+};
+
+const __goatTaskImpl = async (args, callLine) => {
+  if (!__goatIsPlainObject(args)) {
+    throw __goatInvalid('goat.task expects a plain object.');
+  }
+  let serialized;
+  try {
+    serialized = __safeStringify(args);
+  } catch (error) {
+    throw __goatInvalid('goat.task arguments must be plain JSON data: ' + (error && error.message ? error.message : String(error)));
+  }
+  const copy = __jsonParse(serialized);
+  if (Object.prototype.hasOwnProperty.call(copy, 'mode') && copy.mode !== undefined && copy.mode !== 'async') {
+    throw __goatInvalid("goat.task is fire-and-forget only; mode must be 'async'", 'wait_forbidden');
+  }
+  copy.mode = 'async';
+  const argsJson = __jsonStringify([copy]);
+  return __goatSend('goat.task', 'task.create', argsJson, false, callLine);
+};
+
+const __goatApi = Object.freeze({
+  call: Object.freeze(function call(path, args) {
+    const callLine = __goatCaptureLine();
+    return __publicResult(__goatCallImpl(path, args, callLine));
+  }),
+  describe: Object.freeze(function describe(queryOrArgs) {
+    const callLine = __goatCaptureLine();
+    return __publicResult(__goatDescribeImpl(queryOrArgs, callLine));
+  }),
+  parallel: Object.freeze(function parallel(calls) {
+    const callLine = __goatCaptureLine();
+    return __publicResult(__goatParallelImpl(calls, callLine));
+  }),
+  task: Object.freeze(function task(args) {
+    const callLine = __goatCaptureLine();
+    return __publicResult(__goatTaskImpl(args, callLine));
+  }),
+});
+
+globalThis.goat = __goatApi;

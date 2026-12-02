@@ -794,6 +794,8 @@ export declare function useV1RequestDock(input: {
   readonly onOpenComputerUseSettings?: () => void;
   /** Optional locale override ("en" | "ko") for Computer Use dock copy. */
   readonly locale?: "en" | "ko";
+  /** Optional Code Mode (`goat_run`) approval context panel rendered beneath the active approval row. */
+  readonly renderCodeCellApproval?: (meta: import("@goat2/contracts-rs").CodeCellApprovalMeta) => import("react").ReactNode;
 }): {
   readonly active: "approval" | "question" | null;
   readonly drawer: import("react").ReactNode;

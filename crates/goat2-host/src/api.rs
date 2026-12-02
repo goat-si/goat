@@ -19,7 +19,10 @@ pub use commands::{
     AgentSurfaceErrorCode, BotProfile, Command, CommandError, CommandReply, CommandValue, Reason,
     command_error, is_command,
 };
-pub use envelope::{ErrorCode, Handoff, NextCall, SurfaceError, SurfaceResult};
+pub use envelope::{
+    CellAbortBlockedCall, CellAbortSummary, ErrorCode, Handoff, NextCall, SurfaceError,
+    SurfaceResult,
+};
 
 use crate::store::ThreadStore;
 
@@ -646,8 +649,30 @@ pub struct McpGrant {
     /// Bound when this process starts; only drivers with trustworthy approval identity may run cells.
     pub screen_capable: bool,
     /// Provider driver slug when known (e.g. `"antigravity"`, `"acpRegistry"`, `"codex"`),
-    /// used to apply tighter outbound MCP payload caps for ACP/Antigravity callers.
+    /// used to apply tighter outbound MCP payload caps for ACP/Antigravity callers and Code Mode
+    /// capability probing.
     pub driver_kind: Option<String>,
+    /// Provider instance identifier bound to this thread when the token was issued.
+    pub provider_instance_id: Option<String>,
+    /// Per-provider Code Mode setting (`auto` or `off`, default `auto`).
+    pub code_mode_setting: goat2_contracts::ProviderCodeMode,
+}
+
+/// Ephemeral per-call context of an in-flight call (read or write) inside a `goat_run` code cell
+/// propagated strictly via `tokio::task_local!` (`ACTIVE_CODE_CELL_CALL`) so approval gates
+/// (`control::gate`, `grants`) can embed `CodeCellApprovalMeta` directly into `RequestOpened` and
+/// restrict approval scope to 1-call-only `(lineage_id, step_index, fingerprint)`.
+#[derive(Clone)]
+pub struct ActiveCodeCellCall {
+    pub cell_id: String,
+    pub lineage_id: String,
+    pub step_index: u32,
+    pub path: String,
+    pub fingerprint: String,
+    pub call_line: Option<u32>,
+    pub args_summary: Option<String>,
+    pub completed_steps: Vec<goat2_contracts::CodeCellCompletedStep>,
+    pub redacted_script: Arc<String>,
 }
 
 /// The caller of an MCP tool: the run active in the token's thread at call time.
@@ -1405,6 +1430,18 @@ pub struct ProviderSetEnabledArgs {
     pub client_request_id: String,
 }
 
+/// `provider.update` (`goat_provider_update`) arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProviderUpdateArgs {
+    pub instance_id: String,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub code_mode: Option<goat2_contracts::ProviderCodeMode>,
+    pub client_request_id: String,
+}
+
 /// `provider.set_default` (`goat_provider_set_default`) arguments.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1940,6 +1977,82 @@ pub trait McpHost: Send + Sync + 'static {
             "provider.set_enabled is not supported here",
             false,
         )
+    }
+    /// `provider.update`: update a provider instance's enabled state and/or Code Mode setting.
+    async fn provider_update(&self, caller: &Caller, args: ProviderUpdateArgs) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "provider.update is not supported here",
+            false,
+        )
+    }
+    /// Resolve whether `goat_run` (`code.run`) is exposed for `grant` (2-layer probe + freeze).
+    async fn resolve_code_mode_exposed(&self, _grant: &McpGrant) -> bool {
+        false
+    }
+    /// Non-`None` when the OS sandbox probe currently gates `goat_run` off (fail-closed).
+    fn sandbox_gate_reason(&self) -> Option<String> {
+        None
+    }
+    /// Live check whether the provider instance currently has `codeMode == Off`.
+    /// Used on `code.run` execution so switching a provider to `Off` takes effect immediately in
+    /// running sessions without mutating the frozen `tools/list` surface.
+    fn is_code_mode_disabled_live(&self, _grant: &McpGrant) -> bool {
+        false
+    }
+    /// Latest probed provider CLI/engine version for metadata-only Code Mode telemetry.
+    fn provider_version(&self, _grant: &McpGrant) -> Option<String> {
+        None
+    }
+    /// Record Layer 2 MCP `initialize` client capability hint (never used for permissions).
+    fn record_mcp_initialize(
+        &self,
+        _grant: &McpGrant,
+        _client_name: Option<&str>,
+        _has_native_code_mode: bool,
+    ) {
+    }
+    /// Shared QuickJS cell supervisor for `code.run` (`goat_run`).
+    fn screen_supervisor(&self) -> Option<Arc<crate::screen::supervisor::Supervisor>> {
+        None
+    }
+    /// Host-authoritative cell replay journal store.
+    fn cell_journals(&self) -> Option<Arc<crate::screen::journal::CellJournalStore>> {
+        None
+    }
+    /// Ephemeral redacted script store referenced by `scriptBlobId`.
+    fn ephemeral_scripts(&self) -> Option<Arc<crate::screen::journal::EphemeralScriptStore>> {
+        None
+    }
+    /// Per-turn shared task counter enforcing `CODE_TASKS_PER_TURN_MAX` (8).
+    fn turn_code_task_count(&self, _caller: &Caller) -> Arc<std::sync::atomic::AtomicU32> {
+        Arc::new(std::sync::atomic::AtomicU32::new(0))
+    }
+    /// Redact live and pattern-matched secrets from free-form text.
+    fn redact_text(&self, text: &str) -> String {
+        crate::secrets::redact::redact_text(text)
+    }
+    /// Persist a strictly source-free `TurnItemBody::ScreenCell` row for a finished code cell.
+    async fn record_code_cell_item(
+        &self,
+        _caller: &Caller,
+        _cell_id: &str,
+        _status: goat2_contracts::ScreenRunStatus,
+        _action: goat2_contracts::ScreenCellActionKind,
+        _started_at: String,
+        _duration_ms: u64,
+    ) {
+    }
+    /// Fallback hook to attach `CodeCellApprovalMeta` to an opened approval request if not
+    /// already embedded at `RequestOpened` time.
+    async fn attach_code_cell_approval(
+        &self,
+        _caller: &Caller,
+        _request_id: &str,
+        _meta: goat2_contracts::CodeCellApprovalMeta,
+    ) {
     }
     /// `provider.set_default`: set the default provider/model via `SetProviderInstance` + `UpdateSettings`.
     async fn provider_set_default(

@@ -9,6 +9,7 @@ import { useAction, useProviderCall, useProviderEntries } from "./context.tsx";
 import { CLOUD, CLOUD_LATER, DRIVERS } from "./catalogMeta.ts";
 import { SEPARATE_ACCOUNT_DRIVERS, routedVia, headerLine, maskEmail, nextInstanceId, providerState, readyNote, title, titleParts, iconOf } from "./view.ts";
 import { Button, Chevron, DotMark, ErrorLine, FAINT, INK, LinkButton, Logo, MUTED, Plus, Row, Section, Toggle, text } from "./ui.tsx";
+import { CodeModeSection } from "./CodeModeSection.tsx";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 
 const INSTALLING = new Set(["downloading", "extracting", "verifying"]);
@@ -116,6 +117,7 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
       <AccountSection e={e} onAddAccount={e.driver === "acpRegistry" ? null : addAccount} />
       <UsageSection e={e} now={now} />
       <ModelsSection key={e.instanceId} e={e} />
+      <CodeModeSection e={e} />
       <Section title="Runs on">
         <Row label="This Mac">
           <span style={{ alignItems: "center", display: "flex", gap: 6 }}>

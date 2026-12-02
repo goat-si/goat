@@ -361,6 +361,28 @@ impl HttpGuard {
         self.challenges.clone()
     }
 
+    /// Returns the validated `Origin` header value iff `headers` carries a single valid `Origin`
+    /// permitted by this guard's exact allowlist (desktop renderer schemes, configured dev
+    /// origins, or loopback hosts on the bound port). Returns `None` for missing, duplicate,
+    /// malformed, or untrusted origins so CORS responses never echo arbitrary origins.
+    pub(crate) fn allowed_origin_header(&self, headers: &HeaderMap) -> Option<HeaderValue> {
+        let mut origins = headers.get_all(ORIGIN).iter();
+        let raw_value = origins.next()?;
+        if origins.next().is_some() {
+            return None;
+        }
+        let raw_str = raw_value.to_str().ok()?;
+        let canonical = parse_canonical_origin(raw_str).ok()?;
+        let allowed = self.config.allowed_origins.contains(&canonical)
+            || self.config.bound_port.is_some_and(|port| {
+                self.config
+                    .allowed_hosts
+                    .iter()
+                    .any(|h| format_origin("http", h, Some(port)) == canonical)
+            });
+        allowed.then(|| raw_value.clone())
+    }
+
     /// Evaluate Layers 1, 2, and 3 against an incoming HTTP/WS request head.
     pub fn check_request(
         &self,

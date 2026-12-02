@@ -187,6 +187,7 @@ fn acp_mcp_fallback_input(value: &str) -> Option<Value> {
 fn normalize_acp_mcp_fallback(tool: &str, arguments: Value) -> McpCall {
     let (normalized_tool, normalized_args) = match tool {
         "screen.run" | "goat_screen_run" => ("goat_screen_run", arguments),
+        "code.run" | "goat_run" | "goat_code_run" => ("goat_run", arguments),
         "surface.describe" | "goat_describe" | "goat_surface_describe" => {
             ("goat_describe", arguments)
         }

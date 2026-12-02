@@ -837,6 +837,7 @@ mod tests {
             expires_at: None,
             secret: None,
             handoff: None,
+            code_cell_approval: None,
         }
     }
 

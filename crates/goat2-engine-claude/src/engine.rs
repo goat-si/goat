@@ -3159,10 +3159,11 @@ impl Inner {
                         .or_else(|| decision_reason.clone())
                         .unwrap_or_else(|| items::summarize_tool_request(&tool_name, &input))
                 };
-                // Never offer session-wide "Accept for session" on `mcp__goat__goat_call`: one
-                // session rule for the dispatcher would permanently bypass `can_use_tool` for all
-                // destructive/write GOAT MCP paths in the session.
+                // Never offer session-wide "Accept for session" on `mcp__goat__goat_call` or
+                // `mcp__goat__goat_run`: one session rule for a GOAT dispatcher would permanently
+                // bypass `can_use_tool` for all destructive/write GOAT MCP paths in the session.
                 let suppress_always_allow = tool_name == items::GOAT_CALL_TOOL
+                    || tool_name == items::GOAT_RUN_TOOL
                     || request
                         .get("suppress_always_allow_rule")
                         .and_then(Value::as_bool)
@@ -3491,10 +3492,11 @@ fn permission_result(
             "decisionClassification": "user_temporary",
         }),
         // Claude offers no "always" grant; v1 never lists it, so it is read as this session.
-        // For `mcp__goat__goat_call`, never emit session-wide `updatedPermissions` so approving
-        // one write target cannot bypass `can_use_tool` for later destructive targets.
+        // For `mcp__goat__goat_call` and `mcp__goat__goat_run`, never emit session-wide
+        // `updatedPermissions` so approving one write target cannot bypass `can_use_tool` for
+        // later destructive targets.
         RequestOutcome::AcceptForSession | RequestOutcome::AcceptAlways
-            if tool_name == items::GOAT_CALL_TOOL =>
+            if tool_name == items::GOAT_CALL_TOOL || tool_name == items::GOAT_RUN_TOOL =>
         {
             json!({
                 "behavior": "allow",

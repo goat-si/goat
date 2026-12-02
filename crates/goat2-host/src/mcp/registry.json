@@ -1949,5 +1949,25 @@
       "idempotentHint": false,
       "openWorldHint": true
     }
+  },
+  {
+    "path": "code.run",
+    "listing": "code_mode",
+    "name": "goat_run",
+    "summary": "Run a sandboxed JavaScript cell chaining GOAT tools",
+    "description": "Run a sandboxed JS cell chaining GOAT tools: goat.call(path,args), goat.describe(q), goat.parallel([...]) (read-only), goat.task(args) (async). Example: const t=await goat.call('thread.list',{limit:5}); const r=await goat.call('thread.read',{threadId:t.threads[0].id}); return await goat.call('memory.search',{query:r.title});",
+    "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Routes every inner goat.call through the calling thread's normal MCP capability, approval, and idempotency checks; adds no permission.",
+    "requires": "thread",
+    "examples": [
+      {
+        "title": "Chain calls",
+        "args": {"code": "return 1"}
+      }
+    ],
+    "guide": "Execute a bounded async JavaScript function body against GOAT tools via goat.call(path, args), goat.describe(queryOrArgs), goat.parallel([{path, args}, ...]) (read-only tools only, up to 8 concurrent), and goat.task(args) (async task.create, up to 4/cell and 8/turn). Blocking *.wait calls and mode:'wait' are forbidden inside cells. If a call returns needs_human, the cell aborts immediately and returns handoff + cellAbort with lineageId; after the person approves, resume with the same lineageId so completed steps replay deterministically without re-executing.",
+    "idempotencyReason": "Multi-step cell with host-authoritative lineageId journal and deterministic step replay on resume.",
+    "annotations": {"idempotentHint": false, "openWorldHint": true}
   }
 ]

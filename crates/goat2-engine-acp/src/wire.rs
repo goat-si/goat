@@ -58,7 +58,46 @@ pub struct InitializeInfo {
     pub auth_methods: Vec<AuthMethodInfo>,
     /// `agentCapabilities._meta` (Antigravity advertises `antigravity.systemPrompt.append` here).
     pub capabilities_meta: Option<Value>,
+    /// Layer-1 runtime capability probe: native Code Mode flag extracted from
+    /// `agentCapabilities._meta` or `agentCapabilities` (`D-2026-12-01-R` §9.5 #4).
+    pub native_code_mode: Option<bool>,
     pub raw: Value,
+}
+
+/// Extracts whether an ACP agent advertises native Code Mode from its `initialize` response
+/// (`D-2026-12-01-R` §9.5 #4 Layer-1 capability probe).
+///
+/// Checks, in priority order:
+/// 1. `agentCapabilities._meta.{codeMode, code_mode, nativeCodeMode, native_code_mode}` (boolean)
+/// 2. `agentCapabilities._meta.capabilities.{codeMode, code_mode}` (boolean)
+/// 3. `agentCapabilities.{codeMode, code_mode}` (boolean)
+pub fn extract_acp_native_code_mode(init_result: &Value) -> Option<bool> {
+    let caps = init_result.get("agentCapabilities")?;
+    if let Some(meta) = caps.get("_meta") {
+        for key in [
+            "codeMode",
+            "code_mode",
+            "nativeCodeMode",
+            "native_code_mode",
+        ] {
+            if let Some(flag) = meta.get(key).and_then(Value::as_bool) {
+                return Some(flag);
+            }
+        }
+        if let Some(nested) = meta.get("capabilities") {
+            for key in ["codeMode", "code_mode"] {
+                if let Some(flag) = nested.get(key).and_then(Value::as_bool) {
+                    return Some(flag);
+                }
+            }
+        }
+    }
+    for key in ["codeMode", "code_mode"] {
+        if let Some(flag) = caps.get(key).and_then(Value::as_bool) {
+            return Some(flag);
+        }
+    }
+    None
 }
 
 impl InitializeInfo {
@@ -117,6 +156,7 @@ impl InitializeInfo {
             auth_logout: present(caps.get("auth").and_then(|a| a.get("logout"))),
             auth_methods,
             capabilities_meta: caps.get("_meta").filter(|v| !v.is_null()).cloned(),
+            native_code_mode: extract_acp_native_code_mode(value),
             raw: value.clone(),
         }
     }
@@ -359,5 +399,87 @@ mod tests {
         .unwrap();
         assert_eq!(modes.current_mode_id, "ask");
         assert!(modes.has("code"));
+    }
+
+    #[test]
+    fn extracts_acp_native_code_mode_from_meta_nested_and_top_level_caps() {
+        // Absent -> None (InitializeInfo stores None; engine emits false immediately).
+        let absent = InitializeInfo::from_value(&json!({
+            "protocolVersion": 1,
+            "agentCapabilities": {}
+        }));
+        assert_eq!(absent.native_code_mode, None);
+        assert_eq!(extract_acp_native_code_mode(&json!({})), None);
+
+        // Direct _meta boolean flags (all four names, true and false).
+        for (key, flag) in [
+            ("codeMode", true),
+            ("code_mode", false),
+            ("nativeCodeMode", true),
+            ("native_code_mode", false),
+        ] {
+            let payload = json!({
+                "agentCapabilities": {
+                    "_meta": { key: flag }
+                }
+            });
+            assert_eq!(extract_acp_native_code_mode(&payload), Some(flag), "{key}");
+            assert_eq!(
+                InitializeInfo::from_value(&payload).native_code_mode,
+                Some(flag)
+            );
+        }
+
+        // Nested _meta.capabilities.{codeMode, code_mode}.
+        assert_eq!(
+            extract_acp_native_code_mode(&json!({
+                "agentCapabilities": {
+                    "_meta": { "capabilities": { "codeMode": true } }
+                }
+            })),
+            Some(true)
+        );
+        assert_eq!(
+            extract_acp_native_code_mode(&json!({
+                "agentCapabilities": {
+                    "_meta": { "capabilities": { "code_mode": false } }
+                }
+            })),
+            Some(false)
+        );
+
+        // Direct agentCapabilities.{codeMode, code_mode}.
+        assert_eq!(
+            extract_acp_native_code_mode(&json!({
+                "agentCapabilities": { "codeMode": true }
+            })),
+            Some(true)
+        );
+        assert_eq!(
+            extract_acp_native_code_mode(&json!({
+                "agentCapabilities": { "code_mode": false }
+            })),
+            Some(false)
+        );
+
+        // Priority: _meta wins over top-level agentCapabilities; non-booleans ignored.
+        assert_eq!(
+            extract_acp_native_code_mode(&json!({
+                "agentCapabilities": {
+                    "_meta": { "codeMode": false },
+                    "codeMode": true
+                }
+            })),
+            Some(false)
+        );
+        assert_eq!(
+            extract_acp_native_code_mode(&json!({
+                "agentCapabilities": {
+                    "_meta": { "codeMode": "true" },
+                    "code_mode": 1
+                }
+            })),
+            None
+        );
     }
 }

@@ -218,6 +218,8 @@ pub const GOAT_MCP_TOOL_PREFIX: &str = "mcp__goat__";
 
 /// The goat_call tool of the GOAT MCP server the driver registers as `goat`.
 pub const GOAT_CALL_TOOL: &str = "mcp__goat__goat_call";
+/// The goat_run tool (Universal Code Mode) of the GOAT MCP server the driver registers as `goat`.
+pub const GOAT_RUN_TOOL: &str = "mcp__goat__goat_run";
 
 /// Complete sorted set of read-only GOAT MCP targets (every `effect: "read"` entry from GOAT 2's
 /// `registry.json` and `catalog/*.json` — its `path`, `name`, `goat_<path>`, and `aliases` — plus

@@ -314,6 +314,8 @@ fn validate(entries: &[Value]) -> Result<(), String> {
             "attachment.discard" if mode.is_none() => {}
             // A screen cell may contain input: it is never replayed from a key (P3-S, v1 parity).
             "screen.run" if mode.is_none() => {}
+            // Universal Code Mode cells replay inner steps via lineageId journal (D-2026-12-01-R).
+            "code.run" if mode.is_none() => {}
             _ if matches!(mode, Some("key" | "domain")) && e["keyRequired"] == true => (),
             _ => {
                 return Err(format!(

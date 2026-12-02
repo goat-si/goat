@@ -1567,9 +1567,17 @@ async fn handle_computer_use_request(host: &Host, caller: &Caller, args: Value) 
     .await;
 
     match ask_result {
-        SurfaceResult::NeedsHuman { mut handoff, next } => {
+        SurfaceResult::NeedsHuman {
+            mut handoff,
+            next,
+            cell_abort,
+        } => {
             handoff.target_path = "computer_use.request".to_owned();
-            SurfaceResult::NeedsHuman { handoff, next }
+            SurfaceResult::NeedsHuman {
+                handoff,
+                next,
+                cell_abort,
+            }
         }
         other => other,
     }
@@ -1674,9 +1682,17 @@ async fn handle_computer_use_update(host: &Host, caller: &Caller, args: Value) -
         )
         .await;
         return match ask_result {
-            SurfaceResult::NeedsHuman { mut handoff, next } => {
+            SurfaceResult::NeedsHuman {
+                mut handoff,
+                next,
+                cell_abort,
+            } => {
                 handoff.target_path = "computer_use.update".to_owned();
-                SurfaceResult::NeedsHuman { handoff, next }
+                SurfaceResult::NeedsHuman {
+                    handoff,
+                    next,
+                    cell_abort,
+                }
             }
             other => other,
         };
