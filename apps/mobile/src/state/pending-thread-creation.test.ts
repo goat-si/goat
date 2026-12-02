@@ -8,12 +8,20 @@ import {
   ThreadId,
 } from "@goat/contracts";
 import { isThreadWorking } from "@goat/client-runtime/state/thread-inbox";
+import { selectPendingAcknowledgedMessages } from "../features/threads/pending-thread-feed";
+import { buildThreadFeed } from "../lib/threadActivity";
+import {
+  applyThreadEvent,
+  emptyThreadState,
+  projectGoat2Thread,
+} from "../../../../packages/v1/client-runtime/src/goat2/threadProjection";
 import { describe, expect, it } from "vite-plus/test";
 
 import { appAtomRegistry } from "./atom-registry";
 import {
   clearPendingThreadCreationOutcome,
   pendingThreadCreationOutcomesAtom,
+  pendingThreadCreationMessage,
   pendingThreadCreationShell,
   recordPendingThreadCreationOutcome,
   resolvePendingThreadCreation,
@@ -22,6 +30,7 @@ import {
   type PendingThreadCreation,
 } from "./pending-thread-creation";
 import type { QueuedThreadMessage } from "./thread-outbox-model";
+import { isThreadMessageEchoed } from "./thread-message-confirmation";
 
 const creation: QueuedThreadMessage = {
   environmentId: EnvironmentId.make("environment-1"),
@@ -54,6 +63,64 @@ describe("resolvePendingThreadCreation", () => {
   const threadKey = `${creation.environmentId}:${creation.threadId}`;
   const pending: PendingThreadCreation = { message: creation, outcome: null };
   const prompt = { id: creation.messageId };
+
+  it("reconciles a host-assigned launch input id using the exact accepted command id", () => {
+    const hostThreadId = ThreadId.make("host-launch-thread");
+    const message = { ...creation, threadId: hostThreadId };
+    let state = applyThreadEvent(emptyThreadState(hostThreadId), {
+      type: "thread_event", subId: "subscription", threadId: hostThreadId,
+      line: {
+        v: 1, seq: 1, at: "2026-12-03T00:00:00Z", type: "input.accepted",
+        inputId: "in-host-1", clientRequestId: message.commandId,
+        from: { kind: "user" }, mode: "steer", text: message.text,
+      },
+    });
+    const early = projectGoat2Thread(state, { environmentId: message.environmentId });
+    expect(early.messages.map((entry) => entry.id)).toEqual(["in-host-1"]);
+    const delivered: PendingThreadCreation = {
+      message,
+      outcome: { kind: "delivered", message, resolvedThreadId: hostThreadId },
+    };
+    // The bubble is replaced as soon as the echo arrives, even before a run starts.
+    expect(isThreadMessageEchoed(message, early.messages)).toBe(true);
+    const feed = buildThreadFeed(early.visibleTurnItems, {
+      anchoredMessages: isThreadMessageEchoed(message, early.messages)
+        ? []
+        : [pendingThreadCreationMessage(message)],
+    });
+    expect(feed.filter((entry) => entry.type === "message").map((entry) => entry.id)).toEqual([
+      "in-host-1",
+    ]);
+    expect(resolvePendingThreadCreation({
+      threadKey: `${message.environmentId}:${hostThreadId}`,
+      pending: delivered,
+      previous: null,
+      detail: early,
+    })).toBe(delivered);
+    expect(isThreadMessageEchoed({ ...message, commandId: CommandId.make("another-command") }, early.messages)).toBe(false);
+    expect(isThreadMessageEchoed({ ...message, threadId: ThreadId.make("another-thread") }, [{ id: "in-host-1" }])).toBe(false);
+    state = applyThreadEvent(state, {
+      type: "thread_event", subId: "subscription", threadId: hostThreadId,
+      line: { v: 1, seq: 2, at: "2026-12-03T00:00:01Z", type: "run.started", runId: "run-1", inputIds: ["in-host-1"], generation: 1, engineRef: null },
+    });
+    state = applyThreadEvent(state, {
+      type: "thread_event", subId: "subscription", threadId: hostThreadId,
+      line: { v: 1, seq: 3, at: "2026-12-03T00:00:02Z", type: "run.finished", runId: "run-1", outcome: "completed" },
+    });
+    const detail = projectGoat2Thread(state, { environmentId: message.environmentId });
+    expect(resolvePendingThreadCreation({
+      threadKey: `${message.environmentId}:${hostThreadId}`,
+      pending: delivered,
+      previous: null,
+      detail,
+    })).toBeNull();
+    expect(selectPendingAcknowledgedMessages([{ ...message, sequence: 100 }], {
+      threadKey: `${message.environmentId}:${hostThreadId}`,
+      queuedMessages: [],
+      sequence: 1,
+      projectedMessages: detail.messages,
+    })).toEqual([]);
+  });
 
   it("keeps setup visible through the prompt echo and shell cleanup until detail has a turn", () => {
     let previous = resolvePendingThreadCreation({
@@ -260,16 +327,54 @@ describe("selectThreadCreationDetail", () => {
 });
 
 describe("withLaunchingThreads", () => {
-  it("reads as working from Send until the thread's first run arrives", () => {
+  it("replaces both local and resolved launches with the host card when it arrives", () => {
+    const hostThreadId = ThreadId.make("host-thread-42");
+    const hostMessage = { ...creation, threadId: hostThreadId };
+    const outcomes = {
+      [`${creation.environmentId}:${creation.threadId}`]: {
+        kind: "delivered" as const, message: creation, resolvedThreadId: hostThreadId,
+      },
+      [`${creation.environmentId}:${hostThreadId}`]: {
+        kind: "delivered" as const, message: hostMessage, resolvedThreadId: hostThreadId,
+      },
+    };
+    const hostCard = {
+      ...pendingThreadCreationShell(hostMessage)!,
+      title: "Host title",
+    };
+    const launches = [creation, ...Object.values(outcomes).map((outcome) => outcome.message)];
+    const before = withLaunchingThreads({ threads: [], launches, outcomes });
+    expect(before.some((thread) => thread.id === creation.threadId)).toBe(true);
+
+    const after = withLaunchingThreads({ threads: [hostCard], launches, outcomes });
+    expect(after).toEqual([hostCard]);
+    expect(after[0]).toBe(hostCard);
+    expect(isThreadWorking(after[0]!)).toBe(false);
+
+    const otherEnvironment = { ...hostCard, environmentId: EnvironmentId.make("other") };
+    const unrelated = withLaunchingThreads({ threads: [otherEnvironment], launches, outcomes });
+    expect(unrelated.some((thread) => thread.id === creation.threadId)).toBe(true);
+  });
+
+  it("uses an acknowledged same-id host card's own status", () => {
+    const hostCard = { ...pendingThreadCreationShell(creation)!, title: "Host title" };
+    const outcomes = {
+      [`${creation.environmentId}:${creation.threadId}`]: {
+        kind: "delivered" as const, message: creation, resolvedThreadId: creation.threadId,
+      },
+    };
+    expect(withLaunchingThreads({ threads: [hostCard], launches: [creation], outcomes })[0]).toBe(hostCard);
+  });
+
+  it("shows a local launch until the host shell arrives", () => {
     const launch = (threads: Parameters<typeof withLaunchingThreads>[0]["threads"]) =>
       withLaunchingThreads({ threads, launches: [creation] });
-    // Before the shell arrives, and after the server commits the thread without its run.
+    // Before the shell arrives, the local row is working; afterwards use the host card.
     const created = { ...pendingThreadCreationShell(creation)!, title: "Server title" };
-    for (const threads of [launch([]), launch([created])]) {
-      expect(threads).toHaveLength(1);
-      expect(isThreadWorking(threads[0]!)).toBe(true);
-    }
-    expect(launch([created])[0]!.title).toBe("Server title");
+    expect(launch([])).toHaveLength(1);
+    expect(isThreadWorking(launch([])[0]!)).toBe(true);
+    expect(launch([created])).toEqual([created]);
+    expect(launch([created])[0]).toBe(created);
 
     const started = {
       ...created,

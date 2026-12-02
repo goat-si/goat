@@ -47,3 +47,16 @@ test("dropping a folder without a native path reports an error", async ({ page }
   await expect(page.getByText('Couldn\'t get the path of "My folder"')).toBeVisible();
   await expect(page.locator('[data-chat-column] [data-composer-chip="mention"]')).toHaveCount(0);
 });
+
+test("dropping a folder on a thread that runs on another machine is refused (GOAT 1 useComposerFolderDrop.ts:55-61)", async ({ page }) => {
+  await openThread(page);
+  await page.evaluate(() => {
+    const fake = (window as unknown as { __goat2Fake: { cardSubs: Set<string>; world: { threads: Record<string, { card: Record<string, unknown> }> }; emit: (f: unknown) => void } }).__goat2Fake;
+    const card = { ...fake.world.threads["t-copy"]!.card, machine: { nodeId: "m2", name: "Studio" }, cardSeq: 5000 };
+    for (const subId of fake.cardSubs) fake.emit({ type: "card_changed", subId, card });
+  });
+  await expect(page.getByText(/Studio/).first()).toBeVisible();
+  await dropFolder(page, "/home/user/projects/My folder");
+  await expect(page.getByText("Folders can only be referenced on a server running on this computer")).toBeVisible();
+  await expect(page.locator('[data-chat-column] [data-composer-chip="mention"]')).toHaveCount(0);
+});

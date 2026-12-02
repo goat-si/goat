@@ -1877,6 +1877,24 @@ mod tests {
             .expect("open service");
         let caller = test_caller("thread-receipt-e2e", "run-alpha");
 
+        for scope in [
+            serde_json::json!({"kind":"thread", "thread":"other-thread"}),
+            serde_json::json!({"kind":"thread", "thread":{"environmentId":"other-device", "threadId":"thread-receipt-e2e"}}),
+        ] {
+            let args =
+                serde_json::from_value(serde_json::json!({"query":"test", "scope":scope})).unwrap();
+            let SurfaceResult::Error { error } = mcp::handle_search(&svc, &caller, args).await
+            else {
+                panic!("foreign scope must be denied")
+            };
+            assert_eq!(error.code, crate::api::ErrorCode::PermissionDenied);
+        }
+        let args = serde_json::from_value(serde_json::json!({"query":"test", "scope":{"kind":"thread", "thread":{"environmentId":"dev-test", "threadId":"thread-receipt-e2e"}}})).unwrap();
+        assert!(matches!(
+            mcp::handle_search(&svc, &caller, args).await,
+            SurfaceResult::Ok { .. }
+        ));
+
         // 1. Remember a durable fact -> Write receipt captured under caller.run_id.
         let rem = mcp::handle_remember(
             &svc,
@@ -1917,6 +1935,7 @@ mod tests {
                 project_key: None,
                 thread_id: None,
                 limit: Some(5),
+                scope_environment_id: None,
             },
         )
         .await;

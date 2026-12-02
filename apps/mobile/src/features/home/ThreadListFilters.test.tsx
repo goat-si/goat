@@ -96,19 +96,48 @@ vi.mock("../workspace/ListFilterMenu", () => ({
 vi.mock("../../state/workspace", () => ({
   useWorkspaceState: () => ({ environments: [] }),
 }));
+vi.mock("../../state/preferences", () => ({
+  updateMobilePreferencesAtom: Symbol("updateMobilePreferencesAtom"),
+}));
 vi.mock("../../state/threads", () => ({
   decisionInbox: { summaryAtom: Symbol("summary") },
   environmentThreadShells: {},
 }));
 
 import { PROJECT_PICKER_SHEET_THRESHOLD, ThreadListFilters } from "./ThreadListFilters";
+import { useHomeListOptions } from "./home-list-options";
+import { resetFleetUiState, selectFleetMachine } from "../fleet/fleetModel";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 describe("ThreadListFilters project picker scaling", () => {
   beforeEach(() => {
+    resetFleetUiState();
     mocks.navigate.mockReset();
     mocks.lastModalProps = null;
+  });
+
+  it("shares the thread machine filter with other tabs", () => {
+    const mac = EnvironmentId.make("env-mac");
+    const linux = EnvironmentId.make("env-linux");
+    function ThreadSelection() {
+      const { options, setSelectedEnvironmentId } = useHomeListOptions(new Set([mac, linux]));
+      return (
+        <button onClick={() => setSelectedEnvironmentId(linux)}>
+          {options.selectedEnvironmentId ?? "all"}
+        </button>
+      );
+    }
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    act(() => root.render(<ThreadSelection />));
+    act(() => selectFleetMachine(mac));
+    expect(host.textContent).toBe("env-mac");
+    act(() => host.querySelector("button")?.click());
+    expect(host.textContent).toBe("env-linux");
+    act(() => selectFleetMachine(null));
+    expect(host.textContent).toBe("all");
+    act(() => root.unmount());
   });
 
   it("keeps compact ListFilterMenu when project count is within threshold", () => {
@@ -134,6 +163,9 @@ describe("ThreadListFilters project picker scaling", () => {
     });
 
     expect(host.querySelector('[data-testid="compact-list-filter-menu"]')).not.toBeNull();
+    expect(
+      host.querySelector('[data-testid="thread-filters-machine-pill"]')?.textContent,
+    ).toContain("All machines");
     expect(host.querySelector('[data-testid="thread-filters-project-picker-trigger"]')).toBeNull();
 
     act(() => root.unmount());

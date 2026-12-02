@@ -544,6 +544,22 @@ public class GoatPenModule: Module {
       if let error { throw error }
       return raw
     }
+    AsyncFunction("sleepIngressAckVersion") { () -> Int in 2 }
+    AsyncFunction("exportSleepIngressState") { (handleId: String) throws -> String in
+      self.lock.lock(); let ingress = self.sleepIngresses[handleId]; self.lock.unlock()
+      guard let ingress else { throw failed("unknown sleep ingress handle") }
+      return encodeKey(try ingress.exportState())
+    }
+    AsyncFunction("setSleepIngressLeaseDuration") { (handleId: String, durationMs: Int) throws in
+      self.lock.lock(); let ingress = self.sleepIngresses[handleId]; self.lock.unlock()
+      guard let ingress else { throw failed("unknown sleep ingress handle") }
+      try ingress.setRelayLeaseDuration(durationMs)
+    }
+    AsyncFunction("releaseSleepIngressLease") { (handleId: String, digest: String) throws in
+      self.lock.lock(); let ingress = self.sleepIngresses[handleId]; self.lock.unlock()
+      guard let ingress else { throw failed("unknown sleep ingress handle") }
+      try ingress.releaseRelayLease(digest)
+    }
     AsyncFunction("pullSleepIngressFromRelay") { (options: [String: Any], promise: Promise) in
       self.ioQueue.async {
         do {
@@ -580,6 +596,29 @@ public class GoatPenModule: Module {
           let identity = try makeIdentity(decodeKey(noiseKey))
           var error: NSError?
           if !PenbridgeAckSleepIngressRelay(identity, baseUrl, accountId, deviceId, ackIdsCsv, timeoutMs, &error) {
+            throw error ?? failed("sleep ingress ack failed")
+          }
+          promise.resolve(nil)
+        } catch {
+          promise.reject("ERR_PEN_SLEEP_INGRESS", error.localizedDescription)
+        }
+      }
+    }
+    AsyncFunction("ackSleepIngressRelayV2") { (options: [String: Any], promise: Promise) in
+      self.ioQueue.async {
+        do {
+          guard let handleId = options["handleId"] as? String,
+            let noiseKey = options["noiseKey"] as? String,
+            let baseUrl = options["baseUrl"] as? String,
+            let accountId = options["accountId"] as? String,
+            let deviceId = options["deviceId"] as? String,
+            let ackIdsCsv = options["ackIdsCsv"] as? String else { throw failed("missing sleep ingress ack options") }
+          self.lock.lock(); let ingress = self.sleepIngresses[handleId]; self.lock.unlock()
+          guard let ingress else { throw failed("unknown sleep ingress handle") }
+          let timeoutMs = try self.intOption(options, "timeoutMs", defaultValue: 15000)
+          let identity = try makeIdentity(decodeKey(noiseKey))
+          var error: NSError?
+          if !PenbridgeAckSleepIngressRelayV2(ingress, identity, baseUrl, accountId, deviceId, ackIdsCsv, timeoutMs, &error) {
             throw error ?? failed("sleep ingress ack failed")
           }
           promise.resolve(nil)

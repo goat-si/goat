@@ -20,11 +20,14 @@ export const DEFAULT_ROUTINES_GLOBAL_SETTINGS: RoutinesGlobalSettings = {
   defaultNotificationPolicy: "important_updates",
 };
 
-const VALID_SCHEDULE_TYPES: ReadonlySet<string> = new Set<RoutineScheduleType>([
-  "interval",
-  "fixed_time",
-  "webhook",
-]);
+/**
+ * Schedule types a new routine (or the default) may use. goat2-host refuses to create or update webhook routines
+ * ("webhook scheduled tasks are not available yet", crates/goat2-host/src/core/commands.rs create/update_scheduled_task),
+ * so Webhook is not offered until the host takes it; existing webhook routines still list and show their details.
+ */
+export const CREATABLE_SCHEDULE_TYPES: readonly RoutineScheduleType[] = ["interval", "fixed_time"];
+
+const VALID_SCHEDULE_TYPES: ReadonlySet<string> = new Set<RoutineScheduleType>(CREATABLE_SCHEDULE_TYPES);
 
 const VALID_NOTIFICATION_POLICIES: ReadonlySet<string> = new Set<RoutineNotificationPolicy>([
   "important_updates",

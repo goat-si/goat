@@ -212,6 +212,8 @@ vi.mock("../workspace/AccountMenuPopover", () => ({
   ),
 }));
 vi.mock("../workspace/WorkspaceBotGlyph", () => ({ WorkspaceBotGlyph: () => null }));
+// InboxTabScreen's machine filter renders the glass Chip (expo-glass-effect is native-only)
+vi.mock("../../components/ui/Chip", () => ({ Chip: () => null }));
 vi.mock("../workspace/WorkspaceMuseDock", () => ({ museDockBottomClearance: () => 88 }));
 vi.mock("../../components/ui/AppBar", () => ({
   AppBar: (props: { title: string; onBack: () => void }) => (

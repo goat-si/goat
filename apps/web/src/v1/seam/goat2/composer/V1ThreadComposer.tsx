@@ -157,6 +157,8 @@ export function V1ThreadComposer(props: {
   readonly onSwitchModel?: (() => void) | undefined;
   readonly attachments?: ComposerUploads | null | undefined;
   readonly editorRef?: { readonly current: ComposerEditorHandle | null } | undefined;
+  /** The thread runs on another machine: a dropped folder's local path means nothing there (GOAT 1 refuses too). */
+  readonly folderDropRemote?: boolean | undefined;
   /** W5-S3: Target identity key for v1 pointer-based thread context drag-and-drop. */
   readonly dropTargetKey?: string | undefined;
   /** W5-S3: Called when one or more threads are dropped onto the composer surface. */
@@ -302,6 +304,11 @@ export function V1ThreadComposer(props: {
           }
         },
         addFolders: (folders) => {
+          // GOAT 1 useComposerFolderDrop.ts:55-61: only a server on this computer can open this computer's paths.
+          if (props.folderDropRemote) {
+            toastManager.add({ type: "error", title: "Folders can only be referenced on a server running on this computer" });
+            return;
+          }
           const editor = props.editorRef?.current;
           for (const folder of folders) {
             const chip = droppedFolderChip(folder);

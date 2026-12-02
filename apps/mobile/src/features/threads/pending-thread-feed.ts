@@ -5,7 +5,7 @@ import {
 } from "@goat/contracts";
 import type { ThreadFeedEntry } from "../../lib/threadActivity";
 import { scopedThreadKey } from "../../lib/scopedEntities";
-import { threadHasCaughtUpTo } from "@goat/client-runtime/state/threads";
+import { hasThreadCaughtUpToMessage } from "../../state/thread-message-confirmation";
 import type {
   AcknowledgedThreadMessage,
   QueuedThreadMessage,
@@ -50,7 +50,7 @@ export function selectPendingAcknowledgedMessages(
     (message) =>
       scopedThreadKey(message.environmentId, message.threadId) === thread.threadKey &&
       !thread.queuedMessages.some((queued) => queued.messageId === message.messageId) &&
-      !threadHasCaughtUpTo(message, {
+      !hasThreadCaughtUpToMessage(message, {
         sequence: thread.sequence,
         messages: thread.projectedMessages,
       }),

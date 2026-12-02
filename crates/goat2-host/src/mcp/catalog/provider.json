@@ -2,7 +2,9 @@
   {
     "path": "provider.list",
     "name": "goat_provider_list",
-    "aliases": ["orchestrator_capabilities"],
+    "aliases": [
+      "orchestrator_capabilities"
+    ],
     "summary": "Get orchestration capabilities",
     "description": "List provider instances, a model shortlist, inherited runtime settings, and orchestration features. A missing model may only be omitted from the shortlist; search before treating it as unavailable.",
     "guide": "The models come from the provider registry also streamed to clients. Without a search, the shortlist includes custom and caller-selected models, including the caller's legacy model. It includes all current Codex, Claude, Muse, and Grok models, and the first eight current models of other drivers in provider catalog order. Other legacy models are omitted. omittedModels counts models excluded from the current response; with a search, it counts unlisted matches. Search matches terms against provider information and model slug, name, and subprovider, keeps exact slug matches above the limit, and otherwise lists up to eight matches. custom:true marks a model added to that instance. A model's options include their ids and permitted values.",
@@ -38,5 +40,72 @@
       "idempotentHint": true,
       "openWorldHint": true
     }
+  },
+  {
+    "path": "provider.diagnose",
+    "name": "goat_provider_diagnose",
+    "summary": "Diagnose provider readiness",
+    "description": "Diagnose provider readiness on this machine and suggest fixes.",
+    "guide": "Each instance has checks (enabled, executable, auth, models, readiness), reasons, and suggested fixes. fix.actor distinguishes an agent action from a person's installation, update, sign-in, or approval step. Relay human instructions instead of reading credentials or attempting sign-in for the person. fix.path, when present, is the goat_call path for the step. Diagnosis does not install software. A matching instanceId refreshes that instance's readiness snapshot first; otherwise the current snapshots are used. driver selects every instance of one driver. goat_provider_addable_list provides this environment's per-driver install and sign-in state.",
+    "effect": "read",
+    "requires": "either",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "instanceId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Diagnose one provider instance. Omit to diagnose every instance.",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z][a-zA-Z0-9_-]*$"
+        },
+        "driver": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Diagnose every instance of one driver, such as claudeCloud or devinCloud. A cloud driver with no instance is still diagnosed so the result says how to add one.",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z][a-zA-Z0-9_-]*$"
+        }
+      }
+    },
+    "annotations": {
+      "idempotentHint": true,
+      "openWorldHint": true
+    },
+    "examples": [
+      {
+        "title": "Diagnose a provider instance",
+        "args": {
+          "instanceId": "codex"
+        }
+      }
+    ]
+  },
+  {
+    "path": "provider.addable_list",
+    "name": "goat_provider_addable_list",
+    "summary": "List providers that can be added, with install and sign-in state",
+    "description": "List provider drivers this environment can add, their installation and sign-in readiness, and configured instances.",
+    "guide": "The driver list includes Codex, Claude, Cursor, Grok, OpenCode, Antigravity, ACP Registry agents, and the other built-in drivers. Each row explains whether the CLI is installed, whether in-app installation is available, how sign-in works, whether it can finish in GOAT, and a vendor command when available for external sign-in. Existing instances include enabled, status, and auth state. The response projects metadata and state only; it excludes credentials and environment-variable values. This call lists the current environment. Readiness comes from current registry snapshots rather than a refresh triggered by this call.",
+    "effect": "read",
+    "requires": "either",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    },
+    "annotations": {
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "examples": [
+      {
+        "title": "List addable providers",
+        "args": {}
+      }
+    ]
   }
 ]

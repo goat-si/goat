@@ -15,6 +15,7 @@ import {
 
 import type { ThreadListFilters } from "../../persistence/mobile-preferences";
 import { updateMobilePreferencesAtom } from "../../state/preferences";
+import { selectFleetMachine, useFleetUiState } from "../fleet/fleetModel";
 import type { HomeProjectSortOrder } from "./homeThreadList";
 
 export interface HomeListOptions {
@@ -57,7 +58,8 @@ export function HomeListOptionsProvider({
   const [options, setOptions] = useState(() => defaultHomeListOptions(savedFilters));
   const savePreferences = useAtomSet(updateMobilePreferencesAtom);
   const saved = useRef(savedFilters);
-  const { selectedEnvironmentId: environmentId, selectedProjectKey: projectKey } = options;
+  const { selectedEnvironmentId: environmentId } = useFleetUiState();
+  const { selectedProjectKey: projectKey } = options;
   useEffect(() => {
     if (
       (saved.current?.environmentId ?? null) === environmentId &&
@@ -71,16 +73,13 @@ export function HomeListOptionsProvider({
   return createElement(HomeListOptionsContext, { value }, children);
 }
 
-export function useHomeListOptions(availableEnvironmentIds: ReadonlySet<EnvironmentId>) {
+export function useHomeListOptions(_availableEnvironmentIds: ReadonlySet<EnvironmentId>) {
   const shared = useContext(HomeListOptionsContext);
   const [localOptions, setLocalOptions] = useState<HomeListOptions>(defaultHomeListOptions);
   const options = shared?.options ?? localOptions;
   const setOptions = shared?.setOptions ?? setLocalOptions;
-  const selectedEnvironmentId =
-    options.selectedEnvironmentId !== null &&
-    availableEnvironmentIds.has(options.selectedEnvironmentId)
-      ? options.selectedEnvironmentId
-      : null;
+  const fleetUi = useFleetUiState();
+  const selectedEnvironmentId = fleetUi.selectedEnvironmentId;
   const availableOptions =
     selectedEnvironmentId === options.selectedEnvironmentId
       ? options
@@ -91,7 +90,7 @@ export function useHomeListOptions(availableEnvironmentIds: ReadonlySet<Environm
   };
 
   const setSelectedEnvironmentId = (value: EnvironmentId | null) => {
-    setOptions((current) => ({ ...current, selectedEnvironmentId: value }));
+    selectFleetMachine(value);
   };
   const setSelectedProjectKey = (value: string | null) => {
     setOptions((current) => ({ ...current, selectedProjectKey: value }));

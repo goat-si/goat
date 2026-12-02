@@ -13,6 +13,7 @@ import { deriveUnsentThreadTitle } from "../lib/projectThreadStartTurn";
 import { scopedThreadKey } from "../lib/scopedEntities";
 import { appAtomRegistry } from "./atom-registry";
 import type { QueuedThreadMessage } from "./thread-outbox-model";
+import { isThreadMessageEchoed } from "./thread-message-confirmation";
 
 export type PendingThreadCreationOutcome =
   | {
@@ -105,10 +106,7 @@ export function resolvePendingThreadCreation(input: {
   if (
     detail !== null &&
     (latestRun !== undefined || detail.latestTurn != null) &&
-    !isPendingThreadCreationVisible({
-      creationMessageId: creation.message.messageId,
-      loadedMessageIds: detail.messages.map((message) => message.id),
-    })
+    isThreadMessageEchoed(creation.message, detail.messages)
   ) {
     return null;
   }
@@ -172,15 +170,29 @@ export function pendingThreadCreationMessage(message: QueuedThreadMessage): Loca
   };
 }
 
-/** Launches show as preparing from Send, before the server's shell exists, until their first run. */
+/** Show a local launch only until its host card is available. */
 export function withLaunchingThreads(input: {
   readonly threads: ReadonlyArray<EnvironmentThreadShell>;
   readonly launches: ReadonlyArray<QueuedThreadMessage>;
+  readonly outcomes?: Readonly<Record<string, PendingThreadCreationOutcome | undefined>>;
 }): ReadonlyArray<EnvironmentThreadShell> {
   if (input.launches.length === 0) return input.threads;
+  const hostKeys = new Set(input.threads.map((thread) => scopedThreadKey(thread.environmentId, thread.id)));
+  const confirmedCommands = new Set<string>();
+  for (const outcome of Object.values(input.outcomes ?? {})) {
+    if (outcome?.kind !== "delivered") continue;
+    const targetKey = scopedThreadKey(
+      outcome.message.environmentId,
+      outcome.resolvedThreadId ?? outcome.message.threadId,
+    );
+    if (hostKeys.has(targetKey)) {
+      confirmedCommands.add(JSON.stringify([outcome.message.environmentId, outcome.message.commandId]));
+    }
+  }
   const launchByKey = new Map<string, QueuedThreadMessage>();
   for (const message of input.launches) {
     if (!message.creation) continue;
+    if (confirmedCommands.has(JSON.stringify([message.environmentId, message.commandId]))) continue;
     launchByKey.set(scopedThreadKey(message.environmentId, message.threadId), message);
   }
   if (launchByKey.size === 0) return input.threads;
@@ -189,7 +201,7 @@ export function withLaunchingThreads(input: {
     const launch = launchByKey.get(key);
     if (!launch) return thread;
     launchByKey.delete(key);
-    return asLaunchingThread(thread);
+    return thread;
   });
   for (const launch of launchByKey.values()) {
     const shell = pendingThreadCreationShell(launch);

@@ -83,6 +83,7 @@ import { threadAllowsProviderSwitch } from "./thread-provider-switching";
 import { appAtomRegistry } from "../state/atom-registry";
 import { fullHistoryThreadKeysAtom, setKeepFullHistory } from "./full-history-threads";
 import { pendingThreadCreationMessage } from "./pending-thread-creation";
+import { isThreadMessageEchoed } from "./thread-message-confirmation";
 import {
   composerAttachmentUploadBlockReason,
   composerAttachmentUploadsAtom,
@@ -244,7 +245,7 @@ export function useThreadComposerState() {
   const selectedThreadFeed = (() => {
     const pendingCreation =
       pendingCreationMessage !== null &&
-      !selectedThreadMessages?.some((message) => message.id === pendingCreationMessage.messageId)
+      !isThreadMessageEchoed(pendingCreationMessage, selectedThreadMessages)
         ? [pendingThreadCreationMessage(pendingCreationMessage)]
         : [];
     // The cloud run card above the composer already says what these rows repeat.
