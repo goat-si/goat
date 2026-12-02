@@ -162,11 +162,12 @@ export interface AutomationTabSource {
     url: string,
     opts: { readonly format?: "markdown" | "text"; readonly timeoutMs: number },
   ): Promise<DomFetchOk | DomFetchError | "params_not_allowed" | "devtools_open" | "unavailable" | "expired" | null>;
+  mainFrameLoaderId?(runtimeTabId: string): Promise<string | null>;
   matchElementValue?(
     runtimeTabId: string,
     backendNodeId: number,
     expectedValue: string,
-  ): Promise<{ readonly matches: boolean } | "devtools_open" | "unavailable" | null>;
+  ): Promise<{ readonly matches: boolean } | "redaction_refused" | "devtools_open" | "unavailable" | null>;
   probeElementState?(
     runtimeTabId: string,
     backendNodeId: number,
@@ -391,7 +392,7 @@ export function createAutomationPorts(deps: {
     // A closed tab is gone from the store; its last event is the closed one.
     if (deps.tabs.state(runtimeTabId) === null) {
       tab.closed = true;
-      fence.onTabReset(runtimeTabId);
+      fence.onTabGone(runtimeTabId);
       tab.logs?.stop();
       tab.logs = undefined;
       pendingLogs.delete(runtimeTabId);
@@ -410,7 +411,7 @@ export function createAutomationPorts(deps: {
       if (tab.webContentsId !== null) {
         tab.generation += 1;
         reset = "guest_replaced";
-        fence.onTabReset(runtimeTabId);
+        fence.onTabGone(runtimeTabId);
         // A new guest: a new collector (the old one's entries belong to the old page).
         tab.logs?.stop();
         tab.logs = undefined;
@@ -423,7 +424,6 @@ export function createAutomationPorts(deps: {
     if (reset === undefined && url !== null && url !== tab.url && state.navStatus.kind === "Loading") {
       tab.surfaceGeneration += 1;
       reset = "navigated";
-      fence.onTabReset(runtimeTabId);
     }
     tab.url = url;
     emit(runtimeTabId, tab, state, reset);

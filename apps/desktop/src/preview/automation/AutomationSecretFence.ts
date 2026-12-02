@@ -1,11 +1,11 @@
-// Post-fill secret fence (R1-P1-1), host-only secret/login/card fill actions (S2-01 + R1-P2-1),
-// and observation draft filtering (S2-04) extracted to keep AutomationPorts.ts and AutomationActions.ts < 950 lines.
+// Post-fill secret fence bound to committed main-frame loaderId (R2-P1-1), pre-fill evaluate taint
+// across all live documents on (threadKey, origin) (R2-P1-2), host-only secret/login/card fill actions
+// (S2-01 + R1-P2-1), and observation draft filtering (S2-04).
 import { createHash } from "node:crypto";
 import type { DesktopPreviewTabState } from "../previewContracts.ts";
 import {
   deadlineClock,
   refusal,
-  type AgentTabRef,
   type AutomationPort,
   type AutomationRefusal,
   type FillDeliveryResult,
@@ -97,10 +97,14 @@ export function filterDraftElements<
   return out;
 }
 
+export type LoaderIdReader = (runtimeTabId: string) => Promise<string | null>;
+
 export interface SecretFenceEntry {
+  readonly runtimeTabId: string;
   readonly threadKey: string;
   readonly origin: string;
-  readonly surfaceGeneration: number;
+  readonly loaderId: string | null;
+  readonly filledNodes: Set<number>;
 }
 
 export interface SecretFence {
@@ -108,26 +112,96 @@ export interface SecretFence {
     readonly runtimeTabId: string;
     readonly threadKey: string;
     readonly origin: string;
-    readonly surfaceGeneration: number;
+    readonly loaderId: string | null;
+    readonly backendNodeId?: number;
     readonly secrets: ReadonlyArray<string>;
   }): void;
-  onTabReset(runtimeTabId: string): void;
-  isFenced(runtimeTabId: string, threadKey: string, liveOrigin: string | null, currentSurfaceGeneration: number): boolean;
+  recordEvaluate(input: {
+    readonly threadKey: string;
+    readonly origin: string | null;
+    readonly runtimeTabId: string;
+    readonly docs: ReadonlyArray<{ readonly runtimeTabId: string; readonly loaderId: string | null }>;
+  }): void;
+  /** Called ONLY when a tab closes or its guest is replaced (never on pending/same-doc navigation). */
+  onTabGone(runtimeTabId: string): void;
+  isFenced(
+    runtimeTabId: string,
+    threadKey: string,
+    liveOrigin: string | null,
+    readLoaderId: LoaderIdReader,
+  ): Promise<boolean>;
+  isOriginTainted(
+    runtimeTabId: string,
+    threadKey: string,
+    origin: string,
+    readLoaderId: LoaderIdReader,
+  ): Promise<boolean>;
+  isNodeSecretFilled(
+    runtimeTabId: string,
+    backendNodeId: number,
+    readLoaderId: LoaderIdReader,
+  ): Promise<boolean>;
   secretsForThread(threadKey: string): ReadonlyArray<string>;
   clear(): void;
 }
 
-/** Tracks active post-fill fences per tab and per (threadKey, origin) plus bounded filled secrets per thread. */
+/**
+ * Returns true if the recorded document is still alive (fail-closed on null/unreadable loaderId).
+ * Returns false ONLY when Chromium confirms a different non-empty committed main-frame loaderId.
+ */
+async function isDocStillActive(
+  runtimeTabId: string,
+  recordedLoaderId: string | null,
+  readLoaderId: LoaderIdReader,
+): Promise<boolean> {
+  if (recordedLoaderId === null) return true;
+  try {
+    const current = await readLoaderId(runtimeTabId);
+    if (typeof current === "string" && current.length > 0 && current !== recordedLoaderId) {
+      return false;
+    }
+    return true;
+  } catch {
+    return true;
+  }
+}
+
+const originKey = (threadKey: string, origin: string): string => `${threadKey}\u0000${origin}`;
+
+/**
+ * Tracks active post-fill fences (committed loaderId-bound), pre-fill evaluate taint across all live
+ * documents on (threadKey, origin), secret-filled node ids, and bounded filled secrets per thread.
+ */
 export function createSecretFence(): SecretFence {
   const tabFences = new Map<string, SecretFenceEntry>();
   const threadSecrets = new Map<string, Set<string>>();
+  /** (threadKey, origin) -> map of evaluated runtimeTabId -> committed loaderId (null = fail-closed until tab gone). */
+  const taintedByOrigin = new Map<string, Map<string, string | null>>();
+  /** Per-tab taint fallback (covers null-origin or evaluated tab navigating across origins). */
+  const taintedByTab = new Map<string, string | null>();
+
+  const rememberTaintOnTab = (tabId: string, loaderId: string | null) => {
+    // Keep null (strictest fail-closed) if already recorded as null on this tab.
+    if (taintedByTab.has(tabId) && taintedByTab.get(tabId) === null) return;
+    taintedByTab.set(tabId, loaderId);
+  };
 
   return {
     recordFill(input): void {
+      const existing = tabFences.get(input.runtimeTabId);
+      const keepNodes =
+        existing !== undefined && existing.loaderId === input.loaderId
+          ? new Set(existing.filledNodes)
+          : new Set<number>();
+      if (input.backendNodeId !== undefined) keepNodes.add(input.backendNodeId);
+      const effectiveLoaderId =
+        existing !== undefined && existing.loaderId === null ? null : input.loaderId;
       tabFences.set(input.runtimeTabId, {
+        runtimeTabId: input.runtimeTabId,
         threadKey: input.threadKey,
         origin: input.origin,
-        surfaceGeneration: input.surfaceGeneration,
+        loaderId: effectiveLoaderId,
+        filledNodes: keepNodes,
       });
       if (input.secrets.length > 0) {
         let set = threadSecrets.get(input.threadKey);
@@ -147,29 +221,104 @@ export function createSecretFence(): SecretFence {
         }
       }
     },
-    onTabReset(runtimeTabId: string): void {
-      tabFences.delete(runtimeTabId);
+
+    recordEvaluate(input): void {
+      const docs = input.docs.length > 0 ? input.docs : [{ runtimeTabId: input.runtimeTabId, loaderId: null }];
+      for (const doc of docs) {
+        rememberTaintOnTab(doc.runtimeTabId, doc.loaderId);
+      }
+      if (input.origin !== null) {
+        const key = originKey(input.threadKey, input.origin);
+        let map = taintedByOrigin.get(key);
+        if (!map) {
+          map = new Map();
+          taintedByOrigin.set(key, map);
+        }
+        for (const doc of docs) {
+          if (map.has(doc.runtimeTabId) && map.get(doc.runtimeTabId) === null) continue;
+          map.set(doc.runtimeTabId, doc.loaderId);
+        }
+      }
     },
-    isFenced(runtimeTabId: string, threadKey: string, liveOrigin: string | null, currentSurfaceGeneration: number): boolean {
+
+    onTabGone(runtimeTabId: string): void {
+      tabFences.delete(runtimeTabId);
+      taintedByTab.delete(runtimeTabId);
+      for (const [key, map] of [...taintedByOrigin.entries()]) {
+        map.delete(runtimeTabId);
+        if (map.size === 0) taintedByOrigin.delete(key);
+      }
+    },
+
+    async isFenced(
+      runtimeTabId: string,
+      threadKey: string,
+      liveOrigin: string | null,
+      readLoaderId: LoaderIdReader,
+    ): Promise<boolean> {
       const own = tabFences.get(runtimeTabId);
       if (own !== undefined) {
-        if (own.surfaceGeneration === currentSurfaceGeneration) return true;
+        if (await isDocStillActive(runtimeTabId, own.loaderId, readLoaderId)) return true;
         tabFences.delete(runtimeTabId);
       }
       if (liveOrigin !== null) {
-        for (const entry of tabFences.values()) {
-          if (entry.threadKey === threadKey && entry.origin === liveOrigin) return true;
+        for (const [id, entry] of [...tabFences.entries()]) {
+          if (entry.threadKey !== threadKey || entry.origin !== liveOrigin) continue;
+          if (await isDocStillActive(id, entry.loaderId, readLoaderId)) return true;
+          tabFences.delete(id);
         }
       }
       return false;
     },
+
+    async isOriginTainted(
+      runtimeTabId: string,
+      threadKey: string,
+      origin: string,
+      readLoaderId: LoaderIdReader,
+    ): Promise<boolean> {
+      if (taintedByTab.has(runtimeTabId)) {
+        const recorded = taintedByTab.get(runtimeTabId) ?? null;
+        if (await isDocStillActive(runtimeTabId, recorded, readLoaderId)) return true;
+        taintedByTab.delete(runtimeTabId);
+      }
+      const key = originKey(threadKey, origin);
+      const map = taintedByOrigin.get(key);
+      if (map) {
+        for (const [docTabId, recorded] of [...map.entries()]) {
+          if (await isDocStillActive(docTabId, recorded, readLoaderId)) return true;
+          map.delete(docTabId);
+          if (taintedByTab.has(docTabId) && taintedByTab.get(docTabId) === recorded) {
+            taintedByTab.delete(docTabId);
+          }
+        }
+        if (map.size === 0) taintedByOrigin.delete(key);
+      }
+      return false;
+    },
+
+    async isNodeSecretFilled(
+      runtimeTabId: string,
+      backendNodeId: number,
+      readLoaderId: LoaderIdReader,
+    ): Promise<boolean> {
+      const entry = tabFences.get(runtimeTabId);
+      if (!entry || !entry.filledNodes.has(backendNodeId)) return false;
+      if (await isDocStillActive(runtimeTabId, entry.loaderId, readLoaderId)) return true;
+      tabFences.delete(runtimeTabId);
+      return false;
+    },
+
     secretsForThread(threadKey: string): ReadonlyArray<string> {
       const set = threadSecrets.get(threadKey);
       return set ? [...set] : [];
     },
+
     clear(): void {
       tabFences.clear();
       threadSecrets.clear();
+      taintedByOrigin.clear();
+      taintedByTab.clear();
     },
   };
 }
@@ -207,9 +356,15 @@ function mapFillStatus(
   return refusal("unavailable", "The secret fill could not be completed; try again.");
 }
 
+const TAINT_REFUSAL_MSG =
+  "Secret fill is refused on a page or origin where evaluate has already run until every evaluated document is replaced or closed.";
+
 export function createSecretFillActions(
   ctx: ActionContext,
 ): Pick<AutomationPort, "fillSecret" | "fillLogin" | "fillCard"> {
+  const readLoaderId: LoaderIdReader = (tabId) =>
+    ctx.tabs.mainFrameLoaderId ? ctx.tabs.mainFrameLoaderId(tabId) : Promise.resolve(null);
+
   return {
     async fillSecret(requestId, ref, target, value) {
       const checked = ctx.live(ref);
@@ -227,6 +382,9 @@ export function createSecretFillActions(
       }
       const originError = checkLiveOrigin(checked.state, checked.tab.url, target.origin);
       if (originError) return originError;
+      if (await ctx.fence.isOriginTainted(ref.tabId, ctx.threadKey, target.origin, readLoaderId)) {
+        return refusal("redaction_refused", TAINT_REFUSAL_MSG);
+      }
       if (!ctx.tabs.fillSecretField) return refusal("unavailable", "fill_secret is not wired on this desktop build.");
       if (!ctx.sessions.remember(ctx.threadKey, [value], [])) {
         return refusal("redaction_history_lost", "The masking memory for this thread exceeded its bounds.");
@@ -241,12 +399,17 @@ export function createSecretFillActions(
       if ("kind" in rechecked) return ctx.ledger().settle(requestId, rechecked);
       const recheckOrigin = checkLiveOrigin(rechecked.state, rechecked.tab.url, target.origin);
       if (recheckOrigin) return ctx.ledger().settle(requestId, recheckOrigin);
+      if (await ctx.fence.isOriginTainted(ref.tabId, ctx.threadKey, target.origin, readLoaderId)) {
+        return ctx.ledger().settle(requestId, refusal("redaction_refused", TAINT_REFUSAL_MSG));
+      }
+      const loaderId = await readLoaderId(ref.tabId);
       const record = () =>
         ctx.fence.recordFill({
           runtimeTabId: ref.tabId,
           threadKey: ctx.threadKey,
           origin: target.origin,
-          surfaceGeneration: rechecked.tab.surfaceGeneration,
+          loaderId,
+          ...(target.backendNodeId !== undefined ? { backendNodeId: target.backendNodeId } : {}),
           secrets: [value],
         });
       try {
@@ -256,7 +419,6 @@ export function createSecretFillActions(
         if (mapped) return ctx.ledger().settle(requestId, mapped);
         return ctx.ledger().settle(requestId, { kind: "dispatched", requestId, ref, at: ctx.now() });
       } catch {
-        // Fail-closed: secret may have been written to the page before channel failure.
         record();
         return ctx.ledger().settle(requestId, { kind: "unknown", requestId, ref, at: ctx.now(), reason: "lost_channel" });
       }
@@ -277,6 +439,9 @@ export function createSecretFillActions(
       }
       const originError = checkLiveOrigin(checked.state, checked.tab.url, target.origin);
       if (originError) return { receipt: originError };
+      if (await ctx.fence.isOriginTainted(ref.tabId, ctx.threadKey, target.origin, readLoaderId)) {
+        return { receipt: refusal("redaction_refused", TAINT_REFUSAL_MSG) };
+      }
       if (!ctx.tabs.fillLoginFields) return { receipt: refusal("unavailable", "fill_login is not wired on this desktop build.") };
       const secrets = hasPass && credentials.password ? [credentials.password] : [];
       if (secrets.length > 0 && !ctx.sessions.remember(ctx.threadKey, secrets, [])) {
@@ -292,12 +457,17 @@ export function createSecretFillActions(
       if ("kind" in rechecked) return { receipt: ctx.ledger().settle(requestId, rechecked) };
       const recheckOrigin = checkLiveOrigin(rechecked.state, rechecked.tab.url, target.origin);
       if (recheckOrigin) return { receipt: ctx.ledger().settle(requestId, recheckOrigin) };
+      if (await ctx.fence.isOriginTainted(ref.tabId, ctx.threadKey, target.origin, readLoaderId)) {
+        return { receipt: ctx.ledger().settle(requestId, refusal("redaction_refused", TAINT_REFUSAL_MSG)) };
+      }
+      const loaderId = await readLoaderId(ref.tabId);
       const record = () =>
         ctx.fence.recordFill({
           runtimeTabId: ref.tabId,
           threadKey: ctx.threadKey,
           origin: target.origin,
-          surfaceGeneration: rechecked.tab.surfaceGeneration,
+          loaderId,
+          ...(target.backendNodeId !== undefined ? { backendNodeId: target.backendNodeId } : {}),
           secrets,
         });
       try {
@@ -339,6 +509,9 @@ export function createSecretFillActions(
       }
       const originError = checkLiveOrigin(checked.state, checked.tab.url, target.origin);
       if (originError) return { receipt: originError };
+      if (await ctx.fence.isOriginTainted(ref.tabId, ctx.threadKey, target.origin, readLoaderId)) {
+        return { receipt: refusal("redaction_refused", TAINT_REFUSAL_MSG) };
+      }
       if (!ctx.tabs.fillCardFields) return { receipt: refusal("unavailable", "fill_card is not wired on this desktop build.") };
       const secrets = [card.number, card.cvc].filter((v): v is string => typeof v === "string" && v.length > 0);
       if (secrets.length > 0 && !ctx.sessions.remember(ctx.threadKey, secrets, [])) {
@@ -354,12 +527,17 @@ export function createSecretFillActions(
       if ("kind" in rechecked) return { receipt: ctx.ledger().settle(requestId, rechecked) };
       const recheckOrigin = checkLiveOrigin(rechecked.state, rechecked.tab.url, target.origin);
       if (recheckOrigin) return { receipt: ctx.ledger().settle(requestId, recheckOrigin) };
+      if (await ctx.fence.isOriginTainted(ref.tabId, ctx.threadKey, target.origin, readLoaderId)) {
+        return { receipt: ctx.ledger().settle(requestId, refusal("redaction_refused", TAINT_REFUSAL_MSG)) };
+      }
+      const loaderId = await readLoaderId(ref.tabId);
       const record = () =>
         ctx.fence.recordFill({
           runtimeTabId: ref.tabId,
           threadKey: ctx.threadKey,
           origin: target.origin,
-          surfaceGeneration: rechecked.tab.surfaceGeneration,
+          loaderId,
+          ...(target.backendNodeId !== undefined ? { backendNodeId: target.backendNodeId } : {}),
           secrets,
         });
       try {

@@ -446,10 +446,10 @@ export function classifyBrowserActionOutcome(
     if ((before.target === null) !== (after.target === null)) {
       evidence.push("observed:dom_changed");
     } else if (before.target !== null && after.target !== null) {
-      if (
-        before.target.checked !== after.target.checked ||
-        !sameStringList(before.target.states, after.target.states)
-      ) {
+      // Exclude "focused" alone so a click that merely moves focus does not count as a confirmed state change (R2-P3-2).
+      const beforeStates = (before.target.states ?? []).filter((s) => s !== "focused");
+      const afterStates = (after.target.states ?? []).filter((s) => s !== "focused");
+      if (before.target.checked !== after.target.checked || !sameStringList(beforeStates, afterStates)) {
         evidence.push("observed:state_changed");
       }
       if (

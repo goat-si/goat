@@ -268,6 +268,9 @@ export function createAutomationActions(ctx: ActionContext): Pick<
     return null;
   };
 
+  const readLoaderId = (tabId: string): Promise<string | null> =>
+    ctx.tabs.mainFrameLoaderId ? ctx.tabs.mainFrameLoaderId(tabId) : Promise.resolve(null);
+
   const capturePng = async (
     ref: AgentTabRef,
     options?: {
@@ -279,7 +282,7 @@ export function createAutomationActions(ctx: ActionContext): Pick<
   ): Promise<CapturePngResult | AutomationRefusal> => {
     const checked = ctx.live(ref);
     if ("kind" in checked) return checked;
-    if (ctx.fence.isFenced(ref.tabId, ctx.threadKey, liveOriginOf(checked.state, checked.tab.url), checked.tab.surfaceGeneration)) {
+    if (await ctx.fence.isFenced(ref.tabId, ctx.threadKey, liveOriginOf(checked.state, checked.tab.url), readLoaderId)) {
       return refusal("redaction_refused", "Screenshots are unavailable after filling a secret until the page navigates.");
     }
     if (options?.region !== undefined) {
@@ -661,7 +664,7 @@ export function createAutomationActions(ctx: ActionContext): Pick<
     async evaluate(requestId, ref, expression, options) {
       const checked = ctx.live(ref);
       if ("kind" in checked) return { receipt: checked };
-      if (ctx.fence.isFenced(ref.tabId, ctx.threadKey, liveOriginOf(checked.state, checked.tab.url), checked.tab.surfaceGeneration)) {
+      if (await ctx.fence.isFenced(ref.tabId, ctx.threadKey, liveOriginOf(checked.state, checked.tab.url), readLoaderId)) {
         return { receipt: refusal("redaction_refused", "evaluate is unavailable after filling a secret until the page navigates.") };
       }
       if (typeof expression !== "string" || expression.length === 0 || expression.length > MAX_EVALUATE_CHARS) {
@@ -686,9 +689,24 @@ export function createAutomationActions(ctx: ActionContext): Pick<
       }
       const rechecked = ctx.live(ref);
       if ("kind" in rechecked) return { receipt: ctx.ledger().settle(requestId, rechecked) };
-      if (ctx.fence.isFenced(ref.tabId, ctx.threadKey, liveOriginOf(rechecked.state, rechecked.tab.url), rechecked.tab.surfaceGeneration)) {
+      const evalOrigin = liveOriginOf(rechecked.state, rechecked.tab.url);
+      if (await ctx.fence.isFenced(ref.tabId, ctx.threadKey, evalOrigin, readLoaderId)) {
         return { receipt: ctx.ledger().settle(requestId, refusal("redaction_refused", "evaluate is unavailable after filling a secret until the page navigates.")) };
       }
+      // R2-P1-2: taint this document AND every live same-origin tab of this thread before JS runs so a
+      // pre-planted exfil hook cannot read a later fillSecret/fillLogin/fillCard until every tainted doc commits a new loaderId or closes.
+      const taintedTabIds = new Set<string>([ref.tabId]);
+      if (evalOrigin !== null) {
+        for (const [runtimeTabId, tab] of ctx.agentTabs) {
+          if (tab.threadKey !== ctx.threadKey || tab.closed) continue;
+          const st = ctx.tabs.state(runtimeTabId);
+          if (st && liveOriginOf(st, tab.url) === evalOrigin) taintedTabIds.add(runtimeTabId);
+        }
+      }
+      const taintedDocs = await Promise.all(
+        [...taintedTabIds].map(async (runtimeTabId) => ({ runtimeTabId, loaderId: await readLoaderId(runtimeTabId) })),
+      );
+      ctx.fence.recordEvaluate({ threadKey: ctx.threadKey, origin: evalOrigin, runtimeTabId: ref.tabId, docs: taintedDocs });
       const requestedTimeout = Math.min(Math.max(100, Math.floor(options?.timeoutMs ?? MAX_EVALUATE_TIMEOUT_MS)), MAX_EVALUATE_TIMEOUT_MS);
       const remainingMs = options?.deadlineAt !== undefined ? Math.max(100, Math.floor(options.deadlineAt - deadlineClock())) : requestedTimeout;
       const effectiveTimeoutMs = Math.min(requestedTimeout, remainingMs);
@@ -699,6 +717,22 @@ export function createAutomationActions(ctx: ActionContext): Pick<
         const evaluated = await ctx.tabs.evaluateExpression(ref.tabId, expression, effectiveTimeoutMs);
         if (evaluated === "devtools_open" || evaluated === "expired" || evaluated === "unavailable" || evaluated === null) {
           // Runtime.evaluate was already dispatched to the page; never falsely claim nothingSent.
+          return unknownAfterDispatch();
+        }
+        // R2-P3-1: defense-in-depth post-evaluate fence check in case a concurrent fill raced evaluate.
+        // Runtime.evaluate already executed: withhold the result as unknown (never falsely claim nothingSent).
+        const postLive = ctx.live(ref);
+        if ("kind" in postLive) return unknownAfterDispatch();
+        const postOrigin = liveOriginOf(postLive.state, postLive.tab.url);
+        if (postOrigin !== evalOrigin) {
+          ctx.fence.recordEvaluate({
+            threadKey: ctx.threadKey,
+            origin: postOrigin,
+            runtimeTabId: ref.tabId,
+            docs: [{ runtimeTabId: ref.tabId, loaderId: await readLoaderId(ref.tabId) }],
+          });
+        }
+        if (await ctx.fence.isFenced(ref.tabId, ctx.threadKey, postOrigin, readLoaderId)) {
           return unknownAfterDispatch();
         }
         // Re-read cookies and sensitive fields after execution so any secret written or exposed by the
@@ -785,8 +819,15 @@ export function createAutomationActions(ctx: ActionContext): Pick<
       if (!Number.isSafeInteger(backendNodeId) || backendNodeId <= 0) {
         return refusal("params_not_allowed", "matchElementValue requires a valid backendNodeId.");
       }
+      if (await ctx.fence.isFenced(ref.tabId, ctx.threadKey, liveOriginOf(checked.state, checked.tab.url), readLoaderId)) {
+        return refusal("redaction_refused", "Value matching is unavailable while a secret fill fence is active.");
+      }
+      if (await ctx.fence.isNodeSecretFilled(ref.tabId, backendNodeId, readLoaderId)) {
+        return refusal("redaction_refused", "Value matching is refused on a secret-filled field.");
+      }
       if (!ctx.tabs.matchElementValue) return refusal("unavailable", "Element value matching is not wired on this desktop build.");
       const res = await ctx.tabs.matchElementValue(ref.tabId, backendNodeId, expectedValue);
+      if (res === "redaction_refused") return refusal("redaction_refused", "Value matching is refused on a sensitive field.");
       if (res === "devtools_open") return refusal("devtools_open", "DevTools holds this tab's debugger.");
       if (res === "unavailable") return refusal("unavailable", "Element value check failed.");
       if (res === null) return refusal("tab_closed", `Tab ${ref.tabId} has no live page.`);

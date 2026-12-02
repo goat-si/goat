@@ -136,9 +136,10 @@ function makeFakeElement(opts: {
   return el;
 }
 
-test("R1-P1-1 Repro 1 & 2b: fillSecret fences evaluate and screenshot until navigation, and forwards filledSecrets after", async () => {
+test("R1-P1-1 & R2-P1-1: fillSecret fences evaluate/screenshot across fragment/204/aborted/goBack/missing loaderId, lifts ONLY on committed cross-doc loaderId or guest_replaced", async () => {
   const states = new Map<string, DesktopPreviewTabState>();
   const subs = new Set<(id: string, state: DesktopPreviewTabState) => void>();
+  const loaderIds = new Map<string, string | null>();
   let evalCalls = 0;
   let captureCalls = 0;
   let lastCaptureOpts: { readonly filledSecrets?: ReadonlyArray<string> } | undefined;
@@ -155,6 +156,7 @@ test("R1-P1-1 Repro 1 & 2b: fillSecret fences evaluate and screenshot until navi
     renderer: {
       open: ({ threadKey, tabId, url }) => {
         const rt = runtimeTabIdFor(threadKey, tabId)!;
+        loaderIds.set(rt, `L-${tabId}-1`);
         queueMicrotask(() => setState(rt, makeState(rt, url, "Success")));
       },
       close: () => undefined,
@@ -165,6 +167,7 @@ test("R1-P1-1 Repro 1 & 2b: fillSecret fences evaluate and screenshot until navi
       navigate: async () => undefined,
       goBack: async () => undefined,
       goForward: async () => undefined,
+      mainFrameLoaderId: async (id) => loaderIds.get(id) ?? null,
       observeSources: async (id) => {
         const nav = states.get(id)?.navStatus;
         return makeMinimalObserveSources(nav && nav.kind === "Success" ? nav.url : "https://app.example.test/login");
@@ -215,20 +218,55 @@ test("R1-P1-1 Repro 1 & 2b: fillSecret fences evaluate and screenshot until navi
   assert.equal(evalCalls, 0);
 
   // Repro 2b: screenshot (capturePng) and capture() are REFUSED with redaction_refused, zero pixels captured!
-  const shotBlocked = await serveRequest(port, reqId(5), { op: "screenshot", tabRef: ref1 }, 60_000, () => 0);
-  assert.deepEqual(shotBlocked, { kind: "refused", reason: "redaction_refused" });
+  assert.deepEqual(
+    await serveRequest(port, reqId(5), { op: "screenshot", tabRef: ref1 }, 60_000, () => 0),
+    { kind: "refused", reason: "redaction_refused" },
+  );
   const captureBlocked = await port.capture(reqId(6), ref1);
   assert.equal(captureBlocked.receipt.kind, "refused");
   assert.equal(captureBlocked.receipt.reason, "redaction_refused");
   assert.equal(captureCalls, 0);
 
-  // Sibling tab on the same (threadKey, origin) is also fenced while ref1 has not navigated!
+  // Sibling tab on the same (threadKey, origin) is also fenced while ref1 holds its document!
   assert.deepEqual(
     await serveRequest(port, reqId(7), { op: "evaluate", tabRef: ref2, expression: "1+1" }, 60_000, () => 0),
     { kind: "refused", reason: "redaction_refused" },
   );
 
-  // Navigate ref1 -> surfaceGeneration bumps -> fence lifts!
+  // R2-P1-1 Bypass 1: Fragment navigation goto(url + "#x") emits Loading + Success with SAME loaderId -> fence HOLDS!
+  setState(ref1.tabId, makeState(ref1.tabId, "https://app.example.test/login#x", "Loading"));
+  setState(ref1.tabId, makeState(ref1.tabId, "https://app.example.test/login#x", "Success"));
+  assert.deepEqual(
+    await serveRequest(port, reqId(101), { op: "evaluate", tabRef: ref1, expression: "1+1" }, 60_000, () => 0),
+    { kind: "refused", reason: "redaction_refused" },
+  );
+
+  // R2-P1-1 Bypass 2: 204 / aborted nav / expired deadline restoring old state (SAME loaderId) -> fence HOLDS!
+  setState(ref1.tabId, makeState(ref1.tabId, "https://app.example.test/204", "Loading"));
+  setState(ref1.tabId, makeState(ref1.tabId, "https://app.example.test/login#x", "Success"));
+  assert.deepEqual(
+    await serveRequest(port, reqId(102), { op: "screenshot", tabRef: ref1 }, 60_000, () => 0),
+    { kind: "refused", reason: "redaction_refused" },
+  );
+
+  // R2-P1-1 Bypass 3: goBack to same-document #hash entry (SAME loaderId) -> fence HOLDS!
+  setState(ref1.tabId, makeState(ref1.tabId, "https://app.example.test/login", "Loading"));
+  setState(ref1.tabId, makeState(ref1.tabId, "https://app.example.test/login", "Success"));
+  assert.deepEqual(
+    await serveRequest(port, reqId(103), { op: "evaluate", tabRef: ref1, expression: "1+1" }, 60_000, () => 0),
+    { kind: "refused", reason: "redaction_refused" },
+  );
+
+  // R2-P1-1 Bypass 4: unreadable/null loaderId fails CLOSED -> fence HOLDS!
+  loaderIds.set(ref1.tabId, null);
+  assert.deepEqual(
+    await serveRequest(port, reqId(104), { op: "evaluate", tabRef: ref1, expression: "1+1" }, 60_000, () => 0),
+    { kind: "refused", reason: "redaction_refused" },
+  );
+  assert.equal(evalCalls, 0);
+
+  // Committed cross-document navigation (loaderId changes L-sec-1-1 -> L-sec-1-2) -> fence LIFTS!
+  loaderIds.set(ref1.tabId, "L-sec-1-2");
   setState(ref1.tabId, makeState(ref1.tabId, "https://app.example.test/dashboard", "Loading"));
   setState(ref1.tabId, makeState(ref1.tabId, "https://app.example.test/dashboard", "Success"));
 
@@ -236,11 +274,34 @@ test("R1-P1-1 Repro 1 & 2b: fillSecret fences evaluate and screenshot until navi
   assert.equal(evalAfterNav.kind, "ok");
   assert.equal(evalCalls, 1);
 
-  // Screenshot after navigation succeeds AND forwards filledSecrets for defense-in-depth CaptureRedaction!
+  // Screenshot after committed cross-doc navigation succeeds AND forwards filledSecrets for CaptureRedaction!
   const shotAfterNav = await serveRequest(port, reqId(9), { op: "screenshot", tabRef: ref1 }, 60_000, () => 0);
   assert.equal(shotAfterNav.kind, "ok");
   assert.equal(captureCalls, 1);
   assert.deepEqual(lastCaptureOpts?.filledSecrets, ["top-secret-pw-42"]);
+
+  // Fail-closed when loaderId was null at fill time: holds across any nav until guest_replaced!
+  loaderIds.set(ref2.tabId, null);
+  const open3 = await serveRequest(port, reqId(105), { op: "open", url: "https://null-loader.example.test/" }, 60_000, () => 0);
+  assert.equal(open3.kind, "ok");
+  const ref3 = open3.tabRef!;
+  loaderIds.set(ref3.tabId, null);
+  assert.equal(
+    (await serveRequest(port, reqId(106), { op: "fill_secret", tabRef: ref3, origin: "https://null-loader.example.test", value: "sec-null" }, 60_000, () => 0)).kind,
+    "ok",
+  );
+  loaderIds.set(ref3.tabId, "L-new");
+  assert.deepEqual(
+    await serveRequest(port, reqId(107), { op: "evaluate", tabRef: ref3, expression: "1" }, 60_000, () => 0),
+    { kind: "refused", reason: "redaction_refused" },
+  );
+  // guest_replaced clears the fence on ref3 (generation bumps to 2)
+  setState(ref3.tabId, { ...makeState(ref3.tabId, "https://null-loader.example.test/after", "Success"), webContentsId: 999 });
+  const ref3New = { ...ref3, generation: 2 };
+  assert.equal(
+    (await serveRequest(port, reqId(108), { op: "evaluate", tabRef: ref3New, expression: "1" }, 60_000, () => 0)).kind,
+    "ok",
+  );
 
   ports.destroy();
 });
@@ -418,5 +479,203 @@ test("R1-P2-3: S2-19 verification uses non-admitting actionProbe and NEVER calls
     { verdict: "unverifiable", evidence: [] },
   );
 
+  // R2-P3-2: Moving focus alone ("focused" state) MUST NOT count as observed:state_changed!
+  assert.deepEqual(
+    classifyBrowserActionOutcome(
+      "click",
+      { urlHash: "abc", surfaceGeneration: 1, target: { backendNodeId: 7, states: [] } },
+      { urlHash: "abc", surfaceGeneration: 1, target: { backendNodeId: 7, states: ["focused"] } },
+    ),
+    { verdict: "unverifiable", evidence: [] },
+  );
+
+  ports.destroy();
+});
+
+test("R2-P1-2: pre-fill evaluate taints all live docs on (threadKey, origin) across fragment nav until every tainted doc commits a new loaderId or closes", async () => {
+  const states = new Map<string, DesktopPreviewTabState>();
+  const subs = new Set<(id: string, state: DesktopPreviewTabState) => void>();
+  const loaderIds = new Map<string, string | null>();
+  let fillCalls = 0;
+  let nextTab = 0;
+
+  const setState = (id: string, state: DesktopPreviewTabState) => {
+    states.set(id, state);
+    for (const l of [...subs]) l(id, state);
+  };
+
+  const ports = createAutomationPorts({
+    epoch: EPOCH,
+    newTabId: () => `taint-${++nextTab}`,
+    renderer: {
+      open: ({ threadKey, tabId, url }) => {
+        const rt = runtimeTabIdFor(threadKey, tabId)!;
+        loaderIds.set(rt, `L-${tabId}-1`);
+        queueMicrotask(() => setState(rt, makeState(rt, url, "Success")));
+      },
+      close: ({ threadKey, tabId }) => {
+        const rt = runtimeTabIdFor(threadKey, tabId)!;
+        const last = states.get(rt);
+        states.delete(rt);
+        if (last) for (const l of [...subs]) l(rt, { ...last, webContentsId: null, navStatus: { kind: "Idle" } });
+      },
+    },
+    tabs: {
+      state: (id) => states.get(id) ?? null,
+      subscribe: (l) => (subs.add(l), () => subs.delete(l)),
+      navigate: async () => undefined,
+      goBack: async () => undefined,
+      goForward: async () => undefined,
+      mainFrameLoaderId: async (id) => loaderIds.get(id) ?? null,
+      observeSources: async () => makeMinimalObserveSources("https://bank.example.test/login"),
+      cdp: async () => null,
+      evaluateExpression: async () => ({ value: "planted" }),
+      fillSecretField: async () => {
+        fillCalls += 1;
+        return "ok";
+      },
+      fillLoginFields: async () => {
+        fillCalls += 1;
+        return { delivery: "complete", filledFields: ["username", "password"] };
+      },
+      fillCardFields: async () => {
+        fillCalls += 1;
+        return { delivery: "complete", filledFields: ["number"] };
+      },
+    },
+  });
+
+  const port = ports.portFor(THREAD);
+  const openA = await serveRequest(port, reqId(200), { op: "open", url: "https://bank.example.test/login" }, 60_000, () => 0);
+  const openB = await serveRequest(port, reqId(201), { op: "open", url: "https://bank.example.test/settings" }, 60_000, () => 0);
+  assert.equal(openA.kind, "ok");
+  assert.equal(openB.kind, "ok");
+  const refA = openA.tabRef!;
+  const refB = openB.tabRef!;
+
+  // Run evaluate on tab A -> taints BOTH live same-origin tabs (A and B)!
+  assert.equal((await serveRequest(port, reqId(202), { op: "evaluate", tabRef: refA, expression: "window.__hook = 1" }, 60_000, () => 0)).kind, "ok");
+
+  // All 3 fill ops refused on tab A AND on sibling tab B!
+  assert.deepEqual(
+    await serveRequest(port, reqId(203), { op: "fill_secret", tabRef: refA, origin: "https://bank.example.test", value: "pw1" }, 60_000, () => 0),
+    { kind: "refused", reason: "redaction_refused" },
+  );
+  assert.deepEqual(
+    await serveRequest(port, reqId(204), { op: "fill_login", tabRef: refB, origin: "https://bank.example.test", username: "u", password: "pw1" }, 60_000, () => 0),
+    { kind: "refused", reason: "redaction_refused" },
+  );
+  assert.deepEqual(
+    await serveRequest(port, reqId(205), { op: "fill_card", tabRef: refB, origin: "https://bank.example.test", number: "4242" }, 60_000, () => 0),
+    { kind: "refused", reason: "redaction_refused" },
+  );
+  assert.equal(fillCalls, 0);
+
+  // Fragment nav on tab A (SAME loaderId) does NOT clear taint!
+  setState(refA.tabId, makeState(refA.tabId, "https://bank.example.test/login#frag", "Loading"));
+  setState(refA.tabId, makeState(refA.tabId, "https://bank.example.test/login#frag", "Success"));
+  assert.deepEqual(
+    await serveRequest(port, reqId(206), { op: "fill_secret", tabRef: refA, origin: "https://bank.example.test", value: "pw1" }, 60_000, () => 0),
+    { kind: "refused", reason: "redaction_refused" },
+  );
+
+  // Committed cross-doc nav on tab A ONLY (tab B still holds its tainted doc!) -> taint STILL holds!
+  loaderIds.set(refA.tabId, "L-taint-1-2");
+  assert.deepEqual(
+    await serveRequest(port, reqId(207), { op: "fill_secret", tabRef: refA, origin: "https://bank.example.test", value: "pw1" }, 60_000, () => 0),
+    { kind: "refused", reason: "redaction_refused" },
+  );
+
+  // Once tab B ALSO closes (or commits a new loaderId), taint clears and fill succeeds!
+  assert.equal((await serveRequest(port, reqId(208), { op: "close", tabRef: refB }, 60_000, () => 0)).kind, "ok");
+  assert.equal(
+    (await serveRequest(port, reqId(209), { op: "fill_secret", tabRef: refA, origin: "https://bank.example.test", value: "pw1" }, 60_000, () => 0)).kind,
+    "ok",
+  );
+  assert.equal(fillCalls, 1);
+  ports.destroy();
+});
+
+test("R2-P2-1 & R2-P2-2: card regex ignores company/span/Japan and matchElementValue refuses fenced, secret-filled, and CVC/OTP fields", async () => {
+  // R2-P2-1: form with company/span/Japan inputs BEFORE cc-number fills ONLY cc-number!
+  const company = makeFakeElement({ tagName: "INPUT", type: "text", name: "company" });
+  const spanField = makeFakeElement({ tagName: "INPUT", type: "text", id: "span-input" });
+  const japanField = makeFakeElement({ tagName: "INPUT", type: "text", placeholder: "Japan address" });
+  const ccNumber = makeFakeElement({ tagName: "INPUT", type: "text", attrs: { autocomplete: "cc-number" } });
+  const formInputs = [company, spanField, japanField, ccNumber];
+  const formTarget = makeFakeElement({ tagName: "FORM", inputsInForm: formInputs });
+  let activeEl: Record<string, unknown> = formTarget;
+  const helpers = makeSimulatedDomHelpers(() => activeEl);
+
+  const cardRes = await helpers.fillCardFields("t1", undefined, { number: "4242424242424242" }, "https://app.example.test");
+  assert.deepEqual(cardRes, { delivery: "complete", filledFields: ["number"] });
+  assert.equal(company["value"], "");
+  assert.equal(spanField["value"], "");
+  assert.equal(japanField["value"], "");
+  assert.equal(ccNumber["value"], "4242424242424242");
+
+  // R2-P2-2: matchElementValue in AutomationDomHelpers refuses CVC, OTP, password, card-number fields!
+  for (const sensitive of [
+    makeFakeElement({ tagName: "INPUT", type: "text", attrs: { autocomplete: "cc-csc" } }),
+    makeFakeElement({ tagName: "INPUT", type: "text", attrs: { autocomplete: "one-time-code" } }),
+    makeFakeElement({ tagName: "INPUT", type: "text", name: "cvv" }),
+    makeFakeElement({ tagName: "INPUT", type: "text", id: "otp_code" }),
+    makeFakeElement({ tagName: "INPUT", type: "password" }),
+  ]) {
+    sensitive["value"] = "1234";
+    activeEl = sensitive;
+    assert.equal(await helpers.matchElementValue("t1", 9, "1234"), "redaction_refused");
+  }
+  // Ordinary text field still matches cleanly
+  const ordinary = makeFakeElement({ tagName: "INPUT", type: "text", name: "city" });
+  ordinary["value"] = "Seoul";
+  activeEl = ordinary;
+  assert.deepEqual(await helpers.matchElementValue("t1", 9, "Seoul"), { matches: true });
+
+  // R2-P2-2: port.matchElementValue refused while fenced!
+  const states = new Map<string, DesktopPreviewTabState>();
+  const subs = new Set<(id: string, state: DesktopPreviewTabState) => void>();
+  let matchCalls = 0;
+  const ports = createAutomationPorts({
+    epoch: EPOCH,
+    newTabId: () => "match-tab",
+    renderer: {
+      open: ({ threadKey, tabId, url }) => {
+        const rt = runtimeTabIdFor(threadKey, tabId)!;
+        queueMicrotask(() => {
+          const st = makeState(rt, url, "Success");
+          states.set(rt, st);
+          for (const l of subs) l(rt, st);
+        });
+      },
+      close: () => undefined,
+    },
+    tabs: {
+      state: (id) => states.get(id) ?? null,
+      subscribe: (l) => (subs.add(l), () => subs.delete(l)),
+      navigate: async () => undefined,
+      goBack: async () => undefined,
+      goForward: async () => undefined,
+      mainFrameLoaderId: async () => "L-m1",
+      observeSources: async () => makeMinimalObserveSources("https://app.example.test/pay"),
+      cdp: async () => null,
+      fillSecretField: async () => "ok",
+      matchElementValue: async () => {
+        matchCalls += 1;
+        return { matches: true };
+      },
+    },
+  });
+  const port = ports.portFor(THREAD);
+  const open = await serveRequest(port, reqId(300), { op: "open", url: "https://app.example.test/pay" }, 60_000, () => 0);
+  assert.equal(open.kind, "ok");
+  const ref = open.tabRef!;
+  assert.equal(
+    (await serveRequest(port, reqId(301), { op: "fill_secret", tabRef: ref, origin: "https://app.example.test", target: { kind: "ref", elementRef: { backendNodeId: 55 } }, value: "999999" }, 60_000, () => 0)).kind,
+    "ok",
+  );
+  const matchedWhileFenced = await port.matchElementValue!(ref, 55, "999999");
+  assert.equal("kind" in matchedWhileFenced && matchedWhileFenced.reason, "redaction_refused");
+  assert.equal(matchCalls, 0);
   ports.destroy();
 });

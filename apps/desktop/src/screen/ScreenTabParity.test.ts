@@ -302,6 +302,7 @@ test("S2-01: fill_secret, fill_login, fill_card enforce origin_mismatch, remembe
   const subs = new Set<(id: string, state: DesktopPreviewTabState) => void>();
   const filledSecrets: Array<{ node?: number; len: number }> = [];
   let echoedEval: unknown = {};
+  let loaderId = "loader-1";
   const ports = createAutomationPorts({
     epoch: EPOCH,
     newTabId: () => "secret-tab",
@@ -324,6 +325,7 @@ test("S2-01: fill_secret, fill_login, fill_card enforce origin_mismatch, remembe
       goForward: async () => undefined,
       observeSources: async () => makeRichObserveSources({}),
       cdp: async () => null,
+      mainFrameLoaderId: async () => loaderId,
       fillSecretField: async (_id, backendNodeId, value) => {
         filledSecrets.push({ ...(backendNodeId !== undefined ? { node: backendNodeId } : {}), len: value.length });
         return "ok";
@@ -410,7 +412,8 @@ test("S2-01: fill_secret, fill_login, fill_card enforce origin_mismatch, remembe
   const fencedEval = await serveRequest(port, reqId(15), { op: "evaluate", tabRef: ref, expression: "echo()" }, 60_000, () => 0);
   assert.deepEqual(fencedEval, { kind: "refused", reason: "redaction_refused" });
 
-  // After navigation lifts the fence, echoing any previously filled secret in evaluate() is still masked by DeliverySession!
+  // After a committed cross-document navigation (loaderId changes) lifts the fence, echoing any previously filled secret in evaluate() is still masked by DeliverySession!
+  loaderId = "loader-2";
   const nextState = makeFakeState(ref.tabId, { navStatus: { kind: "Loading", url: "https://app.example.test/done", title: "Done" } });
   states.set(ref.tabId, nextState);
   for (const l of subs) l(ref.tabId, nextState);

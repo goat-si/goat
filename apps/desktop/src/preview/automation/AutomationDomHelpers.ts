@@ -515,11 +515,25 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
       }
     },
 
+    async mainFrameLoaderId(tabId: string): Promise<string | null> {
+      const found = await sessionFor(tabId);
+      if (found === null || typeof found === "string") return null;
+      try {
+        const tree = (await found.send("Page.getFrameTree", {})) as {
+          frameTree?: { frame?: { loaderId?: unknown } };
+        };
+        const loaderId = tree?.frameTree?.frame?.loaderId;
+        return typeof loaderId === "string" && loaderId.length > 0 ? loaderId : null;
+      } catch {
+        return null;
+      }
+    },
+
     async matchElementValue(
       tabId: string,
       backendNodeId: number,
       expectedValue: string,
-    ): Promise<{ readonly matches: boolean } | "devtools_open" | "unavailable" | null> {
+    ): Promise<{ readonly matches: boolean } | "redaction_refused" | "devtools_open" | "unavailable" | null> {
       const found = await sessionFor(tabId);
       if (found === null || typeof found === "string") return found;
       let objectId: string | null = null;
@@ -527,9 +541,27 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
         objectId = await resolveNodeOrActiveObject(found, backendNodeId, "null");
         if (!objectId) return { matches: false };
         const fn = `function(expected) {
-          if (!this) return false;
-          if (typeof this.value === "string") return this.value === expected;
-          return ((this.textContent || "").trim()) === expected;
+          const el = this;
+          if (!el) return false;
+          const tag = (el.tagName || "").toUpperCase();
+          const type = tag === "INPUT" ? (el.type || "text").toLowerCase() : "";
+          const acTokens = (el.getAttribute ? (el.getAttribute("autocomplete") || "") : "").toLowerCase().trim().split(/\\s+/);
+          const sensitiveAc = new Set(["one-time-code", "cc-csc", "cc-number", "current-password", "new-password"]);
+          const meta = [
+            el.name || "",
+            el.id || "",
+            el.placeholder || "",
+            el.getAttribute ? (el.getAttribute("aria-label") || "") : "",
+          ].join(" ");
+          if (
+            type === "password" ||
+            acTokens.some((tok) => sensitiveAc.has(tok)) ||
+            /password|passcode|pin|otp|totp|2fa|mfa|cvc|cvv|csc|security.?code|card.?num|cc.?num|\\bpan\\b|secret|token/i.test(meta)
+          ) {
+            return "redaction_refused";
+          }
+          if (typeof el.value === "string") return el.value === expected;
+          return ((el.textContent || "").trim()) === expected;
         }`;
         const response = (await found.send("Runtime.callFunctionOn", {
           objectId,
@@ -537,6 +569,7 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
           arguments: [{ value: expectedValue }],
           returnByValue: true,
         })) as { result?: { value?: unknown } };
+        if (response.result?.value === "redaction_refused") return "redaction_refused";
         return { matches: response.result?.value === true };
       } catch {
         return mapSessionError(found);
@@ -796,9 +829,11 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
           }
           const scope = (this && typeof this.closest === "function" && this.closest("form")) || (this && this.ownerDocument) || document;
           const nonFillTypes = new Set(["hidden", "submit", "button", "checkbox", "radio", "file", "reset", "image"]);
-          const controls = Array.from(scope.querySelectorAll("input")).filter(
-            (el) => !el.disabled && !el.readOnly && !nonFillTypes.has((el.type || "text").toLowerCase()),
-          );
+          const isFillableInput = (el) =>
+            el && el.nodeType === 1 && (el.tagName || "").toUpperCase() === "INPUT" && !el.disabled && !el.readOnly && !nonFillTypes.has((el.type || "text").toLowerCase());
+          const controls = Array.from(scope.querySelectorAll("input")).filter(isFillableInput);
+          const explicitInput = hasTarget && isFillableInput(this) ? this : null;
+          const hasAc = (el, tok) => (el.getAttribute("autocomplete") || "").toLowerCase().trim().split(/\\s+/).includes(tok);
           const meta = (el) => [el.getAttribute("autocomplete") || "", el.name || "", el.id || "", el.placeholder || "", el.getAttribute("aria-label") || ""].join(" ").toLowerCase();
           const setControl = (el, val) => {
             if (typeof el.focus === "function") el.focus();
@@ -810,17 +845,21 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
             return true;
           };
           const used = new Set();
+          const wanted = [num, expMonth, expYear, cvc, name].filter((v) => v !== null).length;
           const findField = (ac, regex) => {
-            const byAc = controls.find((el) => !used.has(el) && (el.getAttribute("autocomplete") || "").toLowerCase().includes(ac));
+            if (explicitInput && !used.has(explicitInput) && (hasAc(explicitInput, ac) || regex.test(meta(explicitInput)) || wanted === 1)) {
+              used.add(explicitInput);
+              return explicitInput;
+            }
+            const byAc = controls.find((el) => !used.has(el) && hasAc(el, ac));
             if (byAc) { used.add(byAc); return byAc; }
             const byMeta = controls.find((el) => !used.has(el) && regex.test(meta(el)));
             if (byMeta) { used.add(byMeta); return byMeta; }
             return null;
           };
           const filled = [];
-          const wanted = [num, expMonth, expYear, cvc, name].filter((v) => v !== null).length;
           if (num !== null) {
-            const el = findField("cc-number", /card.?num|cc.?num|cardnumber|pan/);
+            const el = findField("cc-number", /card.?num|cc.?num|cardnumber|\\bpan\\b/);
             if (el && setControl(el, num)) filled.push("number");
           }
           const monthEl = expMonth !== null ? findField("cc-exp-month", /exp.?month|cc.?month|\\bmonth\\b/) : null;
