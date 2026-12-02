@@ -219,7 +219,7 @@ function MemoryEnvironment({
   const adminAllowed = useAtomValue(memory.hubSettingsGet.permissionAtom(environmentId));
   const writeAllowed = useAtomValue(memory.upsert.permissionAtom(environmentId));
   const isGoat2Host =
-    Option.isSome(session) && session.value.target._tag === "Goat2PenConnectionTarget";
+    Option.isSome(session) && session.value.target?._tag === "Goat2PenConnectionTarget";
   const supported = config !== null && supportsMemoryProtocol(config.environment.capabilities);
   // Remount all projections on connection replacement or loss of access. No late reply survives.
   if (Option.isNone(session))

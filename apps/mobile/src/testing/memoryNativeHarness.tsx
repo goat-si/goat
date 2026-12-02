@@ -265,6 +265,9 @@ vi.mock("../components/ui/AppText", async () => ({ AppText: (await import("react
 vi.mock("../components/ui/ScreenScrollView", async () => ({
   ScreenScrollView: (await import("react-native")).View,
 }));
+// The GOAT 2 Memory v2 screen has its own tests and pulls native-only UI (segmented control); the
+// legacy memory route suites render it as a stub.
+vi.mock("../features/settings/MemoryV2Screen", () => ({ MemoryV2Screen: () => null }));
 vi.mock("../features/settings/components/SettingsScreen", () => ({
   SettingsScreen: ({ children }: { children: ReactNode }) => <div>{children}</div>,
 }));
