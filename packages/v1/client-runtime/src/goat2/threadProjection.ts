@@ -27,6 +27,7 @@ import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type { FrameOf, HostFrame } from "./frames.ts";
+import { decodeRemoteMachineThreadId, encodeRemoteMachineThreadId, scopeRemoteTurnItem } from "./remoteThreadIdentity.ts";
 import { deriveThreadAttribution, projectLaunchLineage } from "./shellProjection.ts";
 import { recordGoat2ProjectionClientRequestIds } from "./threadConfirmation.ts";
 import {
@@ -846,7 +847,7 @@ export function projectGoat2Thread(
   for (const entry of timeline) {
     if (entry.kind === "completed") {
       const targetId = allocId(entry.item.id, entry.runId);
-      const projected = projectTurnItem(targetId === entry.item.id ? entry.item : { ...entry.item, id: targetId });
+      const projected = projectTurnItem(scopeRemoteTurnItem(targetId === entry.item.id ? entry.item : { ...entry.item, id: targetId }, threadId));
       if (projected === null) continue;
       const out = state.toolOutput[entry.item.id];
       const outMatches = out !== undefined && (out.finishedRunId === entry.runId || (out.finishedRunId === undefined && entry.runId === latestRunId));
@@ -880,7 +881,7 @@ export function projectGoat2Thread(
       if (enriched.type === "assistant_message" || enriched.type === "reasoning") { enriched = { ...enriched, text: liveText, streaming: true }; handledStreaming.add(rawId); }
       else if (enriched.type === "proposed_plan") { enriched = { ...enriched, markdown: liveText, streaming: true }; handledStreaming.add(rawId); }
     }
-    const projected = projectTurnItem(enriched);
+    const projected = projectTurnItem(scopeRemoteTurnItem(enriched, threadId));
     if (projected === null) continue;
     const out = state.toolOutput[rawId];
     const item = out !== undefined && out.finishedRunId === undefined ? overlayOutput(projected, out) : projected;
@@ -939,7 +940,7 @@ export function projectGoat2Thread(
       if (requestCards.get(req.opened.requestId) !== expected) {
         let card: OrchestrationV2TurnItem | null = null;
         if (req.opened.item !== undefined) {
-          const p = projectTurnItem({ ...req.opened.item, id: allocId(req.opened.item.id, req.opened.runId) });
+          const p = projectTurnItem(scopeRemoteTurnItem({ ...req.opened.item, id: allocId(req.opened.item.id, req.opened.runId) }, threadId));
           if (p !== null && p.type === expected) card = p;
         }
         if (card === null) {
@@ -994,6 +995,14 @@ export function projectGoat2Thread(
     usageUpdatedAt: parseDate(state.usage?.updatedAt), createdAt: effectiveCreatedAt, updatedAt: effectiveUpdatedAt, options,
   });
   const launchedBy = projectLaunchLineage(meta.launchedBy);
+  const remote = decodeRemoteMachineThreadId(threadId);
+  const scopeRelated = (id: string | null) => id !== null && remote ? encodeRemoteMachineThreadId(remote.nodeId, id) : id;
+  const parentThreadId = scopeRelated(meta.parentThreadId);
+  const projectId = remote
+    ? meta.projectId === null
+      ? `${FOLDER_PREFIX}remote:${encodeURIComponent(remote.nodeId)}:${meta.cwd}`
+      : encodeRemoteMachineThreadId(remote.nodeId, meta.projectId)
+    : meta.projectId ?? `${FOLDER_PREFIX}${meta.cwd}`;
   const attribution = deriveThreadAttribution({
     botId: meta.botId, launchedBy: meta.launchedBy,
     parent: meta.parentThreadId !== null ? { threadId: meta.parentThreadId } : null,
@@ -1001,12 +1010,12 @@ export function projectGoat2Thread(
 
   const projection = Schema.decodeUnknownSync(OrchestrationV2ThreadProjection)({
     thread: compact({
-      createdBy: attribution.createdBy, creationSource: attribution.creationSource, id: threadId, projectId: meta.projectId ?? `${FOLDER_PREFIX}${meta.cwd}`,
+      createdBy: attribution.createdBy, creationSource: attribution.creationSource, id: threadId, projectId,
       title: meta.title, providerInstanceId: meta.providerInstanceId, modelSelection: meta.modelSelection,
       runtimeMode: meta.runtimeMode, interactionMode: "default", branch: meta.branch, worktreePath: meta.worktreePath,
       activeProviderThreadId, launchedBy,
-      lineage: { parentThreadId: meta.parentThreadId, relationshipToParent: meta.relationshipToParent, rootThreadId: meta.parentThreadId ?? threadId },
-      latestAnswerExcerpt: meta.latestAnswerExcerpt, sideChatOf: meta.sideChatOf, forkedFrom: meta.forkedFrom,
+      lineage: { parentThreadId, relationshipToParent: meta.relationshipToParent, rootThreadId: parentThreadId ?? threadId },
+      latestAnswerExcerpt: meta.latestAnswerExcerpt, sideChatOf: scopeRelated(meta.sideChatOf), forkedFrom: meta.forkedFrom && { ...meta.forkedFrom, threadId: scopeRelated(meta.forkedFrom.threadId) },
       createdAt: effectiveCreatedAt, updatedAt: effectiveUpdatedAt, archivedAt: meta.archivedAt,
       settledOverride: meta.settledOverride, settledAt: meta.settledAt, unsettledAt: meta.unsettledAt,
       snoozedUntil: meta.snoozedUntil, snoozedAt: meta.snoozedAt, lastSnoozeWakeAt: meta.lastSnoozeWakeAt,

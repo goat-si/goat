@@ -30,6 +30,7 @@ import type {
 } from "@goat2/contracts-rs";
 import { DateTime, Effect, Schema } from "effect";
 import type { CommandBody } from "./frames.ts";
+import { decodeRemoteMachineThreadId, wireThread } from "./remoteThreadIdentity.ts";
 import { isGoat2FolderProjectId } from "./shellProjection.ts";
 import {
   decodeScopedTurnItemId,
@@ -577,6 +578,24 @@ export function dispatchGoat2Command(
   wire: Wire,
   input: OrchestrationV2Command,
 ): Effect.Effect<OrchestrationV2DispatchCommandResult, unknown> {
+  const threadId = "threadId" in input ? input.threadId : undefined;
+  const remote = threadId === undefined ? null : decodeRemoteMachineThreadId(threadId);
+  if (remote && threadId !== undefined) {
+    if (!["message.dispatch", "thread.stop", "run.interrupt", "runtime-request.respond", "thread.user-input.dismiss"].includes(input.type)) {
+      return Effect.fail(dispatchError(input, "This action is unavailable on a remote thread.", "unsupported"));
+    }
+    return buildCommandBody(wire, input).pipe(
+      Effect.flatMap((body) => {
+        if (body.type !== "send_input" && body.type !== "stop_thread" && body.type !== "resolve_request") {
+          return Effect.fail(dispatchError(input, "This action is unavailable on a remote thread.", "unsupported"));
+        }
+        return wire.command({ ...body, ...wireThread(threadId, wire) }, { clientRequestId: input.commandId }).pipe(
+          Effect.map((): OrchestrationV2DispatchCommandResult => ({ sequence: nextSequence() })),
+          Effect.mapError((error) => mapDispatchError(input, error)),
+        );
+      }),
+    );
+  }
   if (
     input.type === "thread.metadata.update" &&
     input.regenerateTitle !== true &&
