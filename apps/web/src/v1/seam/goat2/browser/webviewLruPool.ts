@@ -329,12 +329,28 @@ export const useWebviewLruPoolStore = create<WebviewLruPoolState>()((set) => ({
       let restoringByRuntimeTabId = state.restoringByRuntimeTabId;
       let shouldBumpMountGeneration = false;
 
+      const applyOverrideUrl = (
+        base: SuspendedWebviewSnapshot,
+        nextUrl: string | undefined,
+      ): SuspendedWebviewSnapshot => {
+        if (nextUrl === undefined || nextUrl === base.url) return base;
+        return {
+          ...base,
+          url: nextUrl,
+          title: null,
+          favicon: null,
+          thumbnailDataUrl: null,
+          isPrivate: isSensitivePreviewUrl(nextUrl),
+          scrollLeft: 0,
+          scrollTop: 0,
+        };
+      };
+
       if (suspended !== undefined) {
         const nextSuspended = { ...state.suspendedByRuntimeTabId };
         delete nextSuspended[runtimeTabId];
         suspendedByRuntimeTabId = nextSuspended;
-        const promoted: SuspendedWebviewSnapshot =
-          overrideUrl !== undefined ? { ...suspended, url: overrideUrl } : suspended;
+        const promoted = applyOverrideUrl(suspended, overrideUrl);
         restoringByRuntimeTabId = {
           ...state.restoringByRuntimeTabId,
           [runtimeTabId]: promoted,
@@ -344,7 +360,7 @@ export const useWebviewLruPoolStore = create<WebviewLruPoolState>()((set) => ({
         if (overrideUrl !== undefined) {
           restoringByRuntimeTabId = {
             ...state.restoringByRuntimeTabId,
-            [runtimeTabId]: { ...existingRestoring, url: overrideUrl },
+            [runtimeTabId]: applyOverrideUrl(existingRestoring, overrideUrl),
           };
         }
         shouldBumpMountGeneration = true;

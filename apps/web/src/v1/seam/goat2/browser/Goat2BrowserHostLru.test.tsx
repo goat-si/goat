@@ -23,48 +23,22 @@ const recordCall =
   };
 
 const fakePreview = Object.freeze({
-  setForwardedShortcuts: recordCall("setForwardedShortcuts"),
-  createTab: recordCall("createTab"),
-  closeTab: recordCall("closeTab"),
-  registerWebview: recordCall("registerWebview"),
-  navigate: recordCall("navigate"),
-  goBack: recordCall("goBack"),
-  goForward: recordCall("goForward"),
-  refresh: recordCall("refresh"),
-  stopLoading: recordCall("stopLoading"),
-  zoomIn: recordCall("zoomIn"),
-  zoomOut: recordCall("zoomOut"),
-  resetZoom: recordCall("resetZoom"),
-  setZoomFactor: recordCall("setZoomFactor"),
-  hardReload: recordCall("hardReload"),
-  setAudioMuted: recordCall("setAudioMuted"),
-  openDevTools: recordCall("openDevTools"),
-  getPreviewConfig: async () => ({
-    partition: "persist:goat2-browser",
-    webPreferences: "sandbox=yes",
-  }),
-  onStateChange: (listener: StateListener) => {
-    stateListeners.add(listener);
-    return () => {
-      stateListeners.delete(listener);
-    };
-  },
+  setForwardedShortcuts: recordCall("setForwardedShortcuts"), createTab: recordCall("createTab"),
+  closeTab: recordCall("closeTab"), registerWebview: recordCall("registerWebview"),
+  navigate: recordCall("navigate"), goBack: recordCall("goBack"), goForward: recordCall("goForward"),
+  refresh: recordCall("refresh"), stopLoading: recordCall("stopLoading"),
+  zoomIn: recordCall("zoomIn"), zoomOut: recordCall("zoomOut"), resetZoom: recordCall("resetZoom"),
+  setZoomFactor: recordCall("setZoomFactor"), hardReload: recordCall("hardReload"),
+  setAudioMuted: recordCall("setAudioMuted"), openDevTools: recordCall("openDevTools"),
+  getPreviewConfig: async () => ({ partition: "persist:goat2-browser", webPreferences: "sandbox=yes" }),
+  onStateChange: (listener: StateListener) => { stateListeners.add(listener); return () => { stateListeners.delete(listener); }; },
   onOpenLink: () => () => undefined,
-  onAgentTab: (listener: (request: AgentTabRequest) => void) => {
-    agentTabListeners.add(listener);
-    return () => {
-      agentTabListeners.delete(listener);
-    };
-  },
-  captureScreenshot: recordCall("captureScreenshot"),
-  revealArtifact: recordCall("revealArtifact"),
+  onAgentTab: (listener: (request: AgentTabRequest) => void) => { agentTabListeners.add(listener); return () => { agentTabListeners.delete(listener); }; },
+  captureScreenshot: recordCall("captureScreenshot"), revealArtifact: recordCall("revealArtifact"),
   copyArtifactToClipboard: recordCall("copyArtifactToClipboard"),
   recording: {
-    startScreencast: recordCall("startScreencast"),
-    stopScreencast: recordCall("stopScreencast"),
-    save: recordCall("save"),
-    onInput: () => () => undefined,
-    onPrivate: () => () => undefined,
+    startScreencast: recordCall("startScreencast"), stopScreencast: recordCall("stopScreencast"),
+    save: recordCall("save"), onInput: () => () => undefined, onPrivate: () => () => undefined,
   },
 });
 
@@ -74,25 +48,13 @@ const fakePreview = Object.freeze({
 });
 
 if (typeof globalThis.ResizeObserver === "undefined") {
-  globalThis.ResizeObserver = class {
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-  };
+  globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
 }
-if (typeof Element.prototype.getAnimations !== "function") {
-  Element.prototype.getAnimations = () => [];
-}
+if (typeof Element.prototype.getAnimations !== "function") { Element.prototype.getAnimations = () => []; }
 if (typeof Element.prototype.scrollTo !== "function") {
-  Element.prototype.scrollTo = function (
-    this: Element,
-    optionsOrX?: ScrollToOptions | number,
-    y?: number,
-  ) {
-    if (typeof optionsOrX === "number") {
-      this.scrollLeft = optionsOrX;
-      this.scrollTop = y ?? 0;
-    } else if (optionsOrX) {
+  Element.prototype.scrollTo = function (this: Element, optionsOrX?: ScrollToOptions | number, y?: number) {
+    if (typeof optionsOrX === "number") { this.scrollLeft = optionsOrX; this.scrollTop = y ?? 0; }
+    else if (optionsOrX) {
       if (optionsOrX.left !== undefined) this.scrollLeft = optionsOrX.left;
       if (optionsOrX.top !== undefined) this.scrollTop = optionsOrX.top;
     }
@@ -100,22 +62,10 @@ if (typeof Element.prototype.scrollTo !== "function") {
 }
 if (typeof globalThis.CSS === "undefined" || typeof globalThis.CSS.escape !== "function") {
   const escapeCss = (value: string) => value.replaceAll("\\", "\\\\").replaceAll('"', '\\"');
-  (globalThis as unknown as { CSS: { escape: (value: string) => string } }).CSS = {
-    escape: escapeCss,
-  };
+  (globalThis as unknown as { CSS: { escape: (value: string) => string } }).CSS = { escape: escapeCss };
 }
 if (typeof window.matchMedia !== "function") {
-  window.matchMedia = () =>
-    ({
-      matches: false,
-      media: "",
-      onchange: null,
-      addEventListener: () => undefined,
-      removeEventListener: () => undefined,
-      addListener: () => undefined,
-      removeListener: () => undefined,
-      dispatchEvent: () => false,
-    }) as MediaQueryList;
+  window.matchMedia = () => ({ matches: false, media: "", onchange: null, addEventListener: () => undefined, removeEventListener: () => undefined, addListener: () => undefined, removeListener: () => undefined, dispatchEvent: () => false }) as MediaQueryList;
 }
 
 const {
@@ -207,6 +157,40 @@ function makeCursorSnapshot(
   };
 }
 
+function mountTestRoot() {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  cleanups.push(() => {
+    act(() => root.unmount());
+    container.remove();
+  });
+  return { container, root };
+}
+
+function makeDesktopOverlay(
+  navStatus: Parameters<typeof applyPreviewDesktopState>[2] extends infer O
+    ? NonNullable<O>["navStatus"]
+    : never,
+  patch: Partial<NonNullable<Parameters<typeof applyPreviewDesktopState>[2]>> = {},
+): NonNullable<Parameters<typeof applyPreviewDesktopState>[2]> {
+  return {
+    hasWebContents: true,
+    navStatus,
+    canGoBack: false,
+    canGoForward: false,
+    loading: false,
+    zoomFactor: 1,
+    pictureInPicture: false,
+    colorScheme: "system",
+    audioMuted: false,
+    audible: false,
+    controller: "none",
+    favicon: null,
+    ...patch,
+  };
+}
+
 function seedOpenTab(tabId: string, url: string): string {
   openGoat2BrowserTab(ref, tabId, url);
   useRightPanelStore.getState().openBrowser(ref, tabId);
@@ -262,13 +246,7 @@ afterEach(async () => {
 
 describe("Goat2BrowserHost + V1BrowserTab LRU webview suspension and reclamation", () => {
   it("evicts the LRU idle <webview> beyond 3 tabs, unmounts it from the DOM, and calls previewBridge.closeTab", async () => {
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
-    cleanups.push(() => {
-      act(() => root.unmount());
-      container.remove();
-    });
+    const { container, root } = mountTestRoot();
 
     await act(async () => {
       root.render(
@@ -351,13 +329,7 @@ describe("Goat2BrowserHost + V1BrowserTab LRU webview suspension and reclamation
   });
 
   it("never evicts an active visible tab or agent-attached <webview> even when 4+ tabs are opened", async () => {
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
-    cleanups.push(() => {
-      act(() => root.unmount());
-      container.remove();
-    });
+    const { container, root } = mountTestRoot();
 
     await act(async () => {
       root.render(
@@ -461,13 +433,7 @@ describe("Goat2BrowserHost + V1BrowserTab LRU webview suspension and reclamation
     const rt4 = seedOpenTab("tab-4", "https://four.example.test/");
     setSpacePreviewThumbnail(ref.threadId, "tab-1", "data:image/jpeg;base64,RESTORETHUMB");
 
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
-    cleanups.push(() => {
-      act(() => root.unmount());
-      container.remove();
-    });
+    const { container, root } = mountTestRoot();
 
     const renderView = (activeTabId: string) => {
       act(() => {
@@ -595,14 +561,7 @@ describe("Goat2BrowserHost + V1BrowserTab LRU webview suspension and reclamation
   });
 
   it("restores, refreshes, or navigates a suspended LoadFailed tab even when 3 protected agent tabs are live", async () => {
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
-    cleanups.push(() => {
-      act(() => root.unmount());
-      container.remove();
-    });
-
+    const { container, root } = mountTestRoot();
     const renderView = (activeTabId: string) => {
       act(() => {
         root.render(
@@ -634,26 +593,14 @@ describe("Goat2BrowserHost + V1BrowserTab LRU webview suspension and reclamation
     const rtFailedNav = seedOpenTab("failed-nav", "https://down-nav.example.test/");
 
     const seedLoadFailed = (tabId: string, url: string) => {
-      applyPreviewDesktopState(ref, tabId, {
-        hasWebContents: true,
-        navStatus: {
-          _tag: "LoadFailed",
-          url,
-          title: "",
-          code: -102,
-          description: "ERR_CONNECTION_REFUSED",
-        },
-        canGoBack: true,
-        canGoForward: true,
-        loading: false,
-        zoomFactor: 1,
-        pictureInPicture: false,
-        colorScheme: "system",
-        audioMuted: false,
-        audible: false,
-        controller: "none",
-        favicon: null,
-      });
+      applyPreviewDesktopState(
+        ref,
+        tabId,
+        makeDesktopOverlay(
+          { _tag: "LoadFailed", url, title: "", code: -102, description: "ERR_CONNECTION_REFUSED" },
+          { canGoBack: true, canGoForward: true },
+        ),
+      );
     };
 
     seedLoadFailed("failed-restore", "https://down-restore.example.test/");
@@ -687,13 +634,18 @@ describe("Goat2BrowserHost + V1BrowserTab LRU webview suspension and reclamation
     expect(backButton?.disabled).toBe(true);
     expect(forwardButton?.disabled).toBe(true);
 
-    // 1) Explicit Restore button on suspended LoadFailed tab clears LoadFailed -> Loading and keeps webview mounted.
-    const restoreButton = container.querySelector<HTMLButtonElement>(
-      `[data-browser-restore-tab="${CSS.escape(rtFailedRestore)}"]`,
+    // 1) PreviewUnreachable takes precedence over the suspended card so LoadFailed errors stay visible;
+    // clicking Reload clears LoadFailed -> Loading and remounts the webview cleanly.
+    expect(container.querySelector("[data-preview-unreachable]")).not.toBeNull();
+    expect(
+      container.querySelector(`[data-browser-tab-suspended="${CSS.escape(rtFailedRestore)}"]`),
+    ).toBeNull();
+    const reloadButton = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+      (button) => button.textContent?.trim() === "Reload",
     );
-    expect(restoreButton).not.toBeNull();
+    expect(reloadButton).toBeDefined();
     await act(async () => {
-      restoreButton?.click();
+      reloadButton?.click();
     });
     await flushHost();
 
@@ -705,6 +657,26 @@ describe("Goat2BrowserHost + V1BrowserTab LRU webview suspension and reclamation
     expect(container.querySelector("[data-preview-unreachable]")).toBeNull();
     expect(mountedWebviewTabIds(container)).toContain(rtFailedRestore);
     expect(container.querySelector(`[data-browser-surface-slot="${CSS.escape(rtFailedRestore)}"]`)).not.toBeNull();
+
+    // If the restored tab fails again with a real sized slot flipping visible true -> false while 3 protected
+    // agent tabs are live, PreviewUnreachable stays visible (never looping back to "Tab suspended to save memory").
+    const failedLease = acquireBrowserSurface(rtFailedRestore);
+    cleanups.push(() => failedLease.release());
+    await act(async () => {
+      failedLease.present({ x: 0, y: 0, width: 900, height: 600 }, true);
+    });
+    await flushHost();
+    await act(async () => {
+      seedLoadFailed("failed-restore", "https://down-restore.example.test/");
+      failedLease.present({ x: 0, y: 0, width: 900, height: 600 }, false);
+    });
+    await flushHost();
+
+    expect(useWebviewLruPoolStore.getState().restoringByRuntimeTabId[rtFailedRestore]).toBeUndefined();
+    expect(container.querySelector("[data-preview-unreachable]")).not.toBeNull();
+    expect(
+      container.querySelector(`[data-browser-tab-suspended="${CSS.escape(rtFailedRestore)}"]`),
+    ).toBeNull();
 
     // 2) Refresh on suspended LoadFailed tab clears LoadFailed -> Loading and mounts webview cleanly.
     renderView("failed-refresh");
@@ -747,13 +719,7 @@ describe("Goat2BrowserHost + V1BrowserTab LRU webview suspension and reclamation
     const rt3 = seedOpenTab("tab-3", "https://three.example.test/");
     const rt4 = seedOpenTab("tab-4", "https://four.example.test/");
 
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
-    cleanups.push(() => {
-      act(() => root.unmount());
-      container.remove();
-    });
+    const { container, root } = mountTestRoot();
 
     const renderView = (activeTabId: string) => {
       act(() => {
@@ -901,28 +867,15 @@ describe("Goat2BrowserHost + V1BrowserTab LRU webview suspension and reclamation
 
   it("renders BrowserTabSuspendedSurface inside BrowserSurfaceSlot children with pointer-events-auto for sheet-mode portaling, and falls back only when surface slot is not visible", async () => {
     const rt1 = seedOpenTab("slot-tab", "https://slot.example.test/");
-    applyPreviewDesktopState(ref, "slot-tab", {
-      hasWebContents: false,
-      navStatus: { _tag: "Success", url: "https://slot.example.test/", title: "Slot Tab" },
-      canGoBack: false,
-      canGoForward: false,
-      loading: false,
-      zoomFactor: 1.25,
-      pictureInPicture: false,
-      colorScheme: "system",
-      audioMuted: false,
-      audible: false,
-      controller: "none",
-      favicon: null,
-    });
-
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
-    cleanups.push(() => {
-      act(() => root.unmount());
-      container.remove();
-    });
+    applyPreviewDesktopState(
+      ref,
+      "slot-tab",
+      makeDesktopOverlay(
+        { _tag: "Success", url: "https://slot.example.test/", title: "Slot Tab" },
+        { hasWebContents: false, zoomFactor: 1.25 },
+      ),
+    );
+    const { container, root } = mountTestRoot();
 
     await act(async () => {
       useWebviewLruPoolStore.setState((state) => ({
@@ -985,5 +938,50 @@ describe("Goat2BrowserHost + V1BrowserTab LRU webview suspension and reclamation
     });
     await flushHost();
     expect(useWebviewLruPoolStore.getState().mountGenerationByTabId[rt1]).toBe(1);
+  });
+
+  it("reconciles hidden restored tabs back within MAX_LIVE_WEBVIEWS once hasWebContents settles", async () => {
+    const { root } = mountTestRoot();
+    const rtUser = seedOpenTab("hidden-user", "https://hidden-user.example.test/");
+    act(() => {
+      root.render(
+        <V1Boundary>
+          <Goat2BrowserHost />
+        </V1Boundary>,
+      );
+    });
+    await flushHost();
+
+    // Pin 3 agent tabs so idle budget is 0, suspend rtUser, then start restoring rtUser while hidden.
+    await act(async () => {
+      for (const listener of agentTabListeners) {
+        listener({ action: "open", threadKey, tabId: "agent-a", url: "https://a.example.test/" });
+        listener({ action: "open", threadKey, tabId: "agent-b", url: "https://b.example.test/" });
+        listener({ action: "open", threadKey, tabId: "agent-c", url: "https://c.example.test/" });
+      }
+      touchAndReconcileWebviewTab(rtUser);
+    });
+    await flushHost();
+    expect(useWebviewLruPoolStore.getState().suspendedByRuntimeTabId[rtUser]).toBeDefined();
+
+    await act(async () => {
+      useWebviewLruPoolStore.getState().restoreSuspendedTab(rtUser);
+    });
+    await flushHost();
+    expect(useWebviewLruPoolStore.getState().liveTabIds.has(rtUser)).toBe(true);
+
+    // Once hasWebContents settles while rtUser is still hidden (not visible), pool reconciles immediately.
+    await act(async () => {
+      applyPreviewDesktopState(
+        ref,
+        "hidden-user",
+        makeDesktopOverlay({ _tag: "Success", url: "https://hidden-user.example.test/", title: "Hidden User" }),
+      );
+    });
+    await flushHost();
+
+    expect(useWebviewLruPoolStore.getState().restoringByRuntimeTabId[rtUser]).toBeUndefined();
+    expect(useWebviewLruPoolStore.getState().liveTabIds.has(rtUser)).toBe(false);
+    expect(useWebviewLruPoolStore.getState().suspendedByRuntimeTabId[rtUser]).toBeDefined();
   });
 });

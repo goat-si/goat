@@ -534,10 +534,11 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
   ) : null;
 
   const surfaceVisible = visible && !isUnreachable;
+  const showUnreachable = navStatus._tag === "LoadFailed" && !isRestoring;
   const hasSurfaceSlot = Boolean(runtimeTabId && snapshot && !showEmptyState && previewBridge);
   const renderSuspendedInSlot = hasSurfaceSlot && surfaceVisible;
   const suspendedSurfaceNode =
-    runtimeTabId && activeRestoreSnapshot ? (
+    runtimeTabId && activeRestoreSnapshot && !showUnreachable ? (
       <BrowserTabSuspendedSurface
         runtimeTabId={runtimeTabId}
         snapshot={activeRestoreSnapshot}
@@ -617,7 +618,7 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
           <ZoomIndicator zoomFactor={desktopOverlay.zoomFactor} />
         ) : null}
         {!renderSuspendedInSlot ? suspendedSurfaceNode : null}
-        {navStatus._tag === "LoadFailed" && !isSuspended ? (
+        {showUnreachable ? (
           <div className="absolute inset-0 z-10 bg-background">
             <PreviewUnreachable
               url={navStatus.url}

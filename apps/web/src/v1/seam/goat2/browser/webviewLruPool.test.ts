@@ -430,10 +430,31 @@ describe("useWebviewLruPoolStore & reconcileWebviewLruPool", () => {
     restoreSuspendedWebviewTab(rt1);
     expect(useWebviewLruPoolStore.getState().mountGenerationByTabId[rt1]).toBe(1);
 
-    // Override URL while restoring -> generation bumps to 2 and updates restoring URL.
-    restoreSuspendedWebviewTab(rt1, { overrideUrl: "https://gen1.test/next" });
+    // Override URL while restoring -> generation bumps to 2, updates restoring URL, and clears stale metadata.
+    useWebviewLruPoolStore.setState((state) => ({
+      restoringByRuntimeTabId: {
+        ...state.restoringByRuntimeTabId,
+        [rt1]: {
+          ...state.restoringByRuntimeTabId[rt1]!,
+          title: "Old Title",
+          thumbnailDataUrl: "data:image/jpeg;base64,old",
+          scrollLeft: 30,
+          scrollTop: 420,
+          isPrivate: false,
+        },
+      },
+    }));
+    restoreSuspendedWebviewTab(rt1, { overrideUrl: "https://auth.example.test/login" });
     expect(useWebviewLruPoolStore.getState().mountGenerationByTabId[rt1]).toBe(2);
-    expect(useWebviewLruPoolStore.getState().restoringByRuntimeTabId[rt1]?.url).toBe("https://gen1.test/next");
+    expect(useWebviewLruPoolStore.getState().restoringByRuntimeTabId[rt1]).toMatchObject({
+      url: "https://auth.example.test/login",
+      title: null,
+      favicon: null,
+      thumbnailDataUrl: null,
+      isPrivate: true,
+      scrollLeft: 0,
+      scrollTop: 0,
+    });
 
     // Closing the tab clears its mount generation entry.
     useWebviewLruPoolStore.getState().forgetTabs([rt1]);

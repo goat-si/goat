@@ -411,9 +411,11 @@ function useBrowserHostLifetime(): void {
           if (restoring !== undefined) {
             if (nextOverlay?.navStatus._tag === "LoadFailed") {
               pool.clearRestoring(runtimeTabId);
+              needsReconcile = true;
             } else if (nextOverlay?.hasWebContents === true) {
               pool.clearRestoring(runtimeTabId);
               restoreViewportWrapperScrollPosition(runtimeTabId, restoring.scrollLeft, restoring.scrollTop);
+              needsReconcile = true;
             }
           }
 
