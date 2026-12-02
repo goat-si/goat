@@ -24,8 +24,9 @@ use crate::paths::{INDEX_DIR, resolve_no_symlinks};
 pub const BEKKO_MODEL_ID: &str = "hotchpotch/bekko-embedding-v1-a8m";
 /// Native output dimensionality of `bekko-embedding-v1-a8m`.
 pub const BEKKO_EMBEDDING_DIM: usize = 384;
-/// Binary/metadata format version for `.index/bekko-vectors.*`.
-pub const VECTOR_INDEX_FORMAT_VERSION: u32 = 1;
+/// Binary/metadata format version for `.index/bekko-vectors.*`. Version 2 covers the multi-window
+/// long-input embedding policy, so version-1 vectors are rebuilt instead of mixed with new ones.
+pub const VECTOR_INDEX_FORMAT_VERSION: u32 = 2;
 /// Packed `i8` vector payload filename inside `.index/`.
 pub const VECTOR_INDEX_BIN_FILE: &str = "bekko-vectors.bin";
 /// Vector metadata JSON filename inside `.index/`.

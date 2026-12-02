@@ -20,6 +20,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use goat2_contracts::{MemorySemanticState, MemorySemanticStatus};
+use goat2_memory::MemoryError;
 use goat2_memory::semantic::{BekkoInferenceBackend, BekkoOnnxConfig, BekkoOnnxEmbedder, Embedder};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -724,6 +725,23 @@ impl BekkoModelManager {
         self.update_status(|st| {
             st.indexed_chunks = indexed_chunks;
             st.stale_files = st.stale_files.saturating_sub(cleared_stale);
+        });
+    }
+
+    /// Records an inference/indexing failure without publishing a partial vector index. Search
+    /// continues through the exact and FTS5 lanes, and the status states that fallback explicitly.
+    pub fn record_semantic_failure(&self, err: &MemoryError) {
+        self.loaded.store(false, Ordering::SeqCst);
+        self.embedder
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .unload();
+        self.update_status(|st| {
+            st.state = MemorySemanticState::FallbackFtsOnly;
+            st.ram_bytes = 0;
+            st.error = Some(format!(
+                "semantic indexing unavailable; using Exact+FTS5 fallback: {err}"
+            ));
         });
     }
 
@@ -2530,6 +2548,18 @@ mod tests {
                 .error
                 .as_deref()
                 .is_some_and(|e| e.contains("simulated ONNX Runtime session load failure"))
+        );
+        assert!(!mgr.is_vector_ready());
+
+        let err = MemoryError::IndexUnavailable("simulated CoreML batch failure".to_owned());
+        mgr.record_semantic_failure(&err);
+        let fallback = mgr.status();
+        assert_eq!(fallback.state, MemorySemanticState::FallbackFtsOnly);
+        assert!(
+            fallback
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("Exact+FTS5") && e.contains("CoreML batch"))
         );
         assert!(!mgr.is_vector_ready());
     }
