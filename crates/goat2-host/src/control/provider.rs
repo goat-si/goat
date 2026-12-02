@@ -340,6 +340,10 @@ pub(crate) async fn set_default(
         disabled_built_in_skills: None,
         memory_enabled: None,
         memory_sync_enabled: None,
+        memory_episodic_retention: None,
+        memory_dream_enabled: None,
+        memory_dream_require_l1_approval: None,
+        memory_semantic_enabled: None,
     };
     if let Err(error) = WsHost::command(host, update_frame).await {
         return crate::control::command_error_to_surface(host, error);

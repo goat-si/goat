@@ -1002,6 +1002,8 @@ pub struct PenLinks {
     mux_dials: AtomicU64,
     mux_reuses: AtomicU64,
     lru_evictions: AtomicU64,
+    /// Live Pen peer capability access table for fail-closed outbound `/mesh/memory` gating.
+    peer_access: Mutex<Option<Arc<crate::ws::peer::PeerAccess>>>,
     reaper_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
@@ -1104,6 +1106,7 @@ impl PenLinks {
             mux_dials: AtomicU64::new(0),
             mux_reuses: AtomicU64::new(0),
             lru_evictions: AtomicU64::new(0),
+            peer_access: Mutex::new(None),
             reaper_task: Mutex::new(None),
         });
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
@@ -2182,6 +2185,12 @@ impl PenLinks {
             })
     }
 
+    /// Attaches the live [`crate::ws::peer::PeerAccess`] table so outbound `/mesh/memory`
+    /// sync enforces [`crate::ws::peer::PeerCapability::MemorySync`] fail-closed before dialing.
+    pub fn set_peer_access(&self, access: Arc<crate::ws::peer::PeerAccess>) {
+        *self.peer_access.lock().unwrap_or_else(|p| p.into_inner()) = Some(access);
+    }
+
     /// Runs one bidirectional Pen 2 `/mesh/memory` sync round with a specific bound peer.
     pub async fn sync_memory_peer(
         self: &Arc<Self>,
@@ -2193,6 +2202,26 @@ impl PenLinks {
         if !memory.is_sync_enabled() {
             return crate::memory::links::PeerSyncOutcome::Failed(
                 "memory sync is disabled".to_owned(),
+            );
+        }
+        let Some(access) = self
+            .peer_access
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+            .or_else(|| memory.peer_access())
+        else {
+            return crate::memory::links::PeerSyncOutcome::Failed(
+                "outbound memory sync refused: peer access policy unavailable".to_owned(),
+            );
+        };
+        if !crate::memory::links::is_trusted_outbound_memory_peer(
+            Some(&access),
+            pen_node_id,
+            device_id,
+        ) {
+            return crate::memory::links::PeerSyncOutcome::Failed(
+                "outbound memory sync refused: peer is not a trusted memory sync member".to_owned(),
             );
         }
         let target = {
@@ -2219,9 +2248,10 @@ impl PenLinks {
                 return crate::memory::links::PeerSyncOutcome::Failed(err.to_string());
             }
         };
-        crate::memory::links::run_client_sync_round(
+        crate::memory::links::run_client_sync_round_trusted(
             socket,
             memory,
+            &access,
             pen_node_id,
             device_id,
             peer_name,

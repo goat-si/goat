@@ -343,6 +343,8 @@ pub fn phone_frame_allowed(frame: &ClientFrame) -> bool {
         | ClientFrame::MemoryWriteFile { .. }
         | ClientFrame::MemorySearch { .. }
         | ClientFrame::MemoryForget { .. }
+        | ClientFrame::MemoryListHistoryRuns { .. }
+        | ClientFrame::MemoryEffectivePrompt { .. }
         | ClientFrame::SubscribeUsage { .. }
         | ClientFrame::QueryUsage { .. }
         | ClientFrame::Pong { .. }
@@ -476,6 +478,10 @@ pub fn phone_frame_allowed(frame: &ClientFrame) -> bool {
         | ClientFrame::MemorySyncNow { .. }
         | ClientFrame::MemoryCompact { .. }
         | ClientFrame::MemoryRebuildIndex { .. }
+        | ClientFrame::MemoryDreamNow { .. }
+        | ClientFrame::MemoryCancelDream { .. }
+        | ClientFrame::MemoryRevertRun { .. }
+        | ClientFrame::MemorySemanticAction { .. }
         // Denied: git branch create/checkout/delete (no phone consumer yet; allow explicitly once
         // the mobile app ships a branch picker)
         | ClientFrame::GitCreateBranch { .. }
@@ -631,6 +637,17 @@ mod tests {
                 "clientRequestId": "c-mf",
                 "sentence": "hello"
             }),
+            json!({
+                "type": "memory_list_history_runs",
+                "reqId": "r-mlhr",
+                "clientRequestId": "c-mlhr",
+                "limit": 10
+            }),
+            json!({
+                "type": "memory_effective_prompt",
+                "reqId": "r-mep",
+                "clientRequestId": "c-mep"
+            }),
             json!({"type": "subscribe_usage", "subId": "u1"}),
             json!({"type": "query_usage", "reqId": "r-qu", "refresh": true}),
             json!({"type": "archive_bot", "reqId": "r9", "clientRequestId": "c9", "botId": "bot-1"}),
@@ -669,6 +686,10 @@ mod tests {
             json!({"type": "memory_sync_now", "reqId": "r-msync", "clientRequestId": "c-msync"}),
             json!({"type": "memory_compact", "reqId": "r-mc", "clientRequestId": "c-mc"}),
             json!({"type": "memory_rebuild_index", "reqId": "r-mri", "clientRequestId": "c-mri"}),
+            json!({"type": "memory_dream_now", "reqId": "r-mdn", "clientRequestId": "c-mdn", "dryRun": true}),
+            json!({"type": "memory_cancel_dream", "reqId": "r-mcd", "clientRequestId": "c-mcd"}),
+            json!({"type": "memory_revert_run", "reqId": "r-mrr", "clientRequestId": "c-mrr", "runId": "run-1"}),
+            json!({"type": "memory_semantic_action", "reqId": "r-msa", "clientRequestId": "c-msa", "action": "rebuild"}),
             json!({
                 "type": "forget_machine",
                 "reqId": "r-fm",

@@ -1512,6 +1512,10 @@ fn agent_settings_boundary_rejects_all_nine_person_only_keys_without_echoing_sec
         "cursorWindowBorder",
         "memoryEnabled",
         "memorySyncEnabled",
+        "memoryEpisodicRetention",
+        "memoryDreamEnabled",
+        "memoryDreamRequireL1Approval",
+        "memorySemanticEnabled",
     ];
 
     for key in person_only_keys {
@@ -1557,7 +1561,7 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     use super::settings;
 
     let descriptors = settings::all_setting_descriptors();
-    assert_eq!(descriptors.len(), 21);
+    assert_eq!(descriptors.len(), 25);
 
     let descriptor_keys: BTreeSet<&str> = descriptors.iter().map(|d| d.key).collect();
     assert_eq!(
@@ -1624,14 +1628,14 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
         assert_eq!(serialized["description"], desc.description);
     }
     assert_eq!(agent_count, 12);
-    assert_eq!(person_count, 9);
+    assert_eq!(person_count, 13);
 }
 
 #[test]
 fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
     use goat2_contracts::{
-        AgentToolListing, CursorNameLabel, GoatBotAlertsKnown, SnoozePresetInput,
-        WorktreeCleanupPatch, WorktreeKeepWhenKnown,
+        AgentToolListing, CursorNameLabel, GoatBotAlertsKnown, MemoryEpisodicRetention,
+        SnoozePresetInput, WorktreeCleanupPatch, WorktreeKeepWhenKnown,
     };
 
     use super::settings;
@@ -1685,6 +1689,10 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
     patch.insert("cursorWindowBorder".to_owned(), json!(false));
     patch.insert("memoryEnabled".to_owned(), json!(false));
     patch.insert("memorySyncEnabled".to_owned(), json!(true));
+    patch.insert("memoryEpisodicRetention".to_owned(), json!("30d"));
+    patch.insert("memoryDreamEnabled".to_owned(), json!(false));
+    patch.insert("memoryDreamRequireL1Approval".to_owned(), json!(false));
+    patch.insert("memorySemanticEnabled".to_owned(), json!(false));
 
     settings::validate_human_patch(&patch).unwrap();
     let frame = settings::build_human_update_frame(
@@ -1711,6 +1719,10 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             cursor_window_border,
             memory_enabled,
             memory_sync_enabled,
+            memory_episodic_retention,
+            memory_dream_enabled,
+            memory_dream_require_l1_approval,
+            memory_semantic_enabled,
             new_worktrees_start_from_origin,
             text_generation_model_selection,
             thread_title_instructions,
@@ -1745,6 +1757,13 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             assert_eq!(cursor_window_border, Some(false));
             assert_eq!(memory_enabled, Some(false));
             assert_eq!(memory_sync_enabled, Some(true));
+            assert_eq!(
+                memory_episodic_retention,
+                Some(MemoryEpisodicRetention::Days30)
+            );
+            assert_eq!(memory_dream_enabled, Some(false));
+            assert_eq!(memory_dream_require_l1_approval, Some(false));
+            assert_eq!(memory_semantic_enabled, Some(false));
             assert_eq!(new_worktrees_start_from_origin, Some(false));
             assert_eq!(
                 text_generation_model_selection,
@@ -1771,6 +1790,10 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
         ("goatBotAlerts", json!(secret_payload)),
         ("cursorNameLabel", json!(secret_payload)),
         ("memoryEnabled", json!(secret_payload)),
+        ("memoryEpisodicRetention", json!(secret_payload)),
+        ("memoryDreamEnabled", json!(secret_payload)),
+        ("memoryDreamRequireL1Approval", json!(secret_payload)),
+        ("memorySemanticEnabled", json!(secret_payload)),
     ] {
         let mut bad = Map::new();
         bad.insert(key.to_owned(), bad_val);
@@ -2017,6 +2040,18 @@ fn parse_human_cli_value_supports_all_types_at_file_and_redacts_errors() {
         json!(true)
     );
     assert_eq!(
+        settings::parse_human_cli_value("memoryDreamEnabled", "off").unwrap(),
+        json!(false)
+    );
+    assert_eq!(
+        settings::parse_human_cli_value("memoryDreamRequireL1Approval", "false").unwrap(),
+        json!(false)
+    );
+    assert_eq!(
+        settings::parse_human_cli_value("memorySemanticEnabled", "true").unwrap(),
+        json!(true)
+    );
+    assert_eq!(
         settings::parse_human_cli_value("showAgentCursor", "0").unwrap(),
         json!(false)
     );
@@ -2033,6 +2068,18 @@ fn parse_human_cli_value_supports_all_types_at_file_and_redacts_errors() {
     assert_eq!(
         settings::parse_human_cli_value("cursorNameLabel", "always").unwrap(),
         json!("always")
+    );
+    assert_eq!(
+        settings::parse_human_cli_value("memoryEpisodicRetention", "30d").unwrap(),
+        json!("30d")
+    );
+    assert_eq!(
+        settings::parse_human_cli_value("memoryEpisodicRetention", "never").unwrap(),
+        json!("never")
+    );
+    assert_eq!(
+        settings::parse_human_cli_value("memoryEpisodicRetention", "90d").unwrap(),
+        json!("90d")
     );
     assert_eq!(
         settings::parse_human_cli_value("threadTitleInstructions", "Use short titles").unwrap(),

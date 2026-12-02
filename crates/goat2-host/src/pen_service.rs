@@ -279,8 +279,19 @@ async fn session(
         )
     });
     if let Some(links) = &pen_links {
+        links.set_peer_access(access.clone());
         links.sync(&first.members);
     }
+    let _clear_memory_access = host.memory().map(|memory| {
+        memory.set_peer_access(Some(access.clone()));
+        struct ClearMemoryAccessOnDrop(Arc<crate::memory::MemoryService>);
+        impl Drop for ClearMemoryAccessOnDrop {
+            fn drop(&mut self) {
+                self.0.set_peer_access(None);
+            }
+        }
+        ClearMemoryAccessOnDrop(memory)
+    });
     *mesh.current.lock().unwrap_or_else(|p| p.into_inner()) = pen_links.clone();
     let _current = ClearOnDrop(mesh.current.clone());
     // Replicated Raft control plane over Pen service `goat2-raft` (logical `goat2.raft`).
