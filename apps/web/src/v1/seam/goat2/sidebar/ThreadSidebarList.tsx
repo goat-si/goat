@@ -601,18 +601,14 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
   const handleStartRename = useCallback((ref: ScopedThreadRef, title: string) => {
     setRenaming({ key: scopedThreadKey(ref), title });
   }, []);
-  const handleRenameTitleChange = useCallback((title: string) => {
-    setRenaming((r) => (r ? { ...r, title } : r));
-  }, []);
+  const handleRenameTitleChange = useCallback((title: string) => setRenaming((r) => (r ? { ...r, title } : r)), []);
   const handleCommitRename = useCallback((ref: ScopedThreadRef, title: string) => {
     setRenaming(null);
     const next = title.trim();
     const current = cardByKeyRef.current.get(scopedThreadKey(ref))?.title;
     if (next && next !== current) props.onRename(threadIdOf(ref), next);
   }, [props.onRename]);
-  const handleCancelRename = useCallback(() => {
-    setRenaming(null);
-  }, []);
+  const handleCancelRename = useCallback(() => setRenaming(null), []);
   const handleRowContextMenu = useCallback((ref: ScopedThreadRef, position: { x: number; y: number }) => {
     openMenuRef.current(scopedThreadKey(ref), position);
   }, []);
@@ -650,83 +646,76 @@ const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: Shown
       ? snoozeWakeLabel(thread.snoozedUntil, { now })
       : null;
     return (
-      <SidebarThreadHoverPreview
-        key={key}
-        threadId={card.id}
-        threadTitle={card.title}
-        card={card}
-        isActive={key === activeKey}
-        dragging={draggingPinKey !== null}
-        onOpenThread={props.onOpenThread}
-      >
+      <SidebarThreadHoverPreview key={key} threadId={card.id} threadTitle={card.title} card={card}
+        isActive={key === activeKey} dragging={draggingPinKey !== null} onOpenThread={props.onOpenThread}>
         <SortableThreadRow
           sortableId={key}
           sortableDisabled={!reorderablePin}
-        contextDrag={false}
-        thread={thread}
-        section={isSnoozed ? "snoozed" : section}
-        reorderable={reorderablePin}
-        dropPending={pinDrop !== null}
-        openSubagent={openedChild?.ownerId === card.id ? openChildShell : null}
-        childAttention={childAttentionOf(key)}
-        launchGroup={
-          children === undefined ? undefined : (
-            <SidebarLaunchGroup
-              parentKey={key}
-              threads={children}
-              stateByKey={fold.stateByKey}
-              shownChildren={shownChildrenOf(key)}
-              expanded={expanded}
-              onToggle={groups.toggle}
-              onShowAll={groups.showAll}
-              renderRow={(child) => renderRow(child, section, key)}
-            />
-          )
-        }
-        onOpenDelegatedChild={handleOpenThreadRef}
-        onStopDelegatedChild={delegatedHandlers.stop}
-        onDelegatedChildContextMenu={delegatedHandlers.contextMenu}
-        isStoppingOpenSubagent={
-          openedChild?.ownerId === card.id &&
-          openChildShell !== null &&
-          stoppingDelegatedChildKey === keyOf(openChildShell)
-        }
-        variant="card"
-        navigationParent={parentKey ?? (section === "settled" || section === "snoozed" ? `shelf:${section}` : undefined)}
-        variantAction={variantAction}
-        settlementSupported
-        snoozeSupported
-        pinningSupported
-        isPinned={thread.pinnedAt != null}
-        dropVerb={null}
-        dragOverPinned={false}
-        sweepAction={null}
-        snoozeWakeLabelText={snoozeWakeLabelText}
-        wokeAt={null}
-        isActive={key === activeKey}
-        isRouteThread={key === activeKey}
-        readOpensPullRequestsInRightPanel={returnFalse}
-        jumpLabel={null}
-        currentEnvironmentId={GOAT2_ENVIRONMENT_ID}
-        environmentLabel={card.machine?.name ?? null}
-        environmentHueClassName=""
-        environmentMachine="server"
-        {...rowProject(thread, card)}
-        providerEntryByInstanceId={providerEntries}
-        timestampFormat={timestampFormat}
-        onThreadClick={handleThreadClick}
-        onThreadActivate={handleOpenThreadRef}
-        onStartRename={handleStartRename}
-        onRenameTitleChange={handleRenameTitleChange}
-        onCommitRename={handleCommitRename}
-        onCancelRename={handleCancelRename}
-        isRenaming={renaming?.key === key}
-        renamingTitle={renaming?.key === key ? renaming.title : ""}
-        onContextMenu={handleRowContextMenu}
-        onSettle={handleSettle}
-        onActionSweepStart={noop}
-        onUnsettle={handleUnsettle}
-        onSnooze={handleSnooze}
+          contextDrag={false}
+          thread={thread}
+          section={isSnoozed ? "snoozed" : section}
+          reorderable={reorderablePin}
+          dropPending={pinDrop !== null}
+          openSubagent={openedChild?.ownerId === card.id ? openChildShell : null}
+          childAttention={childAttentionOf(key)}
+          launchGroup={
+            children === undefined ? undefined : (
+              <SidebarLaunchGroup
+                parentKey={key}
+                threads={children}
+                stateByKey={fold.stateByKey}
+                shownChildren={shownChildrenOf(key)}
+                expanded={expanded}
+                onToggle={groups.toggle}
+                onShowAll={groups.showAll}
+                renderRow={(child) => renderRow(child, section, key)}
+              />
+            )
+          }
+          onOpenDelegatedChild={handleOpenThreadRef}
+          onStopDelegatedChild={delegatedHandlers.stop}
+          onDelegatedChildContextMenu={delegatedHandlers.contextMenu}
+          isStoppingOpenSubagent={
+            openedChild?.ownerId === card.id &&
+            openChildShell !== null &&
+            stoppingDelegatedChildKey === keyOf(openChildShell)
+          }
+          variant="card"
+          navigationParent={parentKey ?? (section === "settled" || section === "snoozed" ? `shelf:${section}` : undefined)}
+          variantAction={variantAction}
+          settlementSupported
+          snoozeSupported
+          pinningSupported
+          isPinned={thread.pinnedAt != null}
+          dropVerb={null}
+          dragOverPinned={false}
+          sweepAction={null}
+          snoozeWakeLabelText={snoozeWakeLabelText}
+          wokeAt={null}
+          isActive={key === activeKey}
+          isRouteThread={key === activeKey}
+          readOpensPullRequestsInRightPanel={returnFalse}
+          jumpLabel={null}
+          currentEnvironmentId={GOAT2_ENVIRONMENT_ID}
+          environmentLabel={card.machine?.name ?? null}
+          environmentHueClassName=""
+          environmentMachine="server"
+          {...rowProject(thread, card)}
+          providerEntryByInstanceId={providerEntries}
+          timestampFormat={timestampFormat}
+          onThreadClick={handleThreadClick}
+          onThreadActivate={handleOpenThreadRef}
+          onStartRename={handleStartRename}
+          onRenameTitleChange={handleRenameTitleChange}
+          onCommitRename={handleCommitRename}
+          onCancelRename={handleCancelRename}
+          isRenaming={renaming?.key === key}
+          renamingTitle={renaming?.key === key ? renaming.title : ""}
+          onContextMenu={handleRowContextMenu}
+          onSettle={handleSettle}
+          onActionSweepStart={noop}
+          onUnsettle={handleUnsettle}
+          onSnooze={handleSnooze}
           onUnsnooze={handleUnsnooze}
           onUnpin={handleUnpin}
           onAcknowledgeWoke={noop}
