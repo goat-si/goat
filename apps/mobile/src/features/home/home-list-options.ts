@@ -15,8 +15,8 @@ import {
 
 import type { ThreadListFilters } from "../../persistence/mobile-preferences";
 import { updateMobilePreferencesAtom } from "../../state/preferences";
-import { selectFleetMachine, useFleetUiState } from "../fleet/fleetModel";
 import type { HomeProjectSortOrder } from "./homeThreadList";
+import { selectFleetMachine, useFleetUiState } from "../fleet/fleetModel";
 
 export interface HomeListOptions {
   readonly selectedEnvironmentId: EnvironmentId | null;
