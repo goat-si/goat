@@ -43,6 +43,10 @@ type Request struct {
 	ConfirmPhrase string `json:"confirmPhrase,omitempty"`
 	// DeleteAccount configures op "account.delete".
 	DeleteAccount *DeleteAccountOptions `json:"deleteAccount,omitempty"`
+	// JTI, NodeID, and Reason support op "revoke_jwt" (revocation.go).
+	JTI    string `json:"jti,omitempty"`
+	NodeID string `json:"nodeId,omitempty"`
+	Reason string `json:"reason,omitempty"`
 }
 
 // LsMember is a member as ls reports it.
@@ -397,6 +401,23 @@ func (d *Daemon) do(ctx context.Context, req Request) (any, error) {
 		// Always return the full DeleteAccountResult JSON (including completed/steps/error) so
 		// callers inspect step-by-step partial failures rather than losing res to fail(err).
 		return res, nil
+	case "revoke_jwt":
+		ev := RevocationEvent{
+			JTI:     req.JTI,
+			Subject: req.Subject,
+			NodeID:  req.NodeID,
+			Reason:  req.Reason,
+		}
+		if req.TTLMs > 0 {
+			ev.ExpiresAt = d.now().UTC().Add(time.Duration(req.TTLMs) * time.Millisecond)
+		}
+		norm, kicked, err := d.ApplyRevocationWithErr(ev)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true, "kicked": kicked, "event": norm}, nil
+	case "revocation_status":
+		return d.RevocationStats(), nil
 	}
 	return nil, fmt.Errorf("unknown op %q", req.Op)
 }

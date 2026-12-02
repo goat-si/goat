@@ -156,6 +156,33 @@ type Server struct {
 	// Quota enforces post-auth per-account / per-node byte, frame and session rate limits (quota.go);
 	// the zero value disables quota enforcement. Set it before the relay serves.
 	Quota Quota
+	// Now overrides the wall clock for revocation TTLs and owner slot leases (tests).
+	Now func() time.Time
+	// JWTVerifier optionally verifies revocation/owner-lineage bearer JWTs carried in
+	// X-GOAT-Revocation-Authorization on WebSocket upgrade requests (revocation.go).
+	// When nil, existing upgrades work unchanged and Authorization: Bearer remains exclusively
+	// for relay entitlements.
+	JWTVerifier JWTVerifier
+	// JWTRequired rejects WebSocket upgrades that omit X-GOAT-Revocation-Authorization when JWTVerifier is set.
+	JWTRequired bool
+	// RevocationAdminToken gates /revocations/push and /owner-slot* admin HTTP endpoints via
+	// constant-time X-GOAT-Revocation-Authorization (or Authorization) Bearer comparison.
+	// Empty disables those endpoints (HTTP 404). Never accepted by GET /revocations/stream.
+	RevocationAdminToken string
+	// RevocationStreamToken gates GET /revocations/stream via constant-time
+	// X-GOAT-Revocation-Authorization (or Authorization) Bearer comparison.
+	// Empty disables the stream endpoint (HTTP 404). Never accepted by admin endpoints.
+	RevocationStreamToken string
+	// RevocationKeepalive sets the keepalive interval on GET /revocations/stream (0 means DefaultRevocationKeepalive).
+	RevocationKeepalive time.Duration
+	// OnRevocationStoreFull, when set, is called whenever an incoming revocation cannot be stored
+	// because the bounded revocation store is full of unexpired entries.
+	OnRevocationStoreFull func(RevocationEvent)
+	// MaxRevocations and RevocationTTL bound the in-memory revocation store (0 means defaults).
+	MaxRevocations int
+	RevocationTTL  time.Duration
+	// MaxOwnerSlots bounds the in-memory 1-slot owner lineage registry (0 means DefaultMaxOwnerSlots).
+	MaxOwnerSlots int
 
 	queued, reading atomic.Int64
 	traffic         traffic
@@ -166,13 +193,14 @@ type Server struct {
 	// closing, once Close starts, refuses new sockets.
 	closing bool
 	// closeOnce makes Close run once; a concurrent caller waits for it.
-	closeOnce sync.Once
-	rooms     map[string]*room
-	socks     map[*sock]struct{}
-	total     int
-	perIP     map[string]int
-	shares    map[string]*source
-	unauth    map[string][]*sock // unauthenticated uplinks per node, oldest first
+	closeOnce         sync.Once
+	rooms             map[string]*room
+	socks             map[*sock]struct{}
+	ownerAccountSocks map[string]map[*sock]struct{}
+	total             int
+	perIP             map[string]int
+	shares            map[string]*source
+	unauth            map[string][]*sock // unauthenticated uplinks per node, oldest first
 
 	// acctMu guards acctRooms and acctClosing (accountroom.go).
 	acctMu      sync.Mutex
@@ -194,6 +222,16 @@ type Server struct {
 	quotaMu      sync.Mutex
 	quotaBuckets map[string]*quotaAccount
 	quotaPruned  time.Time
+
+	// Revocation store, push subscribers, and 1-slot owner lineage registry (revocation.go, ownerslot.go).
+	revOnce     sync.Once
+	revStore    *RevocationStore
+	revSubMu    sync.Mutex
+	revSubs     map[*revSubscriber]struct{}
+	revStopOnce sync.Once
+	revStop     chan struct{}
+	ownerOnce   sync.Once
+	ownerSlots  *OwnerSlotRegistry
 }
 
 // Default caps.
@@ -228,7 +266,8 @@ func New(l Limits) *Server {
 		}
 	}
 	return &Server{Limits: l, rooms: map[string]*room{}, socks: map[*sock]struct{}{},
-		perIP: map[string]int{}, shares: map[string]*source{}, unauth: map[string][]*sock{}}
+		ownerAccountSocks: map[string]map[*sock]struct{}{},
+		perIP:             map[string]int{}, shares: map[string]*source{}, unauth: map[string][]*sock{}}
 }
 
 // sourceKey is what the per-source cap counts: the IPv4 address, or the IPv6 /64, since one
@@ -298,10 +337,26 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "misdirected request", http.StatusMisdirectedRequest)
 		return
 	}
-	if r.URL.Path == "/healthz" {
+	switch r.URL.Path {
+	case "/healthz":
 		w.Header().Set("content-type", "application/json")
 		w.Header().Set("cache-control", "no-store")
 		w.Write([]byte(`{"ok":true,"version":"` + Version + `"}`))
+		return
+	case "/revocations/push":
+		s.handleRevocationPush(w, r)
+		return
+	case "/revocations/stream":
+		s.handleRevocationStream(w, r)
+		return
+	case "/owner-slot/claim":
+		s.handleOwnerSlotClaim(w, r)
+		return
+	case "/owner-slot/transfer":
+		s.handleOwnerSlotTransfer(w, r)
+		return
+	case "/owner-slot":
+		s.handleOwnerSlotGet(w, r)
 		return
 	}
 	if am := accountRoomRoute.FindStringSubmatch(r.URL.Path); am != nil {
@@ -331,7 +386,59 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "websocket upgrade required", http.StatusUpgradeRequired)
 		return
 	}
-	k := &sock{srv: s, nodeID: nodeID, ip: sourceKey(r.RemoteAddr), ent: ent}
+	var claims *JWTClaims
+	if s.JWTVerifier != nil {
+		var err error
+		claims, err = s.JWTVerifier.VerifyRequest(r, s.clockNow())
+		if err != nil {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		if claims == nil && s.JWTRequired {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		if claims != nil && claims.NodeID != "" && claims.NodeID != nodeID {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		if ent != nil && claims != nil && claims.AccountID != "" && ent.AccountID != "" && claims.AccountID != ent.AccountID {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+	}
+	var jwtJTI, jwtSub, ownerAcct, ownerLineage string
+	var jwtIAT, jwtExpiresAt time.Time
+	if claims != nil {
+		jwtJTI = claims.JTI
+		jwtSub = claims.Subject
+		jwtIAT = claims.IssuedAt
+		jwtExpiresAt = claims.ExpiresAt
+		ownerAcct = firstNonEmpty(claims.AccountID, claims.Subject)
+		ownerLineage = claims.OwnerLineageID
+	}
+	if s.IsJWTRevokedAt(jwtJTI, jwtSub, nodeID, jwtIAT) {
+		http.Error(w, "token revoked", http.StatusUnauthorized)
+		return
+	}
+	if ownerAcct != "" && ownerLineage != "" {
+		if err := s.verifyOwnerLineageHandshake(ownerAcct, ownerLineage); err != nil {
+			http.Error(w, "owner lineage conflict", http.StatusConflict)
+			return
+		}
+	}
+	k := &sock{
+		srv:            s,
+		nodeID:         nodeID,
+		ip:             sourceKey(r.RemoteAddr),
+		ent:            ent,
+		jwtJTI:         jwtJTI,
+		jwtSub:         jwtSub,
+		jwtIAT:         jwtIAT,
+		jwtExpiresAt:   jwtExpiresAt,
+		ownerAccountID: ownerAcct,
+		ownerLineageID: ownerLineage,
+	}
 	k.control = (role == "client" || role == "tunnel") && r.URL.Query().Get(wire.ChannelParam) == wire.ChannelControl
 	ok, victim := s.reserve(k, role == "node")
 	if !ok {
@@ -364,7 +471,23 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		k.out.failWrite = func() error { return f(nodeID, k.roleName(), k.sid) }
 	}
 	s.mu.Lock()
+	competingOwner := s.hasCompetingOwnerSockLocked(k.ownerAccountID, k.ownerLineageID)
+	if competingOwner {
+		// Do not register a rejected competing lineage as a live owner socket.
+		k.ownerLineageID = ""
+	}
 	s.socks[k] = struct{}{}
+	if k.ownerAccountID != "" && k.ownerLineageID != "" {
+		if s.ownerAccountSocks == nil {
+			s.ownerAccountSocks = make(map[string]map[*sock]struct{})
+		}
+		acctSet := s.ownerAccountSocks[k.ownerAccountID]
+		if acctSet == nil {
+			acctSet = make(map[*sock]struct{})
+			s.ownerAccountSocks[k.ownerAccountID] = acctSet
+		}
+		acctSet[k] = struct{}{}
+	}
 	abort := s.closing
 	rm := s.rooms[nodeID]
 	if rm == nil {
@@ -420,6 +543,22 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}()
 	}
 	defer s.release(k)
+	// Re-check revocation, JWT expiry, and canonical owner lineage after joining s.socks so no concurrent
+	// RevokeJWT or TransferOwnerSlot can slip through the handshake window.
+	if s.IsJWTRevokedAt(k.jwtJTI, k.jwtSub, k.nodeID, k.jwtIAT) || (!k.jwtExpiresAt.IsZero() && !k.jwtExpiresAt.After(s.clockNow())) {
+		rm.mu.Lock()
+		rm.closeSock(k, CodeRevoked)
+		rm.mu.Unlock()
+		k.out.wait()
+		return
+	}
+	if competingOwner || (k.ownerAccountID != "" && k.ownerLineageID != "" && s.OwnerSlots().VerifyConnection(k.ownerAccountID, k.ownerLineageID, s.clockNow()) != nil) {
+		rm.mu.Lock()
+		rm.closeSock(k, CodeOwnerConflict)
+		rm.mu.Unlock()
+		k.out.wait()
+		return
+	}
 	switch role {
 	case "node":
 		rm.acceptUplink(k, origin)
@@ -525,6 +664,14 @@ func (s *Server) release(k *sock) {
 	defer s.mu.Unlock()
 	s.unreserveLocked(k)
 	delete(s.socks, k)
+	if k.ownerAccountID != "" && s.ownerAccountSocks != nil {
+		if acctSet := s.ownerAccountSocks[k.ownerAccountID]; acctSet != nil {
+			delete(acctSet, k)
+			if len(acctSet) == 0 {
+				delete(s.ownerAccountSocks, k.ownerAccountID)
+			}
+		}
+	}
 	if k.room.refs--; k.room.refs == 0 && s.rooms[k.nodeID] == k.room {
 		delete(s.rooms, k.nodeID)
 		acctID := k.room.accountID
@@ -660,6 +807,7 @@ func (s *Server) Close() {
 }
 
 func (s *Server) close() {
+	s.stopRevocation()
 	s.mu.Lock()
 	s.closing = true
 	all := make([]*sock, 0, len(s.socks))
@@ -747,6 +895,13 @@ type sock struct {
 	room   *room
 	nodeID string
 	ip     string
+	// JWT and owner-lineage bindings (immutable once added to srv.socks).
+	jwtJTI         string
+	jwtSub         string
+	jwtIAT         time.Time
+	jwtExpiresAt   time.Time
+	ownerAccountID string
+	ownerLineageID string
 	// unauthCounted and evicted are guarded by srv.mu.
 	unauthCounted bool
 	evicted       bool
@@ -759,6 +914,7 @@ type sock struct {
 	deadline    *time.Timer
 	idle        *time.Timer
 	entExpiry   *time.Timer
+	jwtExpiry   *time.Timer
 	// uplink
 	authed    bool
 	origin    string
@@ -918,11 +1074,31 @@ func (rm *room) armIdle(k *sock) {
 	})
 }
 
+func (rm *room) armJWTExpiry(k *sock) {
+	if k.jwtExpiresAt.IsZero() {
+		return
+	}
+	remaining := k.jwtExpiresAt.Sub(rm.srv.clockNow())
+	if remaining < 0 {
+		remaining = 0
+	}
+	k.jwtExpiry = time.AfterFunc(remaining, func() {
+		rm.mu.Lock()
+		defer rm.mu.Unlock()
+		if !k.closed {
+			rm.fail(k, CodeRevoked)
+		}
+	})
+}
+
 func (rm *room) acceptUplink(k *sock, origin string) {
 	challenge := make([]byte, challengeLen)
 	rand.Read(challenge)
 	rm.mu.Lock()
 	defer rm.mu.Unlock()
+	if k.closed {
+		return
+	}
 	k.origin, k.challenge = origin, challenge
 	k.sent = challengeLen
 	k.out.binary(challenge)
@@ -934,12 +1110,16 @@ func (rm *room) acceptUplink(k *sock, origin string) {
 		}
 	})
 	rm.armIdle(k)
+	rm.armJWTExpiry(k)
 }
 
 // acceptClient opens a session, or closes the socket 4404 at once when the node is offline.
 func (rm *room) acceptClient(k *sock) bool {
 	rm.mu.Lock()
 	defer rm.mu.Unlock()
+	if k.closed {
+		return false
+	}
 	if rm.uplink == nil {
 		k.closed = true
 		rm.srv.ended(k, wire.CodeOffline)
@@ -975,6 +1155,7 @@ func (rm *room) acceptClient(k *sock) bool {
 	rm.addPending(k)
 	k.deadline = rm.afterPending(k)
 	rm.armIdle(k)
+	rm.armJWTExpiry(k)
 	open := wire.Frame{Type: wire.FrameOpen, SID: k.sid}.Encode()
 	up.out.pushReserved(open, sessionFrameCost)
 	up.sent += uint64(len(open))
@@ -1394,6 +1575,9 @@ func (rm *room) closeSock(k *sock, code uint16) {
 	}
 	if k.entExpiry != nil {
 		k.entExpiry.Stop()
+	}
+	if k.jwtExpiry != nil {
+		k.jwtExpiry.Stop()
 	}
 	if k.role == roleClient {
 		rm.removeClient(k)

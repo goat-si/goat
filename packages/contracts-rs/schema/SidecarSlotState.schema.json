@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Lifecycle and connectivity state of a pluggable external bot sidecar slot.",
+  "enum": [
+    "stopped",
+    "starting",
+    "healthy",
+    "degraded",
+    "disconnected",
+    "stopping",
+    "failed"
+  ],
+  "title": "SidecarSlotState",
+  "type": "string"
+}

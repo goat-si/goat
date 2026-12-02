@@ -1,0 +1,9 @@
+{
+  "kind": "reply",
+  "metadata": {
+    "priority": "normal"
+  },
+  "requestId": "req-1",
+  "text": "pong",
+  "threadId": "thread-1"
+}

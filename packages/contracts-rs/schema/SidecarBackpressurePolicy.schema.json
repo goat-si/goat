@@ -1,0 +1,10 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Policy applied when a sidecar slot's bounded inbound event queue is full.",
+  "enum": [
+    "drop_newest",
+    "block_with_timeout"
+  ],
+  "title": "SidecarBackpressurePolicy",
+  "type": "string"
+}

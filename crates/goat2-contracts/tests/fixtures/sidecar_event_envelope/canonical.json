@@ -1,0 +1,9 @@
+{
+  "eventId": "evt-12",
+  "eventType": "message",
+  "payload": {
+    "text": "hello"
+  },
+  "receivedAtMs": 1735000000123,
+  "slotId": "relay-1"
+}

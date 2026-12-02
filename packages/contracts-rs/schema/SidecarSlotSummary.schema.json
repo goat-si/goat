@@ -1,0 +1,106 @@
+{
+  "$defs": {
+    "SidecarBackpressurePolicy": {
+      "description": "Policy applied when a sidecar slot's bounded inbound event queue is full.",
+      "enum": [
+        "drop_newest",
+        "block_with_timeout"
+      ],
+      "type": "string"
+    },
+    "SidecarSlotState": {
+      "description": "Lifecycle and connectivity state of a pluggable external bot sidecar slot.",
+      "enum": [
+        "stopped",
+        "starting",
+        "healthy",
+        "degraded",
+        "disconnected",
+        "stopping",
+        "failed"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Status and health summary for one registered external bot sidecar slot.\n\n`base_url` is always a sanitized loopback origin with no embedded credentials,\nand `last_error` is always redacted before being stored.",
+  "properties": {
+    "backpressurePolicy": {
+      "$ref": "#/$defs/SidecarBackpressurePolicy"
+    },
+    "baseUrl": {
+      "type": "string"
+    },
+    "consecutiveFailures": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "displayName": {
+      "type": "string"
+    },
+    "eventsDropped": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "eventsReceived": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "healthy": {
+      "type": "boolean"
+    },
+    "id": {
+      "type": "string"
+    },
+    "lastError": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "lastEventId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "lastHeartbeatMs": {
+      "format": "int64",
+      "maximum": 9007199254740991,
+      "minimum": -9007199254740991,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "reconnectCount": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "state": {
+      "$ref": "#/$defs/SidecarSlotState"
+    }
+  },
+  "required": [
+    "id",
+    "displayName",
+    "baseUrl",
+    "state",
+    "healthy",
+    "backpressurePolicy",
+    "consecutiveFailures",
+    "reconnectCount",
+    "eventsReceived",
+    "eventsDropped"
+  ],
+  "title": "SidecarSlotSummary",
+  "type": "object"
+}

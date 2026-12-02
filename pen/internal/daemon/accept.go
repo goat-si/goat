@@ -35,7 +35,11 @@ func (d *Daemon) acceptLoop(ctx context.Context) {
 func (d *Daemon) admit(kind byte, remote []byte, p session.Payload) ([]byte, error) {
 	switch kind {
 	case session.KindSession:
-		if _, ok := d.view().MemberByNoise(remote); !ok {
+		m, ok := d.view().MemberByNoise(remote)
+		if !ok {
+			return nil, errNotAdmitted
+		}
+		if d.revocations != nil && d.revocations.IsRevoked("", "", m.NodeID, time.Time{}) {
 			return nil, errNotAdmitted
 		}
 		switch p.Stream {

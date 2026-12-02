@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Health payload returned by an external bot sidecar's `/health` endpoint.",
+  "properties": {
+    "status": {
+      "type": "string"
+    },
+    "uptimeSecs": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "version": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "status"
+  ],
+  "title": "SidecarHealthPayload",
+  "type": "object"
+}

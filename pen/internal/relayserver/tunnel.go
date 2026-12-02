@@ -70,6 +70,9 @@ func (rm *room) consumeTunnelReject(t *sock) bool {
 func (rm *room) acceptTunnel(t *sock) bool {
 	rm.mu.Lock()
 	defer rm.mu.Unlock()
+	if t.closed {
+		return false
+	}
 	if rm.uplink == nil {
 		t.closed = true
 		rm.srv.ended(t, wire.CodeOffline)
@@ -82,6 +85,7 @@ func (rm *room) acceptTunnel(t *sock) bool {
 	}
 	rm.tunnels[t] = struct{}{}
 	rm.armIdle(t)
+	rm.armJWTExpiry(t)
 	return true
 }
 
@@ -301,6 +305,9 @@ func (rm *room) closeTunnelWithUplinkCode(t *sock, closeCode, uplinkCode uint16,
 	t.closed = true
 	if t.idle != nil {
 		t.idle.Stop()
+	}
+	if t.jwtExpiry != nil {
+		t.jwtExpiry.Stop()
 	}
 	delete(rm.tunnels, t)
 	for _, st := range t.streams {

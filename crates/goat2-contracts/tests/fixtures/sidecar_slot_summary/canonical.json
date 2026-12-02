@@ -1,0 +1,14 @@
+{
+  "backpressurePolicy": "drop_newest",
+  "baseUrl": "http://127.0.0.1:4100",
+  "consecutiveFailures": 0,
+  "displayName": "External Bot Relay",
+  "eventsDropped": 0,
+  "eventsReceived": 12,
+  "healthy": true,
+  "id": "relay-1",
+  "lastEventId": "evt-12",
+  "lastHeartbeatMs": 1735000000000,
+  "reconnectCount": 1,
+  "state": "healthy"
+}

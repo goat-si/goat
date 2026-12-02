@@ -131,6 +131,17 @@ type Options struct {
 	MDNSBrowseEvery time.Duration
 	// MDNSBrowseWindow bounds each active mDNS browse window (2 s when <= 0).
 	MDNSBrowseWindow time.Duration
+	// RevocationMaxEntries and RevocationDefaultTTL configure the daemon's bounded revocation cache (0 means defaults).
+	RevocationMaxEntries int
+	RevocationDefaultTTL time.Duration
+	// RevocationStreamIdleTimeout bounds how long WatchRevocationStream waits without receiving
+	// any event or keepalive frame before closing and reconnecting (0 means DefaultRevocationStreamIdleTimeout).
+	RevocationStreamIdleTimeout time.Duration
+	// OnRevocationStoreFull, when set, is called when a revocation cannot be inserted because the
+	// bounded revocation cache is full of unexpired entries.
+	OnRevocationStoreFull func(RevocationEvent)
+	// OnRevocationStreamConnected, when set, is called once WatchRevocationStream completes its initial sync (tests).
+	OnRevocationStreamConnected func()
 }
 
 // Daemon is one running node.
@@ -227,6 +238,21 @@ type Daemon struct {
 	presenceMu      sync.Mutex
 	presenceAt      time.Time
 	presenceRunning bool
+
+	// revocations, ownerGuard, and tokenSessions enforce instant JWT revocations and the 1-slot
+	// canonical owner lineage invariant (revocation.go, owner_lineage.go).
+	revocations      *RevocationCache
+	ownerGuard       *OwnerLineageGuard
+	tokenMu          sync.Mutex
+	tokenSessions    map[uint64]TokenSession
+	nextTokenSess    uint64
+	revSubs          map[chan RevocationEvent]struct{}
+	revStreamWatched atomic.Bool
+	revStreamSynced  atomic.Bool
+	revStreamCurMu   sync.Mutex
+	revStreamEpoch   string
+	revStreamLastID  uint64
+	revStreamResyncs atomic.Uint64
 
 	stopOnce sync.Once
 	stopCh   chan struct{}
@@ -371,8 +397,13 @@ func New(opt Options) (*Daemon, error) {
 	}
 	d.accept = make(chan relay.Conn, 64)
 	d.traffic = newTrafficWindow(d.now)
+	d.revocations = NewRevocationCache(opt.RevocationMaxEntries, opt.RevocationDefaultTTL, d.now)
+	d.ownerGuard = NewOwnerLineageGuard(d.now)
+	d.tokenSessions = map[uint64]TokenSession{}
+	d.revSubs = map[chan RevocationEvent]struct{}{}
 	d.lastView = store.View()
 	d.loadLocalAccountState()
+	_, _, _ = d.ownerGuard.ReconcileView(d.lastView)
 	return d, nil
 }
 
@@ -803,6 +834,9 @@ func (d *Daemon) viewChanged() {
 	}
 	for _, l := range clients {
 		d.closeOwned(l, wire.CodeNotAdmitted)
+	}
+	if _, _, err := d.ownerGuard.ReconcileView(v); err != nil {
+		d.opt.Logf("owner lineage reconcile: %v", err)
 	}
 	d.forgetRevoked(old, v)
 	d.writeKnownHosts()

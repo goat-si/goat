@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 187] = [
+pub const ROOTS: [&str; 193] = [
     "OwnerProfile",
     "AccountState",
     "EntitlementSnapshot",
@@ -216,6 +216,12 @@ pub const ROOTS: [&str; 187] = [
     "CodeRunLimitsInput",
     "ProviderCodeMode",
     "CodeCellApprovalMeta",
+    "SidecarSlotState",
+    "SidecarBackpressurePolicy",
+    "SidecarSlotSummary",
+    "SidecarEventEnvelope",
+    "SidecarOutboundMessage",
+    "SidecarHealthPayload",
 ];
 
 const HEADER: &str =
@@ -497,6 +503,12 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<CodeRunLimitsInput>(&cfg)?;
         export::<ProviderCodeMode>(&cfg)?;
         export::<CodeCellApprovalMeta>(&cfg)?;
+        export::<SidecarSlotState>(&cfg)?;
+        export::<SidecarBackpressurePolicy>(&cfg)?;
+        export::<SidecarSlotSummary>(&cfg)?;
+        export::<SidecarEventEnvelope>(&cfg)?;
+        export::<SidecarOutboundMessage>(&cfg)?;
+        export::<SidecarHealthPayload>(&cfg)?;
         let mut types = Files::new();
         read_tree(&dir, &dir, &mut types)?;
         Ok::<_, String>(types)
@@ -885,6 +897,12 @@ pub fn render_json_schemas() -> Files {
     schema_file::<CodeRunLimitsInput>(&mut files, "CodeRunLimitsInput");
     schema_file::<ProviderCodeMode>(&mut files, "ProviderCodeMode");
     schema_file::<CodeCellApprovalMeta>(&mut files, "CodeCellApprovalMeta");
+    schema_file::<SidecarSlotState>(&mut files, "SidecarSlotState");
+    schema_file::<SidecarBackpressurePolicy>(&mut files, "SidecarBackpressurePolicy");
+    schema_file::<SidecarSlotSummary>(&mut files, "SidecarSlotSummary");
+    schema_file::<SidecarEventEnvelope>(&mut files, "SidecarEventEnvelope");
+    schema_file::<SidecarOutboundMessage>(&mut files, "SidecarOutboundMessage");
+    schema_file::<SidecarHealthPayload>(&mut files, "SidecarHealthPayload");
     files
 }
 
@@ -1118,6 +1136,12 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "code_run_limits_input",
         "provider_code_mode",
         "code_cell_approval_meta",
+        "sidecar_slot_state",
+        "sidecar_backpressure_policy",
+        "sidecar_slot_summary",
+        "sidecar_event_envelope",
+        "sidecar_outbound_message",
+        "sidecar_health_payload",
     ] {
         read_tree(&base, &base.join(root), &mut files)?;
     }

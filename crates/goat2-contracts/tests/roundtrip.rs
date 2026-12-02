@@ -206,6 +206,12 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
         "code_run_limits_input" => roundtrip::<CodeRunLimitsInput>(value),
         "provider_code_mode" => roundtrip::<ProviderCodeMode>(value),
         "code_cell_approval_meta" => roundtrip::<CodeCellApprovalMeta>(value),
+        "sidecar_slot_state" => roundtrip::<SidecarSlotState>(value),
+        "sidecar_backpressure_policy" => roundtrip::<SidecarBackpressurePolicy>(value),
+        "sidecar_slot_summary" => roundtrip::<SidecarSlotSummary>(value),
+        "sidecar_event_envelope" => roundtrip::<SidecarEventEnvelope>(value),
+        "sidecar_outbound_message" => roundtrip::<SidecarOutboundMessage>(value),
+        "sidecar_health_payload" => roundtrip::<SidecarHealthPayload>(value),
         _ => panic!("unknown root {root}"),
     }
 }
@@ -405,6 +411,12 @@ fn schema(root: &str) -> Value {
         "code_run_limits_input" => s!(CodeRunLimitsInput),
         "provider_code_mode" => s!(ProviderCodeMode),
         "code_cell_approval_meta" => s!(CodeCellApprovalMeta),
+        "sidecar_slot_state" => s!(SidecarSlotState),
+        "sidecar_backpressure_policy" => s!(SidecarBackpressurePolicy),
+        "sidecar_slot_summary" => s!(SidecarSlotSummary),
+        "sidecar_event_envelope" => s!(SidecarEventEnvelope),
+        "sidecar_outbound_message" => s!(SidecarOutboundMessage),
+        "sidecar_health_payload" => s!(SidecarHealthPayload),
         _ => panic!("unknown root {root}"),
     }
 }

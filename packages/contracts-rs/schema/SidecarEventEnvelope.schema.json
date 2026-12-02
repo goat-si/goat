@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Inbound event envelope delivered from an external bot sidecar SSE stream.",
+  "properties": {
+    "eventId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "eventType": {
+      "type": "string"
+    },
+    "payload": true,
+    "receivedAtMs": {
+      "format": "int64",
+      "maximum": 9007199254740991,
+      "minimum": -9007199254740991,
+      "type": "integer"
+    },
+    "slotId": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "slotId",
+    "eventType",
+    "payload",
+    "receivedAtMs"
+  ],
+  "title": "SidecarEventEnvelope",
+  "type": "object"
+}
