@@ -284,6 +284,16 @@ fn is_forbidden_write_root(path: &str) -> bool {
     if FORBIDDEN_WRITE_ROOTS.contains(&path) {
         return true;
     }
+    // macOS firmlinks: canonical paths on the data volume (e.g. the autofs `/home` resolves to
+    // `/System/Volumes/Data/home`) name the same roots and must be refused too.
+    if let Some(rest) = path.strip_prefix("/System/Volumes/Data")
+        && (rest.is_empty() || rest.starts_with('/'))
+    {
+        let mapped = if rest.is_empty() { "/" } else { rest };
+        if FORBIDDEN_WRITE_ROOTS.contains(&mapped) {
+            return true;
+        }
+    }
     if let Some(home_os) = std::env::var_os("HOME")
         && let Some(home_str) = home_os.to_str()
         && is_unix_absolute(home_str)
