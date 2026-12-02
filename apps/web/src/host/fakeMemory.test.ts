@@ -471,15 +471,15 @@ describe("FakeMemory (1:1 MS-H contract fidelity)", () => {
     const dryDream = await memoryDreamNow(client, { dryRun: true });
     expect(dryDream.ok).toBe(true);
     if (dryDream.ok) {
-      expect(dryDream.value.dryRun).toBe(true);
-      expect(dryDream.value.runId).toBeNull();
+      expect(dryDream.value.status).toBe("completed");
+      expect(dryDream.value.factsWritten).toBe(0);
     }
     expect(readMemoryStatusDetail(fake.getStatus()).dreamPendingSessions).toBe(7);
 
     const realDream = await memoryDreamNow(client, { dryRun: false });
     expect(realDream.ok).toBe(true);
     if (realDream.ok) {
-      expect(realDream.value.dryRun).toBe(false);
+      expect(realDream.value.status).toBe("completed");
       expect(realDream.value.runId).toBeTruthy();
     }
     expect(readMemoryStatusDetail(fake.getStatus()).dreamPendingSessions).toBe(0);
@@ -537,7 +537,7 @@ describe("FakeMemory (1:1 MS-H contract fidelity)", () => {
     if (sharedPrompt.ok) {
       expect(sharedPrompt.value.excludeSharedMemory).toBe(false);
       expect(sharedPrompt.value.slots.find((s) => s.slot === "user")?.included).toBe(true);
-      expect(sharedPrompt.value.slots.find((s) => s.slot === "bot_memory")?.included).toBe(true);
+      expect(sharedPrompt.value.slots.find((s) => s.slot === "bot")?.included).toBe(true);
       expect(sharedPrompt.value.slots.find((s) => s.slot === "taxonomy")?.included).toBe(false);
     }
 
@@ -547,7 +547,7 @@ describe("FakeMemory (1:1 MS-H contract fidelity)", () => {
     if (isolatedPrompt.ok) {
       expect(isolatedPrompt.value.excludeSharedMemory).toBe(true);
       expect(isolatedPrompt.value.slots.find((s) => s.slot === "user")?.included).toBe(false);
-      expect(isolatedPrompt.value.slots.find((s) => s.slot === "bot_memory")?.included).toBe(true);
+      expect(isolatedPrompt.value.slots.find((s) => s.slot === "bot")?.included).toBe(true);
     }
   });
 });

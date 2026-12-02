@@ -228,7 +228,7 @@ export function MemoryConfigureTab({
   const semanticDesc = describeSemanticStatus(detail.semantic);
   const showSemanticDownload = semanticDesc.canDownload || detail.semantic.state === "error";
   const semanticProgress =
-    detail.semantic.state === "downloading" && detail.semantic.downloadPercent !== null
+    detail.semantic.state === "downloading" && detail.semantic.downloadPercent !== undefined
       ? Math.max(0, Math.min(100, Math.round(detail.semantic.downloadPercent)))
       : null;
 

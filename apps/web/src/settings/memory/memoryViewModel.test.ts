@@ -13,7 +13,6 @@ import {
   type MemorySemanticState,
   type MemorySemanticStatus,
   type MemoryStatusSnapshot,
-  type MemoryStatusSnapshotV2,
   type MemorySyncPeerState,
   type MemorySyncPeerStatus,
 } from "../../host/memory.ts";
@@ -455,7 +454,6 @@ describe("Memory v2 viewModel helpers (scope, episodic months, diff, history run
         deviceId: "mac-studio",
         summary: "Fallback summary",
         revertible: true,
-        revertedBy: null,
         files: [
           {
             pageId: "p1",
@@ -477,7 +475,6 @@ describe("Memory v2 viewModel helpers (scope, episodic months, diff, history run
         deviceId: "mbp",
         summary: "Appended 4 notes",
         revertible: true,
-        revertedBy: null,
         files: [],
       },
       {
@@ -488,7 +485,6 @@ describe("Memory v2 viewModel helpers (scope, episodic months, diff, history run
         deviceId: "mbp",
         summary: "Edited USER.md",
         revertible: true,
-        revertedBy: null,
         files: [],
       },
     ];
@@ -524,11 +520,11 @@ describe("Memory v2 viewModel helpers (scope, episodic months, diff, history run
         enabled: state !== "disabled",
         state,
         modelId: "hotchpotch/bekko-embedding-v1-a8m",
-        downloadPercent: state === "downloading" ? 42 : null,
+        ...(state === "downloading" ? { downloadPercent: 42 } : {}),
         indexedChunks: 10,
         staleFiles: 0,
         ramBytes: 89 * 1024 * 1024,
-        error: state === "error" ? "Network proxy blocked download" : null,
+        ...(state === "error" ? { error: "Network proxy blocked download" } : {}),
       };
       const desc = describeSemanticStatus(sem);
       labels.push(desc.label);
@@ -570,12 +566,12 @@ describe("Memory v2 viewModel helpers (scope, episodic months, diff, history run
     expect(preview.excludeSharedMemory).toBe(true);
     expect(preview.l1Hash).toBe("");
     expect(preview.slots.find((s) => s.slot === "user")?.included).toBe(false);
-    expect(preview.slots.find((s) => s.slot === "bot_memory")?.included).toBe(true);
+    expect(preview.slots.find((s) => s.slot === "bot")?.included).toBe(true);
     expect(preview.slots.find((s) => s.slot === "taxonomy")?.included).toBe(false);
     expect(preview.rendered).toContain("Bot-only checklist.");
     expect(preview.rendered).not.toContain("Prefers concise answers.");
 
-    const v2Status: MemoryStatusSnapshotV2 = {
+    const v2Status: MemoryStatusSnapshot = {
       ...makeStatus({
         sync: {
           ...makeStatus().sync,

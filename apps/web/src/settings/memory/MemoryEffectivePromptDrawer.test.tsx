@@ -43,16 +43,14 @@ const SAMPLE_PREVIEW: MemoryEffectivePromptPreview = {
       charsBudget: 2500,
       truncatedChars: 320,
       included: true,
-      reason: null,
     },
     {
-      slot: "bot_memory",
+      slot: "bot",
       path: "bots/ops-bot/MEMORY.md",
       charsUsed: 640,
       charsBudget: 2000,
       truncatedChars: 0,
       included: true,
-      reason: null,
     },
     {
       slot: "taxonomy",
@@ -117,7 +115,7 @@ describe("MemoryEffectivePromptDrawer", () => {
     );
 
     // Slot char budgets
-    expect(container.querySelector('[data-memory-slot-usage="bot_memory"]')?.textContent).toBe(
+    expect(container.querySelector('[data-memory-slot-usage="bot"]')?.textContent).toBe(
       "640 / 2000 chars",
     );
     expect(container.querySelector('[data-memory-slot-usage="global_rules"]')?.textContent).toBe(

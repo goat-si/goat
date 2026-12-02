@@ -13,7 +13,6 @@ import {
   type MemoryEffectivePromptPreview,
   type MemoryEffectivePromptSlot,
   type MemoryFileKind,
-  type MemoryFileKindV2,
   type MemoryHistoryEntry,
   type MemoryHistoryRun,
   type MemoryIncompleteReason,
@@ -52,23 +51,19 @@ export function slugifyPath(path: string): string {
 
 export function classifyMemoryFileKind(path: string): MemoryFileKind {
   if (L1_SET.has(path)) return "l1";
+  if (path.startsWith("machines/")) return "machine";
+  if (path.startsWith("companies/")) return "company";
+  if (path.startsWith("bots/") && path.includes("/routines/")) return "routine";
+  if (path.startsWith("bots/")) return "bot";
   if (path.startsWith("projects/")) return "project";
   if (path.startsWith("concepts/")) return "concept";
-  if (path.startsWith("agent/") || path.startsWith("bots/")) return "agent";
+  if (path.startsWith("agent/")) return "agent";
   if (path.startsWith("people/")) return "people";
   if (path.startsWith("sites/")) return "site";
   if (path.startsWith("threads/")) return "thread";
   if (path.startsWith("episodic/")) return "episodic";
   if (path.startsWith("conflicts/")) return "conflict";
   return "concept";
-}
-
-export function classifyMemoryFileKindV2(path: string): MemoryFileKindV2 {
-  if (path.startsWith("machines/")) return "machine";
-  if (path.startsWith("companies/")) return "company";
-  if (path.startsWith("bots/") && path.includes("/routines/")) return "routine";
-  if (path.startsWith("bots/")) return "bot";
-  return classifyMemoryFileKind(path);
 }
 
 export function capBytesForKind(kind: MemoryFileKind): number {
@@ -427,7 +422,6 @@ export function buildBaseHistoryRuns(): MemoryHistoryRun[] {
       deviceId: "mac-studio-desk",
       summary: "Consolidated 6 recent sessions into machine and project pages.",
       revertible: true,
-      revertedBy: null,
       files: [
         {
           pageId: "01JE9X2K8M4P7Q9R1S3T5V7W01",
@@ -466,12 +460,10 @@ export function buildBaseHistoryRuns(): MemoryHistoryRun[] {
       deviceId: "macbook-pro-main",
       summary: "Captured 2 notes from 3 conversations into episodic/2026-12-01.",
       revertible: true,
-      revertedBy: null,
       files: [
         {
           pageId: "episodic/2026-12-01/macbook-pro-main.md",
           path: "episodic/2026-12-01/macbook-pro-main.md",
-          beforeRevision: null,
           afterRevision: "rev-episodic-2026-12-01-macbook-pro-main-md-1",
           unifiedDiff: [
             "--- /dev/null",
@@ -495,7 +487,6 @@ export function buildBaseHistoryRuns(): MemoryHistoryRun[] {
       deviceId: "macbook-pro-main",
       summary: "Edited USER.md from Memory settings.",
       revertible: true,
-      revertedBy: null,
       files: [
         {
           pageId: "USER.md",
@@ -531,7 +522,6 @@ export function buildInitialSemanticStatus(
       indexedChunks: fileCount * 2,
       staleFiles: 3,
       ramBytes: 0,
-      error: null,
     };
   }
   return {
@@ -542,7 +532,6 @@ export function buildInitialSemanticStatus(
     indexedChunks: fileCount * 3,
     staleFiles: 0,
     ramBytes: 89 * 1024 * 1024,
-    error: null,
   };
 }
 
@@ -609,7 +598,6 @@ export function buildFakeEffectivePromptPreview(
       charsBudget: budget,
       truncatedChars,
       included: true,
-      reason: null,
     });
     sections.push(`## ${heading} (${path} · ${Math.min(content.length, budget)}/${budget} chars)\n${body}`);
   };
@@ -629,7 +617,7 @@ export function buildFakeEffectivePromptPreview(
     excludeSharedMemory ? "Excluded by bot shared memory isolation" : null,
   );
   if (botId !== null) {
-    appendSlot("bot_memory", "Bot Memory", `bots/${botId}/MEMORY.md`, MEMORY_BOT_L1_MAX_CHARS, null);
+    appendSlot("bot", "Bot Memory", `bots/${botId}/MEMORY.md`, MEMORY_BOT_L1_MAX_CHARS, null);
   }
   slots.push({
     slot: "taxonomy",
@@ -645,7 +633,7 @@ export function buildFakeEffectivePromptPreview(
   const body = sections.join("\n\n");
   const l1Hash = hashL1Preview(`${scope}\n${body}`);
   const rendered = `<goat_memory l1_hash="${l1Hash}" scope="${scope}">\n${body}\n</goat_memory>`;
-  return { botId, excludeSharedMemory, l1Hash, slots, rendered };
+  return { ...(botId !== null ? { botId } : {}), excludeSharedMemory, l1Hash, slots, rendered };
 }
 
 export function buildBaseRunPreImages(): Map<string, Map<string, string | null>> {

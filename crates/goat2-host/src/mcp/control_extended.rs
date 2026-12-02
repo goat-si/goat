@@ -1317,6 +1317,7 @@ async fn handle_bot_update(host: &Host, caller: &Caller, args: Value) -> Surface
         face: args.face,
         default_model_selection: args.default_model_selection,
         instructions: args.instructions,
+        exclude_shared_memory: None,
     };
 
     let updated = match WsHost::command(host, frame).await {

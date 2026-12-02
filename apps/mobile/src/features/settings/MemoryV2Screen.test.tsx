@@ -156,8 +156,16 @@ vi.mock("./components/SettingsRow", () => ({
 }));
 
 vi.mock("./components/SettingsActionRow", () => ({
-  SettingsActionRow: ({ label, onPress }: { label: string; onPress: () => void }) => (
-    <button type="button" onClick={onPress}>
+  SettingsActionRow: ({
+    label,
+    onPress,
+    disabled,
+  }: {
+    label: string;
+    onPress: () => void;
+    disabled?: boolean;
+  }) => (
+    <button type="button" disabled={disabled} onClick={onPress}>
       {label}
     </button>
   ),
@@ -287,7 +295,7 @@ const SAMPLE_SNAPSHOT: MemoryV2Snapshot = {
     {
       runId: "run-extract-1",
       kind: "extraction",
-      at: "2026-12-01T21:00:00Z",
+      at: "2026-12-01T04:00:00Z",
       deviceLabel: "Home Mac",
       summary: "+4 notes appended to episodic/2026-12-01",
       revertible: true,
@@ -376,6 +384,13 @@ async function mountScreen(props: Parameters<typeof MemoryV2Screen>[0]) {
 function findButton(rootEl: HTMLElement, text: string): HTMLButtonElement | undefined {
   return [...rootEl.querySelectorAll("button")].find((button) =>
     button.textContent?.includes(text),
+  );
+}
+
+/** Button whose visible label is exactly `text` ("Revert" must not match the "Reverts" filter). */
+function findButtonExact(rootEl: HTMLElement, text: string): HTMLButtonElement | undefined {
+  return [...rootEl.querySelectorAll("button")].find(
+    (button) => button.textContent?.trim() === text,
   );
 }
 
@@ -482,7 +497,7 @@ describe("MemoryV2Screen 3-tab rendering and copy guardrails", () => {
     expect(el.textContent).toContain("- Legacy sync placeholder");
 
     await act(async () => {
-      findButton(el, "Revert")?.click();
+      findButtonExact(el, "Revert")?.click();
     });
     await act(async () => {
       findButton(el, "Confirm revert")?.click();
@@ -554,6 +569,7 @@ describe("MemoryV2Screen 3-tab rendering and copy guardrails", () => {
       actions: null,
     });
     const dreamBtn = findButton(unwiredEl, "Dream now");
+    expect(dreamBtn).toBeDefined();
     expect(dreamBtn?.disabled).toBe(true);
     expect(unwiredEl.textContent).not.toContain("Consolidation started");
   });

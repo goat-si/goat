@@ -38,7 +38,6 @@ import {
   type MemoryFileEntry,
   type MemoryStatusFeed,
   type MemoryStatusSnapshot,
-  type MemoryStatusSnapshotV2,
 } from "./memory.ts";
 
 class StubTransport implements Transport {
@@ -658,11 +657,9 @@ describe("Memory v2 constants, readMemoryStatusDetail, and v2 command wrappers",
         enabled: true,
         state: "fallback_fts_only",
         modelId: MEMORY_DEFAULT_SEMANTIC_MODEL_ID,
-        downloadPercent: null,
         indexedChunks: 0,
         staleFiles: 0,
         ramBytes: 0,
-        error: null,
       },
       episodicRetention: "90d",
       dreamEnabled: true,
@@ -675,7 +672,7 @@ describe("Memory v2 constants, readMemoryStatusDetail, and v2 command wrappers",
     });
 
     // Supports camelCase v2 status fields
-    const v2Camel: MemoryStatusSnapshotV2 = {
+    const v2Camel: MemoryStatusSnapshot = {
       ...sampleStatus(),
       memoryRootPath: "/Users/demo/.goat/memory",
       episodicRetention: "30d",
@@ -694,7 +691,6 @@ describe("Memory v2 constants, readMemoryStatusDetail, and v2 command wrappers",
         indexedChunks: 48,
         staleFiles: 2,
         ramBytes: 93_000_000,
-        error: null,
       },
     };
     const camelDetail = readMemoryStatusDetail(v2Camel);
@@ -727,7 +723,6 @@ describe("Memory v2 constants, readMemoryStatusDetail, and v2 command wrappers",
         indexed_chunks: 12,
         stale_files: 1,
         ram_bytes: 0,
-        error: null,
       },
     } as unknown as MemoryStatusSnapshot;
     const snakeDetail = readMemoryStatusDetail(snakeRaw);
@@ -748,12 +743,15 @@ describe("Memory v2 constants, readMemoryStatusDetail, and v2 command wrappers",
       switch (rec.type) {
         case "memory_dream_now":
           return okResult({
-            memory_dream_run: {
+            memory_dream: {
               run_id: "run-dream-1",
-              stage: "commit",
-              dry_run: rec.dryRun === true,
-              summary: "Dream finished",
-              status,
+              status: "completed",
+              started_at: "2026-12-02T04:00:00Z",
+              finished_at: "2026-12-02T04:00:01Z",
+              facts_written: 3,
+              conflicts: [],
+              watermarks: [],
+              bounded: false,
             },
           } as unknown as NonNullable<CommandResult["value"]>);
         case "memory_cancel_dream":
@@ -805,7 +803,6 @@ describe("Memory v2 constants, readMemoryStatusDetail, and v2 command wrappers",
               indexed_chunks: 30,
               stale_files: 0,
               ram_bytes: 93_323_264,
-              error: null,
             },
           } as unknown as NonNullable<CommandResult["value"]>);
         case "memory_effective_prompt":
@@ -816,13 +813,12 @@ describe("Memory v2 constants, readMemoryStatusDetail, and v2 command wrappers",
               l1_hash: "abc12345",
               slots: [
                 {
-                  slot: "bot_memory",
+                  slot: "bot",
                   path: "bots/ops-bot/MEMORY.md",
                   chars_used: 420,
                   chars_budget: 2000,
                   truncated_chars: 0,
                   included: true,
-                  reason: null,
                 },
               ],
               rendered: "<goat_memory l1_hash=\"abc12345\"></goat_memory>",
@@ -844,8 +840,8 @@ describe("Memory v2 constants, readMemoryStatusDetail, and v2 command wrappers",
     expect(dream.ok).toBe(true);
     if (dream.ok) {
       expect(dream.value.runId).toBe("run-dream-1");
-      expect(dream.value.dryRun).toBe(true);
-      expect(dream.value.status?.deviceId).toBe("dev-mac-studio");
+      expect(dream.value.status).toBe("completed");
+      expect(dream.value.factsWritten).toBe(3);
     }
 
     expect(await memoryCancelDream(client)).toEqual({ ok: true, value: undefined });

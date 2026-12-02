@@ -406,6 +406,16 @@ pub struct MemoryRevertResult {
     pub merged_with_later_edits: Vec<String>,
 }
 
+/// Outcome of a revertible memory page removal (`memory_remove_file`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryRemoveResult {
+    pub path: String,
+    /// The revertible `remove` run recorded in `.history/runs.jsonl`.
+    pub run_id: String,
+    pub removed: bool,
+}
+
 /// Accounting for one independent slot inside the frozen L1 prompt context.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]

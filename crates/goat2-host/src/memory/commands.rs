@@ -322,6 +322,30 @@ pub async fn revert_run(
     })
 }
 
+pub async fn remove_file(
+    service: &MemoryService,
+    path: String,
+    base_revision: Option<String>,
+) -> CommandReply {
+    let run = service
+        .remove_file(path, base_revision, "ui")
+        .await
+        .map_err(map_cmd_err)?;
+    let removed_path = run
+        .files
+        .first()
+        .map(|f| f.path.clone())
+        .unwrap_or_default();
+    Ok(CommandValue {
+        memory_remove: Some(goat2_contracts::MemoryRemoveResult {
+            path: removed_path,
+            run_id: run.run_id,
+            removed: true,
+        }),
+        ..CommandValue::default()
+    })
+}
+
 pub async fn semantic_action(service: &MemoryService, action: String) -> CommandReply {
     let status = service
         .handle_semantic_action(&action)

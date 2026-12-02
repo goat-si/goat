@@ -412,6 +412,7 @@ async fn switch_provider_defer_if_busy_defers_on_held_inputs_and_open_resend_the
             options: None,
         }),
         instructions: None,
+        exclude_shared_memory: None,
     })
     .await
     .expect("update_bot with held_inputs must defer, not fail with InvalidRequest");
@@ -511,6 +512,7 @@ async fn switch_provider_defer_if_busy_defers_on_held_inputs_and_open_resend_the
             options: None,
         }),
         instructions: None,
+        exclude_shared_memory: None,
     })
     .await
     .expect("update_bot with open Resend must defer, not fail with InvalidRequest");

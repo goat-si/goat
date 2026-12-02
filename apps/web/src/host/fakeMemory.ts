@@ -9,6 +9,7 @@ import {
   MEMORY_SYNC_JOURNAL_TARGET_BYTES,
   type MemoryBudgetSnapshot,
   type MemoryCompactResult,
+  type MemoryDreamReport,
   type MemoryEpisodicRetention,
   type MemoryFileDocument,
   type MemoryFileEntry,
@@ -16,9 +17,9 @@ import {
   type MemoryHistoryRun,
   type MemoryHistoryRunKind,
   type MemoryIndexState,
+  type MemoryStatusSnapshot,
   type MemorySemanticActionKind,
   type MemorySemanticStatus,
-  type MemoryStatusSnapshotV2,
   type MemorySyncPeerStatus,
 } from "./memory.ts";
 import {
@@ -60,42 +61,20 @@ export type MemoryCommandFrame = FrameOf<
   | "memory_rebuild_index"
 >;
 
-export type MemoryV2CommandFrame =
-  | { readonly type: "memory_dream_now"; readonly reqId: string; readonly clientRequestId: string; readonly dryRun?: boolean }
-  | { readonly type: "memory_cancel_dream"; readonly reqId: string; readonly clientRequestId: string }
-  | {
-      readonly type: "memory_list_history_runs";
-      readonly reqId: string;
-      readonly clientRequestId: string;
-      readonly limit?: number;
-      readonly kind?: MemoryHistoryRunKind;
-    }
-  | {
-      readonly type: "memory_revert_run";
-      readonly reqId: string;
-      readonly clientRequestId: string;
-      readonly runId: string;
-      readonly path?: string;
-    }
-  | {
-      readonly type: "memory_semantic_action";
-      readonly reqId: string;
-      readonly clientRequestId: string;
-      readonly action: MemorySemanticActionKind;
-    }
-  | {
-      readonly type: "memory_effective_prompt";
-      readonly reqId: string;
-      readonly clientRequestId: string;
-      readonly botId?: string | null;
-    }
-  | {
-      readonly type: "memory_remove_file";
-      readonly reqId: string;
-      readonly clientRequestId: string;
-      readonly path: string;
-      readonly baseRevision?: string;
-    };
+export type MemoryV2CommandFrame = FrameOf<
+  ClientFrame,
+  | "memory_dream_now"
+  | "memory_cancel_dream"
+  | "memory_list_history_runs"
+  | "memory_revert_run"
+  | "memory_semantic_action"
+  | "memory_effective_prompt"
+  | "memory_remove_file"
+>;
+
+const SEMANTIC_ACTIONS: ReadonlySet<string> = new Set<MemorySemanticActionKind>([
+  "download", "unload", "prewarm", "rebuild",
+]);
 
 interface FakeMemoryHooks {
   readonly emit: (frame: HostFrame) => void;
@@ -300,7 +279,7 @@ export class FakeMemory {
     this.botExclusions.set(botId, excludeSharedMemory);
   }
 
-  getStatus(): MemoryStatusSnapshotV2 {
+  getStatus(): MemoryStatusSnapshot {
     return {
       enabled: this.enabled,
       syncEnabled: this.syncEnabled,
@@ -327,10 +306,10 @@ export class FakeMemory {
       episodicRetention: this.episodicRetention,
       dreamEnabled: this.dreamEnabled,
       dreamRequireL1Approval: this.dreamRequireL1Approval,
-      dreamLeaderDevice: this.dreamLeaderDevice,
+      ...(this.dreamLeaderDevice !== null ? { dreamLeaderDevice: this.dreamLeaderDevice } : {}),
       dreamPendingSessions: this.dreamPendingSessions,
-      dreamLastRunAt: this.dreamLastRunAt,
-      dreamStage: this.dreamStage,
+      ...(this.dreamLastRunAt !== null ? { dreamLastRunAt: this.dreamLastRunAt } : {}),
+      ...(this.dreamStage !== null ? { dreamStage: this.dreamStage } : {}),
       hasGitDir: this.hasGitDir,
     };
   }
@@ -358,7 +337,15 @@ export class FakeMemory {
         return commandOk({});
       case "memory_list_history_runs": return this.handleListHistoryRuns(frame.limit, frame.kind);
       case "memory_revert_run": return this.handleRevertRun(frame.runId, frame.path);
-      case "memory_semantic_action": return this.handleSemanticAction(frame.action);
+      case "memory_semantic_action":
+        return SEMANTIC_ACTIONS.has(frame.action)
+          ? this.handleSemanticAction(frame.action as MemorySemanticActionKind)
+          : commandError({
+              code: "invalid_request",
+              reason: "invalid_request",
+              message: "unsupported memory semantic action",
+              retryable: false,
+            });
       case "memory_effective_prompt": return this.handleEffectivePrompt(frame.botId ?? null);
       case "memory_remove_file": return this.handleRemoveFile(frame.path, frame.baseRevision);
     }
@@ -791,41 +778,42 @@ export class FakeMemory {
 
   private handleDreamNow(dryRun: boolean): Omit<CommandResult, "reqId"> {
     const pending = this.dreamPendingSessions;
-    if (dryRun) {
-      const status = this.getStatus();
-      return commandOk({
-        memoryDreamRun: {
-          runId: null,
-          stage: "gate",
-          dryRun: true,
-          summary: `Dry run checked ${pending} pending sessions with 0 conflicts.`,
-          status,
-        },
-      } as unknown as CommandValue);
-    }
     const now = this.hooks.now();
-    const runId = `run-dream-${++this.runSeq}`;
-    const summary = `Consolidated ${pending} pending sessions across memory pages.`;
-    this.dreamLastRunAt = now;
-    this.dreamPendingSessions = 0;
-    this.dreamStage = null;
-    this.historyRuns.unshift({
+    const runId = dryRun ? `dry-run-dream-${++this.runSeq}` : `run-dream-${++this.runSeq}`;
+    const report: MemoryDreamReport = {
       runId,
-      kind: "dreaming",
-      at: now,
-      actor: "dream",
-      deviceId: this.deviceId,
-      summary,
-      revertible: true,
-      revertedBy: null,
-      files: [],
-    });
-    const status = this.getStatus();
-    this.broadcastStatus();
-    return commandOk({
-      memoryDreamRun: { runId, stage: "completed", dryRun: false, summary, status },
-      memoryStatus: status,
-    } as unknown as CommandValue);
+      status: "completed",
+      startedAt: now,
+      finishedAt: now,
+      threadsScanned: pending,
+      turnsScanned: pending,
+      factsExtracted: dryRun ? 0 : pending,
+      factsVerified: dryRun ? 0 : pending,
+      factsRejectedUnverified: 0,
+      factsWritten: dryRun ? 0 : pending,
+      duplicatesPruned: 0,
+      staleEntriesDecayed: 0,
+      conflicts: [],
+      watermarks: [],
+      bounded: false,
+    };
+    if (!dryRun) {
+      this.dreamLastRunAt = now;
+      this.dreamPendingSessions = 0;
+      this.dreamStage = null;
+      this.historyRuns.unshift({
+        runId,
+        kind: "dreaming",
+        at: now,
+        actor: "dream",
+        deviceId: this.deviceId,
+        summary: `Consolidated ${pending} pending sessions across memory pages.`,
+        revertible: true,
+        files: [],
+      });
+      this.broadcastStatus();
+    }
+    return commandOk({ memoryDream: report });
   }
 
   private handleListHistoryRuns(
@@ -889,7 +877,6 @@ export class FakeMemory {
       deviceId: this.deviceId,
       summary: `Reverted ${runId} (${restoredFiles.length} ${restoredFiles.length === 1 ? "file" : "files"}).`,
       revertible: false,
-      revertedBy: null,
       files: [],
     });
     this.broadcastStatus();
@@ -900,7 +887,7 @@ export class FakeMemory {
 
   private handleSemanticAction(action: MemorySemanticActionKind): Omit<CommandResult, "reqId"> {
     if (action === "download" || action === "prewarm") {
-      this.semantic = { ...this.semantic, enabled: true, state: "ready_warm", downloadPercent: 100, ramBytes: 89 * 1024 * 1024, error: null };
+      this.semantic = { ...this.semantic, enabled: true, state: "ready_warm", downloadPercent: 100, ramBytes: 89 * 1024 * 1024 };
     } else if (action === "unload") {
       this.semantic = { ...this.semantic, state: "ready_unloaded", ramBytes: 0 };
     } else if (action === "rebuild") {
@@ -909,7 +896,6 @@ export class FakeMemory {
         state: this.semantic.enabled ? "ready_warm" : "disabled",
         indexedChunks: this.files.size * 3,
         staleFiles: 0,
-        error: null,
       };
     }
     this.broadcastStatus();
@@ -953,13 +939,11 @@ export class FakeMemory {
       deviceId: this.deviceId,
       summary: `Removed ${path} (can be reverted from History).`,
       revertible: true,
-      revertedBy: null,
       files: [
         {
           pageId: path,
           path,
           beforeRevision: existing.revision,
-          afterRevision: null,
           unifiedDiff: buildSimpleUnifiedDiff(path, existing.content, null),
           factsAdded: 0,
           factsMovedToHistory: 0,

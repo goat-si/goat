@@ -165,11 +165,9 @@ describe("Settings > Memory P1/P2 regression proofs", () => {
           enabled: true,
           state: "not_downloaded" as const,
           modelId: "hotchpotch/bekko-embedding-v1-a8m",
-          downloadPercent: null,
           indexedChunks: 0,
           staleFiles: 0,
           ramBytes: 0,
-          error: null,
         },
       };
       for (const cb of statusCbs) cb({ type: "memory_status", subId: activeSubId, status: downloadingStatus });
@@ -191,7 +189,6 @@ describe("Settings > Memory P1/P2 regression proofs", () => {
           indexedChunks: 55,
           staleFiles: 0,
           ramBytes: 89 * 1024 * 1024,
-          error: null,
         },
       };
       for (const cb of statusCbs) cb({ type: "memory_status", subId: activeSubId, status: readyPush });

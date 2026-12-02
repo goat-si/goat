@@ -3850,6 +3850,13 @@
             }
           ]
         },
+        "excludeSharedMemory": {
+          "description": "Bidirectional shared-memory isolation (`BotProfile.exclude_shared_memory`): when true the\nbot reads and writes only `bots/<botId>/` memory.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "face": {
           "anyOf": [
             {
@@ -8274,6 +8281,41 @@
         "reqId",
         "clientRequestId",
         "runId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Remove a memory page revertibly: its pre-image is pinned in `.history/` and a revertible\n`remove` run is recorded (Permanent Forget is `memory_forget`). `baseRevision`, when given,\nmust match the current revision.",
+      "properties": {
+        "baseRevision": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "memory_remove_file",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "path"
       ],
       "type": "object"
     },

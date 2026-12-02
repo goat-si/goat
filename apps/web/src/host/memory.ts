@@ -6,7 +6,13 @@ import {
   MEMORY_PAGE_MAX_BYTES, MEMORY_SEARCH_DEFAULT_LIMIT, MEMORY_SEARCH_MAX_LIMIT,
   MEMORY_SHRINK_GATE_MAX_DROP_PERCENT, MEMORY_SHRINK_GATE_MIN_BYTES, MEMORY_STATUS_DEBOUNCE_MS,
   MEMORY_SYNC_INBOX_MAX_BYTES, MEMORY_SYNC_INBOX_MAX_OPS, MEMORY_SYNC_JOURNAL_HARD_BYTES,
-  MEMORY_SYNC_JOURNAL_TARGET_BYTES,
+  MEMORY_SYNC_JOURNAL_TARGET_BYTES, MEMORY_USER_L1_MAX_CHARS, MEMORY_RULES_L1_MAX_CHARS,
+  MEMORY_BOT_L1_MAX_CHARS, MEMORY_HISTORY_GLOBAL_MAX_BYTES,
+} from "@goat2/contracts-rs";
+import type {
+  MemoryDreamReport, MemoryEffectivePromptPreview, MemoryEffectivePromptSlot,
+  MemoryEpisodicRetention, MemoryHistoryRun, MemoryHistoryRunFileDiff, MemoryHistoryRunKind,
+  MemoryRemoveResult, MemoryRevertResult, MemorySemanticState, MemorySemanticStatus,
 } from "@goat2/contracts-rs";
 import type {
   ClientFrame, CommandBody, CommandResult, HostFrame, MemoryBudgetSnapshot, MemoryCompactResult,
@@ -23,7 +29,14 @@ export {
   MEMORY_PAGE_MAX_BYTES, MEMORY_SEARCH_DEFAULT_LIMIT, MEMORY_SEARCH_MAX_LIMIT,
   MEMORY_SHRINK_GATE_MAX_DROP_PERCENT, MEMORY_SHRINK_GATE_MIN_BYTES, MEMORY_STATUS_DEBOUNCE_MS,
   MEMORY_SYNC_INBOX_MAX_BYTES, MEMORY_SYNC_INBOX_MAX_OPS, MEMORY_SYNC_JOURNAL_HARD_BYTES,
-  MEMORY_SYNC_JOURNAL_TARGET_BYTES,
+  MEMORY_SYNC_JOURNAL_TARGET_BYTES, MEMORY_USER_L1_MAX_CHARS, MEMORY_RULES_L1_MAX_CHARS,
+  MEMORY_BOT_L1_MAX_CHARS, MEMORY_HISTORY_GLOBAL_MAX_BYTES,
+};
+
+export type {
+  MemoryDreamReport, MemoryEffectivePromptPreview, MemoryEffectivePromptSlot,
+  MemoryEpisodicRetention, MemoryHistoryRun, MemoryHistoryRunFileDiff, MemoryHistoryRunKind,
+  MemoryRemoveResult, MemoryRevertResult, MemorySemanticState, MemorySemanticStatus,
 };
 
 export type {
@@ -39,98 +52,13 @@ export const MEMORY_FOLDERS = [
   "people/", "sites/", "bots/", "episodic/", "threads/", "conflicts/",
 ] as const;
 
-// Frozen §8.1 Memory v2 limits
-export const MEMORY_USER_L1_MAX_CHARS = 2_000;
-export const MEMORY_RULES_L1_MAX_CHARS = 2_500;
-export const MEMORY_BOT_L1_MAX_CHARS = 2_000;
-export const MEMORY_HISTORY_GLOBAL_MAX_BYTES = 16 * 1024 * 1024;
 export const MEMORY_DEFAULT_SEMANTIC_MODEL_ID = "hotchpotch/bekko-embedding-v1-a8m";
 
-// Frozen §8.2 / §8.4 Memory v2 wire types
-export type MemoryFileKindV2 = MemoryFileKind | "machine" | "company" | "bot" | "routine";
-export type MemoryMatchKindV2 = MemoryMatchKind | "semantic" | "hybrid";
-export type MemoryEpisodicRetention = "never" | "30d" | "90d";
-export type MemorySemanticState =
-  | "disabled" | "not_downloaded" | "downloading" | "ready_warm"
-  | "ready_unloaded" | "fallback_fts_only" | "error";
+// Client-side command vocabularies (the wire carries these as strings).
 export type MemorySemanticActionKind = "download" | "unload" | "prewarm" | "rebuild";
 export type MemoryDreamStage = "collect" | "consolidate" | "gate" | "commit";
-export type MemoryHistoryRunKind = "extraction" | "dreaming" | "edit" | "remove" | "revert";
 
-export interface MemorySemanticStatus {
-  readonly enabled: boolean;
-  readonly state: MemorySemanticState;
-  readonly modelId: string;
-  readonly downloadPercent: number | null;
-  readonly indexedChunks: number;
-  readonly staleFiles: number;
-  readonly ramBytes: number;
-  readonly error: string | null;
-}
-
-export interface MemoryHistoryRunFileDiff {
-  readonly pageId: string;
-  readonly path: string;
-  readonly beforeRevision: string | null;
-  readonly afterRevision: string | null;
-  readonly unifiedDiff: string;
-  readonly factsAdded: number;
-  readonly factsMovedToHistory: number;
-  readonly factsRemoved: number;
-}
-
-export interface MemoryHistoryRun {
-  readonly runId: string;
-  readonly kind: MemoryHistoryRunKind;
-  readonly at: string;
-  readonly actor: string;
-  readonly deviceId: string;
-  readonly summary: string;
-  readonly revertible: boolean;
-  readonly revertedBy: string | null;
-  readonly files: readonly MemoryHistoryRunFileDiff[];
-}
-
-export interface MemoryRevertResult {
-  readonly revertRunId: string;
-  readonly targetRunId: string;
-  readonly restoredFiles: readonly string[];
-  readonly skippedTombstoned: number;
-  readonly mergedWithLaterEdits: readonly string[];
-}
-
-export interface MemoryEffectivePromptSlot {
-  readonly slot: string;
-  readonly path: string | null;
-  readonly charsUsed: number;
-  readonly charsBudget: number;
-  readonly truncatedChars: number;
-  readonly included: boolean;
-  readonly reason: string | null;
-}
-
-export interface MemoryEffectivePromptPreview {
-  readonly botId: string | null;
-  readonly excludeSharedMemory: boolean;
-  readonly l1Hash: string;
-  readonly slots: readonly MemoryEffectivePromptSlot[];
-  readonly rendered: string;
-}
-
-export interface MemoryDreamRunResult {
-  readonly runId: string | null;
-  readonly stage: string;
-  readonly dryRun: boolean;
-  readonly summary: string | null;
-  readonly status: MemoryStatusSnapshot | null;
-}
-
-export interface MemoryRemoveResult {
-  readonly path: string;
-  readonly runId: string | null;
-  readonly removed: boolean;
-}
-
+/** Normalized Memory v2 status fields, defaulted for hosts that predate them. */
 export interface MemoryStatusDetail {
   readonly hasV2Fields: boolean;
   readonly memoryRootPath: string | null;
@@ -144,8 +72,6 @@ export interface MemoryStatusDetail {
   readonly dreamStage: string | null;
   readonly hasGitDir: boolean;
 }
-
-export type MemoryStatusSnapshotV2 = MemoryStatusSnapshot & Partial<MemoryStatusDetail>;
 
 export const DEFAULT_MEMORY_SUBSCRIBE_TIMEOUT_MS = 4000;
 
@@ -191,6 +117,9 @@ const SEMANTIC_STATES: ReadonlySet<string> = new Set<MemorySemanticState>([
   "ready_unloaded", "fallback_fts_only", "error",
 ]);
 const EPISODIC_RETENTIONS: ReadonlySet<string> = new Set<MemoryEpisodicRetention>(["never", "30d", "90d"]);
+const DREAM_STATUSES: ReadonlySet<string> = new Set<MemoryDreamReport["status"]>([
+  "idle", "running", "completed", "skipped", "failed",
+]);
 const HISTORY_RUN_KINDS: ReadonlySet<string> = new Set<MemoryHistoryRunKind>([
   "extraction", "dreaming", "edit", "remove", "revert",
 ]);
@@ -217,8 +146,13 @@ function readBool(value: unknown, fallback: boolean): boolean {
   return typeof value === "boolean" ? value : fallback;
 }
 
-function readStringArray(value: unknown): readonly string[] {
+function readStringArray(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+}
+
+/** Spreads `{ [key]: value }` only when present, matching the generated optional wire fields. */
+function optionalField<K extends string, V>(key: K, value: V | null): { [P in K]?: V } {
+  return (value === null ? {} : { [key]: value }) as { [P in K]?: V };
 }
 
 function pickField(record: Record<string, unknown>, camel: string, snake?: string): unknown {
@@ -544,11 +478,11 @@ function parseSemanticStatus(raw: unknown): MemorySemanticStatus {
     enabled: readBool(pickField(rec, "enabled"), true),
     state,
     modelId: readNonEmptyString(pickField(rec, "modelId", "model_id")) ?? MEMORY_DEFAULT_SEMANTIC_MODEL_ID,
-    downloadPercent: dlRaw === null ? null : Math.min(100, Math.round(dlRaw)),
+    ...(dlRaw === null ? {} : { downloadPercent: Math.min(100, Math.round(dlRaw)) }),
     indexedChunks: readInt(rec, "indexedChunks", "indexed_chunks"),
     staleFiles: readInt(rec, "staleFiles", "stale_files"),
     ramBytes: readInt(rec, "ramBytes", "ram_bytes"),
-    error: readNonEmptyString(pickField(rec, "error")),
+    ...optionalField("error", readNonEmptyString(pickField(rec, "error"))),
   };
 }
 
@@ -587,8 +521,8 @@ function parseHistoryRunFileDiff(raw: unknown): MemoryHistoryRunFileDiff | null 
   return {
     pageId: readString(pickField(raw, "pageId", "page_id")) ?? path,
     path,
-    beforeRevision: readString(pickField(raw, "beforeRevision", "before_revision")),
-    afterRevision: readString(pickField(raw, "afterRevision", "after_revision")),
+    ...optionalField("beforeRevision", readString(pickField(raw, "beforeRevision", "before_revision"))),
+    ...optionalField("afterRevision", readString(pickField(raw, "afterRevision", "after_revision"))),
     unifiedDiff: readString(pickField(raw, "unifiedDiff", "unified_diff")) ?? "",
     factsAdded: readInt(raw, "factsAdded", "facts_added"),
     factsMovedToHistory: readInt(raw, "factsMovedToHistory", "facts_moved_to_history"),
@@ -614,8 +548,34 @@ function parseHistoryRun(raw: unknown): MemoryHistoryRun | null {
     deviceId: readString(pickField(raw, "deviceId", "device_id")) ?? "local",
     summary: readString(pickField(raw, "summary")) ?? "",
     revertible: readBool(pickField(raw, "revertible"), false),
-    revertedBy: readString(pickField(raw, "revertedBy", "reverted_by")),
+    ...optionalField("revertedBy", readString(pickField(raw, "revertedBy", "reverted_by"))),
     files,
+  };
+}
+
+function parseDreamReport(raw: unknown): MemoryDreamReport | null {
+  if (!isRecord(raw)) return null;
+  const runId = readString(pickField(raw, "runId", "run_id"));
+  const status = readString(pickField(raw, "status"));
+  if (runId === null || status === null || !DREAM_STATUSES.has(status)) return null;
+  const conflicts = pickField(raw, "conflicts");
+  const watermarks = pickField(raw, "watermarks");
+  return {
+    runId,
+    status: status as MemoryDreamReport["status"],
+    startedAt: readString(pickField(raw, "startedAt", "started_at")) ?? "",
+    finishedAt: readString(pickField(raw, "finishedAt", "finished_at")) ?? "",
+    threadsScanned: readInt(raw, "threadsScanned", "threads_scanned"),
+    turnsScanned: readInt(raw, "turnsScanned", "turns_scanned"),
+    factsExtracted: readInt(raw, "factsExtracted", "facts_extracted"),
+    factsVerified: readInt(raw, "factsVerified", "facts_verified"),
+    factsRejectedUnverified: readInt(raw, "factsRejectedUnverified", "facts_rejected_unverified"),
+    factsWritten: readInt(raw, "factsWritten", "facts_written"),
+    duplicatesPruned: readInt(raw, "duplicatesPruned", "duplicates_pruned"),
+    staleEntriesDecayed: readInt(raw, "staleEntriesDecayed", "stale_entries_decayed"),
+    conflicts: Array.isArray(conflicts) ? (conflicts as MemoryDreamReport["conflicts"]) : [],
+    watermarks: Array.isArray(watermarks) ? (watermarks as MemoryDreamReport["watermarks"]) : [],
+    bounded: readBool(pickField(raw, "bounded"), false),
   };
 }
 
@@ -813,7 +773,7 @@ export async function memoryDreamNow(
   client: MemoryClientLike,
   input?: { readonly dryRun?: boolean },
   transport?: Transport | null,
-): Promise<MemoryCommandOutcome<MemoryDreamRunResult>> {
+): Promise<MemoryCommandOutcome<MemoryDreamReport>> {
   return execCommand(
     client,
     buildBody("memory_dream_now", { dryRun: input?.dryRun }),
@@ -821,15 +781,7 @@ export async function memoryDreamNow(
     "Invalid memory dream response.",
     (r) => {
       const val = isRecord(r.value) ? r.value : {};
-      const payload = unwrapPayload(val, [["memoryDreamRun", "memory_dream_run"], ["memoryDream", "memory_dream"]]);
-      const statusVal = pickField(payload, "status") ?? pickField(val, "memoryStatus", "memory_status");
-      return {
-        runId: readString(pickField(payload, "runId", "run_id")),
-        stage: readString(pickField(payload, "stage")) ?? "completed",
-        dryRun: readBool(pickField(payload, "dryRun", "dry_run"), input?.dryRun === true),
-        summary: readString(pickField(payload, "summary")),
-        status: isRecord(statusVal) ? (statusVal as unknown as MemoryStatusSnapshot) : null,
-      };
+      return parseDreamReport(pickField(val, "memoryDream", "memory_dream"));
     },
   );
 }
@@ -934,16 +886,16 @@ export async function memoryEffectivePrompt(
         if (slot === null) continue;
         slots.push({
           slot,
-          path: readString(pickField(item, "path")),
+          ...optionalField("path", readString(pickField(item, "path"))),
           charsUsed: readInt(item, "charsUsed", "chars_used"),
           charsBudget: readInt(item, "charsBudget", "chars_budget"),
           truncatedChars: readInt(item, "truncatedChars", "truncated_chars"),
           included: readBool(pickField(item, "included"), false),
-          reason: readString(pickField(item, "reason")),
+          ...optionalField("reason", readString(pickField(item, "reason"))),
         });
       }
       return {
-        botId: readString(pickField(payload, "botId", "bot_id")),
+        ...optionalField("botId", readString(pickField(payload, "botId", "bot_id"))),
         excludeSharedMemory: readBool(pickField(payload, "excludeSharedMemory", "exclude_shared_memory"), false),
         l1Hash: readString(pickField(payload, "l1Hash", "l1_hash")) ?? "",
         slots,
@@ -966,10 +918,11 @@ export async function memoryRemoveFile(
     (r) => {
       const payload = unwrapPayload(r.value, [["memoryRemove", "memory_remove"], ["memoryRemoveFile", "memory_remove_file"]]);
       const removedRaw = pickField(payload, "removed");
-      if (typeof removedRaw !== "boolean") return null;
+      const runId = readString(pickField(payload, "runId", "run_id"));
+      if (typeof removedRaw !== "boolean" || runId === null) return null;
       return {
         path: readString(pickField(payload, "path")) ?? input.path,
-        runId: readString(pickField(payload, "runId", "run_id")),
+        runId,
         removed: removedRaw,
       };
     },

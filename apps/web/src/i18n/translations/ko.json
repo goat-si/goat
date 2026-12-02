@@ -472,6 +472,7 @@
   "settings.memory.config.dreamPending": "대기 중인 세션 {count}개",
   "settings.memory.config.dreamNow": "지금 정리",
   "settings.memory.config.dreamRunning": "정리 중…",
+  "settings.memory.config.dreamFinished": "정리를 마쳤어요: 사실 {count}개를 기록했어요.",
   "settings.memory.config.dreamCancel": "취소",
   "settings.memory.config.dreamStage.collect": "수집",
   "settings.memory.config.dreamStage.consolidate": "통합",

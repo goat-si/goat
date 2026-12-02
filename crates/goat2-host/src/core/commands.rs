@@ -2494,6 +2494,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::MemoryCancelDream { .. }
         | Command::MemoryListHistoryRuns { .. }
         | Command::MemoryRevertRun { .. }
+        | Command::MemoryRemoveFile { .. }
         | Command::MemorySemanticAction { .. }
         | Command::MemoryEffectivePrompt { .. } => 11,
         Command::ListScheduledTasks { .. }
@@ -2937,8 +2938,19 @@ async fn execute_11(host: &Host, frame: Command) -> Executed {
         Command::MemorySemanticAction { action, .. } => {
             crate::memory::commands::semantic_action(mem, action).await
         }
+        Command::MemoryRemoveFile {
+            path,
+            base_revision,
+            ..
+        } => crate::memory::commands::remove_file(mem, path, base_revision).await,
         Command::MemoryEffectivePrompt { bot_id, .. } => {
-            crate::memory::commands::effective_prompt(mem, bot_id, false).await
+            // Preview exactly what that bot's sessions receive: its own isolation flag decides
+            // whether the shared USER.md / MEMORY.md slots are included.
+            let exclude_shared_memory = bot_id.as_deref().is_some_and(|id| {
+                host.bot(&goat2_contracts::BotId::new(id))
+                    .is_some_and(|bot| bot.exclude_shared_memory)
+            });
+            crate::memory::commands::effective_prompt(mem, bot_id, exclude_shared_memory).await
         }
         _ => Err(command_error(
             Reason::InvalidRequest,
@@ -4431,8 +4443,9 @@ async fn execute_6(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             face,
             default_model_selection,
             instructions,
+            exclude_shared_memory,
             ..
-        } => crate::bot::commands::update_bot(
+        } => crate::bot::commands::update_bot_with_memory_isolation(
             host,
             &bot_id,
             crate::bot::commands::BotChange {
@@ -4442,6 +4455,7 @@ async fn execute_6(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                 default_model_selection,
                 instructions,
             },
+            exclude_shared_memory,
         )
         .await
         .map_err(Refused::from),

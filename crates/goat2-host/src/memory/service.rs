@@ -535,6 +535,36 @@ impl MemoryService {
         Ok(res)
     }
 
+    /// Removes a memory page revertibly through [`MemoryStore::remove_file`] (pinned pre-image plus a
+    /// revertible `Remove` run). A `base_revision` that no longer matches refuses with `Conflict`.
+    pub async fn remove_file(
+        &self,
+        path: String,
+        base_revision: Option<String>,
+        actor: &str,
+    ) -> Result<MemoryHistoryRun, MemoryError> {
+        let actor = actor.to_owned();
+        let removed_path = path.clone();
+        let run = self
+            .run_blocking(move |s| {
+                if let Some(expected) = base_revision.as_deref() {
+                    let current = s.read_file(&path, false)?;
+                    if current.revision != expected {
+                        return Err(MemoryError::Conflict {
+                            current_revision: current.revision,
+                            current_content: current.content,
+                        });
+                    }
+                }
+                s.remove_file(&path, &actor)
+            })
+            .await?;
+        self.notify_watcher_internal_write(&removed_path, "");
+        self.mark_status_dirty();
+        let _ = self.sync_triggers.send(SyncTrigger::LocalWrite);
+        Ok(run)
+    }
+
     /// Executes a semantic model lifecycle action (`download | prewarm | unload | rebuild`).
     pub async fn handle_semantic_action(
         &self,
@@ -1707,6 +1737,61 @@ mod tests {
         assert_eq!(entry_after.total_devices, 2);
         assert_eq!(entry_after.acked_devices.len(), 2);
         assert!(entry_after.pending_devices.is_empty());
+    }
+
+    #[tokio::test]
+    async fn remove_file_is_revertible_and_refuses_a_stale_base_revision() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let svc = MemoryService::open(dir.path().to_path_buf(), "home-mac", true, false)
+            .expect("open service");
+        let written = svc
+            .write_file(EditRequest {
+                path: "projects/removal.md".to_owned(),
+                content: "# Removal\n\n## Current\n- Keep the blue deploy lane.\n".to_owned(),
+                base_revision: None,
+                require_base_if_exists: false,
+                allow_shrink: false,
+                actor: "ui".to_owned(),
+                source: None,
+            })
+            .await
+            .unwrap();
+
+        let stale = svc
+            .remove_file(
+                "projects/removal.md".to_owned(),
+                Some("sha256:stale".to_owned()),
+                "ui",
+            )
+            .await;
+        assert!(
+            matches!(stale, Err(MemoryError::Conflict { .. })),
+            "{stale:?}"
+        );
+        assert!(svc.memory_root().join("projects/removal.md").exists());
+
+        let run = svc
+            .remove_file(
+                "projects/removal.md".to_owned(),
+                Some(written.revision),
+                "ui",
+            )
+            .await
+            .unwrap();
+        assert_eq!(run.kind, MemoryHistoryRunKind::Remove);
+        assert!(run.revertible);
+        assert!(!svc.memory_root().join("projects/removal.md").exists());
+
+        let revert = svc.revert_run(run.run_id.clone(), None).await.unwrap();
+        assert_eq!(
+            revert.restored_files,
+            vec!["projects/removal.md".to_owned()]
+        );
+        let restored = svc
+            .read_file("projects/removal.md".to_owned(), false)
+            .await
+            .unwrap();
+        assert!(restored.content.contains("Keep the blue deploy lane."));
     }
 
     #[tokio::test]

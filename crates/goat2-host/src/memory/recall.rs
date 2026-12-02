@@ -451,6 +451,7 @@ async fn hybrid_multi_term(
     }
     let mut hits: Vec<MemorySearchHit> = best_by_path.into_values().collect();
     hits.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.path.cmp(&b.path)));
+    hits.truncate(limit);
     Ok(hits)
 }
 

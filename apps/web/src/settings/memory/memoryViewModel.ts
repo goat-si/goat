@@ -909,14 +909,14 @@ export function buildFallbackEffectivePromptPreview(
     const truncatedChars = Math.max(0, content.length - budget);
     const used = Math.min(content.length, budget);
     const body = truncatedChars > 0 ? `${content.slice(0, budget)}\n... [truncated: ${truncatedChars} chars]` : content;
-    slots.push({ slot, path, charsUsed: used, charsBudget: budget, truncatedChars, included: true, reason: null });
+    slots.push({ slot, path, charsUsed: used, charsBudget: budget, truncatedChars, included: true });
     sections.push(`## ${heading} (${path} · ${used}/${budget} chars)\n${body}`);
   };
 
   const excludedMsg = excludeSharedMemory ? "Excluded by bot shared memory isolation" : null;
   addSlot("user", "User Profile", "USER.md", MEMORY_USER_L1_MAX_CHARS, excludedMsg);
   addSlot("global_rules", "Global Operating Rules", "MEMORY.md", MEMORY_RULES_L1_MAX_CHARS, excludedMsg);
-  if (botId !== null) addSlot("bot_memory", "Bot Memory", `bots/${botId}/MEMORY.md`, MEMORY_BOT_L1_MAX_CHARS, null);
+  if (botId !== null) addSlot("bot", "Bot Memory", `bots/${botId}/MEMORY.md`, MEMORY_BOT_L1_MAX_CHARS, null);
   slots.push({
     slot: "taxonomy", path: "TAXONOMY.md", charsUsed: 0, charsBudget: 0, truncatedChars: 0,
     included: false, reason: "Filing guide only (never injected on normal turns)",
@@ -925,7 +925,7 @@ export function buildFallbackEffectivePromptPreview(
   const scope = botId ? (excludeSharedMemory ? `bot:${botId}` : `bot:${botId}|shared`) : "shared";
   const body = sections.join("\n\n");
   const rendered = `<goat_memory scope="${scope}" estimate="true">\n${body}\n</goat_memory>`;
-  return { botId, excludeSharedMemory, l1Hash: "", slots, rendered };
+  return { ...(botId !== null ? { botId } : {}), excludeSharedMemory, l1Hash: "", slots, rendered };
 }
 
 export function estimateForgetPurgeScope(

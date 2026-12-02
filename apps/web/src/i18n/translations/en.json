@@ -472,6 +472,7 @@
   "settings.memory.config.dreamPending": "{count} sessions pending",
   "settings.memory.config.dreamNow": "Dream now",
   "settings.memory.config.dreamRunning": "Dreaming…",
+  "settings.memory.config.dreamFinished": "Dream finished: {count} facts written.",
   "settings.memory.config.dreamCancel": "Cancel",
   "settings.memory.config.dreamStage.collect": "Collect",
   "settings.memory.config.dreamStage.consolidate": "Consolidate",

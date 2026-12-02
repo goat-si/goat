@@ -386,7 +386,7 @@ export function MemoryHistoryTab({
                   const isExpanded = expandedRunIds.has(run.runId);
                   const isReverting = revertingRunId === run.runId;
                   const isConfirming = confirmRevertRunId === run.runId;
-                  const canRevert = run.revertible && run.revertedBy === null;
+                  const canRevert = run.revertible && run.revertedBy === undefined;
                   const fileCountLabel = run.files.length === 1
                     ? webT("settings.memory.history.filesOne")
                     : webT("settings.memory.history.filesOther", { count: run.files.length });

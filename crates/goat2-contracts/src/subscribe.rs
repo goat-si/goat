@@ -1231,6 +1231,11 @@ pub enum ClientFrame {
         #[ts(optional, as = "Option<String>")]
         #[schemars(with = "Option<String>", length(max = 16384))]
         instructions: Option<String>,
+        /// Bidirectional shared-memory isolation (`BotProfile.exclude_shared_memory`): when true the
+        /// bot reads and writes only `bots/<botId>/` memory.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        exclude_shared_memory: Option<bool>,
     },
     /// Archive a member bot: stops active runs, pauses bound scheduled tasks, and keeps its
     /// session thread read-only. The main bot cannot be archived. Reversible via `restore_bot`.
@@ -3560,6 +3565,21 @@ pub enum ClientFrame {
         #[ts(optional)]
         path: Option<String>,
     },
+    /// Remove a memory page revertibly: its pre-image is pinned in `.history/` and a revertible
+    /// `remove` run is recorded (Permanent Forget is `memory_forget`). `baseRevision`, when given,
+    /// must match the current revision.
+    MemoryRemoveFile {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        base_revision: Option<String>,
+    },
     /// Run a local semantic memory lifecycle action.
     MemorySemanticAction {
         #[serde(deserialize_with = "client_frame_id")]
@@ -4077,6 +4097,9 @@ impl ClientFrame {
             | Self::MemoryRevertRun {
                 client_request_id, ..
             }
+            | Self::MemoryRemoveFile {
+                client_request_id, ..
+            }
             | Self::MemorySemanticAction {
                 client_request_id, ..
             }
@@ -4545,6 +4568,10 @@ pub struct CommandValue {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub memory_revert: Option<MemoryRevertResult>,
+    /// Result of `memory_remove_file`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub memory_remove: Option<crate::MemoryRemoveResult>,
     /// Result of `memory_semantic_action`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

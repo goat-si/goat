@@ -336,6 +336,7 @@ export type * from "./MemoryMatchKind.ts";
 export type * from "./MemoryOpKind.ts";
 export type * from "./MemoryRebuildIndexResult.ts";
 export type * from "./MemoryRememberResult.ts";
+export type * from "./MemoryRemoveResult.ts";
 export type * from "./MemoryRevertResult.ts";
 export type * from "./MemoryScope.ts";
 export type * from "./MemorySearchHit.ts";

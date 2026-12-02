@@ -8318,6 +8318,7 @@ mod switch_blocker_tests {
                 options: None,
             }),
             instructions: None,
+            exclude_shared_memory: None,
         })
         .await
         .unwrap();

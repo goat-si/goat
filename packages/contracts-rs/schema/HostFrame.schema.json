@@ -1690,6 +1690,17 @@
           ],
           "description": "Result of `memory_rebuild_index`."
         },
+        "memoryRemove": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MemoryRemoveResult"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Result of `memory_remove_file`."
+        },
         "memoryRevert": {
           "anyOf": [
             {
@@ -7312,6 +7323,27 @@
         "indexedFiles",
         "durationMs",
         "indexState"
+      ],
+      "type": "object"
+    },
+    "MemoryRemoveResult": {
+      "description": "Outcome of a revertible memory page removal (`memory_remove_file`).",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "removed": {
+          "type": "boolean"
+        },
+        "runId": {
+          "description": "The revertible `remove` run recorded in `.history/runs.jsonl`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "runId",
+        "removed"
       ],
       "type": "object"
     },

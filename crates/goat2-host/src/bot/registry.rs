@@ -805,6 +805,7 @@ mod tests {
                 face: None,
                 default_model_selection: Some(target.clone()),
                 instructions: None,
+                exclude_shared_memory: None,
             })
             .await
             .unwrap();
@@ -932,6 +933,7 @@ mod tests {
                     options: None,
                 }),
                 instructions: None,
+                exclude_shared_memory: None,
             })
             .await
             .unwrap();

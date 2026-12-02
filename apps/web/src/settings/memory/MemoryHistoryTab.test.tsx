@@ -46,7 +46,6 @@ function makeSampleRuns(): readonly MemoryHistoryRun[] {
       deviceId: "home-mac",
       summary: "Nightly consolidation",
       revertible: true,
-      revertedBy: null,
       files: [
         {
           pageId: "01JE9X",
@@ -77,7 +76,6 @@ function makeSampleRuns(): readonly MemoryHistoryRun[] {
       deviceId: "home-mac",
       summary: "Appended 4 notes from 2 conversations",
       revertible: true,
-      revertedBy: null,
       files: [],
     },
     {
@@ -88,7 +86,6 @@ function makeSampleRuns(): readonly MemoryHistoryRun[] {
       deviceId: "laptop-mac",
       summary: "Updated USER.md preferences",
       revertible: true,
-      revertedBy: null,
       files: [],
     },
     {
@@ -110,7 +107,6 @@ function makeSampleRuns(): readonly MemoryHistoryRun[] {
       deviceId: "home-mac",
       summary: "Reverted remove run",
       revertible: false,
-      revertedBy: null,
       files: [],
     },
   ];

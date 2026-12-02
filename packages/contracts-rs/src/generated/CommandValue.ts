@@ -34,6 +34,7 @@ import type { MemoryFileEntry } from "./MemoryFileEntry.ts";
 import type { MemoryForgetResult } from "./MemoryForgetResult.ts";
 import type { MemoryHistoryRun } from "./MemoryHistoryRun.ts";
 import type { MemoryRebuildIndexResult } from "./MemoryRebuildIndexResult.ts";
+import type { MemoryRemoveResult } from "./MemoryRemoveResult.ts";
 import type { MemoryRevertResult } from "./MemoryRevertResult.ts";
 import type { MemorySearchResult } from "./MemorySearchResult.ts";
 import type { MemorySemanticStatus } from "./MemorySemanticStatus.ts";
@@ -287,6 +288,10 @@ memoryHistoryRuns?: Array<MemoryHistoryRun>,
  * Result of `memory_revert_run`.
  */
 memoryRevert?: MemoryRevertResult,
+/**
+ * Result of `memory_remove_file`.
+ */
+memoryRemove?: MemoryRemoveResult,
 /**
  * Result of `memory_semantic_action`.
  */

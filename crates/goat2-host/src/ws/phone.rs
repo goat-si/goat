@@ -343,6 +343,7 @@ pub fn phone_frame_allowed(frame: &ClientFrame) -> bool {
         | ClientFrame::MemoryWriteFile { .. }
         | ClientFrame::MemorySearch { .. }
         | ClientFrame::MemoryForget { .. }
+        | ClientFrame::MemoryRemoveFile { .. }
         | ClientFrame::MemoryListHistoryRuns { .. }
         | ClientFrame::MemoryEffectivePrompt { .. }
         | ClientFrame::SubscribeUsage { .. }

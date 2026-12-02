@@ -324,8 +324,10 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
     expect(
       container.querySelector('[data-memory-tab="history"]')?.getAttribute("aria-selected"),
     ).toBe("true");
-    // Older FakeHost doesn't route memory_list_history_runs -> graceful unavailable notice
-    expect(container.textContent).toContain("Run history is not available on this host yet.");
+    // FakeHost routes the generated memory_list_history_runs frame -> the run timeline renders
+    // (the unavailable fallback for older hosts is covered in MemoryHistoryTab.test.tsx).
+    expect(container.textContent).toContain("Recent changes");
+    expect(container.querySelector('[data-memory-run-revert]')).not.toBeNull();
     expect(containsForbiddenJargon(container.textContent ?? "")).toBe(false);
 
     await switchTab(container, "overview");

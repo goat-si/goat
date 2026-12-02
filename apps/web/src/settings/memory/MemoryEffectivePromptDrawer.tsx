@@ -29,7 +29,7 @@ function slotDisplayName(slot: MemoryEffectivePromptSlot): string {
       return "User Profile";
     case "global_rules":
       return "Global Operating Rules";
-    case "bot_memory":
+    case "bot":
       return "Bot Memory";
     case "taxonomy":
       return "Taxonomy";

@@ -562,14 +562,12 @@ export function MemorySettingsMain({
         setSyncActionError(outcome.message);
         return;
       }
-      if (outcome.value.status) {
-        setFeed((prev) => ({
-          state: prev.state === "disconnected" ? prev.state : "ready",
-          status: outcome.value.status,
-          message: null,
-        }));
-      }
-      setDreamNotice(outcome.value.summary ?? webT("settings.memory.config.dreamRunning"));
+      const report = outcome.value;
+      setDreamNotice(
+        report.status === "completed"
+          ? webT("settings.memory.config.dreamFinished", { count: report.factsWritten })
+          : webT("settings.memory.config.dreamRunning"),
+      );
       setFilesReloadNonce((n) => n + 1);
       setHistoryReloadNonce((n) => n + 1);
     });
