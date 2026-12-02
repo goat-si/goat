@@ -436,6 +436,11 @@ function TabularStatRow({ label, value }: { readonly label: string; readonly val
   );
 }
 
+// Kept outside the component: the React Compiler cannot compile conditionals inside try blocks.
+function compactNotice(freed: number): string {
+  return freed > 0 ? `Compacted memory, freed ${formatMemoryBytes(freed)}` : "Compacted memory, already compact";
+}
+
 export function MemoryV2Screen({ environmentId, initialTab = "overview", snapshot: providedSnapshot, actions }: MemoryV2ScreenProps) {
   const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
   const { savedConnectionsById } = useSavedRemoteConnections();
@@ -597,7 +602,7 @@ function MemoryV2ConnectedScreen({
     }
     try {
       const freed = await handler();
-      setNotice(freed > 0 ? `Compacted memory, freed ${formatMemoryBytes(freed)}` : "Compacted memory, already compact");
+      setNotice(compactNotice(freed));
     } catch (error) {
       const message = error instanceof Error && error.message.trim().length > 0
         ? error.message.trim()
