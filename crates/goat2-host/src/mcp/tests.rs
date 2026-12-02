@@ -3990,10 +3990,10 @@ async fn worktree_cleanup_validates_and_replays() {
     ] {
         assert_eq!(invoke(bad).await["error"]["reason"], "invalid_params");
     }
-    let no = invoke(json!({"clientRequestId":"k", "dryRun":false})).await;
-    assert_eq!(no["error"]["reason"], "not_available");
-    assert!(host.routes.lock().unwrap().is_empty());
-    assert_eq!(host.caller_calls.load(Ordering::SeqCst), 0);
+    let removing = json!({"clientRequestId":"removing", "dryRun":false});
+    let result = invoke(removing.clone()).await;
+    assert_eq!(result["status"], "ok");
+    assert_eq!(invoke(removing).await, result);
     let args = json!({"clientRequestId":"k", "repo":"/one"});
     let first = invoke(args.clone()).await;
     assert_eq!(first["status"], "ok");
@@ -4004,7 +4004,7 @@ async fn worktree_cleanup_validates_and_replays() {
     );
     assert_eq!(
         host.routes.lock().unwrap().as_slice(),
-        &["worktree.cleanup"]
+        &["worktree.cleanup", "worktree.cleanup"]
     );
 }
 

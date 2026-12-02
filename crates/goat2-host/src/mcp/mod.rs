@@ -2005,14 +2005,6 @@ impl Service {
             if decoded.client_request_id.trim().is_empty() {
                 return invalid(e, "clientRequestId is required".into());
             }
-            if !decoded.dry_run {
-                return SurfaceResult::err(
-                    ErrorCode::Unavailable,
-                    "not_available",
-                    "Worktree removal is not available yet",
-                    false,
-                );
-            }
         }
         if path == "worktree.list"
             && args

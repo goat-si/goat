@@ -4014,6 +4014,7 @@ async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                 force: force.unwrap_or(false),
                 delete_branch: delete_branch.unwrap_or(false),
                 delete_unsaved_branch: delete_unsaved_branch.unwrap_or(false),
+                cleanup: false,
                 pending: None,
             };
             let refuse = |code: Code, reason: &str, message: String| Refused {

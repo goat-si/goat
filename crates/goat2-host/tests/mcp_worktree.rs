@@ -844,6 +844,68 @@ async fn inventory_and_preview_read_managed_worktrees_without_removing_them() {
             .iter()
             .any(|e| e["path"] == clean.to_str().unwrap())
     );
+    let sweep = managed.join("sweep");
+    let locked = managed.join("locked");
+    git(
+        &root,
+        &["worktree", "add", "-qb", "sweep", sweep.to_str().unwrap()],
+    );
+    git(
+        &root,
+        &["worktree", "add", "-qb", "locked", locked.to_str().unwrap()],
+    );
+    let scratch = goat2_host::worktree::directory::scratch_dir(
+        &goat2_host::worktree::directory::scratch_root(&data.join("worktrees")),
+        &sweep,
+    );
+    std::fs::create_dir_all(&scratch).unwrap();
+    std::fs::write(scratch.join("keep"), "outside the sweep").unwrap();
+    git(&root, &["worktree", "lock", locked.to_str().unwrap()]);
+    let result = value(
+        host.worktree_cleanup(
+            &live,
+            WorktreeCleanupArgs {
+                repo: Some(root.display().to_string()),
+                dry_run: false,
+                client_request_id: "actual-sweep".into(),
+            },
+        )
+        .await,
+    );
+    let entry = |list: &str, path: &Path| {
+        result[list]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["path"] == path.to_str().unwrap())
+    };
+    assert!(entry("removed", &sweep).is_some(), "{result}");
+    assert!(
+        entry("kept", &locked).unwrap()["reason"]
+            .as_str()
+            .unwrap()
+            .contains("locked"),
+        "{result}"
+    );
+    assert!(
+        entry("kept", &dirty).unwrap()["reason"]
+            .as_str()
+            .unwrap()
+            .contains("uncommitted"),
+        "{result}"
+    );
+    assert!(entry("kept", &spaced).is_some(), "{result}");
+    assert!(entry("kept", &busy).is_some(), "{result}");
+    assert!(!sweep.exists() && locked.exists() && root.exists());
+    assert!(scratch.join("keep").exists());
+    assert!(
+        Command::new("git")
+            .current_dir(&root)
+            .args(["show-ref", "--verify", "--quiet", "refs/heads/sweep"])
+            .status()
+            .unwrap()
+            .success()
+    );
     let kept = value(host.worktree_remove(&live, input(&dirty, true)).await);
     assert_eq!(kept["removed"], true);
     assert!(kept["notes"].as_array().unwrap().iter().any(|n| n.as_str().unwrap().contains("Thread finished-kept still points at this path; the removed worktree's branch was kept")));

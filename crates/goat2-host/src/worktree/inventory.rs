@@ -4,8 +4,8 @@
 //! (`worktreeThreadBusy` :131-148, `countStatusEntries` :178-187, `scanRepository` :317-399,
 //! `scan` :417-445, `savedBy` :451-484, `hardBlocker` :486-499, `unsavedWork` :505-530,
 //! `sweepBlocker` :822-833, the dry-run arm of `sweep` :836-903) and the path matching of
-//! `git/WorktreeHolderGuard.ts:53-84`. Removal (`removeChecked`, the removing sweep) is a later
-//! slice: it follows the owner's rename-to-trash + rehash decision, so nothing here deletes.
+//! `git/WorktreeHolderGuard.ts:53-84`. The removing sweep uses these preview rules and the
+//! checked rename-to-trash removal in `remove_host`.
 //!
 //! Thread facts come from the card index (every live card, so a fork sharing its source's
 //! checkout counts as a holder: the reference-count rule agreed with P5-K and lane E). Differences
@@ -478,7 +478,7 @@ pub(crate) async fn unsaved_work(git: &Git, facts: &WorktreeFacts) -> Result<Str
 }
 
 /// `sweepBlocker`.
-fn sweep_blocker(facts: &WorktreeFacts) -> Option<String> {
+pub(crate) fn sweep_blocker(facts: &WorktreeFacts) -> Option<String> {
     if let Some(hard) = hard_blocker(facts) {
         return Some(hard);
     }
