@@ -7157,6 +7157,16 @@ impl WsHost for Host {
         crate::mcp::remote_dispatch::handle_peer_rpc(self, peer, request).await
     }
 
+    async fn handle_peer_rpc_with_access(
+        &self,
+        peer: &crate::ws::peer::Peer,
+        request: crate::mcp::remote_dispatch::PeerRpcRequest,
+        access: &crate::ws::peer::PeerAccess,
+    ) -> crate::mcp::remote_dispatch::PeerRpcResponse {
+        crate::mcp::remote_dispatch::handle_peer_rpc_with_access(self, peer, request, Some(access))
+            .await
+    }
+
     fn remote_cards(&self) -> Option<Arc<goat2_mesh::remote::RemoteCards>> {
         self.inner.remote_links.get().map(|links| links.hub())
     }

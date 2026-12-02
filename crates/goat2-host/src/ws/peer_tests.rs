@@ -606,6 +606,7 @@ fn peer_may_enforces_role_matrix_revocation_and_drain_state_fail_closed() {
         PeerCapability::ReadHostStatus,
         PeerCapability::ReadUsage,
         PeerCapability::RemoteDispatch,
+        PeerCapability::RemoteThreads,
         PeerCapability::MemorySync,
         PeerCapability::ControlRaft,
         PeerCapability::RemoteUpdate,
@@ -628,6 +629,7 @@ fn peer_may_enforces_role_matrix_revocation_and_drain_state_fail_closed() {
     assert!(access.peer_may("voter-node", PeerCapability::ReadCards));
     assert!(access.peer_may("voter-node", PeerCapability::ReadHostStatus));
     assert!(!access.peer_may("voter-node", PeerCapability::RemoteDispatch));
+    assert!(!access.peer_may("voter-node", PeerCapability::RemoteThreads));
     assert!(!access.peer_may("voter-node", PeerCapability::MemorySync));
     assert!(access.peer_may("voter-node", PeerCapability::ControlRaft));
     assert!(!access.peer_may("voter-node", PeerCapability::ReadUsage));
@@ -638,6 +640,7 @@ fn peer_may_enforces_role_matrix_revocation_and_drain_state_fail_closed() {
     assert!(access.peer_may("worker-node", PeerCapability::ReadCards));
     assert!(access.peer_may("worker-node", PeerCapability::ReadHostStatus));
     assert!(access.peer_may("worker-node", PeerCapability::RemoteDispatch));
+    assert!(!access.peer_may("worker-node", PeerCapability::RemoteThreads));
     assert!(!access.peer_may("worker-node", PeerCapability::MemorySync));
     assert!(!access.peer_may("worker-node", PeerCapability::ControlRaft));
     assert!(!access.peer_may("worker-node", PeerCapability::ReadUsage));
