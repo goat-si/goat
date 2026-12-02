@@ -8,7 +8,7 @@ Pinned v1 commit: `916b5ccc1b2b6d4ecd991ab1573172bab8fb1cc4` (read-only export o
 
 Child-completion wakes waiting behind an active run take priority over human follow-ups. Wakes accumulated for that boundary coalesce into one wake run; the oldest waiting human message runs in the next run. A human steer can still enter the active run. Stop holds both kinds of queued input until the queue is resumed.
 
-Child wakes are read-only: edit, cancel, promotion and reorder cannot mutate them, and a human message cannot be reordered ahead of one. Ordinary messages may be reordered behind the wakes; edits consisting only of whitespace are refused. The queue UI identifies human messages waiting for child results and does not expose mutation controls on child rows.
+Child wakes are read-only: edit, cancel, promotion and reorder cannot mutate or move them in either direction (including implicit moves across human messages). Ordinary messages may be reordered among themselves without moving or crossing a child wake; edits consisting only of whitespace are refused. The queue UI identifies human messages waiting for child results and does not expose mutation controls on child rows.
 
 Promotion to steer fails closed when the run is stopping, resend is pending, no steerable active provider turn exists, or the queued item is a child wake: return `steer_refused`, leave the queue unchanged and write no `input.changed` for the attempted promotion. A refusal presents an explicit “Send on next turn” action; the UI never resumes the queue automatically on refusal. Covered by `crates/goat2-host/src/core/queue_policy.rs`, `crates/goat2-host/tests/orch_v2_queue_and_receipts.rs`, and `apps/web/src/threads/QueuedMessages.test.tsx`.
 

@@ -49,3 +49,18 @@ it("offers Send now on the first human row when a child wake leads a stopped que
   await act(async () => { sendNow!.click(); });
   expect(run).toHaveBeenCalledWith({ type: "resume_queue", threadId: "t" });
 });
+
+it("allows human-only arrow reorder [h1,h2,c]->[h2,h1,c] while blocking crossing a child wake", async () => {
+  const run = vi.fn().mockResolvedValue({ ok: true });
+  const h1: QueuedInput = { ...human, inputId: "h1", text: "First" };
+  const h2: QueuedInput = { ...human, inputId: "h2", text: "Second" };
+  act(() => root.render(<QueuedMessages queued={[h1, h2, child]} threadId="t" running run={run} edit={() => {}} />));
+  const grips = [...container.querySelectorAll('[aria-label="Reorder queued message (arrow keys)"]')] as HTMLElement[];
+  expect(grips).toHaveLength(2);
+  // h2 ArrowDown toward child is blocked (no command sent).
+  await act(async () => { grips[1]!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })); });
+  expect(run).not.toHaveBeenCalled();
+  // h2 ArrowUp swaps with h1 -> [h2, h1, child].
+  await act(async () => { grips[1]!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true })); });
+  expect(run).toHaveBeenCalledWith({ type: "reorder_queued", threadId: "t", inputIds: ["h2", "h1", "child"] });
+});

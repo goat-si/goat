@@ -752,8 +752,9 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
         .reason,
         "steer_refused"
     );
-    // 3) Reorder cannot swap child wakes, CAN swap humans queued before child wakes (P2-1),
-    // and CANNOT move a human ahead of a child wake that already precedes it.
+    // 3) Reorder cannot move or swap child wakes in either direction (including [h,c]->[c,h] and
+    // partial reorders that implicitly shift a child wake), while legitimate human-only reorders
+    // [h1, h2, c1, c2] -> [h2, h1, c1, c2] succeed.
     assert_eq!(
         host.command(ClientFrame::ReorderQueued {
             req_id: "g5".into(),
@@ -771,7 +772,39 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
         .reason,
         "not_allowed"
     );
-    // Queue currently has [human_1, human_2, wake_1, wake_2]; swapping human_2 and human_1 works.
+    // Moving child wakes earlier ([h1, h2, c1, c2] -> [c1, c2, h1, h2]) is refused.
+    assert_eq!(
+        host.command(ClientFrame::ReorderQueued {
+            req_id: "g5b".into(),
+            client_request_id: "b5-reorder-child-earlier".into(),
+            thread_id: parent_id.clone(),
+            input_ids: vec![
+                wake_1.clone(),
+                wake_2.clone(),
+                human_1.clone(),
+                human_2.clone(),
+            ],
+        })
+        .await
+        .unwrap_err()
+        .reason,
+        "not_allowed"
+    );
+    // Partial reorder that implicitly moves wake_1 ahead of human_1 is refused.
+    assert_eq!(
+        host.command(ClientFrame::ReorderQueued {
+            req_id: "g5c".into(),
+            client_request_id: "b5-reorder-partial-moves-child".into(),
+            thread_id: parent_id.clone(),
+            input_ids: vec![wake_1.clone()],
+        })
+        .await
+        .unwrap_err()
+        .reason,
+        "not_allowed"
+    );
+    // Queue currently has [human_1, human_2, wake_1, wake_2]; swapping human_2 and human_1 works
+    // without moving wake_1 or wake_2.
     host.command(ClientFrame::ReorderQueued {
         req_id: "g6".into(),
         client_request_id: "b5-reorder-humans-before-child-ok".into(),
@@ -785,38 +818,6 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
     })
     .await
     .unwrap();
-    // 4) Reordering ordinary human messages behind child wakes succeeds.
-    host.command(ClientFrame::ReorderQueued {
-        req_id: "g7".into(),
-        client_request_id: "b5-reorder-humans-ok".into(),
-        thread_id: parent_id.clone(),
-        input_ids: vec![
-            wake_1.clone(),
-            wake_2.clone(),
-            human_2.clone(),
-            human_1.clone(),
-        ],
-    })
-    .await
-    .unwrap();
-    // Now that wake_1 and wake_2 precede human_1, moving human_1 ahead of wake_1 is refused.
-    assert_eq!(
-        host.command(ClientFrame::ReorderQueued {
-            req_id: "g8".into(),
-            client_request_id: "b5-reorder-human-ahead".into(),
-            thread_id: parent_id.clone(),
-            input_ids: vec![
-                human_1.clone(),
-                wake_1.clone(),
-                wake_2.clone(),
-                human_2.clone(),
-            ],
-        })
-        .await
-        .unwrap_err()
-        .reason,
-        "not_allowed"
-    );
 
     // Human steer still enters active run immediately even while child wakes are queued.
     let steer_id = host
@@ -893,6 +894,57 @@ async fn b5_child_wakes_coalesce_ahead_of_human_and_mutation_guards_hold() {
             .any(|q| matches!(&q.source, InputSource::Child { thread_id } if thread_id == &child_3))
     })
     .await;
+    // Queue now has [human_1, wake_3]; add human_3 after wake_3 so [human_1, wake_3, human_3]
+    // lets us verify the converse ([c, h] -> [h, c]) and cross-child human swap are refused.
+    let wake_3 = host
+        .store()
+        .fold(&parent_id)
+        .unwrap()
+        .queued_inputs
+        .into_iter()
+        .find(|q| matches!(&q.source, InputSource::Child { thread_id } if thread_id == &child_3))
+        .unwrap()
+        .input_id;
+    let human_3 = host
+        .command(ClientFrame::SendInput {
+            req_id: "h3".into(),
+            client_request_id: "b5-human-3".into(),
+            thread_id: parent_id.clone(),
+            text: "human third".into(),
+            mode: InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+        })
+        .await
+        .unwrap()
+        .input_id
+        .unwrap();
+    // Moving human_3 ahead of wake_3 ([..., wake_3, human_3] -> [..., human_3, wake_3]) is refused.
+    assert_eq!(
+        host.command(ClientFrame::ReorderQueued {
+            req_id: "g9".into(),
+            client_request_id: "b5-reorder-human-ahead-of-child".into(),
+            thread_id: parent_id.clone(),
+            input_ids: vec![human_1.clone(), human_3.clone(), wake_3.clone()],
+        })
+        .await
+        .unwrap_err()
+        .reason,
+        "not_allowed"
+    );
+    // Swapping human_1 and human_3 across wake_3 (leaving wake_3 at index 1) is also refused.
+    assert_eq!(
+        host.command(ClientFrame::ReorderQueued {
+            req_id: "g10".into(),
+            client_request_id: "b5-reorder-humans-across-child".into(),
+            thread_id: parent_id.clone(),
+            input_ids: vec![human_3.clone(), wake_3.clone(), human_1.clone()],
+        })
+        .await
+        .unwrap_err()
+        .reason,
+        "not_allowed"
+    );
 
     host.command(ClientFrame::StopThread {
         req_id: "stop-hold".into(),
