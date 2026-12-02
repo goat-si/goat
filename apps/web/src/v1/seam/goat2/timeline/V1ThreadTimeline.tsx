@@ -143,95 +143,9 @@ export interface V1ThreadTimelineProps extends Goat2ThreadInput {
   readonly onResumeComputerUse?: (() => void | Promise<unknown>) | undefined;
 }
 
-const RUN_STATUS: Record<string, OrchestrationV2RunStatus> = {
-  completed: "completed",
-  failed: "failed",
-  interrupted: "interrupted",
-  // The host lost track of the run (e.g. across a restart): v1 shows that as an interruption.
-  unknown: "interrupted",
-};
-
-const latestRunCache = new WeakMap<ReadonlyArray<Goat2RunSummary>, TimelineLatestRun | null>();
-
-function latestRunOf(runs: ReadonlyArray<Goat2RunSummary>): TimelineLatestRun | null {
-  if (latestRunCache.has(runs)) return latestRunCache.get(runs) ?? null;
-  const run = runs.at(-1);
-  const result = run
-    ? {
-        runId: RunId.make(run.runId),
-        status: run.finishedAt === null ? "running" as const : (RUN_STATUS[run.outcome ?? "unknown"] ?? "interrupted" as const),
-        startedAt: run.startedAt,
-        completedAt: run.finishedAt,
-      }
-    : null;
-  latestRunCache.set(runs, result);
-  return result;
-}
-
-const screenCellImagesCache = new WeakMap<Goat2ThreadInput["lines"], ReturnType<typeof screenCellImagesByToolItem>>();
-
-function cachedScreenCellImagesByToolItem(lines: Goat2ThreadInput["lines"]): ReturnType<typeof screenCellImagesByToolItem> {
-  const cached = screenCellImagesCache.get(lines);
-  if (cached) return cached;
-  const computed = screenCellImagesByToolItem(lines);
-  screenCellImagesCache.set(lines, computed);
-  return computed;
-}
-
-const noop = () => {};
-const NO_SUBSCRIBE = () => () => {};
-const READ_NULL_CARD = (): ThreadCard | null => null;
-const READ_FALSE = (): boolean => false;
-const NO_OPTIMISTIC_MESSAGES: ReadonlyArray<ChatMessage> = [];
-const reportedUndecodable = new Set<string>();
-
-export function renderComputerUseHistoryEntry(
-  entry: ComputerUseHistoryEntry,
-  options: {
-    readonly botName?: string | null;
-    readonly locale?: CuaLocale;
-    readonly onResume?: () => void;
-    readonly resuming?: boolean;
-  },
-): ReactNode {
-  if (entry.kind === "approval_receipt") {
-    return (
-      <ComputerUseApprovalReceipt
-        decision={entry.decision}
-        botName={options.botName ?? "GOAT"}
-        target={entry.target}
-        timestampLabel={entry.timestampLabel}
-        {...(options.locale !== undefined ? { locale: options.locale } : {})}
-      />
-    );
-  }
-  return (
-    <ComputerUseEscStopHistoryLine
-      targetSummary={entry.targetSummary}
-      timestampLabel={entry.timestampLabel}
-      {...(options.onResume !== undefined ? { onResume: options.onResume } : {})}
-      {...(options.resuming !== undefined ? { resuming: options.resuming } : {})}
-      {...(options.locale !== undefined ? { locale: options.locale } : {})}
-    />
-  );
-}
-
-function DefaultHtmlRenderRow({
-  row,
-}: {
-  readonly row: Extract<MessagesTimelineRow, { kind: "html-render" }>;
-}) {
-  const ctx = use(TimelineRowCtx);
-  return (
-    <HtmlRenderFrame
-      key={row.htmlRender.attachmentId}
-      environmentId={ctx.activeThreadEnvironmentId}
-      htmlRender={row.htmlRender}
-      threadRef={ctx.threadRef ?? undefined}
-      onFullscreenChange={(fullscreen) => ctx.onAppFullscreenChange(row.id, fullscreen)}
-    />
-  );
-}
+import { DefaultHtmlRenderRow, NO_OPTIMISTIC_MESSAGES, NO_SUBSCRIBE, READ_FALSE, READ_NULL_CARD } from "./timelineHelpers.tsx";
+import { cachedScreenCellImagesByToolItem, latestRunOf, noop, renderComputerUseHistoryEntry, reportedUndecodable } from "./timelineHelpers.tsx";
+export { renderComputerUseHistoryEntry };
 
 export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
   const {
