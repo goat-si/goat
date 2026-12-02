@@ -17,6 +17,10 @@ export const TimelineWorkspaceContext = createContext<string | null>(null);
 export const TimelineConversationLinkContext = createContext<TimelineConversationLinkContextValue | null>(null);
 /** Map from projected `sourceItemId` to its decoded turn item (for `useV2ItemSupport` checkpoint/item lookup). */
 export const TimelineProjectedItemsContext = createContext<ReadonlyMap<string, OrchestrationV2ProjectedTurnItem> | null>(null);
+/** Non-git workspaces hide checkpoint rollback and offer "Copy to composer" on user messages. */
+export const TimelineCopyToComposerContext = createContext<((text: string) => void) | null>(null);
+/** Optional known git-repository status for the active timeline workspace. */
+export const TimelineIsGitRepoContext = createContext<boolean | null>(null);
 
 export function useTimelineThreadId(): string | null {
   return useContext(TimelineThreadContext);
@@ -32,4 +36,12 @@ export function useTimelineConversationLink(): TimelineConversationLinkContextVa
 
 export function useTimelineProjectedItems(): ReadonlyMap<string, OrchestrationV2ProjectedTurnItem> | null {
   return useContext(TimelineProjectedItemsContext);
+}
+
+export function useTimelineCopyToComposer(): ((text: string) => void) | null {
+  return useContext(TimelineCopyToComposerContext);
+}
+
+export function useTimelineIsGitRepo(): boolean | null {
+  return useContext(TimelineIsGitRepoContext);
 }

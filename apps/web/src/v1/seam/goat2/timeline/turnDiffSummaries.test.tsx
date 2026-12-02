@@ -280,4 +280,69 @@ describe("turnDiffSummaries & ChangedFilesCard", () => {
     expect(fallback).not.toBeNull();
     expect(fallback?.textContent).toContain("Binary files a/icon.png and b/icon.png differ");
   });
+
+  it("never falls back to index + 1 on a >10-turn tail window before vcsDiff hostTurns load (Turn 41 cannot resolve to Turn 1)", () => {
+    const lines: LogLine[] = [];
+    let seq = 1;
+    for (let turn = 41; turn <= 52; turn += 1) {
+      const runId = `r-${turn}`;
+      const ts = `2026-12-01T00:${String(turn - 41).padStart(2, "0")}:00.000Z`;
+      lines.push(
+        makeLine(seq++, ts, { type: "run.started", runId, inputIds: [`u-${turn}`], generation: 1, engineRef: null }),
+        makeLine(seq++, ts, {
+          type: "item.completed",
+          runId,
+          engineLocator: null,
+          item: makeItem("t-tail", runId, `fc-${turn}`, ts, {
+            type: "file_change",
+            fileName: `/repo/src/f${turn}.ts`,
+            additions: 1,
+            deletions: 0,
+          }),
+        }),
+        makeLine(seq++, ts, {
+          type: "item.completed",
+          runId,
+          engineLocator: null,
+          item: makeItem("t-tail", runId, `a-${turn}`, ts, {
+            type: "assistant_message",
+            messageId: `a-${turn}`,
+            text: `Done ${turn}`,
+            streaming: false,
+          }),
+        }),
+        makeLine(seq++, ts, { type: "run.finished", runId, outcome: "completed" }),
+      );
+    }
+
+    const projected = projectGoat2Lines("t-tail", lines);
+    expect(projected.runs).toHaveLength(12);
+
+    // Before vcsDiff loads (hostTurns undefined): checkpointTurnCount must stay undefined, NEVER 1..12.
+    const unresolved = deriveTurnDiffSummaries(projected.visibleTurnItems, projected.runs, "/repo");
+    expect(unresolved).toHaveLength(12);
+    expect(unresolved[0]!.runId).toBe("r-41");
+    expect(unresolved[0]!.checkpointTurnCount).toBeUndefined();
+    expect(unresolved.every((s) => s.checkpointTurnCount === undefined)).toBe(true);
+    expect(unresolved.every((s) => s.status !== "ready")).toBe(true);
+    // Changed files still remain visible for file-change cards.
+    expect(unresolved[0]!.files).toEqual([
+      { path: "src/f41.ts", kind: "modified", additions: 1, deletions: 0 },
+    ]);
+
+    // Once authoritative hostTurns load, Turn 41..52 resolve to their exact ordinals.
+    const hostTurns = Array.from({ length: 12 }, (_, idx) => ({
+      turn: 41 + idx,
+      runId: `r-${41 + idx}`,
+      status: "ready" as const,
+      capturedAt: `2026-12-01T00:${String(idx).padStart(2, "0")}:05.000Z`,
+      files: { count: 1, additions: 1, deletions: 0 },
+    }));
+    const resolved = deriveTurnDiffSummaries(projected.visibleTurnItems, projected.runs, "/repo", hostTurns);
+    expect(resolved[0]!.runId).toBe("r-41");
+    expect(resolved[0]!.checkpointTurnCount).toBe(41);
+    expect(resolved[0]!.status).toBe("ready");
+    expect(resolved[11]!.runId).toBe("r-52");
+    expect(resolved[11]!.checkpointTurnCount).toBe(52);
+  });
 });

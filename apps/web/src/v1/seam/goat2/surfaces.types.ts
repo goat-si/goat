@@ -740,6 +740,8 @@ export declare const V1ThreadTimeline: ComponentType<{
   enableTurnFork?: boolean | undefined;
   /** Wave B-2: enable checkpoint rollback ("Edit from here" & checkpoint item inspector rollback). */
   enableCheckpointRollback?: boolean | undefined;
+  /** Optional explicit git-repository flag (false hides checkpoint rollback and uses "Copy to composer"). */
+  isGitRepo?: boolean | undefined;
   /** Wave B-2: sets the thread composer draft (used by "Edit from here" restore/copy actions). */
   onSetComposerDraft?: ((text: string) => void) | undefined;
   /** G25-5: subagent entries projected for this thread so `conversation://<uuid>` links can match & open them. */

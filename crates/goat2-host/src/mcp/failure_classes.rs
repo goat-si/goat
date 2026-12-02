@@ -49,6 +49,7 @@ pub(crate) fn class_of(reason: &str) -> Option<FailureClass> {
         "capability_denied" => before(PermissionDenied),
         "runtime_mode_escalation_denied" => before(PermissionDenied),
         "interaction_mode_escalation_denied" => before(PermissionDenied),
+        "plan_mode_read_only" => before(PermissionDenied),
         "thread_credential_required" => before(Unauthenticated),
         "task_not_found" => before(NotFound),
         "thread_not_found" => before(NotFound),

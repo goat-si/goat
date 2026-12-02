@@ -412,7 +412,11 @@ pub fn always_allowed_apps_in<'a>(
             LogEvent::RequestOpened(o)
                 if o.origin == Some(RequestOrigin::Engine) && o.kind == RequestKind::Approval =>
             {
-                if let Some(app) = approval_app(o, thread) {
+                // Code-cell CUA approvals (`goat_run`) are strictly per-request and can never
+                // escalate into session-wide `AlwaysAllow`.
+                if o.code_cell_approval.is_none()
+                    && let Some(app) = approval_app(o, thread)
+                {
                     asked.insert(o.request_id.clone(), app);
                 } else if let Some(app) = revoked_app(o, thread) {
                     revokes.insert(o.request_id.clone(), app);
@@ -502,7 +506,8 @@ pub fn always_allowed_in<'a>(
             LogEvent::RequestOpened(o)
                 if o.origin == Some(RequestOrigin::Engine) && o.kind == RequestKind::Approval =>
             {
-                if let Some(found) = approval_app(o, thread)
+                if o.code_cell_approval.is_none()
+                    && let Some(found) = approval_app(o, thread)
                     && app_key(&found) == key
                 {
                     ours.insert(o.request_id.clone());
@@ -603,6 +608,61 @@ impl HostDesk {
         {
             return Err(());
         }
+        let active_code_cell = if computer_use_app.is_some() {
+            crate::mcp::code_run::current_active_code_cell()
+        } else {
+            None
+        };
+        let summary = clamp_summary(summary);
+        let code_cell_approval = active_code_cell
+            .as_ref()
+            .map(|ctx| Box::new(host.code_cell_approval_for_request(thread, &id, ctx)));
+        let (context, item) = if code_cell_approval.is_some() {
+            let app_label = computer_use_app
+                .as_ref()
+                .map(|a| a.app.as_str())
+                .unwrap_or("this app");
+            let scoped_context = format!(
+                "GOAT's computer use wants to read and control {app_label} for this conversation. Approve: this exact single call only. Decline: not in this run. Nothing is sent to {app_label} until you answer."
+            );
+            let now = crate::util::now_rfc3339();
+            let item = goat2_contracts::TurnItem {
+                id: goat2_contracts::ItemId::new(id.to_string()),
+                thread_id: thread.clone(),
+                run_id: Some(run.clone()),
+                provider_thread_id: None,
+                provider_turn_id: None,
+                native_item_ref: None,
+                parent_item_id: None,
+                ordinal: 0,
+                status: goat2_contracts::TurnItemStatus::Waiting,
+                title: Some(summary.clone()),
+                started_at: Some(now.clone()),
+                completed_at: None,
+                updated_at: now,
+                body: goat2_contracts::TurnItemBody::ApprovalRequest {
+                    request_id: id.clone(),
+                    request_kind: goat2_contracts::ProviderRequestKind::Permission,
+                    prompt: Some(summary.clone()),
+                    reason: Some(scoped_context.clone()),
+                    options: Some(vec![
+                        goat2_contracts::ApprovalOption {
+                            decision: goat2_contracts::ApprovalDecision::Accept,
+                            label: "Approve".to_owned(),
+                            warning: None,
+                        },
+                        goat2_contracts::ApprovalOption {
+                            decision: goat2_contracts::ApprovalDecision::Decline,
+                            label: "Decline".to_owned(),
+                            warning: None,
+                        },
+                    ]),
+                },
+            };
+            (scoped_context, Some(Box::new(item)))
+        } else {
+            (context, None)
+        };
         let opened = RequestOpened {
             computer_use_app,
             opened_at: None,
@@ -610,16 +670,16 @@ impl HostDesk {
             run_id: Some(run.clone()),
             item_id: None,
             kind: RequestKind::Approval,
-            summary: clamp_summary(summary),
+            summary,
             context: Some(context),
             options: None,
             recommended: None,
-            item: None,
+            item,
             origin: Some(RequestOrigin::Engine),
             expires_at: None,
             secret: None,
             handoff: None,
-            code_cell_approval: None,
+            code_cell_approval,
         };
         host.append(thread, vec![LogEvent::RequestOpened(opened)])
             .map(|_| ())
@@ -686,7 +746,7 @@ fn request_state_in<'a>(
     revoke_base: Option<&RequestId>,
     accept_decides: bool,
 ) -> RequestState {
-    let mut latest: Option<(u32, RequestState)> = None;
+    let mut latest: Option<(u32, RequestState, bool)> = None;
     let mut open_revokes = std::collections::HashSet::new();
     for event in events {
         match event {
@@ -694,9 +754,9 @@ fn request_state_in<'a>(
                 if o.origin == Some(RequestOrigin::Engine) && o.kind == RequestKind::Approval =>
             {
                 if let Some(n) = attempt_number(&o.request_id, base)
-                    && latest.as_ref().is_none_or(|(m, _)| n >= *m)
+                    && latest.as_ref().is_none_or(|(m, _, _)| n >= *m)
                 {
-                    latest = Some((n, RequestState::Open));
+                    latest = Some((n, RequestState::Open, o.code_cell_approval.is_some()));
                 } else if let Some(revoke) = revoke_base
                     && o.run_id.is_none()
                     && o.computer_use_app.is_some()
@@ -707,27 +767,34 @@ fn request_state_in<'a>(
             }
             LogEvent::RequestResolved(r) => {
                 if let Some(n) = attempt_number(&r.request_id, base)
-                    && latest
+                    && let Some((_, _, is_code_cell)) = latest
                         .as_ref()
-                        .is_some_and(|(m, state)| *m == n && matches!(state, RequestState::Open))
+                        .filter(|(m, state, _)| *m == n && matches!(state, RequestState::Open))
                 {
-                    let decided =
-                        answer_of(&r.outcome).filter(|a| accept_decides || *a == AppAnswer::Deny);
+                    let is_code_cell = *is_code_cell;
+                    // Disallow `AcceptForSession` escalation on `goat_run` code-cell approvals.
+                    let decided = if is_code_cell && r.outcome == RequestOutcome::AcceptForSession {
+                        None
+                    } else {
+                        answer_of(&r.outcome).filter(|a| accept_decides || *a == AppAnswer::Deny)
+                    };
                     latest = Some((
                         n,
                         match decided {
                             Some(answer) => RequestState::Decided(answer),
                             None => RequestState::Closed,
                         },
+                        is_code_cell,
                     ));
                 } else if open_revokes.remove(&r.request_id)
                     && r.outcome == RequestOutcome::Withdrawn
                     && let Some((
                         n,
                         RequestState::Decided(AppAnswer::AllowOnce | AppAnswer::AlwaysAllow),
+                        is_code_cell,
                     )) = &latest
                 {
-                    latest = Some((*n, RequestState::Closed));
+                    latest = Some((*n, RequestState::Closed, *is_code_cell));
                 }
             }
             _ => {}
@@ -735,7 +802,7 @@ fn request_state_in<'a>(
     }
     match latest {
         None => RequestState::None,
-        Some((n, state)) => match state {
+        Some((n, state, _)) => match state {
             RequestState::Closed => RequestState::ClosedAt(n),
             other => other,
         },
@@ -788,11 +855,18 @@ enum RequestState {
 
 #[async_trait]
 impl ApprovalDesk for HostDesk {
+    async fn plan_mode(&self, thread: &ThreadId) -> bool {
+        self.host()
+            .and_then(|host| host.store().card(thread))
+            .is_some_and(|card| crate::core::is_plan_mode_card(&card))
+    }
+
     async fn full_access(&self, thread: &ThreadId) -> bool {
         self.host()
             .and_then(|host| host.store().card(thread))
             .is_some_and(|card| {
-                card.engine.runtime_mode == goat2_contracts::RuntimeMode::FullAccess
+                !crate::core::is_plan_mode_card(&card)
+                    && card.engine.runtime_mode == goat2_contracts::RuntimeMode::FullAccess
                     && card.kind == ThreadKind::User
                     && card.parent.is_none()
                     && card.bot_id.is_none()
@@ -2610,5 +2684,237 @@ mod tests {
             .await
             .expect_err("same-run decline must beat FullAccess");
         assert_eq!(denied_err.code(), "app_denied");
+    }
+
+    #[test]
+    fn code_cell_cua_approval_never_escalates_to_always_allowed_in_desk() {
+        let t = ThreadId::new("t-cc");
+        let run = RunId::new("r1");
+        let app = "com.apple.TextEdit";
+        let base = request_id(&t, &run, app);
+        let revoke_base = revoke_request_base(&t, app);
+
+        let mut open_ev = opened_app(base.clone(), Some("r1"), RequestOrigin::Engine, app);
+        if let LogEvent::RequestOpened(ref mut o) = open_ev {
+            o.code_cell_approval = Some(Box::new(goat2_contracts::CodeCellApprovalMeta {
+                cell_id: "cell-0".to_owned(),
+                lineage_id: "lin-1".to_owned(),
+                blocked_step: 0,
+                blocked_path: "computer_use.request".to_owned(),
+                blocked_line: Some(1),
+                blocked_args_summary: Some("{}".to_owned()),
+                completed_steps: Vec::new(),
+                script_blob_id: None,
+            }));
+        }
+        let events = [
+            open_ev,
+            resolved(base.clone(), RequestOutcome::AcceptForSession),
+        ];
+
+        assert!(
+            always_allowed_apps_in(events.iter(), &t).is_empty(),
+            "code_cell_approval CUA request must never enter always_allowed_apps_in"
+        );
+        assert!(
+            !always_allowed_in(events.iter(), &t, app),
+            "code_cell_approval CUA request must never satisfy always_allowed_in"
+        );
+        assert_eq!(
+            request_state_in(events.iter(), &base, Some(&revoke_base), true),
+            RequestState::ClosedAt(0),
+            "AcceptForSession on code_cell_approval CUA request must not decide AllowOnce/AlwaysAllow"
+        );
+    }
+
+    #[tokio::test]
+    async fn cua_engine_refuses_plan_mode_and_respects_deny_and_person_started_under_full_access() {
+        use crate::api::WsHost;
+        use crate::core::HostOptions;
+        use crate::cua::engine::CuaAppEngine;
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::screen::app_port::{AppCallCtx, AppEngine, AppLimits, AppMethod};
+        use crate::stall::StallRecorder;
+        use crate::store::LaneAStore;
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let desk = Arc::new(HostDesk::default());
+        let mut opts = HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into());
+        opts.cua_desk = Some(desk.clone());
+        let host = Host::open(
+            opts,
+            Arc::new(store),
+            Arc::new(FakeEngine::new(FakeScript {
+                auto_finish: false,
+                ..FakeScript::default()
+            })),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.start(&[]).await.unwrap();
+        let cmd = |v: serde_json::Value| serde_json::from_value(v).unwrap();
+
+        let wait_run = |tid: ThreadId| {
+            let host = host.clone();
+            async move {
+                tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                    loop {
+                        let lines = host.store().read_after(&tid, 0).unwrap();
+                        if let Some(run) = lines.iter().find_map(|l| match &l.event {
+                            LogEvent::RunStarted(s) => Some(s.run_id.clone()),
+                            _ => None,
+                        }) && host.runtime_of(&tid).and_then(|rt| rt.active_run).is_some()
+                        {
+                            return run;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    }
+                })
+                .await
+                .expect("run started")
+            }
+        };
+
+        // 1) Plan mode under FullAccess -> hard-refused with plan_mode_read_only.
+        let plan_tid = host
+            .command(cmd(serde_json::json!({
+                "type": "start_thread",
+                "reqId": "p1",
+                "clientRequestId": "plan-start",
+                "kind": "user",
+                "title": "plan",
+                "runtimeMode": "full-access",
+                "modelSelection": {
+                    "instanceId": "codex",
+                    "model": "m",
+                    "options": [{"id": "interactionMode", "value": "plan"}]
+                }
+            })))
+            .await
+            .unwrap()
+            .thread_id
+            .unwrap();
+        host.command(cmd(serde_json::json!({
+            "type": "send_input",
+            "reqId": "p2",
+            "clientRequestId": "plan-send",
+            "threadId": plan_tid,
+            "text": "plan work",
+            "mode": "followup"
+        })))
+        .await
+        .unwrap();
+        let plan_run = wait_run(plan_tid.clone()).await;
+
+        let engine = CuaAppEngine::new(None, None, desk.clone());
+        let mk_ctx = |thread: &ThreadId, run: &RunId| AppCallCtx {
+            thread: thread.clone(),
+            run_id: run.clone(),
+            turn_id: "turn-1".into(),
+            cell_id: "cell-1".into(),
+            call_id: 1,
+            binding: None,
+            target_ref: None,
+            limits: AppLimits::default(),
+            deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
+        };
+        let plan_err = engine
+            .call(
+                mk_ctx(&plan_tid, &plan_run),
+                AppMethod::LaunchApp,
+                serde_json::json!({"bundle_id": "com.apple.calculator"}),
+            )
+            .await
+            .expect_err("plan mode must refuse CUA");
+        assert_eq!(plan_err.code(), "plan_mode_read_only");
+
+        // 2) FullAccess person run with explicit Decline -> app_denied.
+        let fa_tid = host
+            .command(cmd(serde_json::json!({
+                "type": "start_thread",
+                "reqId": "fa1",
+                "clientRequestId": "fa-deny-start",
+                "kind": "user",
+                "title": "fa-deny",
+                "runtimeMode": "full-access",
+                "modelSelection": {"instanceId": "codex", "model": "m"}
+            })))
+            .await
+            .unwrap()
+            .thread_id
+            .unwrap();
+        host.command(cmd(serde_json::json!({
+            "type": "send_input",
+            "reqId": "fa2",
+            "clientRequestId": "fa-deny-send",
+            "threadId": fa_tid,
+            "text": "use calc",
+            "mode": "followup"
+        })))
+        .await
+        .unwrap();
+        let fa_run = wait_run(fa_tid.clone()).await;
+        let deny_id = request_id(&fa_tid, &fa_run, "com.apple.calculator");
+        host.append(
+            &fa_tid,
+            vec![
+                opened_app(
+                    deny_id.clone(),
+                    Some(fa_run.as_str()),
+                    RequestOrigin::Engine,
+                    "com.apple.calculator",
+                ),
+                resolved(deny_id, RequestOutcome::Decline),
+            ],
+        )
+        .unwrap();
+        let denied_err = engine
+            .call(
+                mk_ctx(&fa_tid, &fa_run),
+                AppMethod::LaunchApp,
+                serde_json::json!({"bundle_id": "com.apple.calculator"}),
+            )
+            .await
+            .expect_err("explicit deny must hold in FullAccess");
+        assert_eq!(denied_err.code(), "app_denied");
+
+        // 3) FullAccess worker thread (!person_started) -> app_needs_approval (no auto-admit).
+        let worker_tid = host
+            .command(cmd(serde_json::json!({
+                "type": "start_thread",
+                "reqId": "w1",
+                "clientRequestId": "worker-fa-start",
+                "kind": "worker",
+                "parent": fa_tid,
+                "title": "worker-fa",
+                "runtimeMode": "full-access",
+                "modelSelection": {"instanceId": "codex", "model": "m"}
+            })))
+            .await
+            .unwrap()
+            .thread_id
+            .unwrap();
+        host.command(cmd(serde_json::json!({
+            "type": "send_input",
+            "reqId": "w2",
+            "clientRequestId": "worker-fa-send",
+            "threadId": worker_tid,
+            "text": "worker calc",
+            "mode": "followup"
+        })))
+        .await
+        .unwrap();
+        let worker_run = wait_run(worker_tid.clone()).await;
+        let worker_err = engine
+            .call(
+                mk_ctx(&worker_tid, &worker_run),
+                AppMethod::LaunchApp,
+                serde_json::json!({"bundle_id": "com.apple.calculator"}),
+            )
+            .await
+            .expect_err("non-person-started FullAccess run must ask approval");
+        assert_eq!(worker_err.code(), "app_needs_approval");
     }
 }

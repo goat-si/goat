@@ -11,7 +11,10 @@ import { BrainIcon, ChevronDownIcon } from "../../../components/solar";
 import { Badge } from "../../../components/ui/badge";
 import type { TimelineRow } from "../../../components/chat/timelineRowContext";
 import { cn } from "../../../lib/utils";
-import { useTimelineThreadId } from "../../goat2/timeline/threadContext.ts";
+import {
+  useTimelineCopyToComposer,
+  useTimelineThreadId,
+} from "../../goat2/timeline/threadContext.ts";
 
 export type TurnMemoryEntryKind = "recalled" | "provided" | "read" | "write" | "forgotten";
 
@@ -324,94 +327,115 @@ export function UserMessageTurnMemory({
     () => (canReadSnapshot ? (client.getSnapshot().state.threads[threadId]?.lines ?? EMPTY_LINES) : EMPTY_LINES),
   );
 
+  const onCopyToComposer = useTimelineCopyToComposer();
+  const showCopyToComposer =
+    onCopyToComposer !== null &&
+    row.message.role === "user" &&
+    row.revertTurnCount === undefined &&
+    row.message.text.trim().length > 0;
   const provenance = extractTurnMemoryProvenance(row, logLines);
-  if (provenance === null) return null;
+  if (provenance === null && !showCopyToComposer) return null;
 
-  const triggerLabel = summaryLabelFor(provenance, t);
+  const triggerLabel = provenance ? summaryLabelFor(provenance, t) : null;
 
   return (
     <div
-      data-turn-memory=""
-      className="ml-auto mt-1 flex w-fit max-w-full flex-col items-end text-xs text-muted-foreground"
+      data-turn-memory={provenance !== null ? "" : undefined}
+      className="ml-auto mt-1 flex w-fit max-w-full flex-col items-end gap-1 text-xs text-muted-foreground"
     >
-      <button
-        type="button"
-        aria-expanded={open}
-        data-turn-memory-trigger=""
-        onClick={() => setOpen((value) => !value)}
-        className="inline-flex items-center gap-1.5 rounded-md border border-border/60 bg-card/40 px-2 py-0.5 text-2xs font-medium text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-      >
-        <BrainIcon aria-hidden="true" className="size-3 shrink-0" />
-        <span>{triggerLabel}</span>
-        <ChevronDownIcon
-          aria-hidden="true"
-          className={cn("size-3 shrink-0 transition-transform", open && "rotate-180")}
-        />
-      </button>
-
-      {open ? (
-        <div
-          data-turn-memory-panel=""
-          className="mt-1.5 w-full max-w-md space-y-2 rounded-lg border border-border/70 bg-card/60 p-2.5 text-left text-xs text-foreground shadow-xs"
+      {showCopyToComposer ? (
+        <button
+          type="button"
+          data-copy-to-composer=""
+          aria-label="Copy to composer"
+          onClick={() => onCopyToComposer(row.message.text)}
+          className="inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-2xs font-medium text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
         >
-          {provenance.entries.length === 0 ? (
-            <p className="text-muted-foreground">
-              {t("turnMemory.empty")}
-            </p>
-          ) : (
-            <ul className="space-y-1.5">
-              {provenance.entries.map((entry) => (
-                <li
-                  key={entry.id}
-                  data-turn-memory-entry=""
-                  className="space-y-1 rounded-md border border-border/50 bg-background/70 px-2.5 py-1.5"
-                >
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <Badge size="sm" variant="secondary">
-                      {t(ENTRY_KIND_LABEL_KEY[entry.kind])}
-                    </Badge>
-                    {entry.scope ? (
-                      <span
-                        data-turn-memory-scope=""
-                        className="rounded-sm bg-muted px-1.5 py-0.5 text-3xs text-muted-foreground"
-                      >
-                        {entry.scope}
-                      </span>
-                    ) : null}
-                    {entry.source ? (
-                      <code
-                        data-turn-memory-source=""
-                        className="min-w-0 truncate font-mono text-3xs text-muted-foreground"
-                      >
-                        {entry.source}
-                        {entry.revisionId ? ` · rev ${entry.revisionId}` : ""}
-                      </code>
-                    ) : null}
-                  </div>
-                  {entry.query ? (
-                    <p className="text-2xs text-muted-foreground">
-                      {t("turnMemory.query", { query: entry.query })}
-                    </p>
-                  ) : null}
-                  {entry.excerpt ? (
-                    <p className="leading-relaxed text-foreground/90">{entry.excerpt}</p>
-                  ) : null}
-                </li>
-              ))}
-            </ul>
-          )}
+          Copy to composer
+        </button>
+      ) : null}
+      {provenance !== null && triggerLabel !== null ? (
+        <>
+          <button
+            type="button"
+            aria-expanded={open}
+            data-turn-memory-trigger=""
+            onClick={() => setOpen((value) => !value)}
+            className="inline-flex items-center gap-1.5 rounded-md border border-border/60 bg-card/40 px-2 py-0.5 text-2xs font-medium text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+          >
+            <BrainIcon aria-hidden="true" className="size-3 shrink-0" />
+            <span>{triggerLabel}</span>
+            <ChevronDownIcon
+              aria-hidden="true"
+              className={cn("size-3 shrink-0 transition-transform", open && "rotate-180")}
+            />
+          </button>
 
-          {provenance.truncated ? (
-            <p className="text-2xs text-muted-foreground">
-              {t("turnMemory.truncated")}
-            </p>
+          {open ? (
+            <div
+              data-turn-memory-panel=""
+              className="mt-1.5 w-full max-w-md space-y-2 rounded-lg border border-border/70 bg-card/60 p-2.5 text-left text-xs text-foreground shadow-xs"
+            >
+              {provenance.entries.length === 0 ? (
+                <p className="text-muted-foreground">
+                  {t("turnMemory.empty")}
+                </p>
+              ) : (
+                <ul className="space-y-1.5">
+                  {provenance.entries.map((entry) => (
+                    <li
+                      key={entry.id}
+                      data-turn-memory-entry=""
+                      className="space-y-1 rounded-md border border-border/50 bg-background/70 px-2.5 py-1.5"
+                    >
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Badge size="sm" variant="secondary">
+                          {t(ENTRY_KIND_LABEL_KEY[entry.kind])}
+                        </Badge>
+                        {entry.scope ? (
+                          <span
+                            data-turn-memory-scope=""
+                            className="rounded-sm bg-muted px-1.5 py-0.5 text-3xs text-muted-foreground"
+                          >
+                            {entry.scope}
+                          </span>
+                        ) : null}
+                        {entry.source ? (
+                          <code
+                            data-turn-memory-source=""
+                            className="min-w-0 truncate font-mono text-3xs text-muted-foreground"
+                          >
+                            {entry.source}
+                            {entry.revisionId ? ` · rev ${entry.revisionId}` : ""}
+                          </code>
+                        ) : null}
+                      </div>
+                      {entry.query ? (
+                        <p className="text-2xs text-muted-foreground">
+                          {t("turnMemory.query", { query: entry.query })}
+                        </p>
+                      ) : null}
+                      {entry.excerpt ? (
+                        <p className="leading-relaxed text-foreground/90">{entry.excerpt}</p>
+                      ) : null}
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              {provenance.truncated ? (
+                <p className="text-2xs text-muted-foreground">
+                  {t("turnMemory.truncated")}
+                </p>
+              ) : null}
+              {provenance.incomplete ? (
+                <p className="text-2xs text-muted-foreground">
+                  {t("turnMemory.incomplete")}
+                </p>
+              ) : null}
+            </div>
           ) : null}
-          {provenance.incomplete ? (
-            <p className="text-2xs text-muted-foreground">
-              {t("turnMemory.incomplete")}
-            </p>
-          ) : null}
-        </div>
+        </>
       ) : null}
     </div>
   );

@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { it } from 'node:test';
 import assert from 'node:assert/strict';
 import { trayLabel, trayMenuTemplate } from './trayMenu.ts';
@@ -46,7 +47,8 @@ it('renders Stop All Computer Use prominently when active and orders Main Bot be
     quit: () => calls.push('quit'),
   }, 'darwin');
 
-  assert.equal(items[0]?.label, '■ Stop all computer use (2)');
+  assert.equal(items[0]?.label, 'Stop all computer use (2)');
+  assert.equal(items.some(i => i.label?.includes('■')), false);
   assert.equal(items[1]?.type, 'separator');
   assert.equal(items[2]?.label, 'Needs you 1');
   const botsHeaderIdx = items.findIndex(i => i.label === 'Bots');
@@ -113,4 +115,9 @@ it('caps rendered tray bots at 5', () => {
 it('normalizes labels without splitting unicode', () => {
   assert.equal(trayLabel('   '), 'Untitled thread');
   assert.equal(trayLabel('😀😀😀', 2), '😀…');
+});
+
+it('contains no banned raw stop glyph in trayMenu.ts', () => {
+  const source = readFileSync(new URL('./trayMenu.ts', import.meta.url), 'utf8');
+  assert.equal(source.includes('■'), false);
 });

@@ -46,8 +46,14 @@ import {
 import { projectGoat2Thread } from "./projectThread.ts";
 import { V1I18n } from "../i18n.tsx";
 import { projectGoat2Lines } from "./projectThread.ts";
-import { deriveTurnDiffSummaries } from "./turnDiffSummaries.ts";
+import {
+  deriveTurnDiffSummaries,
+  toTimelineTurnDiffSummaries,
+} from "./turnDiffSummaries.ts";
 import { V1ThreadTimeline } from "./V1ThreadTimeline.tsx";
+import { V2ItemInspector } from "../../../components/chat/V2ItemInspector.tsx";
+import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
+import { TimelineProjectedItemsContext, TimelineThreadContext } from "./threadContext.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -197,7 +203,13 @@ describe("Checkpoint Rollback UI, Undo safety & FakeHost", () => {
   it("maps every user message to its exact prior checkpoint turn (0, 1, 2) even when Turn 1 had no file edits", () => {
     const lines = threeTurnLines("t-map");
     const projected = projectGoat2Lines("t-map", lines);
-    const summaries = deriveTurnDiffSummaries(projected.visibleTurnItems, projected.runs, "/repo");
+    const hostTurns = [
+      { turn: 0, runId: null, status: "ready" as const, capturedAt: "2026-12-01T00:00:00.000Z", files: { count: 0, additions: 0, deletions: 0 } },
+      { turn: 1, runId: "r-1", status: "ready" as const, capturedAt: "2026-12-01T00:00:05.000Z", files: { count: 0, additions: 0, deletions: 0 } },
+      { turn: 2, runId: "r-2", status: "ready" as const, capturedAt: "2026-12-01T00:00:15.000Z", files: { count: 1, additions: 10, deletions: 4 } },
+      { turn: 3, runId: "r-3", status: "ready" as const, capturedAt: "2026-12-01T00:00:25.000Z", files: { count: 0, additions: 0, deletions: 0 } },
+    ];
+    const summaries = deriveTurnDiffSummaries(projected.visibleTurnItems, projected.runs, "/repo", hostTurns);
     expect(summaries.map((s) => ({ runId: s.runId, turn: s.checkpointTurnCount, files: s.files.length }))).toEqual([
       { runId: "r-1", turn: 1, files: 0 },
       { runId: "r-2", turn: 2, files: 1 },
@@ -210,7 +222,7 @@ describe("Checkpoint Rollback UI, Undo safety & FakeHost", () => {
     });
     const map = deriveRevertTurnCountByUserMessageId({
       timelineEntries: entries,
-      checkpoints: summaries,
+      checkpoints: toTimelineTurnDiffSummaries(summaries),
       threadStartCheckpointAvailable: true,
     });
     expect(map.get("u-1" as never)).toBe(0);
@@ -225,6 +237,18 @@ describe("Checkpoint Rollback UI, Undo safety & FakeHost", () => {
     world.threads[card.id] = { card, lines };
     const fake = new FakeHost(world, { connect: "open" });
     const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: null });
+    vi.spyOn(client, "vcsDiff").mockResolvedValue({
+      scope: "turn",
+      state: "ready",
+      files: [],
+      totals: { count: 0, additions: 0, deletions: 0 },
+      turns: [
+        { turn: 0, runId: null, status: "ready", capturedAt: "2026-12-01T00:00:00.000Z", files: { count: 0, additions: 0, deletions: 0 } },
+        { turn: 1, runId: "r-1", status: "ready", capturedAt: "2026-12-01T00:00:05.000Z", files: { count: 0, additions: 0, deletions: 0 } },
+        { turn: 2, runId: "r-2", status: "ready", capturedAt: "2026-12-01T00:00:15.000Z", files: { count: 1, additions: 10, deletions: 4 } },
+        { turn: 3, runId: "r-3", status: "ready", capturedAt: "2026-12-01T00:00:25.000Z", files: { count: 0, additions: 0, deletions: 0 } },
+      ],
+    });
     const commandSpy = vi.spyOn(client, "command");
     const toastSpy = vi.spyOn(toastManager, "add").mockReturnValue("toast-rb");
     const onSetComposerDraft = vi.fn();
@@ -509,6 +533,18 @@ describe("Checkpoint Rollback UI, Undo safety & FakeHost", () => {
     world.threads[card.id] = { card, lines };
     const fake = new FakeHost(world, { connect: "open" });
     const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: null });
+    vi.spyOn(client, "vcsDiff").mockResolvedValue({
+      scope: "turn",
+      state: "ready",
+      files: [],
+      totals: { count: 0, additions: 0, deletions: 0 },
+      turns: [
+        { turn: 0, runId: null, status: "ready", capturedAt: "2026-12-01T00:00:00.000Z", files: { count: 0, additions: 0, deletions: 0 } },
+        { turn: 1, runId: "r-1", status: "ready", capturedAt: "2026-12-01T00:00:05.000Z", files: { count: 0, additions: 0, deletions: 0 } },
+        { turn: 2, runId: "r-2", status: "ready", capturedAt: "2026-12-01T00:00:15.000Z", files: { count: 1, additions: 10, deletions: 4 } },
+        { turn: 3, runId: "r-3", status: "ready", capturedAt: "2026-12-01T00:00:25.000Z", files: { count: 0, additions: 0, deletions: 0 } },
+      ],
+    });
     const revertSpy = vi.spyOn(client, "revertCheckpoint");
     const commandSpy = vi.spyOn(client, "command");
     const toastSpy = vi.spyOn(toastManager, "add").mockReturnValue("toast-t0");
@@ -674,5 +710,285 @@ describe("Checkpoint Rollback UI, Undo safety & FakeHost", () => {
     expect(commandSpy).not.toHaveBeenCalledWith(
       expect.objectContaining({ type: "revert_checkpoint" }),
     );
+  });
+
+  it("never resolves a >10-turn tail window Turn 41 to Turn 1 before vcsDiff loads, and resolves strictly to Turn 41 once loaded", async () => {
+    const world = demoWorld();
+    const card = makeCard("t-tail-rb");
+    const lines: LogLine[] = [];
+    let seq = 1;
+    for (let turn = 41; turn <= 52; turn += 1) {
+      const runId = `r-${turn}`;
+      const ts = `2026-12-01T00:${String(turn - 41).padStart(2, "0")}:00.000Z`;
+      lines.push(
+        makeLine(seq++, ts, {
+          type: "input.accepted",
+          inputId: `u-${turn}`,
+          text: `Prompt ${turn}`,
+          from: { kind: "user" },
+          mode: "steer",
+        }),
+        makeLine(seq++, ts, { type: "run.started", runId, inputIds: [`u-${turn}`], generation: 1, engineRef: null }),
+        makeLine(seq++, ts, {
+          type: "item.completed",
+          runId,
+          engineLocator: null,
+          item: makeItem(card.id, runId, `a-${turn}`, ts, {
+            type: "assistant_message",
+            messageId: `a-${turn}`,
+            text: `Reply ${turn}`,
+            streaming: false,
+          }),
+        }),
+        makeLine(seq++, ts, { type: "run.finished", runId, outcome: "completed" }),
+      );
+    }
+    world.threads[card.id] = { card, lines };
+    const fake = new FakeHost(world, { connect: "open" });
+    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: null });
+    let resolveVcsDiff: ((value: Awaited<ReturnType<HostClient["vcsDiff"]>>) => void) | null = null;
+    vi.spyOn(client, "vcsDiff").mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveVcsDiff = resolve;
+        }),
+    );
+
+    await act(async () => {
+      root.render(
+        createElement(HostProvider, {
+          value: { client, now: () => new Date(), desktop: false, build: null },
+          children: createElement(V1I18n, {
+            children: createElement(V1ThreadTimeline, {
+              threadId: card.id,
+              lines,
+              streaming: {},
+              cwd: "/repo",
+              history: { hasOlder: true, loading: false, onLoadOlder: vi.fn() },
+              onOpenThread: vi.fn(),
+            }),
+          }),
+        }),
+      );
+      await new Promise((r) => setTimeout(r, 30));
+    });
+
+    // Before vcsDiff resolves: ZERO "Edit from here" buttons (cannot falsely map Turn 41 -> Turn 1 or Turn 0).
+    expect(container.querySelectorAll('button[aria-label="Edit from here"]').length).toBe(0);
+
+    // Resolve vcsDiff with real host turns 0 and 41..52.
+    await act(async () => {
+      resolveVcsDiff?.({
+        scope: "turn",
+        state: "ready",
+        files: [],
+        totals: { count: 0, additions: 0, deletions: 0 },
+        turns: [
+          { turn: 0, runId: null, status: "ready", capturedAt: "2026-12-01T00:00:00.000Z", files: { count: 0, additions: 0, deletions: 0 } },
+          ...Array.from({ length: 12 }, (_, idx) => ({
+            turn: 41 + idx,
+            runId: `r-${41 + idx}`,
+            status: "ready" as const,
+            capturedAt: `2026-12-01T00:${String(idx).padStart(2, "0")}:05.000Z`,
+            files: { count: 0, additions: 0, deletions: 0 },
+          })),
+        ],
+      });
+      await new Promise((r) => setTimeout(r, 30));
+    });
+
+    // First visible turn (u-41) predates visible predecessor (Turn 40 is off-window), so only u-42..u-52 (11 buttons) map,
+    // and the first button (u-42) targets Turn 41 — NEVER Turn 1 or Turn 0.
+    const editButtons = container.querySelectorAll<HTMLButtonElement>('button[aria-label="Edit from here"]');
+    expect(editButtons.length).toBe(11);
+    await act(async () => {
+      editButtons[0]!.click();
+    });
+    const dialog = document.querySelector("[data-checkpoint-rollback-dialog]");
+    expect(dialog?.textContent).toContain("Roll back workspace to Turn 41");
+    expect(dialog?.textContent).not.toContain("Turn 1");
+    expect(dialog?.textContent).not.toContain("thread start");
+  });
+
+  it("hides checkpoint Roll back and Edit from here on non-git workspaces, offers Copy to composer, and never triggers rollback", async () => {
+    const world = demoWorld();
+    const card = makeCard("t-nongit");
+    const t0 = "2026-12-01T00:00:00.000Z";
+    const lines: LogLine[] = [
+      ...threeTurnLines(card.id),
+      makeLine(14, t0, {
+        type: "item.completed",
+        runId: "r-2",
+        engineLocator: null,
+        item: makeItem(card.id, "r-2", "ckpt-nongit-1", t0, {
+          type: "checkpoint",
+          checkpointId: "ckpt-nongit",
+          scopeId: "scope-nongit",
+          status: "completed",
+          files: [{ path: "src/app.ts", kind: "modified", additions: 1, deletions: 0 }],
+        }),
+      }),
+    ];
+    world.threads[card.id] = { card, lines };
+    // FakeHost returns state: "not_repository" for vcs_diff by default (non-git workspace).
+    const fake = new FakeHost(world, { connect: "open" });
+    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: null });
+    const commandSpy = vi.spyOn(client, "command");
+    const onSetComposerDraft = vi.fn();
+
+    await act(async () => {
+      root.render(
+        createElement(HostProvider, {
+          value: { client, now: () => new Date(), desktop: false, build: null },
+          children: createElement(V1I18n, {
+            children: createElement(V1ThreadTimeline, {
+              threadId: card.id,
+              lines,
+              streaming: {},
+              cwd: "/not-a-git-repo",
+              onOpenThread: vi.fn(),
+              onSetComposerDraft,
+            }),
+          }),
+        }),
+      );
+      await new Promise((r) => setTimeout(r, 30));
+    });
+
+    // Non-git workspace must hide "Edit from here" and show "Copy to composer" instead.
+    expect(container.querySelectorAll('button[aria-label="Edit from here"]').length).toBe(0);
+    const copyButtons = container.querySelectorAll<HTMLButtonElement>('button[aria-label="Copy to composer"]');
+    expect(copyButtons.length).toBe(3);
+
+    await act(async () => {
+      copyButtons[0]!.click();
+    });
+    expect(onSetComposerDraft).toHaveBeenCalledWith("Explain architecture");
+    expect(commandSpy).not.toHaveBeenCalledWith(expect.objectContaining({ type: "revert_checkpoint" }));
+
+    // Checkpoint inspector must NOT render an active "Roll back" button on a non-git workspace.
+    const projected = projectGoat2Lines(card.id, lines);
+    const ckptItem = projected.visibleTurnItems.find((p) => p.item.type === "checkpoint");
+    expect(ckptItem).toBeDefined();
+    const map = new Map([[ckptItem!.sourceItemId, ckptItem!]]);
+    await act(async () => {
+      root.render(
+        createElement(HostProvider, {
+          value: { client, now: () => new Date(), desktop: false, build: null },
+          children: createElement(TimelineThreadContext.Provider, {
+            value: card.id,
+            children: createElement(TimelineProjectedItemsContext.Provider, {
+              value: map,
+              children: createElement(V2ItemInspector, {
+                environmentId: GOAT2_ENVIRONMENT_ID,
+                projectedItem: ckptItem!,
+                onOpenThread: vi.fn(),
+                onRollbackCheckpoint: vi.fn(),
+                onImageExpand: vi.fn(),
+              }),
+            }),
+          }),
+        }),
+      );
+    });
+    const rollbackBtn = [...container.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("Roll back"),
+    );
+    expect(rollbackBtn).toBeUndefined();
+  });
+
+  it("hides active Roll back on unresolved checkpoints missing valid host turn metadata", async () => {
+    const world = demoWorld();
+    const card = makeCard("t-unresolved-ckpt");
+    const t0 = "2026-12-01T00:00:00.000Z";
+    const lines: LogLine[] = [
+      makeLine(1, t0, {
+        type: "item.completed",
+        runId: "r-unmapped",
+        engineLocator: null,
+        item: makeItem(card.id, "r-unmapped", "ckpt-unmapped-item", t0, {
+          type: "checkpoint",
+          checkpointId: "ckpt-unmapped",
+          scopeId: "scope-1",
+          status: "completed",
+          files: [{ path: "src/app.ts", kind: "modified", additions: 1, deletions: 0 }],
+        }),
+      }),
+    ];
+    world.threads[card.id] = { card, lines };
+    const fake = new FakeHost(world, { connect: "open" });
+    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: null });
+    // Even on a git repo with other valid turns, r-unmapped has no host checkpoint record.
+    useCheckpointRollbackStore.getState().setThreadCheckpoints(card.id, {
+      isGitRepo: true,
+      turns: [{ turn: 1, runId: "r-other", status: "ready", capturedAt: t0, files: { count: 0, additions: 0, deletions: 0 } }],
+    });
+    const projected = projectGoat2Lines(card.id, lines);
+    const ckptItem = projected.visibleTurnItems.find((p) => p.item.type === "checkpoint");
+    expect(ckptItem).toBeDefined();
+    const map = new Map([[ckptItem!.sourceItemId, ckptItem!]]);
+    const onRollbackCheckpoint = vi.fn();
+
+    await act(async () => {
+      root.render(
+        createElement(HostProvider, {
+          value: { client, now: () => new Date(), desktop: false, build: null },
+          children: createElement(TimelineThreadContext.Provider, {
+            value: card.id,
+            children: createElement(TimelineProjectedItemsContext.Provider, {
+              value: map,
+              children: createElement(V2ItemInspector, {
+                environmentId: GOAT2_ENVIRONMENT_ID,
+                projectedItem: ckptItem!,
+                onOpenThread: vi.fn(),
+                onRollbackCheckpoint,
+                onImageExpand: vi.fn(),
+              }),
+            }),
+          }),
+        }),
+      );
+      await new Promise((r) => setTimeout(r, 20));
+    });
+
+    const rollbackBtn = [...container.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("Roll back"),
+    );
+    expect(rollbackBtn).toBeUndefined();
+    expect(onRollbackCheckpoint).not.toHaveBeenCalled();
+  });
+
+  it("surfaces vcsDiff load errors instead of silently swallowing them", async () => {
+    const world = demoWorld();
+    const card = makeCard("t-vcs-err");
+    const lines = threeTurnLines(card.id);
+    world.threads[card.id] = { card, lines };
+    const fake = new FakeHost(world, { connect: "open" });
+    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: null });
+    vi.spyOn(client, "vcsDiff").mockRejectedValueOnce(new Error("git checkpoint index unreadable"));
+
+    await act(async () => {
+      root.render(
+        createElement(HostProvider, {
+          value: { client, now: () => new Date(), desktop: false, build: null },
+          children: createElement(V1I18n, {
+            children: createElement(V1ThreadTimeline, {
+              threadId: card.id,
+              lines,
+              streaming: {},
+              cwd: "/repo",
+              onOpenThread: vi.fn(),
+            }),
+          }),
+        }),
+      );
+      await new Promise((r) => setTimeout(r, 30));
+    });
+
+    const errorBanner = container.querySelector('[data-checkpoint-load-error]');
+    expect(errorBanner).not.toBeNull();
+    expect(errorBanner?.getAttribute("role")).toBe("alert");
+    expect(errorBanner?.textContent).toContain("git checkpoint index unreadable");
+    expect(container.querySelectorAll('button[aria-label="Edit from here"]').length).toBe(0);
   });
 });

@@ -94,3 +94,45 @@ it('dispatches stop-all-computer-use without activating the window or queuing re
   assert.equal(activates, navActions.length);
   assert.deepEqual(received, [{ kind: 'stop-all-computer-use' }, ...navActions]);
 });
+
+it('invokes fallback for stop-all-computer-use when no renderer window is open or the window is destroyed, without activating a window', () => {
+  const received: TrayAction[] = [];
+  const fallbacks: TrayAction[] = [];
+  let activates = 0;
+  let destroyed = false;
+  const activateWindow = () => { activates++; };
+  const renderer = {
+    isDestroyed: () => destroyed,
+    send: (_channel: string, action: TrayAction) => { received.push(action); },
+  };
+  const picks = createTrayPicks<TrayAction, typeof renderer>('action');
+
+  // No window open yet -> fallback fires directly, window is NOT activated.
+  const dispatchedWithNoWindow = dispatchTrayAction(
+    { kind: 'stop-all-computer-use' },
+    picks,
+    activateWindow,
+    (a) => fallbacks.push(a),
+  );
+  assert.equal(dispatchedWithNoWindow, true);
+  assert.equal(activates, 0);
+  assert.deepEqual(fallbacks, [{ kind: 'stop-all-computer-use' }]);
+
+  // Register a renderer, then destroy it (simulating closed main BrowserWindow) -> fallback fires again.
+  picks.listening(renderer);
+  assert.deepEqual(received, []);
+  destroyed = true;
+  const dispatchedAfterClose = dispatchTrayAction(
+    { kind: 'stop-all-computer-use' },
+    picks,
+    activateWindow,
+    (a) => fallbacks.push(a),
+  );
+  assert.equal(dispatchedAfterClose, true);
+  assert.equal(activates, 0);
+  assert.deepEqual(received, []);
+  assert.deepEqual(fallbacks, [
+    { kind: 'stop-all-computer-use' },
+    { kind: 'stop-all-computer-use' },
+  ]);
+});

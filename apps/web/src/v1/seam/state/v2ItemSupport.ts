@@ -23,9 +23,11 @@ import {
   type V2ItemSupport,
 } from "../../packages/client-runtime/src/state/itemSupport";
 import {
+  useTimelineIsGitRepo,
   useTimelineProjectedItems,
   useTimelineThreadId,
 } from "../goat2/timeline/threadContext.ts";
+import { useCheckpointRollbackStore } from "./checkpointRollback.ts";
 
 type Goat2ItemSupport = V2ItemSupport;
 
@@ -34,7 +36,10 @@ const READ_NULL_CARD = (): ThreadCard | null => null;
 const READ_FALSE = (): boolean => false;
 const EPOCH_UTC = DateTime.makeUnsafe("1970-01-01T00:00:00.000Z");
 
-function makeCapabilities(canFork: boolean): OrchestrationV2ProviderCapabilities {
+function makeCapabilities(
+  canFork: boolean,
+  canCheckpointFilesystem: boolean,
+): OrchestrationV2ProviderCapabilities {
   return {
     sessions: {
       sourceRestriction: "published-ref",
@@ -115,7 +120,7 @@ function makeCapabilities(canFork: boolean): OrchestrationV2ProviderCapabilities
       maxRecommendedHandoffChars: null,
     },
     checkpointing: {
-      appCanCheckpointFilesystem: canFork,
+      appCanCheckpointFilesystem: canCheckpointFilesystem,
       supportsNestedCheckpointScopes: false,
       providerCanRollbackConversation: false,
       providerRollbackReturnsSnapshot: false,
@@ -131,12 +136,14 @@ function makeCapabilities(canFork: boolean): OrchestrationV2ProviderCapabilities
   };
 }
 
-const FORKABLE_CAPABILITIES = Object.freeze(makeCapabilities(true));
-const NON_FORKABLE_CAPABILITIES = Object.freeze(makeCapabilities(false));
+const FORKABLE_GIT_CAPABILITIES = Object.freeze(makeCapabilities(true, true));
+const FORKABLE_NONGIT_CAPABILITIES = Object.freeze(makeCapabilities(true, false));
+const NON_FORKABLE_CAPABILITIES = Object.freeze(makeCapabilities(false, false));
 
 function makeProviderSession(
   card: ThreadCard | null,
   canFork: boolean,
+  canCheckpointFilesystem: boolean,
 ): OrchestrationV2ProviderSession {
   const instanceId = card?.engine.providerInstanceId || "codex";
   const driver = ProviderDriverKind.make(instanceId === "claudeAgent" ? "claudeAgent" : "codex");
@@ -147,7 +154,11 @@ function makeProviderSession(
     status: canFork ? "ready" : "stopped",
     cwd: card?.engine.cwd || "/",
     model: card?.engine.modelSelection.model ?? null,
-    capabilities: canFork ? FORKABLE_CAPABILITIES : NON_FORKABLE_CAPABILITIES,
+    capabilities: canFork
+      ? canCheckpointFilesystem
+        ? FORKABLE_GIT_CAPABILITIES
+        : FORKABLE_NONGIT_CAPABILITIES
+      : NON_FORKABLE_CAPABILITIES,
     extensionStatuses: [],
     createdAt: EPOCH_UTC,
     updatedAt: EPOCH_UTC,
@@ -172,7 +183,11 @@ export function useV2ItemSupport(input: {
   const client = useOptionalHostClient();
   const timelineThreadId = useTimelineThreadId();
   const projectedItems = useTimelineProjectedItems();
+  const isGitRepoOverride = useTimelineIsGitRepo();
   const threadId = input.sourceThreadId || timelineThreadId;
+  const threadCheckpoints = useCheckpointRollbackStore((state) =>
+    threadId ? state.checkpointsByThread[threadId] : undefined,
+  );
 
   const card = useSyncExternalStore(
     client ? client.subscribe : NO_SUBSCRIBE,
@@ -187,32 +202,67 @@ export function useV2ItemSupport(input: {
 
   const projectedItem = projectedItems?.get(input.sourceItemId) ?? null;
 
+  const canFork = client !== null && isThreadCardForkable(card, connected);
+  const effectiveIsGitRepo =
+    isGitRepoOverride === false ? false : (threadCheckpoints?.isGitRepo ?? false);
+  const enforceHostResolution =
+    client !== null || threadCheckpoints !== undefined || isGitRepoOverride !== null;
+
   const item = projectedItem?.item ?? null;
   let checkpoint: OrchestrationV2Checkpoint | null = null;
   if (item && item.type === "checkpoint") {
-    const checkpointStatus: OrchestrationV2Checkpoint["status"] =
-      item.status === "completed"
-        ? "ready"
-        : item.status === "failed"
-          ? "error"
-          : item.status === "cancelled"
-            ? "stale"
-            : "missing";
-    checkpoint = {
-      id: item.checkpointId,
-      threadId: input.sourceThreadId,
-      scopeId: item.scopeId,
-      runId: item.runId,
-      nodeId: NodeId.make(item.nodeId ?? `node:${item.id}`),
-      parentCheckpointId: null,
-      ordinalWithinScope: item.ordinal,
-      appRunOrdinal: item.ordinal > 0 ? item.ordinal : null,
-      ref: CheckpointRef.make(`checkpoint:${item.checkpointId}`),
-      status: checkpointStatus,
-      files: item.files,
-      ...(item.filesTotal ? { filesTotal: item.filesTotal } : {}),
-      capturedAt: item.completedAt ?? item.updatedAt,
-    };
+    const matchedHostTurn =
+      threadCheckpoints?.turns.find((t) =>
+        item.runId === null ? t.turn === 0 : t.runId === item.runId && t.turn > 0,
+      ) ?? null;
+    const hostRollbackReady =
+      effectiveIsGitRepo &&
+      (client === null || canFork) &&
+      matchedHostTurn !== null &&
+      matchedHostTurn.status === "ready";
+
+    let checkpointStatus: OrchestrationV2Checkpoint["status"] | null = null;
+    if (item.status === "failed") {
+      checkpointStatus = "error";
+    } else if (item.status === "cancelled") {
+      checkpointStatus = "stale";
+    } else if (item.status === "completed") {
+      if (!enforceHostResolution) {
+        checkpointStatus = "ready";
+      } else if (hostRollbackReady) {
+        checkpointStatus = "ready";
+      } else if (matchedHostTurn?.status === "error") {
+        checkpointStatus = "error";
+      } else {
+        // Non-git workspace or unresolved host checkpoint: never advertise active "Roll back".
+        checkpointStatus = null;
+      }
+    } else {
+      checkpointStatus = "missing";
+    }
+
+    if (checkpointStatus !== null) {
+      checkpoint = {
+        id: item.checkpointId,
+        threadId: input.sourceThreadId,
+        scopeId: item.scopeId,
+        runId: item.runId,
+        nodeId: NodeId.make(item.nodeId ?? `node:${item.id}`),
+        parentCheckpointId: null,
+        ordinalWithinScope: item.ordinal,
+        appRunOrdinal:
+          matchedHostTurn !== null
+            ? matchedHostTurn.turn
+            : !enforceHostResolution && item.ordinal > 0
+              ? item.ordinal
+              : null,
+        ref: CheckpointRef.make(`checkpoint:${item.checkpointId}`),
+        status: checkpointStatus,
+        files: item.files,
+        ...(item.filesTotal ? { filesTotal: item.filesTotal } : {}),
+        capturedAt: item.completedAt ?? item.updatedAt,
+      };
+    }
   }
 
   // Without a mounted HostProvider (isolated unit tests), keep providerSession null so
@@ -226,8 +276,7 @@ export function useV2ItemSupport(input: {
     };
   }
 
-  const canFork = isThreadCardForkable(card, connected);
-  const providerSession = makeProviderSession(card, canFork);
+  const providerSession = makeProviderSession(card, canFork, canFork && effectiveIsGitRepo);
 
   return {
     ...EMPTY_V2_ITEM_SUPPORT,

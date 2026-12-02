@@ -45,13 +45,15 @@ import {
 } from "./conversationLinks.ts";
 import {
   TimelineConversationLinkContext,
+  TimelineCopyToComposerContext,
+  TimelineIsGitRepoContext,
   TimelineProjectedItemsContext,
   TimelineThreadContext,
   TimelineWorkspaceContext,
   type TimelineConversationLinkContextValue,
 } from "./threadContext.ts";
 import { projectGoat2Lines, withStreaming, type Goat2RunSummary, type Goat2ThreadInput } from "./projectThread.ts";
-import { deriveTurnDiffSummaries } from "./turnDiffSummaries.ts";
+import { deriveTurnDiffSummaries, toTimelineTurnDiffSummaries } from "./turnDiffSummaries.ts";
 import { ScrollToEndButton } from "./TimelineOverlays.tsx";
 import { ThreadFind } from "./ThreadFind.tsx";
 import { useTimelineFollow } from "./useTimelineFollow.ts";
@@ -113,6 +115,8 @@ export interface V1ThreadTimelineProps extends Goat2ThreadInput {
   readonly enableTurnFork?: boolean | undefined;
   /** Wave B-2: enable checkpoint rollback ("Edit from here" & checkpoint item inspector rollback). */
   readonly enableCheckpointRollback?: boolean | undefined;
+  /** Optional explicit git-repository flag (false hides checkpoint rollback and uses "Copy to composer"). */
+  readonly isGitRepo?: boolean | undefined;
   /** Wave B-2: sets the thread composer draft (used by "Edit from here" restore/copy actions). */
   readonly onSetComposerDraft?: ((text: string) => void) | undefined;
   /** G25-5: subagent entries projected for this thread so `conversation://<uuid>` links can match & open them. */
@@ -245,6 +249,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     onForkFromRun: onForkFromRunProp,
     enableTurnFork,
     enableCheckpointRollback,
+    isGitRepo: isGitRepoProp,
     onSetComposerDraft,
     conversationSubagents,
     onOpenAgentsPanel,
@@ -474,7 +479,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
       : null;
 
   const cardAllowsRollback = card === null || (card.kind !== "bot" && !card.sideChatOf && !card.fenced);
-  const supportsConversationRollback =
+  const rollbackSurfaceEligible =
     (enableCheckpointRollback ?? (variant === "thread" && !stopped && Boolean(cwd))) &&
     cardAllowsRollback &&
     client !== null;
@@ -483,33 +488,47 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     client,
     threadId,
     cwd,
-    enabled: supportsConversationRollback && connected,
+    enabled: rollbackSurfaceEligible && connected && isGitRepoProp !== false,
     completedRunCount,
     rollbackEpoch,
+    isGitRepoHint: isGitRepoProp,
   });
 
-  // Wire turn diff summaries (aligned with real host turn numbers when known) and click-to-open right-panel Diff surface.
+  const effectiveIsGitRepo = isGitRepoProp === false ? false : hostCheckpoints.isGitRepo;
+  const checkpointLoadError = rollbackSurfaceEligible && isGitRepoProp !== false ? hostCheckpoints.error : null;
+  const supportsConversationRollback =
+    rollbackSurfaceEligible && effectiveIsGitRepo && checkpointLoadError === null;
+  const isConfirmedNonGit =
+    rollbackSurfaceEligible &&
+    !effectiveIsGitRepo &&
+    (isGitRepoProp === false || (hostCheckpoints.loaded && checkpointLoadError === null));
+
+  // Wire turn diff summaries (aligned strictly with authoritative host turn numbers) and click-to-open Diff surface.
   const turnDiffSummaries = useMemo(
     () => deriveTurnDiffSummaries(projectedLines.visibleTurnItems, projectedLines.runs, cwd, hostCheckpoints.turns),
     [projectedLines.visibleTurnItems, projectedLines.runs, cwd, hostCheckpoints.turns],
   );
+  const timelineTurnDiffSummaries = toTimelineTurnDiffSummaries(turnDiffSummaries);
 
-  let availableRevertTurnCounts: ReadonlySet<number> | undefined;
-  if (supportsConversationRollback) {
-    const readyHostTurns = hostCheckpoints.turns.filter((t) => t.status === "ready");
-    if (readyHostTurns.length > 0) {
-      availableRevertTurnCounts = new Set(readyHostTurns.map((t) => t.turn));
-    } else {
-      const counts = new Set<number>([0]);
-      for (const summary of turnDiffSummaries) {
-        if (summary.status === "ready") counts.add(summary.checkpointTurnCount);
-      }
-      availableRevertTurnCounts = counts;
-    }
-  }
+  const readyHostTurns = hostCheckpoints.turns.filter((t) => t.status === "ready");
+  const availableRevertTurnCounts: ReadonlySet<number> | undefined = supportsConversationRollback
+    ? new Set(readyHostTurns.map((t) => t.turn))
+    : undefined;
+
+  const firstVisibleRun = projectedLines.runs[0];
+  const firstVisibleRunHostTurn = firstVisibleRun
+    ? hostCheckpoints.turns.find((t) => t.runId === firstVisibleRun.runId)?.turn
+    : undefined;
+  const firstVisibleRunStartsAtTurn1 =
+    !history?.hasOlder &&
+    (firstVisibleRun === undefined ||
+      firstVisibleRunHostTurn === 1 ||
+      (firstVisibleRun.finishedAt === null && readyHostTurns.every((t) => t.turn === 0)));
 
   const threadStartCheckpointAvailable =
-    supportsConversationRollback && (availableRevertTurnCounts?.has(0) ?? true);
+    supportsConversationRollback &&
+    (availableRevertTurnCounts?.has(0) ?? false) &&
+    firstVisibleRunStartsAtTurn1;
 
   const openTurnDiff = useCallback<OpenTurnDiff>(
     (runId, filePath, sourceItem) => {
@@ -771,6 +790,8 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     // P3-R / Wave 2C / G25-5 / Wave B-2: rows that load a thread's kept files, workspace assets, item support, or conversation:// links read context here.
     <TimelineThreadContext.Provider value={threadId}>
       <TimelineWorkspaceContext.Provider value={cwd ?? null}>
+        <TimelineIsGitRepoContext.Provider value={isGitRepoProp === false ? false : hostCheckpoints.loaded ? hostCheckpoints.isGitRepo : null}>
+        <TimelineCopyToComposerContext.Provider value={isConfirmedNonGit ? applyMessageToComposer : null}>
         <TimelineProjectedItemsContext.Provider value={projectedItemsById}>
         <TimelineConversationLinkContext.Provider value={conversationLinkContext}>
         <ScreenCellImagesContext value={screenCellImages}>
@@ -802,7 +823,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
             timelineEntries={entries}
             latestRun={latestRun}
             runningRunId={stopped || projected.activeRunId === null ? null : RunId.make(projected.activeRunId)}
-            turnDiffSummaries={turnDiffSummaries}
+            turnDiffSummaries={timelineTurnDiffSummaries}
             runs={[]}
             retryableWorkspacePreparationRunIds={projected.retryablePreparationRunIds as ReadonlySet<RunId>}
             {...(hasActiveComposer ? { onCiteAssistantText: handleCiteAssistantText } : {})}
@@ -841,8 +862,17 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
             {...(renderCuaOrHtmlRow ? { renderHtmlRender: renderCuaOrHtmlRow } : {})}
             {...(rowsFilter ? { rowsFilter } : {})}
             footer={
-              footer || undecodable > 0 || visibleUndoState !== null ? (
+              footer || undecodable > 0 || visibleUndoState !== null || checkpointLoadError !== null ? (
                 <>
+                  {checkpointLoadError !== null ? (
+                    <div
+                      role="alert"
+                      data-checkpoint-load-error=""
+                      className="mx-auto mb-2 flex w-full max-w-3xl items-center justify-between gap-2 rounded-lg border border-border bg-muted/40 px-3 py-1.5 text-xs text-destructive"
+                    >
+                      <span>{`Checkpoint rollback unavailable: ${checkpointLoadError}`}</span>
+                    </div>
+                  ) : null}
                   {visibleUndoState !== null ? (
                     <div
                       role="status"
@@ -919,6 +949,8 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
         </ScreenCellImagesContext>
         </TimelineConversationLinkContext.Provider>
         </TimelineProjectedItemsContext.Provider>
+        </TimelineCopyToComposerContext.Provider>
+        </TimelineIsGitRepoContext.Provider>
       </TimelineWorkspaceContext.Provider>
     </TimelineThreadContext.Provider>
   );

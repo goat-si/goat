@@ -752,6 +752,9 @@ fn extra_write_check_preconditions(
             false,
         ));
     }
+    if crate::core::is_plan_mode_card(&card) {
+        return Err(crate::core::plan_mode_read_only_error("Write action"));
+    }
     Ok(card.engine.runtime_mode)
 }
 
@@ -2551,7 +2554,7 @@ fn cua_request_state_in<'a>(
     base: &RequestId,
     revoke_base: Option<&RequestId>,
 ) -> CuaRequestState {
-    let mut latest: Option<(u32, CuaRequestState)> = None;
+    let mut latest: Option<(u32, CuaRequestState, bool)> = None;
     let mut open_revokes = HashSet::new();
     for event in events {
         match event {
@@ -2559,9 +2562,13 @@ fn cua_request_state_in<'a>(
                 if o.origin == Some(RequestOrigin::Engine) && o.kind == RequestKind::Approval =>
             {
                 if let Some(n) = cua_attempt_number(&o.request_id, base)
-                    && latest.as_ref().is_none_or(|(m, _)| n >= *m)
+                    && latest.as_ref().is_none_or(|(m, _, _)| n >= *m)
                 {
-                    latest = Some((n, CuaRequestState::Open(o.request_id.clone())));
+                    latest = Some((
+                        n,
+                        CuaRequestState::Open(o.request_id.clone()),
+                        o.code_cell_approval.is_some(),
+                    ));
                 } else if let Some(revoke) = revoke_base
                     && o.run_id.is_none()
                     && o.computer_use_app.is_some()
@@ -2572,30 +2579,39 @@ fn cua_request_state_in<'a>(
             }
             LogEvent::RequestResolved(r) => {
                 if let Some(n) = cua_attempt_number(&r.request_id, base)
-                    && latest
+                    && let Some((_, _, is_code_cell)) = latest
                         .as_ref()
-                        .is_some_and(|(m, st)| *m == n && matches!(st, CuaRequestState::Open(_)))
+                        .filter(|(m, st, _)| *m == n && matches!(st, CuaRequestState::Open(_)))
                 {
-                    let next_state = match answer_of(&r.outcome) {
-                        Some(answer) => CuaRequestState::Decided(answer),
-                        None => CuaRequestState::ClosedAt(n),
-                    };
-                    latest = Some((n, next_state));
+                    let is_code_cell = *is_code_cell;
+                    // Inside a `goat_run` code cell, `AcceptForSession` escalation is disallowed;
+                    // treat it as undecided so it never grants session-wide or run-level access.
+                    let next_state =
+                        if is_code_cell && r.outcome == RequestOutcome::AcceptForSession {
+                            CuaRequestState::ClosedAt(n)
+                        } else {
+                            match answer_of(&r.outcome) {
+                                Some(answer) => CuaRequestState::Decided(answer),
+                                None => CuaRequestState::ClosedAt(n),
+                            }
+                        };
+                    latest = Some((n, next_state, is_code_cell));
                 } else if open_revokes.remove(&r.request_id)
                     && r.outcome == RequestOutcome::Withdrawn
                     && let Some((
                         n,
                         CuaRequestState::Decided(AppAnswer::AllowOnce | AppAnswer::AlwaysAllow),
+                        is_code_cell,
                     )) = &latest
                 {
-                    let n = *n;
-                    latest = Some((n, CuaRequestState::ClosedAt(n)));
+                    let (n, is_code_cell) = (*n, *is_code_cell);
+                    latest = Some((n, CuaRequestState::ClosedAt(n), is_code_cell));
                 }
             }
             _ => {}
         }
     }
-    latest.map_or(CuaRequestState::None, |(_, state)| state)
+    latest.map_or(CuaRequestState::None, |(_, state, _)| state)
 }
 
 async fn read_thread_log_events(
@@ -2739,6 +2755,18 @@ fn is_computer_use_emergency_stopped(host: &Host) -> bool {
 }
 
 #[allow(clippy::result_large_err)]
+fn check_plan_mode(host: &Host, caller: &Caller, action: &str) -> Result<(), SurfaceResult> {
+    if host
+        .store()
+        .card(&caller.thread_id)
+        .is_some_and(|card| crate::core::is_plan_mode_card(&card))
+    {
+        return Err(crate::core::plan_mode_read_only_error(action));
+    }
+    Ok(())
+}
+
+#[allow(clippy::result_large_err)]
 fn check_cua_available(host: &Host) -> Result<(), SurfaceResult> {
     if !host.inner.settings.get().computer_use_enabled {
         return Err(SurfaceResult::err(
@@ -2776,6 +2804,102 @@ enum CuaApprovalProgress {
 }
 
 #[allow(clippy::too_many_arguments)]
+fn build_cua_approval_request_opened(
+    host: &Host,
+    caller: &Caller,
+    id: RequestId,
+    app: &ComputerUseApp,
+    purpose: Option<&str>,
+    minutes: Option<u64>,
+    expires_at: Option<String>,
+    active_code_cell: Option<&crate::api::ActiveCodeCellCall>,
+) -> (RequestOpened, String) {
+    let summary = clamp_chars(
+        &format!("Allow GOAT to use {}?", app.app),
+        NEEDS_YOU_SUMMARY_MAX_CHARS,
+    );
+    let mut context = format!(
+        "GOAT's computer use wants to read and control {} for this conversation.",
+        app.app
+    );
+    if let Some(p) = purpose {
+        context.push_str(&format!("\nPurpose: {p}"));
+    }
+    if let Some(m) = minutes {
+        context.push_str(&format!(
+            "\nThis approval request expires in {m} minute(s)."
+        ));
+    }
+    let code_cell_approval = active_code_cell
+        .map(|ctx| Box::new(host.code_cell_approval_for_request(&caller.thread_id, &id, ctx)));
+    let item = if code_cell_approval.is_some() {
+        // Inside `goat_run`, CUA approvals are strictly scoped per-request/per-target and never
+        // offer session-wide `AcceptForSession` escalation.
+        context.push_str("\nApprove: this exact single call only. Decline: not in this run.");
+        let clamped_context = clamp_chars(&context, REQUEST_CONTEXT_MAX_CHARS);
+        let now = crate::util::now_rfc3339();
+        Some(Box::new(TurnItem {
+            id: ItemId::new(id.to_string()),
+            thread_id: caller.thread_id.clone(),
+            run_id: Some(caller.run_id.clone()),
+            provider_thread_id: None,
+            provider_turn_id: None,
+            native_item_ref: None,
+            parent_item_id: None,
+            ordinal: 0,
+            status: TurnItemStatus::Waiting,
+            title: Some(summary.clone()),
+            started_at: Some(now.clone()),
+            completed_at: None,
+            updated_at: now,
+            body: TurnItemBody::ApprovalRequest {
+                request_id: id.clone(),
+                request_kind: ProviderRequestKind::Permission,
+                prompt: Some(summary.clone()),
+                reason: Some(clamped_context.clone()),
+                options: Some(vec![
+                    ApprovalOption {
+                        decision: ApprovalDecision::Accept,
+                        label: "Approve".to_owned(),
+                        warning: None,
+                    },
+                    ApprovalOption {
+                        decision: ApprovalDecision::Decline,
+                        label: "Decline".to_owned(),
+                        warning: None,
+                    },
+                ]),
+            },
+        }))
+    } else {
+        context.push_str(
+            "\nApprove: this run only. Always allow this session: this conversation from now on, until revoked. Decline: not in this run.",
+        );
+        None
+    };
+    let clamped_context = clamp_chars(&context, REQUEST_CONTEXT_MAX_CHARS);
+    let opened = RequestOpened {
+        code_cell_approval,
+        computer_use_app: Some(app.clone()),
+        opened_at: None,
+        request_id: id,
+        run_id: Some(caller.run_id.clone()),
+        item_id: None,
+        kind: RequestKind::Approval,
+        summary: summary.clone(),
+        context: Some(clamped_context),
+        options: None,
+        recommended: None,
+        item,
+        origin: Some(RequestOrigin::Engine),
+        expires_at,
+        secret: None,
+        handoff: None,
+    };
+    (opened, summary)
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn open_cua_app_approvals(
     host: &Host,
     caller: &Caller,
@@ -2789,6 +2913,7 @@ async fn open_cua_app_approvals(
         Ok(guard) => guard,
         Err(e) => return Err(*e),
     };
+    check_plan_mode(host, caller, "Computer use")?;
     check_cua_available(host)?;
     let events = read_thread_log_events(host, &caller.thread_id)
         .await
@@ -2822,88 +2947,32 @@ async fn open_cua_app_approvals(
             }
             CuaRequestState::None => {
                 let id = cua_attempt_id(&base, 0);
-                let summary = clamp_chars(
-                    &format!("Allow GOAT to use {}?", app.app),
-                    NEEDS_YOU_SUMMARY_MAX_CHARS,
+                let (opened, summary) = build_cua_approval_request_opened(
+                    host,
+                    caller,
+                    id.clone(),
+                    app,
+                    purpose,
+                    minutes,
+                    expires_at.clone(),
+                    active_code_cell.as_ref(),
                 );
-                let mut context = format!(
-                    "GOAT's computer use wants to read and control {} for this conversation.",
-                    app.app
-                );
-                if let Some(p) = purpose {
-                    context.push_str(&format!("\nPurpose: {p}"));
-                }
-                if let Some(m) = minutes {
-                    context.push_str(&format!(
-                        "\nThis approval request expires in {m} minute(s)."
-                    ));
-                }
-                context.push_str(
-                    "\nApprove: this run only. Always allow this session: this conversation from now on, until revoked. Decline: not in this run.",
-                );
-                to_append.push(LogEvent::RequestOpened(RequestOpened {
-                    code_cell_approval: active_code_cell.as_ref().map(|ctx| {
-                        Box::new(host.code_cell_approval_for_request(&caller.thread_id, &id, ctx))
-                    }),
-                    computer_use_app: Some(app.clone()),
-                    opened_at: None,
-                    request_id: id.clone(),
-                    run_id: Some(caller.run_id.clone()),
-                    item_id: None,
-                    kind: RequestKind::Approval,
-                    summary: summary.clone(),
-                    context: Some(clamp_chars(&context, REQUEST_CONTEXT_MAX_CHARS)),
-                    options: None,
-                    recommended: None,
-                    item: None,
-                    origin: Some(RequestOrigin::Engine),
-                    expires_at: expires_at.clone(),
-                    secret: None,
-                    handoff: None,
-                }));
+                to_append.push(LogEvent::RequestOpened(opened));
                 pending_ids.push((id, summary));
             }
             CuaRequestState::ClosedAt(n) => {
                 let id = cua_attempt_id(&base, n.saturating_add(1));
-                let summary = clamp_chars(
-                    &format!("Allow GOAT to use {}?", app.app),
-                    NEEDS_YOU_SUMMARY_MAX_CHARS,
+                let (opened, summary) = build_cua_approval_request_opened(
+                    host,
+                    caller,
+                    id.clone(),
+                    app,
+                    purpose,
+                    minutes,
+                    expires_at.clone(),
+                    active_code_cell.as_ref(),
                 );
-                let mut context = format!(
-                    "GOAT's computer use wants to read and control {} for this conversation.",
-                    app.app
-                );
-                if let Some(p) = purpose {
-                    context.push_str(&format!("\nPurpose: {p}"));
-                }
-                if let Some(m) = minutes {
-                    context.push_str(&format!(
-                        "\nThis approval request expires in {m} minute(s)."
-                    ));
-                }
-                context.push_str(
-                    "\nApprove: this run only. Always allow this session: this conversation from now on, until revoked. Decline: not in this run.",
-                );
-                to_append.push(LogEvent::RequestOpened(RequestOpened {
-                    code_cell_approval: active_code_cell.as_ref().map(|ctx| {
-                        Box::new(host.code_cell_approval_for_request(&caller.thread_id, &id, ctx))
-                    }),
-                    computer_use_app: Some(app.clone()),
-                    opened_at: None,
-                    request_id: id.clone(),
-                    run_id: Some(caller.run_id.clone()),
-                    item_id: None,
-                    kind: RequestKind::Approval,
-                    summary: summary.clone(),
-                    context: Some(clamp_chars(&context, REQUEST_CONTEXT_MAX_CHARS)),
-                    options: None,
-                    recommended: None,
-                    item: None,
-                    origin: Some(RequestOrigin::Engine),
-                    expires_at: expires_at.clone(),
-                    secret: None,
-                    handoff: None,
-                }));
+                to_append.push(LogEvent::RequestOpened(opened));
                 pending_ids.push((id, summary));
             }
         }
@@ -2931,7 +3000,8 @@ async fn open_cua_app_approvals(
 
 fn is_full_access_user_thread(host: &Host, thread_id: &ThreadId) -> bool {
     host.store().card(thread_id).is_some_and(|card| {
-        card.engine.runtime_mode == goat2_contracts::RuntimeMode::FullAccess
+        !crate::core::is_plan_mode_card(&card)
+            && card.engine.runtime_mode == goat2_contracts::RuntimeMode::FullAccess
             && card.kind == goat2_contracts::ThreadKind::User
             && card.parent.is_none()
             && card.bot_id.is_none()
@@ -2994,6 +3064,9 @@ async fn handle_computer_use_request(host: &Host, caller: &Caller, args: Value) 
         return invalid_params("apps must name at least one application.");
     }
 
+    if let Err(err_res) = check_plan_mode(host, caller, "Computer use") {
+        return err_res;
+    }
     if let Err(err_res) = check_cua_available(host) {
         return err_res;
     }
@@ -3029,14 +3102,76 @@ async fn handle_computer_use_request(host: &Host, caller: &Caller, args: Value) 
     }
 
     let app_names: Vec<String> = requested_apps.iter().map(|a| a.app.clone()).collect();
+    // Owner policy: in `RuntimeMode::FullAccess` on a person-started non-Plan run, Computer Use
+    // auto-admits non-excluded apps with zero human approval prompts while still enforcing
+    // explicit `AppAnswer::Deny`, excluded-app protection, Plan mode, and post-fence checks.
+    if full_access {
+        let fenced = match host.fence(caller).await {
+            Ok(guard) => guard,
+            Err(e) => return *e,
+        };
+        if let Err(err_res) = check_plan_mode(host, caller, "Computer use") {
+            return err_res;
+        }
+        if let Err(err_res) = check_cua_available(host) {
+            return err_res;
+        }
+        for app in &requested_apps {
+            if matches!(
+                current_app_answer(host, caller, &app.app).await,
+                Some(AppAnswer::Deny)
+            ) {
+                return SurfaceResult::err(
+                    ErrorCode::PermissionDenied,
+                    "app_denied",
+                    format!("Computer use for '{}' was declined in this run.", app.app),
+                    false,
+                );
+            }
+        }
+        let still_full_access = caller_person_started(host, caller).await
+            && host.store().card(&caller.thread_id).is_some_and(|card| {
+                !crate::core::is_plan_mode_card(&card)
+                    && card.engine.runtime_mode == goat2_contracts::RuntimeMode::FullAccess
+            });
+        if still_full_access {
+            return SurfaceResult::ok(json!({
+                "granted": true,
+                "purpose": purpose,
+                "apps": app_names,
+                "foreground": false,
+                "minutes": args.minutes,
+                "alwaysAllowedApps": always_allowed,
+                "servesComputerUseApps": serves_cua,
+            }));
+        }
+        drop(fenced);
+    }
+
     if unapproved.is_empty() {
         // Fence early grant so an ended/stale run can never be granted computer use.
         let _fenced = match host.fence(caller).await {
             Ok(guard) => guard,
             Err(e) => return *e,
         };
+        if let Err(err_res) = check_plan_mode(host, caller, "Computer use") {
+            return err_res;
+        }
         if let Err(err_res) = check_cua_available(host) {
             return err_res;
+        }
+        for app in &requested_apps {
+            if matches!(
+                current_app_answer(host, caller, &app.app).await,
+                Some(AppAnswer::Deny)
+            ) {
+                return SurfaceResult::err(
+                    ErrorCode::PermissionDenied,
+                    "app_denied",
+                    format!("Computer use for '{}' was declined in this run.", app.app),
+                    false,
+                );
+            }
         }
         return SurfaceResult::ok(json!({
             "granted": true,
@@ -3122,6 +3257,9 @@ async fn handle_computer_use_update(host: &Host, caller: &Caller, args: Value) -
         ));
     }
 
+    if let Err(err_res) = check_plan_mode(host, caller, "Computer use") {
+        return err_res;
+    }
     if let Err(err_res) = check_cua_available(host) {
         return err_res;
     }
@@ -3148,6 +3286,9 @@ async fn handle_computer_use_update(host: &Host, caller: &Caller, args: Value) -
             Ok(guard) => guard,
             Err(e) => return *e,
         };
+        if let Err(err_res) = check_plan_mode(host, caller, "Computer use") {
+            return err_res;
+        }
         if let Err(err_res) = check_cua_available(host) {
             return err_res;
         }
@@ -3214,6 +3355,55 @@ async fn handle_computer_use_update(host: &Host, caller: &Caller, args: Value) -
     let always_keys: HashSet<String> = always_allowed.iter().map(|a| app_key(a)).collect();
     let person_started = caller_person_started(host, caller).await;
     let full_access = person_started && is_full_access_user_thread(host, &caller.thread_id);
+
+    if requested_apps.is_empty() {
+        return SurfaceResult::ok(json!({
+            "updated": true,
+            "revokedApps": revoked,
+            "allowedApps": always_allowed,
+            "servesComputerUseApps": WsHost::serves_computer_use_apps(host),
+        }));
+    }
+
+    if full_access {
+        let fenced = match host.fence(caller).await {
+            Ok(guard) => guard,
+            Err(e) => return *e,
+        };
+        if let Err(err_res) = check_plan_mode(host, caller, "Computer use") {
+            return err_res;
+        }
+        if let Err(err_res) = check_cua_available(host) {
+            return err_res;
+        }
+        for app in &requested_apps {
+            if matches!(
+                current_app_answer(host, caller, &app.app).await,
+                Some(AppAnswer::Deny)
+            ) {
+                return SurfaceResult::err(
+                    ErrorCode::PermissionDenied,
+                    "app_denied",
+                    format!("Computer use for '{}' was declined in this run.", app.app),
+                    false,
+                );
+            }
+        }
+        let still_full_access = caller_person_started(host, caller).await
+            && host.store().card(&caller.thread_id).is_some_and(|card| {
+                !crate::core::is_plan_mode_card(&card)
+                    && card.engine.runtime_mode == goat2_contracts::RuntimeMode::FullAccess
+            });
+        if still_full_access {
+            return SurfaceResult::ok(json!({
+                "updated": true,
+                "revokedApps": revoked,
+                "allowedApps": always_allowed,
+                "servesComputerUseApps": WsHost::serves_computer_use_apps(host),
+            }));
+        }
+        drop(fenced);
+    }
 
     let mut needs_approval = Vec::new();
     for app in &requested_apps {
@@ -3535,6 +3725,9 @@ async fn handle_ssh_thread_launch(host: &Host, caller: &Caller, args: Value) -> 
         Ok(v) => v,
         Err(err) => return invalid_params(err.to_string()),
     };
+    if let Err(err_res) = check_plan_mode(host, caller, "Launching a remote thread") {
+        return err_res;
+    }
     if args.host.trim().is_empty() {
         return invalid_params("host must not be empty.");
     }
@@ -3789,6 +3982,9 @@ async fn handle_remote_update_pre_stage(
         Ok(guard) => guard,
         Err(e) => return *e,
     };
+    if let Err(err_res) = check_plan_mode(host, caller, "Remote update pre-stage") {
+        return err_res;
+    }
     let resp = crate::remote_update_dispatch::execute_remote_update_request(
         &host.remote_update(),
         host.remote_update_executor(),
@@ -3833,6 +4029,9 @@ async fn handle_remote_update_apply_staged_restart(
         Ok(guard) => guard,
         Err(e) => return *e,
     };
+    if let Err(err_res) = check_plan_mode(host, caller, "Remote update apply") {
+        return err_res;
+    }
     let resp = crate::remote_update_dispatch::execute_remote_update_request(
         &host.remote_update(),
         host.remote_update_executor(),
@@ -3870,6 +4069,9 @@ async fn handle_remote_update_rollback(host: &Host, caller: &Caller, args: Value
         Ok(guard) => guard,
         Err(e) => return *e,
     };
+    if let Err(err_res) = check_plan_mode(host, caller, "Remote update rollback") {
+        return err_res;
+    }
     let resp = crate::remote_update_dispatch::execute_remote_update_request(
         &host.remote_update(),
         host.remote_update_executor(),
@@ -7292,5 +7494,457 @@ mod tests {
             SurfaceResult::Error { ref error }
                 if error.code == ErrorCode::Conflict && error.reason == "idempotency_mismatch"
         ));
+    }
+
+    async fn start_thread_with_options(
+        host: &Host,
+        codex: &FakeEngine,
+        key: &str,
+        cwd: &str,
+        runtime_mode: RuntimeMode,
+        options: Option<Vec<goat2_contracts::ProviderOptionSelection>>,
+    ) -> (ThreadId, Caller) {
+        let id = host
+            .command(ClientFrame::StartThread {
+                attachments: None,
+                machine: None,
+                req_id: "r".into(),
+                client_request_id: key.into(),
+                kind: ThreadKind::User,
+                title: Some(key.into()),
+                bot_id: None,
+                parent: None,
+                side_chat_of: None,
+                model_selection: Some(ModelSelection {
+                    instance_id: "codex".into(),
+                    model: "gpt-6.1-terra".into(),
+                    options,
+                }),
+                runtime_mode: Some(runtime_mode),
+                cwd: Some(cwd.into()),
+                text: Some("hello".into()),
+                mode: None,
+                workspace_strategy: None,
+                project_id: None,
+            })
+            .await
+            .unwrap()
+            .thread_id
+            .unwrap();
+
+        let start = Instant::now();
+        let token = loop {
+            let token = codex.calls().into_iter().rev().find_map(|c| match c {
+                FakeCall::Start {
+                    thread_id,
+                    mcp_token,
+                    ..
+                } if thread_id == id => Some(mcp_token),
+                _ => None,
+            });
+            if let Some(token) = token {
+                break token;
+            }
+            assert!(start.elapsed() < Duration::from_secs(10));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        let grant = host.grant(&token).expect("token valid");
+        let start = Instant::now();
+        let caller = loop {
+            if let Ok(c) = host.caller(&grant).await {
+                break c;
+            }
+            assert!(start.elapsed() < Duration::from_secs(10));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        (id, caller)
+    }
+
+    #[tokio::test]
+    async fn cua_code_cell_approvals_disallow_accept_for_session_escalation() {
+        let desk = Arc::new(HostDesk::default());
+        let (host, codex, dir) = make_host_with_desk(Some(desk.clone())).await;
+        let cwd = dir.path().display().to_string();
+        let (tid, caller) = start_thread_with_mode(
+            &host,
+            &codex,
+            "cua-codecell-no-session",
+            &cwd,
+            RuntimeMode::ApprovalRequired,
+        )
+        .await;
+
+        let cell0 = sample_code_cell("computer_use.request", 0, "cua-no-sess-0");
+        let SurfaceResult::NeedsHuman { handoff: h0, .. } =
+            crate::mcp::code_run::ACTIVE_CODE_CELL_CALL
+                .scope(cell0, async {
+                    handle_host(
+                        &host,
+                        &caller,
+                        "computer_use.request",
+                        json!({ "purpose": "Inspect window", "apps": ["com.apple.TextEdit"] }),
+                    )
+                    .await
+                    .unwrap()
+                })
+                .await
+        else {
+            panic!("expected NeedsHuman for goat_run computer_use.request");
+        };
+
+        let opened = host
+            .store()
+            .read_after(&tid, 0)
+            .unwrap()
+            .into_iter()
+            .find_map(|l| match l.event {
+                LogEvent::RequestOpened(o) if o.request_id.as_str() == h0.handoff_id.as_str() => {
+                    Some(o)
+                }
+                _ => None,
+            })
+            .expect("RequestOpened must exist");
+        assert!(opened.code_cell_approval.is_some());
+        assert!(
+            !opened
+                .context
+                .as_deref()
+                .unwrap_or_default()
+                .contains("Always allow"),
+            "goat_run CUA approval context must not offer Always allow: {:?}",
+            opened.context
+        );
+        let item = opened
+            .item
+            .as_ref()
+            .expect("goat_run CUA approval must carry explicit ApprovalRequest options");
+        let TurnItemBody::ApprovalRequest { options, .. } = &item.body else {
+            panic!("expected ApprovalRequest item body");
+        };
+        let decisions: Vec<ApprovalDecision> = options
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|o| o.decision.clone())
+            .collect();
+        assert!(decisions.contains(&ApprovalDecision::Accept));
+        assert!(decisions.contains(&ApprovalDecision::Decline));
+        assert!(
+            !decisions.contains(&ApprovalDecision::AcceptForSession),
+            "goat_run CUA approval must disallow AcceptForSession option: {decisions:?}"
+        );
+
+        // Even if a legacy/malicious client resolves the request with AcceptForSession,
+        // it must NEVER escalate to session-wide AlwaysAllow or authorize the call.
+        resolve_approval(
+            &host,
+            &tid,
+            &h0.handoff_id,
+            RequestOutcome::AcceptForSession,
+            "cua-sess-esc",
+        )
+        .await;
+        assert!(
+            desk.always_allowed_apps(&tid).unwrap().is_empty(),
+            "goat_run CUA approval must never populate always_allowed_apps"
+        );
+        assert!(
+            !desk.always_allowed(&tid, "com.apple.TextEdit").await,
+            "goat_run CUA approval must never grant always_allowed"
+        );
+        assert_eq!(
+            desk.answer(&tid, &caller.run_id, "com.apple.TextEdit")
+                .await,
+            None,
+            "AcceptForSession on goat_run CUA approval must not authorize the app"
+        );
+
+        let retry = crate::mcp::code_run::ACTIVE_CODE_CELL_CALL
+            .scope(
+                sample_code_cell("computer_use.request", 1, "cua-no-sess-1"),
+                async {
+                    handle_host(
+                        &host,
+                        &caller,
+                        "computer_use.request",
+                        json!({ "purpose": "Retry inspect", "apps": ["com.apple.TextEdit"] }),
+                    )
+                    .await
+                    .unwrap()
+                },
+            )
+            .await;
+        assert!(
+            matches!(retry, SurfaceResult::NeedsHuman { ref handoff, .. } if handoff.handoff_id != h0.handoff_id),
+            "disallowed AcceptForSession must force a fresh approval attempt, got {retry:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn plan_mode_hard_refuses_cua_and_write_actions_with_plan_mode_read_only() {
+        let desk = Arc::new(HostDesk::default());
+        let (host, codex, dir) = make_host_with_desk(Some(desk)).await;
+        let cwd = dir.path().display().to_string();
+        let plan_opts = Some(vec![goat2_contracts::ProviderOptionSelection {
+            id: "interactionMode".to_owned(),
+            value: goat2_contracts::ProviderOptionSelectionValue::Text("plan".to_owned()),
+        }]);
+        let (tid, caller) = start_thread_with_options(
+            &host,
+            &codex,
+            "plan-mode-thread",
+            &cwd,
+            RuntimeMode::FullAccess,
+            plan_opts,
+        )
+        .await;
+
+        let write_calls = [
+            (
+                "computer_use.request",
+                json!({ "purpose": "Click button", "apps": ["com.apple.calculator"] }),
+            ),
+            (
+                "computer_use.update",
+                json!({ "apps": ["com.apple.TextEdit"] }),
+            ),
+            (
+                "pull_request.link",
+                json!({ "url": "https://github.com/acme/repo/pull/77" }),
+            ),
+            ("queue.resume", json!({})),
+        ];
+        for (path, payload) in write_calls {
+            let res = handle_host(&host, &caller, path, payload).await.unwrap();
+            assert!(
+                matches!(
+                    res,
+                    SurfaceResult::Error { ref error }
+                        if error.code == ErrorCode::PermissionDenied
+                            && error.reason == "plan_mode_read_only"
+                ),
+                "{path} in Plan mode must hard-refuse with plan_mode_read_only, got {res:?}"
+            );
+        }
+
+        let cancel_auth = authorize_task_cancel(&host, &caller).await;
+        assert!(
+            matches!(
+                cancel_auth,
+                Err(SurfaceResult::Error { ref error })
+                    if error.code == ErrorCode::PermissionDenied
+                        && error.reason == "plan_mode_read_only"
+            ),
+            "task.cancel in Plan mode must hard-refuse with plan_mode_read_only, got {cancel_auth:?}"
+        );
+
+        // Read-only paths remain allowed in Plan mode.
+        let pr_list = handle_host(&host, &caller, "pull_request.list", json!({}))
+            .await
+            .unwrap();
+        assert!(
+            pr_list.is_ok(),
+            "read-only pull_request.list should succeed in Plan mode: {pr_list:?}"
+        );
+
+        // `planMode: true` flag option and `agent: "plan"` also hard-refuse CUA and writes.
+        let (_tid2, caller2) = start_thread_with_options(
+            &host,
+            &codex,
+            "plan-flag-mode",
+            &cwd,
+            RuntimeMode::FullAccess,
+            Some(vec![goat2_contracts::ProviderOptionSelection {
+                id: "planMode".to_owned(),
+                value: goat2_contracts::ProviderOptionSelectionValue::Flag(true),
+            }]),
+        )
+        .await;
+        let cua_plan = handle_host(
+            &host,
+            &caller2,
+            "computer_use.request",
+            json!({ "purpose": "Check", "apps": ["com.apple.calculator"] }),
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(
+                cua_plan,
+                SurfaceResult::Error { ref error }
+                    if error.code == ErrorCode::PermissionDenied
+                        && error.reason == "plan_mode_read_only"
+            ),
+            "planMode: true must hard-refuse with plan_mode_read_only, got {cua_plan:?}"
+        );
+
+        // Forward-compatible `RuntimeMode::Unknown("plan")` card is also detected as Plan mode.
+        let mut unknown_plan_card = host.store().card(&tid).unwrap();
+        unknown_plan_card.engine.model_selection.options = None;
+        unknown_plan_card.engine.runtime_mode = RuntimeMode::Unknown("plan".to_owned());
+        assert!(crate::core::is_plan_mode_card(&unknown_plan_card));
+
+        assert!(
+            host.store().fold(&tid).unwrap().open_requests.is_empty(),
+            "Plan mode refusals must open 0 approval cards"
+        );
+    }
+
+    #[tokio::test]
+    async fn full_access_computer_use_respects_explicit_deny_person_started_and_post_fence_checks()
+    {
+        let desk = Arc::new(HostDesk::default());
+        let (host, codex, dir) = make_host_with_desk(Some(desk)).await;
+        let cwd = dir.path().display().to_string();
+
+        // 1) Explicit AppAnswer::Deny in the current run is respected even in FullAccess.
+        let (tid, caller) = start_thread_with_mode(
+            &host,
+            &codex,
+            "fa-explicit-deny",
+            &cwd,
+            RuntimeMode::FullAccess,
+        )
+        .await;
+        let deny_req_id = cua_app_request_id(&tid, &caller.run_id, "com.apple.TextEdit");
+        host.append(
+            &tid,
+            vec![
+                LogEvent::RequestOpened(RequestOpened {
+                    code_cell_approval: None,
+                    computer_use_app: Some(ComputerUseApp {
+                        app: "com.apple.TextEdit".to_owned(),
+                    }),
+                    opened_at: None,
+                    request_id: deny_req_id.clone(),
+                    run_id: Some(caller.run_id.clone()),
+                    item_id: None,
+                    kind: RequestKind::Approval,
+                    summary: "Allow GOAT to use com.apple.TextEdit?".to_owned(),
+                    context: None,
+                    options: None,
+                    recommended: None,
+                    item: None,
+                    origin: Some(RequestOrigin::Engine),
+                    expires_at: None,
+                    secret: None,
+                    handoff: None,
+                }),
+                LogEvent::RequestResolved(RequestResolved {
+                    request_id: deny_req_id,
+                    outcome: RequestOutcome::Decline,
+                    option_id: None,
+                    text: None,
+                    answers: None,
+                }),
+            ],
+        )
+        .unwrap();
+
+        let denied_req = handle_host(
+            &host,
+            &caller,
+            "computer_use.request",
+            json!({ "purpose": "Edit text", "apps": ["com.apple.TextEdit"] }),
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(
+                denied_req,
+                SurfaceResult::Error { ref error }
+                    if error.code == ErrorCode::PermissionDenied && error.reason == "app_denied"
+            ),
+            "FullAccess computer_use.request must respect explicit AppAnswer::Deny, got {denied_req:?}"
+        );
+
+        let denied_upd = handle_host(
+            &host,
+            &caller,
+            "computer_use.update",
+            json!({ "apps": ["com.apple.TextEdit"] }),
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(
+                denied_upd,
+                SurfaceResult::Error { ref error }
+                    if error.code == ErrorCode::PermissionDenied && error.reason == "app_denied"
+            ),
+            "FullAccess computer_use.update must respect explicit AppAnswer::Deny, got {denied_upd:?}"
+        );
+
+        // 2) Non-person-started runs (e.g., Worker child thread) do NOT auto-admit in FullAccess.
+        let (_worker_tid, worker_caller) = start_thread_with_parent_and_mode(
+            &host,
+            &codex,
+            "fa-worker-no-auto",
+            &cwd,
+            Some(tid.clone()),
+            "do work",
+            RuntimeMode::FullAccess,
+        )
+        .await;
+        assert!(
+            !caller_person_started(&host, &worker_caller).await,
+            "worker child run must not be person_started"
+        );
+        let worker_req = handle_host(
+            &host,
+            &worker_caller,
+            "computer_use.request",
+            json!({ "purpose": "Worker CUA", "apps": ["com.apple.calculator"] }),
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(worker_req, SurfaceResult::NeedsHuman { .. }),
+            "non-person-started FullAccess run must require approval (NeedsHuman), got {worker_req:?}"
+        );
+
+        // 3) Post-fence TOCTOU check: holding the thread fence while emergency stop fires
+        //    after pre-fence checks must refuse once the fence is acquired.
+        let (toctou_tid, toctou_caller) = start_thread_with_mode(
+            &host,
+            &codex,
+            "fa-toctou-fence",
+            &cwd,
+            RuntimeMode::FullAccess,
+        )
+        .await;
+        let held_fence = host.fence_lock(&toctou_tid).lock_owned().await;
+        let host_clone = host.clone();
+        let caller_clone = toctou_caller.clone();
+        let in_flight = tokio::spawn(async move {
+            handle_host(
+                &host_clone,
+                &caller_clone,
+                "computer_use.request",
+                json!({ "purpose": "TOCTOU race", "apps": ["com.apple.calculator"] }),
+            )
+            .await
+            .unwrap()
+        });
+        // Give the spawned task time to pass pre-fence checks and block on host.fence().
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(
+            !in_flight.is_finished(),
+            "FullAccess computer_use.request must wait on the run fence"
+        );
+        // Flip emergency stop while the caller is waiting for the fence.
+        let _ = host.emergency_stop_computer_use("TOCTOU stop").await;
+        drop(held_fence);
+
+        let raced_res = in_flight.await.unwrap();
+        assert!(
+            matches!(
+                raced_res,
+                SurfaceResult::Error { ref error }
+                    if error.code == ErrorCode::Unavailable
+                        && error.reason == "computer_use_emergency_stopped"
+            ),
+            "post-fence check must catch emergency stop racing FullAccess, got {raced_res:?}"
+        );
     }
 }

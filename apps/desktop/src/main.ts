@@ -52,7 +52,8 @@ import { readHostRecord } from "./hostAttach.ts";
 import { installDesktopSystemWake } from "./app/DesktopSystemWake.ts";
 import { installDesktopTray } from "./tray/DesktopTray.ts";
 import { createTrayPicks, dispatchTrayAction } from "./tray/trayPicks.ts";
-import { parseTrayMenuPayload, type TrayAction } from "./tray/trayMenuPayload.ts";
+import { parseTrayMenuPayload, type TrayAction, type TrayComputerUse } from "./tray/trayMenuPayload.ts";
+import { resolveHostEmergencyStopTarget, stopComputerUseOnHost } from "./tray/stopComputerUse.ts";
 import { QUIT_BUTTONS, quitDialogText, quitPrompt } from "./quitPrompt.ts";
 import { applyEngineHelperEnv } from "./backend/engineHelperEnv.ts";
 import { applyForgeHelperEnv } from "./backend/forgeHelperEnv.ts";
@@ -544,7 +545,20 @@ const mainWindow = (): BrowserWindow | undefined => liveAppWindows()[0];
 
 type TrayRenderer = { isDestroyed(): boolean; send(channel: string, action: TrayAction): void };
 const trayMenus = new Map<TrayRenderer, NonNullable<ReturnType<typeof parseTrayMenuPayload>>>();
-const trayPicks = createTrayPicks<TrayAction, TrayRenderer>(IPC_CHANNELS.TRAY_ACTION, fallback => desktopTray?.update((fallback && trayMenus.get(fallback)) || { needsYou: 0, running: 0, recentThreads: [] }));
+let lastActiveTrayComputerUse: TrayComputerUse | null = null;
+const trayPicks = createTrayPicks<TrayAction, TrayRenderer>(IPC_CHANNELS.TRAY_ACTION, (fallback) => {
+  const fallbackMenu = fallback ? trayMenus.get(fallback) : undefined;
+  if (fallbackMenu) {
+    desktopTray?.update(fallbackMenu);
+    return;
+  }
+  desktopTray?.update({
+    needsYou: 0,
+    running: 0,
+    recentThreads: [],
+    ...(lastActiveTrayComputerUse ? { computerUse: lastActiveTrayComputerUse } : {}),
+  });
+});
 const trayRenderers = new WeakMap<Electron.WebContents, { isDestroyed(): boolean; send(channel: string, action: TrayAction): void }>();
 let desktopTray: ReturnType<typeof installDesktopTray> | undefined;
 ipcMain.on(IPC_CHANNELS.TRAY_MENU, (event, value: unknown) => {
@@ -563,16 +577,38 @@ ipcMain.on(IPC_CHANNELS.TRAY_MENU, (event, value: unknown) => {
     event.sender.on('did-start-loading', gone);
     event.sender.once('destroyed', gone);
   }
+  lastActiveTrayComputerUse =
+    menu.computerUse && menu.computerUse.threadCount > 0 ? menu.computerUse : null;
   trayMenus.set(renderer, menu);
   trayPicks.listening(renderer);
   desktopTray?.update(menu);
 });
+
+async function stopAllComputerUseFromMain(): Promise<{ readonly ok: boolean }> {
+  const target = resolveHostEmergencyStopTarget(supervisor.state, () => readHostRecord(DATA_DIR));
+  const outcome = await stopComputerUseOnHost({ target, log });
+  if (outcome.ok) {
+    lastActiveTrayComputerUse = null;
+    if (liveAppWindows().length === 0) {
+      desktopTray?.update({ needsYou: 0, running: 0, recentThreads: [], computerUse: null });
+    }
+  }
+  return outcome;
+}
 
 function activateTrayWindow(): void {
   const win = mainWindow() ?? createWindow();
   if (!win.isDestroyed()) reveal(win);
 }
 function pickTrayAction(action: TrayAction): void {
+  if (action.kind === "stop-all-computer-use") {
+    void stopAllComputerUseFromMain().then((outcome) => {
+      if (!outcome.ok) {
+        dispatchTrayAction(action, trayPicks, activateTrayWindow);
+      }
+    });
+    return;
+  }
   dispatchTrayAction(action, trayPicks, activateTrayWindow);
 }
 

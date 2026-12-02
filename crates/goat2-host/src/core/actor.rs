@@ -7272,10 +7272,11 @@ const WORKER_NATIVE_SUBAGENTS: u32 = 3;
 
 /// The most engine-native subagents a thread's engine may run (GOAT v1 goatclaw `maxLanes` as
 /// `nativeSubagentLimit`, apps/server/src/orchestration-v2/goatSessionConfig.ts:10-26 @
-/// 916b5ccc1b2), as v1 with goatclaw on (lane E): a person's thread gets its child budget (4,
-/// between v1's worker 3 and manager 6); a worker gets v1's worker profile
-/// ([WORKER_NATIVE_SUBAGENTS]); a bot thread none, as v1's bot session (`sessionNativeSubagentLimit`
-/// 0), and delegates through workers; a kind this build does not know none (fail closed).
+/// 916b5ccc1b2), as v1 with goatclaw on (lane E): a person's thread gets its child budget
+/// (`max_children`, default `DEFAULT_MAX_CHILDREN_PER_PARENT` = 32); a worker gets v1's worker
+/// profile ([WORKER_NATIVE_SUBAGENTS]); a bot thread none, as v1's bot session
+/// (`sessionNativeSubagentLimit` 0), and delegates through workers; a kind this build does not
+/// know none (fail closed).
 fn native_subagent_limit(kind: &goat2_contracts::ThreadKind, max_children: usize) -> u32 {
     match kind {
         goat2_contracts::ThreadKind::User => u32::try_from(max_children).unwrap_or(u32::MAX),

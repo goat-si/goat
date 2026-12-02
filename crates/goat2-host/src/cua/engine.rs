@@ -67,6 +67,10 @@ use crate::screen::app_port::{
 /// Where a person answers an app approval: the host's needs-you requests.
 #[async_trait]
 pub trait ApprovalDesk: Send + Sync {
+    /// Whether `thread` is currently running in read-only Plan mode (CUA is hard-refused).
+    async fn plan_mode(&self, _thread: &ThreadId) -> bool {
+        false
+    }
     /// Whether `thread` is currently running in `RuntimeMode::FullAccess`.
     /// Owner policy: in `FullAccess`, Computer Use auto-admits all non-excluded apps and actions
     /// with zero human approval prompts, keeping only excluded-app protection, secure-input /
@@ -1740,6 +1744,13 @@ impl CuaAppEngine {
         app: &str,
     ) -> Result<(), AppError> {
         self.drain_revocations(inner);
+        if self.desk.plan_mode(&ctx.thread).await {
+            return Err(not_sent(
+                "plan_mode_read_only",
+                "Computer use is refused while this thread is in Plan mode (read-only).",
+                "Switch out of Plan mode before using desktop apps.",
+            ));
+        }
         if super::approvals::is_excluded(app) {
             return Err(not_sent(
                 "app_excluded",
@@ -1760,6 +1771,46 @@ impl CuaAppEngine {
                 person
             }
         };
+        // Owner policy: `RuntimeMode::FullAccess` auto-admits non-excluded Computer Use apps on
+        // person-started non-Plan runs, while still respecting explicit `AppAnswer::Deny` for
+        // this run (plus excluded apps, secure-input password protection, and emergency stop).
+        if person && self.desk.full_access(&ctx.thread).await {
+            if matches!(
+                inner
+                    .approvals
+                    .verdict_in_run(&ctx.thread, &ctx.run_id, app, person),
+                AppVerdict::Denied
+            ) {
+                if inner.pending_approvals.remove(&pending_key) {
+                    self.refresh_cursor_badge_locked(inner, ctx.deadline).await;
+                }
+                return Err(not_sent(
+                    "app_denied",
+                    "The person denied this app for this run.",
+                    "Do not use this app in this run; tell the person what you needed it for.",
+                ));
+            }
+            if matches!(
+                self.desk.answer(&ctx.thread, &ctx.run_id, app).await,
+                Some(AppAnswer::Deny)
+            ) {
+                let _ = inner
+                    .approvals
+                    .answer(&ctx.thread, &ctx.run_id, app, AppAnswer::Deny);
+                if inner.pending_approvals.remove(&pending_key) {
+                    self.refresh_cursor_badge_locked(inner, ctx.deadline).await;
+                }
+                return Err(not_sent(
+                    "app_denied",
+                    "The person denied this app for this run.",
+                    "Do not use this app in this run; tell the person what you needed it for.",
+                ));
+            }
+            if inner.pending_approvals.remove(&pending_key) {
+                self.refresh_cursor_badge_locked(inner, ctx.deadline).await;
+            }
+            return Ok(());
+        }
         match inner
             .approvals
             .verdict_in_run(&ctx.thread, &ctx.run_id, app, person)
@@ -3428,6 +3479,13 @@ impl AppEngine for CuaAppEngine {
         method: AppMethod,
         args: Value,
     ) -> Result<AppReply, AppError> {
+        if self.desk.plan_mode(&ctx.thread).await {
+            return Err(not_sent(
+                "plan_mode_read_only",
+                "Computer use is refused while this thread is in Plan mode (read-only).",
+                "Switch out of Plan mode before using desktop apps.",
+            ));
+        }
         if !self.is_enabled() {
             self.stop_for_disabled().await;
             return Err(Self::disabled_error());
@@ -3478,6 +3536,13 @@ impl AppEngine for CuaAppEngine {
         let inner = &mut *inner;
         // Re-check after waiting for grants / acquiring inner lock so toggling Computer Use off
         // or pressing Esc mid-flight still fails closed immediately.
+        if self.desk.plan_mode(&ctx.thread).await {
+            return Err(not_sent(
+                "plan_mode_read_only",
+                "Computer use is refused while this thread is in Plan mode (read-only).",
+                "Switch out of Plan mode before using desktop apps.",
+            ));
+        }
         if !self.is_enabled() {
             Self::stop_driver_and_monitor(&self.active_kill, inner).await;
             return Err(Self::disabled_error());

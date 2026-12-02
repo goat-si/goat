@@ -22,9 +22,11 @@ export function createTrayPicks<A, R extends TrayActionRenderer<A>>(channel: str
       pending = action;
       deliver();
     },
-    /** Delivers now to the listening renderer, or drops: a stop must not replay later. */
-    send: (action: A) => {
-      if (renderer !== null && !renderer.isDestroyed()) renderer.send(channel, action);
+    /** Delivers now to the listening renderer; returns false when no live renderer is listening. */
+    send: (action: A): boolean => {
+      if (renderer === null || renderer.isDestroyed()) return false;
+      renderer.send(channel, action);
+      return true;
     },
     listening: (next: R) => {
       publishers.delete(next);
@@ -46,7 +48,7 @@ export function createTrayPicks<A, R extends TrayActionRenderer<A>>(channel: str
 
 export interface TrayActionDispatcher<A> {
   readonly pick: (action: A) => void;
-  readonly send: (action: A) => void;
+  readonly send: (action: A) => boolean;
 }
 
 /**
@@ -61,17 +63,25 @@ export function trayActionActivatesWindow<A extends { readonly kind: string }>(a
 /**
  * Routes a tray action through `picks`: navigational actions reveal/create the window and queue
  * via `pick`, while passive actions like `stop-all-computer-use` deliver immediately via `send`
- * without activating or stealing focus from other apps.
+ * without activating or stealing focus from other apps. When no live renderer is listening
+ * (e.g. main window closed/destroyed), `onUndeliveredPassive` runs directly in the main process
+ * so emergency stops are never silently dropped.
  */
 export function dispatchTrayAction<A extends { readonly kind: string }>(
   action: A,
   picks: TrayActionDispatcher<A>,
   activateWindow: () => void,
-): void {
+  onUndeliveredPassive?: (action: A) => void,
+): boolean {
   if (trayActionActivatesWindow(action)) {
     activateWindow();
     picks.pick(action);
-    return;
+    return true;
   }
-  picks.send(action);
+  const delivered = picks.send(action);
+  if (!delivered && onUndeliveredPassive) {
+    onUndeliveredPassive(action);
+    return true;
+  }
+  return delivered;
 }

@@ -49,7 +49,7 @@ export function trayMenuTemplate(menu: TrayMenuPayload, actions: TrayMenuActions
   const threads = menu.recentThreads;
   return [
     ...(activeComputerUseCount > 0 ? [
-      { label: `■ Stop all computer use (${activeComputerUseCount})`, click: actions.stopAllComputerUse },
+      { label: `Stop all computer use (${activeComputerUseCount})`, click: actions.stopAllComputerUse },
       { type: 'separator' as const },
     ] : []),
     { label: `Needs you ${menu.needsYou}`, click: actions.inbox },

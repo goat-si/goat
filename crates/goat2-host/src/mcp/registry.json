@@ -302,7 +302,7 @@
     "path": "thread.fork",
     "name": "goat_thread_fork",
     "summary": "Fork a thread from a stable run using the existing fork command.",
-    "description": "Create a local fork from a stable run as your child. The source must be this thread or its direct child. Worker callers cannot fork. The child counts against the caller’s four-child budget and its runtime mode cannot exceed either source or caller.",
+    "description": "Create a local fork from a stable run as your child. The source must be this thread or its direct child. Worker callers cannot fork. The child counts against the caller’s concurrent child budget and its runtime mode cannot exceed either source or caller.",
     "effect": "destructive",
     "capability": "threads.launch",
     "requires": "either",

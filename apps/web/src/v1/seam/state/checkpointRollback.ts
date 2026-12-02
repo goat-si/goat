@@ -56,9 +56,11 @@ function readClientThreadRunMarker(client: HostClient, threadId: string): string
   return currentThreadUndoMarker(card);
 }
 
-interface ThreadCheckpointsCache {
+export interface ThreadCheckpointsCache {
   readonly turns: ReadonlyArray<TurnCheckpoint>;
   readonly isGitRepo: boolean;
+  readonly loaded?: boolean;
+  readonly error?: string | null;
 }
 
 interface CheckpointRollbackStoreState {
@@ -147,8 +149,16 @@ export interface ResolveCheckpointItemRollbackTargetInput {
       readonly files?: ReadonlyArray<{ readonly additions: number; readonly deletions: number }>;
     };
   }>;
-  readonly hostCheckpoints: ReadonlyArray<{ readonly runId: string | null; readonly turn: number }>;
-  readonly turnDiffSummaries: ReadonlyArray<{ readonly runId: string | null; readonly checkpointTurnCount?: number | null }>;
+  readonly hostCheckpoints: ReadonlyArray<{
+    readonly runId: string | null;
+    readonly turn: number;
+    readonly status?: string | undefined;
+  }>;
+  readonly turnDiffSummaries: ReadonlyArray<{
+    readonly runId: string | null;
+    readonly checkpointTurnCount?: number | null | undefined;
+    readonly status?: string | undefined;
+  }>;
 }
 
 export interface ResolvedCheckpointItemRollbackTarget {
@@ -182,10 +192,21 @@ export function resolveCheckpointItemRollbackTarget(
         };
       }
       if (matchedRunId === null) {
-        matchedTurn = 0;
+        const startTurn = input.hostCheckpoints.find(
+          (t) => t.turn === 0 && (t.status === undefined || t.status === "ready"),
+        );
+        matchedTurn = startTurn ? 0 : null;
       } else {
-        const hostTurn = input.hostCheckpoints.find((t) => t.runId === matchedRunId);
-        const summary = input.turnDiffSummaries.find((s) => s.runId === matchedRunId);
+        const hostTurn = input.hostCheckpoints.find(
+          (t) => t.runId === matchedRunId && t.turn > 0 && (t.status === undefined || t.status === "ready"),
+        );
+        const summary = input.turnDiffSummaries.find(
+          (s) =>
+            s.runId === matchedRunId &&
+            typeof s.checkpointTurnCount === "number" &&
+            s.checkpointTurnCount > 0 &&
+            (s.status === undefined || s.status === "ready"),
+        );
         matchedTurn = hostTurn?.turn ?? summary?.checkpointTurnCount ?? null;
       }
       break;
@@ -359,15 +380,27 @@ export function useThreadCheckpoints(input: {
   readonly enabled: boolean;
   readonly completedRunCount: number;
   readonly rollbackEpoch: number;
+  readonly isGitRepoHint?: boolean | undefined;
 }): {
   readonly turns: ReadonlyArray<TurnCheckpoint>;
   readonly isGitRepo: boolean;
+  readonly loaded: boolean;
+  readonly error: string | null;
 } {
-  const { client, threadId, cwd, enabled, completedRunCount, rollbackEpoch } = input;
+  const { client, threadId, cwd, enabled, completedRunCount, rollbackEpoch, isGitRepoHint } = input;
   const cached = useCheckpointRollbackStore((state) => state.checkpointsByThread[threadId]);
 
   // ratchet-allow react-effect-hooks -- fetches host checkpoint turn list over WebSocket when thread or run count changes
   useEffect(() => {
+    if (isGitRepoHint === false) {
+      useCheckpointRollbackStore.getState().setThreadCheckpoints(threadId, {
+        turns: EMPTY_TURNS,
+        isGitRepo: false,
+        loaded: true,
+        error: null,
+      });
+      return;
+    }
     if (!enabled || !client || !cwd || completedRunCount === 0) return;
     if (client.getSnapshot().connection !== "open") return;
     let cancelled = false;
@@ -380,22 +413,54 @@ export function useThreadCheckpoints(input: {
       .then(
         (list) => {
           if (cancelled) return;
+          if (list.state === "unavailable") {
+            useCheckpointRollbackStore.getState().setThreadCheckpoints(threadId, {
+              turns: EMPTY_TURNS,
+              isGitRepo: false,
+              loaded: true,
+              error: list.message?.trim() || "Could not load checkpoint history.",
+            });
+            return;
+          }
           useCheckpointRollbackStore.getState().setThreadCheckpoints(threadId, {
-            turns: list.turns ?? EMPTY_TURNS,
+            turns: list.state === "not_repository" ? EMPTY_TURNS : (list.turns ?? EMPTY_TURNS),
             isGitRepo: list.state !== "not_repository",
+            loaded: true,
+            error: null,
           });
         },
-        () => {
-          // Ignore transient read errors; fallback turns remain usable.
+        (err: unknown) => {
+          if (cancelled) return;
+          const message =
+            err instanceof Error && err.message.trim().length > 0
+              ? err.message.trim()
+              : "Could not load checkpoint history.";
+          useCheckpointRollbackStore.getState().setThreadCheckpoints(threadId, {
+            turns: EMPTY_TURNS,
+            isGitRepo: false,
+            loaded: true,
+            error: message,
+          });
         },
       );
     return () => {
       cancelled = true;
     };
-  }, [client, threadId, cwd, enabled, completedRunCount, rollbackEpoch]);
+  }, [client, threadId, cwd, enabled, completedRunCount, rollbackEpoch, isGitRepoHint]);
+
+  if (isGitRepoHint === false) {
+    return {
+      turns: EMPTY_TURNS,
+      isGitRepo: false,
+      loaded: true,
+      error: null,
+    };
+  }
 
   return {
     turns: cached?.turns ?? EMPTY_TURNS,
     isGitRepo: cached?.isGitRepo ?? false,
+    loaded: cached?.loaded ?? cached !== undefined,
+    error: cached?.error ?? null,
   };
 }

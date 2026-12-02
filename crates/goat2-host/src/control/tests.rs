@@ -2756,3 +2756,85 @@ async fn keyed_remote_launch_replays_after_cordon_and_outbound_launch_blocks_cor
     assert_eq!(code, ErrorCode::FailedPrecondition);
     assert_eq!(reason, "placement_cordoned");
 }
+
+#[tokio::test]
+async fn plan_mode_hard_refuses_control_plane_writes_even_in_full_access() {
+    let probe = sample_probe(None, vec![sample_model("gpt-6.1-terra", Some(false))]);
+    let (host, codex, dir) = make_host(probe).await;
+    let cwd = dir.path().display().to_string();
+    let tid = host
+        .command(ClientFrame::StartThread {
+            attachments: None,
+            machine: None,
+            req_id: "r-plan".into(),
+            client_request_id: "ctrl-plan-start".into(),
+            kind: ThreadKind::User,
+            title: Some("ctrl-plan".into()),
+            bot_id: None,
+            parent: None,
+            side_chat_of: None,
+            model_selection: Some(ModelSelection {
+                instance_id: "codex".into(),
+                model: "gpt-6.1-terra".into(),
+                options: Some(vec![goat2_contracts::ProviderOptionSelection {
+                    id: "interactionMode".to_owned(),
+                    value: goat2_contracts::ProviderOptionSelectionValue::Text("plan".to_owned()),
+                }]),
+            }),
+            runtime_mode: Some(RuntimeMode::FullAccess),
+            cwd: Some(cwd),
+            text: Some("plan".into()),
+            mode: None,
+            workspace_strategy: None,
+            project_id: None,
+        })
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+
+    let start = Instant::now();
+    let token = loop {
+        if let Some(tok) = codex.calls().into_iter().rev().find_map(|c| match c {
+            FakeCall::Start {
+                thread_id,
+                mcp_token,
+                ..
+            } if thread_id == tid => Some(mcp_token),
+            _ => None,
+        }) {
+            break tok;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    let grant = host.grant(&token).expect("token valid");
+    let caller = loop {
+        if let Ok(c) = host.caller(&grant).await {
+            break c;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+
+    let mut patch = Map::new();
+    patch.insert("computerUseEnabled".to_owned(), json!(false));
+    let res = host
+        .environment_settings_update(
+            &caller,
+            EnvironmentSettingsUpdateArgs {
+                patch,
+                client_request_id: "plan-settings-1".to_owned(),
+            },
+        )
+        .await;
+    assert!(
+        matches!(
+            res,
+            SurfaceResult::Error { ref error }
+                if error.code == ErrorCode::PermissionDenied
+                    && error.reason == "plan_mode_read_only"
+        ),
+        "control-plane write in Plan mode must hard-refuse with plan_mode_read_only, got {res:?}"
+    );
+}

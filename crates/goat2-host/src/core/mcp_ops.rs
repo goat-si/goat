@@ -1,6 +1,7 @@
 //! The 11 Part 1 MCP paths' effects ([McpHost] for [Host]). Authority comes from the caller
 //! (token -> thread -> active run): a thread may only send to, read, wait on and stop its own
-//! children; a worker may not start children (depth 1); a parent runs at most 4 children.
+//! children; a worker may not start children (depth 1); a parent runs up to its configured
+//! concurrent child budget (default `DEFAULT_MAX_CHILDREN_PER_PARENT` = 32).
 
 use std::time::Duration;
 
