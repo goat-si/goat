@@ -6616,7 +6616,7 @@ impl Host {
                 )
             }
         };
-        let _ = self.inner.computer_use_state.send(state);
+        let _ = self.inner.computer_use_state.send_replace(state);
         halted
     }
 
@@ -6632,7 +6632,7 @@ impl Host {
                 goat2_contracts::ComputerUseControlState::default(),
             ),
         };
-        let _ = self.inner.computer_use_state.send(state);
+        let _ = self.inner.computer_use_state.send_replace(state);
         resumed
     }
 

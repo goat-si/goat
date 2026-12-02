@@ -203,21 +203,60 @@ mod tests {
         }
 
         let required = [
+            "appearance.theme_read",
+            "bot.list",
             "bot.notes_read",
+            "bot.read",
+            "channel.list",
+            "channel.status",
+            "environment.settings_schema",
+            "goat_appearance_theme_read",
+            "goat_bot_list",
             "goat_bot_notes_read",
+            "goat_bot_read",
+            "goat_channel_list",
+            "goat_channel_status",
+            "goat_environment_settings_schema",
             "goat_machine_status",
+            "goat_mcp_server_list",
+            "goat_mcp_server_status",
             "goat_memory_source",
             "goat_memory_status",
+            "goat_remote_update_status",
+            "goat_secret_list",
+            "goat_skill_list",
+            "goat_task_read",
             "machine.status",
+            "mcp_server.list",
+            "mcp_server.status",
             "memory.source",
             "memory.status",
             "memory_source",
             "memory_status",
+            "remote_update.status",
+            "secret.list",
+            "skill.list",
+            "task.read",
         ];
         for target in required {
             assert!(
                 targets.iter().any(|entry| entry == target),
                 "missing required read-only target allowance: {target}"
+            );
+        }
+
+        let forbidden = [
+            "bot.create",
+            "goat_bot_create",
+            "bot.update",
+            "goat_bot_update",
+            "skill.set_enabled",
+            "goat_skill_set_enabled",
+        ];
+        for target in forbidden {
+            assert!(
+                !targets.iter().any(|entry| entry == target),
+                "write target must never be in GOAT_CALL_READ_TARGETS: {target}"
             );
         }
     }

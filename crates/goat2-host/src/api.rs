@@ -1922,6 +1922,34 @@ pub trait McpHost: Send + Sync + 'static {
         let _ = (caller, path, args);
         Ok(())
     }
+    /// Pre-authorization host-state validation for extended control-plane writes (`bot.create`,
+    /// `bot.update`, `skill.set_enabled`): verifies bot existence, Main Bot face invariants,
+    /// enabled provider/model selection, and skill validity BEFORE opening a person approval card
+    /// or reserving `clientRequestId`.
+    #[allow(clippy::result_large_err)]
+    async fn precheck_control_extended_write(
+        &self,
+        caller: &Caller,
+        path: &str,
+        args: &serde_json::Value,
+    ) -> Result<(), SurfaceResult> {
+        let _ = (caller, path, args);
+        Ok(())
+    }
+    /// Pre-key authorization for extra-dispatch writes (`pull_request.link`,
+    /// `queue.{edit,cancel,reorder,resume}`, `review_findings.record`, `task.cancel`): validates
+    /// arguments and target ownership, then enforces `ApprovalRequired` capability approval
+    /// without burning `clientRequestId`.
+    #[allow(clippy::result_large_err)]
+    async fn authorize_extra_write(
+        &self,
+        caller: &Caller,
+        path: &str,
+        args: &serde_json::Value,
+    ) -> Result<(), SurfaceResult> {
+        let _ = (caller, path, args);
+        Ok(())
+    }
     /// Pre-key authorization for destructive scheduled task writes (`schedule.create`,
     /// `schedule.update`, `schedule.delete`, `schedule.run`): enforces run fence, hard-blocks
     /// recursive `schedule.create` from scheduled task runs, enforces privilege ceilings, and

@@ -3,7 +3,7 @@
 //! additional core paths (`decision.request`, `task.read`, `task.cancel`,
 //! `thread.search`, `thread.unwatch`).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -11,19 +11,20 @@ use std::sync::{Mutex, OnceLock};
 use goat2_contracts::limits::{NEEDS_YOU_SUMMARY_MAX_CHARS, REQUEST_CONTEXT_MAX_CHARS};
 use goat2_contracts::text::clamp_chars;
 use goat2_contracts::{
-    ComputerUseApp, InputId, ItemCompleted, ItemId, LogEvent, PullRequestState, PullRequestSummary,
-    RequestId, RequestKind, RequestOpened, RequestOrigin, RequestOutcome, RequestResolved,
-    ReviewDecision, ReviewEntryInput, ReviewFinding, ReviewFindingsRecordMcpInput,
-    ReviewFindingsRecordMcpResult, ReviewId, ReviewOutcome, ReviewRecordedDecision,
-    ReviewRecordedEntry, ReviewRecordedOutcome, ReviewSeverity, RunId, ThreadCard, ThreadId,
-    TurnItem, TurnItemBody, TurnItemStatus,
+    ApprovalDecision, ApprovalOption, ComputerUseApp, InputId, InputSource, ItemCompleted, ItemId,
+    LogEvent, ProviderRequestKind, PullRequestState, PullRequestSummary, RequestId, RequestKind,
+    RequestOpened, RequestOrigin, RequestOutcome, RequestResolved, ReviewDecision,
+    ReviewEntryInput, ReviewFinding, ReviewFindingsRecordMcpInput, ReviewFindingsRecordMcpResult,
+    ReviewId, ReviewOutcome, ReviewRecordedDecision, ReviewRecordedEntry, ReviewRecordedOutcome,
+    ReviewSeverity, RunId, RuntimeMode, ThreadCard, ThreadId, TurnItem, TurnItemBody,
+    TurnItemStatus,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::api::{
-    self, Caller, Command, ErrorCode, Handoff, MachineStatusArgs, McpHost, SurfaceError,
+    self, Caller, Command, ErrorCode, Handoff, MachineStatusArgs, McpHost, NextCall, SurfaceError,
     SurfaceResult, ThreadLaunchArgs, WsHost,
 };
 use crate::core::Host;
@@ -38,6 +39,7 @@ use crate::forge::host::ForgeHostError;
 
 const PR_LINKS_FILE: &str = "pr-links.json";
 const REVIEW_FINDINGS_DIR: &str = "review-findings";
+const MAX_APPLIED_REVIEW_REQUESTS: usize = 256;
 const MAX_CUA_TIMEOUT_MS: u64 = 24 * 60 * 60 * 1_000;
 const MAX_CUA_MINUTES: u64 = 24 * 60;
 const PR_LIST_PAGE_SIZE: usize = 50;
@@ -506,6 +508,646 @@ pub(crate) async fn handle_host(
     }
 }
 
+// ------------------------------------------------------------------ Extra-Write Approval Gate
+
+/// Paths handled by `extra_dispatch` (or `task.cancel`) whose write capabilities must be gated
+/// behind explicit person approval when the calling thread is in `RuntimeMode::ApprovalRequired`
+/// (or `RuntimeMode::Unknown(_)`).
+pub(crate) fn is_approval_gated_write_path(path: &str) -> bool {
+    matches!(
+        path,
+        "pull_request.link"
+            | "queue.edit"
+            | "queue.cancel"
+            | "queue.reorder"
+            | "queue.resume"
+            | "review_findings.record"
+            | "task.cancel"
+    )
+}
+
+#[derive(Debug, Clone)]
+struct ExtraWritePolicy {
+    scope: String,
+    allow_session: bool,
+    summary: String,
+    detail: String,
+    handoff_title: String,
+}
+
+impl ExtraWritePolicy {
+    fn for_path(path: &str) -> Option<Self> {
+        match path {
+            "pull_request.link" => Some(Self {
+                scope: "pr.open".to_owned(),
+                allow_session: true,
+                summary: "Allow this agent to link a pull request?".to_owned(),
+                detail: "The agent wants to run pull_request.link to link a pull request to a thread."
+                    .to_owned(),
+                handoff_title: "This needs a person's pr.open approval for pull_request.link. GOAT asked them on the needs-you card; call again once they answer."
+                    .to_owned(),
+            }),
+            "queue.edit" | "queue.cancel" | "queue.reorder" | "queue.resume" => Some(Self {
+                scope: "threads.launch".to_owned(),
+                allow_session: true,
+                summary: "Allow this agent to modify queued runs?".to_owned(),
+                detail: format!(
+                    "The agent wants to run {path} to modify queued inputs on a thread."
+                ),
+                handoff_title: format!(
+                    "This needs a person's threads.launch approval for {path}. GOAT asked them on the needs-you card; call again once they answer."
+                ),
+            }),
+            "task.cancel" => Some(Self {
+                scope: "threads.launch".to_owned(),
+                allow_session: true,
+                summary: "Allow this agent to cancel a delegated task?".to_owned(),
+                detail: "The agent wants to run task.cancel to cancel a child or launched task."
+                    .to_owned(),
+                handoff_title: "This needs a person's threads.launch approval for task.cancel. GOAT asked them on the needs-you card; call again once they answer."
+                    .to_owned(),
+            }),
+            "review_findings.record" => Some(Self {
+                scope: "review_findings.record".to_owned(),
+                allow_session: true,
+                summary: "Allow this agent to record review findings?".to_owned(),
+                detail: "The agent wants to run review_findings.record to record review findings on a review task."
+                    .to_owned(),
+                handoff_title: "This needs a person's review_findings.record approval for review_findings.record. GOAT asked them on the needs-you card; call again once they answer."
+                    .to_owned(),
+            }),
+            _ => None,
+        }
+    }
+}
+
+fn extra_write_attempt_of(base: &RequestId, id: &RequestId) -> Option<u32> {
+    let rest = id.as_str().strip_prefix(base.as_str())?;
+    if rest.is_empty() {
+        Some(0)
+    } else {
+        let digits = rest.strip_prefix('_')?;
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        digits.parse::<u32>().ok().filter(|&n| n > 0)
+    }
+}
+
+fn extra_write_attempt_id(base: &RequestId, attempt: u32) -> RequestId {
+    if attempt == 0 {
+        base.clone()
+    } else {
+        RequestId::new(format!("{base}_{attempt}"))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ExtraWriteStanding {
+    Allowed,
+    Declined,
+    Pending(RequestId),
+    Ask(RequestId),
+}
+
+fn extra_write_person_runs<'a>(events: impl IntoIterator<Item = &'a LogEvent>) -> HashSet<RunId> {
+    let mut inputs = HashSet::new();
+    let mut runs = HashSet::new();
+    for event in events {
+        match event {
+            LogEvent::InputAccepted(input) if input.from == InputSource::User => {
+                inputs.insert(input.input_id.clone());
+            }
+            LogEvent::RunStarted(started)
+                if !started.input_ids.is_empty()
+                    && started.input_ids.iter().all(|i| inputs.contains(i)) =>
+            {
+                runs.insert(started.run_id.clone());
+            }
+            _ => {}
+        }
+    }
+    runs
+}
+
+fn extra_write_standing_in(
+    events: &[&LogEvent],
+    thread: &ThreadId,
+    run: &RunId,
+    policy: &ExtraWritePolicy,
+) -> ExtraWriteStanding {
+    let person = extra_write_person_runs(events.iter().copied());
+    let mut requests: HashMap<RequestId, RunId> = HashMap::new();
+    let mut resolved_ids: HashSet<RequestId> = HashSet::new();
+    let mut always = false;
+    let mut latest: Option<(u32, ExtraWriteStanding)> = None;
+    let base = crate::control::gate::request_id_for_scope(thread, run, &policy.scope);
+
+    for event in events {
+        match event {
+            LogEvent::RequestOpened(opened)
+                if opened.origin == Some(RequestOrigin::Engine)
+                    && opened.kind == RequestKind::Approval
+                    && crate::grants::is_grant_request(&opened.request_id) =>
+            {
+                if resolved_ids.contains(&opened.request_id) {
+                    continue;
+                }
+                let Some(opened_run) = &opened.run_id else {
+                    continue;
+                };
+                if extra_write_attempt_of(
+                    &crate::control::gate::request_id_for_scope(thread, opened_run, &policy.scope),
+                    &opened.request_id,
+                )
+                .is_some()
+                {
+                    requests
+                        .entry(opened.request_id.clone())
+                        .or_insert_with(|| opened_run.clone());
+                }
+                if let Some(n) = extra_write_attempt_of(&base, &opened.request_id)
+                    && latest.as_ref().is_none_or(|(m, _)| n > *m)
+                {
+                    latest = Some((n, ExtraWriteStanding::Pending(opened.request_id.clone())));
+                }
+            }
+            LogEvent::RequestResolved(resolved) => {
+                let Some(opened_run) = requests.remove(&resolved.request_id) else {
+                    continue;
+                };
+                resolved_ids.insert(resolved.request_id.clone());
+                if policy.allow_session
+                    && resolved.outcome == RequestOutcome::AcceptForSession
+                    && person.contains(&opened_run)
+                {
+                    always = true;
+                }
+                if let Some(n) = extra_write_attempt_of(&base, &resolved.request_id)
+                    && latest.as_ref().is_some_and(|(m, _)| *m == n)
+                {
+                    let state = match resolved.outcome {
+                        RequestOutcome::Accept => ExtraWriteStanding::Allowed,
+                        RequestOutcome::AcceptForSession if policy.allow_session => {
+                            ExtraWriteStanding::Allowed
+                        }
+                        RequestOutcome::Decline => ExtraWriteStanding::Declined,
+                        _ => ExtraWriteStanding::Ask(extra_write_attempt_id(
+                            &base,
+                            n.saturating_add(1),
+                        )),
+                    };
+                    latest = Some((n, state));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if policy.allow_session && always && person.contains(run) {
+        return ExtraWriteStanding::Allowed;
+    }
+    match latest {
+        Some((_, state)) => state,
+        None => ExtraWriteStanding::Ask(base),
+    }
+}
+
+fn extra_write_caller_live(host: &Host, caller: &Caller) -> bool {
+    !host.is_shutting_down()
+        && host.runtime_of(&caller.thread_id).is_some_and(|rt| {
+            rt.active_run.as_ref() == Some(&caller.run_id)
+                && rt.process_generation == caller.process_generation
+                && !rt.stopping
+                && rt.fenced.is_none()
+        })
+}
+
+#[allow(clippy::result_large_err)]
+fn extra_write_check_preconditions(
+    host: &Host,
+    caller: &Caller,
+) -> Result<RuntimeMode, SurfaceResult> {
+    if !extra_write_caller_live(host, caller) {
+        return Err(SurfaceResult::err(
+            ErrorCode::FailedPrecondition,
+            "no_active_run",
+            "the calling run has ended, so nothing was written",
+            false,
+        ));
+    }
+    let Some(card) = host.store().card(&caller.thread_id) else {
+        return Err(SurfaceResult::err(
+            ErrorCode::NotFound,
+            "thread_not_found",
+            "calling thread not found",
+            false,
+        ));
+    };
+    if card.archived_at.is_some() {
+        return Err(SurfaceResult::err(
+            ErrorCode::FailedPrecondition,
+            "thread_archived",
+            "the calling thread is archived",
+            false,
+        ));
+    }
+    Ok(card.engine.runtime_mode)
+}
+
+fn extra_write_standing_or_open(
+    host: &Host,
+    thread: &ThreadId,
+    run: &RunId,
+    policy: &ExtraWritePolicy,
+    active_code_cell: Option<&crate::api::ActiveCodeCellCall>,
+) -> Result<ExtraWriteStanding, ()> {
+    let lines = host.store().read_after(thread, 0).map_err(|_| ())?;
+    let events: Vec<&LogEvent> = lines.iter().map(|l| &l.event).collect();
+    let standing = extra_write_standing_in(&events, thread, run, policy);
+    let ExtraWriteStanding::Ask(id) = standing else {
+        return Ok(standing);
+    };
+    let code_cell_approval =
+        active_code_cell.map(|ctx| Box::new(host.code_cell_approval_for_request(thread, &id, ctx)));
+    let offer_session = code_cell_approval.is_none()
+        && policy.allow_session
+        && extra_write_person_runs(events.iter().copied()).contains(run);
+    let choices = if offer_session {
+        "Approve: this run only. Always allow: this thread from now on, in runs a person starts, until revoked. Decline: not in this run."
+    } else if !policy.allow_session || code_cell_approval.is_some() {
+        "Approve: this exact single call only. Decline: not in this run."
+    } else {
+        "No person started this run, so an approval counts for this run only. Decline: not in this run."
+    };
+    let reason = format!("{} {choices}", policy.detail);
+    let mut options = vec![ApprovalOption {
+        decision: ApprovalDecision::Accept,
+        label: "Approve".to_owned(),
+        warning: None,
+    }];
+    if offer_session {
+        options.push(ApprovalOption {
+            decision: ApprovalDecision::AcceptForSession,
+            label: "Always allow".to_owned(),
+            warning: None,
+        });
+    }
+    options.push(ApprovalOption {
+        decision: ApprovalDecision::Decline,
+        label: "Decline".to_owned(),
+        warning: None,
+    });
+    let now = crate::util::now_rfc3339();
+    let item = TurnItem {
+        id: ItemId::new(id.to_string()),
+        thread_id: thread.clone(),
+        run_id: Some(run.clone()),
+        provider_thread_id: None,
+        provider_turn_id: None,
+        native_item_ref: None,
+        parent_item_id: None,
+        ordinal: 0,
+        status: TurnItemStatus::Waiting,
+        title: Some(policy.summary.clone()),
+        started_at: Some(now.clone()),
+        completed_at: None,
+        updated_at: now,
+        body: TurnItemBody::ApprovalRequest {
+            request_id: id.clone(),
+            request_kind: ProviderRequestKind::Permission,
+            prompt: Some(policy.summary.clone()),
+            reason: Some(reason.clone()),
+            options: Some(options),
+        },
+    };
+    let opened = RequestOpened {
+        opened_at: None,
+        computer_use_app: None,
+        request_id: id.clone(),
+        run_id: Some(run.clone()),
+        item_id: None,
+        kind: RequestKind::Approval,
+        summary: policy.summary.clone(),
+        context: Some(reason),
+        options: None,
+        recommended: None,
+        item: Some(Box::new(item)),
+        origin: Some(RequestOrigin::Engine),
+        expires_at: None,
+        secret: None,
+        handoff: None,
+        code_cell_approval,
+    };
+    host.append(thread, vec![LogEvent::RequestOpened(opened)])
+        .map_err(|e| {
+            tracing::warn!(
+                target: "goat2_host::mcp::extra_dispatch",
+                "extra write approval request not opened: {e}"
+            );
+        })?;
+    Ok(ExtraWriteStanding::Pending(id))
+}
+
+#[allow(clippy::result_large_err)]
+async fn enforce_extra_write_approval(
+    host: &Host,
+    caller: &Caller,
+    path: &str,
+) -> Result<(), SurfaceResult> {
+    let Some(mut policy) = ExtraWritePolicy::for_path(path) else {
+        return Ok(());
+    };
+    let active_code_cell = crate::mcp::code_run::current_active_code_cell();
+    if let Some(ref ctx) = active_code_cell {
+        policy.scope = format!(
+            "{}:codecell:{}:{}:{}",
+            policy.scope, ctx.lineage_id, ctx.step_index, ctx.fingerprint
+        );
+        policy.allow_session = false;
+    }
+
+    let fenced = host.fence_lock(&caller.thread_id).lock_owned().await;
+    let runtime_mode = extra_write_check_preconditions(host, caller)?;
+    let mode = match runtime_mode {
+        RuntimeMode::Unknown(_) => RuntimeMode::ApprovalRequired,
+        other => other,
+    };
+    if !matches!(mode, RuntimeMode::ApprovalRequired) {
+        drop(fenced);
+        return Ok(());
+    }
+
+    let cloned_host = host.clone();
+    let thread = caller.thread_id.clone();
+    let run = caller.run_id.clone();
+    let policy_for_task = policy.clone();
+    let active_for_task = active_code_cell.clone();
+    let (fenced, standing) = tokio::task::spawn_blocking(move || {
+        let standing = extra_write_standing_or_open(
+            &cloned_host,
+            &thread,
+            &run,
+            &policy_for_task,
+            active_for_task.as_ref(),
+        );
+        (fenced, standing)
+    })
+    .await
+    .map_err(|_| {
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "unavailable",
+            "The write approval could not be checked; nothing ran. Try again.",
+            true,
+        )
+    })?;
+    drop(fenced);
+    let standing = standing.map_err(|_| {
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "unavailable",
+            "The write approval could not be checked; nothing ran. Try again.",
+            true,
+        )
+    })?;
+
+    match standing {
+        ExtraWriteStanding::Allowed => Ok(()),
+        ExtraWriteStanding::Declined => Err(SurfaceResult::err(
+            ErrorCode::PermissionDenied,
+            "capability_denied",
+            format!(
+                "A person declined {} for this run. Ask again in a later run.",
+                policy.scope
+            ),
+            false,
+        )),
+        ExtraWriteStanding::Pending(id) | ExtraWriteStanding::Ask(id) => {
+            Err(SurfaceResult::NeedsHuman {
+                handoff: Handoff {
+                    handoff_id: id.to_string(),
+                    kind: "approval".to_owned(),
+                    title: policy.handoff_title,
+                    state: "pending".to_owned(),
+                    expires_at: None,
+                    target_path: path.to_owned(),
+                },
+                next: Some(NextCall {
+                    after: "approval".to_owned(),
+                    path: path.to_owned(),
+                    args: None,
+                }),
+                cell_abort: None,
+            })
+        }
+    }
+}
+
+/// Direct `ApprovalRequired` capability gate for `Host::task_cancel` (called after argument and
+/// ownership checks and before reserving a durable idempotency key).
+#[allow(clippy::result_large_err)]
+pub(crate) async fn authorize_task_cancel(
+    host: &Host,
+    caller: &Caller,
+) -> Result<(), SurfaceResult> {
+    enforce_extra_write_approval(host, caller, "task.cancel").await
+}
+
+#[allow(clippy::result_large_err)]
+fn validate_queue_reorder_args(args: &QueueReorderArgs) -> Result<(), SurfaceResult> {
+    if args.queued_run_id.is_some() == args.queued_run_ids.is_some() {
+        return Err(invalid_params(
+            "Provide either queuedRunId (with optional beforeRunId) or queuedRunIds.",
+        ));
+    }
+    if args.before_run_id.is_some() && args.queued_run_id.is_none() {
+        return Err(invalid_params(
+            "beforeRunId can only be used with queuedRunId.",
+        ));
+    }
+    if let Some(ref moving_id) = args.queued_run_id {
+        if args.before_run_id.as_ref() == Some(moving_id) {
+            return Err(invalid_params(
+                "beforeRunId cannot be the same as queuedRunId.",
+            ));
+        }
+    } else {
+        let ids = args.queued_run_ids.as_deref().unwrap_or_default();
+        if ids.is_empty() {
+            return Err(invalid_params("queuedRunIds must not be empty."));
+        }
+        let mut seen = HashSet::with_capacity(ids.len());
+        for id in ids {
+            if !seen.insert(id) {
+                return Err(invalid_params(format!(
+                    "Duplicate queuedRunId '{id}' in queuedRunIds."
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::result_large_err)]
+async fn validate_review_findings_record(
+    host: &Host,
+    caller: &Caller,
+    input: &ReviewFindingsRecordMcpInput,
+) -> Result<(ThreadCard, String), SurfaceResult> {
+    let task_tid = ThreadId::new(input.task_id.0.trim());
+    let task_card = resolve_thread_target(host, caller, Some(&task_tid))
+        .map_err(|err| SurfaceResult::from(*err))?;
+    let host_for_role = host.clone();
+    let tid_for_role = task_card.id.clone();
+    let is_review = match tokio::task::spawn_blocking(move || {
+        is_review_task_thread(&host_for_role, &tid_for_role)
+    })
+    .await
+    {
+        Ok(Ok(flag)) => flag,
+        Ok(Err(err)) => {
+            return Err(SurfaceResult::err(
+                ErrorCode::Internal,
+                "storage_failed",
+                format!("Failed to inspect task thread role: {err}"),
+                true,
+            ));
+        }
+        Err(err) => {
+            return Err(SurfaceResult::err(
+                ErrorCode::Internal,
+                "internal",
+                format!("Review role check failed: {err}"),
+                true,
+            ));
+        }
+    };
+    if !is_review {
+        return Err(SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "not_a_review_task",
+            "review_findings.record only accepts role='review' tasks.",
+            false,
+        ));
+    }
+    for entry in &input.entries {
+        if let ReviewEntryInput::Decision(d) = entry
+            && d.decision == ReviewDecision::Rebutted
+            && matches!(d.severity, ReviewSeverity::Critical | ReviewSeverity::High)
+            && d.evidence.is_none()
+        {
+            return Err(invalid_params(format!(
+                "Rebutting critical or high severity finding '{}' requires non-null evidence.",
+                d.finding_id.0
+            )));
+        }
+    }
+    let filename = safe_review_task_filename(task_card.id.as_str())
+        .map_err(|err| SurfaceResult::from(*err))?;
+    Ok((task_card, filename))
+}
+
+/// Pre-key validation + `ApprovalRequired` capability gate for the 7 extra-dispatch write paths.
+/// Validates arguments and target ownership BEFORE opening any approval card so invalid calls
+/// never trigger bogus approval prompts or consume idempotency keys.
+#[allow(clippy::result_large_err)]
+pub(crate) async fn authorize_extra_write(
+    host: &Host,
+    caller: &Caller,
+    path: &str,
+    args: &Value,
+) -> Result<(), SurfaceResult> {
+    match path {
+        "pull_request.link" => {
+            let decoded: PullRequestLinkArgs = serde_json::from_value(args.clone())
+                .map_err(|err| invalid_params(err.to_string()))?;
+            resolve_thread_target(host, caller, decoded.thread_id.as_ref())
+                .map_err(|err| SurfaceResult::from(*err))?;
+            if let Some(ref raw) = decoded.url {
+                parse_pr_url(raw).map_err(invalid_params)?;
+            }
+        }
+        "queue.edit" => {
+            let decoded: QueueEditArgs = serde_json::from_value(args.clone())
+                .map_err(|err| invalid_params(err.to_string()))?;
+            if decoded.text.trim().is_empty() {
+                return Err(invalid_params("text must not be empty."));
+            }
+            resolve_thread_target(host, caller, decoded.thread_id.as_ref())
+                .map_err(|err| SurfaceResult::from(*err))?;
+        }
+        "queue.cancel" => {
+            let decoded: QueueCancelArgs = serde_json::from_value(args.clone())
+                .map_err(|err| invalid_params(err.to_string()))?;
+            resolve_thread_target(host, caller, decoded.thread_id.as_ref())
+                .map_err(|err| SurfaceResult::from(*err))?;
+        }
+        "queue.reorder" => {
+            let decoded: QueueReorderArgs = serde_json::from_value(args.clone())
+                .map_err(|err| invalid_params(err.to_string()))?;
+            if decoded.queued_run_id.is_some() == decoded.queued_run_ids.is_some() {
+                return Err(invalid_params(
+                    "Provide either queuedRunId (with optional beforeRunId) or queuedRunIds.",
+                ));
+            }
+            if decoded.before_run_id.is_some() && decoded.queued_run_id.is_none() {
+                return Err(invalid_params(
+                    "beforeRunId can only be used with queuedRunId.",
+                ));
+            }
+            resolve_thread_target(host, caller, decoded.thread_id.as_ref())
+                .map_err(|err| SurfaceResult::from(*err))?;
+            validate_queue_reorder_args(&decoded)?;
+        }
+        "queue.resume" => {
+            let decoded: QueueResumeArgs = serde_json::from_value(args.clone())
+                .map_err(|err| invalid_params(err.to_string()))?;
+            resolve_thread_target(host, caller, decoded.thread_id.as_ref())
+                .map_err(|err| SurfaceResult::from(*err))?;
+        }
+        "review_findings.record" => {
+            let decoded: ReviewFindingsRecordMcpInput = serde_json::from_value(args.clone())
+                .map_err(|err| invalid_params(err.to_string()))?;
+            let _ = validate_review_findings_record(host, caller, &decoded).await?;
+        }
+        "task.cancel" => {
+            let decoded: api::TaskCancelArgs = serde_json::from_value(args.clone())
+                .map_err(|err| invalid_params(err.to_string()))?;
+            if let Some(raw) = decoded.reason.as_deref() {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    return Err(invalid_params("reason must not be blank"));
+                }
+                if trimmed.encode_utf16().count() > 2000 {
+                    return Err(invalid_params("reason exceeds 2000 characters"));
+                }
+            }
+            if let Some(ref req_id) = decoded.client_request_id
+                && (req_id.trim().is_empty() || req_id.encode_utf16().count() > 256)
+            {
+                return Err(invalid_params(
+                    "clientRequestId must be 1 to 256 non-blank characters",
+                ));
+            }
+            let card = host
+                .own_child_or_launch(caller, &decoded.task_id)
+                .map_err(|e| *e)?;
+            if card.id == caller.thread_id {
+                return Err(SurfaceResult::err(
+                    ErrorCode::PermissionDenied,
+                    "not_your_child",
+                    "a thread may only act on its own children",
+                    false,
+                ));
+            }
+        }
+        _ => return Ok(()),
+    }
+
+    enforce_extra_write_approval(host, caller, path).await
+}
+
 // ------------------------------------------------------------------ Shared Helpers
 
 fn file_lock() -> &'static Mutex<()> {
@@ -858,6 +1500,16 @@ async fn handle_pr_link(host: &Host, caller: &Caller, args: Value) -> SurfaceRes
         Ok(c) => c,
         Err(err) => return (*err).into(),
     };
+    let parsed_url = match args.url.as_deref() {
+        Some(raw_url) => match parse_pr_url(raw_url) {
+            Ok(p) => Some(p),
+            Err(msg) => return invalid_params(msg),
+        },
+        None => None,
+    };
+    if let Err(res) = enforce_extra_write_approval(host, caller, "pull_request.link").await {
+        return res;
+    }
     let cwd = PathBuf::from(&card.engine.cwd);
     let data_dir = host.options().data_dir.clone();
 
@@ -868,11 +1520,7 @@ async fn handle_pr_link(host: &Host, caller: &Caller, args: Value) -> SurfaceRes
         return *e;
     }
 
-    let summary = if let Some(raw_url) = args.url {
-        let parsed = match parse_pr_url(&raw_url) {
-            Ok(p) => p,
-            Err(msg) => return invalid_params(msg),
-        };
+    let summary = if let Some(parsed) = parsed_url {
         let pr_ref = goat2_contracts::PullRequestRef {
             host: parsed.host.clone(),
             repository: parsed.repository.clone(),
@@ -1249,6 +1897,41 @@ struct PersistedReviewLedger {
     entries: Vec<ReviewRecordedEntry>,
     #[serde(default)]
     applied_requests: BTreeMap<String, Vec<ReviewEntryInput>>,
+    #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
+    applied_request_order: VecDeque<String>,
+}
+
+impl PersistedReviewLedger {
+    fn record_applied_request(&mut self, req_id: String, entries: Vec<ReviewEntryInput>) {
+        let mut seen = HashSet::with_capacity(self.applied_request_order.len());
+        self.applied_request_order
+            .retain(|k| self.applied_requests.contains_key(k) && seen.insert(k.clone()));
+
+        let missing: Vec<String> = self
+            .applied_requests
+            .keys()
+            .filter(|k| !seen.contains(*k))
+            .cloned()
+            .collect();
+        for key in missing {
+            self.applied_request_order.push_back(key);
+        }
+
+        self.applied_request_order.retain(|k| k != &req_id);
+        self.applied_requests.insert(req_id.clone(), entries);
+        self.applied_request_order.push_back(req_id);
+
+        while self.applied_requests.len() > MAX_APPLIED_REVIEW_REQUESTS {
+            if let Some(oldest) = self.applied_request_order.pop_front() {
+                self.applied_requests.remove(&oldest);
+            } else {
+                let _ = self.applied_requests.pop_first();
+            }
+        }
+
+        self.applied_request_order
+            .retain(|k| self.applied_requests.contains_key(k));
+    }
 }
 
 /// Validate `task_id` has no path traversal or unsafe characters and map `task_id` to a
@@ -1386,6 +2069,7 @@ fn load_review_ledger(path: &Path, task_id: &str) -> std::io::Result<PersistedRe
             task_id: task_id.to_owned(),
             entries: Vec::new(),
             applied_requests: BTreeMap::new(),
+            applied_request_order: VecDeque::new(),
         }),
         Err(err) => Err(err),
     }
@@ -1396,60 +2080,13 @@ async fn handle_review_findings_record(host: &Host, caller: &Caller, args: Value
         Ok(v) => v,
         Err(err) => return invalid_params(err.to_string()),
     };
-    let task_tid = ThreadId::new(input.task_id.0.trim());
-    let task_card = match resolve_thread_target(host, caller, Some(&task_tid)) {
-        Ok(c) => c,
-        Err(err) => return (*err).into(),
+    let (task_card, filename) = match validate_review_findings_record(host, caller, &input).await {
+        Ok(v) => v,
+        Err(res) => return res,
     };
-    let host_for_role = host.clone();
-    let tid_for_role = task_card.id.clone();
-    let is_review = match tokio::task::spawn_blocking(move || {
-        is_review_task_thread(&host_for_role, &tid_for_role)
-    })
-    .await
-    {
-        Ok(Ok(flag)) => flag,
-        Ok(Err(err)) => {
-            return SurfaceResult::err(
-                ErrorCode::Internal,
-                "storage_failed",
-                format!("Failed to inspect task thread role: {err}"),
-                true,
-            );
-        }
-        Err(err) => {
-            return SurfaceResult::err(
-                ErrorCode::Internal,
-                "internal",
-                format!("Review role check failed: {err}"),
-                true,
-            );
-        }
-    };
-    if !is_review {
-        return SurfaceResult::err(
-            ErrorCode::InvalidRequest,
-            "not_a_review_task",
-            "review_findings.record only accepts role='review' tasks.",
-            false,
-        );
+    if let Err(res) = enforce_extra_write_approval(host, caller, "review_findings.record").await {
+        return res;
     }
-    for entry in &input.entries {
-        if let ReviewEntryInput::Decision(d) = entry
-            && d.decision == ReviewDecision::Rebutted
-            && matches!(d.severity, ReviewSeverity::Critical | ReviewSeverity::High)
-            && d.evidence.is_none()
-        {
-            return invalid_params(format!(
-                "Rebutting critical or high severity finding '{}' requires non-null evidence.",
-                d.finding_id.0
-            ));
-        }
-    }
-    let filename = match safe_review_task_filename(task_card.id.as_str()) {
-        Ok(name) => name,
-        Err(err) => return (*err).into(),
-    };
     let _fenced = match host.fence(caller).await {
         Ok(guard) => guard,
         Err(e) => return *e,
@@ -1562,9 +2199,7 @@ async fn handle_review_findings_record(host: &Host, caller: &Caller, args: Value
 
             ledger.entries.extend(appended.clone());
             if let Some(ref req_id) = input.client_request_id {
-                ledger
-                    .applied_requests
-                    .insert(req_id.0.clone(), input.entries);
+                ledger.record_applied_request(req_id.0.clone(), input.entries);
             }
             atomic_write_json(&ledger_path, &ledger).map_err(|err| {
                 Box::new(SurfaceResult::err(
@@ -2094,6 +2729,44 @@ fn revoke_app_without_desk(
     .map_err(|e| e.to_string())
 }
 
+fn is_computer_use_emergency_stopped(host: &Host) -> bool {
+    host.inner
+        .opts
+        .app_engine
+        .as_ref()
+        .is_some_and(|e| e.control_state().emergency_stopped)
+        || host.inner.computer_use_state.borrow().emergency_stopped
+}
+
+#[allow(clippy::result_large_err)]
+fn check_cua_available(host: &Host) -> Result<(), SurfaceResult> {
+    if !host.inner.settings.get().computer_use_enabled {
+        return Err(SurfaceResult::err(
+            ErrorCode::FailedPrecondition,
+            "computer_use_disabled",
+            "Computer use is turned off in Settings > Computer use.",
+            false,
+        ));
+    }
+    if is_computer_use_emergency_stopped(host) {
+        return Err(SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "computer_use_emergency_stopped",
+            "Computer use is halted by an emergency stop; a person must resume computer use before requesting or updating app access.",
+            false,
+        ));
+    }
+    if !WsHost::serves_computer_use_apps(host) {
+        return Err(SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "computer_use_unavailable",
+            "Computer use desktop app admission is not available on this host.",
+            false,
+        ));
+    }
+    Ok(())
+}
+
 enum CuaApprovalProgress {
     AllApproved,
     Pending {
@@ -2111,10 +2784,12 @@ async fn open_cua_app_approvals(
     minutes: Option<u64>,
     expires_at: Option<String>,
 ) -> Result<CuaApprovalProgress, SurfaceResult> {
+    let active_code_cell = crate::mcp::code_run::current_active_code_cell();
     let _fenced = match host.fence(caller).await {
         Ok(guard) => guard,
         Err(e) => return Err(*e),
     };
+    check_cua_available(host)?;
     let events = read_thread_log_events(host, &caller.thread_id)
         .await
         .map_err(|err| {
@@ -2167,7 +2842,9 @@ async fn open_cua_app_approvals(
                     "\nApprove: this run only. Always allow this session: this conversation from now on, until revoked. Decline: not in this run.",
                 );
                 to_append.push(LogEvent::RequestOpened(RequestOpened {
-                    code_cell_approval: None,
+                    code_cell_approval: active_code_cell.as_ref().map(|ctx| {
+                        Box::new(host.code_cell_approval_for_request(&caller.thread_id, &id, ctx))
+                    }),
                     computer_use_app: Some(app.clone()),
                     opened_at: None,
                     request_id: id.clone(),
@@ -2208,7 +2885,9 @@ async fn open_cua_app_approvals(
                     "\nApprove: this run only. Always allow this session: this conversation from now on, until revoked. Decline: not in this run.",
                 );
                 to_append.push(LogEvent::RequestOpened(RequestOpened {
-                    code_cell_approval: None,
+                    code_cell_approval: active_code_cell.as_ref().map(|ctx| {
+                        Box::new(host.code_cell_approval_for_request(&caller.thread_id, &id, ctx))
+                    }),
                     computer_use_app: Some(app.clone()),
                     opened_at: None,
                     request_id: id.clone(),
@@ -2285,8 +2964,6 @@ async fn handle_computer_use_request(host: &Host, caller: &Caller, args: Value) 
     };
 
     let foreground = args.foreground.unwrap_or(false);
-    let serves_cua = WsHost::serves_computer_use_apps(host);
-    let always_allowed = current_always_allowed(host, &caller.thread_id).await;
 
     if foreground {
         if args.apps.is_some() {
@@ -2307,6 +2984,13 @@ async fn handle_computer_use_request(host: &Host, caller: &Caller, args: Value) 
     if requested_apps.is_empty() {
         return invalid_params("apps must name at least one application.");
     }
+
+    if let Err(err_res) = check_cua_available(host) {
+        return err_res;
+    }
+
+    let serves_cua = WsHost::serves_computer_use_apps(host);
+    let always_allowed = current_always_allowed(host, &caller.thread_id).await;
 
     let always_keys: HashSet<String> = always_allowed.iter().map(|a| app_key(a)).collect();
     let person_started = caller_person_started(host, caller).await;
@@ -2360,6 +3044,9 @@ async fn handle_computer_use_request(host: &Host, caller: &Caller, args: Value) 
             Ok(guard) => guard,
             Err(e) => return *e,
         };
+        if let Err(err_res) = check_cua_available(host) {
+            return err_res;
+        }
         return SurfaceResult::ok(json!({
             "granted": true,
             "purpose": purpose,
@@ -2444,6 +3131,10 @@ async fn handle_computer_use_update(host: &Host, caller: &Caller, args: Value) -
         ));
     }
 
+    if let Err(err_res) = check_cua_available(host) {
+        return err_res;
+    }
+
     // Check for prior denial on requested apps before mutating any revocations.
     for app in &requested_apps {
         if matches!(
@@ -2466,6 +3157,9 @@ async fn handle_computer_use_update(host: &Host, caller: &Caller, args: Value) -
             Ok(guard) => guard,
             Err(e) => return *e,
         };
+        if let Err(err_res) = check_cua_available(host) {
+            return err_res;
+        }
         if let Some(desk) = host.cua_desk().cloned() {
             for app in &revoke_apps {
                 let desk_clone = desk.clone();
@@ -2678,6 +3372,9 @@ async fn handle_queue_edit(host: &Host, caller: &Caller, args: Value) -> Surface
         Ok(c) => c,
         Err(err) => return (*err).into(),
     };
+    if let Err(res) = enforce_extra_write_approval(host, caller, "queue.edit").await {
+        return res;
+    }
     let _fenced = match fence_for_target_actor(host, caller, &card.id).await {
         Ok(guard) => guard,
         Err(e) => return *e,
@@ -2710,6 +3407,9 @@ async fn handle_queue_cancel(host: &Host, caller: &Caller, args: Value) -> Surfa
         Ok(c) => c,
         Err(err) => return (*err).into(),
     };
+    if let Err(res) = enforce_extra_write_approval(host, caller, "queue.cancel").await {
+        return res;
+    }
     let _fenced = match fence_for_target_actor(host, caller, &card.id).await {
         Ok(guard) => guard,
         Err(e) => return *e,
@@ -2749,10 +3449,13 @@ async fn handle_queue_reorder(host: &Host, caller: &Caller, args: Value) -> Surf
         Ok(c) => c,
         Err(err) => return (*err).into(),
     };
+    if let Err(res) = validate_queue_reorder_args(&args) {
+        return res;
+    }
+    if let Err(res) = enforce_extra_write_approval(host, caller, "queue.reorder").await {
+        return res;
+    }
     let input_ids = if let Some(moving_id) = args.queued_run_id {
-        if args.before_run_id.as_ref() == Some(&moving_id) {
-            return invalid_params("beforeRunId cannot be the same as queuedRunId.");
-        }
         let fold = host.store().fold(&card.id).unwrap_or_default();
         let mut order: Vec<InputId> = fold.queued_inputs.into_iter().map(|q| q.input_id).collect();
         let Some(pos) = order.iter().position(|id| id == &moving_id) else {
@@ -2779,17 +3482,7 @@ async fn handle_queue_reorder(host: &Host, caller: &Caller, args: Value) -> Surf
         }
         order
     } else {
-        let ids = args.queued_run_ids.unwrap_or_default();
-        if ids.is_empty() {
-            return invalid_params("queuedRunIds must not be empty.");
-        }
-        let mut seen = HashSet::with_capacity(ids.len());
-        for id in &ids {
-            if !seen.insert(id.clone()) {
-                return invalid_params(format!("Duplicate queuedRunId '{id}' in queuedRunIds."));
-            }
-        }
-        ids
+        args.queued_run_ids.unwrap_or_default()
     };
     let _fenced = match fence_for_target_actor(host, caller, &card.id).await {
         Ok(guard) => guard,
@@ -2822,6 +3515,9 @@ async fn handle_queue_resume(host: &Host, caller: &Caller, args: Value) -> Surfa
         Ok(c) => c,
         Err(err) => return (*err).into(),
     };
+    if let Err(res) = enforce_extra_write_approval(host, caller, "queue.resume").await {
+        return res;
+    }
     let _fenced = match fence_for_target_actor(host, caller, &card.id).await {
         Ok(guard) => guard,
         Err(e) => return *e,
@@ -3261,8 +3957,9 @@ mod tests {
         }
     }
 
-    async fn make_host_with_desk(
+    async fn make_host_with_desk_and_engine(
         cua_desk: Option<Arc<HostDesk>>,
+        app_engine: Option<Arc<dyn crate::screen::app_port::AppEngine>>,
     ) -> (Host, FakeEngine, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().to_path_buf();
@@ -3270,6 +3967,7 @@ mod tests {
             memory_sample: Duration::from_secs(3600),
             grant_wait: Duration::ZERO,
             cua_desk,
+            app_engine,
             ..HostOptions::new(
                 path.clone(),
                 1,
@@ -3307,17 +4005,24 @@ mod tests {
         (host, codex, dir)
     }
 
+    async fn make_host_with_desk(
+        cua_desk: Option<Arc<HostDesk>>,
+    ) -> (Host, FakeEngine, tempfile::TempDir) {
+        make_host_with_desk_and_engine(cua_desk, None).await
+    }
+
     async fn make_host() -> (Host, FakeEngine, tempfile::TempDir) {
         make_host_with_desk(None).await
     }
 
-    async fn start_thread_with_text(
+    async fn start_thread_with_mode(
         host: &Host,
         codex: &FakeEngine,
         key: &str,
         cwd: &str,
         parent: Option<ThreadId>,
         text: &str,
+        runtime_mode: RuntimeMode,
     ) -> (ThreadId, Caller) {
         let id = host
             .command(ClientFrame::StartThread {
@@ -3339,7 +4044,7 @@ mod tests {
                     model: "gpt-6.1-terra".into(),
                     options: None,
                 }),
-                runtime_mode: Some(RuntimeMode::FullAccess),
+                runtime_mode: Some(runtime_mode),
                 cwd: Some(cwd.into()),
                 text: Some(text.into()),
                 mode: None,
@@ -3377,6 +4082,56 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         };
         (id, caller)
+    }
+
+    async fn start_thread_with_text(
+        host: &Host,
+        codex: &FakeEngine,
+        key: &str,
+        cwd: &str,
+        parent: Option<ThreadId>,
+        text: &str,
+    ) -> (ThreadId, Caller) {
+        start_thread_with_mode(host, codex, key, cwd, parent, text, RuntimeMode::FullAccess).await
+    }
+
+    async fn resolve_approval(
+        host: &Host,
+        thread_id: &ThreadId,
+        request_id: &str,
+        outcome: RequestOutcome,
+        key: &str,
+    ) {
+        host.command(ClientFrame::ResolveRequest {
+            req_id: format!("req-{key}"),
+            client_request_id: format!("ckey-{key}"),
+            thread_id: thread_id.clone(),
+            request_id: RequestId::new(request_id),
+            outcome,
+            text: None,
+            answers: None,
+            option_id: None,
+        })
+        .await
+        .unwrap();
+    }
+
+    fn sample_code_cell(
+        path: &str,
+        step_index: u32,
+        fingerprint: &str,
+    ) -> crate::api::ActiveCodeCellCall {
+        crate::api::ActiveCodeCellCall {
+            cell_id: format!("cell-{step_index}"),
+            lineage_id: "lineage-test-1".to_owned(),
+            step_index,
+            path: path.to_owned(),
+            fingerprint: fingerprint.to_owned(),
+            call_line: Some(1),
+            args_summary: Some("{}".to_owned()),
+            completed_steps: Vec::new(),
+            redacted_script: Arc::new(format!("await goat.call({path:?}, {{}});")),
+        }
     }
 
     async fn start_thread(
@@ -5256,5 +6011,1092 @@ mod tests {
         };
         assert_eq!(rv["restoredVersion"], json!("1.0.0"));
         assert_eq!(rv["status"]["phase"]["state"], json!("rolled_back"));
+    }
+
+    #[tokio::test]
+    async fn approval_required_gates_all_extra_write_paths_without_mutating_until_approved() {
+        let (host, codex, dir) = make_host().await;
+        let cwd = dir.path().display().to_string();
+        let (foreign_tid, _) = start_thread(&host, &codex, "appr-foreign", &cwd).await;
+
+        let count_grant_requests = |tid: &ThreadId| -> usize {
+            host.store()
+                .read_after(tid, 0)
+                .unwrap()
+                .into_iter()
+                .filter(|l| {
+                    matches!(
+                        &l.event,
+                        LogEvent::RequestOpened(o)
+                            if crate::grants::is_grant_request(&o.request_id)
+                    )
+                })
+                .count()
+        };
+
+        // 1) Pre-approval validation refuses bad args / foreign threads without opening any card.
+        let (val_tid, val_caller) = start_thread_with_mode(
+            &host,
+            &codex,
+            "appr-validate",
+            &cwd,
+            None,
+            "hello",
+            RuntimeMode::ApprovalRequired,
+        )
+        .await;
+        assert!(is_approval_gated_write_path("pull_request.link"));
+        assert!(is_approval_gated_write_path("queue.edit"));
+        assert!(is_approval_gated_write_path("queue.cancel"));
+        assert!(is_approval_gated_write_path("queue.reorder"));
+        assert!(is_approval_gated_write_path("queue.resume"));
+        assert!(is_approval_gated_write_path("review_findings.record"));
+        assert!(is_approval_gated_write_path("task.cancel"));
+        assert!(!is_approval_gated_write_path("queue.list"));
+
+        for (path, bad_args, expected_reason) in [
+            (
+                "pull_request.link",
+                json!({ "url": "not-a-url" }),
+                "invalid_params",
+            ),
+            (
+                "pull_request.link",
+                json!({ "threadId": foreign_tid, "url": "https://github.com/acme/repo/pull/1" }),
+                "not_your_child",
+            ),
+            (
+                "queue.edit",
+                json!({ "queuedRunId": "inp_1", "text": "   " }),
+                "invalid_params",
+            ),
+            (
+                "queue.cancel",
+                json!({ "threadId": foreign_tid, "queuedRunId": "inp_1" }),
+                "not_your_child",
+            ),
+            (
+                "queue.reorder",
+                json!({ "queuedRunId": "inp_1", "beforeRunId": "inp_1" }),
+                "invalid_params",
+            ),
+            (
+                "queue.resume",
+                json!({ "threadId": foreign_tid }),
+                "not_your_child",
+            ),
+            (
+                "review_findings.record",
+                json!({
+                    "taskId": val_tid,
+                    "entries": [{
+                        "kind": "decision",
+                        "findingId": "f-1",
+                        "severity": "low",
+                        "cites": "src/lib.rs:1",
+                        "summary": "s",
+                        "decision": "accepted",
+                        "evidence": null
+                    }]
+                }),
+                "not_a_review_task",
+            ),
+            (
+                "task.cancel",
+                json!({ "taskId": val_tid, "reason": "   " }),
+                "invalid_params",
+            ),
+            (
+                "task.cancel",
+                json!({ "taskId": val_tid }),
+                "not_your_child",
+            ),
+        ] {
+            let res = authorize_extra_write(&host, &val_caller, path, &bad_args)
+                .await
+                .expect_err("invalid precheck must fail");
+            assert!(
+                matches!(res, SurfaceResult::Error { ref error } if error.reason == expected_reason),
+                "{path} expected {expected_reason}, got {res:?}"
+            );
+        }
+        assert_eq!(
+            count_grant_requests(&val_tid),
+            0,
+            "invalid args or unauthorized targets must never open approval cards"
+        );
+
+        // 2) Decline path: pull_request.link (pr.open), queue.edit (threads.launch), review_findings.record.
+        let (dec_tid, dec_caller) = start_thread_with_mode(
+            &host,
+            &codex,
+            "appr-decline",
+            &cwd,
+            None,
+            "hello",
+            RuntimeMode::ApprovalRequired,
+        )
+        .await;
+        let (dec_review_tid, _) = start_thread_with_mode(
+            &host,
+            &codex,
+            "appr-decline-rev",
+            &cwd,
+            Some(dec_tid.clone()),
+            "Act as the review sub-agent for this task. Review changes.",
+            RuntimeMode::FullAccess,
+        )
+        .await;
+
+        let pr_args = json!({ "url": "https://github.com/acme/repo/pull/77" });
+        let pr_nh = handle_host(&host, &dec_caller, "pull_request.link", pr_args.clone())
+            .await
+            .unwrap();
+        let SurfaceResult::NeedsHuman {
+            handoff: pr_h,
+            next: pr_next,
+            ..
+        } = pr_nh
+        else {
+            panic!("expected NeedsHuman for pull_request.link, got {pr_nh:?}");
+        };
+        assert!(pr_h.handoff_id.starts_with("grant_"));
+        assert_eq!(pr_h.target_path, "pull_request.link");
+        assert_eq!(pr_next.as_ref().map(|n| n.after.as_str()), Some("approval"));
+        assert!(
+            !load_pr_links(&host.options().data_dir)
+                .unwrap()
+                .contains_key(dec_tid.as_str()),
+            "PR link must not be persisted before approval"
+        );
+        resolve_approval(
+            &host,
+            &dec_tid,
+            &pr_h.handoff_id,
+            RequestOutcome::Decline,
+            "dec-pr",
+        )
+        .await;
+        let pr_denied = handle_host(&host, &dec_caller, "pull_request.link", pr_args)
+            .await
+            .unwrap();
+        assert!(matches!(
+            pr_denied,
+            SurfaceResult::Error { ref error }
+                if error.code == ErrorCode::PermissionDenied && error.reason == "capability_denied"
+        ));
+
+        let rev_args = json!({
+            "taskId": dec_review_tid,
+            "entries": [{
+                "kind": "decision",
+                "findingId": "f-dec",
+                "severity": "low",
+                "cites": "src/lib.rs:1",
+                "summary": "Finding",
+                "decision": "accepted",
+                "evidence": null
+            }],
+            "clientRequestId": "rev-dec-1"
+        });
+        let rev_nh = handle_host(
+            &host,
+            &dec_caller,
+            "review_findings.record",
+            rev_args.clone(),
+        )
+        .await
+        .unwrap();
+        let SurfaceResult::NeedsHuman { handoff: rev_h, .. } = rev_nh else {
+            panic!("expected NeedsHuman for review_findings.record, got {rev_nh:?}");
+        };
+        assert!(rev_h.handoff_id.starts_with("grant_"));
+        let rev_path = host
+            .options()
+            .data_dir
+            .join(REVIEW_FINDINGS_DIR)
+            .join(safe_review_task_filename(dec_review_tid.as_str()).unwrap());
+        assert!(
+            !rev_path.exists(),
+            "review ledger must not be written before approval"
+        );
+        resolve_approval(
+            &host,
+            &dec_tid,
+            &rev_h.handoff_id,
+            RequestOutcome::Decline,
+            "dec-rev",
+        )
+        .await;
+        let rev_denied = handle_host(&host, &dec_caller, "review_findings.record", rev_args)
+            .await
+            .unwrap();
+        assert!(matches!(
+            rev_denied,
+            SurfaceResult::Error { ref error }
+                if error.code == ErrorCode::PermissionDenied && error.reason == "capability_denied"
+        ));
+
+        let tc_nh = McpHost::task_cancel(
+            &host,
+            &dec_caller,
+            api::TaskCancelArgs {
+                task_id: dec_review_tid.clone(),
+                reason: Some("stop".to_owned()),
+                client_request_id: Some("tc-dec-1".to_owned()),
+            },
+        )
+        .await;
+        let SurfaceResult::NeedsHuman { handoff: tc_h, .. } = tc_nh else {
+            panic!("expected NeedsHuman for task.cancel, got {tc_nh:?}");
+        };
+        assert!(tc_h.handoff_id.starts_with("grant_"));
+        assert!(
+            host.runtime_of(&dec_review_tid).is_some_and(|rt| rt.busy),
+            "child task must remain running before approval"
+        );
+        resolve_approval(
+            &host,
+            &dec_tid,
+            &tc_h.handoff_id,
+            RequestOutcome::Decline,
+            "dec-tc",
+        )
+        .await;
+        let tc_denied = McpHost::task_cancel(
+            &host,
+            &dec_caller,
+            api::TaskCancelArgs {
+                task_id: dec_review_tid.clone(),
+                reason: Some("stop".to_owned()),
+                client_request_id: Some("tc-dec-1".to_owned()),
+            },
+        )
+        .await;
+        assert!(matches!(
+            tc_denied,
+            SurfaceResult::Error { ref error }
+                if error.code == ErrorCode::PermissionDenied && error.reason == "capability_denied"
+        ));
+
+        // 3) Accept path: verify all 7 paths gate first, then execute cleanly after Accept.
+        let (acc_tid, acc_caller) = start_thread_with_mode(
+            &host,
+            &codex,
+            "appr-accept",
+            &cwd,
+            None,
+            "hello",
+            RuntimeMode::ApprovalRequired,
+        )
+        .await;
+        let (acc_review_tid, _) = start_thread_with_mode(
+            &host,
+            &codex,
+            "appr-accept-rev",
+            &cwd,
+            Some(acc_tid.clone()),
+            "Act as the review sub-agent for this task. Review changes.",
+            RuntimeMode::FullAccess,
+        )
+        .await;
+        for (i, text) in ["queued one", "queued two"].into_iter().enumerate() {
+            host.command(ClientFrame::SendInput {
+                req_id: format!("aq-{i}"),
+                client_request_id: format!("aqk-{i}"),
+                thread_id: acc_tid.clone(),
+                text: text.to_owned(),
+                mode: InputMode::Followup,
+                attachments: None,
+                workspace_strategy: None,
+            })
+            .await
+            .unwrap();
+        }
+        let SurfaceResult::Ok { value: qlist, .. } =
+            handle_host(&host, &acc_caller, "queue.list", json!({}))
+                .await
+                .unwrap()
+        else {
+            panic!("expected queue.list ok");
+        };
+        let q1 = qlist["queuedRuns"][0]["inputId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let q2 = qlist["queuedRuns"][1]["inputId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        // 3a) pull_request.link -> NeedsHuman -> Accept -> Ok.
+        let pr_ok_args = json!({ "url": "https://github.com/acme/repo/pull/88" });
+        let SurfaceResult::NeedsHuman {
+            handoff: pr_acc_h, ..
+        } = handle_host(&host, &acc_caller, "pull_request.link", pr_ok_args.clone())
+            .await
+            .unwrap()
+        else {
+            panic!("expected NeedsHuman for pull_request.link");
+        };
+        resolve_approval(
+            &host,
+            &acc_tid,
+            &pr_acc_h.handoff_id,
+            RequestOutcome::Accept,
+            "acc-pr",
+        )
+        .await;
+        let pr_done = handle_host(&host, &acc_caller, "pull_request.link", pr_ok_args)
+            .await
+            .unwrap();
+        assert!(pr_done.is_ok(), "{pr_done:?}");
+
+        // 3b) review_findings.record -> NeedsHuman -> Accept -> Ok.
+        let rev_ok_args = json!({
+            "taskId": acc_review_tid,
+            "entries": [{
+                "kind": "decision",
+                "findingId": "f-acc",
+                "severity": "low",
+                "cites": "src/lib.rs:2",
+                "summary": "Approved finding",
+                "decision": "accepted",
+                "evidence": null
+            }],
+            "clientRequestId": "rev-acc-1"
+        });
+        let SurfaceResult::NeedsHuman {
+            handoff: rev_acc_h, ..
+        } = handle_host(
+            &host,
+            &acc_caller,
+            "review_findings.record",
+            rev_ok_args.clone(),
+        )
+        .await
+        .unwrap()
+        else {
+            panic!("expected NeedsHuman for review_findings.record");
+        };
+        resolve_approval(
+            &host,
+            &acc_tid,
+            &rev_acc_h.handoff_id,
+            RequestOutcome::Accept,
+            "acc-rev",
+        )
+        .await;
+        let rev_done = handle_host(&host, &acc_caller, "review_findings.record", rev_ok_args)
+            .await
+            .unwrap();
+        assert!(rev_done.is_ok(), "{rev_done:?}");
+
+        // 3c) queue.{edit,reorder,cancel,resume} + task.cancel (all threads.launch scope).
+        // Before approval, every one of them returns NeedsHuman without mutating queue state.
+        for (path, payload) in [
+            (
+                "queue.edit",
+                json!({ "queuedRunId": q1.clone(), "text": "edited" }),
+            ),
+            (
+                "queue.reorder",
+                json!({ "queuedRunIds": [q2.clone(), q1.clone()] }),
+            ),
+            ("queue.cancel", json!({ "queuedRunId": q2.clone() })),
+            ("queue.resume", json!({})),
+        ] {
+            let res = handle_host(&host, &acc_caller, path, payload)
+                .await
+                .unwrap();
+            assert!(
+                matches!(
+                    res,
+                    SurfaceResult::NeedsHuman { ref handoff, .. }
+                        if handoff.target_path == path && handoff.handoff_id.starts_with("grant_")
+                ),
+                "{path} expected NeedsHuman, got {res:?}"
+            );
+        }
+        let SurfaceResult::Ok {
+            value: qlist_before,
+            ..
+        } = handle_host(&host, &acc_caller, "queue.list", json!({}))
+            .await
+            .unwrap()
+        else {
+            panic!("expected queue.list ok");
+        };
+        assert_eq!(qlist_before["queuedRuns"].as_array().unwrap().len(), 2);
+        assert_eq!(qlist_before["queuedRuns"][0]["text"], json!("queued one"));
+
+        let SurfaceResult::NeedsHuman {
+            handoff: tl_acc_h, ..
+        } = McpHost::task_cancel(
+            &host,
+            &acc_caller,
+            api::TaskCancelArgs {
+                task_id: acc_review_tid.clone(),
+                reason: Some("done".to_owned()),
+                client_request_id: Some("tc-acc-1".to_owned()),
+            },
+        )
+        .await
+        else {
+            panic!("expected NeedsHuman for task.cancel");
+        };
+        resolve_approval(
+            &host,
+            &acc_tid,
+            &tl_acc_h.handoff_id,
+            RequestOutcome::Accept,
+            "acc-tl",
+        )
+        .await;
+
+        assert!(
+            handle_host(
+                &host,
+                &acc_caller,
+                "queue.edit",
+                json!({ "queuedRunId": q1.clone(), "text": "edited after approve" }),
+            )
+            .await
+            .unwrap()
+            .is_ok()
+        );
+        assert!(
+            handle_host(
+                &host,
+                &acc_caller,
+                "queue.reorder",
+                json!({ "queuedRunIds": [q2.clone(), q1.clone()] }),
+            )
+            .await
+            .unwrap()
+            .is_ok()
+        );
+        assert!(
+            handle_host(
+                &host,
+                &acc_caller,
+                "queue.cancel",
+                json!({ "queuedRunId": q2.clone() }),
+            )
+            .await
+            .unwrap()
+            .is_ok()
+        );
+        assert!(
+            handle_host(&host, &acc_caller, "queue.resume", json!({}))
+                .await
+                .unwrap()
+                .is_ok()
+        );
+        let tc_done = McpHost::task_cancel(
+            &host,
+            &acc_caller,
+            api::TaskCancelArgs {
+                task_id: acc_review_tid,
+                reason: Some("done".to_owned()),
+                client_request_id: Some("tc-acc-1".to_owned()),
+            },
+        )
+        .await;
+        assert!(tc_done.is_ok(), "{tc_done:?}");
+    }
+
+    #[tokio::test]
+    async fn approval_required_extra_writes_inside_code_cell_attach_meta_and_are_single_call_scoped()
+     {
+        let (host, codex, dir) = make_host().await;
+        let cwd = dir.path().display().to_string();
+        let (tid, caller) = start_thread_with_mode(
+            &host,
+            &codex,
+            "appr-codecell",
+            &cwd,
+            None,
+            "hello",
+            RuntimeMode::ApprovalRequired,
+        )
+        .await;
+
+        let cell0 = sample_code_cell("pull_request.link", 0, "fp-step-0");
+        let args0 = json!({ "url": "https://github.com/acme/repo/pull/101" });
+        let res0 = crate::mcp::code_run::ACTIVE_CODE_CELL_CALL
+            .scope(cell0.clone(), async {
+                handle_host(&host, &caller, "pull_request.link", args0.clone())
+                    .await
+                    .unwrap()
+            })
+            .await;
+        let SurfaceResult::NeedsHuman { handoff: h0, .. } = res0 else {
+            panic!("expected NeedsHuman inside code cell, got {res0:?}");
+        };
+        assert!(h0.handoff_id.starts_with("grant_"));
+
+        let opened0 = host
+            .store()
+            .read_after(&tid, 0)
+            .unwrap()
+            .into_iter()
+            .find_map(|l| match l.event {
+                LogEvent::RequestOpened(o) if o.request_id.as_str() == h0.handoff_id.as_str() => {
+                    Some(o)
+                }
+                _ => None,
+            })
+            .expect("code cell RequestOpened must be persisted");
+        let meta0 = opened0
+            .code_cell_approval
+            .as_ref()
+            .expect("code_cell_approval must be populated inside code cell");
+        assert_eq!(meta0.cell_id, "cell-0");
+        assert_eq!(meta0.lineage_id, "lineage-test-1");
+        assert_eq!(meta0.blocked_step, 0);
+        assert_eq!(meta0.blocked_path, "pull_request.link");
+        assert!(meta0.script_blob_id.is_some());
+
+        let item0 = opened0.item.as_ref().expect("approval item");
+        let TurnItemBody::ApprovalRequest { options, .. } = &item0.body else {
+            panic!("expected ApprovalRequest item body");
+        };
+        let decisions: Vec<ApprovalDecision> = options
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|o| o.decision.clone())
+            .collect();
+        assert!(decisions.contains(&ApprovalDecision::Accept));
+        assert!(decisions.contains(&ApprovalDecision::Decline));
+        assert!(
+            !decisions.contains(&ApprovalDecision::AcceptForSession),
+            "code cell approvals must omit AcceptForSession"
+        );
+
+        // Approving step 0 allows ONLY step 0 (same lineage/step/fingerprint).
+        resolve_approval(&host, &tid, &h0.handoff_id, RequestOutcome::Accept, "cc-0").await;
+        let ok0 = crate::mcp::code_run::ACTIVE_CODE_CELL_CALL
+            .scope(cell0, async {
+                handle_host(&host, &caller, "pull_request.link", args0)
+                    .await
+                    .unwrap()
+            })
+            .await;
+        assert!(
+            ok0.is_ok(),
+            "approved code cell step 0 must succeed: {ok0:?}"
+        );
+
+        // A different step / fingerprint MUST still require its own fresh approval.
+        let cell1 = sample_code_cell("pull_request.link", 1, "fp-step-1");
+        let args1 = json!({ "url": "https://github.com/acme/repo/pull/102" });
+        let res1 = crate::mcp::code_run::ACTIVE_CODE_CELL_CALL
+            .scope(cell1, async {
+                handle_host(&host, &caller, "pull_request.link", args1)
+                    .await
+                    .unwrap()
+            })
+            .await;
+        let SurfaceResult::NeedsHuman { handoff: h1, .. } = res1 else {
+            panic!("expected fresh NeedsHuman for step 1, got {res1:?}");
+        };
+        assert_ne!(h1.handoff_id, h0.handoff_id);
+    }
+
+    #[tokio::test]
+    async fn computer_use_request_and_update_enforce_triple_guard() {
+        // (c) Host without desk (!WsHost::serves_computer_use_apps) -> computer_use_unavailable.
+        {
+            let (host, codex, dir) = make_host().await;
+            let cwd = dir.path().display().to_string();
+            let (_, caller) = start_thread(&host, &codex, "cua-no-desk", &cwd).await;
+            assert!(!WsHost::serves_computer_use_apps(&host));
+
+            let req = handle_host(
+                &host,
+                &caller,
+                "computer_use.request",
+                json!({ "purpose": "Check app", "apps": ["com.apple.TextEdit"] }),
+            )
+            .await
+            .unwrap();
+            assert!(matches!(
+                req,
+                SurfaceResult::Error { ref error }
+                    if error.code == ErrorCode::Unavailable
+                        && error.reason == "computer_use_unavailable"
+            ));
+
+            let upd = handle_host(
+                &host,
+                &caller,
+                "computer_use.update",
+                json!({ "apps": ["com.apple.TextEdit"] }),
+            )
+            .await
+            .unwrap();
+            assert!(matches!(
+                upd,
+                SurfaceResult::Error { ref error }
+                    if error.code == ErrorCode::Unavailable
+                        && error.reason == "computer_use_unavailable"
+            ));
+        }
+
+        // (a) computer_use_enabled = false & (b1) host.emergency_stop_computer_use (without app_engine).
+        {
+            let desk = Arc::new(HostDesk::default());
+            let (host, codex, dir) = make_host_with_desk(Some(desk)).await;
+            let cwd = dir.path().display().to_string();
+            let (tid, caller) = start_thread(&host, &codex, "cua-guard-host", &cwd).await;
+
+            // Pre-approve TextEdit so we also verify already-approved apps are blocked when disabled/stopped.
+            let SurfaceResult::NeedsHuman { handoff, .. } = handle_host(
+                &host,
+                &caller,
+                "computer_use.request",
+                json!({ "purpose": "Approve first", "apps": ["com.apple.TextEdit"] }),
+            )
+            .await
+            .unwrap() else {
+                panic!("expected NeedsHuman");
+            };
+            resolve_approval(
+                &host,
+                &tid,
+                &handoff.handoff_id,
+                RequestOutcome::AcceptForSession,
+                "cua-pre",
+            )
+            .await;
+
+            // Disable in Settings -> refused with computer_use_disabled even for already-approved TextEdit.
+            host.inner
+                .settings
+                .update(|s| s.computer_use_enabled = false)
+                .unwrap();
+            for (path, payload) in [
+                (
+                    "computer_use.request",
+                    json!({ "purpose": "Use approved", "apps": ["com.apple.TextEdit"] }),
+                ),
+                (
+                    "computer_use.update",
+                    json!({ "revokeApps": ["com.apple.TextEdit"] }),
+                ),
+            ] {
+                let res = handle_host(&host, &caller, path, payload).await.unwrap();
+                assert!(
+                    matches!(
+                        res,
+                        SurfaceResult::Error { ref error }
+                            if error.code == ErrorCode::FailedPrecondition
+                                && error.reason == "computer_use_disabled"
+                    ),
+                    "{path} expected computer_use_disabled, got {res:?}"
+                );
+            }
+
+            // Re-enable in Settings, then trigger host emergency stop.
+            host.inner
+                .settings
+                .update(|s| s.computer_use_enabled = true)
+                .unwrap();
+            let _ = host.emergency_stop_computer_use("Esc pressed").await;
+            for (path, payload) in [
+                (
+                    "computer_use.request",
+                    json!({ "purpose": "Use while stopped", "apps": ["com.apple.TextEdit"] }),
+                ),
+                (
+                    "computer_use.update",
+                    json!({ "apps": ["com.apple.Safari"] }),
+                ),
+            ] {
+                let res = handle_host(&host, &caller, path, payload).await.unwrap();
+                assert!(
+                    matches!(
+                        res,
+                        SurfaceResult::Error { ref error }
+                            if error.code == ErrorCode::Unavailable
+                                && error.reason == "computer_use_emergency_stopped"
+                    ),
+                    "{path} expected computer_use_emergency_stopped, got {res:?}"
+                );
+            }
+
+            // Resuming restores access.
+            assert!(host.resume_computer_use_emergency_stop().await);
+            let resumed = handle_host(
+                &host,
+                &caller,
+                "computer_use.request",
+                json!({ "purpose": "After resume", "apps": ["com.apple.TextEdit"] }),
+            )
+            .await
+            .unwrap();
+            assert!(resumed.is_ok(), "{resumed:?}");
+        }
+
+        // (b2) Real CuaAppEngine whose control_state().emergency_stopped == true.
+        {
+            let desk = Arc::new(HostDesk::default());
+            let engine = Arc::new(crate::cua::engine::CuaAppEngine::new(
+                None,
+                None,
+                desk.clone(),
+            ));
+            let (host, codex, dir) = make_host_with_desk_and_engine(
+                Some(desk),
+                Some(engine.clone() as Arc<dyn crate::screen::app_port::AppEngine>),
+            )
+            .await;
+            let cwd = dir.path().display().to_string();
+            let (_, caller) = start_thread(&host, &codex, "cua-guard-engine", &cwd).await;
+
+            let _ = engine.emergency_stop_all("engine stop").await;
+            assert!(engine.control_state().emergency_stopped);
+
+            for (path, payload) in [
+                (
+                    "computer_use.request",
+                    json!({ "purpose": "Engine stopped", "apps": ["com.apple.TextEdit"] }),
+                ),
+                (
+                    "computer_use.update",
+                    json!({ "apps": ["com.apple.Safari"] }),
+                ),
+            ] {
+                let res = handle_host(&host, &caller, path, payload).await.unwrap();
+                assert!(
+                    matches!(
+                        res,
+                        SurfaceResult::Error { ref error }
+                            if error.code == ErrorCode::Unavailable
+                                && error.reason == "computer_use_emergency_stopped"
+                    ),
+                    "{path} expected computer_use_emergency_stopped from AppEngine, got {res:?}"
+                );
+            }
+
+            assert!(engine.resume_from_emergency_stop());
+            let after_resume = handle_host(
+                &host,
+                &caller,
+                "computer_use.request",
+                json!({ "purpose": "Resumed", "apps": ["com.apple.TextEdit"] }),
+            )
+            .await
+            .unwrap();
+            assert!(
+                matches!(after_resume, SurfaceResult::NeedsHuman { .. }),
+                "expected NeedsHuman after engine resume, got {after_resume:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn computer_use_request_and_update_attach_code_cell_approval_on_initial_and_retry() {
+        let desk = Arc::new(HostDesk::default());
+        let (host, codex, dir) = make_host_with_desk(Some(desk)).await;
+        let cwd = dir.path().display().to_string();
+        let (tid, caller) = start_thread(&host, &codex, "cua-codecell", &cwd).await;
+
+        let find_opened = |req_id: &str| -> RequestOpened {
+            host.store()
+                .read_after(&tid, 0)
+                .unwrap()
+                .into_iter()
+                .find_map(|l| match l.event {
+                    LogEvent::RequestOpened(o) if o.request_id.as_str() == req_id => Some(o),
+                    _ => None,
+                })
+                .expect("RequestOpened must exist")
+        };
+
+        // 1) computer_use.request: initial (None) + retry after Cancel (ClosedAt(0)).
+        let req_cell0 = sample_code_cell("computer_use.request", 0, "cua-req-0");
+        let SurfaceResult::NeedsHuman {
+            handoff: req_h0, ..
+        } = crate::mcp::code_run::ACTIVE_CODE_CELL_CALL
+            .scope(req_cell0, async {
+                handle_host(
+                    &host,
+                    &caller,
+                    "computer_use.request",
+                    json!({ "purpose": "Read TextEdit", "apps": ["com.apple.TextEdit"] }),
+                )
+                .await
+                .unwrap()
+            })
+            .await
+        else {
+            panic!("expected NeedsHuman for initial computer_use.request");
+        };
+        let req_meta0 = find_opened(&req_h0.handoff_id)
+            .code_cell_approval
+            .expect("initial computer_use.request must attach code_cell_approval");
+        assert_eq!(req_meta0.cell_id, "cell-0");
+        assert_eq!(req_meta0.blocked_path, "computer_use.request");
+
+        resolve_approval(
+            &host,
+            &tid,
+            &req_h0.handoff_id,
+            RequestOutcome::Cancel,
+            "cua-req-cancel",
+        )
+        .await;
+
+        let req_cell1 = sample_code_cell("computer_use.request", 1, "cua-req-1");
+        let SurfaceResult::NeedsHuman {
+            handoff: req_h1, ..
+        } = crate::mcp::code_run::ACTIVE_CODE_CELL_CALL
+            .scope(req_cell1, async {
+                handle_host(
+                    &host,
+                    &caller,
+                    "computer_use.request",
+                    json!({ "purpose": "Retry TextEdit", "apps": ["com.apple.TextEdit"] }),
+                )
+                .await
+                .unwrap()
+            })
+            .await
+        else {
+            panic!("expected NeedsHuman for retry computer_use.request");
+        };
+        assert_ne!(req_h1.handoff_id, req_h0.handoff_id);
+        let req_meta1 = find_opened(&req_h1.handoff_id)
+            .code_cell_approval
+            .expect("retry computer_use.request (ClosedAt) must attach code_cell_approval");
+        assert_eq!(req_meta1.cell_id, "cell-1");
+        assert_eq!(req_meta1.blocked_step, 1);
+
+        // 2) computer_use.update: initial (None) + retry after Cancel (ClosedAt(0)).
+        let upd_cell2 = sample_code_cell("computer_use.update", 2, "cua-upd-2");
+        let SurfaceResult::NeedsHuman {
+            handoff: upd_h0, ..
+        } = crate::mcp::code_run::ACTIVE_CODE_CELL_CALL
+            .scope(upd_cell2, async {
+                handle_host(
+                    &host,
+                    &caller,
+                    "computer_use.update",
+                    json!({ "apps": ["com.apple.Safari"] }),
+                )
+                .await
+                .unwrap()
+            })
+            .await
+        else {
+            panic!("expected NeedsHuman for initial computer_use.update");
+        };
+        let upd_meta0 = find_opened(&upd_h0.handoff_id)
+            .code_cell_approval
+            .expect("initial computer_use.update must attach code_cell_approval");
+        assert_eq!(upd_meta0.cell_id, "cell-2");
+        assert_eq!(upd_meta0.blocked_path, "computer_use.update");
+
+        resolve_approval(
+            &host,
+            &tid,
+            &upd_h0.handoff_id,
+            RequestOutcome::Cancel,
+            "cua-upd-cancel",
+        )
+        .await;
+
+        let upd_cell3 = sample_code_cell("computer_use.update", 3, "cua-upd-3");
+        let SurfaceResult::NeedsHuman {
+            handoff: upd_h1, ..
+        } = crate::mcp::code_run::ACTIVE_CODE_CELL_CALL
+            .scope(upd_cell3, async {
+                handle_host(
+                    &host,
+                    &caller,
+                    "computer_use.update",
+                    json!({ "apps": ["com.apple.Safari"] }),
+                )
+                .await
+                .unwrap()
+            })
+            .await
+        else {
+            panic!("expected NeedsHuman for retry computer_use.update");
+        };
+        assert_ne!(upd_h1.handoff_id, upd_h0.handoff_id);
+        let upd_meta1 = find_opened(&upd_h1.handoff_id)
+            .code_cell_approval
+            .expect("retry computer_use.update (ClosedAt) must attach code_cell_approval");
+        assert_eq!(upd_meta1.cell_id, "cell-3");
+        assert_eq!(upd_meta1.blocked_step, 3);
+    }
+
+    #[tokio::test]
+    async fn persisted_review_ledger_bounds_applied_requests_and_migrates_legacy_json() {
+        let make_decision = |idx: usize| -> ReviewEntryInput {
+            serde_json::from_value(json!({
+                "kind": "decision",
+                "findingId": format!("f-{idx}"),
+                "severity": "low",
+                "cites": "src/lib.rs:1",
+                "summary": format!("Finding {idx}"),
+                "decision": "accepted",
+                "evidence": null
+            }))
+            .unwrap()
+        };
+
+        // 1) Recording MAX_APPLIED_REVIEW_REQUESTS + 10 keys keeps both structures strictly bounded
+        //    at MAX_APPLIED_REVIEW_REQUESTS and evicts the oldest 10 keys.
+        let mut ledger = PersistedReviewLedger {
+            task_id: "task-bound".to_owned(),
+            ..Default::default()
+        };
+        let total = MAX_APPLIED_REVIEW_REQUESTS + 10;
+        for i in 0..total {
+            ledger.record_applied_request(format!("req-{i:04}"), vec![make_decision(i)]);
+        }
+        assert_eq!(ledger.applied_requests.len(), MAX_APPLIED_REVIEW_REQUESTS);
+        assert_eq!(
+            ledger.applied_request_order.len(),
+            MAX_APPLIED_REVIEW_REQUESTS
+        );
+        for i in 0..10 {
+            assert!(
+                !ledger.applied_requests.contains_key(&format!("req-{i:04}")),
+                "oldest key req-{i:04} should have been evicted"
+            );
+        }
+        for i in 10..total {
+            assert_eq!(
+                ledger.applied_requests.get(&format!("req-{i:04}")),
+                Some(&vec![make_decision(i)])
+            );
+        }
+
+        // 2) Legacy JSON without `appliedRequestOrder` deserializes cleanly and prunes properly.
+        let mut legacy_map = BTreeMap::new();
+        for i in 0..MAX_APPLIED_REVIEW_REQUESTS {
+            legacy_map.insert(format!("legacy-{i:04}"), vec![make_decision(i)]);
+        }
+        let legacy_json = serde_json::to_string(&json!({
+            "taskId": "task-legacy",
+            "entries": [],
+            "appliedRequests": legacy_map,
+        }))
+        .unwrap();
+        let mut legacy: PersistedReviewLedger = serde_json::from_str(&legacy_json).unwrap();
+        assert!(legacy.applied_request_order.is_empty());
+        assert_eq!(legacy.applied_requests.len(), MAX_APPLIED_REVIEW_REQUESTS);
+
+        legacy.record_applied_request("req-fresh".to_owned(), vec![make_decision(9999)]);
+        assert_eq!(legacy.applied_requests.len(), MAX_APPLIED_REVIEW_REQUESTS);
+        assert_eq!(
+            legacy.applied_request_order.len(),
+            MAX_APPLIED_REVIEW_REQUESTS
+        );
+        assert!(!legacy.applied_requests.contains_key("legacy-0000"));
+        assert!(legacy.applied_requests.contains_key("legacy-0001"));
+        assert!(legacy.applied_requests.contains_key("req-fresh"));
+
+        // 3) End-to-end replay and mismatch detection still work for the newest keys after pruning.
+        let (host, codex, dir) = make_host().await;
+        let cwd = dir.path().display().to_string();
+        let (parent_tid, caller) = start_thread(&host, &codex, "bound-parent", &cwd).await;
+        let (review_tid, _) = start_thread_with_text(
+            &host,
+            &codex,
+            "bound-child",
+            &cwd,
+            Some(parent_tid),
+            "Act as the review sub-agent for this task. Review changes.",
+        )
+        .await;
+        let fname = safe_review_task_filename(review_tid.as_str()).unwrap();
+        let ledger_path = host
+            .options()
+            .data_dir
+            .join(REVIEW_FINDINGS_DIR)
+            .join(fname);
+        let seeded = PersistedReviewLedger {
+            task_id: review_tid.to_string(),
+            entries: Vec::new(),
+            applied_requests: legacy_map,
+            applied_request_order: VecDeque::new(),
+        };
+        atomic_write_json(&ledger_path, &seeded).unwrap();
+
+        let fresh_payload = json!({
+            "taskId": review_tid,
+            "entries": [{
+                "kind": "decision",
+                "findingId": "f-newest",
+                "severity": "low",
+                "cites": "src/lib.rs:9",
+                "summary": "Newest finding",
+                "decision": "accepted",
+                "evidence": null
+            }],
+            "clientRequestId": "req-newest"
+        });
+        let first = handle_host(
+            &host,
+            &caller,
+            "review_findings.record",
+            fresh_payload.clone(),
+        )
+        .await
+        .unwrap();
+        assert!(first.is_ok(), "{first:?}");
+
+        // Persisted file stays bounded at MAX_APPLIED_REVIEW_REQUESTS.
+        let reloaded = load_review_ledger(&ledger_path, review_tid.as_str()).unwrap();
+        assert_eq!(reloaded.applied_requests.len(), MAX_APPLIED_REVIEW_REQUESTS);
+        assert_eq!(
+            reloaded.applied_request_order.len(),
+            MAX_APPLIED_REVIEW_REQUESTS
+        );
+        assert!(!reloaded.applied_requests.contains_key("legacy-0000"));
+        assert!(reloaded.applied_requests.contains_key("req-newest"));
+
+        // Exact replay of newest key succeeds without duplicating entries.
+        let replay = handle_host(&host, &caller, "review_findings.record", fresh_payload)
+            .await
+            .unwrap();
+        let SurfaceResult::Ok { value: rv, .. } = replay else {
+            panic!("expected ok replay: {replay:?}");
+        };
+        assert_eq!(rv["reviewLedger"].as_array().unwrap().len(), 1);
+
+        // Mismatch on newest key returns Conflict / idempotency_mismatch.
+        let mismatch = handle_host(
+            &host,
+            &caller,
+            "review_findings.record",
+            json!({
+                "taskId": review_tid,
+                "entries": [{
+                    "kind": "decision",
+                    "findingId": "f-different",
+                    "severity": "low",
+                    "cites": "src/lib.rs:10",
+                    "summary": "Different finding",
+                    "decision": "accepted",
+                    "evidence": null
+                }],
+                "clientRequestId": "req-newest"
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            mismatch,
+            SurfaceResult::Error { ref error }
+                if error.code == ErrorCode::Conflict && error.reason == "idempotency_mismatch"
+        ));
     }
 }

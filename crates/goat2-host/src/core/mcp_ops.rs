@@ -6387,6 +6387,26 @@ impl McpHost for Host {
         crate::appearance::mcp::precheck(self, path, args)
     }
 
+    #[allow(clippy::result_large_err)]
+    async fn precheck_control_extended_write(
+        &self,
+        _caller: &Caller,
+        path: &str,
+        args: &serde_json::Value,
+    ) -> Result<(), SurfaceResult> {
+        crate::mcp::control_extended::precheck_write(self, path, args)
+    }
+
+    #[allow(clippy::result_large_err)]
+    async fn authorize_extra_write(
+        &self,
+        caller: &Caller,
+        path: &str,
+        args: &serde_json::Value,
+    ) -> Result<(), SurfaceResult> {
+        crate::mcp::extra_dispatch::authorize_extra_write(self, caller, path, args).await
+    }
+
     async fn environment_settings_read(
         &self,
         caller: &Caller,
@@ -7239,6 +7259,9 @@ impl McpHost for Host {
             Ok(c) => c,
             Err(e) => return *e,
         };
+        if let Err(result) = crate::mcp::extra_dispatch::authorize_task_cancel(self, caller).await {
+            return result;
+        }
         let reserved_key = if let Some(ref req_id) = args.client_request_id {
             let key = crate::mcp::keys::key_for(caller.thread_id.as_str(), "task.cancel", req_id);
             let key_args = json!({

@@ -2229,6 +2229,14 @@ impl Service {
         {
             return result;
         }
+        if control_extended::is_write_path(path)
+            && let Err(result) = self
+                .host
+                .precheck_control_extended_write(&caller, path, &args)
+                .await
+        {
+            return result;
+        }
         if matches!(
             path,
             "environment.settings_update"
@@ -2248,7 +2256,7 @@ impl Service {
                     serde_json::from_value(args.clone()).expect("decoded");
                 Some(format!("{}:{}", decoded.pen_node_id, decoded.device_id))
             } else {
-                None
+                control_extended::write_gate_target(path, &args)
             };
             if let Err(result) = self
                 .host
@@ -2257,6 +2265,11 @@ impl Service {
             {
                 return result;
             }
+        }
+        if extra_dispatch::is_approval_gated_write_path(path)
+            && let Err(result) = self.host.authorize_extra_write(&caller, path, &args).await
+        {
+            return result;
         }
         if matches!(
             path,

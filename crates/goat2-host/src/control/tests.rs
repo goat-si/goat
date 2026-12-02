@@ -567,6 +567,206 @@ async fn machine_trust_always_requires_exact_binding_person_approval_and_isolate
 }
 
 #[tokio::test]
+async fn bot_write_always_requires_single_call_person_approval_even_in_full_access() {
+    let probe = sample_probe(None, vec![sample_model("gpt-6.1-terra", Some(false))]);
+    let (host, codex, dir) = make_host(probe).await;
+    let cwd = dir.path().display().to_string();
+
+    let (full_id, full_caller) = start_person_run(
+        &host,
+        &codex,
+        "full-bot-write",
+        RuntimeMode::FullAccess,
+        &cwd,
+    )
+    .await;
+
+    // 1. Missing or malformed targets for bot.create / bot.update fail closed with InvalidRequest
+    //    without opening any approval card.
+    for (path, bad_target) in [
+        ("bot.create", None),
+        ("bot.create", Some("")),
+        ("bot.create", Some("   ")),
+        ("bot.update", None),
+        ("bot.update", Some("goat")),
+        ("bot.update", Some(":digest-a")),
+        ("bot.update", Some("goat:")),
+        ("bot.update", Some("  :  ")),
+    ] {
+        let err = host
+            .authorize_control_write(&full_caller, path, bad_target)
+            .await
+            .expect_err("invalid target must be rejected");
+        let (code, reason, _) = err_parts(err);
+        assert_eq!(code, ErrorCode::InvalidRequest, "{path} {bad_target:?}");
+        assert_eq!(reason, "invalid_request", "{path} {bad_target:?}");
+    }
+    assert!(
+        opened_grant_requests(&host, &full_id).is_empty(),
+        "invalid bot.write targets must not open approval requests"
+    );
+
+    let inspect_opened = |thread_id: &ThreadId, req_id: &str| {
+        let opened = host
+            .inner
+            .store
+            .read_after(thread_id, 0)
+            .unwrap()
+            .into_iter()
+            .find_map(|line| match line.event {
+                LogEvent::RequestOpened(opened) if opened.request_id.as_str() == req_id => {
+                    Some(opened)
+                }
+                _ => None,
+            })
+            .expect("RequestOpened present");
+        let item = opened.item.clone().expect("approval item present");
+        let decisions: Vec<_> = match item.body {
+            goat2_contracts::TurnItemBody::ApprovalRequest { options, .. } => options
+                .expect("options present")
+                .into_iter()
+                .map(|o| o.decision)
+                .collect(),
+            other => panic!("expected ApprovalRequest item, got {other:?}"),
+        };
+        assert_eq!(
+            decisions,
+            vec![
+                goat2_contracts::ApprovalDecision::Accept,
+                goat2_contracts::ApprovalDecision::Decline,
+            ],
+            "bot.write must only offer Accept and Decline (never AcceptForSession)"
+        );
+        opened
+    };
+
+    // 2. Even in FullAccess, bot.create requires explicit Accept/Decline approval scoped to the
+    //    single call digest.
+    let create_req_a = needs_human_id(
+        host.authorize_control_write(&full_caller, "bot.create", Some("create-digest-a"))
+            .await
+            .unwrap_err(),
+        "bot.create",
+    );
+    let _ = inspect_opened(&full_id, &create_req_a);
+
+    resolve_request(&host, &full_id, &create_req_a, RequestOutcome::Accept).await;
+    host.authorize_control_write(&full_caller, "bot.create", Some("create-digest-a"))
+        .await
+        .expect("approved bot.create target A should pass");
+
+    // A different bot.create target in the same run still requires its own approval.
+    let create_req_b = needs_human_id(
+        host.authorize_control_write(&full_caller, "bot.create", Some("create-digest-b"))
+            .await
+            .unwrap_err(),
+        "bot.create",
+    );
+    assert_ne!(create_req_a, create_req_b);
+
+    // 3. Even in FullAccess, bot.update requires explicit Accept/Decline approval naming botId,
+    //    and approving target A NEVER authorizes a different bot (e.g. Main Bot) or different patch.
+    let update_member_a = needs_human_id(
+        host.authorize_control_write(&full_caller, "bot.update", Some("bot_member:digest-a"))
+            .await
+            .unwrap_err(),
+        "bot.update",
+    );
+    let opened_member = inspect_opened(&full_id, &update_member_a);
+    assert!(
+        opened_member
+            .context
+            .as_deref()
+            .unwrap_or("")
+            .contains("bot_member"),
+        "bot.update prompt must name target botId: {:?}",
+        opened_member.context
+    );
+
+    resolve_request(&host, &full_id, &update_member_a, RequestOutcome::Accept).await;
+    host.authorize_control_write(&full_caller, "bot.update", Some("bot_member:digest-a"))
+        .await
+        .expect("approved bot.update target A should pass");
+
+    // Same bot, different patch digest -> still gated.
+    let update_member_b = needs_human_id(
+        host.authorize_control_write(&full_caller, "bot.update", Some("bot_member:digest-b"))
+            .await
+            .unwrap_err(),
+        "bot.update",
+    );
+    assert_ne!(update_member_a, update_member_b);
+
+    // Main Bot ('goat') -> still gated, prompt names 'goat', and Decline blocks the call.
+    let update_main = needs_human_id(
+        host.authorize_control_write(&full_caller, "bot.update", Some("goat:digest-a"))
+            .await
+            .unwrap_err(),
+        "bot.update",
+    );
+    assert_ne!(update_member_a, update_main);
+    let opened_main = inspect_opened(&full_id, &update_main);
+    assert!(
+        opened_main
+            .context
+            .as_deref()
+            .unwrap_or("")
+            .contains("goat"),
+        "Main Bot update prompt must name 'goat': {:?}",
+        opened_main.context
+    );
+    resolve_request(&host, &full_id, &update_main, RequestOutcome::Decline).await;
+    let (code, reason, _) = err_parts(
+        host.authorize_control_write(&full_caller, "bot.update", Some("goat:digest-a"))
+            .await
+            .unwrap_err(),
+    );
+    assert_eq!(code, ErrorCode::PermissionDenied);
+    assert_eq!(reason, "capability_denied");
+
+    // 4. Outside full-access, settings.write "Always allow" (AcceptForSession) NEVER authorizes
+    //    bot.create or bot.update, while it does authorize settings.write paths like skill.set_enabled.
+    let (auto_id, auto_caller) =
+        start_person_run(&host, &codex, "auto-bot-write", RuntimeMode::Auto, &cwd).await;
+    let settings_req = needs_human_id(
+        invoke_mutation(&host, &auto_caller, "environment.settings_update", "sw-1").await,
+        "environment.settings_update",
+    );
+    resolve_request(
+        &host,
+        &auto_id,
+        &settings_req,
+        RequestOutcome::AcceptForSession,
+    )
+    .await;
+    assert_mutation_ran(
+        "environment.settings_update",
+        invoke_mutation(&host, &auto_caller, "environment.settings_update", "sw-1").await,
+    );
+    host.authorize_control_write(&auto_caller, "skill.set_enabled", None)
+        .await
+        .expect("settings.write AcceptForSession should authorize skill.set_enabled");
+
+    let auto_create_req = needs_human_id(
+        host.authorize_control_write(&auto_caller, "bot.create", Some("auto-create-1"))
+            .await
+            .unwrap_err(),
+        "bot.create",
+    );
+    let auto_update_req = needs_human_id(
+        host.authorize_control_write(&auto_caller, "bot.update", Some("goat:auto-update-1"))
+            .await
+            .unwrap_err(),
+        "bot.update",
+    );
+    assert_ne!(auto_create_req, settings_req);
+    assert_ne!(auto_update_req, settings_req);
+    assert_ne!(auto_create_req, auto_update_req);
+    let _ = inspect_opened(&auto_id, &auto_create_req);
+    let _ = inspect_opened(&auto_id, &auto_update_req);
+}
+
+#[tokio::test]
 async fn settings_allowlist_refusals_never_echo_secrets_and_full_access_update_persists() {
     let (host, codex, dir) = make_host(sample_probe(
         None,

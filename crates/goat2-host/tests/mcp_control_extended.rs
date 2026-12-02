@@ -13,10 +13,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use goat2_contracts::{
-    ClientFrame, MachineRef, McpSecretInput, McpServerInput, ModelSelection, ProviderConfigPatch,
-    ProviderEnvironmentPatch, ProviderInstanceId, ProviderProbeResult, RequestOutcome, RuntimeMode,
+    ApprovalDecision, ClientFrame, LogEvent, MachineRef, McpSecretInput, McpServerInput,
+    ModelSelection, ProviderConfigPatch, ProviderEnvironmentPatch, ProviderInstanceId,
+    ProviderProbeResult, RequestKind, RequestOpened, RequestOrigin, RequestOutcome, RuntimeMode,
     ServerProviderAuth, ServerProviderAuthStatus, ServerProviderModel, ServerProviderState,
-    ThreadId, ThreadKind,
+    ThreadId, ThreadKind, TurnItemBody,
 };
 use goat2_host::api::{McpHost, WsHost};
 use goat2_host::core::{Host, HostOptions};
@@ -321,6 +322,102 @@ async fn goat_call(url: &str, token: &str, path: &str, args: Value) -> Value {
 
 async fn goat_describe(url: &str, token: &str, args: Value) -> Value {
     mcp_tool(url, token, "goat_describe", args).await
+}
+
+async fn approve_handoff(host: &Host, tid: &ThreadId, handoff_id: &str, outcome: RequestOutcome) {
+    host.command(ClientFrame::ResolveRequest {
+        req_id: format!("resolve-{handoff_id}"),
+        client_request_id: format!("resolve-{handoff_id}-{outcome:?}"),
+        thread_id: tid.clone(),
+        request_id: handoff_id.into(),
+        outcome,
+        text: None,
+        answers: None,
+        option_id: None,
+    })
+    .await
+    .unwrap();
+}
+
+fn opened_approval_requests(host: &Host, tid: &ThreadId) -> Vec<RequestOpened> {
+    host.store()
+        .read_after(tid, 0)
+        .unwrap()
+        .into_iter()
+        .filter_map(|line| match line.event {
+            LogEvent::RequestOpened(opened)
+                if opened.kind == RequestKind::Approval
+                    && opened.origin == Some(RequestOrigin::Engine) =>
+            {
+                Some(opened)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn find_opened_approval(host: &Host, tid: &ThreadId, handoff_id: &str) -> RequestOpened {
+    opened_approval_requests(host, tid)
+        .into_iter()
+        .find(|opened| opened.request_id.as_str() == handoff_id)
+        .unwrap_or_else(|| panic!("missing RequestOpened for handoffId '{handoff_id}'"))
+}
+
+fn assert_accept_decline_only(opened: &RequestOpened) {
+    let item = opened
+        .item
+        .as_ref()
+        .expect("approval RequestOpened must include TurnItem");
+    match &item.body {
+        TurnItemBody::ApprovalRequest { options, .. } => {
+            let decisions: Vec<ApprovalDecision> = options
+                .as_ref()
+                .expect("approval options present")
+                .iter()
+                .map(|o| o.decision.clone())
+                .collect();
+            assert_eq!(
+                decisions,
+                vec![ApprovalDecision::Accept, ApprovalDecision::Decline],
+                "bot.write approval must offer Accept/Decline only (never AcceptForSession)"
+            );
+        }
+        other => panic!("expected ApprovalRequest item, got {other:?}"),
+    }
+}
+
+async fn goat_call_with_bot_write_approval(
+    env: &TestEnv,
+    tid: &ThreadId,
+    token: &str,
+    path: &str,
+    args: Value,
+) -> (String, Value) {
+    let first = goat_call(&env.mcp_url, token, path, args.clone()).await;
+    assert_eq!(
+        first["status"], "needs_human",
+        "{path} must always require explicit bot.write approval: {first}"
+    );
+    assert_eq!(first["handoff"]["kind"], "approval");
+    assert_eq!(first["handoff"]["targetPath"], path);
+    let handoff_id = first["handoff"]["handoffId"]
+        .as_str()
+        .expect("handoffId present")
+        .to_owned();
+    let opened = find_opened_approval(&env.host, tid, &handoff_id);
+    assert_accept_decline_only(&opened);
+    if path == "bot.update"
+        && let Some(bot_id) = args.get("botId").and_then(Value::as_str)
+    {
+        let context = opened.context.as_deref().unwrap_or("");
+        assert!(
+            context.contains(bot_id),
+            "bot.update approval prompt must name target botId '{bot_id}': {context}"
+        );
+    }
+    approve_handoff(&env.host, tid, &handoff_id, RequestOutcome::Accept).await;
+    let second = goat_call(&env.mcp_url, token, path, args).await;
+    (handoff_id, second)
 }
 
 #[tokio::test]
@@ -855,7 +952,7 @@ async fn secret_list_security_canary_returns_metadata_only() {
 #[tokio::test]
 async fn bot_crud_and_main_bot_invariants() {
     let env = TestEnv::start().await;
-    let (_, token) = env.start_thread("bots", RuntimeMode::FullAccess).await;
+    let (tid, token) = env.start_thread("bots", RuntimeMode::FullAccess).await;
 
     // Disable `grok` so we can verify disabled-provider rejection.
     env.host
@@ -883,6 +980,7 @@ async fn bot_crud_and_main_bot_invariants() {
         .find(|b| b["role"] == "main")
         .expect("main bot must exist");
     let main_bot_id = main_bot["botId"].as_str().unwrap().to_owned();
+    let original_main_instructions = main_bot.get("instructions").cloned().unwrap_or(Value::Null);
 
     // 2. bot.read reads Main Bot and rejects unknown botId.
     let read_main = goat_call(
@@ -906,20 +1004,18 @@ async fn bot_crud_and_main_bot_invariants() {
     assert_eq!(missing_bot["error"]["code"], "not_found");
     assert_eq!(missing_bot["error"]["reason"], "bot_not_found");
 
-    // 3. bot.create creates a member bot cleanly and persists it (using DEFAULT_FACE squircle/zinc).
-    let created = goat_call(
-        &env.mcp_url,
-        &token,
-        "bot.create",
-        json!({
-            "name": "Ops Helper",
-            "purpose": "Monitors builds and alerts",
-            "defaultModelSelection": { "instanceId": "codex", "model": "gpt-6-astra" },
-            "instructions": "Keep updates concise.",
-            "clientRequestId": "create-ops-1"
-        }),
-    )
-    .await;
+    // 3. Even in FullAccess, bot.create requires explicit Accept/Decline bot.write approval, then
+    //    creates a member bot cleanly and persists it (using DEFAULT_FACE squircle/zinc).
+    let create_payload = json!({
+        "name": "Ops Helper",
+        "purpose": "Monitors builds and alerts",
+        "defaultModelSelection": { "instanceId": "codex", "model": "gpt-6-astra" },
+        "instructions": "Keep updates concise.",
+        "clientRequestId": "create-ops-1"
+    });
+    let (_create_handoff_id, created) =
+        goat_call_with_bot_write_approval(&env, &tid, &token, "bot.create", create_payload.clone())
+            .await;
     assert_eq!(created["status"], "ok", "{created}");
     let member_id = created["value"]["bot"]["botId"]
         .as_str()
@@ -939,19 +1035,7 @@ async fn bot_crud_and_main_bot_invariants() {
 
     // Replaying bot.create with the same clientRequestId must return the exact same bot and
     // never create a duplicate.
-    let replayed_create = goat_call(
-        &env.mcp_url,
-        &token,
-        "bot.create",
-        json!({
-            "name": "Ops Helper",
-            "purpose": "Monitors builds and alerts",
-            "defaultModelSelection": { "instanceId": "codex", "model": "gpt-6-astra" },
-            "instructions": "Keep updates concise.",
-            "clientRequestId": "create-ops-1"
-        }),
-    )
-    .await;
+    let replayed_create = goat_call(&env.mcp_url, &token, "bot.create", create_payload).await;
     assert_eq!(replayed_create["status"], "ok", "{replayed_create}");
     assert_eq!(replayed_create["value"]["bot"]["botId"], member_id);
 
@@ -967,7 +1051,10 @@ async fn bot_crud_and_main_bot_invariants() {
     assert_eq!(members["value"]["total"], 1);
     assert_eq!(members["value"]["bots"][0]["botId"], member_id);
 
-    // 4. bot.create validation & invariant rejections.
+    // 4. bot.create pre-auth validation & invariant rejections fail immediately in FullAccess
+    //    and open ZERO approval cards.
+    let approvals_before_create_checks = opened_approval_requests(&env.host, &tid).len();
+
     let blank_name = goat_call(
         &env.mcp_url,
         &token,
@@ -1041,20 +1128,24 @@ async fn bot_crud_and_main_bot_invariants() {
         "invalid_model_selection"
     );
 
-    // 5. bot.update succeeds on valid member updates.
-    let updated = goat_call(
-        &env.mcp_url,
-        &token,
-        "bot.update",
-        json!({
-            "botId": member_id,
-            "name": "Release Helper",
-            "purpose": "Tracks release checklists",
-            "instructions": "Always report verification status.",
-            "clientRequestId": "update-ops-1"
-        }),
-    )
-    .await;
+    assert_eq!(
+        opened_approval_requests(&env.host, &tid).len(),
+        approvals_before_create_checks,
+        "invalid bot.create calls must fail pre-auth validation without opening any approval cards"
+    );
+
+    // 5. bot.update succeeds on valid member updates after explicit bot.write approval, and
+    //    replays cleanly with the same clientRequestId.
+    let update_payload = json!({
+        "botId": member_id,
+        "name": "Release Helper",
+        "purpose": "Tracks release checklists",
+        "instructions": "Always report verification status.",
+        "clientRequestId": "update-ops-1"
+    });
+    let (member_update_handoff_id, updated) =
+        goat_call_with_bot_write_approval(&env, &tid, &token, "bot.update", update_payload.clone())
+            .await;
     assert_eq!(updated["status"], "ok", "{updated}");
     assert_eq!(updated["value"]["bot"]["name"], "Release Helper");
     assert_eq!(
@@ -1066,7 +1157,68 @@ async fn bot_crud_and_main_bot_invariants() {
         "Always report verification status."
     );
 
-    // 6. bot.update rejects empty patch, blank name, oversized instructions, face.goat=true, and Main Bot face change.
+    let replayed_update = goat_call(&env.mcp_url, &token, "bot.update", update_payload).await;
+    assert_eq!(replayed_update["status"], "ok", "{replayed_update}");
+    assert_eq!(replayed_update["value"]["bot"]["name"], "Release Helper");
+
+    // 5b. Even in FullAccess and immediately after approving a member bot update in the same run,
+    //     attempting to overwrite Main Bot's instructions MUST return needs_human with
+    //     Accept/Decline-only options naming Main Bot's botId, and MUST NOT modify Main Bot.
+    let main_instructions_gated = goat_call(
+        &env.mcp_url,
+        &token,
+        "bot.update",
+        json!({
+            "botId": main_bot_id,
+            "instructions": "Overwrite main bot instructions without consent.",
+            "clientRequestId": "hijack-main-instructions-1"
+        }),
+    )
+    .await;
+    assert_eq!(
+        main_instructions_gated["status"], "needs_human",
+        "FullAccess bot.update on Main Bot instructions must return needs_human: {main_instructions_gated}"
+    );
+    assert_eq!(main_instructions_gated["handoff"]["kind"], "approval");
+    assert_eq!(
+        main_instructions_gated["handoff"]["targetPath"],
+        "bot.update"
+    );
+    let main_handoff_id = main_instructions_gated["handoff"]["handoffId"]
+        .as_str()
+        .expect("Main Bot handoffId present");
+    assert_ne!(
+        main_handoff_id, member_update_handoff_id,
+        "approving a member bot update must never cover a Main Bot update"
+    );
+    let opened_main = find_opened_approval(&env.host, &tid, main_handoff_id);
+    assert_accept_decline_only(&opened_main);
+    let main_context = opened_main.context.as_deref().unwrap_or("");
+    assert!(
+        main_context.contains(&main_bot_id),
+        "Main Bot approval prompt must name botId '{main_bot_id}': {main_context}"
+    );
+    let main_after_gated = goat_call(
+        &env.mcp_url,
+        &token,
+        "bot.read",
+        json!({ "botId": main_bot_id }),
+    )
+    .await;
+    assert_eq!(main_after_gated["status"], "ok");
+    assert_eq!(
+        main_after_gated["value"]["bot"]
+            .get("instructions")
+            .cloned()
+            .unwrap_or(Value::Null),
+        original_main_instructions,
+        "Main Bot instructions must remain untouched before explicit approval"
+    );
+
+    // 6. bot.update pre-auth validation rejects invalid payloads immediately in FullAccess and
+    //    opens ZERO approval cards.
+    let approvals_before_update_checks = opened_approval_requests(&env.host, &tid).len();
+
     let empty_patch = goat_call(
         &env.mcp_url,
         &token,
@@ -1101,6 +1253,24 @@ async fn bot_crud_and_main_bot_invariants() {
     assert_eq!(oversized["status"], "error", "{oversized}");
     assert_eq!(oversized["error"]["reason"], "invalid_params");
 
+    let missing_update_bot = goat_call(
+        &env.mcp_url,
+        &token,
+        "bot.update",
+        json!({
+            "botId": "bot_does_not_exist",
+            "purpose": "Should fail before approval",
+            "clientRequestId": "missing-update-bot"
+        }),
+    )
+    .await;
+    assert_eq!(
+        missing_update_bot["status"], "error",
+        "{missing_update_bot}"
+    );
+    assert_eq!(missing_update_bot["error"]["code"], "not_found");
+    assert_eq!(missing_update_bot["error"]["reason"], "bot_not_found");
+
     let member_goat_face = goat_call(
         &env.mcp_url,
         &token,
@@ -1116,23 +1286,6 @@ async fn bot_crud_and_main_bot_invariants() {
     assert_eq!(member_goat_face["error"]["code"], "permission_denied");
     assert_eq!(member_goat_face["error"]["reason"], "not_allowed");
 
-    let member_valid_face = goat_call(
-        &env.mcp_url,
-        &token,
-        "bot.update",
-        json!({
-            "botId": member_id,
-            "face": { "shape": "round", "color": "ember", "goat": false },
-            "clientRequestId": "member-valid-face"
-        }),
-    )
-    .await;
-    assert_eq!(member_valid_face["status"], "ok", "{member_valid_face}");
-    assert_eq!(
-        member_valid_face["value"]["bot"]["face"],
-        json!({ "shape": "round", "color": "ember", "goat": false })
-    );
-
     let main_face_change = goat_call(
         &env.mcp_url,
         &token,
@@ -1147,6 +1300,71 @@ async fn bot_crud_and_main_bot_invariants() {
     assert_eq!(main_face_change["status"], "error", "{main_face_change}");
     assert_eq!(main_face_change["error"]["code"], "permission_denied");
     assert_eq!(main_face_change["error"]["reason"], "not_allowed");
+
+    let update_unknown_provider = goat_call(
+        &env.mcp_url,
+        &token,
+        "bot.update",
+        json!({
+            "botId": member_id,
+            "defaultModelSelection": { "instanceId": "missingProvider", "model": "some-model" },
+            "clientRequestId": "update-bad-provider-1"
+        }),
+    )
+    .await;
+    assert_eq!(
+        update_unknown_provider["status"], "error",
+        "{update_unknown_provider}"
+    );
+    assert_eq!(
+        update_unknown_provider["error"]["reason"],
+        "invalid_model_selection"
+    );
+
+    let update_disabled_provider = goat_call(
+        &env.mcp_url,
+        &token,
+        "bot.update",
+        json!({
+            "botId": member_id,
+            "defaultModelSelection": { "instanceId": "grok", "model": "grok-4" },
+            "clientRequestId": "update-bad-provider-2"
+        }),
+    )
+    .await;
+    assert_eq!(
+        update_disabled_provider["status"], "error",
+        "{update_disabled_provider}"
+    );
+    assert_eq!(
+        update_disabled_provider["error"]["reason"],
+        "invalid_model_selection"
+    );
+
+    assert_eq!(
+        opened_approval_requests(&env.host, &tid).len(),
+        approvals_before_update_checks,
+        "invalid bot.update calls must fail pre-auth validation without opening any approval cards"
+    );
+
+    // Valid member face update succeeds after explicit approval.
+    let (_, member_valid_face) = goat_call_with_bot_write_approval(
+        &env,
+        &tid,
+        &token,
+        "bot.update",
+        json!({
+            "botId": member_id,
+            "face": { "shape": "round", "color": "ember", "goat": false },
+            "clientRequestId": "member-valid-face"
+        }),
+    )
+    .await;
+    assert_eq!(member_valid_face["status"], "ok", "{member_valid_face}");
+    assert_eq!(
+        member_valid_face["value"]["bot"]["face"],
+        json!({ "shape": "round", "color": "ember", "goat": false })
+    );
 
     env.shutdown().await;
 }
@@ -1421,10 +1639,12 @@ async fn channel_list_and_status_reflect_live_host_channels() {
 async fn extended_write_paths_require_settings_write_approval_outside_full_access() {
     let env = TestEnv::start().await;
 
-    // Seed a member bot first using a full-access thread so we can test bot.update gating too.
-    let (_, full_token) = env.start_thread("gate-full", RuntimeMode::FullAccess).await;
-    let created = goat_call(
-        &env.mcp_url,
+    // Seed a member bot first using a full-access thread (which STILL requires explicit
+    // bot.write approval) so we can test bot.update gating too.
+    let (full_tid, full_token) = env.start_thread("gate-full", RuntimeMode::FullAccess).await;
+    let (_, created) = goat_call_with_bot_write_approval(
+        &env,
+        &full_tid,
         &full_token,
         "bot.create",
         json!({
@@ -1436,6 +1656,17 @@ async fn extended_write_paths_require_settings_write_approval_outside_full_acces
     .await;
     assert_eq!(created["status"], "ok", "{created}");
     let member_bot_id = created["value"]["bot"]["botId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let all_bots = goat_call(&env.mcp_url, &full_token, "bot.list", json!({})).await;
+    let main_bot_id = all_bots["value"]["bots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["role"] == "main")
+        .expect("main bot present")["botId"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -1461,45 +1692,8 @@ async fn extended_write_paths_require_settings_write_approval_outside_full_acces
         );
     }
 
-    // Write paths MUST return needs_human (settings.write approval) outside full-access.
-    let bot_create_gated = goat_call(
-        &env.mcp_url,
-        &restricted_token,
-        "bot.create",
-        json!({
-            "name": "Should Not Create",
-            "clientRequestId": "gate-bot-create"
-        }),
-    )
-    .await;
-    assert_eq!(
-        bot_create_gated["status"], "needs_human",
-        "bot.create must require approval outside full-access: {bot_create_gated}"
-    );
-    assert_eq!(bot_create_gated["handoff"]["kind"], "approval");
-    assert_eq!(bot_create_gated["handoff"]["targetPath"], "bot.create");
-    let grant_request_id = bot_create_gated["handoff"]["handoffId"]
-        .as_str()
-        .expect("approval handoff should include handoffId")
-        .to_owned();
-
-    let bot_update_gated = goat_call(
-        &env.mcp_url,
-        &restricted_token,
-        "bot.update",
-        json!({
-            "botId": member_bot_id,
-            "purpose": "Should not apply",
-            "clientRequestId": "gate-bot-update"
-        }),
-    )
-    .await;
-    assert_eq!(
-        bot_update_gated["status"], "needs_human",
-        "bot.update must require approval outside full-access: {bot_update_gated}"
-    );
-    assert_eq!(bot_update_gated["handoff"]["kind"], "approval");
-
+    // skill.set_enabled uses settings.write: gated outside full-access, and granting
+    // AcceptForSession ("Always allow") authorizes skill.set_enabled for the rest of the session.
     let skill_toggle_gated = goat_call(
         &env.mcp_url,
         &restricted_token,
@@ -1517,8 +1711,125 @@ async fn extended_write_paths_require_settings_write_approval_outside_full_acces
         "skill.set_enabled must require approval outside full-access: {skill_toggle_gated}"
     );
     assert_eq!(skill_toggle_gated["handoff"]["kind"], "approval");
+    let settings_grant_id = skill_toggle_gated["handoff"]["handoffId"]
+        .as_str()
+        .expect("settings.write handoffId present")
+        .to_owned();
+    assert!(
+        env.host
+            .watch_settings()
+            .expect("settings watch")
+            .borrow()
+            .disabled_built_in_skills
+            .is_empty()
+    );
 
-    // Confirm none of the gated writes mutated host state (including no unapproved bot created).
+    approve_handoff(
+        &env.host,
+        &restricted_tid,
+        &settings_grant_id,
+        RequestOutcome::AcceptForSession,
+    )
+    .await;
+
+    let skill_toggle_after_session = goat_call(
+        &env.mcp_url,
+        &restricted_token,
+        "skill.set_enabled",
+        json!({
+            "name": "browser",
+            "scope": "built_in",
+            "enabled": false,
+            "clientRequestId": "gate-skill-toggle"
+        }),
+    )
+    .await;
+    assert_eq!(
+        skill_toggle_after_session["status"], "ok",
+        "settings.write AcceptForSession must authorize skill.set_enabled: {skill_toggle_after_session}"
+    );
+    let skill_toggle_followup = goat_call(
+        &env.mcp_url,
+        &restricted_token,
+        "skill.set_enabled",
+        json!({
+            "name": "browser",
+            "scope": "built_in",
+            "enabled": true,
+            "clientRequestId": "gate-skill-toggle-2"
+        }),
+    )
+    .await;
+    assert_eq!(
+        skill_toggle_followup["status"], "ok",
+        "settings.write AcceptForSession must cover subsequent skill.set_enabled calls: {skill_toggle_followup}"
+    );
+
+    // Even AFTER settings.write AcceptForSession ("Always allow"), bot.create and bot.update
+    // MUST STILL return needs_human with distinct Accept/Decline-only bot.write grant requests!
+    let bot_create_args = json!({
+        "name": "Should Not Create",
+        "clientRequestId": "gate-bot-create"
+    });
+    let bot_create_gated = goat_call(
+        &env.mcp_url,
+        &restricted_token,
+        "bot.create",
+        bot_create_args.clone(),
+    )
+    .await;
+    assert_eq!(
+        bot_create_gated["status"], "needs_human",
+        "bot.create must remain gated after settings.write AcceptForSession: {bot_create_gated}"
+    );
+    assert_eq!(bot_create_gated["handoff"]["kind"], "approval");
+    assert_eq!(bot_create_gated["handoff"]["targetPath"], "bot.create");
+    let create_grant_id = bot_create_gated["handoff"]["handoffId"]
+        .as_str()
+        .expect("bot.create handoffId present")
+        .to_owned();
+    assert_ne!(create_grant_id, settings_grant_id);
+    assert_accept_decline_only(&find_opened_approval(
+        &env.host,
+        &restricted_tid,
+        &create_grant_id,
+    ));
+
+    let bot_update_args = json!({
+        "botId": member_bot_id,
+        "purpose": "Approved member purpose",
+        "clientRequestId": "gate-bot-update"
+    });
+    let bot_update_gated = goat_call(
+        &env.mcp_url,
+        &restricted_token,
+        "bot.update",
+        bot_update_args.clone(),
+    )
+    .await;
+    assert_eq!(
+        bot_update_gated["status"], "needs_human",
+        "bot.update must remain gated after settings.write AcceptForSession: {bot_update_gated}"
+    );
+    assert_eq!(bot_update_gated["handoff"]["kind"], "approval");
+    assert_eq!(bot_update_gated["handoff"]["targetPath"], "bot.update");
+    let update_grant_id = bot_update_gated["handoff"]["handoffId"]
+        .as_str()
+        .expect("bot.update handoffId present")
+        .to_owned();
+    assert_ne!(update_grant_id, settings_grant_id);
+    assert_ne!(update_grant_id, create_grant_id);
+    let opened_member_update = find_opened_approval(&env.host, &restricted_tid, &update_grant_id);
+    assert_accept_decline_only(&opened_member_update);
+    assert!(
+        opened_member_update
+            .context
+            .as_deref()
+            .unwrap_or("")
+            .contains(&member_bot_id)
+    );
+
+    // Confirm neither bot.create nor bot.update mutated host state before approval.
     let listed_bots = goat_call(&env.mcp_url, &full_token, "bot.list", json!({})).await;
     assert_eq!(listed_bots["status"], "ok", "{listed_bots}");
     assert!(
@@ -1537,39 +1848,21 @@ async fn extended_write_paths_require_settings_write_approval_outside_full_acces
     )
     .await;
     assert_eq!(read_back["value"]["bot"]["purpose"], "Initial purpose");
-    assert!(
-        env.host
-            .watch_settings()
-            .expect("settings watch")
-            .borrow()
-            .disabled_built_in_skills
-            .is_empty()
-    );
 
-    // Approve the pending settings.write request and retry bot.create with the EXACT SAME
-    // clientRequestId to verify needs_human did not burn the idempotency key.
-    env.host
-        .command(ClientFrame::ResolveRequest {
-            req_id: "approve-settings-write".into(),
-            client_request_id: "approve-settings-write-1".into(),
-            thread_id: restricted_tid,
-            request_id: grant_request_id.into(),
-            outcome: RequestOutcome::Accept,
-            text: None,
-            answers: None,
-            option_id: None,
-        })
-        .await
-        .unwrap();
-
+    // Approve bot.create and retry with the EXACT SAME clientRequestId to verify needs_human
+    // did not burn the idempotency key and replays cleanly.
+    approve_handoff(
+        &env.host,
+        &restricted_tid,
+        &create_grant_id,
+        RequestOutcome::Accept,
+    )
+    .await;
     let bot_create_after_approval = goat_call(
         &env.mcp_url,
         &restricted_token,
         "bot.create",
-        json!({
-            "name": "Should Not Create",
-            "clientRequestId": "gate-bot-create"
-        }),
+        bot_create_args.clone(),
     )
     .await;
     assert_eq!(
@@ -1580,8 +1873,84 @@ async fn extended_write_paths_require_settings_write_approval_outside_full_acces
         bot_create_after_approval["value"]["bot"]["name"],
         "Should Not Create"
     );
+    let created_id = bot_create_after_approval["value"]["bot"]["botId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let bot_create_replay = goat_call(
+        &env.mcp_url,
+        &restricted_token,
+        "bot.create",
+        bot_create_args,
+    )
+    .await;
+    assert_eq!(bot_create_replay["status"], "ok", "{bot_create_replay}");
+    assert_eq!(bot_create_replay["value"]["bot"]["botId"], created_id);
 
-    // Same write operations succeed directly inside full-access.
+    // Approve member bot.update and retry with the exact same clientRequestId -> succeeds.
+    approve_handoff(
+        &env.host,
+        &restricted_tid,
+        &update_grant_id,
+        RequestOutcome::Accept,
+    )
+    .await;
+    let bot_update_after_approval = goat_call(
+        &env.mcp_url,
+        &restricted_token,
+        "bot.update",
+        bot_update_args.clone(),
+    )
+    .await;
+    assert_eq!(
+        bot_update_after_approval["status"], "ok",
+        "retrying bot.update with the same clientRequestId after approval must succeed: {bot_update_after_approval}"
+    );
+    assert_eq!(
+        bot_update_after_approval["value"]["bot"]["purpose"],
+        "Approved member purpose"
+    );
+    let bot_update_replay = goat_call(
+        &env.mcp_url,
+        &restricted_token,
+        "bot.update",
+        bot_update_args,
+    )
+    .await;
+    assert_eq!(bot_update_replay["status"], "ok", "{bot_update_replay}");
+
+    // Approving member bot.update MUST NOT allow updating Main Bot's instructions in the same run!
+    let main_bot_update_gated = goat_call(
+        &env.mcp_url,
+        &restricted_token,
+        "bot.update",
+        json!({
+            "botId": main_bot_id,
+            "instructions": "Unauthorized main bot edit in same run",
+            "clientRequestId": "gate-main-bot-update"
+        }),
+    )
+    .await;
+    assert_eq!(
+        main_bot_update_gated["status"], "needs_human",
+        "approving member bot.update must not cover Main Bot update: {main_bot_update_gated}"
+    );
+    let main_grant_id = main_bot_update_gated["handoff"]["handoffId"]
+        .as_str()
+        .expect("Main Bot handoffId present");
+    assert_ne!(main_grant_id, update_grant_id);
+    let opened_main_update = find_opened_approval(&env.host, &restricted_tid, main_grant_id);
+    assert_accept_decline_only(&opened_main_update);
+    assert!(
+        opened_main_update
+            .context
+            .as_deref()
+            .unwrap_or("")
+            .contains(&main_bot_id)
+    );
+
+    // Inside full-access: skill.set_enabled succeeds directly without approval, while bot.update
+    // STILL requires explicit single-call approval.
     let skill_toggle_ok = goat_call(
         &env.mcp_url,
         &full_token,
@@ -1596,13 +1965,14 @@ async fn extended_write_paths_require_settings_write_approval_outside_full_acces
     .await;
     assert_eq!(skill_toggle_ok["status"], "ok", "{skill_toggle_ok}");
 
-    let bot_update_ok = goat_call(
-        &env.mcp_url,
+    let (_, bot_update_ok) = goat_call_with_bot_write_approval(
+        &env,
+        &full_tid,
         &full_token,
         "bot.update",
         json!({
             "botId": member_bot_id,
-            "purpose": "Updated in full-access",
+            "purpose": "Updated in full-access after approval",
             "clientRequestId": "full-bot-update"
         }),
     )
@@ -1610,7 +1980,7 @@ async fn extended_write_paths_require_settings_write_approval_outside_full_acces
     assert_eq!(bot_update_ok["status"], "ok", "{bot_update_ok}");
     assert_eq!(
         bot_update_ok["value"]["bot"]["purpose"],
-        "Updated in full-access"
+        "Updated in full-access after approval"
     );
 
     env.shutdown().await;

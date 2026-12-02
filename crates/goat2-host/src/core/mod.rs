@@ -917,7 +917,7 @@ impl Host {
         if let Some(engine) = &app_engine {
             let tx = computer_use_state.clone();
             engine.set_control_state_observer(Arc::new(move |state| {
-                let _ = tx.send(state);
+                let _ = tx.send_replace(state);
             }));
         }
         let screen_relay = Arc::new(crate::screen::relay::TabRelay::new());

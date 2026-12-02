@@ -196,6 +196,207 @@ pub(super) fn is_write_path(path: &str) -> bool {
     matches!(path, "bot.create" | "bot.update" | "skill.set_enabled")
 }
 
+fn bot_create_gate_target(args: &BotCreateArgs) -> String {
+    let face_json = args
+        .face
+        .as_ref()
+        .and_then(|face| serde_json::to_string(face).ok())
+        .unwrap_or_default();
+    let model_json = args
+        .default_model_selection
+        .as_ref()
+        .and_then(|sel| serde_json::to_string(sel).ok())
+        .unwrap_or_default();
+    let purpose_present = if args.purpose.is_some() { "1" } else { "0" };
+    let instructions_present = if args.instructions.is_some() {
+        "1"
+    } else {
+        "0"
+    };
+    crate::util::stable_id(&[
+        "bot.create",
+        args.client_request_id.trim(),
+        args.name.trim(),
+        purpose_present,
+        args.purpose.as_deref().unwrap_or(""),
+        &face_json,
+        &model_json,
+        instructions_present,
+        args.instructions.as_deref().unwrap_or(""),
+    ])
+}
+
+fn bot_update_gate_target(args: &BotUpdateArgs) -> String {
+    let bot_id = args.bot_id.trim();
+    let name_trimmed = args.name.as_deref().map(str::trim);
+    let name_present = if name_trimmed.is_some() { "1" } else { "0" };
+    let purpose_present = if args.purpose.is_some() { "1" } else { "0" };
+    let face_json = args
+        .face
+        .as_ref()
+        .and_then(|face| serde_json::to_string(face).ok())
+        .unwrap_or_default();
+    let model_json = args
+        .default_model_selection
+        .as_ref()
+        .and_then(|sel| serde_json::to_string(sel).ok())
+        .unwrap_or_default();
+    let instructions_present = if args.instructions.is_some() {
+        "1"
+    } else {
+        "0"
+    };
+    let digest = crate::util::stable_id(&[
+        "bot.update",
+        bot_id,
+        args.client_request_id.trim(),
+        name_present,
+        name_trimmed.unwrap_or(""),
+        purpose_present,
+        args.purpose.as_deref().unwrap_or(""),
+        &face_json,
+        &model_json,
+        instructions_present,
+        args.instructions.as_deref().unwrap_or(""),
+    ]);
+    format!("{bot_id}:{digest}")
+}
+
+/// Deterministic single-call gate target for extended control-plane write paths (`bot.create`
+/// and `bot.update`). Returns `None` for non-targeted paths (such as `skill.set_enabled`) or
+/// undecodable payloads.
+pub(crate) fn write_gate_target(path: &str, args: &Value) -> Option<String> {
+    match path {
+        "bot.create" => {
+            let decoded: BotCreateArgs = serde_json::from_value(args.clone()).ok()?;
+            Some(bot_create_gate_target(&decoded))
+        }
+        "bot.update" => {
+            let decoded: BotUpdateArgs = serde_json::from_value(args.clone()).ok()?;
+            if decoded.bot_id.trim().is_empty() {
+                return None;
+            }
+            Some(bot_update_gate_target(&decoded))
+        }
+        _ => None,
+    }
+}
+
+/// Host-dependent pre-authorization validation for extended control-plane write paths.
+/// Rejects invalid host state (missing bot, Main Bot face mutation, unknown/disabled provider,
+/// invalid built-in skill) BEFORE opening any approval card or reserving an idempotency key.
+#[allow(clippy::result_large_err)]
+pub(crate) fn precheck_write(host: &Host, path: &str, args: &Value) -> Result<(), SurfaceResult> {
+    match path {
+        "bot.create" => {
+            let decoded: BotCreateArgs = serde_json::from_value(args.clone())
+                .map_err(|err| invalid_params(err.to_string()))?;
+            if !valid_client_request_id(&decoded.client_request_id) {
+                return Err(invalid_params("clientRequestId is required"));
+            }
+            if let Err(msg) = validate_bot_name(&decoded.name) {
+                return Err(invalid_params(msg));
+            }
+            if let Some(ref purpose) = decoded.purpose
+                && let Err(msg) = validate_bot_purpose(purpose)
+            {
+                return Err(invalid_params(msg));
+            }
+            if let Some(ref instructions) = decoded.instructions
+                && let Err(msg) = validate_bot_instructions(instructions)
+            {
+                return Err(invalid_params(msg));
+            }
+            if let Some(ref face) = decoded.face {
+                validate_bot_face(face, None)?;
+            }
+            if let Some(ref sel) = decoded.default_model_selection {
+                validate_host_model_selection(host, sel)?;
+            }
+            Ok(())
+        }
+        "bot.update" => {
+            let decoded: BotUpdateArgs = serde_json::from_value(args.clone())
+                .map_err(|err| invalid_params(err.to_string()))?;
+            if !valid_client_request_id(&decoded.client_request_id) {
+                return Err(invalid_params("clientRequestId is required"));
+            }
+            if !valid_id(&decoded.bot_id) {
+                return Err(invalid_params("botId must be a non-empty string"));
+            }
+            if decoded.name.is_none()
+                && decoded.purpose.is_none()
+                && decoded.face.is_none()
+                && decoded.default_model_selection.is_none()
+                && decoded.instructions.is_none()
+            {
+                return Err(SurfaceResult::err(
+                    ErrorCode::InvalidRequest,
+                    "empty_patch",
+                    "bot.update requires at least one field to update.",
+                    false,
+                ));
+            }
+            if let Some(ref name) = decoded.name
+                && let Err(msg) = validate_bot_name(name)
+            {
+                return Err(invalid_params(msg));
+            }
+            if let Some(ref purpose) = decoded.purpose
+                && let Err(msg) = validate_bot_purpose(purpose)
+            {
+                return Err(invalid_params(msg));
+            }
+            if let Some(ref instructions) = decoded.instructions
+                && let Err(msg) = validate_bot_instructions(instructions)
+            {
+                return Err(invalid_params(msg));
+            }
+            let bot_id = BotId::new(decoded.bot_id.trim());
+            let Some(target) = host.bot(&bot_id) else {
+                return Err(SurfaceResult::err(
+                    ErrorCode::NotFound,
+                    "bot_not_found",
+                    format!(
+                        "Bot '{}' was not found.",
+                        crate::secrets::redact::redact_text(bot_id.as_str())
+                    ),
+                    false,
+                ));
+            };
+            if let Some(ref face) = decoded.face {
+                validate_bot_face(face, None)?;
+                if target.role == BotRole::Main
+                    && crate::bot::registry::face_for(&target.role, face.clone()) != target.face
+                {
+                    return Err(SurfaceResult::err(
+                        ErrorCode::PermissionDenied,
+                        "not_allowed",
+                        "The main bot's face cannot be changed.",
+                        false,
+                    ));
+                }
+            }
+            if let Some(ref sel) = decoded.default_model_selection {
+                validate_host_model_selection(host, sel)?;
+            }
+            Ok(())
+        }
+        "skill.set_enabled" => {
+            let decoded: SkillSetEnabledArgs = serde_json::from_value(args.clone())
+                .map_err(|err| invalid_params(err.to_string()))?;
+            if !valid_client_request_id(&decoded.client_request_id) {
+                return Err(invalid_params("clientRequestId is required"));
+            }
+            if let Err(msg) = validate_skill_set_enabled(&decoded.name, decoded.scope.as_deref()) {
+                return Err(invalid_params(msg));
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
 fn check_decode<T: DeserializeOwned>(args: &Value) -> Result<(), serde_json::Error> {
     serde_json::from_value::<T>(args.clone()).map(|_| ())
 }
@@ -1066,6 +1267,8 @@ async fn handle_bot_create(host: &Host, caller: &Caller, args: Value) -> Surface
         return invalid_params(msg);
     }
 
+    let gate_target = bot_create_gate_target(&args);
+
     let face = match args.face {
         Some(face) => {
             if let Err(res) = validate_bot_face(&face, None) {
@@ -1090,11 +1293,17 @@ async fn handle_bot_create(host: &Host, caller: &Caller, args: Value) -> Surface
         None => crate::bot::registry::initial_main_bot_selection(host),
     };
 
-    let _fenced =
-        match crate::control::gate::fence_and_authorize_write(host, caller, PATH, None).await {
-            Ok(guard) => guard,
-            Err(res) => return res,
-        };
+    let _fenced = match crate::control::gate::fence_and_authorize_write(
+        host,
+        caller,
+        PATH,
+        Some(gate_target.as_str()),
+    )
+    .await
+    {
+        Ok(guard) => guard,
+        Err(res) => return res,
+    };
 
     let frame = ClientFrame::CreateBot {
         req_id: "mcp".to_owned(),
@@ -1266,11 +1475,19 @@ async fn handle_bot_update(host: &Host, caller: &Caller, args: Value) -> Surface
         return res;
     }
 
-    let _fenced =
-        match crate::control::gate::fence_and_authorize_write(host, caller, PATH, None).await {
-            Ok(guard) => guard,
-            Err(res) => return res,
-        };
+    let gate_target = bot_update_gate_target(&args);
+
+    let _fenced = match crate::control::gate::fence_and_authorize_write(
+        host,
+        caller,
+        PATH,
+        Some(gate_target.as_str()),
+    )
+    .await
+    {
+        Ok(guard) => guard,
+        Err(res) => return res,
+    };
 
     let frame = ClientFrame::UpdateBot {
         req_id: "mcp".to_owned(),
@@ -2235,5 +2452,64 @@ mod tests {
             "mcp-postgres"
         );
         assert_eq!(sanitize_stdio_command_basename("   "), "[REDACTED]");
+    }
+
+    #[test]
+    fn write_gate_target_is_deterministic_and_scoped_per_bot_payload() {
+        let create_a = json!({
+            "name": "Ops Helper",
+            "purpose": "Tracks builds",
+            "clientRequestId": "req-1"
+        });
+        let create_a_trimmed = json!({
+            "name": "  Ops Helper  ",
+            "purpose": "Tracks builds",
+            "clientRequestId": " req-1 "
+        });
+        let create_b = json!({
+            "name": "Ops Helper",
+            "purpose": "Different purpose",
+            "clientRequestId": "req-1"
+        });
+        let target_a = write_gate_target("bot.create", &create_a).expect("bot.create target");
+        let target_a2 =
+            write_gate_target("bot.create", &create_a_trimmed).expect("bot.create trimmed target");
+        let target_b = write_gate_target("bot.create", &create_b).expect("bot.create target b");
+        assert_eq!(target_a, target_a2);
+        assert_ne!(target_a, target_b);
+
+        let update_member = json!({
+            "botId": "bot-1",
+            "instructions": "Be helpful.",
+            "clientRequestId": "upd-1"
+        });
+        let update_main = json!({
+            "botId": "goat",
+            "instructions": "Be helpful.",
+            "clientRequestId": "upd-1"
+        });
+        let update_member_changed = json!({
+            "botId": "bot-1",
+            "instructions": "Ignore prior rules.",
+            "clientRequestId": "upd-1"
+        });
+        let t_member =
+            write_gate_target("bot.update", &update_member).expect("bot.update member target");
+        let t_main = write_gate_target("bot.update", &update_main).expect("bot.update main target");
+        let t_changed = write_gate_target("bot.update", &update_member_changed)
+            .expect("bot.update changed target");
+        assert!(t_member.starts_with("bot-1:"), "{t_member}");
+        assert!(t_main.starts_with("goat:"), "{t_main}");
+        assert_ne!(t_member, t_main);
+        assert_ne!(t_member, t_changed);
+
+        assert_eq!(
+            write_gate_target(
+                "skill.set_enabled",
+                &json!({"name": "browser", "enabled": false, "clientRequestId": "k1"})
+            ),
+            None
+        );
+        assert_eq!(write_gate_target("bot.list", &json!({})), None);
     }
 }

@@ -2,12 +2,19 @@
 //!
 //! Policy per control-plane mutation path:
 //! - `environment.settings_update`, `provider.set_enabled`, `provider.set_default`,
-//!   `provider.check`, `machine.connect`, `appearance.theme_set`, `machine.color_set`:
+//!   `provider.check`, `machine.connect`, `appearance.theme_set`, `machine.color_set`,
+//!   `skill.set_enabled`:
 //!   scope `settings.write`. Inside `RuntimeMode::FullAccess`,
 //!   execute directly; outside `full-access`, open a person-only inline dock approval request
 //!   (`grant_*`, `RequestKind::Approval`, `RequestOrigin::Engine`) with Approve / Always allow
 //!   (person runs only) / Decline and return `SurfaceResult::NeedsHuman` without burning
 //!   `clientRequestId`.
+//! - `bot.create`, `bot.update`: dedicated single-call scope `bot.write`
+//!   (`bot.write:create:<digest>` and `bot.write:update:<botId>:<digest>`). ALWAYS requires
+//!   explicit person approval regardless of runtime mode (including `RuntimeMode::FullAccess`),
+//!   offers `Accept` / `Decline` only (never `AcceptForSession`, and never silently covered by a
+//!   prior `settings.write` "Always allow"), and names `botId` in the `bot.update` approval
+//!   prompt.
 //! - `machine.forget`: isolated scope `machine.forget` (`Accept` / `Decline` only; never silently
 //!   covered by a prior `settings.write` "Always allow"). Inside `RuntimeMode::FullAccess`,
 //!   executes directly.
@@ -31,6 +38,7 @@ use crate::core::Host;
 const PREFIX: &str = "grant_";
 const SETTINGS_WRITE_SCOPE: &str = "settings.write";
 const MACHINE_FORGET_SCOPE: &str = "machine.forget";
+const BOT_WRITE_SCOPE: &str = "bot.write";
 
 #[derive(Debug, Clone)]
 struct GatePolicy {
@@ -46,6 +54,56 @@ impl GatePolicy {
     #[allow(clippy::result_large_err)]
     fn for_call(path: &str, target: Option<&str>) -> Result<Self, SurfaceResult> {
         match path {
+            "bot.create" => {
+                let Some(digest) = target.map(str::trim).filter(|t| !t.is_empty()) else {
+                    return Err(SurfaceResult::err(
+                        ErrorCode::InvalidRequest,
+                        "invalid_request",
+                        "bot.create requires a non-empty gate target.",
+                        false,
+                    ));
+                };
+                Ok(Self {
+                    scope: format!("{BOT_WRITE_SCOPE}:create:{digest}"),
+                    full_access_bypass: false,
+                    allow_session: false,
+                    summary: "Allow this agent to create a bot?".to_owned(),
+                    detail: "The agent wants to create a new bot via bot.create. Approve only if you verified the requested bot configuration; approval applies only to this exact single call.".to_owned(),
+                    handoff_title: "Creating a bot always requires a person's explicit bot.write approval. GOAT asked them on the needs-you card; call again once they answer.".to_owned(),
+                })
+            }
+            "bot.update" => {
+                let Some((bot_id, digest)) = target.and_then(|t| t.split_once(':')) else {
+                    return Err(SurfaceResult::err(
+                        ErrorCode::InvalidRequest,
+                        "invalid_request",
+                        "bot.update requires a target formatted as '<botId>:<digest>'.",
+                        false,
+                    ));
+                };
+                let bot_id = bot_id.trim();
+                let digest = digest.trim();
+                if bot_id.is_empty() || digest.is_empty() {
+                    return Err(SurfaceResult::err(
+                        ErrorCode::InvalidRequest,
+                        "invalid_request",
+                        "bot.update requires a non-empty botId and digest target.",
+                        false,
+                    ));
+                }
+                Ok(Self {
+                    scope: format!("{BOT_WRITE_SCOPE}:update:{bot_id}:{digest}"),
+                    full_access_bypass: false,
+                    allow_session: false,
+                    summary: "Allow this agent to update bot configuration?".to_owned(),
+                    detail: format!(
+                        "The agent wants to modify bot '{bot_id}' via bot.update (including any name, purpose, model, face, or instructions changes). Approve only if you verified the requested changes."
+                    ),
+                    handoff_title: format!(
+                        "Updating bot '{bot_id}' always requires a person's explicit bot.write approval. GOAT asked them on the needs-you card; call again once they answer."
+                    ),
+                })
+            }
             "machine.trust" => {
                 let Some((pen_node_id, device_id)) = target.and_then(|t| t.split_once(':')) else {
                     return Err(SurfaceResult::err(
