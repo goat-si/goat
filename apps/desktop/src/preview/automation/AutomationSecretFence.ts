@@ -135,8 +135,14 @@ export interface SecretFence {
     readonly threadKey: string;
     readonly origin: string | null;
     readonly runtimeTabId: string;
+    readonly historyWired?: boolean;
     readonly docs: ReadonlyArray<{ readonly runtimeTabId: string; readonly loaderId: string | null; readonly historyEntryId: number | null }>;
   }): void;
+  hasTabFence(runtimeTabId: string): boolean;
+  /** Learns current same-document history entry id before unload (never fails closed on a genuinely different loaderId). */
+  learnCurrentDoc(runtimeTabId: string, readDoc: DocIdentityReader, historyWired: boolean): Promise<void>;
+  /** Called on Page.navigatedWithinDocument: learns the new same-doc history entry id (fails closed if unreadable). */
+  onSameDocumentNavigation(runtimeTabId: string, readDoc: DocIdentityReader, historyWired: boolean): Promise<void>;
   /** Called on tab close: removes all fence & taint state for this tab. */
   onTabClosed(runtimeTabId: string): void;
   /** Called on guest_replaced: clears old guest's loaderIds & failClosed while preserving session historyEntryIds. */
@@ -146,17 +152,20 @@ export interface SecretFence {
     threadKey: string,
     liveOrigin: string | null,
     readDoc: DocIdentityReader,
+    historyWired?: boolean,
   ): Promise<boolean>;
   isOriginTainted(
     runtimeTabId: string,
     threadKey: string,
     origin: string,
     readDoc: DocIdentityReader,
+    historyWired?: boolean,
   ): Promise<boolean>;
   isNodeSecretFilled(
     runtimeTabId: string,
     backendNodeId: number,
     readDoc: DocIdentityReader,
+    historyWired?: boolean,
   ): Promise<boolean>;
   secretsForThread(threadKey: string): ReadonlyArray<string>;
   clear(): void;
@@ -175,12 +184,14 @@ function mergeDocRecord(
 
 /**
  * Evaluates whether a persistent fence/taint record currently applies to runtimeTabId without
- * deleting loaderIds or historyEntryIds (so bfcache restores and back/forward history returns re-engage it!).
+ * deleting loaderIds or historyEntryIds (so bfcache restores and back/forward history returns re-engage it!),
+ * and lazily learns any new same-document historyEntryId observed on an active loaderId (R4-P1-1).
  */
 async function isRecordCurrentlyActive(
   runtimeTabId: string,
   record: DocRecord,
   readDoc: DocIdentityReader,
+  historyWired: boolean,
 ): Promise<boolean> {
   if (record.failClosed) return true;
   let current: DocIdentity;
@@ -190,12 +201,27 @@ async function isRecordCurrentlyActive(
     return true;
   }
   if (current.loaderId === null || current.loaderId.length === 0) return true;
-  if (record.loaderIds.has(current.loaderId)) return true;
+  if (record.loaderIds.has(current.loaderId)) {
+    if (current.historyEntryId !== null) record.historyEntryIds.add(current.historyEntryId);
+    else if (historyWired) record.failClosed = true;
+    return true;
+  }
   if (record.historyEntryIds.size > 0) {
     if (current.historyEntryId === null) return true;
     if (record.historyEntryIds.has(current.historyEntryId)) return true;
   }
   return false;
+}
+
+function learnIntoRecord(record: DocRecord, current: DocIdentity, historyWired: boolean): void {
+  if (current.loaderId === null || current.loaderId.length === 0) {
+    record.failClosed = true;
+    return;
+  }
+  if (record.loaderIds.has(current.loaderId)) {
+    if (current.historyEntryId !== null) record.historyEntryIds.add(current.historyEntryId);
+    else if (historyWired) record.failClosed = true;
+  }
 }
 
 const originKey = (threadKey: string, origin: string): string => `${threadKey}\u0000${origin}`;
@@ -211,17 +237,33 @@ export function createSecretFence(): SecretFence {
   const taintedByTab = new Map<string, DocRecord>();
   const gates = new Map<string, Promise<void>>();
 
-  const addTaintToMap = (map: Map<string, DocRecord>, tabId: string, doc: DocIdentity) => {
+  const addTaintToMap = (map: Map<string, DocRecord>, tabId: string, doc: DocIdentity, historyWired: boolean) => {
     let rec = map.get(tabId);
     if (!rec) {
       rec = newDocRecord();
       map.set(tabId, rec);
     }
     mergeDocRecord(rec, {
-      failClosed: doc.loaderId === null,
+      failClosed: doc.loaderId === null || (historyWired && doc.historyEntryId === null),
       loaderIds: doc.loaderId !== null ? [doc.loaderId] : [],
       historyEntryIds: doc.historyEntryId !== null ? [doc.historyEntryId] : [],
     });
+  };
+
+  const recordsForTab = (runtimeTabId: string): DocRecord[] => {
+    const out: DocRecord[] = [];
+    const fence = tabFences.get(runtimeTabId);
+    if (fence) {
+      out.push(fence.doc);
+      for (const nodeRec of fence.filledNodes.values()) out.push(nodeRec);
+    }
+    const tabTaint = taintedByTab.get(runtimeTabId);
+    if (tabTaint) out.push(tabTaint);
+    for (const map of taintedByOrigin.values()) {
+      const rec = map.get(runtimeTabId);
+      if (rec) out.push(rec);
+    }
+    return out;
   };
 
   return {
@@ -285,12 +327,13 @@ export function createSecretFence(): SecretFence {
     },
 
     recordEvaluate(input): void {
+      const historyWired = input.historyWired ?? false;
       const docs =
         input.docs.length > 0
           ? input.docs
           : [{ runtimeTabId: input.runtimeTabId, loaderId: null, historyEntryId: null }];
       for (const doc of docs) {
-        addTaintToMap(taintedByTab, doc.runtimeTabId, doc);
+        addTaintToMap(taintedByTab, doc.runtimeTabId, doc, historyWired);
       }
       if (input.origin !== null) {
         const key = originKey(input.threadKey, input.origin);
@@ -300,9 +343,37 @@ export function createSecretFence(): SecretFence {
           taintedByOrigin.set(key, map);
         }
         for (const doc of docs) {
-          addTaintToMap(map, doc.runtimeTabId, doc);
+          addTaintToMap(map, doc.runtimeTabId, doc, historyWired);
         }
       }
+    },
+
+    hasTabFence(runtimeTabId: string): boolean {
+      return tabFences.has(runtimeTabId) || taintedByTab.has(runtimeTabId);
+    },
+
+    async learnCurrentDoc(runtimeTabId: string, readDoc: DocIdentityReader, historyWired: boolean): Promise<void> {
+      const recs = recordsForTab(runtimeTabId);
+      if (recs.length === 0) return;
+      let current: DocIdentity;
+      try {
+        current = await readDoc(runtimeTabId);
+      } catch {
+        current = { loaderId: null, historyEntryId: null };
+      }
+      for (const rec of recs) learnIntoRecord(rec, current, historyWired);
+    },
+
+    async onSameDocumentNavigation(runtimeTabId: string, readDoc: DocIdentityReader, historyWired: boolean): Promise<void> {
+      const recs = recordsForTab(runtimeTabId);
+      if (recs.length === 0) return;
+      let current: DocIdentity;
+      try {
+        current = await readDoc(runtimeTabId);
+      } catch {
+        current = { loaderId: null, historyEntryId: null };
+      }
+      for (const rec of recs) learnIntoRecord(rec, current, historyWired);
     },
 
     onTabClosed(runtimeTabId: string): void {
@@ -347,13 +418,14 @@ export function createSecretFence(): SecretFence {
       threadKey: string,
       liveOrigin: string | null,
       readDoc: DocIdentityReader,
+      historyWired = false,
     ): Promise<boolean> {
       const own = tabFences.get(runtimeTabId);
-      if (own !== undefined && (await isRecordCurrentlyActive(runtimeTabId, own.doc, readDoc))) return true;
+      if (own !== undefined && (await isRecordCurrentlyActive(runtimeTabId, own.doc, readDoc, historyWired))) return true;
       if (liveOrigin !== null) {
         for (const [id, entry] of [...tabFences.entries()]) {
           if (entry.threadKey !== threadKey || !entry.origins.has(liveOrigin)) continue;
-          if (await isRecordCurrentlyActive(id, entry.doc, readDoc)) return true;
+          if (await isRecordCurrentlyActive(id, entry.doc, readDoc, historyWired)) return true;
         }
       }
       return false;
@@ -364,13 +436,14 @@ export function createSecretFence(): SecretFence {
       threadKey: string,
       origin: string,
       readDoc: DocIdentityReader,
+      historyWired = false,
     ): Promise<boolean> {
       const own = taintedByTab.get(runtimeTabId);
-      if (own !== undefined && (await isRecordCurrentlyActive(runtimeTabId, own, readDoc))) return true;
+      if (own !== undefined && (await isRecordCurrentlyActive(runtimeTabId, own, readDoc, historyWired))) return true;
       const map = taintedByOrigin.get(originKey(threadKey, origin));
       if (map) {
         for (const [docTabId, rec] of [...map.entries()]) {
-          if (await isRecordCurrentlyActive(docTabId, rec, readDoc)) return true;
+          if (await isRecordCurrentlyActive(docTabId, rec, readDoc, historyWired)) return true;
         }
       }
       return false;
@@ -380,11 +453,12 @@ export function createSecretFence(): SecretFence {
       runtimeTabId: string,
       backendNodeId: number,
       readDoc: DocIdentityReader,
+      historyWired = false,
     ): Promise<boolean> {
       const entry = tabFences.get(runtimeTabId);
       const nodeRec = entry?.filledNodes.get(backendNodeId);
       if (!nodeRec) return false;
-      return isRecordCurrentlyActive(runtimeTabId, nodeRec, readDoc);
+      return isRecordCurrentlyActive(runtimeTabId, nodeRec, readDoc, historyWired);
     },
 
     secretsForThread(threadKey: string): ReadonlyArray<string> {
@@ -448,7 +522,12 @@ function mapFillStatus(
 const TAINT_REFUSAL_MSG =
   "Secret fill is refused on a page or origin where evaluate has already run until every evaluated document is replaced or closed.";
 
-function combinePrePostDoc(preDoc: DocIdentity, postDoc: DocIdentity, forceFailClosed: boolean): {
+function combinePrePostDoc(
+  preDoc: DocIdentity,
+  postDoc: DocIdentity,
+  forceFailClosed: boolean,
+  historyWired: boolean,
+): {
   readonly failClosed: boolean;
   readonly loaderIds: ReadonlyArray<string>;
   readonly historyEntryIds: ReadonlyArray<number>;
@@ -457,8 +536,9 @@ function combinePrePostDoc(preDoc: DocIdentity, postDoc: DocIdentity, forceFailC
   const historyEntryIds = [preDoc.historyEntryId, postDoc.historyEntryId].filter(
     (v): v is number => v !== null && Number.isSafeInteger(v),
   );
+  const missingHistory = historyWired && (preDoc.historyEntryId === null || postDoc.historyEntryId === null);
   const failClosed =
-    forceFailClosed || preDoc.loaderId === null || postDoc.loaderId === null || preDoc.loaderId !== postDoc.loaderId;
+    forceFailClosed || missingHistory || preDoc.loaderId === null || postDoc.loaderId === null || preDoc.loaderId !== postDoc.loaderId;
   return { failClosed, loaderIds, historyEntryIds };
 }
 
@@ -466,6 +546,7 @@ export function createSecretFillActions(
   ctx: ActionContext,
 ): Pick<AutomationPort, "fillSecret" | "fillLogin" | "fillCard"> {
   const readDoc = createDocIdentityReader(ctx.tabs);
+  const historyWired = typeof ctx.tabs.mainFrameHistoryEntryId === "function";
 
   return {
     async fillSecret(requestId, ref, target, value) {
@@ -486,7 +567,7 @@ export function createSecretFillActions(
       if (originError) return originError;
       if (!ctx.tabs.fillSecretField) return refusal("unavailable", "fill_secret is not wired on this desktop build.");
       return ctx.fence.withOriginGate(ctx.threadKey, target.origin, async () => {
-        if (await ctx.fence.isOriginTainted(ref.tabId, ctx.threadKey, target.origin, readDoc)) {
+        if (await ctx.fence.isOriginTainted(ref.tabId, ctx.threadKey, target.origin, readDoc, historyWired)) {
           return refusal("redaction_refused", TAINT_REFUSAL_MSG);
         }
         if (!ctx.sessions.remember(ctx.threadKey, [value], [])) {
@@ -509,7 +590,7 @@ export function createSecretFillActions(
             runtimeTabId: ref.tabId,
             threadKey: ctx.threadKey,
             origin: target.origin,
-            ...combinePrePostDoc(preDoc, postDoc, forceFailClosed),
+            ...combinePrePostDoc(preDoc, postDoc, forceFailClosed, historyWired),
             ...(target.backendNodeId !== undefined ? { backendNodeId: target.backendNodeId } : {}),
             secrets: [value],
           });
@@ -547,7 +628,7 @@ export function createSecretFillActions(
       if (!ctx.tabs.fillLoginFields) return { receipt: refusal("unavailable", "fill_login is not wired on this desktop build.") };
       const secrets = hasPass && credentials.password ? [credentials.password] : [];
       return ctx.fence.withOriginGate(ctx.threadKey, target.origin, async () => {
-        if (await ctx.fence.isOriginTainted(ref.tabId, ctx.threadKey, target.origin, readDoc)) {
+        if (await ctx.fence.isOriginTainted(ref.tabId, ctx.threadKey, target.origin, readDoc, historyWired)) {
           return { receipt: refusal("redaction_refused", TAINT_REFUSAL_MSG) };
         }
         if (secrets.length > 0 && !ctx.sessions.remember(ctx.threadKey, secrets, [])) {
@@ -570,7 +651,7 @@ export function createSecretFillActions(
             runtimeTabId: ref.tabId,
             threadKey: ctx.threadKey,
             origin: target.origin,
-            ...combinePrePostDoc(preDoc, postDoc, forceFailClosed),
+            ...combinePrePostDoc(preDoc, postDoc, forceFailClosed, historyWired),
             ...(target.backendNodeId !== undefined ? { backendNodeId: target.backendNodeId } : {}),
             secrets,
           });
@@ -620,7 +701,7 @@ export function createSecretFillActions(
       if (!ctx.tabs.fillCardFields) return { receipt: refusal("unavailable", "fill_card is not wired on this desktop build.") };
       const secrets = [card.number, card.cvc].filter((v): v is string => typeof v === "string" && v.length > 0);
       return ctx.fence.withOriginGate(ctx.threadKey, target.origin, async () => {
-        if (await ctx.fence.isOriginTainted(ref.tabId, ctx.threadKey, target.origin, readDoc)) {
+        if (await ctx.fence.isOriginTainted(ref.tabId, ctx.threadKey, target.origin, readDoc, historyWired)) {
           return { receipt: refusal("redaction_refused", TAINT_REFUSAL_MSG) };
         }
         if (secrets.length > 0 && !ctx.sessions.remember(ctx.threadKey, secrets, [])) {
@@ -643,7 +724,7 @@ export function createSecretFillActions(
             runtimeTabId: ref.tabId,
             threadKey: ctx.threadKey,
             origin: target.origin,
-            ...combinePrePostDoc(preDoc, postDoc, forceFailClosed),
+            ...combinePrePostDoc(preDoc, postDoc, forceFailClosed, historyWired),
             ...(target.backendNodeId !== undefined ? { backendNodeId: target.backendNodeId } : {}),
             secrets,
           });

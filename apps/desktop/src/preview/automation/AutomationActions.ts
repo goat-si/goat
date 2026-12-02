@@ -269,6 +269,7 @@ export function createAutomationActions(ctx: ActionContext): Pick<
   };
 
   const readDoc = createDocIdentityReader(ctx.tabs);
+  const historyWired = typeof ctx.tabs.mainFrameHistoryEntryId === "function";
 
   const capturePng = async (
     ref: AgentTabRef,
@@ -281,8 +282,8 @@ export function createAutomationActions(ctx: ActionContext): Pick<
   ): Promise<CapturePngResult | AutomationRefusal> => {
     const checked = ctx.live(ref);
     if ("kind" in checked) return checked;
-    if (await ctx.fence.isFenced(ref.tabId, ctx.threadKey, liveOriginOf(checked.state, checked.tab.url), readDoc)) {
-      return refusal("redaction_refused", "Screenshots are unavailable after filling a secret until the page navigates.");
+    if (await ctx.fence.isFenced(ref.tabId, ctx.threadKey, liveOriginOf(checked.state, checked.tab.url), readDoc, historyWired)) {
+      return refusal("redaction_refused", "Screenshots are unavailable after filling a secret until the filled page navigates to a new document or closes.");
     }
     if (options?.region !== undefined) {
       const { x, y, width, height } = options.region;
@@ -671,8 +672,12 @@ export function createAutomationActions(ctx: ActionContext): Pick<
       return ctx.fence.withOriginGate(ctx.threadKey, initialOrigin, async () => {
         const gated = ctx.live(ref);
         if ("kind" in gated) return { receipt: gated };
-        if (await ctx.fence.isFenced(ref.tabId, ctx.threadKey, liveOriginOf(gated.state, gated.tab.url), readDoc)) {
-          return { receipt: refusal("redaction_refused", "evaluate is unavailable after filling a secret until the page navigates.") };
+        const gatedOrigin = liveOriginOf(gated.state, gated.tab.url);
+        if (gatedOrigin !== initialOrigin) {
+          return { receipt: refusal("unavailable", "The tab navigated to a different origin before evaluate ran; retry the call.") };
+        }
+        if (await ctx.fence.isFenced(ref.tabId, ctx.threadKey, gatedOrigin, readDoc, historyWired)) {
+          return { receipt: refusal("redaction_refused", "evaluate is unavailable after filling a secret until the filled page navigates to a new document or closes.") };
         }
         const reservation = ctx.ledger().reserve(requestId, `evaluate|${ref.tabId}|${expression}`);
         if (reservation.kind !== "new") return { receipt: reservation.receipt };
@@ -691,8 +696,11 @@ export function createAutomationActions(ctx: ActionContext): Pick<
         const rechecked = ctx.live(ref);
         if ("kind" in rechecked) return { receipt: ctx.ledger().settle(requestId, rechecked) };
         const evalOrigin = liveOriginOf(rechecked.state, rechecked.tab.url);
-        if (await ctx.fence.isFenced(ref.tabId, ctx.threadKey, evalOrigin, readDoc)) {
-          return { receipt: ctx.ledger().settle(requestId, refusal("redaction_refused", "evaluate is unavailable after filling a secret until the page navigates.")) };
+        if (evalOrigin !== initialOrigin) {
+          return { receipt: ctx.ledger().settle(requestId, refusal("unavailable", "The tab navigated to a different origin before evaluate ran; retry the call.")) };
+        }
+        if (await ctx.fence.isFenced(ref.tabId, ctx.threadKey, evalOrigin, readDoc, historyWired)) {
+          return { receipt: ctx.ledger().settle(requestId, refusal("redaction_refused", "evaluate is unavailable after filling a secret until the filled page navigates to a new document or closes.")) };
         }
         // R2-P1-2 & R3-P1-1: taint this document AND every live same-origin tab (loaderId + historyEntryId) before JS runs.
         const taintedTabIds = new Set<string>([ref.tabId]);
@@ -706,7 +714,7 @@ export function createAutomationActions(ctx: ActionContext): Pick<
         const taintedDocs = await Promise.all(
           [...taintedTabIds].map(async (runtimeTabId) => ({ runtimeTabId, ...(await readDoc(runtimeTabId)) })),
         );
-        ctx.fence.recordEvaluate({ threadKey: ctx.threadKey, origin: evalOrigin, runtimeTabId: ref.tabId, docs: taintedDocs });
+        ctx.fence.recordEvaluate({ threadKey: ctx.threadKey, origin: evalOrigin, runtimeTabId: ref.tabId, historyWired, docs: taintedDocs });
         const requestedTimeout = Math.min(Math.max(100, Math.floor(options?.timeoutMs ?? MAX_EVALUATE_TIMEOUT_MS)), MAX_EVALUATE_TIMEOUT_MS);
         const remainingMs = options?.deadlineAt !== undefined ? Math.max(100, Math.floor(options.deadlineAt - deadlineClock())) : requestedTimeout;
         const effectiveTimeoutMs = Math.min(requestedTimeout, remainingMs);
@@ -729,10 +737,11 @@ export function createAutomationActions(ctx: ActionContext): Pick<
               threadKey: ctx.threadKey,
               origin: postOrigin,
               runtimeTabId: ref.tabId,
+              historyWired,
               docs: [{ runtimeTabId: ref.tabId, ...(await readDoc(ref.tabId)) }],
             });
           }
-          if (await ctx.fence.isFenced(ref.tabId, ctx.threadKey, postOrigin, readDoc)) {
+          if (await ctx.fence.isFenced(ref.tabId, ctx.threadKey, postOrigin, readDoc, historyWired)) {
             return unknownAfterDispatch();
           }
           const postRefresh = await refreshSecrets(ref);
@@ -819,14 +828,18 @@ export function createAutomationActions(ctx: ActionContext): Pick<
         return refusal("params_not_allowed", "matchElementValue requires a valid backendNodeId.");
       }
       if (!ctx.tabs.matchElementValue) return refusal("unavailable", "Element value matching is not wired on this desktop build.");
-      const origin = liveOriginOf(checked.state, checked.tab.url);
-      return ctx.fence.withOriginGate(ctx.threadKey, origin, async () => {
+      const initialOrigin = liveOriginOf(checked.state, checked.tab.url);
+      return ctx.fence.withOriginGate(ctx.threadKey, initialOrigin, async () => {
         const liveNow = ctx.live(ref);
         if ("kind" in liveNow) return liveNow;
-        if (await ctx.fence.isFenced(ref.tabId, ctx.threadKey, liveOriginOf(liveNow.state, liveNow.tab.url), readDoc)) {
-          return refusal("redaction_refused", "Value matching is unavailable while a secret fill fence is active.");
+        const currentOrigin = liveOriginOf(liveNow.state, liveNow.tab.url);
+        if (currentOrigin !== initialOrigin) {
+          return refusal("unavailable", "The tab navigated to a different origin before value matching ran; retry the call.");
         }
-        if (await ctx.fence.isNodeSecretFilled(ref.tabId, backendNodeId, readDoc)) {
+        if (await ctx.fence.isFenced(ref.tabId, ctx.threadKey, currentOrigin, readDoc, historyWired)) {
+          return refusal("redaction_refused", "Value matching is unavailable after filling a secret until the filled page navigates to a new document or closes.");
+        }
+        if (await ctx.fence.isNodeSecretFilled(ref.tabId, backendNodeId, readDoc, historyWired)) {
           return refusal("redaction_refused", "Value matching is refused on a secret-filled field.");
         }
         const matchFn = ctx.tabs.matchElementValue;

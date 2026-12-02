@@ -564,16 +564,17 @@ export function createAutomationDomHelpers(sessionFor: SessionLookup) {
           const type = tag === "INPUT" ? (el.type || "text").toLowerCase() : "";
           const acTokens = (el.getAttribute ? (el.getAttribute("autocomplete") || "") : "").toLowerCase().trim().split(/\\s+/);
           const sensitiveAc = new Set(["one-time-code", "cc-csc", "cc-number", "current-password", "new-password"]);
-          const meta = [
+          const rawMeta = [
             el.name || "",
             el.id || "",
             el.placeholder || "",
             el.getAttribute ? (el.getAttribute("aria-label") || "") : "",
           ].join(" ");
+          const meta = rawMeta.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2").toLowerCase();
           if (
             type === "password" ||
             acTokens.some((tok) => sensitiveAc.has(tok)) ||
-            /password|passcode|(?:^|[^a-z0-9])pin(?:$|[^a-z0-9])|otp|totp|2fa|mfa|cvc|cvv|csc|security.?code|card.?num|cc.?num|\\bpan\\b|secret|token/i.test(meta)
+            /password|passcode|(?:^|[^a-z0-9])pin(?:$|[^a-z0-9])|otp|totp|2fa|mfa|cvc|cvv|csc|security.?code|card.?num|cc.?num|\\bpan\\b|secret|token/.test(meta)
           ) {
             return "redaction_refused";
           }

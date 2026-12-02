@@ -25,7 +25,7 @@
 import type { DesktopPreviewTabState } from "../previewContracts.ts";
 import type { RedactedCaptureOptions } from "../Screencast.ts";
 import type { DomElementProbe, DomFetchError, DomFetchOk, DomFillOutcome } from "./AutomationDomHelpers.ts";
-import { createSecretFence, filterDraftElements } from "./AutomationSecretFence.ts";
+import { createDocIdentityReader, createSecretFence, filterDraftElements } from "./AutomationSecretFence.ts";
 import { normalizePreviewUrl } from "../previewUrl.ts";
 import { isSensitiveField, redactText, REDACTION_REPLACEMENT } from "@goat2/secret-redaction";
 import { createDeliverySessions } from "./DeliverySession.ts";
@@ -292,6 +292,8 @@ export function createAutomationPorts(deps: {
   const sessions = createDeliverySessions({ redactText, replacement: REDACTION_REPLACEMENT });
   /** Post-fill fence (R1-P1-1): blocks evaluate/screenshots after secret fills until navigation. */
   const fence = createSecretFence();
+  const readDoc = createDocIdentityReader(deps.tabs);
+  const historyWired = typeof deps.tabs.mainFrameHistoryEntryId === "function";
 
   /** Starts (or keeps) an agent tab's log collector on its debugger; otherwise why it could not. */
   const startLogs = async (runtimeTabId: string, tab: AgentTab): Promise<true | "devtools_open" | "unavailable"> => {
@@ -335,6 +337,9 @@ export function createAutomationPorts(deps: {
         requests.delete(String(p["requestId"]));
         if (request && p["canceled"] !== true) add("network_failed", cut(String(p["errorText"] ?? "failed")), now(), { method: request.method, url: request.url });
       } else if (method === "Network.loadingFinished") requests.delete(String(p["requestId"]));
+      else if (method === "Page.navigatedWithinDocument" && fence.hasTabFence(runtimeTabId)) {
+        void fence.onSameDocumentNavigation(runtimeTabId, readDoc, historyWired);
+      }
     });
     const offDetach = session.onDetach(() => {
       // DevTools or a crash took the debugger: the next logs() starts a new collector; entries so far are kept.
@@ -357,6 +362,7 @@ export function createAutomationPorts(deps: {
     }
     tab.logs = collector;
     void session.send("Runtime.enable", {}).catch(() => undefined);
+    void session.send("Page.enable", {}).catch(() => undefined);
     // No response-body buffers: logs() never reads bodies (review P2 on a2706b1).
     void session.send("Network.enable", { maxTotalBufferSize: 0, maxResourceBufferSize: 0, maxPostDataSize: 0 }).catch(() => undefined);
     return true;
@@ -422,11 +428,15 @@ export function createAutomationPorts(deps: {
       tab.surfaceGeneration += 1;
     }
     const url = state.navStatus.kind === "Idle" ? null : state.navStatus.url;
-    if (reset === undefined && url !== null && url !== tab.url && state.navStatus.kind === "Loading") {
+    const urlChanged = url !== null && url !== tab.url;
+    if (reset === undefined && urlChanged && state.navStatus.kind === "Loading") {
       tab.surfaceGeneration += 1;
       reset = "navigated";
     }
     tab.url = url;
+    if (urlChanged && !tab.closed && fence.hasTabFence(runtimeTabId)) {
+      void fence.learnCurrentDoc(runtimeTabId, readDoc, historyWired);
+    }
     emit(runtimeTabId, tab, state, reset);
     // (Re)start the collector whenever the tab has a guest and none runs: after the first attach and after a
     // reattach (DevTools closed, a recovered session) the next state event restarts it (review P2 on a2706b1).
@@ -612,7 +622,16 @@ export function createAutomationPorts(deps: {
         const badUrl = checkUrl(url);
         if (badUrl) return badUrl;
         const deadlineAt = options?.deadlineAt;
-        return effect(requestId, `navigate|${ref.tabId}|${url}`, ref, () => deps.tabs.navigate(ref.tabId, url, deadlineAt), deadlineAt);
+        return effect(
+          requestId,
+          `navigate|${ref.tabId}|${url}`,
+          ref,
+          async () => {
+            if (fence.hasTabFence(ref.tabId)) await fence.learnCurrentDoc(ref.tabId, readDoc, historyWired);
+            await deps.tabs.navigate(ref.tabId, url, deadlineAt);
+          },
+          deadlineAt,
+        );
       },
       async history(requestId, ref, direction, options) {
         const checked = live(ref);
@@ -624,7 +643,10 @@ export function createAutomationPorts(deps: {
           requestId,
           `history|${ref.tabId}|${direction}`,
           ref,
-          () => (direction === "back" ? deps.tabs.goBack(ref.tabId, deadlineAt) : deps.tabs.goForward(ref.tabId, deadlineAt)),
+          async () => {
+            if (fence.hasTabFence(ref.tabId)) await fence.learnCurrentDoc(ref.tabId, readDoc, historyWired);
+            await (direction === "back" ? deps.tabs.goBack(ref.tabId, deadlineAt) : deps.tabs.goForward(ref.tabId, deadlineAt));
+          },
           deadlineAt,
         );
       },

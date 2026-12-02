@@ -346,8 +346,201 @@ test("R3-P3-1 & R3-P3-2: matchElementValue allows shipping/opinion/spinner, refu
     activeEl = mkInput(okName);
     assert.deepEqual(await helpers.matchElementValue("t1", 10, "val-1"), { matches: true }, okName);
   }
-  for (const badName of ["pin", "user_pin", "atm-pin"]) {
+  for (const badName of ["pin", "user_pin", "atm-pin", "pinCode", "userPin", "newPIN"]) {
     activeEl = mkInput(badName);
     assert.equal(await helpers.matchElementValue("t1", 10, "val-1"), "redaction_refused", badName);
   }
+});
+
+test("R4-P1-1: same-doc history entry (L1, e4 -> L1, e5 -> L2, e6 -> L3, e5) re-engages fence via pre-unload learnCurrentDoc and Page.navigatedWithinDocument", async () => {
+  const states = new Map<string, DesktopPreviewTabState>();
+  const subs = new Set<(id: string, state: DesktopPreviewTabState) => void>();
+  const cdpEvents = new Set<(method: string, params: unknown) => void>();
+  let loaderId = "L1";
+  let historyEntryId = 4;
+  let evalCalls = 0;
+  let captureCalls = 0;
+  let matchCalls = 0;
+
+  const setState = (id: string, state: DesktopPreviewTabState) => {
+    states.set(id, state);
+    for (const l of [...subs]) l(id, state);
+  };
+
+  const ports = createAutomationPorts({
+    epoch: EPOCH,
+    newTabId: () => "samedoc-tab",
+    renderer: {
+      open: ({ threadKey, tabId, url }) => {
+        const rt = runtimeTabIdFor(threadKey, tabId)!;
+        queueMicrotask(() => setState(rt, makeState(rt, url)));
+      },
+      close: () => undefined,
+    },
+    tabs: {
+      state: (id) => states.get(id) ?? null,
+      subscribe: (l) => (subs.add(l), () => subs.delete(l)),
+      navigate: async (id, url) => {
+        if (url.includes("#x")) {
+          // Same-document fragment navigation: loaderId stays L1, historyEntryId advances to 5!
+          historyEntryId = 5;
+          setState(id, makeState(id, url));
+        } else {
+          // Cross-document navigation: loaderId changes to L2, historyEntryId advances to 6!
+          loaderId = "L2";
+          historyEntryId = 6;
+          setState(id, makeState(id, url));
+        }
+      },
+      goBack: async (id) => {
+        // Returning to entry 5 with brand-new loaderId L3!
+        loaderId = "L3";
+        historyEntryId = 5;
+        setState(id, makeState(id, "https://shop.example.test/pay#x"));
+      },
+      goForward: async () => undefined,
+      mainFrameLoaderId: async () => loaderId,
+      mainFrameHistoryEntryId: async () => historyEntryId,
+      observeSources: async () => makeMinimalObserveSources("https://shop.example.test/pay"),
+      cdp: async () => ({
+        devtoolsOpen: () => false,
+        send: async () => ({}),
+        onEvent: (l) => (cdpEvents.add(l), () => cdpEvents.delete(l)),
+        onDetach: () => () => undefined,
+      }),
+      fillCardFields: async () => ({ delivery: "complete", filledFields: ["number", "cvc"] }),
+      evaluateExpression: async () => {
+        evalCalls += 1;
+        return { value: "ok" };
+      },
+      captureRedactedPng: async () => {
+        captureCalls += 1;
+        return { png: pngWithSize(320, 240), width: 320, height: 240, mimeType: "image/png" };
+      },
+      matchElementValue: async () => {
+        matchCalls += 1;
+        return { matches: true };
+      },
+    },
+  });
+
+  const port = ports.portFor(THREAD);
+  const open = await serveRequest(port, reqId(40), { op: "open", url: "https://shop.example.test/pay" }, 60_000, () => 0);
+  assert.equal(open.kind, "ok");
+  const ref = open.tabRef!;
+  // Prime CDP listener (Page.navigatedWithinDocument)
+  await serveRequest(port, reqId(41), { op: "logs", tabRef: ref, since: 0 }, 60_000, () => 0);
+
+  // Fill card at (L1, e4)
+  assert.equal(
+    (await serveRequest(port, reqId(42), { op: "fill_card", tabRef: ref, origin: "https://shop.example.test", target: { kind: "ref", elementRef: { backendNodeId: 70 } }, number: "4242424242424242", cvc: "987" }, 60_000, () => 0)).kind,
+    "ok",
+  );
+
+  // Same-doc pushState via CDP event (L1, e55) -> learned immediately by onSameDocumentNavigation
+  historyEntryId = 55;
+  for (const l of cdpEvents) l("Page.navigatedWithinDocument", { url: "https://shop.example.test/pay?step=2" });
+  await new Promise((r) => setImmediate(r));
+
+  // Same-doc fragment nav via port.navigate(url + "#x") -> (L1, e5), then navigate away -> (L2, e6)
+  assert.equal((await serveRequest(port, reqId(43), { op: "navigate", tabRef: ref, url: "https://shop.example.test/pay#x" }, 60_000, () => 0)).kind, "ok");
+  assert.equal((await serveRequest(port, reqId(44), { op: "navigate", tabRef: ref, url: "https://shop.example.test/other" }, 60_000, () => 0)).kind, "ok");
+
+  // On genuinely different (L2, e6), screenshot works (fence lifts while away)
+  assert.equal((await serveRequest(port, reqId(45), { op: "screenshot", tabRef: ref }, 60_000, () => 0)).kind, "ok");
+  assert.equal(captureCalls, 1);
+
+  // Back to (L3, e5) -> MUST re-engage fence for evaluate, screenshot, AND matchElementValue!
+  assert.equal((await serveRequest(port, reqId(46), { op: "history", tabRef: ref, direction: "back" }, 60_000, () => 0)).kind, "ok");
+  assert.deepEqual(
+    await serveRequest(port, reqId(47), { op: "evaluate", tabRef: ref, expression: "1" }, 60_000, () => 0),
+    { kind: "refused", reason: "redaction_refused" },
+  );
+  assert.deepEqual(
+    await serveRequest(port, reqId(48), { op: "screenshot", tabRef: ref }, 60_000, () => 0),
+    { kind: "refused", reason: "redaction_refused" },
+  );
+  const matchBlocked = await port.matchElementValue!(ref, 70, "987");
+  assert.equal("kind" in matchBlocked && matchBlocked.reason, "redaction_refused");
+
+  // Returning to CDP-learned pushState entry (L4, e55) ALSO stays fenced!
+  loaderId = "L4";
+  historyEntryId = 55;
+  assert.deepEqual(
+    await serveRequest(port, reqId(49), { op: "evaluate", tabRef: ref, expression: "1" }, 60_000, () => 0),
+    { kind: "refused", reason: "redaction_refused" },
+  );
+  assert.equal(evalCalls, 0);
+  assert.equal(captureCalls, 1);
+  assert.equal(matchCalls, 0);
+  ports.destroy();
+});
+
+test("R4-P2-1 & R4-P3-2: origin drift inside evaluate gate refuses unavailable pre-dispatch, and null historyEntryId when wired sets failClosed", async () => {
+  const states = new Map<string, DesktopPreviewTabState>();
+  const subs = new Set<(id: string, state: DesktopPreviewTabState) => void>();
+  let loaderId = "L1";
+  let historyEntryId: number | null = null;
+  let evalCalls = 0;
+
+  const setState = (id: string, state: DesktopPreviewTabState) => {
+    states.set(id, state);
+    for (const l of [...subs]) l(id, state);
+  };
+
+  const ports = createAutomationPorts({
+    epoch: EPOCH,
+    newTabId: () => "drift-tab",
+    renderer: {
+      open: ({ threadKey, tabId, url }) => {
+        const rt = runtimeTabIdFor(threadKey, tabId)!;
+        queueMicrotask(() => setState(rt, makeState(rt, url)));
+      },
+      close: () => undefined,
+    },
+    tabs: {
+      state: (id) => states.get(id) ?? null,
+      subscribe: (l) => (subs.add(l), () => subs.delete(l)),
+      navigate: async () => undefined,
+      goBack: async () => undefined,
+      goForward: async () => undefined,
+      mainFrameLoaderId: async () => loaderId,
+      mainFrameHistoryEntryId: async () => historyEntryId,
+      observeSources: async (id) => {
+        // Simulate tab navigating to a different origin while refreshSecrets awaits!
+        setState(id, makeState(id, "https://other-origin.example.test/"));
+        return makeMinimalObserveSources("https://other-origin.example.test/");
+      },
+      cdp: async () => null,
+      fillSecretField: async () => "ok",
+      evaluateExpression: async () => {
+        evalCalls += 1;
+        return { value: "ran" };
+      },
+    },
+  });
+
+  const port = ports.portFor(THREAD);
+  const open = await serveRequest(port, reqId(60), { op: "open", url: "https://start.example.test/" }, 60_000, () => 0);
+  assert.equal(open.kind, "ok");
+  const ref = open.tabRef!;
+
+  // R4-P2-1: origin drifts from start.example.test -> other-origin.example.test during refreshSecrets -> refused unavailable, zero JS executed!
+  const drifted = await serveRequest(port, reqId(61), { op: "evaluate", tabRef: ref, expression: "1+1" }, 60_000, () => 0);
+  assert.deepEqual(drifted, { kind: "refused", reason: "unavailable" });
+  assert.equal(evalCalls, 0);
+
+  // R4-P3-2: mainFrameHistoryEntryId is wired but returns null at fill time -> failClosed: true!
+  assert.equal(
+    (await serveRequest(port, reqId(62), { op: "fill_secret", tabRef: ref, origin: "https://other-origin.example.test", value: "sec-1" }, 60_000, () => 0)).kind,
+    "ok",
+  );
+  loaderId = "L2";
+  historyEntryId = 99;
+  assert.deepEqual(
+    await serveRequest(port, reqId(63), { op: "evaluate", tabRef: ref, expression: "1+1" }, 60_000, () => 0),
+    { kind: "refused", reason: "redaction_refused" },
+  );
+  assert.equal(evalCalls, 0);
+  ports.destroy();
 });
