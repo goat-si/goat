@@ -43,6 +43,46 @@ const hostWithSnapshot = () => makeHostDouble({ subscriptions: {
 } });
 
 describe("GOAT 2 shell stream", () => {
+  it("receives a remote card after the session raises fleet interest", async () => {
+    let fleetSub = "";
+    let cardsSub = "";
+    let fleetReady!: () => void;
+    const fleetSubscribed = new Promise<void>((resolve) => { fleetReady = resolve; });
+    const machine = { nodeId: "remote", name: "Remote" };
+    const host = makeHostDouble({
+      subscriptions: {
+        subscribe_cards: [{ type: "cards_caught_up", cursor: { epoch: "epoch", cardSeq: 0 } }],
+        subscribe_projects: [{ type: "projects", projects: [] }],
+        subscribe_inbox: [{ type: "inbox", items: [] }],
+      },
+      onSend: (frame, { push }) => {
+        if (frame.type === "subscribe_fleet") { fleetSub = frame.subId; fleetReady(); }
+        if (frame.type === "subscribe_cards") {
+          cardsSub = frame.subId;
+          push({ type: "fleet", subId: fleetSub, snapshot: { machines: [{ status: { machine, state: "online" } }] } });
+        }
+        if (frame.type === "set_machine_interest" && frame.level === "visible") {
+          push({ type: "card_changed", subId: cardsSub, card: { ...card("remote-thread"), machine } });
+        }
+      },
+    });
+    const remote = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const target = new Goat2PenConnectionTarget({ environmentId: EnvironmentId.make("machine"), label: "Machine", connectionId: "pen", nodeId: "pen-node", noisePub: "key", relays: [], phoneKeyRef: "ref" });
+      const session = yield* makeGoat2RpcSession({ environmentId: target.environmentId, label: target.label, target, httpBaseUrl: "http://pen.invalid", socketUrl: "ws://pen.invalid/ws", httpAuthorization: null }, host.socket, { subscribeProvidersOnConnect: false });
+      yield* session.ready;
+      yield* Effect.promise(() => fleetSubscribed);
+      return yield* session.client[ORCHESTRATION_V2_WS_METHODS.subscribeShell]({}).pipe(
+        Stream.filter((item) =>
+          (item.kind === "thread.updated" && item.thread.remoteMachine?.nodeId === "remote") ||
+          (item.kind === "snapshot" && item.snapshot.threads.some((thread) => thread.remoteMachine?.nodeId === "remote")),
+        ),
+        Stream.runHead,
+        Effect.map(Option.getOrThrow),
+      );
+    })));
+    expect(JSON.stringify(remote)).toContain('"remoteMachine":{"nodeId":"remote","name":"Remote"}');
+    expect(host.sent.filter((frame) => frame.type === "set_machine_interest")).toMatchObject([{ machine, level: "visible" }]);
+  });
   it("normalizes whitespace folder names", () => {
     const c = card("spaces");
     const snap = projectShellSnapshot([{ ...c, engine: { ...c.engine, cwd: "   " } }], [], "host");
