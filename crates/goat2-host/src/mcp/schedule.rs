@@ -4,7 +4,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use goat2_contracts::{HostPressureLevel, MachineRef, ServerProviderState};
+use goat2_contracts::{
+    HostPressureLevel, MachineRef, ProviderUsageStatus, ProviderUsageWindow, ServerProviderState,
+};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
@@ -27,7 +29,7 @@ pub const MAX_ID_UTF16: usize = 256;
 pub const MAX_SIGNATURE_PREFIX_UTF16: usize = 64;
 
 /// Minimum allowed interval cadence in milliseconds (1 minute).
-pub const MIN_INTERVAL_MS: u64 = 60_000;
+pub use crate::scheduled_tasks::MIN_INTERVAL_MS;
 
 /// Allowed webhook delivery replay age window in minutes.
 pub const MIN_DELIVERY_AGE_MINUTES: u32 = 1;
@@ -663,20 +665,106 @@ pub fn validate_delivery_list(args: &ScheduleDeliveryListArgs) -> Result<(), Str
 
 // ---------------------------------------------------------------- scheduler.status
 
+fn quota_entry_from_windows(
+    instance_id: &str,
+    windows: &[ProviderUsageWindow],
+    checked_at: &str,
+    status: Option<&ProviderUsageStatus>,
+) -> Option<Value> {
+    if windows.is_empty() {
+        return None;
+    }
+    let busiest = windows
+        .iter()
+        .max_by(|a, b| a.used_percent.total_cmp(&b.used_percent))?;
+    let window_exhausted = |w: &ProviderUsageWindow| w.exhausted.unwrap_or(w.used_percent >= 100.0);
+    let exhausted = windows.iter().any(window_exhausted);
+    let resets_at = windows
+        .iter()
+        .filter(|w| window_exhausted(w))
+        .filter_map(|w| w.resets_at.as_deref())
+        .min()
+        .or(busiest.resets_at.as_deref());
+    let stale = matches!(
+        status,
+        Some(ProviderUsageStatus::Stale | ProviderUsageStatus::Unavailable)
+    );
+    Some(json!({
+        "instanceId": instance_id,
+        "busiestPercent": busiest.used_percent,
+        "exhausted": exhausted,
+        "resetsAt": resets_at,
+        "checkedAt": checked_at,
+        "stale": stale,
+    }))
+}
+
 fn quotas_from_peer_status(status: &PeerHostStatus) -> Vec<Value> {
     status
         .providers
         .iter()
         .take(MAX_PROVIDERS_PER_HOST)
-        .map(|p| {
-            json!({
-                "instanceId": p.instance_id,
-                "busiestPercent": Value::Null,
-                "exhausted": false,
-                "resetsAt": Value::Null,
-            })
+        .filter_map(|p| {
+            let usage = p.usage.as_ref()?;
+            quota_entry_from_windows(
+                &p.instance_id,
+                &usage.windows,
+                &usage.checked_at,
+                usage.status.as_ref(),
+            )
         })
         .collect()
+}
+
+fn local_quotas(host: &Host, status: &PeerHostStatus) -> Vec<Value> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for p in status.providers.iter().take(MAX_PROVIDERS_PER_HOST) {
+        seen.insert(p.instance_id.as_str());
+        let entry = if let Some(snapshot) = host.provider_usage(&p.instance_id) {
+            quota_entry_from_windows(
+                &p.instance_id,
+                &snapshot.windows,
+                &snapshot.checked_at,
+                snapshot.status.as_ref(),
+            )
+        } else if let Some(usage) = p.usage.as_ref() {
+            quota_entry_from_windows(
+                &p.instance_id,
+                &usage.windows,
+                &usage.checked_at,
+                usage.status.as_ref(),
+            )
+        } else {
+            None
+        };
+        if let Some(value) = entry {
+            out.push(value);
+        }
+    }
+    // Also include any live provider instance with recorded usage even before a provider probe
+    // populated `status.providers`.
+    if out.len() < MAX_PROVIDERS_PER_HOST {
+        for instance_id in host.inner.providers.instance_ids() {
+            if out.len() >= MAX_PROVIDERS_PER_HOST {
+                break;
+            }
+            if seen.contains(instance_id.as_str()) {
+                continue;
+            }
+            if let Some(snapshot) = host.provider_usage(&instance_id)
+                && let Some(value) = quota_entry_from_windows(
+                    &instance_id,
+                    &snapshot.windows,
+                    &snapshot.checked_at,
+                    snapshot.status.as_ref(),
+                )
+            {
+                out.push(value);
+            }
+        }
+    }
+    out
 }
 
 fn host_entry_from_remote(host_id: &str, status: &PeerHostStatus) -> Value {
@@ -837,7 +925,7 @@ pub(crate) async fn execute_scheduler_status(
         "queued": local_queued,
         "maxThreads": local_max_threads,
         "allowGoals": !local_critical,
-        "quotas": quotas_from_peer_status(&local_status),
+        "quotas": local_quotas(host, &local_status),
         "refusals": local_refusals,
     })];
 
@@ -963,8 +1051,10 @@ pub(crate) async fn execute_scheduler_status(
         }
     }
 
+    let controller_enabled = host.inner.scheduled_tasks.is_running() && !host.is_shutting_down();
+
     SurfaceResult::ok(json!({
-        "controllerEnabled": true,
+        "controllerEnabled": controller_enabled,
         "maxRunningThreads": local_max_threads,
         "threads": total_running,
         "hosts": hosts,

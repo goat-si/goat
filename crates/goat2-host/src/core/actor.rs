@@ -1472,11 +1472,13 @@ impl Actor {
             Msg::Queue(edit, reply) => {
                 let result = self.edit_queue(edit).await;
                 let _ = reply.send(result);
+                self.apply_deferred_bot_switch().await;
                 self.maybe_start();
             }
             Msg::Organize(op, reply) => {
                 let result = self.organize(op).await;
                 let _ = reply.send(result);
+                self.apply_deferred_bot_switch().await;
                 self.maybe_start();
             }
             Msg::ArmSettleAfter { run_id, reply } => {
@@ -2843,9 +2845,8 @@ impl Actor {
             }
             let busy = !matches!(self.phase, Phase::Idle)
                 || !self.fork_holds.is_empty()
-                || fold.active_run_id.is_some()
-                || !fold.pending_steers.is_empty()
-                || !fold.starting_input_ids.is_empty();
+                || switch_blocker(&fold, false).is_some()
+                || (self.session.is_none() && switch_blocker(&fold, true).is_some());
             if busy {
                 self.deferred_bot_switch = Some(selection);
                 return Ok(());

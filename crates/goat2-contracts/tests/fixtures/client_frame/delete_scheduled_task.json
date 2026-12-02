@@ -1,0 +1,6 @@
+{
+  "type": "delete_scheduled_task",
+  "reqId": "req-sched-delete-1",
+  "clientRequestId": "creq-sched-delete-1",
+  "scheduledTaskId": "sched_1"
+}

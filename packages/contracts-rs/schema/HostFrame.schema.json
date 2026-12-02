@@ -1609,6 +1609,31 @@
             }
           ]
         },
+        "scheduledTask": {
+          "$ref": "#/$defs/ScheduledTaskView",
+          "description": "Result of `create_scheduled_task` or `update_scheduled_task`."
+        },
+        "scheduledTaskDeleted": {
+          "description": "Result of `delete_scheduled_task`.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "scheduledTaskRun": {
+          "$ref": "#/$defs/ScheduledTaskRunResult",
+          "description": "Result of `run_scheduled_task`."
+        },
+        "scheduledTasks": {
+          "description": "Result of `list_scheduled_tasks`.",
+          "items": {
+            "$ref": "#/$defs/ScheduledTaskView"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "searchThreads": {
           "anyOf": [
             {
@@ -9991,6 +10016,456 @@
       "maximum": 9007199254740991,
       "minimum": 0,
       "type": "integer"
+    },
+    "ScheduledTaskLastRun": {
+      "description": "Summary of a single firing/run of a scheduled task.",
+      "properties": {
+        "completedAt": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "dispatchStatus": {
+          "type": "string"
+        },
+        "dispatchedAt": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "firingId": {
+          "type": "string"
+        },
+        "notificationSuppressed": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "requestedAt": {
+          "type": "string"
+        },
+        "runId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "firingId",
+        "status",
+        "dispatchStatus",
+        "requestedAt"
+      ],
+      "type": "object"
+    },
+    "ScheduledTaskLastRunStatus": {
+      "description": "High-level status of the most recent run of a scheduled task.",
+      "enum": [
+        "never",
+        "running",
+        "succeeded",
+        "failed"
+      ],
+      "type": "string"
+    },
+    "ScheduledTaskNotificationPolicy": {
+      "description": "Notification policy for a scheduled task.",
+      "enum": [
+        "all_runs",
+        "failed_runs_only",
+        "important_updates"
+      ],
+      "type": "string"
+    },
+    "ScheduledTaskRunResult": {
+      "description": "Immediate outcome returned by `run_scheduled_task`.",
+      "properties": {
+        "dispatchStatus": {
+          "type": "string"
+        },
+        "firingId": {
+          "type": "string"
+        },
+        "link": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "runId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scheduledTaskId": {
+          "type": "string"
+        },
+        "task": {
+          "$ref": "#/$defs/ScheduledTaskView"
+        },
+        "threadId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "scheduledTaskId",
+        "firingId",
+        "threadId",
+        "dispatchStatus",
+        "task"
+      ],
+      "type": "object"
+    },
+    "ScheduledTaskSchedule": {
+      "description": "Trigger configuration for a scheduled task.",
+      "oneOf": [
+        {
+          "properties": {
+            "everyMs": {
+              "format": "uint64",
+              "maximum": 9007199254740991,
+              "minimum": 60000,
+              "type": "integer"
+            },
+            "type": {
+              "const": "interval",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "everyMs"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "timeOfDay": {
+              "type": "string"
+            },
+            "type": {
+              "const": "fixed_time",
+              "type": "string"
+            },
+            "weekdays": {
+              "items": {
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "timeOfDay"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "allowChecksWithoutPullRequest": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "dedupe": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ScheduledTaskWebhookDedupe"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "filters": {
+              "items": {
+                "$ref": "#/$defs/ScheduledTaskWebhookFilter"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "maxDeliveryAgeMinutes": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "signature": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ScheduledTaskWebhookSignature"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "const": "webhook",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ScheduledTaskView": {
+      "description": "Public wire representation of a scheduled task.",
+      "properties": {
+        "boundThreadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "freshSession": {
+          "type": "boolean"
+        },
+        "lastRun": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScheduledTaskLastRun"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "lastRunAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lastRunError": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lastRunStatus": {
+          "$ref": "#/$defs/ScheduledTaskLastRunStatus"
+        },
+        "nextRunAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "notificationPolicy": {
+          "$ref": "#/$defs/ScheduledTaskNotificationPolicy"
+        },
+        "projectId": {
+          "type": "string"
+        },
+        "prompt": {
+          "type": "string"
+        },
+        "recentRuns": {
+          "items": {
+            "$ref": "#/$defs/ScheduledTaskLastRun"
+          },
+          "type": "array"
+        },
+        "recentRunsIncomplete": {
+          "type": "boolean"
+        },
+        "routineMode": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "runCount": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "schedule": {
+          "$ref": "#/$defs/ScheduledTaskSchedule"
+        },
+        "scheduledTaskId": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "webhookSignature": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "webhookSignatureSecretRef": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "webhookUrl": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "webhookUrlUnavailableReason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "scheduledTaskId",
+        "title",
+        "prompt",
+        "enabled",
+        "projectId",
+        "freshSession",
+        "schedule",
+        "notificationPolicy",
+        "lastRunStatus",
+        "recentRuns",
+        "recentRunsIncomplete",
+        "runCount"
+      ],
+      "type": "object"
+    },
+    "ScheduledTaskWebhookDedupe": {
+      "description": "Deduplication and coalescing rules for webhook triggers.",
+      "properties": {
+        "coalesceKey": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "coalesceWindowSeconds": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "replayKey": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ScheduledTaskWebhookFilter": {
+      "description": "Single JSON-path filter predicate for webhook triggers.",
+      "properties": {
+        "op": {
+          "$ref": "#/$defs/ScheduledTaskWebhookFilterOp"
+        },
+        "path": {
+          "type": "string"
+        },
+        "value": true
+      },
+      "required": [
+        "path",
+        "op"
+      ],
+      "type": "object"
+    },
+    "ScheduledTaskWebhookFilterOp": {
+      "description": "Predicate operators supported by webhook payload filters.",
+      "enum": [
+        "equals",
+        "notEquals",
+        "startsWith",
+        "in",
+        "exists"
+      ],
+      "type": "string"
+    },
+    "ScheduledTaskWebhookSignature": {
+      "description": "Non-secret webhook signature verification metadata.",
+      "properties": {
+        "encoding": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "header": {
+          "type": "string"
+        },
+        "prefix": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "required": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "secretRef": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "secretSet": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "header"
+      ],
+      "type": "object"
     },
     "ScreenCellActionKind": {
       "anyOf": [

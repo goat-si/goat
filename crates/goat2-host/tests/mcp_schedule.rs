@@ -731,22 +731,58 @@ async fn mcp_schedule_run_refuses_non_full_access_caller() {
     .await;
     let token = live_token(&env.host, &env.fake, &tid).await;
 
+    // In ApprovalRequired mode, schedule.create requires explicit person approval first.
+    let gated = goat_call(
+        &env.mcp_url,
+        &token,
+        "schedule.create",
+        json!({
+            "prompt": "Check status",
+            "schedule": { "type": "interval", "everyMs": 60_000 },
+            "clientRequestId": "create-restricted-1"
+        }),
+    )
+    .await;
+    assert_eq!(gated["status"], "needs_human", "{gated}");
+    let request_id = gated["handoff"]["handoffId"]
+        .as_str()
+        .expect("handoffId")
+        .to_owned();
+
+    // Person approves the schedule.write request.
+    env.host
+        .command(ClientFrame::ResolveRequest {
+            req_id: "approve-sched-1".into(),
+            client_request_id: "approve-sched-1".into(),
+            thread_id: tid.clone(),
+            request_id: goat2_contracts::RequestId::new(request_id),
+            outcome: goat2_contracts::RequestOutcome::Accept,
+            option_id: None,
+            text: None,
+            answers: None,
+        })
+        .await
+        .unwrap();
+
+    // Retrying with the SAME clientRequestId succeeds (needs_human did NOT burn the key).
     let created = goat_call(
         &env.mcp_url,
         &token,
         "schedule.create",
         json!({
             "prompt": "Check status",
-            "schedule": { "type": "interval", "everyMs": 60_000 }
+            "schedule": { "type": "interval", "everyMs": 60_000 },
+            "clientRequestId": "create-restricted-1"
         }),
     )
     .await;
-    assert_eq!(created["status"], "ok");
+    assert_eq!(created["status"], "ok", "{created}");
     let task_id = created["value"]["scheduledTaskId"]
         .as_str()
         .unwrap()
         .to_owned();
 
+    // schedule.run still requires full-access runtime mode.
     let refused = goat_call(
         &env.mcp_url,
         &token,
@@ -860,6 +896,720 @@ async fn mcp_schedule_update_blocks_runtime_mode_escalation() {
         .unwrap();
     assert_eq!(unbound_after.prompt, "SAFE_UNBOUND_PROMPT");
     assert!(!unbound_after.enabled);
+
+    env.shutdown().await;
+}
+
+#[tokio::test]
+async fn mcp_schedule_approval_gate_covers_create_update_delete_and_decline() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock: ScheduleClock = Arc::new(|| 1_764_616_800_000);
+    let env = TestEnv::start(dir.path(), clock, false).await;
+
+    let tid = start_thread(
+        &env.host,
+        "sched-approval",
+        Some(RuntimeMode::ApprovalRequired),
+    )
+    .await;
+    let token = live_token(&env.host, &env.fake, &tid).await;
+
+    // 1. schedule.create returns needs_human -> Decline -> capability_denied.
+    let gated = goat_call(
+        &env.mcp_url,
+        &token,
+        "schedule.create",
+        json!({
+            "title": "Needs approval",
+            "prompt": "Check build",
+            "schedule": { "type": "interval", "everyMs": 60_000 },
+            "clientRequestId": "gate-decline-1"
+        }),
+    )
+    .await;
+    assert_eq!(gated["status"], "needs_human", "{gated}");
+    let req_id = gated["handoff"]["handoffId"].as_str().unwrap().to_owned();
+
+    env.host
+        .command(ClientFrame::ResolveRequest {
+            req_id: "decline-1".into(),
+            client_request_id: "decline-1".into(),
+            thread_id: tid.clone(),
+            request_id: goat2_contracts::RequestId::new(req_id),
+            outcome: goat2_contracts::RequestOutcome::Decline,
+            option_id: None,
+            text: None,
+            answers: None,
+        })
+        .await
+        .unwrap();
+
+    let declined = goat_call(
+        &env.mcp_url,
+        &token,
+        "schedule.create",
+        json!({
+            "title": "Needs approval",
+            "prompt": "Check build",
+            "schedule": { "type": "interval", "everyMs": 60_000 },
+            "clientRequestId": "gate-decline-1"
+        }),
+    )
+    .await;
+    assert_eq!(declined["status"], "error", "{declined}");
+    assert_eq!(declined["error"]["code"], "permission_denied");
+    assert_eq!(declined["error"]["reason"], "capability_denied");
+
+    // Finish run 1 and start run 2 on the same ApprovalRequired thread.
+    assert!(env.fake.finish_turn(&tid, "done"));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if env.host.store().card(&tid).unwrap().active_run_id.is_none() {
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    env.host
+        .command(ClientFrame::SendInput {
+            req_id: "run-2".into(),
+            client_request_id: "run-2".into(),
+            thread_id: tid.clone(),
+            text: "second turn".into(),
+            mode: goat2_contracts::InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+        })
+        .await
+        .unwrap();
+    let token2 = live_token(&env.host, &env.fake, &tid).await;
+
+    // 2. Approve schedule.write in run 2 -> create, update, and delete all work!
+    let gated2 = goat_call(
+        &env.mcp_url,
+        &token2,
+        "schedule.create",
+        json!({
+            "title": "Approved job",
+            "prompt": "Check build",
+            "schedule": { "type": "interval", "everyMs": 60_000 },
+            "clientRequestId": "gate-accept-1"
+        }),
+    )
+    .await;
+    assert_eq!(gated2["status"], "needs_human", "{gated2}");
+    let req_id2 = gated2["handoff"]["handoffId"].as_str().unwrap().to_owned();
+
+    env.host
+        .command(ClientFrame::ResolveRequest {
+            req_id: "accept-2".into(),
+            client_request_id: "accept-2".into(),
+            thread_id: tid.clone(),
+            request_id: goat2_contracts::RequestId::new(req_id2),
+            outcome: goat2_contracts::RequestOutcome::Accept,
+            option_id: None,
+            text: None,
+            answers: None,
+        })
+        .await
+        .unwrap();
+
+    let created = goat_call(
+        &env.mcp_url,
+        &token2,
+        "schedule.create",
+        json!({
+            "title": "Approved job",
+            "prompt": "Check build",
+            "schedule": { "type": "interval", "everyMs": 60_000 },
+            "clientRequestId": "gate-accept-1"
+        }),
+    )
+    .await;
+    assert_eq!(created["status"], "ok", "{created}");
+    let task_id = created["value"]["scheduledTaskId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let updated = goat_call(
+        &env.mcp_url,
+        &token2,
+        "schedule.update",
+        json!({
+            "scheduledTaskId": task_id,
+            "title": "Renamed approved job"
+        }),
+    )
+    .await;
+    assert_eq!(updated["status"], "ok", "{updated}");
+    assert_eq!(updated["value"]["title"], "Renamed approved job");
+
+    // In a fresh ApprovalRequired thread without approval, schedule.delete MUST require approval.
+    let tid3 = start_thread(
+        &env.host,
+        "sched-approval-delete",
+        Some(RuntimeMode::ApprovalRequired),
+    )
+    .await;
+    let token3 = live_token(&env.host, &env.fake, &tid3).await;
+    let del_gated = goat_call(
+        &env.mcp_url,
+        &token3,
+        "schedule.delete",
+        json!({ "scheduledTaskId": task_id }),
+    )
+    .await;
+    assert_eq!(del_gated["status"], "needs_human", "{del_gated}");
+
+    // Approved run 2 deletes it cleanly.
+    let deleted = goat_call(
+        &env.mcp_url,
+        &token2,
+        "schedule.delete",
+        json!({ "scheduledTaskId": task_id }),
+    )
+    .await;
+    assert_eq!(deleted["status"], "ok", "{deleted}");
+
+    env.shutdown().await;
+}
+
+#[tokio::test]
+async fn mcp_schedule_hard_blocks_recursive_create_from_fresh_and_bound_scheduled_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock: ScheduleClock = Arc::new(|| 1_764_616_800_000);
+    let env = TestEnv::start(dir.path(), clock, false).await;
+
+    let owner_tid = start_thread(&env.host, "rec-owner", Some(RuntimeMode::FullAccess)).await;
+    let owner_token = live_token(&env.host, &env.fake, &owner_tid).await;
+
+    // 1. Fresh-thread scheduled run (bindToCurrentThread: false)
+    let unbound = goat_call(
+        &env.mcp_url,
+        &owner_token,
+        "schedule.create",
+        json!({
+            "title": "Unbound parent",
+            "prompt": "Try to create a recursive schedule",
+            "schedule": { "type": "interval", "everyMs": 60_000 },
+            "bindToCurrentThread": false
+        }),
+    )
+    .await;
+    assert_eq!(unbound["status"], "ok", "{unbound}");
+    let unbound_id = unbound["value"]["scheduledTaskId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let manual = goat_call(
+        &env.mcp_url,
+        &owner_token,
+        "schedule.run",
+        json!({ "taskId": unbound_id }),
+    )
+    .await;
+    assert_eq!(manual["status"], "ok", "{manual}");
+    let fresh_tid = ThreadId::new(manual["value"]["threadId"].as_str().unwrap().to_owned());
+    let fresh_token = live_token(&env.host, &env.fake, &fresh_tid).await;
+
+    let rec_fresh = goat_call(
+        &env.mcp_url,
+        &fresh_token,
+        "schedule.create",
+        json!({
+            "title": "Recursive child",
+            "prompt": "Loop forever",
+            "schedule": { "type": "interval", "everyMs": 60_000 },
+            "clientRequestId": "rec-fresh-1"
+        }),
+    )
+    .await;
+    assert_eq!(rec_fresh["status"], "error", "{rec_fresh}");
+    assert_eq!(rec_fresh["error"]["code"], "permission_denied");
+    assert_eq!(rec_fresh["error"]["reason"], "recursive_schedule_forbidden");
+
+    // 2. Bound-thread scheduled run (bindToCurrentThread: true)
+    let bound = goat_call(
+        &env.mcp_url,
+        &owner_token,
+        "schedule.create",
+        json!({
+            "title": "Bound parent",
+            "prompt": "Bound scheduled firing",
+            "schedule": { "type": "interval", "everyMs": 60_000 },
+            "bindToCurrentThread": true
+        }),
+    )
+    .await;
+    assert_eq!(bound["status"], "ok", "{bound}");
+    let bound_id = bound["value"]["scheduledTaskId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Also proves calling `schedule.run` onto a task bound to the CALLER's own thread does NOT
+    // deadlock on the run fence!
+    let bound_run = goat_call(
+        &env.mcp_url,
+        &owner_token,
+        "schedule.run",
+        json!({ "taskId": bound_id }),
+    )
+    .await;
+    assert_eq!(bound_run["status"], "ok", "{bound_run}");
+
+    // Finish the initial user turn so the queued scheduled firing starts on `owner_tid`.
+    assert!(env.fake.finish_turn(&owner_tid, "owner user turn done"));
+
+    // Wait for the scheduled firing turn to start on `owner_tid`.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let saw_sched_turn = env.fake.calls().into_iter().any(|c| match c {
+            FakeCall::Turn {
+                thread_id, texts, ..
+            } => {
+                thread_id == owner_tid && texts.iter().any(|t| t.contains("Bound scheduled firing"))
+            }
+            _ => false,
+        });
+        if saw_sched_turn && env.fake.active_turn(&owner_tid).is_some() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "bound scheduled turn never started"
+        );
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+
+    let bound_sched_token = live_token(&env.host, &env.fake, &owner_tid).await;
+    let rec_bound = goat_call(
+        &env.mcp_url,
+        &bound_sched_token,
+        "schedule.create",
+        json!({
+            "title": "Recursive from bound",
+            "prompt": "Loop forever",
+            "schedule": { "type": "interval", "everyMs": 60_000 }
+        }),
+    )
+    .await;
+    assert_eq!(rec_bound["status"], "error", "{rec_bound}");
+    assert_eq!(rec_bound["error"]["code"], "permission_denied");
+    assert_eq!(rec_bound["error"]["reason"], "recursive_schedule_forbidden");
+
+    // Complete the bound scheduled turn and start a fresh normal user turn on `owner_tid`:
+    // normal user turns on that thread MUST be allowed to call schedule.create again!
+    assert!(
+        env.fake
+            .finish_turn(&owner_tid, "bound scheduled turn done")
+    );
+    let settle_deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if env
+            .host
+            .store()
+            .card(&owner_tid)
+            .unwrap()
+            .active_run_id
+            .is_none()
+        {
+            break;
+        }
+        assert!(Instant::now() < settle_deadline);
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+
+    env.host
+        .command(ClientFrame::SendInput {
+            req_id: "normal-after-sched".into(),
+            client_request_id: "normal-after-sched".into(),
+            thread_id: owner_tid.clone(),
+            text: "normal user prompt".into(),
+            mode: goat2_contracts::InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+        })
+        .await
+        .unwrap();
+    let user_token_after = live_token(&env.host, &env.fake, &owner_tid).await;
+    let after_ok = goat_call(
+        &env.mcp_url,
+        &user_token_after,
+        "schedule.create",
+        json!({
+            "title": "Normal user task after scheduled run",
+            "prompt": "Check again",
+            "schedule": { "type": "interval", "everyMs": 120_000 }
+        }),
+    )
+    .await;
+    assert_eq!(after_ok["status"], "ok", "{after_ok}");
+
+    env.shutdown().await;
+}
+
+#[tokio::test]
+async fn scheduler_status_reports_real_controller_state_and_honest_quotas() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = LaneAStore::open(dir.path()).unwrap();
+    let fake = FakeEngine::new(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    });
+    let host = Host::open(
+        HostOptions::new(
+            dir.path().to_path_buf(),
+            1,
+            "ui-token".into(),
+            dir.path().display().to_string(),
+        ),
+        Arc::new(store),
+        Arc::new(fake.clone()),
+        StallRecorder::open(dir.path()).unwrap(),
+    )
+    .unwrap();
+    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+
+    // 1. Before `host.start()`, controller background ticker is NOT running -> controllerEnabled=false
+    // and NO fake quota rows are invented.
+    let caller = goat2_host::api::Caller {
+        thread_id: ThreadId::new("thr_test"),
+        run_id: goat2_contracts::RunId::new("run_test"),
+        kind: ThreadKind::User,
+        process_generation: 0,
+    };
+    let before = host
+        .scheduler_status(
+            &caller,
+            goat2_host::mcp::schedule::SchedulerStatusArgs { local: Some(true) },
+        )
+        .await;
+    let before_json = serde_json::to_value(&before).unwrap();
+    assert_eq!(before_json["status"], "ok");
+    assert_eq!(before_json["value"]["controllerEnabled"], false);
+    assert_eq!(before_json["value"]["hosts"][0]["quotas"], json!([]));
+
+    // 2. After `host.start()`, controllerEnabled flips to true.
+    host.start(&[]).await.unwrap();
+    let after_start = host
+        .scheduler_status(
+            &caller,
+            goat2_host::mcp::schedule::SchedulerStatusArgs { local: Some(true) },
+        )
+        .await;
+    let after_json = serde_json::to_value(&after_start).unwrap();
+    assert_eq!(after_json["value"]["controllerEnabled"], true);
+    assert_eq!(after_json["value"]["hosts"][0]["quotas"], json!([]));
+
+    // 3. Emit real ProviderUsage through a live FakeEngine session -> quotas reports exact
+    // busiestPercent / exhausted / resetsAt.
+    let tid = start_thread(&host, "quota-thread", Some(RuntimeMode::FullAccess)).await;
+    let _token = live_token(&host, &fake, &tid).await;
+    let usage: goat2_contracts::ProviderUsageSnapshot = serde_json::from_value(json!({
+        "providerInstanceId": "codex",
+        "checkedAt": "2026-12-01T12:00:00Z",
+        "windows": [
+            {
+                "id": "session",
+                "kind": "session",
+                "label": "5h",
+                "usedPercent": 82.5,
+                "resetsAt": "2026-12-01T17:00:00Z",
+                "exhausted": false
+            },
+            {
+                "id": "weekly",
+                "kind": "weekly",
+                "label": "Weekly",
+                "usedPercent": 100.0,
+                "resetsAt": "2026-12-07T00:00:00Z",
+                "exhausted": true
+            }
+        ]
+    }))
+    .unwrap();
+    assert!(fake.emit(
+        &tid,
+        goat2_host::engine::EngineEvent::ProviderUsage { usage },
+    ));
+    let usage_deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if host.provider_usage("codex").is_some() {
+            break;
+        }
+        assert!(
+            Instant::now() < usage_deadline,
+            "usage snapshot not recorded"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    let with_usage = host
+        .scheduler_status(
+            &caller,
+            goat2_host::mcp::schedule::SchedulerStatusArgs { local: Some(true) },
+        )
+        .await;
+    let usage_json = serde_json::to_value(&with_usage).unwrap();
+    let quotas = usage_json["value"]["hosts"][0]["quotas"]
+        .as_array()
+        .unwrap();
+    assert_eq!(quotas.len(), 1, "{usage_json}");
+    assert_eq!(quotas[0]["instanceId"], "codex");
+    assert_eq!(quotas[0]["busiestPercent"], 100.0);
+    assert_eq!(quotas[0]["exhausted"], true);
+    assert_eq!(quotas[0]["resetsAt"], "2026-12-07T00:00:00Z");
+    assert_eq!(quotas[0]["stale"], false);
+
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn ws_scheduled_task_rpcs_list_create_update_delete_run_and_validation() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock: ScheduleClock = Arc::new(|| 1_764_616_800_000);
+    let env = TestEnv::start(dir.path(), clock, true).await;
+
+    // 1. List initially empty.
+    let listed0 = env
+        .host
+        .command(ClientFrame::ListScheduledTasks {
+            req_id: "ws-list-0".into(),
+            client_request_id: "ws-list-0".into(),
+            project_id: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(listed0.scheduled_tasks.unwrap().len(), 0);
+
+    // 2. Create rejects sub-minute everyMs < 60_000.
+    let bad = env
+        .host
+        .command(ClientFrame::CreateScheduledTask {
+            req_id: "ws-bad".into(),
+            client_request_id: "ws-bad".into(),
+            project_id: Some("proj-ws".into()),
+            title: Some("Too fast".into()),
+            prompt: "Run fast".into(),
+            schedule: goat2_contracts::ScheduledTaskSchedule::Interval { every_ms: 1_000 },
+            notification_policy: None,
+            enabled: Some(true),
+            bound_thread_id: None,
+            fresh_session: None,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(
+        bad.code,
+        goat2_contracts::AgentSurfaceErrorCode::InvalidRequest
+    );
+
+    // 3. Create valid interval scheduled task.
+    let created = env
+        .host
+        .command(ClientFrame::CreateScheduledTask {
+            req_id: "ws-create-1".into(),
+            client_request_id: "ws-create-1".into(),
+            project_id: Some("proj-ws".into()),
+            title: Some("WS Routine".into()),
+            prompt: "Run routine check".into(),
+            schedule: goat2_contracts::ScheduledTaskSchedule::Interval { every_ms: 120_000 },
+            notification_policy: Some(goat2_contracts::ScheduledTaskNotificationPolicy::AllRuns),
+            enabled: Some(true),
+            bound_thread_id: None,
+            fresh_session: None,
+        })
+        .await
+        .unwrap();
+    let task = created.scheduled_task.expect("created task");
+    let task_id = task.scheduled_task_id.clone();
+    assert_eq!(task.title, "WS Routine");
+    assert_eq!(task.project_id, "proj-ws");
+    assert!(task.enabled);
+
+    // 4. List filtered by projectId returns it.
+    let listed = env
+        .host
+        .command(ClientFrame::ListScheduledTasks {
+            req_id: "ws-list-1".into(),
+            client_request_id: "ws-list-1".into(),
+            project_id: Some("proj-ws".into()),
+        })
+        .await
+        .unwrap();
+    let tasks = listed.scheduled_tasks.unwrap();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].scheduled_task_id, task_id);
+
+    // 5. Update task title & enabled flag.
+    let updated = env
+        .host
+        .command(ClientFrame::UpdateScheduledTask {
+            req_id: "ws-upd-1".into(),
+            client_request_id: "ws-upd-1".into(),
+            scheduled_task_id: task_id.clone(),
+            title: Some("WS Routine Updated".into()),
+            prompt: None,
+            schedule: None,
+            notification_policy: None,
+            enabled: Some(false),
+            bound_thread_id: None,
+            fresh_session: None,
+        })
+        .await
+        .unwrap();
+    let upd_task = updated.scheduled_task.expect("updated task");
+    assert_eq!(upd_task.title, "WS Routine Updated");
+    assert!(!upd_task.enabled);
+
+    // 6. Run now dispatches cleanly and populates requestedAt / dispatchedAt.
+    let ran = env
+        .host
+        .command(ClientFrame::RunScheduledTask {
+            req_id: "ws-run-1".into(),
+            client_request_id: "ws-run-1".into(),
+            scheduled_task_id: task_id.clone(),
+        })
+        .await
+        .unwrap();
+    let run_res = ran.scheduled_task_run.expect("run result");
+    assert_eq!(run_res.scheduled_task_id, task_id);
+    assert_eq!(run_res.dispatch_status, "accepted");
+    assert!(
+        run_res
+            .task
+            .last_run
+            .as_ref()
+            .and_then(|r| r.dispatched_at.as_ref())
+            .is_some()
+    );
+
+    // 7. Delete succeeds, and deleting again returns NotFound.
+    let deleted = env
+        .host
+        .command(ClientFrame::DeleteScheduledTask {
+            req_id: "ws-del-1".into(),
+            client_request_id: "ws-del-1".into(),
+            scheduled_task_id: task_id.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(deleted.scheduled_task_deleted, Some(true));
+
+    let missing = env
+        .host
+        .command(ClientFrame::DeleteScheduledTask {
+            req_id: "ws-del-2".into(),
+            client_request_id: "ws-del-2".into(),
+            scheduled_task_id: task_id,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(
+        missing.code,
+        goat2_contracts::AgentSurfaceErrorCode::NotFound
+    );
+
+    env.shutdown().await;
+}
+
+#[tokio::test]
+async fn mcp_schedule_writes_enforce_run_fence_for_ended_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock: ScheduleClock = Arc::new(|| 1_764_616_800_000);
+    let env = TestEnv::start(dir.path(), clock, false).await;
+
+    let tid = start_thread(&env.host, "fence-test", Some(RuntimeMode::FullAccess)).await;
+    let _token = live_token(&env.host, &env.fake, &tid).await;
+    let active_run = env
+        .host
+        .store()
+        .card(&tid)
+        .unwrap()
+        .active_run_id
+        .expect("active run");
+    // Finish the run so `active_run` is no longer active.
+    assert!(env.fake.finish_turn(&tid, "finished"));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if env.host.store().card(&tid).unwrap().active_run_id.is_none() {
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    let ended_caller = goat2_host::api::Caller {
+        thread_id: tid.clone(),
+        run_id: active_run,
+        kind: ThreadKind::User,
+        process_generation: 1,
+    };
+
+    let res_create = serde_json::to_value(
+        env.host
+            .schedule_create(
+                &ended_caller,
+                serde_json::from_value(json!({
+                    "prompt": "Stale create",
+                    "schedule": { "type": "interval", "everyMs": 60_000 }
+                }))
+                .unwrap(),
+            )
+            .await,
+    )
+    .unwrap();
+    assert_eq!(res_create["status"], "error", "{res_create}");
+    assert_eq!(res_create["error"]["reason"], "no_active_run");
+
+    let res_update = serde_json::to_value(
+        env.host
+            .schedule_update(
+                &ended_caller,
+                serde_json::from_value(json!({
+                    "scheduledTaskId": "sched_missing",
+                    "enabled": false
+                }))
+                .unwrap(),
+            )
+            .await,
+    )
+    .unwrap();
+    assert_eq!(res_update["status"], "error", "{res_update}");
+    assert_eq!(res_update["error"]["reason"], "no_active_run");
+
+    let res_delete = serde_json::to_value(
+        env.host
+            .schedule_delete(
+                &ended_caller,
+                serde_json::from_value(json!({
+                    "scheduledTaskId": "sched_missing"
+                }))
+                .unwrap(),
+            )
+            .await,
+    )
+    .unwrap();
+    assert_eq!(res_delete["status"], "error", "{res_delete}");
+    assert_eq!(res_delete["error"]["reason"], "no_active_run");
+
+    let res_run = serde_json::to_value(
+        env.host
+            .schedule_run(
+                &ended_caller,
+                serde_json::from_value(json!({
+                    "taskId": "sched_missing"
+                }))
+                .unwrap(),
+            )
+            .await,
+    )
+    .unwrap();
+    assert_eq!(res_run["status"], "error", "{res_run}");
+    assert_eq!(res_run["error"]["reason"], "no_active_run");
 
     env.shutdown().await;
 }

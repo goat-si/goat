@@ -17,9 +17,33 @@ const SCHEDULE_MAINTENANCE_WRITE_INTERVAL: u64 = 64;
 
 use super::time::{compute_next_run_ms, format_rfc3339_ms};
 use super::{
-    LastRunRecord, LastRunStatus, MAX_RECENT_RUNS, SCHEDULED_TASKS_DB_FILE, ScheduleError,
-    StoredNotificationPolicy, StoredSchedule, TaskRecord, WebhookDeliveryRecord,
+    LastRunRecord, LastRunStatus, MAX_RECENT_RUNS, MIN_INTERVAL_MS, SCHEDULED_TASKS_DB_FILE,
+    ScheduleError, StoredNotificationPolicy, StoredSchedule, TaskRecord, WebhookDeliveryRecord,
 };
+
+/// Maximum catch-up grace window for fixed-time schedules (12 hours).
+const MAX_FIXED_TIME_GRACE_MS: i64 = 12 * 60 * 60 * 1000;
+
+/// Compute the half-period catch-up grace window for a due scheduled task.
+/// Overdue firings beyond this window have `next_run_at_ms` advanced forward silently without
+/// dispatching so sleeping/restarted hosts never stampede stale scheduled runs.
+pub(crate) fn catch_up_grace_ms(schedule: &StoredSchedule, due_at_ms: i64) -> Option<i64> {
+    match schedule {
+        StoredSchedule::Interval { every_ms } => {
+            if *every_ms == 0 {
+                return None;
+            }
+            let half = (every_ms / 2).max(1);
+            Some(i64::try_from(half).unwrap_or(i64::MAX))
+        }
+        StoredSchedule::FixedTime { .. } => {
+            let following_ms = compute_next_run_ms(schedule, due_at_ms)?;
+            let gap = following_ms.saturating_sub(due_at_ms);
+            Some((gap / 2).clamp(MIN_INTERVAL_MS as i64, MAX_FIXED_TIME_GRACE_MS))
+        }
+        StoredSchedule::Webhook { .. } => None,
+    }
+}
 
 const SCHEMA_SQL: &str = "
 CREATE TABLE IF NOT EXISTS scheduled_tasks (
@@ -440,8 +464,9 @@ impl ScheduleStore {
     }
 
     /// Atomically claim all enabled tasks with `next_run_at_ms <= now_ms` by advancing their
-    /// `next_run_at_ms` in a single SQLite transaction BEFORE returning them for dispatch.
-    /// This guarantees that concurrent ticks or restarts never double-fire a due task.
+    /// `next_run_at_ms` in a single SQLite transaction BEFORE returning eligible tasks for dispatch.
+    /// Tasks overdue beyond their half-period catch-up grace window have `next_run_at_ms` advanced
+    /// forward silently without firing, preventing overdue bursts after sleep or restart.
     pub fn claim_due_tasks(&mut self, now_ms: i64) -> Result<Vec<TaskRecord>, ScheduleError> {
         let tx = self.conn.transaction().map_err(db_err)?;
         let sql = format!(
@@ -459,7 +484,9 @@ impl ScheduleStore {
                 due.push(row.map_err(db_err)??);
             }
         }
-        for task in &mut due {
+        let mut eligible = Vec::new();
+        for mut task in due {
+            let due_at_ms = task.next_run_at_ms.unwrap_or(now_ms);
             let next_ms = compute_next_run_ms(&task.schedule, now_ms);
             tx.execute(
                 "UPDATE scheduled_tasks SET next_run_at_ms = ?2, updated_at_ms = ?3 WHERE id = ?1",
@@ -468,9 +495,16 @@ impl ScheduleStore {
             .map_err(db_err)?;
             task.next_run_at_ms = next_ms;
             task.updated_at_ms = now_ms;
+
+            let overdue_ms = now_ms.saturating_sub(due_at_ms);
+            if catch_up_grace_ms(&task.schedule, due_at_ms)
+                .is_some_and(|grace_ms| overdue_ms <= grace_ms)
+            {
+                eligible.push(task);
+            }
         }
         tx.commit().map_err(db_err)?;
-        Ok(due)
+        Ok(eligible)
     }
 
     /// Record that a firing was accepted/dispatched into a thread.
@@ -605,6 +639,7 @@ impl ScheduleStore {
     }
 
     /// Update a previously dispatched firing once its run completes or fails.
+    #[allow(clippy::too_many_arguments)]
     pub fn record_run_finished(
         &mut self,
         task_id: &str,
@@ -613,6 +648,7 @@ impl ScheduleStore {
         succeeded: bool,
         finished_at_ms: i64,
         error: Option<String>,
+        notification_suppressed: Option<bool>,
     ) -> Result<(), ScheduleError> {
         let tx = self.conn.transaction().map_err(db_err)?;
         let sql = format!("SELECT {SELECT_TASK_COLUMNS} FROM scheduled_tasks WHERE id = ?1");
@@ -637,8 +673,11 @@ impl ScheduleStore {
                 entry.run_id = Some(rid.to_owned());
             }
             entry.status = run_status.to_owned();
-            entry.finished_at = Some(finished_iso.clone());
+            entry.completed_at = Some(finished_iso.clone());
             entry.error = error.clone();
+            if notification_suppressed.is_some() {
+                entry.notification_suppressed = notification_suppressed;
+            }
         }
 
         if let Some(last) = task.last_run.as_mut()
@@ -648,8 +687,11 @@ impl ScheduleStore {
                 last.run_id = Some(rid.to_owned());
             }
             last.status = run_status.to_owned();
-            last.finished_at = Some(finished_iso);
+            last.completed_at = Some(finished_iso);
             last.error = error.clone();
+            if notification_suppressed.is_some() {
+                last.notification_suppressed = notification_suppressed;
+            }
             task.last_run_status = if succeeded {
                 LastRunStatus::Succeeded
             } else {
@@ -721,13 +763,13 @@ impl ScheduleStore {
                 && last.status == "running"
             {
                 last.status = "failed".to_owned();
-                last.finished_at = Some(finished_iso.clone());
+                last.completed_at = Some(finished_iso.clone());
                 last.error = Some(reason.clone());
             }
             for entry in &mut task.recent_runs {
                 if entry.status == "running" {
                     entry.status = "failed".to_owned();
-                    entry.finished_at = Some(finished_iso.clone());
+                    entry.completed_at = Some(finished_iso.clone());
                     entry.error = Some(reason.clone());
                 }
             }

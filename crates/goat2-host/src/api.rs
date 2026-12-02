@@ -1859,6 +1859,22 @@ pub trait McpHost: Send + Sync + 'static {
         let _ = (caller, path, args);
         Ok(())
     }
+    /// Pre-key authorization for destructive scheduled task writes (`schedule.create`,
+    /// `schedule.update`, `schedule.delete`, `schedule.run`): enforces run fence, hard-blocks
+    /// recursive `schedule.create` from scheduled task runs, enforces privilege ceilings, and
+    /// opens an inline dock approval request for `ApprovalRequired` callers without burning
+    /// `clientRequestId`.
+    #[allow(clippy::result_large_err)]
+    async fn authorize_schedule_write(
+        &self,
+        caller: &Caller,
+        path: &str,
+        target_task_id: Option<&str>,
+        mutates_execution: bool,
+    ) -> Result<(), SurfaceResult> {
+        let _ = (caller, path, target_task_id, mutates_execution);
+        Ok(())
+    }
     /// `environment.settings_read`: read host settings (redacted; person-only values omitted).
     async fn environment_settings_read(
         &self,

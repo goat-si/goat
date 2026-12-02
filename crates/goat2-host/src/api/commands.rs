@@ -79,6 +79,8 @@ pub enum Reason {
     AlreadyAnswered,
     /// No phone pairing of that id waits (R-D).
     PairingNotFound,
+    /// No scheduled task with that id exists.
+    ScheduledTaskNotFound,
     /// create_phone_invite resent with the same clientRequestId (R-D; never a replay of the QR).
     InviteAlreadyCreated,
     /// An external operation may have succeeded, so repeating it is unsafe.
@@ -124,6 +126,7 @@ impl Reason {
             Self::SearchBusy => "search_busy",
             Self::AlreadyAnswered => "already_answered",
             Self::PairingNotFound => "pairing_not_found",
+            Self::ScheduledTaskNotFound => "scheduled_task_not_found",
             Self::InviteAlreadyCreated => "invite_already_created",
             Self::UnknownOutcome => "unknown_outcome",
             Self::HandoffPending => "handoff_pending",
@@ -145,7 +148,8 @@ impl Reason {
             | Self::McpServerNotFound
             | Self::SkillNotFound
             | Self::MachineNotFound
-            | Self::PairingNotFound => AgentSurfaceErrorCode::NotFound,
+            | Self::PairingNotFound
+            | Self::ScheduledTaskNotFound => AgentSurfaceErrorCode::NotFound,
             Self::NotAllowed => AgentSurfaceErrorCode::PermissionDenied,
             Self::SteerRefused | Self::RunNotFound | Self::NoActiveRun => {
                 AgentSurfaceErrorCode::FailedPrecondition

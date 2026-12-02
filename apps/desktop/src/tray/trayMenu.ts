@@ -1,9 +1,10 @@
-// Adapted from apps/desktop/src/tray/trayMenu.ts:10-73, 121-133 @ 916b5ccc1b2.
-import type { TrayMenuPayload, TrayThread } from './trayMenuPayload.ts';
+import type { TrayBot, TrayMenuPayload, TrayThread } from './trayMenuPayload.ts';
 
 export interface TrayMenuActions {
   inbox(): void;
   openThread(thread: TrayThread): void;
+  openBot(bot: TrayBot): void;
+  stopAllComputerUse(): void;
   openApp(): void;
   newThread(): void;
   quit(): void;
@@ -21,15 +22,41 @@ export function trayLabel(text: string, limit = 40, fallback = 'Untitled thread'
   const short = chars.length > limit ? `${chars.slice(0, limit - 1).join('').trimEnd()}…` : chars.join('');
   return (short || fallback).replaceAll('&', '&&');
 }
+function orderTrayBots(bots: readonly TrayBot[]): TrayBot[] {
+  const mainBots = bots.filter((bot) => bot.role === 'main');
+  const pinnedBots = bots.filter((bot) => bot.role !== 'main');
+  return [...mainBots, ...pinnedBots];
+}
 export function trayMenuTemplate(menu: TrayMenuPayload, actions: TrayMenuActions, platform: NodeJS.Platform): TrayMenuItem[] {
   const item = (thread: TrayThread): TrayMenuItem => ({
     label: trayLabel(thread.title),
     ...(platform === 'darwin' && thread.project !== null ? { sublabel: thread.project } : {}),
     click: () => actions.openThread(thread),
   });
+  const botItem = (bot: TrayBot): TrayMenuItem => {
+    const sublabel = platform === 'darwin'
+      ? (bot.role === 'main' ? 'Main bot' : bot.pinned ? 'Pinned' : undefined)
+      : undefined;
+    return {
+      label: trayLabel(bot.name, 40, 'Untitled bot'),
+      ...(sublabel !== undefined ? { sublabel } : {}),
+      click: () => actions.openBot(bot),
+    };
+  };
+  const showStopComputerUse = Boolean(menu.computerUse && menu.computerUse.threadCount > 0);
+  const bots = menu.bots && menu.bots.length > 0 ? orderTrayBots(menu.bots) : [];
   const threads = menu.recentThreads;
   return [
+    ...(showStopComputerUse ? [
+      { label: 'Stop All Computer Use', click: actions.stopAllComputerUse },
+      { type: 'separator' as const },
+    ] : []),
     { label: `Needs you ${menu.needsYou}`, click: actions.inbox },
+    ...(bots.length ? [
+      { type: 'separator' as const },
+      { label: 'Bots', enabled: false },
+      ...bots.map(botItem),
+    ] : []),
     ...(threads.length ? [
       { type: 'separator' as const },
       { label: 'Recent threads', enabled: false },

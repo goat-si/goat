@@ -1,0 +1,6 @@
+{
+  "type": "run_scheduled_task",
+  "reqId": "req-sched-run-1",
+  "clientRequestId": "creq-sched-run-1",
+  "scheduledTaskId": "sched_1"
+}

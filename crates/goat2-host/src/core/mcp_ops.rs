@@ -4078,6 +4078,24 @@ impl McpHost for Host {
         crate::memory::mcp::handle_status(&self.inner.memory, caller).await
     }
 
+    async fn authorize_schedule_write(
+        &self,
+        caller: &Caller,
+        path: &str,
+        target_task_id: Option<&str>,
+        mutates_execution: bool,
+    ) -> Result<(), SurfaceResult> {
+        crate::scheduled_tasks::gate::fence_and_authorize_schedule_write(
+            self,
+            caller,
+            path,
+            target_task_id,
+            mutates_execution,
+        )
+        .await
+        .map(|_fenced| ())
+    }
+
     async fn schedule_create(
         &self,
         caller: &Caller,
@@ -4100,6 +4118,18 @@ impl McpHost for Host {
                 "webhook scheduled tasks are not available yet; use interval or fixed_time schedules",
             );
         }
+        let _fenced = match crate::scheduled_tasks::gate::fence_and_authorize_schedule_write(
+            self,
+            caller,
+            "schedule.create",
+            None,
+            true,
+        )
+        .await
+        {
+            Ok(guard) => guard,
+            Err(res) => return res,
+        };
         let card = self.inner.store.card(&caller.thread_id);
         let caller_project_id = card
             .as_ref()
@@ -4249,6 +4279,22 @@ impl McpHost for Host {
                 "webhook scheduled tasks are not available yet; use interval or fixed_time schedules",
             );
         }
+        let mutates_execution = args.prompt.is_some()
+            || args.schedule.is_some()
+            || args.bind_to_current_thread.is_some()
+            || args.enabled == Some(true);
+        let _fenced = match crate::scheduled_tasks::gate::fence_and_authorize_schedule_write(
+            self,
+            caller,
+            "schedule.update",
+            Some(&args.scheduled_task_id),
+            mutates_execution,
+        )
+        .await
+        {
+            Ok(guard) => guard,
+            Err(res) => return res,
+        };
         let Some(card) = self.inner.store.card(&caller.thread_id) else {
             return err(
                 ErrorCode::NotFound,
@@ -4413,6 +4459,18 @@ impl McpHost for Host {
         if let Err(msg) = crate::mcp::schedule::validate_delete(&args) {
             return err(ErrorCode::InvalidRequest, "invalid_params", msg);
         }
+        let _fenced = match crate::scheduled_tasks::gate::fence_and_authorize_schedule_write(
+            self,
+            caller,
+            "schedule.delete",
+            Some(&args.scheduled_task_id),
+            true,
+        )
+        .await
+        {
+            Ok(guard) => guard,
+            Err(res) => return res,
+        };
         let caller_project_id = self
             .inner
             .store
@@ -4447,6 +4505,21 @@ impl McpHost for Host {
         if let Err(msg) = crate::mcp::schedule::validate_run(&args) {
             return err(ErrorCode::InvalidRequest, "invalid_params", msg);
         }
+        // Fence and authorize before dispatching; drop the fence guard BEFORE awaiting `run_now`
+        // so dispatching into a task bound to `caller.thread_id` can never deadlock with the
+        // calling thread's actor (which acquires `fence_lock` when finishing runs).
+        let fenced = match crate::scheduled_tasks::gate::fence_and_authorize_schedule_write(
+            self,
+            caller,
+            "schedule.run",
+            Some(&args.task_id),
+            true,
+        )
+        .await
+        {
+            Ok(guard) => guard,
+            Err(res) => return res,
+        };
         let Some(card) = self.inner.store.card(&caller.thread_id) else {
             return err(
                 ErrorCode::NotFound,
@@ -4469,6 +4542,7 @@ impl McpHost for Host {
             .as_ref()
             .map(|p| p.as_str().to_owned())
             .unwrap_or_else(|| "default".to_owned());
+        drop(fenced);
 
         match self
             .inner

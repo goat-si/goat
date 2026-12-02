@@ -30,7 +30,14 @@ export function buildDescription(build: Goat2BuildStamp | null): string {
   return `Branch ${build.branch}, ${when}.`;
 }
 
-export function AboutSettingsScreen() {
+export interface AboutUpdateStatusView {
+  readonly description: string;
+  readonly actionLabel: string | null;
+  readonly busy: boolean;
+  readonly onAction?: () => void;
+}
+
+export function AboutSettingsScreen({ updateStatus }: { readonly updateStatus?: AboutUpdateStatusView } = {}) {
   const [showLicenses, setShowLicenses] = useState(false);
   if (showLicenses) {
     return (
@@ -47,6 +54,20 @@ export function AboutSettingsScreen() {
       </FallbackToastProviders>
     );
   }
+  const updatesDescription =
+    updateStatus?.description ??
+    "Automatic updates are not available in this build. Install a newer Dev build to update.";
+  const updatesControl =
+    updateStatus?.actionLabel ? (
+      <Button
+        size="sm"
+        variant="outline"
+        disabled={updateStatus.busy || !updateStatus.onAction}
+        onClick={updateStatus.onAction}
+      >
+        {updateStatus.actionLabel}
+      </Button>
+    ) : undefined;
   return (
     <FallbackToastProviders>
       <SettingsPageContainer>
@@ -55,7 +76,8 @@ export function AboutSettingsScreen() {
           <SettingsRow
             id="app-updates"
             title="Updates"
-            description="Automatic updates are not available in this build. Install a newer Dev build to update."
+            description={updatesDescription}
+            {...(updatesControl !== undefined ? { control: updatesControl } : {})}
           />
           <SettingsRow
             id="icon-credits"

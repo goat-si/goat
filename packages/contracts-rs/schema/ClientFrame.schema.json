@@ -1339,6 +1339,218 @@
       ],
       "type": "string"
     },
+    "ScheduledTaskNotificationPolicy": {
+      "description": "Notification policy for a scheduled task.",
+      "enum": [
+        "all_runs",
+        "failed_runs_only",
+        "important_updates"
+      ],
+      "type": "string"
+    },
+    "ScheduledTaskSchedule": {
+      "description": "Trigger configuration for a scheduled task.",
+      "oneOf": [
+        {
+          "properties": {
+            "everyMs": {
+              "format": "uint64",
+              "maximum": 9007199254740991,
+              "minimum": 60000,
+              "type": "integer"
+            },
+            "type": {
+              "const": "interval",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "everyMs"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "timeOfDay": {
+              "type": "string"
+            },
+            "type": {
+              "const": "fixed_time",
+              "type": "string"
+            },
+            "weekdays": {
+              "items": {
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "timeOfDay"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "allowChecksWithoutPullRequest": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "dedupe": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ScheduledTaskWebhookDedupe"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "filters": {
+              "items": {
+                "$ref": "#/$defs/ScheduledTaskWebhookFilter"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "maxDeliveryAgeMinutes": {
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "signature": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ScheduledTaskWebhookSignature"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "const": "webhook",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ScheduledTaskWebhookDedupe": {
+      "description": "Deduplication and coalescing rules for webhook triggers.",
+      "properties": {
+        "coalesceKey": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "coalesceWindowSeconds": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "replayKey": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ScheduledTaskWebhookFilter": {
+      "description": "Single JSON-path filter predicate for webhook triggers.",
+      "properties": {
+        "op": {
+          "$ref": "#/$defs/ScheduledTaskWebhookFilterOp"
+        },
+        "path": {
+          "type": "string"
+        },
+        "value": true
+      },
+      "required": [
+        "path",
+        "op"
+      ],
+      "type": "object"
+    },
+    "ScheduledTaskWebhookFilterOp": {
+      "description": "Predicate operators supported by webhook payload filters.",
+      "enum": [
+        "equals",
+        "notEquals",
+        "startsWith",
+        "in",
+        "exists"
+      ],
+      "type": "string"
+    },
+    "ScheduledTaskWebhookSignature": {
+      "description": "Non-secret webhook signature verification metadata.",
+      "properties": {
+        "encoding": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "header": {
+          "type": "string"
+        },
+        "prefix": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "required": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "secretRef": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "secretSet": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "header"
+      ],
+      "type": "object"
+    },
     "ScreenRelayCapabilities": {
       "description": "Open set of relay capabilities, with unique printable ASCII tokens without spaces.",
       "items": {
@@ -7609,6 +7821,247 @@
         "type",
         "reqId",
         "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "List scheduled tasks on this host, optionally filtered by `projectId`.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "projectId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "list_scheduled_tasks",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Create a persistent scheduled task on this host.",
+      "properties": {
+        "boundThreadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "enabled": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "freshSession": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "notificationPolicy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScheduledTaskNotificationPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "projectId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "prompt": {
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "schedule": {
+          "$ref": "#/$defs/ScheduledTaskSchedule"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "const": "create_scheduled_task",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "prompt",
+        "schedule"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Partially update an existing scheduled task on this host.",
+      "properties": {
+        "boundThreadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "enabled": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "freshSession": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "notificationPolicy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScheduledTaskNotificationPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "prompt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "schedule": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScheduledTaskSchedule"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "scheduledTaskId": {
+          "type": "string"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "const": "update_scheduled_task",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "scheduledTaskId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Permanently delete a scheduled task on this host.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "scheduledTaskId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "delete_scheduled_task",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "scheduledTaskId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Trigger an immediate manual run of a scheduled task on this host.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "scheduledTaskId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "run_scheduled_task",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "scheduledTaskId"
       ],
       "type": "object"
     }

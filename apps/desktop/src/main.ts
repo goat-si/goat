@@ -101,6 +101,7 @@ import {
   resolveInitialMainWindowBounds,
 } from "./window/mainWindowPlacement.ts";
 import { isSameOriginRendererNavigation } from "./window/rendererNavigation.ts";
+import { createBackgroundThrottlingController } from "./window/backgroundThrottling.ts";
 import {
   createBrowserPermissionDockBridge,
   installBrowserPermissions,
@@ -250,6 +251,7 @@ const log = (line: string) => desktopLog.write(`${new Date().toISOString()} ${li
 // each open browser tab is one sandboxed <webview> guest with preview/guestPreload.cjs). Guests run only in the
 // one persistent session GOAT2_BROWSER_PARTITION (will-attach-webview refuses every other partition).
 const GUEST_PRELOAD = join(HERE, "preview", "guestPreload.cjs");
+const backgroundThrottling = createBackgroundThrottlingController({ log });
 const previewManager = createPreviewManager(
   {
     fromId: (id) => webContents.fromId(id),
@@ -260,7 +262,8 @@ const previewManager = createPreviewManager(
     log,
   },
   {
-    // Screenshots (lane P3-B slice 2a): v1 environment.browserArtifactsDir, here <userData>/browser-artifacts.
+    backgroundThrottling,
+    // Screenshots: <userData>/browser-artifacts.
     artifacts: {
       directory: join(app.getPath("userData"), "browser-artifacts"),
       makeDirectory: async (directory) => {
@@ -578,13 +581,8 @@ function reveal(win: BrowserWindow): void {
   if (win.isMinimized()) win.restore();
   win.show();
   win.focus();
-  // Created with throttling off so the hidden window paints its first frame (v1 DesktopWindow:
-  // "re-enable it after the first reveal"); from the first time it is shown, by any path, hidden
-  // and occluded windows throttle timers and animation frames again (PRD perf.md).
-  if (!win.webContents.getBackgroundThrottling()) {
-    win.webContents.setBackgroundThrottling(true);
-    log("background throttling on (window revealed)");
-  }
+  // Keep normal background throttling enabled unless an explicit recording/screencast hold is active.
+  backgroundThrottling.reconcile(win);
 }
 
 /** v1 DesktopWindow.zoomWindow: half-step zoom, buttons follow the scaled top bar. */
@@ -632,21 +630,22 @@ function createWindow(): BrowserWindow {
     ...getWindowTitleBarOptions(shouldUseDarkColors, process.platform),
     webPreferences: {
       preload: join(HERE, "preload.cjs"),
-      // Hidden-renderer throttling stalls first paint; re-enable it after the first reveal.
-      backgroundThrottling: false,
+      // Enable normal background throttling by default; active recording/screencast holds disable it temporarily.
+      backgroundThrottling: true,
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
-      // v1 DesktopWindow.ts:339-341: the built-in browser's tabs are <webview> guests.
       webviewTag: true,
       // Guest fullscreen propagates to the embedder; both must opt out to keep it inside the webview.
       disableHtmlFullscreenWindowResize: true,
     },
   });
   appWindows.add(win);
+  backgroundThrottling.attachWindow(win, { observeClose: false });
   const contentsId = win.webContents.id;
   win.once("closed", () => {
     appWindows.delete(win);
+    backgroundThrottling.detachWindow(win);
     powerGuard.releaseOwner(contentsId);
   });
   // v1 DesktopWindow.ts:465-490: only our browser partition may attach, and the guest always runs the app's own
@@ -729,10 +728,11 @@ function createWindow(): BrowserWindow {
       errorPagePending = false;
       return;
     }
-    if (isDevelopment && !isAppUrl(win.webContents.getURL())) return;
+    if (!isAppUrl(win.webContents.getURL())) return;
     clearDevelopmentLoadRetry();
     developmentLoadRetryIndex = 0;
     if (process.platform === "darwin") syncMacosWindowButtons(win);
+    desktopUpdaterController.syncTarget(win.webContents);
   });
   win.webContents.on("did-fail-load", (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
     if (!isMainFrame) return;
@@ -1348,6 +1348,8 @@ if (!app.requestSingleInstanceLock()) {
       buildMenu: items => Menu.buildFromTemplate(items),
       actions: { inbox: () => pickTrayAction({ kind: 'inbox' }),
         openThread: thread => pickTrayAction({ kind: 'open-thread', threadId: thread.threadId }),
+        openBot: bot => pickTrayAction({ kind: 'open-bot', botId: bot.botId, threadId: bot.threadId }),
+        stopAllComputerUse: () => pickTrayAction({ kind: 'stop-all-computer-use' }),
         openApp: activateTrayWindow, newThread: () => pickTrayAction({ kind: 'new-thread' }), quit: () => app.quit() },
     });
     app.once('will-quit', () => desktopTray?.destroy());
@@ -1438,6 +1440,7 @@ if (!app.requestSingleInstanceLock()) {
       ...(!IS_DEV_CHANNEL
         ? {
             checkForUpdates: () => {
+              activateTrayWindow();
               void desktopUpdates.check();
             },
           }
@@ -1473,6 +1476,7 @@ let previewClosingForQuit = false;
 app.on("will-quit", (event) => {
   isQuittingForUpdate = false;
   desktopUpdaterController.dispose();
+  backgroundThrottling.releaseAll();
   powerGuard.releaseAll();
   permissionDock.destroy();
   localPreviewProtocol.revokeAll();

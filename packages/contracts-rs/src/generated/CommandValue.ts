@@ -44,6 +44,8 @@ import type { PullRequestDetail } from "./PullRequestDetail.ts";
 import type { PullRequestSummary } from "./PullRequestSummary.ts";
 import type { RequestId } from "./RequestId.ts";
 import type { RunId } from "./RunId.ts";
+import type { ScheduledTaskRunResult } from "./ScheduledTaskRunResult.ts";
+import type { ScheduledTaskView } from "./ScheduledTaskView.ts";
 import type { StopAgentResult } from "./StopAgentResult.ts";
 import type { StorageCleanupReport } from "./StorageCleanupReport.ts";
 import type { SubagentActivity } from "./SubagentActivity.ts";
@@ -266,4 +268,20 @@ memoryRebuildIndex?: MemoryRebuildIndexResult,
 /**
  * Result of `query_usage`: the multi-window usage ledger snapshot. Absent-only; null is invalid.
  */
-usageLedger?: UsageLedgerSnapshot, };
+usageLedger?: UsageLedgerSnapshot,
+/**
+ * Result of `list_scheduled_tasks`.
+ */
+scheduledTasks?: Array<ScheduledTaskView>,
+/**
+ * Result of `create_scheduled_task` or `update_scheduled_task`.
+ */
+scheduledTask?: ScheduledTaskView,
+/**
+ * Result of `delete_scheduled_task`.
+ */
+scheduledTaskDeleted?: boolean,
+/**
+ * Result of `run_scheduled_task`.
+ */
+scheduledTaskRun?: ScheduledTaskRunResult, };

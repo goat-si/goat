@@ -451,7 +451,13 @@ pub fn phone_frame_allowed(frame: &ClientFrame) -> bool {
         | ClientFrame::GitCheckoutBranch { .. }
         | ClientFrame::GitDeleteBranch { .. }
         // Denied: checkpoint file revert/undo (no phone consumer yet; rewrites workspace files)
-        | ClientFrame::RevertCheckpoint { .. } => false,
+        | ClientFrame::RevertCheckpoint { .. }
+        // Denied: host-local scheduled task management (no phone consumer yet)
+        | ClientFrame::ListScheduledTasks { .. }
+        | ClientFrame::CreateScheduledTask { .. }
+        | ClientFrame::UpdateScheduledTask { .. }
+        | ClientFrame::DeleteScheduledTask { .. }
+        | ClientFrame::RunScheduledTask { .. } => false,
     }
 }
 

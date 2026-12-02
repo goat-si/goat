@@ -524,6 +524,16 @@ impl Providers {
             .cloned()
     }
 
+    /// Configured provider instance IDs in saved order.
+    pub fn instance_ids(&self) -> Vec<String> {
+        let state = self.state.lock().expect("providers");
+        state
+            .instances
+            .iter()
+            .map(|i| i.instance_id.clone())
+            .collect()
+    }
+
     /// Gap G9c: an instance of another driver that lists `model` when no instance of
     /// `instance_id`'s driver does (a model id meant for another provider). Models belong to
     /// the driver: two accounts of one driver can list different catalogs, so another instance

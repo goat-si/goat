@@ -22,6 +22,7 @@ import type { PreviewArtifactPort, PreviewPort } from "./previewPort.ts";
 import { createRecording, type Recording } from "./Recording.ts";
 import { createScreencast } from "./Screencast.ts";
 import { createTabLife, createTabStore, type OpenLinkListener, type StateListener } from "./TabLife.ts";
+import type { BackgroundThrottlingController } from "../window/backgroundThrottling.ts";
 
 export type { PreviewNavStatus, PreviewTabState } from "./TabLife.ts";
 export * from "./ManagerErrors.ts";
@@ -30,7 +31,10 @@ export type PreviewManager = ReturnType<typeof createPreviewManager>;
 
 export const createPreviewManager = (
   port: PreviewPort,
-  options?: { readonly artifacts?: PreviewArtifactPort },
+  options?: {
+    readonly artifacts?: PreviewArtifactPort;
+    readonly backgroundThrottling?: BackgroundThrottlingController;
+  },
 ) => {
   let currentMainWindow: Electron.BrowserWindow | undefined;
   const store = createTabStore(port);
@@ -47,6 +51,9 @@ export const createPreviewManager = (
     control,
     artifacts: options?.artifacts,
     mainWindow: () => currentMainWindow,
+    ...(options?.backgroundThrottling !== undefined
+      ? { backgroundThrottling: options.backgroundThrottling }
+      : {}),
     requireWebContents: (tabId) => tabs.requireWebContents(tabId),
     isClosing: (tabId) => tabs.isClosing(tabId),
   });
@@ -216,7 +223,7 @@ export const createPreviewManager = (
     window.once("closed", () => {
       if (currentMainWindow !== window) return;
       currentMainWindow = undefined;
-      screencast.windowClosed(recordings.stopAllRecordings);
+      screencast.windowClosed(recordings.stopAllRecordings, window);
     });
   };
 

@@ -7,6 +7,7 @@ import { describe, it, mock } from "node:test";
 import { installPreviewIpc, type PreviewIpcEvent } from "./ipc.ts";
 import { createPreviewManager } from "./Manager.ts";
 import type { PreviewPort } from "./previewPort.ts";
+import { createBackgroundThrottlingController } from "../window/backgroundThrottling.ts";
 import {
   makeArtifactPort,
   makeCaptureGuest,
@@ -314,6 +315,65 @@ describe("PreviewManager frame capture", () => {
     const replacement = mainWindow();
     kit.manager.setMainWindow(replacement.window);
     await kit.manager.screencast.startFrameCapture("tab_window_close_race", Symbol("still"));
+  });
+
+  it("coordinates with a shared backgroundThrottling controller so window reveal never breaks active capture", async () => {
+    const controller = createBackgroundThrottlingController();
+    const logs: string[] = [];
+    let fromId: (id: number) => unknown = () => null;
+    const port: PreviewPort = {
+      fromId: (id) => fromId(id) as Electron.WebContents | null,
+      platform: "darwin",
+      now: () => Date.UTC(2026, 10, 29, 12),
+      setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
+      clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+      log: (line) => logs.push(line),
+    };
+    const manager = createPreviewManager(port, {
+      artifacts: makeArtifactPort(),
+      backgroundThrottling: controller,
+    });
+    let throttled = true;
+    const setBackgroundThrottling = mock.fn((enabled: boolean) => {
+      throttled = enabled;
+    });
+    let close: (() => void) | undefined;
+    const win = {
+      isDestroyed: () => false,
+      once: (event: string, listener: () => void) => {
+        if (event === "closed") close = listener;
+      },
+      webContents: {
+        isDestroyed: () => false,
+        getBackgroundThrottling: () => throttled,
+        setBackgroundThrottling,
+      },
+    } as unknown as Electron.BrowserWindow;
+    const guest = makeCaptureGuest({ capturePage: async () => pngImage(Buffer.from("a")) });
+    fromId = () => guest.wc;
+
+    await manager.createTab("tab_shared_throttle");
+    await manager.registerWebview("tab_shared_throttle", guest.wc.id);
+    controller.attachWindow(win, { observeClose: false });
+    manager.setMainWindow(win);
+
+    // Default state: throttled
+    assert.equal(throttled, true);
+    assert.equal(controller.isUnthrottled(), false);
+
+    // Start capture: unthrottled; reconciling on reveal preserves unthrottled state
+    const consumer = Symbol("capture");
+    await manager.screencast.startFrameCapture("tab_shared_throttle", consumer);
+    assert.equal(throttled, false);
+    assert.equal(controller.isUnthrottled(), true);
+    controller.reconcile(win);
+    assert.equal(throttled, false);
+
+    // Stop capture: throttling restored immediately
+    await manager.screencast.stopFrameCapture("tab_shared_throttle", consumer);
+    assert.equal(throttled, true);
+    assert.equal(controller.isUnthrottled(), false);
+    close?.();
   });
 });
 

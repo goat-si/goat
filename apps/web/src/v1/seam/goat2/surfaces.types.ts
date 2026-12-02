@@ -1226,9 +1226,15 @@ export declare const v1Notifications: {
   /** v1 createLiveRegion (hooks/useLiveRegion.ts): a polite live region written straight to the DOM. */
   createLiveRegion(): { attach(node: HTMLElement | null): void; announce(text: string): void; clear(): void };
 };
-/** Settings › About (P6-A): v1's About rows (version from the Dev build stamp, updates note, icon credits) and its
- * open-source notices panel (OpenSourceLicenses.tsx). */
-export declare const AboutSettingsScreen: ComponentType;
+export interface AboutUpdateStatusProps {
+  readonly description: string;
+  readonly actionLabel: string | null;
+  readonly busy: boolean;
+  readonly onAction?: () => void;
+}
+export declare const AboutSettingsScreen: ComponentType<{
+  readonly updateStatus?: AboutUpdateStatusProps;
+}>;
 /** Settings › Notifications (P5-N): v1's Notifications section (SettingsPanels.tsx:818-835: the Thread notifications
  * row, NotificationSettings.tsx) with GOAT 2's results choice, and v1's Bot alerts section (GoatBotAlertSettings.tsx)
  * for this computer. */

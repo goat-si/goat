@@ -2252,6 +2252,11 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::MemorySyncNow { .. }
         | Command::MemoryCompact { .. }
         | Command::MemoryRebuildIndex { .. } => 11,
+        Command::ListScheduledTasks { .. }
+        | Command::CreateScheduledTask { .. }
+        | Command::UpdateScheduledTask { .. }
+        | Command::DeleteScheduledTask { .. }
+        | Command::RunScheduledTask { .. } => 12,
     }
 }
 
@@ -2277,7 +2282,199 @@ fn execute_boxed<'a>(
         8 => Box::pin(execute_8(host, frame, arrived)),
         9 => Box::pin(execute_9(host, frame, arrived)),
         11 => Box::pin(execute_11(host, frame)),
+        12 => Box::pin(execute_12(host, frame)),
         _ => Box::pin(execute_10(host, frame, arrived)),
+    }
+}
+
+fn schedule_command_error(
+    error: crate::scheduled_tasks::ScheduleError,
+) -> crate::api::CommandError {
+    use crate::scheduled_tasks::ScheduleError;
+    match error {
+        ScheduleError::NotFound(msg) => command_error(Reason::ScheduledTaskNotFound, msg),
+        ScheduleError::InvalidRequest(msg) => command_error(Reason::InvalidRequest, msg),
+        ScheduleError::PermissionDenied(msg) => command_error(Reason::NotAllowed, msg),
+        ScheduleError::Conflict(msg) => command_error(Reason::IdempotencyConflict, msg),
+        ScheduleError::Internal(msg) => command_error(Reason::Internal, msg),
+    }
+}
+
+async fn execute_12(host: &Host, frame: Command) -> Executed {
+    let svc = &host.inner.scheduled_tasks;
+    match frame {
+        Command::ListScheduledTasks { project_id, .. } => {
+            let filter = project_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let tasks = svc
+                .list_tasks(filter)
+                .map_err(|e| Refused::from(schedule_command_error(e)))?;
+            Ok(CommandValue {
+                scheduled_tasks: Some(tasks.into_iter().map(Into::into).collect()),
+                ..CommandValue::default()
+            })
+        }
+        Command::CreateScheduledTask {
+            project_id,
+            title,
+            prompt,
+            schedule,
+            notification_policy,
+            enabled,
+            bound_thread_id,
+            fresh_session,
+            ..
+        } => {
+            if fresh_session == Some(true) {
+                return Err(command_error(
+                    Reason::NotAvailable,
+                    "freshSession is not available yet; omit boundThreadId for a fresh thread per run",
+                )
+                .into());
+            }
+            let stored_schedule: crate::scheduled_tasks::StoredSchedule = schedule.into();
+            if stored_schedule.is_webhook() {
+                return Err(command_error(
+                    Reason::NotAvailable,
+                    "webhook scheduled tasks are not available yet; use interval or fixed_time schedules",
+                )
+                .into());
+            }
+            let resolved_project_id = project_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("default")
+                .to_owned();
+            let resolved_title = title
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| crate::scheduled_tasks::derive_schedule_title(&prompt));
+            let resolved_bound = bound_thread_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let (creator_model_selection, creator_runtime_mode, creator_cwd) = resolved_bound
+                .as_deref()
+                .and_then(|tid| host.inner.store.card(&ThreadId::new(tid.to_owned())))
+                .map(|c| {
+                    (
+                        Some(c.engine.model_selection),
+                        Some(c.engine.runtime_mode),
+                        Some(c.engine.cwd),
+                    )
+                })
+                .unwrap_or((None, None, None));
+            let req = crate::scheduled_tasks::CreateTaskRequest {
+                project_id: resolved_project_id,
+                title: resolved_title,
+                prompt,
+                enabled: enabled.unwrap_or(true),
+                bound_thread_id: resolved_bound,
+                fresh_session: false,
+                schedule: stored_schedule,
+                notification_policy: notification_policy
+                    .map(Into::into)
+                    .unwrap_or(crate::scheduled_tasks::StoredNotificationPolicy::AllRuns),
+                webhook_secret: None,
+                webhook_signature_secret_ref: None,
+                creator_model_selection,
+                creator_runtime_mode,
+                creator_cwd,
+            };
+            let view = svc
+                .create_task(req)
+                .map_err(|e| Refused::from(schedule_command_error(e)))?;
+            Ok(CommandValue {
+                scheduled_task: Some(Box::new(view.into())),
+                ..CommandValue::default()
+            })
+        }
+        Command::UpdateScheduledTask {
+            scheduled_task_id,
+            title,
+            prompt,
+            schedule,
+            notification_policy,
+            enabled,
+            bound_thread_id,
+            fresh_session,
+            ..
+        } => {
+            if fresh_session == Some(true) {
+                return Err(command_error(
+                    Reason::NotAvailable,
+                    "freshSession is not available yet; unbind boundThreadId for a fresh thread per run",
+                )
+                .into());
+            }
+            let stored_schedule = schedule.map(crate::scheduled_tasks::StoredSchedule::from);
+            if stored_schedule
+                .as_ref()
+                .is_some_and(crate::scheduled_tasks::StoredSchedule::is_webhook)
+            {
+                return Err(command_error(
+                    Reason::NotAvailable,
+                    "webhook scheduled tasks are not available yet; use interval or fixed_time schedules",
+                )
+                .into());
+            }
+            let req = crate::scheduled_tasks::UpdateTaskRequest {
+                id: scheduled_task_id,
+                caller_project_id: None,
+                title,
+                prompt,
+                enabled,
+                bound_thread_id,
+                fresh_session,
+                schedule: stored_schedule,
+                notification_policy: notification_policy.map(Into::into),
+                ..Default::default()
+            };
+            let view = svc
+                .update_task(req)
+                .map_err(|e| Refused::from(schedule_command_error(e)))?;
+            Ok(CommandValue {
+                scheduled_task: Some(Box::new(view.into())),
+                ..CommandValue::default()
+            })
+        }
+        Command::DeleteScheduledTask {
+            scheduled_task_id, ..
+        } => {
+            let deleted = svc
+                .delete_task(&scheduled_task_id, None)
+                .map_err(|e| Refused::from(schedule_command_error(e)))?;
+            if !deleted {
+                return Err(command_error(
+                    Reason::ScheduledTaskNotFound,
+                    format!("scheduled task '{scheduled_task_id}' not found"),
+                )
+                .into());
+            }
+            Ok(CommandValue {
+                scheduled_task_deleted: Some(true),
+                ..CommandValue::default()
+            })
+        }
+        Command::RunScheduledTask {
+            scheduled_task_id, ..
+        } => {
+            let outcome = svc
+                .run_now(host, &scheduled_task_id, None)
+                .await
+                .map_err(|e| Refused::from(schedule_command_error(e)))?;
+            Ok(CommandValue {
+                scheduled_task_run: Some(Box::new(outcome.into())),
+                ..CommandValue::default()
+            })
+        }
+        _ => Err(command_error(Reason::InvalidRequest, "unexpected scheduled task command").into()),
     }
 }
 
@@ -3630,6 +3827,44 @@ async fn execute_6(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             model_selection,
             ..
         } => {
+            if name.trim().is_empty() {
+                return Err(command_error(Reason::InvalidRequest, "a bot needs a name").into());
+            }
+            let wanted = model_selection.instance_id.to_string();
+            match host.inner.providers.instance(&wanted) {
+                None => {
+                    return Err(command_error(
+                        Reason::InvalidRequest,
+                        format!("No provider instance {wanted}."),
+                    )
+                    .into());
+                }
+                Some(instance) if !instance.enabled => {
+                    return Err(command_error(
+                        Reason::InvalidRequest,
+                        format!("provider {wanted} is turned off in settings"),
+                    )
+                    .into());
+                }
+                Some(_) => {}
+            }
+            if let Some(other) = host
+                .inner
+                .providers
+                .model_elsewhere(&wanted, &model_selection.model)
+            {
+                let (to, theirs) = provider_names(host, &wanted, &other);
+                return Err(command_error(
+                    Reason::InvalidRequest,
+                    format!(
+                        "{} is a {theirs} model; pick a {to} model.",
+                        model_selection.model
+                    ),
+                )
+                .into());
+            }
+            let model_selection =
+                crate::bot::models::sanitize_selection_options(host, &model_selection, false);
             let profile = crate::bot::registry::create_bot(
                 host,
                 name,

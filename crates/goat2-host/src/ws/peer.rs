@@ -90,7 +90,7 @@ pub struct PeerThreadCounts {
 }
 
 /// Configured provider summary reported over Pen 2 peer status RPC.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PeerProviderSummary {
     pub instance_id: String,
@@ -100,6 +100,8 @@ pub struct PeerProviderSummary {
     pub enabled: bool,
     pub status: goat2_contracts::ServerProviderState,
     pub installed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<goat2_contracts::ProviderWireUsage>,
 }
 
 /// Serde adapter for `Option<DrainState>` (snake_case string on the wire).
@@ -289,6 +291,7 @@ pub fn build_peer_host_status_with_telemetry(
             enabled: entry.enabled,
             status: entry.probe.status,
             installed: entry.probe.installed,
+            usage: entry.usage,
         })
         .collect();
     PeerHostStatus {

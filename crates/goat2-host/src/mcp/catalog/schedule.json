@@ -6,8 +6,7 @@
     "effect": "destructive",
     "requires": "either",
     "hostRoutable": false,
-    "capability": "none",
-    "capabilityReason": "Scheduled task writes are authorized server-side by caller project scope and runtime mode.",
+    "capability": "threads.launch",
     "idempotency": "key",
     "reconcile": "schedule.list",
     "annotations": {
@@ -308,8 +307,7 @@
     "effect": "destructive",
     "requires": "either",
     "hostRoutable": false,
-    "capability": "none",
-    "capabilityReason": "Scheduled task writes are authorized server-side by caller project scope and runtime mode.",
+    "capability": "threads.launch",
     "idempotency": "key",
     "reconcile": "schedule.list",
     "annotations": {
@@ -529,8 +527,7 @@
     "effect": "destructive",
     "requires": "either",
     "hostRoutable": false,
-    "capability": "none",
-    "capabilityReason": "Scheduled task writes are authorized server-side by caller project scope and runtime mode.",
+    "capability": "threads.launch",
     "idempotencyReason": "Deleting a scheduled task is idempotent by state; repeating delete on a removed task returns not_found without mutating state.",
     "annotations": {
       "title": "Delete a scheduled task",
@@ -577,8 +574,7 @@
     "effect": "destructive",
     "requires": "either",
     "hostRoutable": false,
-    "capability": "none",
-    "capabilityReason": "Scheduled task runs are authorized server-side by caller project scope and runtime mode.",
+    "capability": "threads.launch",
     "idempotency": "key",
     "reconcile": "schedule.list",
     "annotations": {

@@ -3375,6 +3375,102 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
     },
+    /// List scheduled tasks on this host, optionally filtered by `projectId`.
+    ListScheduledTasks {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        project_id: Option<String>,
+    },
+    /// Create a persistent scheduled task on this host.
+    CreateScheduledTask {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        project_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        title: Option<String>,
+        prompt: String,
+        schedule: crate::ScheduledTaskSchedule,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        notification_policy: Option<crate::ScheduledTaskNotificationPolicy>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        enabled: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        bound_thread_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        fresh_session: Option<bool>,
+    },
+    /// Partially update an existing scheduled task on this host.
+    UpdateScheduledTask {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        scheduled_task_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        prompt: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        schedule: Option<crate::ScheduledTaskSchedule>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        notification_policy: Option<crate::ScheduledTaskNotificationPolicy>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        enabled: Option<bool>,
+        #[serde(
+            default,
+            deserialize_with = "crate::serde_util::present_nullable",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[ts(optional)]
+        bound_thread_id: Option<Option<String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        fresh_session: Option<bool>,
+    },
+    /// Permanently delete a scheduled task on this host.
+    DeleteScheduledTask {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        scheduled_task_id: String,
+    },
+    /// Trigger an immediate manual run of a scheduled task on this host.
+    RunScheduledTask {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        scheduled_task_id: String,
+    },
 }
 
 impl ClientFrame {
@@ -3718,6 +3814,21 @@ impl ClientFrame {
                 client_request_id, ..
             }
             | Self::MemoryRebuildIndex {
+                client_request_id, ..
+            }
+            | Self::ListScheduledTasks {
+                client_request_id, ..
+            }
+            | Self::CreateScheduledTask {
+                client_request_id, ..
+            }
+            | Self::UpdateScheduledTask {
+                client_request_id, ..
+            }
+            | Self::DeleteScheduledTask {
+                client_request_id, ..
+            }
+            | Self::RunScheduledTask {
                 client_request_id, ..
             } => Some(client_request_id),
             _ => None,
@@ -4160,6 +4271,24 @@ pub struct CommandValue {
     #[ts(optional)]
     #[schemars(with = "crate::UsageLedgerSnapshot")]
     pub usage_ledger: Option<Box<crate::UsageLedgerSnapshot>>,
+    /// Result of `list_scheduled_tasks`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub scheduled_tasks: Option<Vec<crate::ScheduledTaskView>>,
+    /// Result of `create_scheduled_task` or `update_scheduled_task`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    #[schemars(with = "crate::ScheduledTaskView")]
+    pub scheduled_task: Option<Box<crate::ScheduledTaskView>>,
+    /// Result of `delete_scheduled_task`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub scheduled_task_deleted: Option<bool>,
+    /// Result of `run_scheduled_task`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    #[schemars(with = "crate::ScheduledTaskRunResult")]
+    pub scheduled_task_run: Option<Box<crate::ScheduledTaskRunResult>>,
 }
 
 /// Failure class, v1 `AgentSurfaceErrorCode` (`agentSurface/envelope.ts`). The domain cause goes in

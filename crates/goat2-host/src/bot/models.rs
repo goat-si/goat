@@ -22,7 +22,7 @@ const CHECKING_STATUS_MESSAGE: &str = "Checking status…";
 fn is_reasoning_option_id(id: &str) -> bool {
     matches!(
         id,
-        "reasoningEffort" | "effort" | "thinkingLevel" | "reasoning_effort"
+        "reasoningEffort" | "effort" | "thinkingLevel" | "reasoning_effort" | "thought_level"
     )
 }
 
@@ -666,7 +666,7 @@ mod tests {
             ]
         );
 
-        // Unsupported reasoning value (e.g. Codex-only "xhigh") is dropped cleanly.
+        // Unsupported reasoning value (e.g. "xhigh") is dropped cleanly.
         let unsupported = vec![ProviderOptionSelection {
             id: "reasoningEffort".into(),
             value: ProviderOptionSelectionValue::Text("xhigh".into()),
@@ -674,6 +674,111 @@ mod tests {
         assert_eq!(
             sanitize_options_for_descriptors(Some(&unsupported), &target_descriptors),
             None
+        );
+    }
+
+    #[test]
+    fn sanitize_options_remaps_to_and_from_thought_level() {
+        let thought_level_descriptors: Vec<ProviderOptionDescriptor> =
+            serde_json::from_value(serde_json::json!([
+                {
+                    "type": "select",
+                    "id": "thought_level",
+                    "label": "Thought Level",
+                    "role": "reasoning",
+                    "options": [
+                        {"id": "low", "label": "Low"},
+                        {"id": "medium", "label": "Medium", "isDefault": true},
+                        {"id": "high", "label": "High"}
+                    ]
+                }
+            ]))
+            .unwrap();
+        let reasoning_effort_descriptors: Vec<ProviderOptionDescriptor> =
+            serde_json::from_value(serde_json::json!([
+                {
+                    "type": "select",
+                    "id": "reasoningEffort",
+                    "label": "Reasoning Effort",
+                    "role": "reasoning",
+                    "options": [
+                        {"id": "low", "label": "Low"},
+                        {"id": "medium", "label": "Medium"},
+                        {"id": "high", "label": "High"}
+                    ]
+                }
+            ]))
+            .unwrap();
+        let effort_descriptors: Vec<ProviderOptionDescriptor> =
+            serde_json::from_value(serde_json::json!([
+                {
+                    "type": "select",
+                    "id": "effort",
+                    "label": "Effort",
+                    "role": "reasoning",
+                    "options": [
+                        {"id": "low", "label": "Low"},
+                        {"id": "medium", "label": "Medium"},
+                        {"id": "high", "label": "High"}
+                    ]
+                }
+            ]))
+            .unwrap();
+
+        // reasoningEffort -> thought_level
+        let from_reasoning_effort = vec![ProviderOptionSelection {
+            id: "reasoningEffort".into(),
+            value: ProviderOptionSelectionValue::Text("high".into()),
+        }];
+        assert_eq!(
+            sanitize_options_for_descriptors(
+                Some(&from_reasoning_effort),
+                &thought_level_descriptors,
+            ),
+            Some(vec![ProviderOptionSelection {
+                id: "thought_level".into(),
+                value: ProviderOptionSelectionValue::Text("high".into()),
+            }])
+        );
+
+        // thought_level -> reasoningEffort
+        let from_thought_level = vec![ProviderOptionSelection {
+            id: "thought_level".into(),
+            value: ProviderOptionSelectionValue::Text("high".into()),
+        }];
+        assert_eq!(
+            sanitize_options_for_descriptors(
+                Some(&from_thought_level),
+                &reasoning_effort_descriptors,
+            ),
+            Some(vec![ProviderOptionSelection {
+                id: "reasoningEffort".into(),
+                value: ProviderOptionSelectionValue::Text("high".into()),
+            }])
+        );
+
+        // effort -> thought_level and thought_level -> effort
+        let from_effort = vec![ProviderOptionSelection {
+            id: "effort".into(),
+            value: ProviderOptionSelectionValue::Text("medium".into()),
+        }];
+        assert_eq!(
+            sanitize_options_for_descriptors(Some(&from_effort), &thought_level_descriptors),
+            Some(vec![ProviderOptionSelection {
+                id: "thought_level".into(),
+                value: ProviderOptionSelectionValue::Text("medium".into()),
+            }])
+        );
+        let from_thought_medium = vec![ProviderOptionSelection {
+            id: "thought_level".into(),
+            value: ProviderOptionSelectionValue::Text("medium".into()),
+        }];
+        assert_eq!(
+            sanitize_options_for_descriptors(Some(&from_thought_medium), &effort_descriptors),
+            Some(vec![ProviderOptionSelection {
+                id: "effort".into(),
+                value: ProviderOptionSelectionValue::Text("medium".into()),
+            }])
         );
     }
 }

@@ -1,0 +1,8 @@
+{
+  "type": "update_scheduled_task",
+  "reqId": "req-sched-update-1",
+  "clientRequestId": "creq-sched-update-1",
+  "scheduledTaskId": "sched_1",
+  "title": "Paused check",
+  "enabled": false
+}

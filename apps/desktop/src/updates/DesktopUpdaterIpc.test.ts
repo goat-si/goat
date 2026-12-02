@@ -187,17 +187,106 @@ describe("DesktopUpdaterIpc", () => {
       /Cannot switch a release or nightly build to the dev update channel/,
     );
 
+    // syncTarget delivers the current state snapshot to a newly loaded renderer
+    const syncedStates: DesktopUpdateState[] = [];
+    controller.syncTarget({
+      isDestroyed: () => false,
+      send: (_channel, state) => syncedStates.push(state),
+    });
+    assert.equal(syncedStates.length, 1);
+    assert.equal(syncedStates[0]?.channel, "nightly");
+
+    // syncTarget skips destroyed targets silently
+    const destroyedSync: DesktopUpdateState[] = [];
+    controller.syncTarget({
+      isDestroyed: () => true,
+      send: (_channel, state) => destroyedSync.push(state),
+    });
+    assert.equal(destroyedSync.length, 0);
+
     // Destroyed target is skipped on subsequent updates
     targetDestroyed = true;
     const countBeforeDestroy = liveSent.length;
     await ipcMain.invoke(IPC_CHANNELS.UPDATE_SET_CHANNEL, trustedEvent, "latest");
     assert.equal(liveSent.length, countBeforeDestroy);
 
-    // Dispose removes all handlers and cleans up idempotently
+    // Dispose removes all handlers, makes syncTarget a no-op, and cleans up idempotently
     controller.dispose();
     controller.dispose();
+    controller.syncTarget({
+      isDestroyed: () => false,
+      send: (_channel, state) => syncedStates.push(state),
+    });
+    assert.equal(syncedStates.length, 1);
     assert.equal(disposedCallbackCalled, true);
     assert.equal(ipcMain.handlers.size, 0);
+  });
+
+  it("broadcasts every lifecycle transition (checking, up-to-date, available, downloading, downloaded, error) and isolates failing targets", async () => {
+    const ipcMain = new FakeIpcMain();
+    const feed = new FakeUpdateFeed();
+    const updates = new DesktopUpdates({
+      currentVersion: "1.0.0",
+      channel: "latest",
+      updater: feed,
+      storage: new FakeUpdateStorage(),
+      runningWork: new FakeWork(),
+      askInstall: async () => "now",
+      autoDownload: false,
+    });
+    updates.configure();
+
+    const statuses: string[] = [];
+    const logs: string[] = [];
+    const trustedEvent: UpdaterIpcEvent = { sender: { trusted: true }, senderFrame: { top: true } };
+    const controller = installDesktopUpdaterIpc({
+      ipcMain,
+      updates,
+      buildDefaultChannel: "latest",
+      isTrustedInvoke: (event) => event === trustedEvent,
+      getBroadcastTargets: () => [
+        {
+          isDestroyed: () => false,
+          send: () => {
+            throw new Error("window closing");
+          },
+        },
+        {
+          isDestroyed: () => false,
+          send: (_channel, state) => statuses.push(state.status),
+        },
+      ],
+      log: (line) => logs.push(line),
+    });
+
+    // checking -> up-to-date
+    feed.check = async () => feed.emit("update-not-available");
+    await ipcMain.invoke(IPC_CHANNELS.UPDATE_CHECK, trustedEvent);
+
+    // checking -> error
+    feed.check = async () => {
+      throw new Error("network unreachable");
+    };
+    await ipcMain.invoke(IPC_CHANNELS.UPDATE_CHECK, trustedEvent);
+
+    // checking -> available -> downloading -> downloaded
+    feed.check = async () => feed.emit("update-available", { version: "1.1.0", releaseNotes: "- fix: status" });
+    feed.download = async () => {
+      feed.emit("download-progress", { percent: 50 });
+      feed.emit("update-downloaded", { version: "1.1.0", downloadedFile: "/update.zip" });
+    };
+    await ipcMain.invoke(IPC_CHANNELS.UPDATE_CHECK, trustedEvent);
+    await ipcMain.invoke(IPC_CHANNELS.UPDATE_DOWNLOAD, trustedEvent);
+
+    assert.ok(statuses.includes("checking"));
+    assert.ok(statuses.includes("up-to-date"));
+    assert.ok(statuses.includes("error"));
+    assert.ok(statuses.includes("available"));
+    assert.ok(statuses.includes("downloading"));
+    assert.ok(statuses.includes("downloaded"));
+    assert.ok(logs.some((line) => line.includes("failed to broadcast update state")));
+
+    controller.dispose();
   });
 
   it("enforces Dev lock-in by refusing channel changes away from dev on Dev builds", async () => {

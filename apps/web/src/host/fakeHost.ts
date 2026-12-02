@@ -2065,6 +2065,12 @@ export class FakeHost implements Transport {
       case "memory_rebuild_index":
         if (this.memory) return this.memory.handleCommand(frame);
         return this.unavailable("not_available", "unavailable", "Memory is not available on this host yet.");
+      case "list_scheduled_tasks":
+      case "create_scheduled_task":
+      case "update_scheduled_task":
+      case "delete_scheduled_task":
+      case "run_scheduled_task":
+        return this.unavailable("not_available", "unavailable", "Scheduled tasks are not available on the demo host.");
     }
   }
 

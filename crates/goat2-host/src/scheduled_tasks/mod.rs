@@ -5,6 +5,7 @@
 //! Tasks are dispatched asynchronously into bound or freshly-created host threads without
 //! ever blocking callers on an agent turn.
 
+pub(crate) mod gate;
 pub mod runner;
 pub mod store;
 pub mod time;
@@ -24,6 +25,12 @@ pub use time::{compute_next_run_ms, format_rfc3339_ms, parse_time_of_day};
 
 /// SQLite filename inside `<dataDir>`.
 pub const SCHEDULED_TASKS_DB_FILE: &str = "scheduled-tasks.sqlite";
+
+/// Minimum allowed interval cadence in milliseconds (1 minute).
+pub const MIN_INTERVAL_MS: u64 = 60_000;
+
+/// Prefix used for scheduled task firing client request IDs.
+pub(crate) const SCHEDULED_FIRING_PREFIX: &str = "fire_";
 
 /// Maximum number of recent run records retained per task.
 pub const MAX_RECENT_RUNS: usize = 20;
@@ -225,10 +232,10 @@ impl StoredSchedule {
     pub fn validate_and_normalize(self) -> Result<Self, ScheduleError> {
         match self {
             Self::Interval { every_ms } => {
-                if every_ms == 0 {
-                    return Err(ScheduleError::InvalidRequest(
-                        "interval schedule everyMs must be greater than 0".to_owned(),
-                    ));
+                if every_ms < MIN_INTERVAL_MS {
+                    return Err(ScheduleError::InvalidRequest(format!(
+                        "interval schedule everyMs must be at least {MIN_INTERVAL_MS} (1 minute)"
+                    )));
                 }
                 Ok(Self::Interval { every_ms })
             }
@@ -307,9 +314,15 @@ pub struct LastRunRecord {
     pub status: String,
     /// `"accepted"` | `"failed"`
     pub dispatch_status: String,
-    pub started_at: String,
-    pub finished_at: Option<String>,
+    #[serde(alias = "startedAt")]
+    pub requested_at: String,
+    #[serde(default)]
+    pub dispatched_at: Option<String>,
+    #[serde(default, alias = "finishedAt")]
+    pub completed_at: Option<String>,
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notification_suppressed: Option<bool>,
 }
 
 /// Full persisted scheduled task record.
@@ -649,8 +662,241 @@ impl std::fmt::Debug for UpdateTaskRequest {
     }
 }
 
+/// Derive a concise default title from a scheduled task prompt when no title is provided.
+pub(crate) fn derive_schedule_title(prompt: &str) -> String {
+    let first = prompt
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("Scheduled task");
+    goat2_contracts::text::clamp_chars(first, 80)
+}
+
 /// Compute a hex-encoded SHA-256 digest of a webhook secret (raw secret is never persisted).
 pub(crate) fn digest_webhook_secret(secret: &str) -> String {
     let digest = Sha256::digest(secret.as_bytes());
     digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+impl From<goat2_contracts::ScheduledTaskNotificationPolicy> for StoredNotificationPolicy {
+    fn from(value: goat2_contracts::ScheduledTaskNotificationPolicy) -> Self {
+        match value {
+            goat2_contracts::ScheduledTaskNotificationPolicy::AllRuns => Self::AllRuns,
+            goat2_contracts::ScheduledTaskNotificationPolicy::FailedRunsOnly => {
+                Self::FailedRunsOnly
+            }
+            goat2_contracts::ScheduledTaskNotificationPolicy::ImportantUpdates => {
+                Self::ImportantUpdates
+            }
+        }
+    }
+}
+
+impl From<StoredNotificationPolicy> for goat2_contracts::ScheduledTaskNotificationPolicy {
+    fn from(value: StoredNotificationPolicy) -> Self {
+        match value {
+            StoredNotificationPolicy::AllRuns => Self::AllRuns,
+            StoredNotificationPolicy::FailedRunsOnly => Self::FailedRunsOnly,
+            StoredNotificationPolicy::ImportantUpdates => Self::ImportantUpdates,
+        }
+    }
+}
+
+impl From<LastRunStatus> for goat2_contracts::ScheduledTaskLastRunStatus {
+    fn from(value: LastRunStatus) -> Self {
+        match value {
+            LastRunStatus::Never => Self::Never,
+            LastRunStatus::Running => Self::Running,
+            LastRunStatus::Succeeded => Self::Succeeded,
+            LastRunStatus::Failed => Self::Failed,
+        }
+    }
+}
+
+impl From<goat2_contracts::ScheduledTaskSchedule> for StoredSchedule {
+    fn from(value: goat2_contracts::ScheduledTaskSchedule) -> Self {
+        match value {
+            goat2_contracts::ScheduledTaskSchedule::Interval { every_ms } => {
+                Self::Interval { every_ms }
+            }
+            goat2_contracts::ScheduledTaskSchedule::FixedTime {
+                time_of_day,
+                weekdays,
+            } => Self::FixedTime {
+                time_of_day,
+                weekdays,
+            },
+            goat2_contracts::ScheduledTaskSchedule::Webhook {
+                signature,
+                max_delivery_age_minutes,
+                dedupe,
+                filters,
+                allow_checks_without_pull_request,
+            } => Self::Webhook {
+                signature: signature.map(|s| StoredWebhookSignature {
+                    header: s.header,
+                    prefix: s.prefix,
+                    encoding: s.encoding,
+                    required: s.required,
+                    secret_set: s.secret_set,
+                    secret_ref: s.secret_ref,
+                }),
+                max_delivery_age_minutes,
+                dedupe: dedupe.map(|d| StoredWebhookDedupe {
+                    replay_key: d.replay_key,
+                    coalesce_key: d.coalesce_key,
+                    coalesce_window_seconds: d.coalesce_window_seconds,
+                }),
+                filters: filters.map(|list| {
+                    list.into_iter()
+                        .map(|f| StoredWebhookFilter {
+                            path: f.path,
+                            op: match f.op {
+                                goat2_contracts::ScheduledTaskWebhookFilterOp::Equals => {
+                                    StoredWebhookFilterOp::Equals
+                                }
+                                goat2_contracts::ScheduledTaskWebhookFilterOp::NotEquals => {
+                                    StoredWebhookFilterOp::NotEquals
+                                }
+                                goat2_contracts::ScheduledTaskWebhookFilterOp::StartsWith => {
+                                    StoredWebhookFilterOp::StartsWith
+                                }
+                                goat2_contracts::ScheduledTaskWebhookFilterOp::In => {
+                                    StoredWebhookFilterOp::In
+                                }
+                                goat2_contracts::ScheduledTaskWebhookFilterOp::Exists => {
+                                    StoredWebhookFilterOp::Exists
+                                }
+                            },
+                            value: f.value,
+                        })
+                        .collect()
+                }),
+                allow_checks_without_pull_request,
+            },
+        }
+    }
+}
+
+impl From<StoredSchedule> for goat2_contracts::ScheduledTaskSchedule {
+    fn from(value: StoredSchedule) -> Self {
+        match value {
+            StoredSchedule::Interval { every_ms } => Self::Interval { every_ms },
+            StoredSchedule::FixedTime {
+                time_of_day,
+                weekdays,
+            } => Self::FixedTime {
+                time_of_day,
+                weekdays,
+            },
+            StoredSchedule::Webhook {
+                signature,
+                max_delivery_age_minutes,
+                dedupe,
+                filters,
+                allow_checks_without_pull_request,
+            } => Self::Webhook {
+                signature: signature.map(|s| goat2_contracts::ScheduledTaskWebhookSignature {
+                    header: s.header,
+                    prefix: s.prefix,
+                    encoding: s.encoding,
+                    required: s.required,
+                    secret_set: s.secret_set,
+                    secret_ref: s.secret_ref,
+                }),
+                max_delivery_age_minutes,
+                dedupe: dedupe.map(|d| goat2_contracts::ScheduledTaskWebhookDedupe {
+                    replay_key: d.replay_key,
+                    coalesce_key: d.coalesce_key,
+                    coalesce_window_seconds: d.coalesce_window_seconds,
+                }),
+                filters: filters.map(|list| {
+                    list.into_iter()
+                        .map(|f| goat2_contracts::ScheduledTaskWebhookFilter {
+                            path: f.path,
+                            op: match f.op {
+                                StoredWebhookFilterOp::Equals => {
+                                    goat2_contracts::ScheduledTaskWebhookFilterOp::Equals
+                                }
+                                StoredWebhookFilterOp::NotEquals => {
+                                    goat2_contracts::ScheduledTaskWebhookFilterOp::NotEquals
+                                }
+                                StoredWebhookFilterOp::StartsWith => {
+                                    goat2_contracts::ScheduledTaskWebhookFilterOp::StartsWith
+                                }
+                                StoredWebhookFilterOp::In => {
+                                    goat2_contracts::ScheduledTaskWebhookFilterOp::In
+                                }
+                                StoredWebhookFilterOp::Exists => {
+                                    goat2_contracts::ScheduledTaskWebhookFilterOp::Exists
+                                }
+                            },
+                            value: f.value,
+                        })
+                        .collect()
+                }),
+                allow_checks_without_pull_request,
+            },
+        }
+    }
+}
+
+impl From<LastRunRecord> for goat2_contracts::ScheduledTaskLastRun {
+    fn from(value: LastRunRecord) -> Self {
+        Self {
+            firing_id: value.firing_id,
+            run_id: value.run_id,
+            thread_id: value.thread_id,
+            status: value.status,
+            dispatch_status: value.dispatch_status,
+            requested_at: value.requested_at,
+            dispatched_at: value.dispatched_at,
+            completed_at: value.completed_at,
+            error: value.error,
+            notification_suppressed: value.notification_suppressed,
+        }
+    }
+}
+
+impl From<TaskView> for goat2_contracts::ScheduledTaskView {
+    fn from(value: TaskView) -> Self {
+        Self {
+            routine_mode: value.routine_mode,
+            scheduled_task_id: value.scheduled_task_id,
+            title: value.title,
+            prompt: value.prompt,
+            enabled: value.enabled,
+            project_id: value.project_id,
+            bound_thread_id: value.bound_thread_id,
+            fresh_session: value.fresh_session,
+            schedule: value.schedule.into(),
+            notification_policy: value.notification_policy.into(),
+            next_run_at: value.next_run_at,
+            last_run_status: value.last_run_status.into(),
+            last_run: value.last_run.map(Into::into),
+            recent_runs: value.recent_runs.into_iter().map(Into::into).collect(),
+            recent_runs_incomplete: value.recent_runs_incomplete,
+            last_run_error: value.last_run_error,
+            run_count: value.run_count,
+            last_run_at: value.last_run_at,
+            webhook_url: value.webhook_url,
+            webhook_url_unavailable_reason: value.webhook_url_unavailable_reason,
+            webhook_signature: value.webhook_signature,
+            webhook_signature_secret_ref: value.webhook_signature_secret_ref,
+        }
+    }
+}
+
+impl From<RunNowOutcome> for goat2_contracts::ScheduledTaskRunResult {
+    fn from(value: RunNowOutcome) -> Self {
+        Self {
+            scheduled_task_id: value.scheduled_task_id,
+            firing_id: value.firing_id,
+            thread_id: value.thread_id,
+            link: value.link,
+            run_id: value.run_id,
+            dispatch_status: value.dispatch_status,
+            task: value.task.into(),
+        }
+    }
 }

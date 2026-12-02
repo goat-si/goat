@@ -1,9 +1,41 @@
-// Adapted from apps/desktop/src/tray/trayMenuPayload.test.ts @ 916b5ccc1b2.
 import { it } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseTrayMenuPayload } from './trayMenuPayload.ts';
+
 it('accepts a valid payload and rejects malformed or oversized input', () => {
-  const valid = { needsYou: 2, running: 1, recentThreads: [{threadId: 'a', title: 'A', project: null}] };
+  const valid = { needsYou: 2, running: 1, recentThreads: [{ threadId: 'a', title: 'A', project: null }] };
   assert.deepEqual(parseTrayMenuPayload(valid), valid);
-  for (const input of [null, {}, {...valid, running: -1}, {...valid, needsYou: NaN}, {...valid, recentThreads: Array(21).fill(valid.recentThreads[0])}, {...valid, recentThreads: [{threadId: '', title:'a', project:null}]}, {...valid, recentThreads: [{threadId:'a', title:'a', project: 3}]}]) assert.equal(parseTrayMenuPayload(input), null);
+
+  const extended = {
+    ...valid,
+    computerUse: { threadCount: 2, appCount: 3 },
+    bots: [
+      { botId: 'main', threadId: 't-main', name: 'Main', role: 'main' as const },
+      { botId: 'ops', threadId: 't-ops', name: 'Ops Bot', role: 'member' as const, pinned: true },
+    ],
+  };
+  assert.deepEqual(parseTrayMenuPayload(extended), extended);
+  assert.deepEqual(parseTrayMenuPayload({ ...valid, computerUse: null }), { ...valid, computerUse: null });
+
+  for (const input of [
+    null,
+    {},
+    [],
+    { ...valid, running: -1 },
+    { ...valid, needsYou: NaN },
+    { ...valid, recentThreads: Array(21).fill(valid.recentThreads[0]) },
+    { ...valid, recentThreads: [{ threadId: '', title: 'a', project: null }] },
+    { ...valid, recentThreads: [{ threadId: 'a', title: 'a', project: 3 }] },
+    { ...valid, computerUse: 'bad' },
+    { ...valid, computerUse: { threadCount: -1 } },
+    { ...valid, computerUse: { threadCount: 1, appCount: 1.5 } },
+    { ...valid, bots: 'not-array' },
+    { ...valid, bots: Array(21).fill(extended.bots[0]) },
+    { ...valid, bots: [{ botId: '', threadId: 't', name: 'Bot', role: 'main' }] },
+    { ...valid, bots: [{ botId: 'b', threadId: '', name: 'Bot', role: 'main' }] },
+    { ...valid, bots: [{ botId: 'b', threadId: 't', name: 'Bot', role: 'admin' }] },
+    { ...valid, bots: [{ botId: 'b', threadId: 't', name: 'Bot', role: 'member', pinned: 'yes' }] },
+  ]) {
+    assert.equal(parseTrayMenuPayload(input), null);
+  }
 });

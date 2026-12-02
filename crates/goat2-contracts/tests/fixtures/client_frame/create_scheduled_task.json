@@ -1,0 +1,14 @@
+{
+  "type": "create_scheduled_task",
+  "reqId": "req-sched-create-1",
+  "clientRequestId": "creq-sched-create-1",
+  "projectId": "proj_1",
+  "title": "Hourly build check",
+  "prompt": "Check CI health and report regressions.",
+  "schedule": {
+    "type": "interval",
+    "everyMs": 3600000
+  },
+  "notificationPolicy": "all_runs",
+  "enabled": true
+}

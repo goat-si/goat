@@ -113,7 +113,17 @@ describe("preload desktop updater bridge", () => {
     };
 
     emit(valid);
+    emit({ ...valid, status: "checking", checkedAt: "2026-12-01T00:00:00Z" });
+    emit({
+      ...valid,
+      status: "available",
+      availableVersion: "1.1.0",
+      releaseNotes: [{ version: "1.1.0", items: ["Fix updater"], totalItems: 1 }],
+    });
+    emit({ ...valid, status: "downloading", availableVersion: "1.1.0", downloadPercent: 42 });
     emit(validDownloaded);
+    emit({ ...valid, status: "up-to-date", checkedAt: "2026-12-01T00:01:00Z" });
+    emit({ ...valid, status: "error", message: "Offline", errorContext: "check", canRetry: true });
 
     // Malformed payloads must be rejected silently
     emit(null);
@@ -124,18 +134,21 @@ describe("preload desktop updater bridge", () => {
     emit({ ...valid, downloadPercent: 150 });
     emit({ ...valid, downloadPercent: Number.NaN });
     emit({ ...valid, releaseNotes: "not-array" });
+    emit({ ...valid, releaseNotes: [{ version: 123, items: [], totalItems: 0 }] });
+    emit({ ...valid, releaseNotes: [{ version: "1.1.0", items: [42], totalItems: 1 }] });
     emit({ ...valid, pendingUpdate: { version: 123, channel: "latest", downloadedAt: "now" } });
 
-    assert.equal(received.length, 2);
-    assert.equal(received[0]?.status, "idle");
-    assert.equal(received[1]?.status, "downloaded");
+    assert.deepEqual(
+      received.map((entry) => entry.status),
+      ["idle", "checking", "available", "downloading", "downloaded", "up-to-date", "error"],
+    );
 
     // Idempotent unsubscribe removes listener and ignores subsequent emissions
     unsubscribe?.();
     unsubscribe?.();
     assert.equal(listeners.has(IPC_CHANNELS.UPDATE_STATE), false);
     emit(valid);
-    assert.equal(received.length, 2);
+    assert.equal(received.length, 7);
   });
 
   it("withholds all updater methods from untrusted pages", () => {

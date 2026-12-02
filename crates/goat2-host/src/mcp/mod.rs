@@ -1841,6 +1841,45 @@ impl Service {
                 return result;
             }
         }
+        if matches!(
+            path,
+            "schedule.create" | "schedule.update" | "schedule.delete" | "schedule.run"
+        ) {
+            let (target_task_id, mutates_execution) = match path {
+                "schedule.update" => {
+                    let decoded: schedule::ScheduleUpdateArgs =
+                        serde_json::from_value(args.clone()).expect("decoded");
+                    let mutates = decoded.prompt.is_some()
+                        || decoded.schedule.is_some()
+                        || decoded.bind_to_current_thread.is_some()
+                        || decoded.enabled == Some(true);
+                    (Some(decoded.scheduled_task_id), mutates)
+                }
+                "schedule.delete" => {
+                    let decoded: schedule::ScheduleDeleteArgs =
+                        serde_json::from_value(args.clone()).expect("decoded");
+                    (Some(decoded.scheduled_task_id), true)
+                }
+                "schedule.run" => {
+                    let decoded: schedule::ScheduleRunArgs =
+                        serde_json::from_value(args.clone()).expect("decoded");
+                    (Some(decoded.task_id), true)
+                }
+                _ => (None, true),
+            };
+            if let Err(result) = self
+                .host
+                .authorize_schedule_write(
+                    &caller,
+                    path,
+                    target_task_id.as_deref(),
+                    mutates_execution,
+                )
+                .await
+            {
+                return result;
+            }
+        }
         if path == "thread.fork" {
             let decoded: api::ThreadForkArgs =
                 serde_json::from_value(args.clone()).expect("decoded");

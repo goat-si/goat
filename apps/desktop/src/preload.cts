@@ -286,6 +286,23 @@ function isDesktopUpdateStatePayload(value: unknown): value is DesktopUpdateStat
     return false;
   }
   if (!Array.isArray(s["releaseNotes"])) return false;
+  for (const entry of s["releaseNotes"]) {
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return false;
+    const note = entry as Record<string, unknown>;
+    if (
+      typeof note["version"] !== "string" ||
+      !Array.isArray(note["items"]) ||
+      !note["items"].every((line) => typeof line === "string") ||
+      typeof note["totalItems"] !== "number" ||
+      !Number.isFinite(note["totalItems"]) ||
+      note["totalItems"] < 0
+    ) {
+      return false;
+    }
+    if (note["intro"] !== undefined && typeof note["intro"] !== "string") return false;
+    if (note["stats"] !== undefined && typeof note["stats"] !== "string") return false;
+    if (note["releasedAt"] !== undefined && typeof note["releasedAt"] !== "string") return false;
+  }
   if (
     typeof s["omittedReleaseCount"] !== "number" ||
     !Number.isFinite(s["omittedReleaseCount"]) ||
@@ -369,8 +386,17 @@ const trustedDesktopApi = Object.freeze({
     const wrapped = (_event: Electron.IpcRendererEvent, payload: unknown) => {
       if (typeof payload !== 'object' || payload === null) return;
       const action = payload as Record<string, unknown>;
-      if (action.kind === 'inbox' || action.kind === 'new-thread') listener({ kind: action.kind });
-      else if (action.kind === 'open-thread' && typeof action.threadId === 'string' && action.threadId.length > 0 && action.threadId.length <= 200) listener({ kind: 'open-thread', threadId: action.threadId });
+      if (action.kind === 'inbox' || action.kind === 'new-thread' || action.kind === 'stop-all-computer-use') {
+        listener({ kind: action.kind });
+      } else if (action.kind === 'open-thread' && typeof action.threadId === 'string' && action.threadId.length > 0 && action.threadId.length <= 200) {
+        listener({ kind: 'open-thread', threadId: action.threadId });
+      } else if (
+        action.kind === 'open-bot' &&
+        typeof action.botId === 'string' && action.botId.length > 0 && action.botId.length <= 200 &&
+        typeof action.threadId === 'string' && action.threadId.length > 0 && action.threadId.length <= 200
+      ) {
+        listener({ kind: 'open-bot', botId: action.botId, threadId: action.threadId });
+      }
     };
     ipcRenderer.on("goat2:tray-action", wrapped);
     return () => ipcRenderer.removeListener("goat2:tray-action", wrapped);

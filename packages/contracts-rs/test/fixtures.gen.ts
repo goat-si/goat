@@ -905,6 +905,21 @@ export const client_frame__create_project = {
   "workspaceRoot": "/Users/me/Developer/goat"
 } satisfies ClientFrame;
 
+export const client_frame__create_scheduled_task = {
+  "clientRequestId": "creq-sched-create-1",
+  "enabled": true,
+  "notificationPolicy": "all_runs",
+  "projectId": "proj_1",
+  "prompt": "Check CI health and report regressions.",
+  "reqId": "req-sched-create-1",
+  "schedule": {
+    "everyMs": 3600000,
+    "type": "interval"
+  },
+  "title": "Hourly build check",
+  "type": "create_scheduled_task"
+} satisfies ClientFrame;
+
 export const client_frame__delete_project = {
   "clientRequestId": "example",
   "force": true,
@@ -918,6 +933,13 @@ export const client_frame__delete_provider_instance = {
   "instanceId": "codex-2",
   "reqId": "r",
   "type": "delete_provider_instance"
+} satisfies ClientFrame;
+
+export const client_frame__delete_scheduled_task = {
+  "clientRequestId": "creq-sched-delete-1",
+  "reqId": "req-sched-delete-1",
+  "scheduledTaskId": "sched_1",
+  "type": "delete_scheduled_task"
 } satisfies ClientFrame;
 
 export const client_frame__delete_thread = {
@@ -1112,6 +1134,13 @@ export const client_frame__list_refs_minimal = {
   "cwd": "/work/repo",
   "reqId": "r",
   "type": "list_refs"
+} satisfies ClientFrame;
+
+export const client_frame__list_scheduled_tasks = {
+  "clientRequestId": "creq-sched-list-1",
+  "projectId": "proj_1",
+  "reqId": "req-sched-list-1",
+  "type": "list_scheduled_tasks"
 } satisfies ClientFrame;
 
 export const client_frame__mark_read = {
@@ -1596,6 +1625,13 @@ export const client_frame__revoke_computer_use_app = {
   "reqId": "r",
   "threadId": "thread-1",
   "type": "revoke_computer_use_app"
+} satisfies ClientFrame;
+
+export const client_frame__run_scheduled_task = {
+  "clientRequestId": "creq-sched-run-1",
+  "reqId": "req-sched-run-1",
+  "scheduledTaskId": "sched_1",
+  "type": "run_scheduled_task"
 } satisfies ClientFrame;
 
 export const client_frame__screen_tab_event = {
@@ -2087,6 +2123,15 @@ export const client_frame__update_project = {
   "reqId": "example",
   "title": "GOAT",
   "type": "update_project"
+} satisfies ClientFrame;
+
+export const client_frame__update_scheduled_task = {
+  "clientRequestId": "creq-sched-update-1",
+  "enabled": false,
+  "reqId": "req-sched-update-1",
+  "scheduledTaskId": "sched_1",
+  "title": "Paused check",
+  "type": "update_scheduled_task"
 } satisfies ClientFrame;
 
 export const client_frame__update_settings = {

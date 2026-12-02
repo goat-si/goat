@@ -39,6 +39,10 @@ import type { DesktopPreviewScreenshotArtifact } from "./previewContracts.ts";
 import type { PreviewArtifactPort, PreviewPort } from "./previewPort.ts";
 import type { RecordingInputOptions } from "./Recording.ts";
 import type { TabStore } from "./TabLife.ts";
+import {
+  createBackgroundThrottlingController,
+  type BackgroundThrottlingController,
+} from "../window/backgroundThrottling.ts";
 
 // Cold guests can reject capturePage with UnknownVizError or stall; bound each attempt.
 const CAPTURE_PAGE_RETRY_ATTEMPTS = 3;
@@ -88,12 +92,20 @@ export const createScreencast = (deps: {
   readonly store: TabStore;
   readonly control: Pick<ControlSessions, "get">;
   readonly artifacts: PreviewArtifactPort | undefined;
-  /** The window whose page hosts the guests (v1 mainWindowRef). */
+  /** The window whose page hosts the guests. */
   readonly mainWindow: () => Electron.BrowserWindow | undefined;
+  readonly backgroundThrottling?: BackgroundThrottlingController;
   readonly requireWebContents: (tabId: string) => Electron.WebContents;
   readonly isClosing: (tabId: string) => boolean;
 }) => {
   const { port, store } = deps;
+  const throttling =
+    deps.backgroundThrottling ??
+    createBackgroundThrottlingController({
+      restoreRetries: 2,
+      log: (line) => port.log(`Failed to restore preview frame capture throttling. ${line}`),
+    });
+  let mainWindowHold: (() => void) | null = null;
   let sessions: ReadonlyMap<string, FrameCaptureSession> = new Map();
   const sessionsLock = new AsyncLock();
   let frameCaptureWindowOpen = true;
@@ -106,7 +118,6 @@ export const createScreencast = (deps: {
     update(copy);
     sessions = copy;
   };
-  /** v1 Effect.retry({ times }): the first try plus `times` retries, the last error wins. */
   const retry = <A>(times: number, work: () => A): A => {
     for (let attemptIndex = 0; ; attemptIndex++) {
       try {
@@ -117,16 +128,21 @@ export const createScreencast = (deps: {
     }
   };
 
-  const setWindowBackgroundThrottling = (window: Electron.BrowserWindow, enabled: boolean): void => {
-    if (window.isDestroyed()) return;
-    attempt({ operation: "frameCapture.setBackgroundThrottling" }, () =>
-      window.webContents.setBackgroundThrottling(enabled),
+  const acquireMainWindowUnthrottle = (): void => {
+    if (mainWindowHold !== null) return;
+    const currentWindow = deps.mainWindow();
+    if (currentWindow !== undefined) {
+      throttling.attachWindow(currentWindow, { observeClose: false });
+    }
+    mainWindowHold = attempt({ operation: "frameCapture.setBackgroundThrottling" }, () =>
+      throttling.acquire("preview-frame-capture"),
     );
   };
-  const setFrameCaptureBackgroundThrottling = (enabled: boolean): void => {
-    const mainWindow = deps.mainWindow();
-    if (mainWindow === undefined) return;
-    setWindowBackgroundThrottling(mainWindow, enabled);
+  const releaseMainWindowUnthrottle = (): void => {
+    const release = mainWindowHold;
+    if (release === null) return;
+    mainWindowHold = null;
+    release();
   };
   const setFrameCaptureWebContentsBackgroundThrottling = (wc: Electron.WebContents, enabled: boolean): void => {
     if (wc.isDestroyed()) return;
@@ -196,11 +212,7 @@ export const createScreencast = (deps: {
       });
       restoreFrameCaptureWebContentsBackgroundThrottling(current.unthrottledWebContentsIds);
       if (sessions.size === 0) {
-        try {
-          retry(2, () => setFrameCaptureBackgroundThrottling(true));
-        } catch (error) {
-          port.log(`Failed to restore preview frame capture throttling. error=${String(error)}`);
-        }
+        releaseMainWindowUnthrottle();
       }
     });
 
@@ -219,7 +231,6 @@ export const createScreencast = (deps: {
         if (current.consumers.has(consumer)) return;
         if (!current.unthrottledWebContentsIds.has(wc.id)) setFrameCaptureWebContentsBackgroundThrottling(wc, false);
         withSessions((copy) => {
-          // v1 Manager.ts:2632 keeps the session's other fields (the recording's input options).
           copy.set(tabId, {
             ...current,
             consumers: new Set([...current.consumers, consumer]),
@@ -228,16 +239,12 @@ export const createScreencast = (deps: {
         });
         return;
       }
-      if (sessions.size === 0) setFrameCaptureBackgroundThrottling(false);
+      if (sessions.size === 0) acquireMainWindowUnthrottle();
       try {
         setFrameCaptureWebContentsBackgroundThrottling(wc, false);
       } catch (error) {
         if (sessions.size === 0) {
-          try {
-            setFrameCaptureBackgroundThrottling(true);
-          } catch {
-            // v1: Effect.ignore.
-          }
+          releaseMainWindowUnthrottle();
         }
         throw error;
       }
@@ -265,24 +272,31 @@ export const createScreencast = (deps: {
     }
   };
 
-  /** v1 setMainWindow's frame-capture half: a new window starts unthrottled while captures run. */
+  /** Attaches the replacement window and keeps it unthrottled while frame captures are active. */
   const windowOpened = (window: Electron.BrowserWindow): void => {
     frameCaptureWindowOpen = true;
-    const unthrottle = () =>
+    const attach = () =>
       sessionsLock.run(() => {
         // Cleanup or lock acquisition can outlive the replacement window.
-        if (window.isDestroyed() || sessions.size === 0) return;
-        setWindowBackgroundThrottling(window, false);
+        if (window.isDestroyed()) return;
+        throttling.attachWindow(window, { observeClose: false });
       });
-    // A free lock runs at once (v1 ran this inside setMainWindow); after a close it waits for that cleanup.
-    const setup = mainWindowCleanup === undefined ? unthrottle() : mainWindowCleanup.then(unthrottle);
+    const setup = mainWindowCleanup === undefined ? attach() : mainWindowCleanup.then(attach);
     mainWindowCleanup = undefined;
     void setup.catch((error: unknown) => port.log(`Preview frame capture window setup failed. error=${String(error)}`));
   };
-  /** stopAll: Recording.ts's stopAllRecordings (it also clears the pending recording and the masks). */
-  const windowClosed = (stopAll: () => Promise<void> = stopAllRecordings): void => {
+  /** Detaches the closed window and stops active recordings so no throttling hold can leak. */
+  const windowClosed = (
+    stopAll: () => Promise<void> = stopAllRecordings,
+    closedWindow?: Electron.BrowserWindow,
+  ): void => {
     frameCaptureWindowOpen = false;
-    mainWindowCleanup = stopAll().catch(() => undefined);
+    if (closedWindow !== undefined) throttling.detachWindow(closedWindow);
+    mainWindowCleanup = stopAll()
+      .catch(() => undefined)
+      .finally(() => {
+        if (sessions.size === 0) releaseMainWindowUnthrottle();
+      });
   };
 
   const capturePageWithRetry = async (

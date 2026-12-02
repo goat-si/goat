@@ -28,6 +28,94 @@ export interface DesktopPermissionGuideTarget {
   readonly name?: string;
 }
 
+export type DesktopUpdateChannel = "latest" | "nightly" | "dev";
+
+export interface DesktopUpdateReleaseNote {
+  readonly version: string;
+  readonly items: readonly string[];
+  readonly totalItems: number;
+  readonly intro?: string;
+  readonly stats?: string;
+  readonly releasedAt?: string;
+}
+
+export interface DesktopPendingUpdate {
+  readonly version: string;
+  readonly channel: DesktopUpdateChannel;
+  readonly downloadedAt: string;
+}
+
+export interface DesktopUpdateState {
+  readonly installPolicy: "restart-when-idle" | "install-on-quit" | "paused";
+  readonly pendingUpdate: DesktopPendingUpdate | null;
+  readonly recoveryStatus: "restoring" | "needs-network" | null;
+  readonly hostArch: string;
+  readonly appArch: string;
+  readonly runningUnderArm64Translation: boolean;
+  readonly notAppliedVersion?: string;
+  readonly installationNotice?: string;
+  readonly enabled: boolean;
+  readonly status:
+    | "disabled"
+    | "idle"
+    | "checking"
+    | "up-to-date"
+    | "available"
+    | "downloading"
+    | "downloaded"
+    | "error";
+  readonly channel: DesktopUpdateChannel;
+  readonly currentVersion: string;
+  readonly availableVersion: string | null;
+  readonly downloadedVersion: string | null;
+  readonly releaseNotes: readonly DesktopUpdateReleaseNote[];
+  readonly omittedReleaseCount: number;
+  readonly downloadPercent: number | null;
+  readonly checkedAt: string | null;
+  readonly message: string | null;
+  readonly errorContext: "check" | "download" | "install" | null;
+  readonly canRetry: boolean;
+  readonly pendingRestartReason: "running-work" | "busy" | "unknown" | "paused" | null;
+}
+
+export interface UpdateActionResult {
+  readonly accepted: boolean;
+  readonly completed: boolean;
+  readonly state: DesktopUpdateState;
+}
+
+export interface DesktopTrayThread {
+  readonly threadId: string;
+  readonly title: string;
+  readonly project: string | null;
+}
+
+export interface DesktopTrayComputerUse {
+  readonly threadCount: number;
+  readonly appCount?: number;
+}
+
+export interface DesktopTrayBot {
+  readonly botId: string;
+  readonly threadId: string;
+  readonly name: string;
+  readonly role: "main" | "member";
+  readonly pinned?: boolean;
+}
+
+export interface DesktopTrayMenuPayload {
+  readonly needsYou: number;
+  readonly running: number;
+  readonly recentThreads: DesktopTrayThread[];
+  readonly computerUse?: DesktopTrayComputerUse | null;
+  readonly bots?: DesktopTrayBot[];
+}
+
+export type DesktopTrayAction =
+  | { readonly kind: "inbox" | "new-thread" | "stop-all-computer-use" }
+  | { readonly kind: "open-thread"; readonly threadId: string }
+  | { readonly kind: "open-bot"; readonly botId: string; readonly threadId: string };
+
 export interface Goat2DesktopBridge {
   readonly platform: string;
   openPermissionGuide?(pane: "screen-recording" | "accessibility", target?: DesktopPermissionGuideTarget): Promise<boolean>;
@@ -35,8 +123,8 @@ export interface Goat2DesktopBridge {
   closePermissionGuide?(): Promise<boolean>;
   revealWindow(): Promise<void>;
   setNotificationBadge(badge: { count: number; image: string | null }): Promise<void>;
-  setTrayMenu?(payload: { needsYou: number; running: number; recentThreads: { threadId: string; title: string; project: string | null }[] }): void;
-  onTrayAction?(listener: (action: { kind: 'inbox' | 'new-thread' } | { kind: 'open-thread'; threadId: string }) => void): () => void;
+  setTrayMenu?(payload: DesktopTrayMenuPayload): void;
+  onTrayAction?(listener: (action: DesktopTrayAction) => void): () => void;
   readonly preview?: import("../../desktop/src/preview/previewContracts.ts").DesktopPreviewBridge;
   getAvailableEditors?(): Promise<DesktopAvailableEditorsSnapshot>;
   openInEditor?(input: DesktopOpenInEditorInput): Promise<void>;
@@ -53,6 +141,12 @@ export interface Goat2DesktopBridge {
   onDeepLink?(listener: (event: DesktopThreadDeepLink) => void): () => void;
   onSystemWake?(listener: (event: { reason: "suspend" | "resume" | "unlock-screen"; asleepMs: number | null }) => void): () => void;
   onOpenFile?(listener: (filePath: string) => void): () => void;
+  getUpdateState?(): Promise<DesktopUpdateState>;
+  setUpdateChannel?(channel: DesktopUpdateChannel): Promise<DesktopUpdateState>;
+  checkForUpdate?(): Promise<{ readonly checked: boolean; readonly state: DesktopUpdateState }>;
+  downloadUpdate?(): Promise<UpdateActionResult>;
+  installUpdate?(): Promise<UpdateActionResult>;
+  onUpdateState?(listener: (state: DesktopUpdateState) => void): () => void;
 }
 
 declare global {

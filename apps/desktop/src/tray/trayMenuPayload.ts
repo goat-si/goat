@@ -1,22 +1,93 @@
-// Adapted from apps/desktop/src/tray/trayMenuPayload.ts:1-48 @ 916b5ccc1b2.
 export interface TrayThread { threadId: string; title: string; project: string | null }
-export interface TrayMenuPayload { needsYou: number; running: number; recentThreads: TrayThread[] }
-export type TrayAction = { kind: 'inbox' | 'new-thread' } | { kind: 'open-thread'; threadId: string };
+export interface TrayComputerUse { threadCount: number; appCount?: number }
+export interface TrayBot {
+  botId: string;
+  threadId: string;
+  name: string;
+  role: 'main' | 'member';
+  pinned?: boolean;
+}
+export interface TrayMenuPayload {
+  needsYou: number;
+  running: number;
+  recentThreads: TrayThread[];
+  computerUse?: TrayComputerUse | null;
+  bots?: TrayBot[];
+}
+export type TrayAction =
+  | { kind: 'inbox' | 'new-thread' | 'stop-all-computer-use' }
+  | { kind: 'open-thread'; threadId: string }
+  | { kind: 'open-bot'; botId: string; threadId: string };
+
+const MAX_SAFE_COUNT = 2_147_483_647;
+const MAX_TRAY_ITEMS = 20;
+
+const isSafeCount = (n: unknown): n is number =>
+  Number.isSafeInteger(n) && (n as number) >= 0 && (n as number) <= MAX_SAFE_COUNT;
+
+const isNonEmptyId = (s: unknown): s is string =>
+  typeof s === 'string' && s.length > 0 && s.length <= 200;
 
 /** Validate data crossing the untrusted renderer boundary. */
 export function parseTrayMenuPayload(value: unknown): TrayMenuPayload | null {
-  if (!value || typeof value !== 'object') return null;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const v = value as Record<string, unknown>;
-  const count = (n: unknown): n is number => Number.isSafeInteger(n) && (n as number) >= 0 && (n as number) <= 2_147_483_647;
-  if (!count(v.needsYou) || !count(v.running) || !Array.isArray(v.recentThreads) || v.recentThreads.length > 20) return null;
+  if (!isSafeCount(v.needsYou) || !isSafeCount(v.running) || !Array.isArray(v.recentThreads) || v.recentThreads.length > MAX_TRAY_ITEMS) return null;
   const threads: TrayThread[] = [];
   for (const item of v.recentThreads) {
-    if (!item || typeof item !== 'object') return null;
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
     const t = item as Record<string, unknown>;
-    if (typeof t.threadId !== 'string' || !t.threadId.length || t.threadId.length > 200 ||
+    if (!isNonEmptyId(t.threadId) ||
         typeof t.title !== 'string' || t.title.length > 1000 ||
         !(t.project === null || (typeof t.project === 'string' && t.project.length <= 1000))) return null;
     threads.push({ threadId: t.threadId, title: t.title, project: t.project });
   }
-  return { needsYou: v.needsYou, running: v.running, recentThreads: threads };
+
+  let computerUse: TrayComputerUse | null | undefined;
+  if (v.computerUse !== undefined) {
+    if (v.computerUse === null) {
+      computerUse = null;
+    } else if (typeof v.computerUse === 'object' && !Array.isArray(v.computerUse)) {
+      const cu = v.computerUse as Record<string, unknown>;
+      if (!isSafeCount(cu.threadCount)) return null;
+      if (cu.appCount !== undefined && !isSafeCount(cu.appCount)) return null;
+      computerUse = {
+        threadCount: cu.threadCount,
+        ...(cu.appCount !== undefined ? { appCount: cu.appCount } : {}),
+      };
+    } else {
+      return null;
+    }
+  }
+
+  let bots: TrayBot[] | undefined;
+  if (v.bots !== undefined) {
+    if (!Array.isArray(v.bots) || v.bots.length > MAX_TRAY_ITEMS) return null;
+    bots = [];
+    for (const item of v.bots) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
+      const b = item as Record<string, unknown>;
+      if (!isNonEmptyId(b.botId) || !isNonEmptyId(b.threadId) ||
+          typeof b.name !== 'string' || b.name.length > 1000 ||
+          (b.role !== 'main' && b.role !== 'member') ||
+          (b.pinned !== undefined && typeof b.pinned !== 'boolean')) {
+        return null;
+      }
+      bots.push({
+        botId: b.botId,
+        threadId: b.threadId,
+        name: b.name,
+        role: b.role,
+        ...(b.pinned !== undefined ? { pinned: b.pinned } : {}),
+      });
+    }
+  }
+
+  return {
+    needsYou: v.needsYou,
+    running: v.running,
+    recentThreads: threads,
+    ...(computerUse !== undefined ? { computerUse } : {}),
+    ...(bots !== undefined ? { bots } : {}),
+  };
 }

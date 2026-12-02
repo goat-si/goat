@@ -39,6 +39,8 @@ export interface InstallDesktopUpdaterIpcOptions<TEvent extends UpdaterIpcEvent 
 }
 
 export interface DesktopUpdaterIpcController {
+  /** Sends the current update state snapshot to a newly loaded renderer target. */
+  syncTarget(target: UpdaterBroadcastTarget): void;
   dispose(): void;
 }
 
@@ -123,19 +125,27 @@ export function installDesktopUpdaterIpc<TEvent extends UpdaterIpcEvent = Update
     },
   );
 
+  const sendStateToTarget = (target: UpdaterBroadcastTarget, state: DesktopUpdateState): void => {
+    try {
+      if (target.isDestroyed()) return;
+      target.send(IPC_CHANNELS.UPDATE_STATE, state);
+    } catch (error) {
+      options.log?.(`updates: failed to broadcast update state: ${String(error)}`);
+    }
+  };
+
   const unsubscribe = updates.subscribe((state) => {
     if (disposed) return;
     for (const target of getBroadcastTargets()) {
-      try {
-        if (target.isDestroyed()) continue;
-        target.send(IPC_CHANNELS.UPDATE_STATE, state);
-      } catch (error) {
-        options.log?.(`updates: failed to broadcast update state: ${String(error)}`);
-      }
+      sendStateToTarget(target, state);
     }
   });
 
   return {
+    syncTarget(target: UpdaterBroadcastTarget): void {
+      if (disposed) return;
+      sendStateToTarget(target, updates.getState());
+    },
     dispose(): void {
       if (disposed) return;
       disposed = true;
