@@ -72,9 +72,12 @@ func SleepIngressQueueFromState(raw []byte, maxDepth, maxPayload int) (*SleepIng
 	now := time.Now()
 	for _, item := range state.Consumed {
 		b, err := ident.B64.DecodeString(item.Digest)
-		if err != nil || len(b) != sha256.Size || item.At <= 0 || item.At > now.UnixMilli() {
+		if err != nil || len(b) != sha256.Size || item.At <= 0 {
 			q.Stop()
 			return nil, errors.New("mobile: invalid consumed digest")
+		}
+		if item.At > now.UnixMilli() {
+			item.At = now.UnixMilli()
 		}
 		var digest [sha256.Size]byte
 		copy(digest[:], b)
@@ -171,6 +174,9 @@ func (q *SleepIngressQueue) AckRelay(id *Identity, baseURL, accountID, deviceID,
 		}
 		var d [sha256.Size]byte
 		copy(d[:], b)
+		if q.isDigestSeenLocked(d) {
+			continue
+		}
 		lease, ok := q.leases[d]
 		if !ok || lease.base != base || lease.account != accountID || lease.device != deviceID || lease.identity != id.SignPub() {
 			q.mu.Unlock()
@@ -178,6 +184,10 @@ func (q *SleepIngressQueue) AckRelay(id *Identity, baseURL, accountID, deviceID,
 		}
 		digests = append(digests, d)
 		relayIDs = append(relayIDs, lease.relayID)
+	}
+	if len(digests) == 0 {
+		q.mu.Unlock()
+		return nil
 	}
 	for _, d := range digests {
 		lease := q.leases[d]
