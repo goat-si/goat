@@ -3,6 +3,7 @@ import { HostClient } from "../../../../host/client.ts";
 import { demoWorld } from "../../../../host/demoWorld.ts";
 import { FakeHost } from "../../../../host/fakeHost.ts";
 import {
+  parseFleetUpdateCheckResult,
   parseOpenCodexSyncResult,
   parseSshHostPrepareResult,
   type FleetAppOrServerUpdateItem,
@@ -17,6 +18,8 @@ import {
   countSelectedActionable,
   formatMachineDisplayName,
   formatVersionDelta,
+  isSelectableAppServerItem,
+  isSelectableRuntimeItem,
   mergeFleetUpdateCheckSelection,
   orderSelectedTargetsForApply,
   resolveDefaultActiveTab,
@@ -88,10 +91,11 @@ class ScriptedTransport implements Transport {
   }
 
   send(frame: ClientFrame): void {
-    this.onSend(frame, (reply) => {
-      queueMicrotask(() => {
-        for (const cb of this.frameCbs) cb(reply);
-      });
+    this.onSend(frame, (reply) => this.emit(reply));
+  }
+  emit(reply: HostFrame): void {
+    queueMicrotask(() => {
+      for (const cb of this.frameCbs) cb(reply);
     });
   }
   onFrame(cb: (frame: HostFrame) => void): () => void {
@@ -326,6 +330,39 @@ describe("tab counts, actionable counts, and default active tab", () => {
     expect(countFleetUpdateTabs(check, allSucceeded)).toEqual({ appAndServers: 0, runtimes: 0, total: 0 });
     expect(resolveDefaultActiveTab(check, allSucceeded)).toBe("app_and_servers");
   });
+
+  it("excludes error runtimes and skipped or unknown_outcome progress states from selection, counts, and apply targets", () => {
+    const errRuntime = runtimeItem({ id: "rt:cc-04:broken", hostId: "cc-04", hostName: "cc-04", runtime: "codex", runtimeLabel: "Codex", status: "error", error: "auth_failed" });
+    const okRuntime = runtimeItem({ id: "rt:cc-04:codex", hostId: "cc-04", hostName: "cc-04", runtime: "codex", runtimeLabel: "Codex" });
+    const skippedRuntime = runtimeItem({ id: "rt:local:claude", hostId: "local", hostName: "MacBook Pro", runtime: "claude", runtimeLabel: "Claude" });
+    const unknownRuntime = runtimeItem({ id: "rt:studio:pi", hostId: "studio-mac", hostName: "studio-mac", runtime: "pi", runtimeLabel: "Pi" });
+    const skippedServer = appServer({ id: "server:skip", hostId: "skip", hostName: "skip" });
+    const unknownServer = appServer({ id: "server:unk", hostId: "unk", hostName: "unk" });
+    const okServer = appServer({ id: "server:ok", hostId: "ok", hostName: "ok" });
+
+    expect(isSelectableRuntimeItem(errRuntime)).toBe(false);
+    expect(isSelectableRuntimeItem(okRuntime, { status: "skipped" })).toBe(false);
+    expect(isSelectableRuntimeItem(okRuntime, { status: "unknown_outcome" })).toBe(false);
+    expect(isSelectableRuntimeItem(okRuntime, { status: "failed" })).toBe(true);
+    expect(isSelectableAppServerItem(okServer, { status: "skipped" })).toBe(false);
+    expect(isSelectableAppServerItem(okServer, { status: "unknown_outcome" })).toBe(false);
+
+    const check = makeCheck([skippedServer, unknownServer, okServer], [errRuntime, okRuntime, skippedRuntime, unknownRuntime]);
+    const progress: RowProgressMap = {
+      "server:skip": { status: "skipped" },
+      "server:unk": { status: "unknown_outcome" },
+      "rt:local:claude": { status: "skipped" },
+      "rt:studio:pi": { status: "unknown_outcome" },
+    };
+
+    expect(countFleetUpdateTabs(check, progress)).toEqual({ appAndServers: 2, runtimes: 2, total: 4 });
+    expect(countFleetUpdateTabs(makeCheck([], [errRuntime, okRuntime]), {})).toEqual({ appAndServers: 0, runtimes: 1, total: 1 });
+
+    const allIds = new Set(["server:skip", "server:unk", "server:ok", "rt:cc-04:broken", "rt:cc-04:codex", "rt:local:claude", "rt:studio:pi"]);
+    expect(countSelectedActionable(check, allIds, progress)).toBe(2);
+    expect(orderSelectedTargetsForApply(check, allIds, progress).itemIds).toEqual(["server:ok", "rt:cc-04:codex"]);
+    expect([...mergeFleetUpdateCheckSelection(null, check, new Set(), progress)].sort()).toEqual(["rt:cc-04:codex", "server:ok"]);
+  });
 });
 
 describe("HostClient + FakeHost fleet update integration", () => {
@@ -413,45 +450,121 @@ describe("HostClient + FakeHost fleet update integration", () => {
     client.close();
   });
 
-  it("isolates unscoped bad_frame so fleetUpdateCheck settles immediately as unsupported without failing concurrent reads", async () => {
-    let appsReqId: string | null = null;
+  it("reports parse_error (unsupported: false) when a fleet update command_result value is malformed", async () => {
     const transport = new ScriptedTransport((frame, emit) => {
       const raw = frame as unknown as Record<string, unknown>;
-      if (raw["type"] === "list_desktop_apps" && typeof raw["reqId"] === "string") {
-        appsReqId = raw["reqId"];
-        return;
-      }
-      if (raw["type"] === "fleet_update_check") {
-        emit({ type: "error", code: "bad_frame", message: "unknown variant `fleet_update_check`" });
-        if (appsReqId !== null) {
-          emit({
-            type: "command_result",
-            reqId: appsReqId,
-            ok: true,
-            value: { desktopApps: { apps: [{ id: "com.apple.Safari", name: "Safari", bundleId: "com.apple.Safari" }] } },
-          });
-        }
+      if (typeof raw["reqId"] !== "string") return;
+      if (
+        raw["type"] === "fleet_update_check" ||
+        raw["type"] === "fleet_update_apply" ||
+        raw["type"] === "opencodex_sync" ||
+        raw["type"] === "ssh_host_prepare"
+      ) {
+        emit({ type: "command_result", reqId: raw["reqId"], ok: true, value: { unexpected: true } });
       }
     });
 
     const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
     client.commandTimeoutMs = 5_000;
 
-    const appsPromise = client.listDesktopApps();
-    const checkPromise = client.fleetUpdateCheck();
+    const answers = await Promise.all([
+      client.fleetUpdateCheck(),
+      client.fleetUpdateApply({ itemIds: ["app:local"] }),
+      client.openCodexSync(),
+      client.sshHostPrepare({ host: "cc-07" }),
+    ]);
 
-    const startedAt = Date.now();
-    const [checkAnswer, appsAnswer] = await Promise.all([checkPromise, appsPromise]);
-
-    expect(Date.now() - startedAt).toBeLessThan(1_000);
-    expect(checkAnswer).toMatchObject({ ok: false, unsupported: true });
-    expect(appsAnswer.ok).toBe(true);
+    for (const answer of answers) {
+      expect(answer).toMatchObject({
+        ok: false,
+        unsupported: false,
+        error: { code: "internal", reason: "parse_error", retryable: false },
+      });
+    }
     client.close();
+  });
+
+  it("matches unscoped bad_frame by command name without stealing concurrent fleetUpdateCheck or listComputerUseTargets", async () => {
+    const startPair = () => {
+      const reqIds: { apps: string | null; check: string | null } = { apps: null, check: null };
+      const transport = new ScriptedTransport((frame) => {
+        const raw = frame as unknown as Record<string, unknown>;
+        if (raw["type"] === "list_desktop_apps" && typeof raw["reqId"] === "string") reqIds.apps = raw["reqId"];
+        if (raw["type"] === "fleet_update_check" && typeof raw["reqId"] === "string") reqIds.check = raw["reqId"];
+      });
+      const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+      client.commandTimeoutMs = 5_000;
+      const targetsPromise = client.listComputerUseTargets();
+      const checkPromise = client.fleetUpdateCheck();
+      return { client, transport, reqIds, targetsPromise, checkPromise };
+    };
+
+    const a = startPair();
+    let checkSettled = false;
+    void a.checkPromise.then(() => { checkSettled = true; });
+    a.transport.emit({ type: "error", code: "bad_frame", message: "unknown variant `list_desktop_apps`" });
+    expect(await a.targetsPromise).toMatchObject({ ok: false, unsupported: true });
+    await Promise.resolve();
+    expect(checkSettled).toBe(false);
+    expect(a.reqIds.check).not.toBeNull();
+    a.transport.emit({
+      type: "command_result",
+      reqId: a.reqIds.check ?? "",
+      ok: true,
+      value: { checkedAt: "2026-12-02T12:00:00.000Z", checkingMore: false, appAndServers: [], runtimes: [] },
+    });
+    expect((await a.checkPromise).ok).toBe(true);
+    a.client.close();
+
+    const b = startPair();
+    let targetsSettled = false;
+    void b.targetsPromise.then(() => { targetsSettled = true; });
+    b.transport.emit({ type: "error", code: "bad_frame", message: "unknown variant `fleet_update_check`" });
+    expect(await b.checkPromise).toMatchObject({ ok: false, unsupported: true });
+    await Promise.resolve();
+    expect(targetsSettled).toBe(false);
+    expect(b.reqIds.apps).not.toBeNull();
+    b.transport.emit({
+      type: "command_result",
+      reqId: b.reqIds.apps ?? "",
+      ok: true,
+      value: { desktopApps: { computerUseEnabled: true, apps: [{ id: "com.apple.Safari", name: "Safari", bundleId: "com.apple.Safari", running: true }] } },
+    });
+    expect((await b.targetsPromise).ok).toBe(true);
+    b.client.close();
   });
 });
 
 describe("defensive fleet update RPC parsers", () => {
-  it("parses OpenCodexSyncResult with both string and object failedHosts", () => {
+  it("fails closed on unknown app/server and runtime statuses in parseFleetUpdateCheckResult", () => {
+    const parsed = parseFleetUpdateCheckResult({
+      checkedAt: "2026-12-02T12:00:00.000Z",
+      checkingMore: false,
+      appAndServers: [
+        { id: "server:auth", hostId: "cc-01", hostName: "cc-01", status: "auth_failed" },
+        { id: "server:missing", hostId: "cc-02", hostName: "cc-02" },
+        { id: "server:ok", hostId: "cc-03", hostName: "cc-03", status: "update_available" },
+      ],
+      runtimes: [
+        { id: "rt:auth", hostId: "cc-01", hostName: "cc-01", runtime: "codex", status: "auth_failed" },
+        { id: "rt:ok", hostId: "cc-03", hostName: "cc-03", runtime: "claude", status: "up_to_date" },
+      ],
+    });
+
+    expect(parsed).not.toBeNull();
+    expect(parsed?.appAndServers.map((item) => [item.id, item.status])).toEqual([
+      ["server:auth", "error"],
+      ["server:missing", "error"],
+      ["server:ok", "update_available"],
+    ]);
+    expect(parsed?.runtimes.map((item) => [item.id, item.status])).toEqual([
+      ["rt:auth", "error"],
+      ["rt:ok", "up_to_date"],
+    ]);
+    expect(parseFleetUpdateCheckResult({})).toBeNull();
+  });
+
+  it("parses OpenCodexSyncResult with both string and object failedHosts without fabricating error copy", () => {
     expect(
       parseOpenCodexSyncResult({
         openCodexSync: {
@@ -471,7 +584,7 @@ describe("defensive fleet update RPC parsers", () => {
       homeHost: "MacBook Pro",
       syncedHosts: ["cc-04", "studio-mac"],
       failedHosts: [
-        { host: "cc-08", error: "Sync failed" },
+        { host: "cc-08", error: "" },
         { host: "cc-09", error: "SSH handshake timed out" },
         { host: "cc-10", error: "Auth rejected" },
       ],
@@ -481,7 +594,7 @@ describe("defensive fleet update RPC parsers", () => {
     expect(parseOpenCodexSyncResult({})).toBeNull();
   });
 
-  it("parses SshHostPrepareResult with array, number, and boolean providersDiagnosed", () => {
+  it("fails closed on unknown SshHostPrepareResult statuses and only accepts string arrays for providersDiagnosed", () => {
     expect(
       parseSshHostPrepareResult({
         host: "cc-07", status: "ready", stage: "verified", version: "0.25.0",
@@ -498,7 +611,7 @@ describe("defensive fleet update RPC parsers", () => {
       }),
     ).toEqual({
       host: "cc-08", status: "prepared", stage: "prepared", version: null,
-      serverHealthy: true, providersDiagnosed: ["provider-1", "provider-2", "provider-3"], error: null,
+      serverHealthy: true, providersDiagnosed: [], error: null,
     });
 
     expect(
@@ -507,16 +620,25 @@ describe("defensive fleet update RPC parsers", () => {
       }),
     ).toEqual({
       host: "cc-09", status: "ready", stage: "ready", version: null,
-      serverHealthy: true, providersDiagnosed: ["diagnosed"], error: null,
+      serverHealthy: true, providersDiagnosed: [], error: null,
     });
 
     expect(
       parseSshHostPrepareResult({
-        host: "cc-10", status: "failed", providersDiagnosed: false, error: "Permission denied",
+        host: "cc-10", status: "auth_failed", serverHealthy: true, providersDiagnosed: false,
       }),
     ).toEqual({
-      host: "cc-10", status: "failed", stage: "failed", version: null,
-      serverHealthy: false, providersDiagnosed: [], error: "Permission denied",
+      host: "cc-10", status: "failed", stage: "auth_failed", version: null,
+      serverHealthy: false, providersDiagnosed: [], error: "auth_failed",
+    });
+
+    expect(
+      parseSshHostPrepareResult({
+        host: "cc-12", status: "trust_pending",
+      }),
+    ).toEqual({
+      host: "cc-12", status: "failed", stage: "trust_pending", version: null,
+      serverHealthy: false, providersDiagnosed: [], error: "trust_pending",
     });
 
     expect(parseSshHostPrepareResult({ host: "cc-11" })).toBeNull();

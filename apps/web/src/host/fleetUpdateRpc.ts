@@ -2,6 +2,12 @@
 // (`fleet_update_check`, `fleet_update_apply`, `opencodex_sync`, `ssh_host_prepare`).
 import type { CommandError } from "@goat2/contracts-rs";
 
+export type FleetUpdateCommandType =
+  | "fleet_update_check"
+  | "fleet_update_apply"
+  | "opencodex_sync"
+  | "ssh_host_prepare";
+
 export type FleetAppOrServerUpdateStatus =
   | "update_available"
   | "needs_prepare"
@@ -166,16 +172,22 @@ function parseAppOrServerStatus(
   ) {
     return value;
   }
+  if (typeof value === "string" && value.trim().length > 0) return "error";
   if (needsPrepare === true) return "needs_prepare";
   if (typeof error === "string" && error.trim().length > 0) return "error";
-  return "update_available";
+  return "error";
 }
 
-function parseRuntimeStatus(value: unknown): FleetRuntimeUpdateStatus | undefined {
+function parseRuntimeStatus(
+  value: unknown,
+  error: string | null | undefined,
+): FleetRuntimeUpdateStatus {
   if (value === "update_available" || value === "up_to_date" || value === "error") {
     return value;
   }
-  return undefined;
+  if (typeof value === "string" && value.trim().length > 0) return "error";
+  if (typeof error === "string" && error.trim().length > 0) return "error";
+  return "update_available";
 }
 
 function parseTransport(value: unknown): "local" | "ssh" | "pen" | undefined {
@@ -242,8 +254,8 @@ function parseRuntimeItem(value: unknown): FleetRuntimeUpdateItem | null {
   const currentVersion = nullableString(value["currentVersion"]);
   const targetVersion = nullableString(value["targetVersion"]);
   const updateCommand = nullableString(value["updateCommand"]);
-  const status = parseRuntimeStatus(value["status"]);
   const error = nullableString(value["error"]);
+  const status = parseRuntimeStatus(value["status"], error);
 
   return {
     id,
@@ -356,13 +368,12 @@ function parseOpenCodexSyncFailure(value: unknown): OpenCodexSyncFailure | null 
   if (typeof value === "string") {
     const host = value.trim();
     if (host.length === 0) return null;
-    return { host, error: "Sync failed" };
+    return { host, error: "" };
   }
   if (!isRecord(value)) return null;
   const host = nonEmptyString(value["host"]) ?? nonEmptyString(value["hostId"]);
   if (!host) return null;
-  const error =
-    nonEmptyString(value["error"]) ?? nonEmptyString(value["message"]) ?? "Sync failed";
+  const error = nonEmptyString(value["error"]) ?? nonEmptyString(value["message"]) ?? "";
   return { host, error };
 }
 
@@ -420,13 +431,6 @@ function parseProvidersDiagnosed(value: unknown): ReadonlyArray<string> {
       .map(nonEmptyString)
       .filter((provider): provider is string => provider !== undefined);
   }
-  if (typeof value === "number" && Number.isFinite(value)) {
-    const count = Math.min(Math.max(0, Math.floor(value)), 100);
-    return Array.from({ length: count }, (_, idx) => `provider-${idx + 1}`);
-  }
-  if (typeof value === "boolean") {
-    return value ? ["diagnosed"] : [];
-  }
   return [];
 }
 
@@ -455,29 +459,40 @@ export function parseSshHostPrepareResult(value: unknown): SshHostPrepareResult 
   if (!hasStructuredField) return null;
 
   const rawError = container["error"];
-  const error = typeof rawError === "string" && rawError.trim().length > 0 ? rawError : null;
+  const explicitError = typeof rawError === "string" && rawError.trim().length > 0 ? rawError : null;
   const rawHealthy =
     typeof container["serverHealthy"] === "boolean" ? container["serverHealthy"] : undefined;
 
-  const status: "ready" | "prepared" | "installing" | "failed" =
+  const isKnownStatus =
     rawStatus === "ready" ||
     rawStatus === "prepared" ||
     rawStatus === "installing" ||
-    rawStatus === "failed"
-      ? rawStatus
-      : rawHealthy === true
-        ? "ready"
-        : error !== null
-          ? "failed"
-          : "prepared";
+    rawStatus === "failed";
+  const unknownStatusString =
+    !isKnownStatus && typeof rawStatus === "string" && rawStatus.trim().length > 0
+      ? rawStatus.trim()
+      : null;
 
-  const stage = nonEmptyString(container["stage"]) ?? status;
+  const status: "ready" | "prepared" | "installing" | "failed" = isKnownStatus
+    ? rawStatus
+    : unknownStatusString !== null
+      ? "failed"
+      : rawHealthy === true && explicitError === null
+        ? "ready"
+        : "failed";
+
+  const error = explicitError ?? (unknownStatusString !== null ? unknownStatusString : null);
+  const stage = nonEmptyString(container["stage"]) ?? unknownStatusString ?? status;
   const version =
     typeof container["version"] === "string" && container["version"].trim().length > 0
       ? container["version"].trim()
       : null;
   const serverHealthy =
-    rawHealthy !== undefined ? rawHealthy : status === "ready" || status === "prepared";
+    status === "failed" || status === "installing"
+      ? false
+      : rawHealthy !== undefined
+        ? rawHealthy
+        : status === "ready" || status === "prepared";
   const providersDiagnosed = parseProvidersDiagnosed(container["providersDiagnosed"]);
 
   return {

@@ -9,7 +9,13 @@ import type {
 
 export type FleetUpdateTab = "app_and_servers" | "runtimes";
 
-export type RowProgressStatus = "idle" | "updating" | "succeeded" | "failed";
+export type RowProgressStatus =
+  | "idle"
+  | "updating"
+  | "succeeded"
+  | "failed"
+  | "skipped"
+  | "unknown_outcome";
 
 export interface RowProgressState {
   readonly status: RowProgressStatus;
@@ -57,6 +63,14 @@ export function isNeedsPrepareItem(item: FleetAppOrServerUpdateItem): boolean {
   return item.needsPrepare === true || item.status === "needs_prepare";
 }
 
+function isTerminalOrUnknownProgress(progress?: RowProgressState): boolean {
+  return (
+    progress?.status === "succeeded" ||
+    progress?.status === "skipped" ||
+    progress?.status === "unknown_outcome"
+  );
+}
+
 export function isSelectableAppServerItem(
   item: FleetAppOrServerUpdateItem,
   progress?: RowProgressState,
@@ -64,7 +78,7 @@ export function isSelectableAppServerItem(
   return (
     item.status === "update_available" &&
     !isNeedsPrepareItem(item) &&
-    progress?.status !== "succeeded"
+    !isTerminalOrUnknownProgress(progress)
   );
 }
 
@@ -72,7 +86,11 @@ export function isSelectableRuntimeItem(
   item: FleetRuntimeUpdateItem,
   progress?: RowProgressState,
 ): boolean {
-  return item.status !== "up_to_date" && progress?.status !== "succeeded";
+  return (
+    item.status !== "up_to_date" &&
+    item.status !== "error" &&
+    !isTerminalOrUnknownProgress(progress)
+  );
 }
 
 export function isOpenCodexRuntime(item: FleetRuntimeUpdateItem): boolean {
@@ -225,14 +243,25 @@ export function countFleetUpdateTabs(
 
   let appAndServers = 0;
   for (const item of check.appAndServers) {
-    if (item.status !== "up_to_date" && rowProgress[item.id]?.status !== "succeeded") {
+    const progress = rowProgress[item.id];
+    if (
+      (item.status === "update_available" || isNeedsPrepareItem(item)) &&
+      progress?.status !== "succeeded" &&
+      progress?.status !== "skipped"
+    ) {
       appAndServers += 1;
     }
   }
 
   let runtimes = 0;
   for (const item of check.runtimes) {
-    if (isSelectableRuntimeItem(item, rowProgress[item.id])) {
+    const progress = rowProgress[item.id];
+    if (
+      item.status !== "up_to_date" &&
+      item.status !== "error" &&
+      progress?.status !== "succeeded" &&
+      progress?.status !== "skipped"
+    ) {
       runtimes += 1;
     }
   }

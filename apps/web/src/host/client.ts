@@ -40,6 +40,7 @@ import {
   type FleetUpdateCheckAnswer,
   type FleetUpdateCheckInput,
   type FleetUpdateCheckResult,
+  type FleetUpdateCommandType,
   type OpenCodexSyncAnswer,
   type OpenCodexSyncFailure,
   type OpenCodexSyncInput,
@@ -346,8 +347,8 @@ export class HostClient {
   private readonly forwardReadReqIds = new Set<string>();
   /** In-flight appearance read/update reqIds isolated so an unsupported appearance `bad_frame` never fails concurrent skill/app reads. */
   private readonly appearanceReqIds = new Set<string>();
-  /** In-flight fleet update reqIds isolated so an unsupported fleet update `bad_frame` never fails concurrent reads. */
-  private readonly fleetUpdateReqIds = new Set<string>();
+  /** In-flight fleet update reqIds mapped to command name so unscoped `bad_frame` matches accurately. */
+  private readonly fleetUpdateReqIds = new Map<string, FleetUpdateCommandType>();
   private readonly pullRequestWatches = new Set<PullRequestWatch>();
   private readonly pullRequestSubs = new Map<string, PullRequestWatch>();
   /** Paired phones (lane R-E, phones.ts): subscribed only while host_status says the host serves phones. */
@@ -396,7 +397,8 @@ export class HostClient {
   private lastExternalMcpInjectionEnabled = false;
   readonly outbox: Outbox;
   private readonly cache: CacheStorage | null;
-  commandTimeoutMs = 15000;
+  private static readonly DEFAULT_COMMAND_TIMEOUT_MS = 15000;
+  commandTimeoutMs = HostClient.DEFAULT_COMMAND_TIMEOUT_MS;
   vcsTimeoutMs = 30000;
   /** The current subscribe_cards was sent without a cursor (a cold start from the cache): the host answers "from the
    * start" with every current card and no cards_reset. Its cards replace the cached ones whatever their cardSeq (after
@@ -757,25 +759,40 @@ export class HostClient {
       return;
     }
     if (frame.type === "error" && frame.code === "bad_frame" && frame.reqId === undefined && frame.subId === undefined && this.fleetUpdateReqIds.size > 0) {
-      for (const reqId of [...this.fleetUpdateReqIds]) {
-        this.fleetUpdateReqIds.delete(reqId);
-        const resolve = this.pending.get(reqId);
-        if (resolve) {
-          this.pending.delete(reqId);
-          resolve({
-            type: "command_result",
-            reqId,
-            ok: false,
-            error: {
-              code: "unavailable",
-              reason: "unsupported",
-              message: frame.message || "Unsupported command on this host.",
-              retryable: false,
-            },
-          });
+      const lowerMessage = (frame.message ?? "").toLowerCase();
+      const matchedByCommand: string[] = [];
+      for (const [reqId, commandType] of this.fleetUpdateReqIds) {
+        if (lowerMessage.includes(commandType)) {
+          matchedByCommand.push(reqId);
         }
       }
-      return;
+      const targetReqIds =
+        matchedByCommand.length > 0
+          ? matchedByCommand
+          : this.forwardReadReqIds.size === 0
+            ? [...this.fleetUpdateReqIds.keys()]
+            : [];
+      if (targetReqIds.length > 0) {
+        for (const reqId of targetReqIds) {
+          this.fleetUpdateReqIds.delete(reqId);
+          const resolve = this.pending.get(reqId);
+          if (resolve) {
+            this.pending.delete(reqId);
+            resolve({
+              type: "command_result",
+              reqId,
+              ok: false,
+              error: {
+                code: "unavailable",
+                reason: "unsupported",
+                message: frame.message || "Unsupported command on this host.",
+                retryable: false,
+              },
+            });
+          }
+        }
+        return;
+      }
     }
     if (frame.type === "error" && frame.code === "bad_frame" && frame.reqId === undefined && frame.subId === undefined && this.forwardReadReqIds.size > 0) {
       for (const reqId of [...this.forwardReadReqIds]) {
@@ -2286,7 +2303,10 @@ export class HostClient {
         error: { code: "unavailable", reason: "not_connected", message: "Not connected to the host.", retryable: true },
       });
     }
-    const effectiveTimeoutMs = this.commandTimeoutMs === 15000 ? timeoutMs : this.commandTimeoutMs;
+    const effectiveTimeoutMs =
+      this.commandTimeoutMs === HostClient.DEFAULT_COMMAND_TIMEOUT_MS
+        ? timeoutMs
+        : this.commandTimeoutMs;
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
         this.fleetUpdateReqIds.delete(reqId);
@@ -2303,7 +2323,7 @@ export class HostClient {
           },
         });
       }, effectiveTimeoutMs);
-      this.fleetUpdateReqIds.add(reqId);
+      this.fleetUpdateReqIds.set(reqId, body.type);
       this.pending.set(reqId, (r) => {
         clearTimeout(timer);
         this.fleetUpdateReqIds.delete(reqId);
@@ -2336,7 +2356,16 @@ export class HostClient {
     }
     const parsed = parseFleetUpdateCheckResult(result.value);
     if (!parsed) {
-      return { ok: false, unsupported: true };
+      return {
+        ok: false,
+        unsupported: false,
+        error: {
+          code: "internal",
+          reason: "parse_error",
+          message: "Host returned an unexpected fleet_update_check response.",
+          retryable: false,
+        },
+      };
     }
     return { ok: true, value: parsed };
   }
@@ -2364,7 +2393,16 @@ export class HostClient {
     }
     const parsed = parseFleetUpdateApplyResult(result.value);
     if (!parsed) {
-      return { ok: false, unsupported: true };
+      return {
+        ok: false,
+        unsupported: false,
+        error: {
+          code: "internal",
+          reason: "parse_error",
+          message: "Host returned an unexpected fleet_update_apply response.",
+          retryable: false,
+        },
+      };
     }
     return { ok: true, value: parsed };
   }
@@ -2392,7 +2430,16 @@ export class HostClient {
     }
     const parsed = parseOpenCodexSyncResult(result.value);
     if (!parsed) {
-      return { ok: false, unsupported: true };
+      return {
+        ok: false,
+        unsupported: false,
+        error: {
+          code: "internal",
+          reason: "parse_error",
+          message: "Host returned an unexpected opencodex_sync response.",
+          retryable: false,
+        },
+      };
     }
     return { ok: true, value: parsed };
   }
@@ -2420,7 +2467,16 @@ export class HostClient {
     }
     const parsed = parseSshHostPrepareResult(result.value);
     if (!parsed) {
-      return { ok: false, unsupported: true };
+      return {
+        ok: false,
+        unsupported: false,
+        error: {
+          code: "internal",
+          reason: "parse_error",
+          message: "Host returned an unexpected ssh_host_prepare response.",
+          retryable: false,
+        },
+      };
     }
     return { ok: true, value: parsed };
   }

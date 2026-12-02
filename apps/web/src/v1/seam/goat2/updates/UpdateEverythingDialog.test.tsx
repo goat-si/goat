@@ -39,6 +39,11 @@ class ScriptedTransport implements Transport {
   setState(next: ConnectionState) { this.state = next; for (const cb of this.states) cb(next); }
   emit(f: HostFrame) { for (const cb of this.frames) cb(f); }
   framesOf(type: string): RawClientFrame[] { return this.sent.filter((f) => f["type"] === type); }
+  reqIdAt(type: string, index: number): string {
+    const reqId = this.framesOf(type)[index]?.["reqId"];
+    if (typeof reqId !== "string") throw new Error(`Missing "${type}" frame[${index}] reqId`);
+    return reqId;
+  }
   lastReqId(type: string): string {
     const reqId = this.framesOf(type).at(-1)?.["reqId"];
     if (typeof reqId !== "string") throw new Error(`Missing "${type}" frame reqId`);
@@ -86,17 +91,21 @@ function installDomShims(): () => void {
 const cleanups: Array<() => void> = [];
 
 async function flushMicrotasks(): Promise<void> {
-  await act(async () => {
-    await Promise.resolve();
-    await Promise.resolve();
-  });
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
 }
 
-function mountWithHost(element: ReactElement) {
+function resetMountedRoots() {
+  while (cleanups.length > 1) cleanups.pop()?.();
+  document.body.innerHTML = "";
+}
+
+function mountWithHost(element: ReactElement, options: { readonly open?: boolean } = {}) {
   const transport = new ScriptedTransport();
   const client = new HostClient(transport, { outbox: memoryOutbox(), cache: null, demo: null });
   cleanups.push(() => client.close());
-  transport.open();
+  if (options.open !== false) {
+    transport.open();
+  }
 
   const container = document.createElement("div");
   document.body.appendChild(container);
@@ -140,10 +149,12 @@ const makeRuntime = (over: Partial<FleetRuntimeUpdateItem> = {}): FleetRuntimeUp
   status: "update_available", error: null, ...over,
 });
 
+const makeCheck = (over: Partial<FleetUpdateCheckResult> = {}): FleetUpdateCheckResult => ({
+  checkedAt: "2026-12-02T12:00:00.000Z", checkingMore: false, appAndServers: [], runtimes: [], ...over,
+});
+
 function makeFullSnapshot(over: Partial<FleetUpdateCheckResult> = {}): FleetUpdateCheckResult {
-  return {
-    checkedAt: "2026-12-02T12:00:00.000Z",
-    checkingMore: false,
+  return makeCheck({
     appAndServers: [makeApp(), makeServer(), makePrepare()],
     runtimes: [
       // Intentionally place Child before Home to verify display + apply sorting
@@ -160,7 +171,7 @@ function makeFullSnapshot(over: Partial<FleetUpdateCheckResult> = {}): FleetUpda
       makeRuntime(),
     ],
     ...over,
-  };
+  });
 }
 
 function getDialog(): HTMLElement {
@@ -258,12 +269,7 @@ describe("UpdateEverythingDialog", () => {
   it("streams Checking for more..., polls and merges new items while preserving user deselections, then hides indicator", async () => {
     vi.useFakeTimers();
     const { transport } = await mountOpenDialog(
-      {
-        checkedAt: "2026-12-02T12:00:00.000Z",
-        checkingMore: true,
-        appAndServers: [makeApp(), makeServer()],
-        runtimes: [makeRuntime()],
-      },
+      makeCheck({ checkingMore: true, appAndServers: [makeApp(), makeServer()], runtimes: [makeRuntime()] }),
       { checkingMorePollMs: 50 },
     );
     const dialog = getDialog();
@@ -279,14 +285,9 @@ describe("UpdateEverythingDialog", () => {
     expect(transport.framesOf("fleet_update_check")).toHaveLength(2);
 
     act(() => {
-      transport.replyOk(transport.lastReqId("fleet_update_check"), {
+      transport.replyOk(transport.lastReqId("fleet_update_check"), makeCheck({
         checkedAt: "2026-12-02T12:00:02.000Z",
-        checkingMore: false,
-        appAndServers: [
-          makeApp(),
-          makeServer(),
-          makeServer({ id: "server:mini-2", hostId: "mini-2", hostName: "mini-2" }),
-        ],
+        appAndServers: [makeApp(), makeServer(), makeServer({ id: "server:mini-2", hostId: "mini-2", hostName: "mini-2" })],
         runtimes: [
           makeRuntime(),
           makeRuntime({
@@ -295,7 +296,7 @@ describe("UpdateEverythingDialog", () => {
             currentVersion: "2.1.0", targetVersion: "2.2.0",
           }),
         ],
-      } satisfies FleetUpdateCheckResult);
+      }));
     });
     await flushMicrotasks();
 
@@ -308,12 +309,7 @@ describe("UpdateEverythingDialog", () => {
   });
 
   it("checks actionable rows by default across both tabs, decrements Update N, and disables Update 0", async () => {
-    await mountOpenDialog({
-      checkedAt: "2026-12-02T12:00:00.000Z",
-      checkingMore: false,
-      appAndServers: [makeApp(), makePrepare()],
-      runtimes: [makeRuntime()],
-    });
+    await mountOpenDialog(makeCheck({ appAndServers: [makeApp(), makePrepare()], runtimes: [makeRuntime()] }));
     const dialog = getDialog();
     const applyBtn = dialog.querySelector<HTMLButtonElement>("[data-fleet-update-apply]");
 
@@ -385,7 +381,7 @@ describe("UpdateEverythingDialog", () => {
     expect(onOpenChange).not.toHaveBeenCalledWith(false);
     expect(document.querySelector("[data-fleet-update-dialog]")).not.toBeNull();
 
-    // 2. Partial failure
+    // 2. Partial failure (singular & plural)
     act(() => { syncBtn?.click(); });
     act(() => {
       transport.replyOk(transport.lastReqId("opencodex_sync"), {
@@ -395,7 +391,23 @@ describe("UpdateEverythingDialog", () => {
     });
     await flushMicrotasks();
     expect(dialog.querySelector('[data-opencodex-sync-status="partial"]')?.textContent).toBe(
-      "Loaded 14 models, but 1 host(s) failed to sync.",
+      "Loaded 14 models, but 1 host failed to sync.",
+    );
+
+    act(() => { syncBtn?.click(); });
+    act(() => {
+      transport.replyOk(transport.lastReqId("opencodex_sync"), {
+        homeHost: "local", syncedHosts: ["local"],
+        failedHosts: [
+          { host: "cc-04", error: "SSH unreachable" },
+          { host: "cc-05", error: "Timed out" },
+        ],
+        modelsLoaded: 14,
+      } satisfies OpenCodexSyncResult);
+    });
+    await flushMicrotasks();
+    expect(dialog.querySelector('[data-opencodex-sync-status="partial"]')?.textContent).toBe(
+      "Loaded 14 models, but 2 hosts failed to sync.",
     );
 
     // 3. RPC error
@@ -484,12 +496,7 @@ describe("UpdateEverythingDialog", () => {
   });
 
   it("handles ssh_host_prepare failure, retry, preparing state, Ready (<version>) transition, and decrements tab count", async () => {
-    const { transport } = await mountOpenDialog({
-      checkedAt: "2026-12-02T12:00:00.000Z",
-      checkingMore: false,
-      appAndServers: [makeApp(), makePrepare()],
-      runtimes: [],
-    });
+    const { transport } = await mountOpenDialog(makeCheck({ appAndServers: [makeApp(), makePrepare()] }));
     const dialog = getDialog();
     expect(getTab("app_and_servers").querySelector("[data-fleet-tab-count]")?.textContent).toBe("2");
 
@@ -530,6 +537,177 @@ describe("UpdateEverythingDialog", () => {
     await flushMicrotasks();
 
     expect(row?.querySelector('[data-row-status="succeeded"]')?.textContent).toContain("Ready (0.25.0)");
+    expect(getTab("app_and_servers").querySelector("[data-fleet-tab-count]")?.textContent).toBe("1");
+  });
+
+  it("keeps ssh_host_prepare row in updating state with live stage when host returns status installing", async () => {
+    const { transport } = await mountOpenDialog(makeCheck({ appAndServers: [makeApp(), makePrepare()] }));
+    const dialog = getDialog();
+    act(() => { dialog.querySelector<HTMLButtonElement>('[data-ssh-prepare="cc-07"]')?.click(); });
+    act(() => {
+      transport.replyOk(transport.lastReqId("ssh_host_prepare"), {
+        host: "cc-07", status: "installing", stage: "Downloading goat-server 0.25.0...",
+        version: null, serverHealthy: false, providersDiagnosed: [], error: null,
+      } satisfies SshHostPrepareResult);
+    });
+    await flushMicrotasks();
+
+    const row = dialog.querySelector('[data-fleet-row="server:cc-07"]');
+    expect(row?.textContent).toContain("Downloading goat-server 0.25.0...");
+    expect(row?.textContent).not.toContain("Failed");
+    expect(row?.textContent).not.toContain("Retry");
+    expect(row?.querySelector('[role="alert"]')).toBeNull();
+    const btn = row?.querySelector<HTMLButtonElement>('[data-ssh-prepare="cc-07"]');
+    expect(btn?.disabled).toBe(true);
+    expect(btn?.textContent).toContain("Preparing...");
+    expect(getTab("app_and_servers").querySelector("[data-fleet-tab-count]")?.textContent).toBe("2");
+  });
+
+  it("stops checkingMore spinner with inline warning on poll failure without clearing existing items", async () => {
+    vi.useFakeTimers();
+    const { transport } = await mountOpenDialog(
+      makeCheck({ checkingMore: true, appAndServers: [makeApp()], runtimes: [makeRuntime()] }),
+      { checkingMorePollMs: 50 },
+    );
+    const dialog = getDialog();
+    expect(dialog.querySelector("[data-fleet-checking-more]")).not.toBeNull();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(60); });
+    expect(transport.framesOf("fleet_update_check")).toHaveLength(2);
+    act(() => {
+      transport.replyError(transport.lastReqId("fleet_update_check"), {
+        code: "internal", reason: "poll_failed", message: "Remote host unreachable", retryable: true,
+      });
+    });
+    await flushMicrotasks();
+
+    expect(dialog.querySelector("[data-fleet-checking-more]")).toBeNull();
+    expect(dialog.querySelector('[data-fleet-row="app:local"]')).not.toBeNull();
+    const warning = dialog.querySelector("[data-fleet-check-warning]");
+    expect(warning?.textContent).toContain("Remote host unreachable");
+    const checkAgainBtn = warning?.querySelector<HTMLButtonElement>("button");
+    expect(checkAgainBtn?.textContent).toContain("Check again");
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(150); });
+    expect(transport.framesOf("fleet_update_check")).toHaveLength(2);
+
+    act(() => { checkAgainBtn?.click(); });
+    expect(transport.framesOf("fleet_update_check")).toHaveLength(3);
+    expect(transport.framesOf("fleet_update_check").at(-1)?.["force"]).toBe(true);
+  });
+
+  it("polls past repeated identical checkedAt and stops cleanly at maxCheckingMorePolls cap", async () => {
+    vi.useFakeTimers();
+    const sameSnapshot = makeCheck({ checkingMore: true, appAndServers: [makeApp()] });
+    const { transport } = await mountOpenDialog(sameSnapshot, {
+      checkingMorePollMs: 50,
+      maxCheckingMorePolls: 2,
+    });
+    const dialog = getDialog();
+    expect(dialog.querySelector("[data-fleet-checking-more]")).not.toBeNull();
+
+    // Poll 1 returns identical checkedAt -> polling continues
+    await act(async () => { await vi.advanceTimersByTimeAsync(60); });
+    expect(transport.framesOf("fleet_update_check")).toHaveLength(2);
+    act(() => { transport.replyOk(transport.lastReqId("fleet_update_check"), sameSnapshot); });
+    await flushMicrotasks();
+    expect(dialog.querySelector("[data-fleet-checking-more]")).not.toBeNull();
+
+    // Poll 2 hits maxCheckingMorePolls cap (2) -> stops cleanly
+    await act(async () => { await vi.advanceTimersByTimeAsync(60); });
+    expect(transport.framesOf("fleet_update_check")).toHaveLength(3);
+    act(() => { transport.replyOk(transport.lastReqId("fleet_update_check"), sameSnapshot); });
+    await flushMicrotasks();
+    expect(dialog.querySelector("[data-fleet-checking-more]")).toBeNull();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    expect(transport.framesOf("fleet_update_check")).toHaveLength(3);
+  });
+
+  it("shows Still running + Check status without Retry on unknown_outcome and renders Skipped for ok skipped items", async () => {
+    const { transport } = await mountOpenDialog(makeCheck({ appAndServers: [makeApp(), makeServer()] }));
+    const dialog = getDialog();
+    const applyBtn = dialog.querySelector<HTMLButtonElement>("[data-fleet-update-apply]");
+
+    // 1. Apply times out with unknown_outcome
+    act(() => { applyBtn?.click(); });
+    act(() => {
+      transport.replyError(transport.lastReqId("fleet_update_apply"), {
+        code: "unknown_outcome", reason: "no_answer", message: "No answer from the host yet.", retryable: false,
+      });
+    });
+    await flushMicrotasks();
+
+    expect(dialog.querySelector("[data-fleet-apply-unknown]")).not.toBeNull();
+    expect(dialog.querySelector("[data-row-retry]")).toBeNull();
+    const appRow = dialog.querySelector('[data-fleet-row="app:local"]');
+    expect(appRow?.querySelector('[data-row-status="unknown_outcome"]')?.textContent).toContain("Still running");
+    const checkStatusBtn = appRow?.querySelector<HTMLButtonElement>("[data-row-check-status]");
+    expect(checkStatusBtn?.textContent).toBe("Check status");
+
+    // Clicking Check status sends a fresh force: true fleet_update_check
+    act(() => { checkStatusBtn?.click(); });
+    expect(transport.framesOf("fleet_update_check")).toHaveLength(2);
+    expect(transport.framesOf("fleet_update_check").at(-1)?.["force"]).toBe(true);
+    act(() => {
+      transport.replyOk(
+        transport.lastReqId("fleet_update_check"),
+        makeCheck({ checkedAt: "2026-12-02T12:01:00.000Z", appAndServers: [makeApp(), makeServer()] }),
+      );
+    });
+    await flushMicrotasks();
+    expect(dialog.querySelector("[data-fleet-apply-unknown]")).toBeNull();
+
+    // 2. Apply returns ok: true + status: "skipped" for one item
+    act(() => { applyBtn?.click(); });
+    act(() => {
+      transport.replyOk(transport.lastReqId("fleet_update_apply"), {
+        openCodexOrderEnforced: false,
+        results: [
+          { id: "app:local", ok: true, status: "skipped", previousVersion: "0.25.0", updatedVersion: "0.25.0", error: null },
+          { id: "server:studio-mac", ok: true, status: "succeeded", updatedVersion: "0.25.0" },
+        ],
+      } satisfies FleetUpdateApplyResult);
+    });
+    await flushMicrotasks();
+
+    expect(appRow?.querySelector('[data-row-status="skipped"]')?.textContent).toBe("Skipped");
+    expect(appRow?.querySelector('[data-row-status="failed"]')).toBeNull();
+    expect(appRow?.querySelector("[data-row-retry]")).toBeNull();
+    expect(dialog.querySelector('[data-fleet-row="server:studio-mac"] [data-row-status="succeeded"]')?.textContent).toContain("Updated");
+  });
+
+  it("ignores a stale fleet_update_check response resolving after a newer force check", async () => {
+    const { transport } = mountWithHost(
+      <UpdateEverythingDialog open={true} onOpenChange={vi.fn()} initialCheck={makeCheck({ checkedAt: "2026-12-02T11:00:00.000Z" })} />,
+    );
+    const dialog = getDialog();
+    const staleReqId = transport.reqIdAt("fleet_update_check", 0);
+
+    // Trigger a newer force: true check while the first silent check is still in flight
+    act(() => { dialog.querySelector<HTMLButtonElement>('[data-fleet-empty="app_and_servers"] button')?.click(); });
+    expect(transport.framesOf("fleet_update_check")).toHaveLength(2);
+    expect(transport.framesOf("fleet_update_check")[1]?.["force"]).toBe(true);
+    const freshReqId = transport.reqIdAt("fleet_update_check", 1);
+
+    // Newer check resolves first
+    act(() => {
+      transport.replyOk(freshReqId, makeCheck({
+        checkedAt: "2026-12-02T12:05:00.000Z",
+        appAndServers: [makeServer({ id: "server:fresh", hostId: "fresh", hostName: "fresh-host" })],
+      }));
+    });
+    await flushMicrotasks();
+    expect(dialog.querySelector('[data-fleet-row="server:fresh"]')?.textContent).toContain("fresh-host");
+    expect(getTab("app_and_servers").querySelector("[data-fleet-tab-count]")?.textContent).toBe("1");
+
+    // Earlier stale check resolves afterwards and must be ignored
+    act(() => {
+      transport.replyOk(staleReqId, makeCheck({ appAndServers: [makeApp({ id: "app:stale", hostName: "Stale Mac" })] }));
+    });
+    await flushMicrotasks();
+    expect(dialog.querySelector('[data-fleet-row="server:fresh"]')?.textContent).toContain("fresh-host");
+    expect(dialog.querySelector('[data-fleet-row="app:stale"]')).toBeNull();
     expect(getTab("app_and_servers").querySelector("[data-fleet-tab-count]")?.textContent).toBe("1");
   });
 
@@ -576,71 +754,67 @@ describe("UpdateEverythingDialog", () => {
 });
 
 describe("ProviderUpdatesAction trigger variants", () => {
-  it("hides sidebar trigger when autoCheck returns 0 updates or unsupported", async () => {
-    const emptyMount = mountWithHost(<ProviderUpdatesAction variant="sidebar" autoCheck />);
-    act(() => {
-      emptyMount.transport.replyOk(emptyMount.transport.lastReqId("fleet_update_check"), {
-        checkedAt: "2026-12-02T12:00:00.000Z", checkingMore: false, appAndServers: [], runtimes: [],
-      } satisfies FleetUpdateCheckResult);
-    });
-    await flushMicrotasks();
-    expect(emptyMount.container.querySelector('[data-fleet-update-trigger="sidebar"]')).toBeNull();
+  it("fails closed across all entry points before confirmation and when unsupported, then renders on ok check", async () => {
+    for (const variant of ["button", "machines", "settingsRow", "sidebar"] as const) {
+      const gated = mountWithHost(<ProviderUpdatesAction variant={variant} />);
+      expect(gated.container.querySelector(`[data-fleet-update-trigger="${variant}"]`)).toBeNull();
+      act(() => {
+        gated.transport.replyError(gated.transport.lastReqId("fleet_update_check"), {
+          code: "not_available", reason: "unsupported", message: "Not supported.", retryable: false,
+        });
+      });
+      await flushMicrotasks();
+      expect(gated.container.querySelector(`[data-fleet-update-trigger="${variant}"]`)).toBeNull();
+      resetMountedRoots();
+    }
 
-    const unsupportedMount = mountWithHost(<ProviderUpdatesAction variant="sidebar" autoCheck />);
-    act(() => {
-      unsupportedMount.transport.replyError(
-        unsupportedMount.transport.lastReqId("fleet_update_check"),
-        { code: "not_available", reason: "unsupported", message: "Not supported.", retryable: false },
-      );
-    });
+    // Sidebar stays hidden when supported check returns 0 updates
+    const emptySidebar = mountWithHost(<ProviderUpdatesAction variant="sidebar" />);
+    act(() => { emptySidebar.transport.replyOk(emptySidebar.transport.lastReqId("fleet_update_check"), makeCheck()); });
     await flushMicrotasks();
-    expect(unsupportedMount.container.querySelector('[data-fleet-update-trigger="sidebar"]')).toBeNull();
+    expect(emptySidebar.container.querySelector('[data-fleet-update-trigger="sidebar"]')).toBeNull();
+    resetMountedRoots();
+
+    // Supported check renders every variant cleanly and opens the modal on click
+    const cases = [
+      { variant: "button" as const, snapshot: makeCheck(), text: "Check updates" },
+      { variant: "machines" as const, snapshot: makeCheck(), text: "Updates" },
+      { variant: "settingsRow" as const, snapshot: makeCheck(), text: "Check updates" },
+      { variant: "sidebar" as const, snapshot: makeFullSnapshot(), text: "Update 6" },
+    ];
+    for (const entry of cases) {
+      const mounted = mountWithHost(<ProviderUpdatesAction variant={entry.variant} />);
+      act(() => { mounted.transport.replyOk(mounted.transport.lastReqId("fleet_update_check"), entry.snapshot); });
+      await flushMicrotasks();
+      const trigger = mounted.container.querySelector<HTMLButtonElement>(`[data-fleet-update-trigger="${entry.variant}"]`);
+      expect(trigger).not.toBeNull();
+      expect(trigger?.textContent).toContain(entry.text);
+      if (entry.variant === "settingsRow") expect(mounted.container.textContent).toContain("Fleet & runtime updates");
+      await act(async () => { trigger?.click(); await Promise.resolve(); });
+      expect(document.querySelector("[data-fleet-update-dialog]")).not.toBeNull();
+      resetMountedRoots();
+    }
   });
 
-  it("renders sidebar Update N pill when updates exist and opens modal on click", async () => {
-    const { transport, container } = mountWithHost(
-      <ProviderUpdatesAction variant="sidebar" autoCheck />,
-    );
-    act(() => {
-      transport.replyOk(transport.lastReqId("fleet_update_check"), makeFullSnapshot());
-    });
+  it("waits for transport.open() on cold start before probing fleet_update_check and rendering sidebar Update N pill", async () => {
+    vi.useFakeTimers();
+    const { transport, container } = mountWithHost(<ProviderUpdatesAction variant="sidebar" />, { open: false });
+    expect(transport.state).toBe("connecting");
+    expect(transport.framesOf("fleet_update_check")).toHaveLength(0);
+    expect(container.querySelector('[data-fleet-update-trigger="sidebar"]')).toBeNull();
+
+    act(() => { transport.open(); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(20); });
+    expect(transport.framesOf("fleet_update_check")).toHaveLength(1);
+
+    act(() => { transport.replyOk(transport.lastReqId("fleet_update_check"), makeFullSnapshot()); });
     await flushMicrotasks();
 
     const pill = container.querySelector<HTMLButtonElement>('[data-fleet-update-trigger="sidebar"]');
     expect(pill).not.toBeNull();
     expect(pill?.textContent).toContain("Update 6");
 
-    await act(async () => {
-      pill?.click();
-      await Promise.resolve();
-    });
-    expect(document.querySelector("[data-fleet-update-dialog]")).not.toBeNull();
-  });
-
-  it("renders button and machines trigger variants and opens modal on click", async () => {
-    const buttonMount = mountWithHost(<ProviderUpdatesAction variant="button" />);
-    const buttonTrigger = buttonMount.container.querySelector<HTMLButtonElement>(
-      '[data-fleet-update-trigger="button"]',
-    );
-    expect(buttonTrigger?.textContent).toContain("Check updates");
-    await act(async () => {
-      buttonTrigger?.click();
-      await Promise.resolve();
-    });
-    expect(document.querySelector("[data-fleet-update-dialog]")).not.toBeNull();
-
-    while (cleanups.length > 1) cleanups.pop()?.();
-    document.body.innerHTML = "";
-
-    const machinesMount = mountWithHost(<ProviderUpdatesAction variant="machines" />);
-    const machinesTrigger = machinesMount.container.querySelector<HTMLButtonElement>(
-      '[data-fleet-update-trigger="machines"]',
-    );
-    expect(machinesTrigger?.textContent).toContain("Updates");
-    await act(async () => {
-      machinesTrigger?.click();
-      await Promise.resolve();
-    });
+    await act(async () => { pill?.click(); await Promise.resolve(); });
     expect(document.querySelector("[data-fleet-update-dialog]")).not.toBeNull();
   });
 });

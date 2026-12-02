@@ -2,21 +2,13 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import type {
   FleetAppOrServerUpdateItem,
-  FleetRuntimeUpdateItem,
   FleetUpdateCheckResult,
   OpenCodexSyncResult,
 } from "../../../../host/fleetUpdateRpc.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { useWebT } from "../../../../i18n/index.ts";
-import {
-  CircleAlertIcon,
-  CircleCheckIcon,
-  RefreshCwIcon,
-  ServerIcon,
-  XIcon,
-} from "../../../components/solar";
+import { RefreshCwIcon, XIcon } from "../../../components/solar";
 import { Button } from "../../../components/ui/button";
-import { Checkbox } from "../../../components/ui/checkbox";
 import {
   Dialog,
   DialogFooter,
@@ -27,15 +19,10 @@ import {
 } from "../../../components/ui/dialog";
 import { Spinner } from "../../../components/ui/spinner";
 import { cn } from "../../../lib/utils";
+import { AppServerRow, RuntimeRow } from "./UpdateEverythingRows.tsx";
 import {
   countFleetUpdateTabs,
   countSelectedActionable,
-  formatMachineDisplayName,
-  formatVersionDelta,
-  isNeedsPrepareItem,
-  isOpenCodexRuntime,
-  isSelectableAppServerItem,
-  isSelectableRuntimeItem,
   mergeFleetUpdateCheckSelection,
   orderSelectedTargetsForApply,
   resolveDefaultActiveTab,
@@ -57,6 +44,8 @@ export interface UpdateEverythingDialogProps {
   ) => void;
   /** Interval in ms for background polling while `checkingMore` is true (default 2500ms). */
   readonly checkingMorePollMs?: number;
+  /** Maximum consecutive silent polls with `checkingMore: true` before stopping (default 20). */
+  readonly maxCheckingMorePolls?: number;
 }
 
 type OpenCodexSyncState =
@@ -67,306 +56,7 @@ type OpenCodexSyncState =
 
 const TAB_ORDER: ReadonlyArray<FleetUpdateTab> = ["app_and_servers", "runtimes"];
 const DEFAULT_CHECKING_MORE_POLL_MS = 2_500;
-
-function RowStatusIndicator({
-  progress,
-  onRetry,
-  disabled,
-}: {
-  readonly progress: RowProgressState | undefined;
-  readonly onRetry: () => void;
-  readonly disabled: boolean;
-}) {
-  const t = useWebT();
-  if (!progress || progress.status === "idle") return null;
-
-  if (progress.status === "updating") {
-    return (
-      <span
-        data-row-status="updating"
-        className="inline-flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground"
-      >
-        <Spinner size="xs" tone="muted" />
-        <span>{t("fleetUpdates.dialog.statusUpdating")}</span>
-      </span>
-    );
-  }
-
-  if (progress.status === "succeeded") {
-    return (
-      <span
-        data-row-status="succeeded"
-        className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-success-foreground"
-      >
-        <CircleCheckIcon className="size-3.5" aria-hidden />
-        <span>{t("fleetUpdates.dialog.statusUpdated")}</span>
-      </span>
-    );
-  }
-
-  return (
-    <div data-row-status="failed" className="flex shrink-0 items-center gap-2">
-      <span className="inline-flex items-center gap-1 text-xs font-medium text-error-foreground">
-        <CircleAlertIcon className="size-3.5" aria-hidden />
-        <span>{t("fleetUpdates.dialog.statusFailed")}</span>
-      </span>
-      <Button
-        type="button"
-        size="xs"
-        variant="outline"
-        disabled={disabled}
-        onClick={onRetry}
-        data-row-retry=""
-      >
-        {t("fleetUpdates.dialog.retry")}
-      </Button>
-    </div>
-  );
-}
-
-function AppServerRow({
-  item,
-  checked,
-  progress,
-  busyApplying,
-  onToggle,
-  onPrepare,
-  onRetryApply,
-}: {
-  readonly item: FleetAppOrServerUpdateItem;
-  readonly checked: boolean;
-  readonly progress: RowProgressState | undefined;
-  readonly busyApplying: boolean;
-  readonly onToggle: (id: string, nextChecked: boolean) => void;
-  readonly onPrepare: (item: FleetAppOrServerUpdateItem) => void;
-  readonly onRetryApply: (id: string) => void;
-}) {
-  const t = useWebT();
-  const machineName = formatMachineDisplayName(item.hostName, item.hostSubtitle);
-  const versionDelta = formatVersionDelta(item.currentVersion, item.targetVersion);
-  const needsPrepare = isNeedsPrepareItem(item);
-  const selectable = isSelectableAppServerItem(item, progress);
-
-  if (needsPrepare) {
-    const isPreparing = progress?.status === "updating";
-    const isPrepared = progress?.status === "succeeded";
-    const isPrepareFailed = progress?.status === "failed";
-    const secondaryLine = isPrepared
-      ? progress.version
-        ? t("fleetUpdates.dialog.preparedReadyVersion", { version: progress.version })
-        : t("fleetUpdates.dialog.preparedReady")
-      : isPreparing && progress?.stage
-        ? progress.stage
-        : t("fleetUpdates.dialog.serverNeedsPrepare");
-
-    return (
-      <div
-        data-fleet-row={item.id}
-        data-fleet-row-kind="prepare"
-        className="flex items-start justify-between gap-3 px-3 py-2.5 transition-colors hover:bg-muted/25"
-      >
-        <div className="flex min-w-0 items-start gap-2.5">
-          <span
-            aria-hidden
-            className="mt-0.5 inline-flex size-4.5 shrink-0 items-center justify-center rounded border border-border/80 bg-muted/40 text-muted-foreground sm:size-4"
-          >
-            <ServerIcon className="size-3" />
-          </span>
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="truncate text-sm font-medium text-foreground">{machineName}</span>
-              {item.isHome ? (
-                <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
-                  {t("fleetUpdates.dialog.badgeHome")}
-                </span>
-              ) : null}
-            </div>
-            <p className="mt-0.5 text-xs text-muted-foreground">{secondaryLine}</p>
-            {isPrepareFailed && progress?.error ? (
-              <p className="mt-1 text-xs text-error-foreground" role="alert">
-                {progress.error}
-              </p>
-            ) : null}
-          </div>
-        </div>
-
-        <div className="flex shrink-0 items-center gap-2 self-center">
-          {isPrepared ? (
-            <span
-              data-row-status="succeeded"
-              className="inline-flex items-center gap-1 text-xs font-medium text-success-foreground"
-            >
-              <CircleCheckIcon className="size-3.5" aria-hidden />
-              <span>
-                {progress.version
-                  ? t("fleetUpdates.dialog.preparedReadyVersion", { version: progress.version })
-                  : t("fleetUpdates.dialog.preparedReady")}
-              </span>
-            </span>
-          ) : (
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              disabled={isPreparing}
-              onClick={() => onPrepare(item)}
-              data-ssh-prepare={item.hostId}
-            >
-              {isPreparing ? (
-                <>
-                  <Spinner size="xs" tone="current" />
-                  <span>{t("fleetUpdates.dialog.preparingServer")}</span>
-                </>
-              ) : isPrepareFailed ? (
-                t("fleetUpdates.dialog.retry")
-              ) : (
-                t("fleetUpdates.dialog.prepareServer")
-              )}
-            </Button>
-          )}
-        </div>
-      </div>
-    );
-  }
-
-  const kindLabel =
-    item.kind === "app"
-      ? t("fleetUpdates.dialog.appSubtitle")
-      : t("fleetUpdates.dialog.serverSubtitle");
-  const secondaryText = versionDelta ? `${kindLabel} · ${versionDelta}` : kindLabel;
-  const rowError = progress?.status === "failed" ? progress.error : item.error;
-
-  return (
-    <div
-      data-fleet-row={item.id}
-      data-fleet-row-kind={item.kind}
-      className="flex items-start justify-between gap-3 px-3 py-2.5 transition-colors hover:bg-muted/25"
-    >
-      <div className="flex min-w-0 flex-1 items-start gap-2.5">
-        <Checkbox
-          className="mt-0.5"
-          checked={checked && selectable}
-          disabled={!selectable || busyApplying}
-          aria-label={t("fleetUpdates.dialog.selectItemAria", { name: machineName })}
-          onCheckedChange={(next) => onToggle(item.id, Boolean(next))}
-        />
-        <div
-          className={cn("min-w-0 flex-1", selectable && !busyApplying ? "cursor-pointer" : "")}
-          onClick={() => {
-            if (selectable && !busyApplying) {
-              onToggle(item.id, !checked);
-            }
-          }}
-        >
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="truncate text-sm font-medium text-foreground">{machineName}</span>
-            {item.kind === "app" ? (
-              <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
-                {t("fleetUpdates.dialog.badgeApp")}
-              </span>
-            ) : item.isHome ? (
-              <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
-                {t("fleetUpdates.dialog.badgeHome")}
-              </span>
-            ) : null}
-          </div>
-          <p className="mt-0.5 text-xs tabular-nums text-muted-foreground">{secondaryText}</p>
-          {rowError ? (
-            <p className="mt-1 text-xs text-error-foreground" role="alert">
-              {rowError}
-            </p>
-          ) : null}
-        </div>
-      </div>
-
-      <div className="self-center">
-        <RowStatusIndicator
-          progress={progress}
-          disabled={busyApplying}
-          onRetry={() => onRetryApply(item.id)}
-        />
-      </div>
-    </div>
-  );
-}
-
-function RuntimeRow({
-  item,
-  checked,
-  progress,
-  busyApplying,
-  onToggle,
-  onRetryApply,
-}: {
-  readonly item: FleetRuntimeUpdateItem;
-  readonly checked: boolean;
-  readonly progress: RowProgressState | undefined;
-  readonly busyApplying: boolean;
-  readonly onToggle: (id: string, nextChecked: boolean) => void;
-  readonly onRetryApply: (id: string) => void;
-}) {
-  const t = useWebT();
-  const machineName = formatMachineDisplayName(item.hostName, item.hostSubtitle);
-  const versionDelta = formatVersionDelta(item.currentVersion, item.targetVersion);
-  const selectable = isSelectableRuntimeItem(item, progress);
-  const isOpenCodex = isOpenCodexRuntime(item);
-  const secondaryText = versionDelta ? `${item.runtimeLabel} · ${versionDelta}` : item.runtimeLabel;
-  const rowError = progress?.status === "failed" ? progress.error : item.error;
-
-  return (
-    <div
-      data-fleet-row={item.id}
-      data-fleet-runtime={item.runtime}
-      data-fleet-home={item.isHome ? "true" : "false"}
-      className="flex items-start justify-between gap-3 px-3 py-2.5 transition-colors hover:bg-muted/25"
-    >
-      <div className="flex min-w-0 flex-1 items-start gap-2.5">
-        <Checkbox
-          className="mt-0.5"
-          checked={checked && selectable}
-          disabled={!selectable || busyApplying}
-          aria-label={t("fleetUpdates.dialog.selectItemAria", {
-            name: `${machineName} ${item.runtimeLabel}`,
-          })}
-          onCheckedChange={(next) => onToggle(item.id, Boolean(next))}
-        />
-        <div
-          className={cn("min-w-0 flex-1", selectable && !busyApplying ? "cursor-pointer" : "")}
-          onClick={() => {
-            if (selectable && !busyApplying) {
-              onToggle(item.id, !checked);
-            }
-          }}
-        >
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="truncate text-sm font-medium text-foreground">{machineName}</span>
-            {isOpenCodex ? (
-              <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
-                {item.isHome
-                  ? t("fleetUpdates.dialog.badgeHome")
-                  : t("fleetUpdates.dialog.badgeChild")}
-              </span>
-            ) : null}
-          </div>
-          <p className="mt-0.5 text-xs tabular-nums text-muted-foreground">{secondaryText}</p>
-          {rowError ? (
-            <p className="mt-1 text-xs text-error-foreground" role="alert">
-              {rowError}
-            </p>
-          ) : null}
-        </div>
-      </div>
-
-      <div className="self-center">
-        <RowStatusIndicator
-          progress={progress}
-          disabled={busyApplying}
-          onRetry={() => onRetryApply(item.id)}
-        />
-      </div>
-    </div>
-  );
-}
+const DEFAULT_MAX_CHECKING_MORE_POLLS = 20;
 
 export function UpdateEverythingDialog({
   open,
@@ -375,6 +65,7 @@ export function UpdateEverythingDialog({
   initialCheck = null,
   onSnapshotChange,
   checkingMorePollMs = DEFAULT_CHECKING_MORE_POLL_MS,
+  maxCheckingMorePolls = DEFAULT_MAX_CHECKING_MORE_POLLS,
 }: UpdateEverythingDialogProps) {
   const client = useOptionalHostClient();
   const t = useWebT();
@@ -390,14 +81,19 @@ export function UpdateEverythingDialog({
   const [userPickedTab, setUserPickedTab] = useState<boolean>(initialTab !== undefined);
   const [loadingCheck, setLoadingCheck] = useState<boolean>(false);
   const [checkError, setCheckError] = useState<string | null>(null);
+  const [pollStopped, setPollStopped] = useState<boolean>(false);
+  const [pollTick, setPollTick] = useState<number>(0);
   const [unsupported, setUnsupported] = useState<boolean>(false);
   const [isApplying, setIsApplying] = useState<boolean>(false);
   const [applyError, setApplyError] = useState<string | null>(null);
+  const [applyUnknownOutcome, setApplyUnknownOutcome] = useState<boolean>(false);
   const [orderEnforced, setOrderEnforced] = useState<boolean>(false);
   const [syncState, setSyncState] = useState<OpenCodexSyncState>({ status: "idle" });
 
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const checkSeqRef = useRef<number>(0);
+  const applyingRef = useRef<boolean>(false);
+  const consecutivePollsRef = useRef<number>(0);
   const checkRef = useRef<FleetUpdateCheckResult | null>(check);
   const rowProgressRef = useRef<RowProgressMap>(rowProgress);
   const userPickedTabRef = useRef<boolean>(userPickedTab);
@@ -416,8 +112,23 @@ export function UpdateEverythingDialog({
     if (!client) return;
     const seq = ++checkSeqRef.current;
     if (!opts?.silent) {
+      consecutivePollsRef.current = 0;
+      setPollStopped(false);
       setLoadingCheck(true);
       setCheckError(null);
+      if (opts?.force) {
+        setApplyUnknownOutcome(false);
+        setApplyError(null);
+        // Clear unknown_outcome rows so fresh status from host replaces them cleanly.
+        const cleaned: Record<string, RowProgressState> = {};
+        for (const [id, entry] of Object.entries(rowProgressRef.current)) {
+          if (entry.status !== "unknown_outcome") {
+            cleaned[id] = entry;
+          }
+        }
+        rowProgressRef.current = cleaned;
+        setRowProgress(cleaned);
+      }
     }
     const answer = await client.fleetUpdateCheck(opts?.force ? { force: true } : undefined);
     if (seq !== checkSeqRef.current) return;
@@ -427,8 +138,17 @@ export function UpdateEverythingDialog({
       if (answer.unsupported) {
         setUnsupported(true);
         setCheckError(null);
+        setPollStopped(true);
       } else {
-        setCheckError(answer.error?.message || t("fleetUpdates.dialog.checkError"));
+        setCheckError(
+          answer.error?.message ||
+            (opts?.silent
+              ? t("fleetUpdates.dialog.checkingMoreFailed")
+              : t("fleetUpdates.dialog.checkError")),
+        );
+        if (opts?.silent) {
+          setPollStopped(true);
+        }
       }
       return;
     }
@@ -437,6 +157,7 @@ export function UpdateEverythingDialog({
     setCheckError(null);
     const prevCheck = checkRef.current;
     const nextCheck = answer.value;
+    checkRef.current = nextCheck;
     setCheck(nextCheck);
     setSelectedIds((prevSelected) =>
       mergeFleetUpdateCheckSelection(prevCheck, nextCheck, prevSelected, rowProgressRef.current),
@@ -444,10 +165,26 @@ export function UpdateEverythingDialog({
     if (!userPickedTabRef.current) {
       setActiveTab(resolveDefaultActiveTab(nextCheck, rowProgressRef.current));
     }
+    if (nextCheck.checkingMore) {
+      if (opts?.silent) {
+        consecutivePollsRef.current += 1;
+        if (consecutivePollsRef.current >= maxCheckingMorePolls) {
+          setPollStopped(true);
+        } else {
+          setPollTick((tick) => tick + 1);
+        }
+      } else {
+        setPollStopped(false);
+        setPollTick((tick) => tick + 1);
+      }
+    } else {
+      consecutivePollsRef.current = 0;
+      setPollStopped(false);
+    }
     publishSnapshot(nextCheck, rowProgressRef.current);
   };
 
-  // ratchet-allow react-effect-hooks -- Synchronize fleet_update_check with host when modal opens and poll while checkingMore is streaming
+  // ratchet-allow react-effect-hooks -- Synchronize fleet_update_check with host when modal opens
   useEffect(() => {
     if (!open || !client) return;
     let active = true;
@@ -463,18 +200,18 @@ export function UpdateEverythingDialog({
 
   // ratchet-allow react-effect-hooks -- Poll fleet_update_check while checkingMore is true so streaming host results appear live
   useEffect(() => {
-    if (!open || !client || !check?.checkingMore) return;
+    if (!open || !client || !check?.checkingMore || pollStopped) return;
     const timer = setTimeout(() => {
       void runCheck({ silent: true });
     }, checkingMorePollMs);
     return () => clearTimeout(timer);
-  }, [open, client, check?.checkingMore, check?.checkedAt, checkingMorePollMs]);
+  }, [open, client, check?.checkingMore, pollTick, pollStopped, checkingMorePollMs]);
 
   const tabCounts = countFleetUpdateTabs(check, rowProgress);
   const selectedCount = countSelectedActionable(check, selectedIds, rowProgress);
   const sortedAppAndServers = sortAppServerItemsForDisplay(check?.appAndServers ?? []);
   const sortedRuntimes = sortRuntimeItemsForDisplay(check?.runtimes ?? []);
-  const showCheckingMore = loadingCheck || check?.checkingMore === true;
+  const showCheckingMore = loadingCheck || (check?.checkingMore === true && !pollStopped);
 
   const handleOpenChange = (nextOpen: boolean) => {
     if (!nextOpen) {
@@ -521,25 +258,48 @@ export function UpdateEverythingDialog({
   };
 
   const applyItemIds = async (idsToApply: ReadonlySet<string>) => {
-    if (!client || !check || idsToApply.size === 0 || isApplying) return;
-    const payload = orderSelectedTargetsForApply(check, idsToApply, rowProgress);
+    const currentCheck = checkRef.current;
+    if (!client || !currentCheck || idsToApply.size === 0 || applyingRef.current) return;
+    const payload = orderSelectedTargetsForApply(currentCheck, idsToApply, rowProgressRef.current);
     if (payload.itemIds.length === 0) return;
 
+    const includedOpenCodex = (payload.targets ?? []).some(
+      (target) => target.runtime?.toLowerCase() === "opencodex",
+    );
+
+    applyingRef.current = true;
     setIsApplying(true);
     setApplyError(null);
+    setApplyUnknownOutcome(false);
     setOrderEnforced(false);
     setRowProgress((prev) => {
       const next: Record<string, RowProgressState> = { ...prev };
       for (const id of payload.itemIds) {
         next[id] = { status: "updating" };
       }
+      rowProgressRef.current = next;
       return next;
     });
 
     const answer = await client.fleetUpdateApply(payload);
+    applyingRef.current = false;
     setIsApplying(false);
 
     if (!answer.ok) {
+      if (answer.error?.code === "unknown_outcome") {
+        setApplyUnknownOutcome(true);
+        setApplyError(null);
+        setRowProgress((prev) => {
+          const next: Record<string, RowProgressState> = { ...prev };
+          for (const id of payload.itemIds) {
+            next[id] = { status: "unknown_outcome" };
+          }
+          rowProgressRef.current = next;
+          return next;
+        });
+        return;
+      }
+
       const message = answer.error?.message || t("fleetUpdates.dialog.applyError");
       setApplyError(message);
       setRowProgress((prev) => {
@@ -547,6 +307,7 @@ export function UpdateEverythingDialog({
         for (const id of payload.itemIds) {
           next[id] = { status: "failed", error: message };
         }
+        rowProgressRef.current = next;
         return next;
       });
       return;
@@ -554,18 +315,21 @@ export function UpdateEverythingDialog({
 
     const resultById = new Map(answer.value.results.map((entry) => [entry.id, entry]));
     const nextProgress: Record<string, RowProgressState> = { ...rowProgressRef.current };
-    const succeededIds = new Set<string>();
+    const settledIds = new Set<string>();
 
     for (const id of payload.itemIds) {
       const entry = resultById.get(id);
       if (!entry) {
         nextProgress[id] = { status: "failed", error: t("fleetUpdates.dialog.applyError") };
       } else if (entry.ok && entry.status === "succeeded") {
-        succeededIds.add(id);
+        settledIds.add(id);
         nextProgress[id] = {
           status: "succeeded",
           ...(entry.updatedVersion !== undefined ? { version: entry.updatedVersion } : {}),
         };
+      } else if (entry.ok && entry.status === "skipped") {
+        settledIds.add(id);
+        nextProgress[id] = { status: "skipped" };
       } else {
         nextProgress[id] = {
           status: "failed",
@@ -574,18 +338,21 @@ export function UpdateEverythingDialog({
       }
     }
 
+    rowProgressRef.current = nextProgress;
     setRowProgress(nextProgress);
     setSelectedIds((prev) => {
       const next = new Set(prev);
-      for (const id of succeededIds) {
+      for (const id of settledIds) {
         next.delete(id);
       }
       return next;
     });
-    if (answer.value.openCodexOrderEnforced) {
+    if (answer.value.openCodexOrderEnforced && includedOpenCodex) {
       setOrderEnforced(true);
     }
-    publishSnapshot(check, nextProgress);
+    if (checkRef.current) {
+      publishSnapshot(checkRef.current, nextProgress);
+    }
   };
 
   const handleApplySelected = () => {
@@ -602,11 +369,15 @@ export function UpdateEverythingDialog({
   };
 
   const handlePrepareSshHost = async (item: FleetAppOrServerUpdateItem) => {
-    if (!client) return;
-    setRowProgress((prev) => ({
-      ...prev,
-      [item.id]: { status: "updating", stage: t("fleetUpdates.dialog.preparingServer") },
-    }));
+    if (!client || applyingRef.current) return;
+    setRowProgress((prev) => {
+      const next: RowProgressMap = {
+        ...prev,
+        [item.id]: { status: "updating", stage: t("fleetUpdates.dialog.preparingServer") },
+      };
+      rowProgressRef.current = next;
+      return next;
+    });
 
     const answer = await client.sshHostPrepare({
       host: item.sshHost ?? item.hostId,
@@ -615,31 +386,43 @@ export function UpdateEverythingDialog({
 
     if (!answer.ok) {
       const message = answer.error?.message || t("fleetUpdates.dialog.applyError");
-      setRowProgress((prev) => ({
-        ...prev,
-        [item.id]: { status: "failed", error: message },
-      }));
+      setRowProgress((prev) => {
+        const next: RowProgressMap = {
+          ...prev,
+          [item.id]: { status: "failed", error: message },
+        };
+        rowProgressRef.current = next;
+        return next;
+      });
       return;
     }
 
     const res = answer.value;
-    const isSuccess =
+    let nextEntry: RowProgressState;
+    if (res.status === "installing") {
+      nextEntry = {
+        status: "updating",
+        stage: res.stage || t("fleetUpdates.dialog.preparingServer"),
+      };
+    } else if (
       (res.status === "ready" || res.status === "prepared") &&
       res.serverHealthy &&
-      res.error === null;
-
-    const nextEntry: RowProgressState = isSuccess
-      ? { status: "succeeded", stage: res.stage, version: res.version }
-      : {
-          status: "failed",
-          stage: res.stage,
-          error: res.error ?? t("fleetUpdates.dialog.applyError"),
-        };
+      res.error === null
+    ) {
+      nextEntry = { status: "succeeded", stage: res.stage, version: res.version };
+    } else {
+      nextEntry = {
+        status: "failed",
+        stage: res.stage,
+        error: res.error ?? t("fleetUpdates.dialog.applyError"),
+      };
+    }
 
     const nextProgress: RowProgressMap = {
       ...rowProgressRef.current,
       [item.id]: nextEntry,
     };
+    rowProgressRef.current = nextProgress;
     setRowProgress(nextProgress);
 
     if (checkRef.current) {
@@ -672,12 +455,19 @@ export function UpdateEverythingDialog({
     }
     const { syncedHosts, failedHosts, modelsLoaded } = syncState.result;
     if (failedHosts.length > 0) {
+      const partialMessage =
+        failedHosts.length === 1
+          ? t("fleetUpdates.dialog.syncPartialFailureOne", {
+              models: modelsLoaded,
+              failed: failedHosts.length,
+            })
+          : t("fleetUpdates.dialog.syncPartialFailureOther", {
+              models: modelsLoaded,
+              failed: failedHosts.length,
+            });
       return (
         <p data-opencodex-sync-status="partial" role="status" className="mt-1 text-xs text-warning-foreground">
-          {t("fleetUpdates.dialog.syncPartialFailure", {
-            models: modelsLoaded,
-            failed: failedHosts.length,
-          })}
+          {partialMessage}
         </p>
       );
     }
@@ -745,7 +535,7 @@ export function UpdateEverythingDialog({
                   type="button"
                   role="tab"
                   aria-selected={selected}
-                  aria-controls={`fleet-update-panel-${tab}`}
+                  {...(selected ? { "aria-controls": `fleet-update-panel-${tab}` } : {})}
                   tabIndex={selected ? 0 : -1}
                   data-fleet-tab={tab}
                   onClick={() => handleSelectTab(tab)}
@@ -856,6 +646,7 @@ export function UpdateEverythingDialog({
                       onToggle={handleToggleItem}
                       onPrepare={(target) => void handlePrepareSshHost(target)}
                       onRetryApply={handleRetryRow}
+                      onCheckStatus={() => void runCheck({ force: true })}
                     />
                   ))}
                 </div>
@@ -899,6 +690,7 @@ export function UpdateEverythingDialog({
                       busyApplying={isApplying}
                       onToggle={handleToggleItem}
                       onRetryApply={handleRetryRow}
+                      onCheckStatus={() => void runCheck({ force: true })}
                     />
                   ))}
                 </div>
@@ -935,7 +727,44 @@ export function UpdateEverythingDialog({
             </div>
           )}
 
-          {applyError ? (
+          {checkError && check !== null ? (
+            <div
+              role="alert"
+              data-fleet-check-warning=""
+              className="flex items-center justify-between gap-3 rounded-lg border border-border/75 bg-muted/35 px-3 py-2 text-xs text-muted-foreground"
+            >
+              <span>{checkError}</span>
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={loadingCheck}
+                onClick={() => void runCheck({ force: true })}
+              >
+                <RefreshCwIcon className="size-3" aria-hidden />
+                {t("fleetUpdates.dialog.refresh")}
+              </Button>
+            </div>
+          ) : null}
+
+          {applyUnknownOutcome ? (
+            <div
+              role="status"
+              data-fleet-apply-unknown=""
+              className="flex items-center justify-between gap-3 rounded-lg border border-warning/40 bg-warning-surface px-3 py-2 text-xs text-warning-foreground"
+            >
+              <span>{t("fleetUpdates.dialog.applyUnknownOutcome")}</span>
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={loadingCheck}
+                onClick={() => void runCheck({ force: true })}
+              >
+                {t("fleetUpdates.dialog.checkStatus")}
+              </Button>
+            </div>
+          ) : applyError ? (
             <p role="alert" data-fleet-apply-error="" className="text-xs text-error-foreground">
               {applyError}
             </p>

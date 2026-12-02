@@ -1,0 +1,364 @@
+// Row components for the Fleet Update modal (`App & servers` and `Runtimes` tabs).
+import type {
+  FleetAppOrServerUpdateItem,
+  FleetRuntimeUpdateItem,
+} from "../../../../host/fleetUpdateRpc.ts";
+import { useWebT } from "../../../../i18n/index.ts";
+import {
+  CircleAlertIcon,
+  CircleCheckIcon,
+  ServerIcon,
+} from "../../../components/solar";
+import { Button } from "../../../components/ui/button";
+import { Checkbox } from "../../../components/ui/checkbox";
+import { Spinner } from "../../../components/ui/spinner";
+import { cn } from "../../../lib/utils";
+import {
+  formatMachineDisplayName,
+  formatVersionDelta,
+  isNeedsPrepareItem,
+  isOpenCodexRuntime,
+  isSelectableAppServerItem,
+  isSelectableRuntimeItem,
+  type RowProgressState,
+} from "./updateEverything.logic.ts";
+
+export function RowStatusIndicator({
+  progress,
+  onRetry,
+  onCheckStatus,
+  disabled,
+}: {
+  readonly progress: RowProgressState | undefined;
+  readonly onRetry: () => void;
+  readonly onCheckStatus: () => void;
+  readonly disabled: boolean;
+}) {
+  const t = useWebT();
+  if (!progress || progress.status === "idle") return null;
+
+  if (progress.status === "updating") {
+    return (
+      <span
+        data-row-status="updating"
+        className="inline-flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground"
+      >
+        <Spinner size="xs" tone="muted" />
+        <span>{t("fleetUpdates.dialog.statusUpdating")}</span>
+      </span>
+    );
+  }
+
+  if (progress.status === "succeeded") {
+    return (
+      <span
+        data-row-status="succeeded"
+        className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-success-foreground"
+      >
+        <CircleCheckIcon className="size-3.5" aria-hidden />
+        <span>{t("fleetUpdates.dialog.statusUpdated")}</span>
+      </span>
+    );
+  }
+
+  if (progress.status === "skipped") {
+    return (
+      <span
+        data-row-status="skipped"
+        className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-muted-foreground"
+      >
+        <span>{t("fleetUpdates.dialog.statusSkipped")}</span>
+      </span>
+    );
+  }
+
+  if (progress.status === "unknown_outcome") {
+    return (
+      <div data-row-status="unknown_outcome" className="flex shrink-0 items-center gap-2">
+        <span className="inline-flex items-center gap-1 text-xs font-medium text-warning-foreground">
+          <CircleAlertIcon className="size-3.5" aria-hidden />
+          <span>{t("fleetUpdates.dialog.statusUnknownOutcome")}</span>
+        </span>
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          disabled={disabled}
+          onClick={onCheckStatus}
+          data-row-check-status=""
+        >
+          {t("fleetUpdates.dialog.checkStatus")}
+        </Button>
+      </div>
+    );
+  }
+
+  return (
+    <div data-row-status="failed" className="flex shrink-0 items-center gap-2">
+      <span className="inline-flex items-center gap-1 text-xs font-medium text-error-foreground">
+        <CircleAlertIcon className="size-3.5" aria-hidden />
+        <span>{t("fleetUpdates.dialog.statusFailed")}</span>
+      </span>
+      <Button
+        type="button"
+        size="xs"
+        variant="outline"
+        disabled={disabled}
+        onClick={onRetry}
+        data-row-retry=""
+      >
+        {t("fleetUpdates.dialog.retry")}
+      </Button>
+    </div>
+  );
+}
+
+export function AppServerRow({
+  item,
+  checked,
+  progress,
+  busyApplying,
+  onToggle,
+  onPrepare,
+  onRetryApply,
+  onCheckStatus,
+}: {
+  readonly item: FleetAppOrServerUpdateItem;
+  readonly checked: boolean;
+  readonly progress: RowProgressState | undefined;
+  readonly busyApplying: boolean;
+  readonly onToggle: (id: string, nextChecked: boolean) => void;
+  readonly onPrepare: (item: FleetAppOrServerUpdateItem) => void;
+  readonly onRetryApply: (id: string) => void;
+  readonly onCheckStatus: () => void;
+}) {
+  const t = useWebT();
+  const machineName = formatMachineDisplayName(item.hostName, item.hostSubtitle);
+  const versionDelta = formatVersionDelta(item.currentVersion, item.targetVersion);
+  const needsPrepare = isNeedsPrepareItem(item);
+  const selectable = isSelectableAppServerItem(item, progress);
+
+  if (needsPrepare) {
+    const isPreparing = progress?.status === "updating";
+    const isPrepared = progress?.status === "succeeded";
+    const isPrepareFailed = progress?.status === "failed";
+    const secondaryLine = isPrepared
+      ? progress.version
+        ? t("fleetUpdates.dialog.preparedReadyVersion", { version: progress.version })
+        : t("fleetUpdates.dialog.preparedReady")
+      : isPreparing && progress?.stage
+        ? progress.stage
+        : t("fleetUpdates.dialog.serverNeedsPrepare");
+
+    return (
+      <div
+        data-fleet-row={item.id}
+        data-fleet-row-kind="prepare"
+        className="flex items-start justify-between gap-3 px-3 py-2.5 transition-colors hover:bg-muted/25"
+      >
+        <div className="flex min-w-0 items-start gap-2.5">
+          <span
+            aria-hidden
+            className="mt-0.5 inline-flex size-4.5 shrink-0 items-center justify-center rounded border border-border/80 bg-muted/40 text-muted-foreground sm:size-4"
+          >
+            <ServerIcon className="size-3" />
+          </span>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="truncate text-sm font-medium text-foreground">{machineName}</span>
+              {item.isHome ? (
+                <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                  {t("fleetUpdates.dialog.badgeHome")}
+                </span>
+              ) : null}
+            </div>
+            <p className="mt-0.5 text-xs text-muted-foreground">{secondaryLine}</p>
+            {isPrepareFailed && progress?.error ? (
+              <p className="mt-1 text-xs text-error-foreground" role="alert">
+                {progress.error}
+              </p>
+            ) : null}
+          </div>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-2 self-center">
+          {isPrepared ? (
+            <span
+              data-row-status="succeeded"
+              className="inline-flex items-center gap-1 text-xs font-medium text-success-foreground"
+            >
+              <CircleCheckIcon className="size-3.5" aria-hidden />
+              <span>
+                {progress.version
+                  ? t("fleetUpdates.dialog.preparedReadyVersion", { version: progress.version })
+                  : t("fleetUpdates.dialog.preparedReady")}
+              </span>
+            </span>
+          ) : (
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              disabled={isPreparing || busyApplying}
+              onClick={() => onPrepare(item)}
+              data-ssh-prepare={item.hostId}
+            >
+              {isPreparing ? (
+                <>
+                  <Spinner size="xs" tone="current" />
+                  <span>{t("fleetUpdates.dialog.preparingServer")}</span>
+                </>
+              ) : isPrepareFailed ? (
+                t("fleetUpdates.dialog.retry")
+              ) : (
+                t("fleetUpdates.dialog.prepareServer")
+              )}
+            </Button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  const kindLabel =
+    item.kind === "app"
+      ? t("fleetUpdates.dialog.appSubtitle")
+      : t("fleetUpdates.dialog.serverSubtitle");
+  const secondaryText = versionDelta ? `${kindLabel} · ${versionDelta}` : kindLabel;
+  const rowError = progress?.status === "failed" ? progress.error : item.error;
+  const checkboxId = `fleet-update-checkbox-${item.id}`;
+
+  return (
+    <div
+      data-fleet-row={item.id}
+      data-fleet-row-kind={item.kind}
+      className="flex items-start justify-between gap-3 px-3 py-2.5 transition-colors hover:bg-muted/25"
+    >
+      <div className="flex min-w-0 flex-1 items-start gap-2.5">
+        <Checkbox
+          id={checkboxId}
+          className="mt-0.5"
+          checked={checked && selectable}
+          disabled={!selectable || busyApplying}
+          aria-label={t("fleetUpdates.dialog.selectItemAria", { name: machineName })}
+          onCheckedChange={(next) => onToggle(item.id, Boolean(next))}
+        />
+        <div className="min-w-0 flex-1">
+          <label
+            htmlFor={checkboxId}
+            className={cn("block", selectable && !busyApplying ? "cursor-pointer" : "cursor-default")}
+          >
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="truncate text-sm font-medium text-foreground">{machineName}</span>
+              {item.kind === "app" ? (
+                <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                  {t("fleetUpdates.dialog.badgeApp")}
+                </span>
+              ) : item.isHome ? (
+                <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                  {t("fleetUpdates.dialog.badgeHome")}
+                </span>
+              ) : null}
+            </div>
+            <p className="mt-0.5 text-xs tabular-nums text-muted-foreground">{secondaryText}</p>
+          </label>
+          {rowError ? (
+            <p className="mt-1 text-xs text-error-foreground" role="alert">
+              {rowError}
+            </p>
+          ) : null}
+        </div>
+      </div>
+
+      <div className="self-center">
+        <RowStatusIndicator
+          progress={progress}
+          disabled={busyApplying}
+          onRetry={() => onRetryApply(item.id)}
+          onCheckStatus={onCheckStatus}
+        />
+      </div>
+    </div>
+  );
+}
+
+export function RuntimeRow({
+  item,
+  checked,
+  progress,
+  busyApplying,
+  onToggle,
+  onRetryApply,
+  onCheckStatus,
+}: {
+  readonly item: FleetRuntimeUpdateItem;
+  readonly checked: boolean;
+  readonly progress: RowProgressState | undefined;
+  readonly busyApplying: boolean;
+  readonly onToggle: (id: string, nextChecked: boolean) => void;
+  readonly onRetryApply: (id: string) => void;
+  readonly onCheckStatus: () => void;
+}) {
+  const t = useWebT();
+  const machineName = formatMachineDisplayName(item.hostName, item.hostSubtitle);
+  const versionDelta = formatVersionDelta(item.currentVersion, item.targetVersion);
+  const selectable = isSelectableRuntimeItem(item, progress);
+  const isOpenCodex = isOpenCodexRuntime(item);
+  const secondaryText = versionDelta ? `${item.runtimeLabel} · ${versionDelta}` : item.runtimeLabel;
+  const rowError = progress?.status === "failed" ? progress.error : item.error;
+  const checkboxId = `fleet-update-checkbox-${item.id}`;
+
+  return (
+    <div
+      data-fleet-row={item.id}
+      data-fleet-runtime={item.runtime}
+      data-fleet-home={item.isHome ? "true" : "false"}
+      className="flex items-start justify-between gap-3 px-3 py-2.5 transition-colors hover:bg-muted/25"
+    >
+      <div className="flex min-w-0 flex-1 items-start gap-2.5">
+        <Checkbox
+          id={checkboxId}
+          className="mt-0.5"
+          checked={checked && selectable}
+          disabled={!selectable || busyApplying}
+          aria-label={t("fleetUpdates.dialog.selectItemAria", {
+            name: `${machineName} ${item.runtimeLabel}`,
+          })}
+          onCheckedChange={(next) => onToggle(item.id, Boolean(next))}
+        />
+        <div className="min-w-0 flex-1">
+          <label
+            htmlFor={checkboxId}
+            className={cn("block", selectable && !busyApplying ? "cursor-pointer" : "cursor-default")}
+          >
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="truncate text-sm font-medium text-foreground">{machineName}</span>
+              {isOpenCodex ? (
+                <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                  {item.isHome
+                    ? t("fleetUpdates.dialog.badgeHome")
+                    : t("fleetUpdates.dialog.badgeChild")}
+                </span>
+              ) : null}
+            </div>
+            <p className="mt-0.5 text-xs tabular-nums text-muted-foreground">{secondaryText}</p>
+          </label>
+          {rowError ? (
+            <p className="mt-1 text-xs text-error-foreground" role="alert">
+              {rowError}
+            </p>
+          ) : null}
+        </div>
+      </div>
+
+      <div className="self-center">
+        <RowStatusIndicator
+          progress={progress}
+          disabled={busyApplying}
+          onRetry={() => onRetryApply(item.id)}
+          onCheckStatus={onCheckStatus}
+        />
+      </div>
+    </div>
+  );
+}

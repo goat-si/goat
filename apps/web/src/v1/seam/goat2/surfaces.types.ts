@@ -1531,7 +1531,7 @@ export declare const V1SoftDeletedThreadsShelf: ComponentType<V1SoftDeletedThrea
 /** GOAT 1 parity Fleet Update modal trigger and dialog (`App & servers` | `Runtimes`). */
 export type FleetUpdateTab = "app_and_servers" | "runtimes";
 export interface ProviderUpdatesActionProps {
-  readonly variant?: "button" | "sidebar" | "machines";
+  readonly variant?: "button" | "sidebar" | "machines" | "settingsRow";
   readonly autoCheck?: boolean;
   readonly initialTab?: FleetUpdateTab;
   readonly defaultOpen?: boolean;
@@ -1548,6 +1548,7 @@ export interface UpdateEverythingDialogProps {
     counts: { readonly appAndServers: number; readonly runtimes: number; readonly total: number },
   ) => void;
   readonly checkingMorePollMs?: number;
+  readonly maxCheckingMorePolls?: number;
 }
 export declare const ProviderUpdatesAction: ComponentType<ProviderUpdatesActionProps>;
 export declare const UpdateEverythingDialog: ComponentType<UpdateEverythingDialogProps>;

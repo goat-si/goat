@@ -1,9 +1,12 @@
 // GOAT 2 seam for v1 apps/web/src/components/ProviderUpdatesAction.tsx:
 // Triggers the GOAT 1 parity Fleet Update modal (`UpdateEverythingDialog`).
-import { useEffect, useState } from "react";
+// Fail-closed hidden across all entry points until the connected host confirms `fleet_update_check` support.
+import { useEffect, useState, useSyncExternalStore } from "react";
 import type { FleetUpdateCheckResult } from "../../../host/fleetUpdateRpc.ts";
 import { useOptionalHostClient } from "../../../host/HostProvider.tsx";
+import type { ConnectionState } from "../../../host/transport.ts";
 import { useWebT } from "../../../i18n/index.ts";
+import { SettingsRow } from "../../components/settings/settingsLayout";
 import { CircleArrowUpIcon } from "../../components/solar";
 import { Button } from "../../components/ui/button";
 import { cn } from "../../lib/utils";
@@ -11,9 +14,9 @@ import { UpdateEverythingDialog } from "../goat2/updates/UpdateEverythingDialog.
 import { countFleetUpdateTabs, type FleetUpdateTab } from "../goat2/updates/updateEverything.logic.ts";
 
 export interface ProviderUpdatesActionProps {
-  /** Visual variant: compact button (default), sidebar pill, or Machines settings action. */
-  readonly variant?: "button" | "sidebar" | "machines";
-  /** When true, runs a quiet `fleet_update_check` on mount to populate the live update count. */
+  /** Visual variant: compact button (default), sidebar pill, Machines settings button, or About settings row. */
+  readonly variant?: "button" | "sidebar" | "machines" | "settingsRow";
+  /** When true (default), probes `fleet_update_check` whenever the host connection opens to confirm capability and populate counts. */
   readonly autoCheck?: boolean;
   /** Optional initial tab when opening the modal. */
   readonly initialTab?: FleetUpdateTab;
@@ -23,9 +26,12 @@ export interface ProviderUpdatesActionProps {
   readonly className?: string;
 }
 
+const NOOP_SUBSCRIBE = () => () => {};
+const DISCONNECTED: ConnectionState = "closed";
+
 export function ProviderUpdatesAction({
   variant = "button",
-  autoCheck = false,
+  autoCheck = true,
   initialTab,
   defaultOpen = false,
   onOpenChange,
@@ -34,38 +40,51 @@ export function ProviderUpdatesAction({
   const client = useOptionalHostClient();
   const t = useWebT();
 
+  const connection = useSyncExternalStore(
+    client ? client.subscribe : NOOP_SUBSCRIBE,
+    client ? () => client.getSnapshot().connection : () => DISCONNECTED,
+    () => DISCONNECTED,
+  );
+
   const [open, setOpen] = useState<boolean>(defaultOpen);
   const [snapshot, setSnapshot] = useState<FleetUpdateCheckResult | null>(null);
   const [totalCount, setTotalCount] = useState<number>(0);
-  const [unsupported, setUnsupported] = useState<boolean>(false);
+  const [capability, setCapability] = useState<"unknown" | "supported" | "unsupported">("unknown");
 
-  // ratchet-allow react-effect-hooks -- Run a quiet initial fleet_update_check when autoCheck is enabled
+  // ratchet-allow react-effect-hooks -- Probe fleet_update_check when host connection opens to gate UI fail-closed and track live badge count
   useEffect(() => {
-    if (!autoCheck || !client) return;
-    if (client.getSnapshot().connection !== "open") return;
+    if (!autoCheck || !client || connection !== "open") return;
     let cancelled = false;
     void client.fleetUpdateCheck().then((answer) => {
       if (cancelled) return;
       if (!answer.ok) {
         if (answer.unsupported) {
-          setUnsupported(true);
+          setCapability("unsupported");
+          setSnapshot(null);
+          setTotalCount(0);
         }
         return;
       }
-      setUnsupported(false);
+      setCapability("supported");
       setSnapshot(answer.value);
       setTotalCount(countFleetUpdateTabs(answer.value, {}).total);
     });
     return () => {
       cancelled = true;
     };
-  }, [autoCheck, client]);
+  }, [autoCheck, client, connection]);
 
   if (!client) {
     return null;
   }
 
-  if (variant === "sidebar" && (unsupported || (totalCount === 0 && !open))) {
+  // Fail-closed feature gate: hide all entry points until the host confirms fleet update support
+  // (unless explicitly opened via defaultOpen in a controlled test/story).
+  if (capability !== "supported" && !open) {
+    return null;
+  }
+
+  if (variant === "sidebar" && totalCount === 0 && !open) {
     return null;
   }
 
@@ -84,6 +103,46 @@ export function ProviderUpdatesAction({
         : totalCount > 0
           ? t("fleetUpdates.trigger.updateCount", { count: totalCount })
           : t("fleetUpdates.trigger.openModal");
+
+  const dialog = (
+    <UpdateEverythingDialog
+      open={open}
+      onOpenChange={handleOpenChange}
+      {...(initialTab !== undefined ? { initialTab } : {})}
+      initialCheck={snapshot}
+      onSnapshotChange={(nextSnapshot, counts) => {
+        setCapability("supported");
+        setSnapshot(nextSnapshot);
+        setTotalCount(counts.total);
+      }}
+    />
+  );
+
+  if (variant === "settingsRow") {
+    return (
+      <>
+        <SettingsRow
+          id="fleet-updates"
+          title={t("fleetUpdates.trigger.settingsRowTitle")}
+          description={t("fleetUpdates.trigger.settingsRowDescription")}
+          control={
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className={cn("gap-1.5", className)}
+              onClick={() => handleOpenChange(true)}
+              data-fleet-update-trigger="settingsRow"
+            >
+              <CircleArrowUpIcon className="size-3.5" aria-hidden />
+              <span>{label}</span>
+            </Button>
+          }
+        />
+        {dialog}
+      </>
+    );
+  }
 
   return (
     <>
@@ -119,17 +178,7 @@ export function ProviderUpdatesAction({
           <span>{label}</span>
         </Button>
       )}
-
-      <UpdateEverythingDialog
-        open={open}
-        onOpenChange={handleOpenChange}
-        {...(initialTab !== undefined ? { initialTab } : {})}
-        initialCheck={snapshot}
-        onSnapshotChange={(nextSnapshot, counts) => {
-          setSnapshot(nextSnapshot);
-          setTotalCount(counts.total);
-        }}
-      />
+      {dialog}
     </>
   );
 }
