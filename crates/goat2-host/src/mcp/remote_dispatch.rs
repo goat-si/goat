@@ -4,9 +4,7 @@
 //! Security & authority invariants:
 //! - Calling peer identity (`Peer.node_id`) is ALWAYS taken from the Pen-authenticated stream in
 //!   `ws/peer.rs`, never from JSON request payloads.
-//! - Remote `thread.send`, `thread.read`, and `thread.status` enforce strict per-thread scope
-//!   bindings: a peer may only access threads that `(authenticated_peer.node_id, caller_thread_id)`
-//!   launched on this host. Unauthorized or unknown threads are refused with `PermissionDenied`.
+//! - Remote reads and sends require a bound mesh peer; status retains the launch binding.
 //! - Remote `origin.report` and completion wakes (`DeliverOriginReport`) are verified against the
 //!   origin's dispatched ledger (`correlation_id` + `authenticated_peer.node_id` +
 //!   `remote_thread_id`), and ALWAYS framed as quoted untrusted data inside `<remote_reports>`
@@ -32,15 +30,16 @@ use goat2_contracts::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio::sync::{oneshot, watch};
 use tokio::task::AbortHandle;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::api::{
-    Caller, ErrorCode, OriginReportArgs, OriginReportStatus, ReportDeliveryMode, SurfaceResult,
-    TaskCreateArgs, ThreadLaunchArgs, ThreadLive, ThreadReadArgs, ThreadSendArgs,
-    ThreadStartMcpInput, ThreadStartMcpTarget, ThreadStatusArgs, WsHost,
+    Caller, ErrorCode, McpHost, OriginReportArgs, OriginReportStatus, ReportDeliveryMode,
+    SurfaceResult, TaskCreateArgs, ThreadLaunchArgs, ThreadListArgs, ThreadLive, ThreadReadArgs,
+    ThreadSendArgs, ThreadStartMcpInput, ThreadStartMcpTarget, ThreadStatusArgs, WsHost,
 };
 use crate::core::Host;
 use crate::core::actor::{InputAck, Msg, NewInput};
@@ -383,6 +382,14 @@ pub enum PeerRpcBody {
         #[serde(default)]
         limit: Option<u32>,
     },
+    ReadThreadOptions {
+        caller_thread_id: ThreadId,
+        args: ThreadReadArgs,
+    },
+    ListThreads {
+        caller_thread_id: ThreadId,
+        args: ThreadListArgs,
+    },
     StatusThread {
         caller_thread_id: ThreadId,
         thread_id: ThreadId,
@@ -530,6 +537,13 @@ impl RemoteDialError {
 #[async_trait]
 pub trait PeerDialer: Send + Sync + 'static {
     async fn open_rpc_stream(&self, host: &str) -> Result<OpenedPeerStream, RemoteDialError>;
+    /// Whether this authenticated Pen node has a trusted device binding.
+    fn is_bound_peer(&self, _node_id: &str) -> bool {
+        false
+    }
+    fn bound_peers(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// Production Pen 2 dialer backed by the host's live [`PenLinks`] mesh snapshot.
@@ -545,6 +559,28 @@ impl PenPeerDialer {
 
 #[async_trait]
 impl PeerDialer for PenPeerDialer {
+    fn bound_peers(&self) -> Vec<String> {
+        self.pen_links
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .map(|links| {
+                links
+                    .bound_members()
+                    .into_iter()
+                    .map(|(node, _, _)| node)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+    fn is_bound_peer(&self, node_id: &str) -> bool {
+        self.pen_links
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .and_then(|links| links.resolve_peer(node_id))
+            .is_some_and(|peer| peer.target.node_id == node_id)
+    }
     async fn open_rpc_stream(&self, host: &str) -> Result<OpenedPeerStream, RemoteDialError> {
         let resolved = {
             let guard = self.pen_links.lock().unwrap_or_else(|p| p.into_inner());
@@ -673,8 +709,8 @@ pub struct RemoteOriginBinding {
     #[serde(default)]
     pub report_receipts: HashMap<String, OriginReportReceipt>,
     pub created_at: String,
-    /// Log seq of the remote thread through which every `RunFinished` has been handled (its
-    /// completion wake delivered, refused by the origin, or given up after
+    /// Log seq of the remote thread through which every question and `RunFinished` has been handled (its
+    /// wake delivered, refused by the origin, or given up after
     /// [COMPLETION_WAKE_DEADLINE]). A restart resumes the watcher here, so a completion the origin
     /// never received is delivered again (the origin dedupes on `remote-complete:{corr}:{run}`).
     #[serde(default)]
@@ -974,7 +1010,7 @@ impl RemoteDispatchService {
         }
     }
 
-    /// Records that every `RunFinished` of remote thread `thread_id` up to log seq `seq` is handled.
+    /// Records that question and run-end wakes through `seq` have been handled.
     fn record_completion_handled(&self, thread_id: &ThreadId, seq: u64) {
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let Some(binding) = guard.persisted.origin_bindings.get_mut(thread_id.as_str()) else {
@@ -2209,11 +2245,28 @@ pub async fn thread_read_remote(
     peer_host: &str,
     args: ThreadReadArgs,
 ) -> SurfaceResult {
-    let body = PeerRpcBody::ReadThread {
-        caller_thread_id: caller.thread_id.clone(),
-        thread_id: args.thread_id,
-        before: args.before,
-        limit: args.limit,
+    if let Err(e) = verify_caller_active(host, caller).await {
+        return e;
+    }
+    let mut args = args;
+    args.host = None;
+    let body = if args.view.is_none()
+        && args.tail.is_none()
+        && args.after_position.is_none()
+        && args.run_limit.is_none()
+        && args.max_chars_per_item.is_none()
+    {
+        PeerRpcBody::ReadThread {
+            caller_thread_id: caller.thread_id.clone(),
+            thread_id: args.thread_id,
+            before: args.before,
+            limit: args.limit,
+        }
+    } else {
+        PeerRpcBody::ReadThreadOptions {
+            caller_thread_id: caller.thread_id.clone(),
+            args,
+        }
     };
     match call_peer_rpc(&host.inner.remote_dispatch, peer_host, body).await {
         Ok((resp, _, peer_name)) => {
@@ -2229,6 +2282,284 @@ pub async fn thread_read_remote(
         }
         Err(err) => err,
     }
+}
+
+/// List on one bound peer, without permitting a second-hop target.
+pub async fn thread_list_remote(
+    host: &Host,
+    caller: &Caller,
+    peer_host: &str,
+    mut args: ThreadListArgs,
+) -> SurfaceResult {
+    if let Err(e) = verify_caller_active(host, caller).await {
+        return e;
+    }
+    args.host = None;
+    args.all_hosts = None;
+    match call_peer_rpc(
+        &host.inner.remote_dispatch,
+        peer_host,
+        PeerRpcBody::ListThreads {
+            caller_thread_id: caller.thread_id.clone(),
+            args,
+        },
+    )
+    .await
+    {
+        Ok((resp, peer_node_id, _)) if resp.ok => {
+            let mut value = resp.value.unwrap_or_else(|| json!({}));
+            let Some(obj) = value.as_object_mut() else {
+                return SurfaceResult::err(
+                    ErrorCode::Internal,
+                    "invalid_peer_response",
+                    "Peer returned an invalid thread list",
+                    false,
+                );
+            };
+            obj.insert("host".into(), json!(peer_node_id));
+            if let Some(threads) = obj.get_mut("threads").and_then(Value::as_array_mut) {
+                for item in threads {
+                    if let Some(item) = item.as_object_mut() {
+                        item.insert("host".into(), json!(peer_node_id));
+                    }
+                }
+            }
+            // Adding the host label must not invalidate the existing 8 KiB page budget.
+            while value.to_string().len() > crate::mcp::outbound::MCP_LIST_PAGE_MAX_BYTES {
+                let Some(threads) = value.get_mut("threads").and_then(Value::as_array_mut) else {
+                    break;
+                };
+                if threads.len() <= 1 {
+                    return SurfaceResult::err(
+                        ErrorCode::ResourceExhausted,
+                        "payload_too_large",
+                        "One remote thread exceeds the response budget",
+                        false,
+                    );
+                }
+                threads.pop();
+                let last = threads.last().cloned().unwrap_or(Value::Null);
+                let returned = threads.len();
+                let next =
+                    json!({"updatedAt": last["updatedAt"], "id": last["threadId"]}).to_string();
+                value["children"] = json!([]);
+                value["returned"] = json!(returned);
+                value["hasMore"] = json!(true);
+                value["truncated"] = json!(true);
+                value["truncatedByBudget"] = json!(true);
+                value["nextCursor"] = json!(next);
+            }
+            SurfaceResult::ok(value)
+        }
+        Ok((resp, _, _)) => resp.into_surface(),
+        Err(e) => e,
+    }
+}
+
+async fn handle_remote_list(
+    host: &Host,
+    peer: &Peer,
+    caller_thread_id: ThreadId,
+    mut args: ThreadListArgs,
+) -> SurfaceResult {
+    if let Err(e) = authorize_bound_peer(host, peer, &caller_thread_id) {
+        return e;
+    }
+    if args.host.is_some() || args.all_hosts == Some(true) {
+        return SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "invalid_params",
+            "peer lists cannot target another host",
+            false,
+        );
+    }
+    // The remote caller is not a local thread; default to browsing all projects.
+    if args.project_id.is_none() && args.all_projects.is_none() {
+        args.all_projects = Some(true);
+    }
+    let caller = Caller {
+        thread_id: caller_thread_id,
+        run_id: RunId::new("peer-list"),
+        process_generation: 0,
+        kind: ThreadKind::Bot,
+    };
+    host.thread_list(&caller, args).await
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct FleetListCursor {
+    cursors: std::collections::BTreeMap<String, String>,
+}
+
+/// Merge bounded local and peer pages, retaining a per-host cursor for each consumed item.
+pub async fn thread_list_everywhere(
+    host: &Host,
+    caller: &Caller,
+    mut args: ThreadListArgs,
+) -> SurfaceResult {
+    if args.host.is_some() || args.project_id.is_some() || args.all_projects == Some(false) {
+        return SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "invalid_params",
+            "allHosts cannot be combined with host, projectId, or allProjects: false",
+            false,
+        );
+    }
+    if let Err(e) = verify_caller_active(host, caller).await {
+        return e;
+    }
+    let mut cursor: FleetListCursor = match args.cursor.take() {
+        Some(raw) if raw.len() <= 8192 => match serde_json::from_str(&raw) {
+            Ok(v) => v,
+            Err(_) => {
+                return SurfaceResult::err(
+                    ErrorCode::InvalidRequest,
+                    "invalid_params",
+                    "Invalid allHosts cursor",
+                    false,
+                );
+            }
+        },
+        Some(_) => {
+            return SurfaceResult::err(
+                ErrorCode::InvalidRequest,
+                "invalid_params",
+                "Invalid allHosts cursor",
+                false,
+            );
+        }
+        None => FleetListCursor::default(),
+    };
+    let limit = args.limit.unwrap_or(20).clamp(1, 100) as usize;
+    args.all_hosts = None;
+    args.all_projects = Some(true);
+    let mut peers = host
+        .inner
+        .remote_dispatch
+        .current_dialer()
+        .map(|d| d.bound_peers())
+        .unwrap_or_default();
+    peers.sort();
+    peers.dedup();
+    if peers.len() > 32 || cursor.cursors.len() > 33 {
+        return SurfaceResult::err(
+            ErrorCode::ResourceExhausted,
+            "too_many_hosts",
+            "allHosts supports at most 32 remote hosts",
+            false,
+        );
+    }
+    let mut local_args = args.clone();
+    local_args.cursor = cursor.cursors.get("").cloned();
+    let local = host.thread_list(caller, local_args).await;
+    let calls = peers.iter().map(|peer| {
+        let mut peer_args = args.clone();
+        peer_args.cursor = cursor.cursors.get(peer).cloned();
+        async move {
+            let result = tokio::time::timeout(
+                Duration::from_secs(8),
+                thread_list_remote(host, caller, peer, peer_args),
+            )
+            .await;
+            (peer.clone(), result)
+        }
+    });
+    let mut results = vec![(String::new(), Ok(local))];
+    results.extend(futures_util::future::join_all(calls).await);
+    let mut candidates = Vec::<(String, Value)>::new();
+    let mut unavailable = Vec::new();
+    let mut total = 0u64;
+    let mut source_has_more = false;
+    let mut source_budget_truncated = false;
+    for (source, result) in results {
+        match result {
+            Ok(SurfaceResult::Ok { value, .. }) => {
+                total = total.saturating_add(value.get("total").and_then(Value::as_u64).unwrap_or(0));
+                let has_more = value.get("hasMore").and_then(Value::as_bool).unwrap_or(false);
+                source_has_more |= has_more;
+                source_budget_truncated |= value.get("truncatedByBudget").and_then(Value::as_bool).unwrap_or(false);
+                let Some(items) = value.get("threads").and_then(Value::as_array) else {
+                    return SurfaceResult::err(ErrorCode::Internal, "invalid_peer_response", "Host returned an invalid thread list", false);
+                };
+                if has_more && items.is_empty() {
+                    return SurfaceResult::err(ErrorCode::Unavailable, "invalid_peer_response", "Host returned an empty page with hasMore", false);
+                }
+                for item in items {
+                    let mut item = item.clone();
+                    if source.is_empty() {
+                        item["host"] = json!(crate::api::WsHost::this_machine(host).map(|m| m.node_id).unwrap_or_else(|| "local".into()));
+                    }
+                    candidates.push((source.clone(), item));
+                }
+            }
+            Ok(SurfaceResult::Error { error }) if !source.is_empty() => unavailable.push(json!({"host": source, "code": error.reason, "message": clamp_chars(&error.message, 160)})),
+            Err(_) if !source.is_empty() => unavailable.push(json!({"host": source, "code": "peer_unreachable", "message": "Host did not answer within 8 seconds"})),
+            Ok(other) if source.is_empty() => return other,
+            _ => return SurfaceResult::err(ErrorCode::Internal, "invalid_peer_response", "Host returned an invalid thread list", false),
+        }
+    }
+    candidates.sort_by(|a, b| {
+        b.1["updatedAt"]
+            .as_str()
+            .cmp(&a.1["updatedAt"].as_str())
+            .then_with(|| a.1["threadId"].as_str().cmp(&b.1["threadId"].as_str()))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    let candidate_count = candidates.len();
+    let mut packed = Vec::new();
+    let budget = crate::mcp::outbound::MCP_LIST_PAGE_MAX_BYTES;
+    for (source, item) in candidates.into_iter().take(limit) {
+        let (Some(updated_at), Some(id)) = (
+            item.get("updatedAt").and_then(Value::as_str),
+            item.get("threadId").and_then(Value::as_str),
+        ) else {
+            return SurfaceResult::err(
+                ErrorCode::Internal,
+                "invalid_peer_response",
+                "Host returned a thread without a cursor",
+                false,
+            );
+        };
+        let old = cursor.cursors.insert(
+            source.clone(),
+            json!({"updatedAt": updated_at, "id": id}).to_string(),
+        );
+        packed.push(item);
+        let more = source_has_more || packed.len() < candidate_count;
+        let value = json!({"scope": "all_hosts", "threads": packed, "returned": packed.len(), "total": total, "hasMore": more,
+            "truncated": more, "truncatedByBudget": false, "nextCursor": serde_json::to_string(&cursor).unwrap_or_default(), "unavailableHosts": unavailable});
+        if value.to_string().len() > budget {
+            packed.pop();
+            if let Some(old) = old {
+                cursor.cursors.insert(source, old);
+            } else {
+                cursor.cursors.remove(&source);
+            }
+            if packed.is_empty() {
+                return SurfaceResult::err(
+                    ErrorCode::ResourceExhausted,
+                    "payload_too_large",
+                    "One thread or the host status list exceeds the response budget",
+                    false,
+                );
+            }
+            break;
+        }
+    }
+    let more = source_has_more || packed.len() < candidate_count;
+    let value = json!({"scope": "all_hosts", "threads": packed, "returned": packed.len(), "total": total,
+        "hasMore": more, "truncated": more, "truncatedByBudget": source_budget_truncated || packed.len() < candidate_count.min(limit),
+        "nextCursor": more.then(|| serde_json::to_string(&cursor).unwrap_or_default()), "unavailableHosts": unavailable});
+    if value.to_string().len() > budget {
+        return SurfaceResult::err(
+            ErrorCode::ResourceExhausted,
+            "payload_too_large",
+            "Host status list exceeds the response budget",
+            false,
+        );
+    }
+    SurfaceResult::ok(value)
 }
 
 /// `thread.status` MCP handler (local + remote Pen 2).
@@ -2611,6 +2942,14 @@ pub async fn handle_peer_rpc(host: &Host, peer: &Peer, req: PeerRpcRequest) -> P
             before,
             limit,
         } => handle_remote_read(host, peer, caller_thread_id, thread_id, before, limit).await,
+        PeerRpcBody::ReadThreadOptions {
+            caller_thread_id,
+            args,
+        } => handle_remote_read_options(host, peer, caller_thread_id, args).await,
+        PeerRpcBody::ListThreads {
+            caller_thread_id,
+            args,
+        } => handle_remote_list(host, peer, caller_thread_id, args).await,
         PeerRpcBody::StatusThread {
             caller_thread_id,
             thread_id,
@@ -3252,6 +3591,26 @@ fn authorize_peer_thread(
     })
 }
 
+#[allow(clippy::result_large_err)]
+fn authorize_bound_peer(host: &Host, peer: &Peer, caller: &ThreadId) -> Result<(), SurfaceResult> {
+    if valid_id_token(caller.as_str())
+        && host
+            .inner
+            .remote_dispatch
+            .current_dialer()
+            .is_some_and(|dialer| dialer.is_bound_peer(&peer.node_id))
+    {
+        Ok(())
+    } else {
+        Err(SurfaceResult::err(
+            ErrorCode::PermissionDenied,
+            "not_authorized",
+            "Peer caller is not an authorized bound mesh member",
+            false,
+        ))
+    }
+}
+
 async fn handle_remote_send(
     host: &Host,
     peer: &Peer,
@@ -3261,10 +3620,26 @@ async fn handle_remote_send(
     mode: Option<InputMode>,
     client_request_id: Option<String>,
 ) -> SurfaceResult {
-    let card = match authorize_peer_thread(host, peer, &caller_thread_id, &thread_id) {
-        Ok(c) => c,
-        Err(e) => return e,
+    if let Err(e) = authorize_bound_peer(host, peer, &caller_thread_id) {
+        return e;
+    }
+    let Some(card) = host.inner.store.card(&thread_id) else {
+        return SurfaceResult::err(
+            ErrorCode::NotFound,
+            "thread_not_found",
+            "remote thread not found",
+            false,
+        );
     };
+    if crate::bot::registry::bot_of_thread(host, &card.id).is_some_and(|b| b.archived_at.is_some())
+    {
+        return SurfaceResult::err(
+            ErrorCode::PermissionDenied,
+            "not_allowed",
+            "this bot is archived; restore it before sending messages",
+            false,
+        );
+    }
     if text.len() > BLOB_THRESHOLD_BYTES {
         return SurfaceResult::err(
             ErrorCode::InvalidRequest,
@@ -3363,41 +3738,58 @@ async fn handle_remote_read(
     before: Option<u64>,
     limit: Option<u32>,
 ) -> SurfaceResult {
-    let card = match authorize_peer_thread(host, peer, &caller_thread_id, &thread_id) {
-        Ok(c) => c,
-        Err(e) => return e,
-    };
-    let limit = limit.unwrap_or(20).clamp(1, 100) as usize;
-    let before = before.unwrap_or(u64::MAX);
-    let store = host.inner.store.clone();
-    let id = card.id.clone();
-    let page = tokio::task::spawn_blocking(move || store.read_page(&id, before, limit)).await;
-    match page {
-        Ok(Ok((lines, has_more))) => {
-            let next_before = lines.first().map(|l| l.seq);
-            let card = host.inner.with_fence(card);
-            let mut card_val = json!({
-                "threadId": card.id,
-                "title": card.title,
-                "status": card.status,
-                "lastExcerpt": card.latest_answer_excerpt,
-                "needsYou": card.needs_you,
-                "updatedAt": card.updated_at,
-                "link": format!("[{}](goat-thread://v1/{})", card.title, card.id),
-            });
-            if let Some(fenced) = &card.fenced {
-                card_val["fenced"] = json!(fenced);
-            }
-            SurfaceResult::ok(json!({
-                "card": card_val,
-                "lines": lines,
-                "hasMore": has_more,
-                "nextBefore": if has_more { next_before } else { None },
-            }))
-        }
-        Ok(Err(e)) => SurfaceResult::err(ErrorCode::Internal, "internal", e.to_string(), false),
-        Err(e) => SurfaceResult::err(ErrorCode::Internal, "internal", e.to_string(), false),
+    handle_remote_read_options(
+        host,
+        peer,
+        caller_thread_id,
+        ThreadReadArgs {
+            thread_id,
+            host: None,
+            before,
+            limit,
+            view: None,
+            tail: None,
+            after_position: None,
+            run_limit: None,
+            max_chars_per_item: None,
+        },
+    )
+    .await
+}
+
+async fn handle_remote_read_options(
+    host: &Host,
+    peer: &Peer,
+    caller_thread_id: ThreadId,
+    mut args: ThreadReadArgs,
+) -> SurfaceResult {
+    if let Err(e) = authorize_bound_peer(host, peer, &caller_thread_id) {
+        return e;
     }
+    if args.host.is_some() {
+        return SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "invalid_params",
+            "peer reads cannot target another host",
+            false,
+        );
+    }
+    let Some(card) = host.inner.store.card(&args.thread_id) else {
+        return SurfaceResult::err(
+            ErrorCode::NotFound,
+            "thread_not_found",
+            "remote thread not found",
+            false,
+        );
+    };
+    args.host = None;
+    let caller = Caller {
+        thread_id: card.id,
+        run_id: RunId::new("peer-read"),
+        process_generation: 0,
+        kind: card.kind,
+    };
+    host.thread_read(&caller, args).await
 }
 
 fn handle_remote_status(
@@ -3640,10 +4032,35 @@ fn spawn_remote_completion_watcher(host: Host, binding: RemoteOriginBinding) {
                 if line.seq > last_seq {
                     last_seq = line.seq;
                 }
-                if let LogEvent::RunFinished(finished) = &line.event
-                    && seen_runs.insert(finished.run_id.clone())
-                {
-                    deliver_remote_run_completion(&watched_host, &binding, finished).await;
+                let handled = match &line.event {
+                    LogEvent::RunFinished(finished)
+                        if seen_runs.insert(finished.run_id.clone()) =>
+                    {
+                        deliver_remote_run_completion(&watched_host, &binding, finished).await;
+                        true
+                    }
+                    LogEvent::RequestOpened(request) => {
+                        deliver_remote_wake(
+                            &watched_host,
+                            &binding,
+                            request.run_id.clone(),
+                            OriginReportStatus::NeedsInput,
+                            format!(
+                                "Request {} needs input: {}",
+                                request.request_id, request.summary
+                            ),
+                            Some(format!(
+                                "question:{:x}",
+                                Sha256::digest(request.request_id.as_str())
+                            )),
+                            Some((request.request_id.clone(), line.seq)),
+                        )
+                        .await;
+                        true
+                    }
+                    _ => false,
+                };
+                if handled {
                     watched_host
                         .inner
                         .remote_dispatch
@@ -3668,47 +4085,85 @@ async fn deliver_remote_run_completion(
         _ => OriginReportStatus::Failed,
     };
     let summary = completion_summary(host, &binding.thread_id, finished).await;
+    deliver_remote_wake(
+        host,
+        binding,
+        Some(finished.run_id.clone()),
+        status,
+        summary,
+        None,
+        None,
+    )
+    .await;
+}
+
+async fn deliver_remote_wake(
+    host: &Host,
+    binding: &RemoteOriginBinding,
+    run_id: Option<RunId>,
+    status: OriginReportStatus,
+    summary: String,
+    idempotency_key: Option<String>,
+    pending_request: Option<(goat2_contracts::RequestId, u64)>,
+) {
     let deadline = tokio::time::Instant::now() + COMPLETION_WAKE_DEADLINE;
     let mut attempt = 0usize;
     loop {
+        let pending_error = if let Some((request_id, after)) = &pending_request {
+            let store = host.inner.store.clone();
+            let thread_id = binding.thread_id.clone();
+            let after = *after;
+            match tokio::task::spawn_blocking(move || store.read_after(&thread_id, after)).await {
+                Ok(Ok(lines)) if lines.iter().any(|line| matches!(&line.event, LogEvent::RequestResolved(resolved) if &resolved.request_id == request_id)) => return,
+                Ok(Ok(_)) => None,
+                Ok(Err(error)) => Some(format!("cannot check pending request: {error}")),
+                Err(error) => Some(format!("cannot check pending request: {error}")),
+            }
+        } else {
+            None
+        };
         let body = PeerRpcBody::DeliverOriginReport {
             correlation_id: binding.correlation_id.clone(),
             remote_thread_id: binding.thread_id.clone(),
-            run_id: Some(finished.run_id.clone()),
+            run_id: run_id.clone(),
             sequence: None,
             status,
             summary: summary.clone(),
             source: OriginReportSource::Runtime,
-            idempotency_key: None,
+            idempotency_key: idempotency_key.clone(),
         };
         // The origin answering with a non-retryable refusal is final. Anything else (offline,
         // unknown while Pen reconnects, busy, timed out) is transient until the deadline.
-        let failure = match call_peer_rpc(
-            &host.inner.remote_dispatch,
-            &binding.origin_peer_node_id,
-            body,
-        )
-        .await
-        {
-            Ok((resp, _, _)) if resp.ok => return,
-            Ok((resp, _, _)) if resp.error.as_ref().is_none_or(|e| !e.retryable) => {
-                tracing::warn!(
-                    thread = %binding.thread_id,
-                    origin_peer = %binding.origin_peer_node_id,
-                    error = ?resp.error,
-                    "origin peer refused remote completion wake"
-                );
-                return;
+        let failure = if let Some(error) = pending_error {
+            error
+        } else {
+            match call_peer_rpc(
+                &host.inner.remote_dispatch,
+                &binding.origin_peer_node_id,
+                body,
+            )
+            .await
+            {
+                Ok((resp, _, _)) if resp.ok => return,
+                Ok((resp, _, _)) if resp.error.as_ref().is_none_or(|e| !e.retryable) => {
+                    tracing::warn!(
+                        thread = %binding.thread_id,
+                        origin_peer = %binding.origin_peer_node_id,
+                        error = ?resp.error,
+                        "origin peer refused remote completion wake"
+                    );
+                    return;
+                }
+                Ok((resp, _, _)) => format!("{:?}", resp.error),
+                Err(err) => format!("{err:?}"),
             }
-            Ok((resp, _, _)) => format!("{:?}", resp.error),
-            Err(err) => format!("{err:?}"),
         };
         if tokio::time::Instant::now() >= deadline {
             tracing::warn!(
                 thread = %binding.thread_id,
                 origin_peer = %binding.origin_peer_node_id,
                 error = %failure,
-                "gave up delivering remote completion wake: origin unreachable for 24 h"
+                "gave up delivering remote wake after 24 h"
             );
             return;
         }

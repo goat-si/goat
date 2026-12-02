@@ -13,14 +13,16 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use goat2_contracts::{
     ClientFrame, InputMode, InputSource, LaunchLineage, LaunchLineageKind, LaunchLineageVia,
-    LogEvent, MachineRef, ModelSelection, ProjectText, RuntimeMode, ThreadId, ThreadKind,
+    LogEvent, MachineRef, ModelSelection, NotifyKind, ProjectText, RequestKind, RunId, RuntimeMode,
+    ThreadId, ThreadKind, UserNotified,
 };
 use goat2_host::api::{
     Caller, ErrorCode, McpHost, OriginReportArgs, OriginReportStatus, ReportDeliveryMode,
-    SurfaceResult, TaskCreateArgs, TaskCreateTarget, ThreadLaunchArgs, ThreadReadArgs,
-    ThreadSendArgs, ThreadStatusArgs, WsHost,
+    SurfaceResult, TaskCreateArgs, TaskCreateTarget, ThreadLaunchArgs, ThreadListArgs,
+    ThreadReadArgs, ThreadSendArgs, ThreadStatusArgs, WsHost,
 };
 use goat2_host::core::{Host, HostOptions};
+use goat2_host::engine::EngineEvent;
 use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript};
 use goat2_host::mcp::remote_dispatch::{
     OpenedPeerStream, OriginReportSource, PeerDialer, PeerRpcBody, PeerRpcRequest, RemoteDialError,
@@ -30,6 +32,7 @@ use goat2_host::stall::StallRecorder;
 use goat2_host::store::LaneAStore;
 use goat2_host::ws::WsOptions;
 use goat2_host::ws::peer::{Peer, PeerAccess, PeerIo, peer_io, peer_router, serve_peers};
+use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
 
 struct PeerNodeHarness {
@@ -76,6 +79,25 @@ impl LoopbackMeshDialer {
 
 #[async_trait]
 impl PeerDialer for LoopbackMeshDialer {
+    fn bound_peers(&self) -> Vec<String> {
+        let mut peers: Vec<_> = self
+            .peers
+            .lock()
+            .unwrap()
+            .values()
+            .map(|(node, _)| node.clone())
+            .collect();
+        peers.sort();
+        peers.dedup();
+        peers
+    }
+    fn is_bound_peer(&self, node_id: &str) -> bool {
+        self.peers
+            .lock()
+            .unwrap()
+            .values()
+            .any(|(node, _)| node == node_id)
+    }
     async fn open_rpc_stream(&self, host: &str) -> Result<OpenedPeerStream, RemoteDialError> {
         let (peer_node_id, tx) = {
             let map = self.peers.lock().unwrap();
@@ -503,6 +525,9 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
 
     let dialer_a = LoopbackMeshDialer::new("peer-a", "peer-a");
     dialer_a.register("peer-b", "peer-b", peer_b.streams.clone());
+    let (offline_tx, offline_rx) = mpsc::channel(1);
+    drop(offline_rx);
+    dialer_a.register("peer-offline", "peer-offline", offline_tx);
     peer_a.host.set_peer_dialer(dialer_a);
 
     let dialer_b = LoopbackMeshDialer::new("peer-b", "peer-b");
@@ -644,8 +669,8 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
         "{lines_str}"
     );
 
-    // Negative 1: coord_1 CANNOT read, send, or check status of Peer B's private local thread.
-    for res in [
+    // A bound peer may read and send to a local thread it did not launch.
+    let private_read = unwrap_ok(
         peer_a
             .host
             .thread_read(
@@ -655,7 +680,7 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
                     host: Some("peer-b".into()),
                     before: None,
                     limit: None,
-                    view: None,
+                    view: Some("summary".into()),
                     tail: None,
                     after_position: None,
                     run_limit: None,
@@ -663,6 +688,10 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
                 },
             )
             .await,
+    );
+    assert_eq!(private_read["view"], "summary");
+    assert_eq!(private_read["card"]["threadId"], private_b_id.as_str());
+    unwrap_ok(
         peer_a
             .host
             .thread_send(
@@ -670,83 +699,234 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
                 ThreadSendArgs {
                     thread_id: private_b_id.clone(),
                     host: Some("peer-b".into()),
-                    text: "unauthorized".into(),
+                    text: "Message to existing thread".into(),
                     mode: None,
                     client_request_id: None,
                 },
             )
             .await,
+    );
+
+    // Read options must filter and truncate on the remote host, not just decode successfully.
+    peer_b
+        .host
+        .store()
+        .append(
+            &worker_b_id,
+            ["one", "two", "three"]
+                .iter()
+                .enumerate()
+                .map(|(index, text)| {
+                    LogEvent::UserNotified(UserNotified {
+                        run_id: Some(RunId::new(format!("option-run-{index}"))),
+                        kind: NotifyKind::Ack,
+                        text: format!("{text} {}", "x".repeat(50)),
+                        source: None,
+                    })
+                })
+                .collect(),
+        )
+        .unwrap();
+
+    // A second coordinator can also read and send to the first one's launched thread.
+    let read_by_other = unwrap_ok(
         peer_a
             .host
-            .thread_status(
-                &coord_1,
-                ThreadStatusArgs {
-                    thread_id: private_b_id.clone(),
+            .thread_read(
+                &coord_2,
+                ThreadReadArgs {
+                    thread_id: worker_b_id.clone(),
                     host: Some("peer-b".into()),
+                    before: None,
+                    limit: None,
+                    view: Some("messages".into()),
+                    tail: Some(10),
+                    after_position: Some(0),
+                    run_limit: Some(1),
+                    max_chars_per_item: Some(20),
                 },
             )
             .await,
-    ] {
-        match res {
-            SurfaceResult::Error { error } => {
-                assert_eq!(error.code, ErrorCode::PermissionDenied);
-                assert_eq!(error.reason, "not_authorized");
-            }
-            other => panic!("expected PermissionDenied on private thread, got {other:?}"),
+    );
+    assert_eq!(read_by_other["view"], "messages");
+    let lines = read_by_other["lines"].as_array().unwrap();
+    let seeded: Vec<_> = lines
+        .iter()
+        .filter(|line| {
+            line["runId"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("option-run-"))
+        })
+        .collect();
+    assert_eq!(seeded.len(), 1);
+    assert_eq!(seeded[0]["runId"], "option-run-2");
+    assert!(seeded[0]["text"].as_str().unwrap().chars().count() <= 20);
+    let seq = seeded[0]["seq"].as_u64().unwrap();
+    let after = unwrap_ok(
+        peer_a
+            .host
+            .thread_read(
+                &coord_2,
+                ThreadReadArgs {
+                    thread_id: worker_b_id.clone(),
+                    host: Some("peer-b".into()),
+                    before: None,
+                    limit: None,
+                    view: Some("messages".into()),
+                    tail: Some(1),
+                    after_position: Some(seq),
+                    run_limit: None,
+                    max_chars_per_item: None,
+                },
+            )
+            .await,
+    );
+    assert!(after["lines"].as_array().unwrap().is_empty());
+    unwrap_ok(
+        peer_a
+            .host
+            .thread_send(
+                &coord_2,
+                ThreadSendArgs {
+                    thread_id: worker_b_id.clone(),
+                    host: Some("peer-b".into()),
+                    text: "Another coordinator".into(),
+                    mode: None,
+                    client_request_id: None,
+                },
+            )
+            .await,
+    );
+
+    // Status is still scoped to the launcher.
+    for (caller, tid) in [(&coord_1, &private_b_id), (&coord_2, &worker_b_id)] {
+        match peer_a
+            .host
+            .thread_status(
+                caller,
+                ThreadStatusArgs {
+                    thread_id: tid.clone(),
+                    host: Some("peer-b".into()),
+                },
+            )
+            .await
+        {
+            SurfaceResult::Error { error } => assert_eq!(error.code, ErrorCode::PermissionDenied),
+            other => panic!("expected scoped status refusal, got {other:?}"),
         }
     }
 
-    // Negative 2: coord_2 (different thread on Peer A) CANNOT access worker_b launched by coord_1.
-    for res in [
-        peer_a
-            .host
-            .thread_read(
-                &coord_2,
-                ThreadReadArgs {
-                    thread_id: worker_b_id.clone(),
-                    host: Some("peer-b".into()),
-                    before: None,
-                    limit: None,
-                    view: None,
-                    tail: None,
-                    after_position: None,
-                    run_limit: None,
-                    max_chars_per_item: None,
-                },
-            )
-            .await,
-        peer_a
-            .host
-            .thread_send(
-                &coord_2,
-                ThreadSendArgs {
-                    thread_id: worker_b_id.clone(),
-                    host: Some("peer-b".into()),
-                    text: "hijack".into(),
-                    mode: None,
-                    client_request_id: None,
-                },
-            )
-            .await,
-        peer_a
-            .host
-            .thread_status(
-                &coord_2,
-                ThreadStatusArgs {
-                    thread_id: worker_b_id.clone(),
-                    host: Some("peer-b".into()),
-                },
-            )
-            .await,
-    ] {
-        match res {
-            SurfaceResult::Error { error } => {
-                assert_eq!(error.code, ErrorCode::PermissionDenied);
-                assert_eq!(error.reason, "not_authorized");
-            }
-            other => panic!("expected PermissionDenied for coord_2, got {other:?}"),
+    let target_args: ThreadListArgs = serde_json::from_value(serde_json::json!({
+        "host": "peer-b", "allProjects": true, "includeSubagents": true
+    }))
+    .unwrap();
+    let remote_list = unwrap_ok(peer_a.host.thread_list(&coord_1, target_args).await);
+    assert!(
+        remote_list["threads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["threadId"] == private_b_id.as_str())
+    );
+
+    let mut cursor = None;
+    let mut seen = BTreeSet::new();
+    let mut exhausted = false;
+    for _ in 0..20 {
+        let args: ThreadListArgs = serde_json::from_value(serde_json::json!({
+            "allHosts": true, "includeSubagents": true, "limit": 1, "cursor": cursor
+        }))
+        .unwrap();
+        let page = unwrap_ok(peer_a.host.thread_list(&coord_1, args).await);
+        assert!(page.to_string().len() <= 8192);
+        assert!(
+            page["unavailableHosts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["host"] == "peer-offline")
+        );
+        for item in page["threads"].as_array().unwrap() {
+            assert!(seen.insert((
+                item["host"].as_str().unwrap().to_owned(),
+                item["threadId"].as_str().unwrap().to_owned()
+            )));
+        }
+        if page["hasMore"] == false {
+            exhausted = true;
+            break;
+        }
+        cursor = Some(page["nextCursor"].as_str().expect("page cursor").to_owned());
+    }
+    assert!(exhausted, "allHosts pagination must terminate");
+    assert!(seen.contains(&("peer-b".into(), private_b_id.as_str().into())));
+    assert!(seen.contains(&("peer-a".into(), coord_1_id.as_str().into())));
+
+    // Force the response budget to split a page spanning both hosts.
+    let engine = peer_a.host.store().card(&coord_1_id).unwrap().engine;
+    for (label, node) in [("a", &peer_a), ("b", &peer_b)] {
+        for i in 0..35 {
+            let id = ThreadId::new(format!("budget-{label}-{i:03}"));
+            node.host
+                .store()
+                .create(
+                    &id,
+                    goat2_contracts::ThreadCreated {
+                        kind: ThreadKind::User,
+                        title: format!("{label}-{i}: {}", "long title ".repeat(15)),
+                        project_id: None,
+                        bot_id: None,
+                        parent: None,
+                        launched_by: None,
+                        side_chat_of: None,
+                        forked_from: None,
+                        engine_ref: None,
+                        workspace: None,
+                        client_request_id: None,
+                        request_hash: None,
+                        engine: engine.clone(),
+                        follow_up_mode: goat2_contracts::FollowUpMode::Steer,
+                    },
+                )
+                .unwrap();
         }
     }
+    let expected: BTreeSet<_> = [("peer-a", &peer_a), ("peer-b", &peer_b)]
+        .into_iter()
+        .flat_map(|(host, node)| {
+            node.host
+                .store()
+                .cards()
+                .into_iter()
+                .map(move |card| (host.to_owned(), card.id.as_str().to_owned()))
+        })
+        .collect();
+    let mut cursor = None;
+    let mut visited = BTreeSet::new();
+    let mut budget_split = false;
+    let mut exhausted = false;
+    for _ in 0..100 {
+        let args: ThreadListArgs = serde_json::from_value(serde_json::json!({
+            "allHosts": true, "includeSubagents": true, "limit": 100, "cursor": cursor
+        }))
+        .unwrap();
+        let page = unwrap_ok(peer_a.host.thread_list(&coord_1, args).await);
+        assert!(page.to_string().len() <= 7200);
+        budget_split |= page["truncatedByBudget"] == true;
+        for item in page["threads"].as_array().unwrap() {
+            assert!(visited.insert((
+                item["host"].as_str().unwrap().to_owned(),
+                item["threadId"].as_str().unwrap().to_owned()
+            )));
+        }
+        if page["hasMore"] == false {
+            exhausted = true;
+            break;
+        }
+        cursor = Some(page["nextCursor"].as_str().unwrap().to_owned());
+    }
+    assert!(exhausted && budget_split);
+    assert_eq!(visited, expected);
 
     // Negative 3: A different Pen peer (`peer-c`) spoofing `caller_thread_id = coord_1_id` is denied.
     let spoofed_peer = Peer {
@@ -772,6 +952,20 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
     let err = spoof_resp.error.unwrap();
     assert_eq!(err.code, ErrorCode::PermissionDenied);
     assert_eq!(err.reason, "not_authorized");
+    let list_spoof = peer_b
+        .host
+        .handle_peer_rpc(
+            &spoofed_peer,
+            PeerRpcRequest {
+                req_id: "spoof-list".into(),
+                body: PeerRpcBody::ListThreads {
+                    caller_thread_id: ThreadId::new("spoofed-caller"),
+                    args: ThreadListArgs::default(),
+                },
+            },
+        )
+        .await;
+    assert_eq!(list_spoof.error.unwrap().code, ErrorCode::PermissionDenied);
 
     peer_a.host.shutdown().await;
     peer_b.host.shutdown().await;
@@ -830,6 +1024,65 @@ async fn remote_origin_report_and_completion_deliver_quoted_remote_reports_to_or
 
     // Wait for worker_b's run to start on Peer B.
     let worker_b_caller = wait_for_active_caller(&peer_b.host, &peer_b.fake, &worker_b_id).await;
+
+    assert!(peer_b.fake.emit(
+        &worker_b_id,
+        EngineEvent::RequestOpened {
+            turn_id: peer_b.fake.active_turn(&worker_b_id).unwrap(),
+            key: "question-key".into(),
+            item_id: None,
+            kind: RequestKind::Question,
+            summary: "Which branch?".into(),
+            item: None,
+        },
+    ));
+    let question_wake =
+        wait_for_log_matching(&peer_a.host, &coord_id, "remote question wake", |t| {
+            t.contains("Which branch?") && t.contains("<remote_reports>")
+        })
+        .await;
+    assert!(question_wake.contains("needs_input"));
+    let request = peer_b
+        .host
+        .store()
+        .read_after(&worker_b_id, 0)
+        .unwrap()
+        .into_iter()
+        .find_map(|line| match line.event {
+            LogEvent::RequestOpened(request) if request.summary == "Which branch?" => Some(request),
+            _ => None,
+        })
+        .unwrap();
+    let retry = peer_a
+        .host
+        .handle_peer_rpc(
+            &Peer {
+                node_id: "peer-b".into(),
+                name: "peer-b".into(),
+            },
+            PeerRpcRequest {
+                req_id: "question-retry".into(),
+                body: PeerRpcBody::DeliverOriginReport {
+                    correlation_id: correlation_id.clone(),
+                    remote_thread_id: worker_b_id.clone(),
+                    run_id: request.run_id.clone(),
+                    sequence: None,
+                    status: OriginReportStatus::NeedsInput,
+                    summary: format!(
+                        "Request {} needs input: {}",
+                        request.request_id, request.summary
+                    ),
+                    source: OriginReportSource::Runtime,
+                    idempotency_key: Some(format!(
+                        "question:{:x}",
+                        Sha256::digest(request.request_id.as_str())
+                    )),
+                },
+            },
+        )
+        .await;
+    assert!(retry.ok);
+    assert_eq!(retry.value.unwrap()["deduplicated"], true);
 
     // Explicit origin.report containing a prompt-injection closing tag attempt (including Unicode
     // line separator \u{2028} / \u{2029}, P1-1).

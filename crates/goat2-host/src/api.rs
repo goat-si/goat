@@ -945,6 +945,8 @@ pub struct ThreadListArgs {
     #[serde(default)]
     pub all_projects: Option<bool>,
     #[serde(default)]
+    pub all_hosts: Option<bool>,
+    #[serde(default)]
     pub host: Option<String>,
     #[serde(default)]
     pub status: Option<String>,

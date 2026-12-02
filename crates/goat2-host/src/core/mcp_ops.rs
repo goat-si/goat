@@ -4235,17 +4235,17 @@ impl McpHost for Host {
     }
 
     async fn thread_list(&self, caller: &Caller, args: ThreadListArgs) -> SurfaceResult {
+        if args.all_hosts == Some(true) {
+            return crate::mcp::remote_dispatch::thread_list_everywhere(self, caller, args).await;
+        }
         let remote_host =
             match crate::mcp::remote_dispatch::resolve_target_host(self, args.host.as_deref()) {
                 Ok(h) => h,
                 Err(e) => return e,
             };
         if let Some(peer_host) = remote_host {
-            return err(
-                ErrorCode::Unavailable,
-                "not_supported",
-                format!("Remote thread.list on host '{peer_host}' is not available yet"),
-            );
+            return crate::mcp::remote_dispatch::thread_list_remote(self, caller, &peer_host, args)
+                .await;
         }
         if args.project_id.is_some() && args.all_projects == Some(true) {
             return err(
