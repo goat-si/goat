@@ -406,4 +406,161 @@ describe("V1ChangesSurface live invalidation & all-scope file-jump routing", () 
     await renderFor("t-child");
     expect(container.querySelector("[data-mock-diff-panel]")?.getAttribute("data-default-scope")).toBe("turn");
   });
+
+  it("shows Live/Sealed tags, accessible aria-disabled Restore button with tooltip, no duplicate Undo banner, and external-edit warning", async () => {
+    const h = makeHarness();
+    const threadId = "t-live-sealed-restore";
+    const cwd = "/repo-live-sealed";
+    const { installReviewHost, goat2DiffPreviewInput, reviewEnvironment } = await import("../../state/review.ts");
+    const { appAtomRegistry } = await import("../../../rpc/atomRegistry.ts");
+    const { useCheckpointRollbackStore } = await import("../../state/checkpointRollback.ts");
+    const { demoWorld } = await import("../../../../host/demoWorld.ts");
+
+    const baseCard = Object.values(demoWorld().threads)[0]!.card;
+    const activeCard = {
+      ...baseCard,
+      id: threadId,
+      kind: "user" as const,
+      status: "running" as const,
+      activeRunId: "r-live-1",
+      machine: undefined,
+    };
+
+    const stopHost = installReviewHost(h.client);
+    try {
+      // Select turn scope explicitly (user threads default to branch scope).
+      useDiffPanelStore
+        .getState()
+        .selectTurn(scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId)), LATEST_TURN);
+      // Seed undoByThread to prove V1ChangesSurface NEVER renders a duplicate Undo banner.
+      useCheckpointRollbackStore.getState().setUndoAvailable(threadId, {
+        label: "Turn 1",
+        runMarker: "|r-0|",
+      });
+
+      await act(async () => {
+        root.render(
+          <HostProvider value={{ client: h.client, now: () => new Date(), desktop: false, build: null }}>
+            <V1ChangesSurface threadId={threadId} cwd={cwd} visible />
+          </HostProvider>,
+        );
+      });
+      await flush();
+
+      // Emit active card with running turn
+      const cardSub = h.sent.find((f) => f.type === "subscribe_cards");
+      const baseCardSeq = activeCard.cardSeq ?? 1;
+      const emitCard = async (nextCard: ThreadCard) => {
+        if (cardSub?.type !== "subscribe_cards") return;
+        await act(async () => {
+          h.emit({ type: "card_changed", subId: cardSub.subId, card: nextCard });
+          h.emit({
+            type: "cards_caught_up",
+            subId: cardSub.subId,
+            cursor: { epoch: 1, cardSeq: nextCard.cardSeq },
+          } as HostFrame);
+          await new Promise((r) => setTimeout(r, 25));
+        });
+      };
+      await emitCard({ ...activeCard, cardSeq: baseCardSeq + 1 });
+
+      const input = goat2DiffPreviewInput({
+        cwd,
+        threadId,
+        scope: "turn",
+        ignoreWhitespace: true,
+      });
+      const atom = reviewEnvironment.diffPreview({
+        environmentId: GOAT2_ENVIRONMENT_ID,
+        input,
+      });
+      const unmountAtom = appAtomRegistry.mount(atom);
+      const diffReq = [...h.sent].reverse().find((f) => f.type === "vcs_diff" && f.scope === "turn");
+      expect(diffReq).toBeDefined();
+      if (diffReq?.type === "vcs_diff") {
+        await act(async () => {
+          h.emit({
+            type: "vcs_diff",
+            reqId: diffReq.reqId,
+            threadId,
+            diff: {
+              scope: "turn",
+              state: "ready",
+              turn: 2,
+              runId: "r-live-1",
+              from: "1".repeat(40),
+              to: "2".repeat(40),
+              files: FILES,
+              totals: { count: 2, additions: 19, deletions: 2 },
+              turns: [],
+              restoreSafety: {
+                externalEditCount: 1,
+                externalEditPaths: ["src/a.ts"],
+                truncated: false,
+              },
+            },
+          });
+        });
+      }
+      await flush();
+
+      // 1. Live tag has NO aria-live; persistent sr-only polite live region is quiet while live; no duplicate Undo banner
+      const liveTag = container.querySelector('[data-changes-turn-status="live"]');
+      expect(liveTag).not.toBeNull();
+      expect(liveTag?.textContent).toBe("Live · updating");
+      expect(liveTag?.getAttribute("aria-live")).toBeNull();
+      const liveRegion = container.querySelector('[data-changes-sealed-live-region][aria-live="polite"]');
+      expect(liveRegion).not.toBeNull();
+      expect(liveRegion?.textContent).toBe("");
+      expect(container.querySelector("[data-changes-undo-banner]")).toBeNull();
+
+      // 2. Restore button is focusable via aria-disabled="true" (NOT HTML disabled, NO native title=)
+      const disabledRestore = container.querySelector<HTMLButtonElement>('[data-changes-rollback-turn="2"]');
+      expect(disabledRestore).not.toBeNull();
+      expect(disabledRestore?.getAttribute("aria-disabled")).toBe("true");
+      expect(disabledRestore?.disabled).toBe(false);
+      expect(disabledRestore?.getAttribute("title")).toBeNull();
+
+      // Clicking aria-disabled Restore does not open dialog
+      await act(async () => {
+        disabledRestore?.click();
+      });
+      expect(document.querySelector("[data-checkpoint-rollback-dialog]")).toBeNull();
+
+      // 3. Turn seals (activeRunId -> null) -> Sealed tag renders & persistent aria-live="polite" announces "Changes sealed"
+      await emitCard({ ...activeCard, cardSeq: baseCardSeq + 2, status: "idle", activeRunId: undefined });
+      await flush();
+
+      const sealedTag = container.querySelector('[data-changes-turn-status="sealed"]');
+      expect(sealedTag).not.toBeNull();
+      expect(sealedTag?.textContent).toBe("Sealed");
+      expect(liveRegion?.textContent).toBe("Changes sealed");
+
+      // Clicking enabled Restore opens CheckpointRollbackDialog with external-edit warning
+      const enabledRestore = container.querySelector<HTMLButtonElement>('[data-changes-rollback-turn="2"]');
+      expect(enabledRestore?.getAttribute("aria-disabled")).toBeNull();
+      await act(async () => {
+        enabledRestore?.click();
+      });
+      const dialog = document.querySelector("[data-checkpoint-rollback-dialog]");
+      expect(dialog).not.toBeNull();
+      expect(dialog?.textContent).toContain("1 file edited outside GOAT will be overwritten · Show");
+
+      // 4. Remote thread hides Restore button
+      await emitCard({
+        ...activeCard,
+        cardSeq: baseCardSeq + 3,
+        status: "idle",
+        activeRunId: undefined,
+        machine: { nodeId: "node-remote", name: "Remote Box" },
+      });
+      await flush();
+      expect(container.querySelector("[data-changes-rollback-turn]")).toBeNull();
+
+      unmountAtom();
+      useCheckpointRollbackStore.getState().resetForTests();
+    } finally {
+      stopHost();
+    }
+  });
 });

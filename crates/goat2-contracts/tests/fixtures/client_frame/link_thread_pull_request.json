@@ -1,0 +1,1 @@
+{"type":"link_thread_pull_request","reqId":"r","clientRequestId":"c","threadId":"t1","pullRequest":{"host":"github.com","repository":"owner/repo","number":42},"url":"https://github.com/owner/repo/pull/42"}

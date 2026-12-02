@@ -382,6 +382,7 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<TurnItemBody>(&cfg)?;
         export::<AgentCursorSnapshot>(&cfg)?;
         export::<DiffScope>(&cfg)?;
+        export::<CheckpointRestoreSafety>(&cfg)?;
         export::<EngineDiagnosis>(&cfg)?;
         export::<ProviderUsageSnapshot>(&cfg)?;
         export::<UsageLedgerSnapshot>(&cfg)?;

@@ -972,7 +972,10 @@ pub fn phone_frame_allowed(frame: &ClientFrame) -> bool {
         | ClientFrame::SshHostPrepare { .. }
         | ClientFrame::FleetUpdateCheck { .. }
         | ClientFrame::FleetUpdateApply { .. }
-        | ClientFrame::OpencodexSync { .. } => false,
+        | ClientFrame::OpencodexSync { .. }
+        // Denied: manual thread PR linking/unlinking (desktop/web only for now)
+        | ClientFrame::LinkThreadPullRequest { .. }
+        | ClientFrame::UnlinkThreadPullRequest { .. } => false,
     }
 }
 
@@ -1277,6 +1280,20 @@ mod tests {
                 "reqId": "sec-4",
                 "clientRequestId": "cid-sec-4",
                 "id": "sec_0123456789abcdef0123456789abcdef"
+            }),
+            json!({
+                "type": "link_thread_pull_request",
+                "reqId": "r9",
+                "clientRequestId": "c9",
+                "threadId": "thr-1",
+                "pullRequest": {"host": "github.com", "repository": "owner/repo", "number": 42}
+            }),
+            json!({
+                "type": "unlink_thread_pull_request",
+                "reqId": "r10",
+                "clientRequestId": "c10",
+                "threadId": "thr-1",
+                "pullRequest": {"host": "github.com", "repository": "owner/repo", "number": 42}
             }),
         ];
         for sample in denied_samples {

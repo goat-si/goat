@@ -298,6 +298,13 @@ describe("Turn Fork (v2ItemSupport + onForkFromRun + TurnForkMenu + FakeHost)", 
     world.threads[card.id] = { card, lines };
     const fake = new FakeHost(world, { connect: "open" });
     const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: null });
+    vi.spyOn(client, "vcsDiff").mockResolvedValue({
+      scope: "turn",
+      state: "ready",
+      files: [],
+      totals: { count: 0, additions: 0, deletions: 0 },
+      turns: [],
+    });
     const commandSpy = vi.spyOn(client, "command");
     const toastSpy = vi.spyOn(toastManager, "add").mockReturnValue("toast-1");
     const onOpenThread = vi.fn();

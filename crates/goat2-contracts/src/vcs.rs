@@ -96,6 +96,21 @@ pub struct TurnCheckpoint {
     pub files: Option<CheckpointFileTotals>,
 }
 
+/// Shared-folder external edit conflict summary for checkpoint rollback.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckpointRestoreSafety {
+    /// Total number of files edited outside GOAT since the thread's latest checkpoint or restore
+    /// that would be overwritten by restoring a checkpoint.
+    pub external_edit_count: u32,
+    /// Sorted relative paths of externally edited files (capped at 50 for wire safety).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub external_edit_paths: Vec<String>,
+    /// True when `external_edit_paths` is a prefix of `external_edit_count`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
+}
+
 /// Answer to `vcs_diff`: the file list of one scope, without patches. Patches come one request per
 /// opened file (`vcs_patch`) between `from` and `to`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
@@ -133,6 +148,14 @@ pub struct DiffList {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub message: Option<String>,
+    /// Durable indicator that an undo snapshot ref exists for this thread (survives UI reload).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub has_undo: Option<bool>,
+    /// External-edit safety summary for checkpoint restore on this thread's folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub restore_safety: Option<CheckpointRestoreSafety>,
 }
 
 /// Answer to `vcs_patch`: the unified patch of the asked paths, cut at 10,000,000 bytes with v1's

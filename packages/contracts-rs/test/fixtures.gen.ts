@@ -1163,6 +1163,19 @@ export const client_frame__handoff_worktree = {
   "type": "handoff_worktree"
 } satisfies ClientFrame;
 
+export const client_frame__link_thread_pull_request = {
+  "clientRequestId": "c",
+  "pullRequest": {
+    "host": "github.com",
+    "number": 42,
+    "repository": "owner/repo"
+  },
+  "reqId": "r",
+  "threadId": "t1",
+  "type": "link_thread_pull_request",
+  "url": "https://github.com/owner/repo/pull/42"
+} satisfies ClientFrame;
+
 export const client_frame__list_bot_notes = {
   "botId": "b",
   "clientRequestId": "c",
@@ -2273,6 +2286,18 @@ export const client_frame__trust_machine = {
   "penNodeId": "bbbbbbbbbbbbbbbbbbbbbbbbbb",
   "reqId": "example",
   "type": "trust_machine"
+} satisfies ClientFrame;
+
+export const client_frame__unlink_thread_pull_request = {
+  "clientRequestId": "c",
+  "pullRequest": {
+    "host": "github.com",
+    "number": 42,
+    "repository": "owner/repo"
+  },
+  "reqId": "r",
+  "threadId": "t1",
+  "type": "unlink_thread_pull_request"
 } satisfies ClientFrame;
 
 export const client_frame__unpin_thread = {

@@ -307,20 +307,10 @@ describe("Live mid-turn diff refresh, Changes rollback strip & Codex inline patc
     });
     expect(vcsDiffSpy.mock.calls.length).toBeGreaterThan(callsBeforeRollback);
 
-    // Inline Undo strip appears in V1ChangesSurface and calls revert_checkpoint with undo: true
-    const undoBtn = container.querySelector<HTMLButtonElement>('[data-changes-undo-action]');
-    expect(undoBtn).not.toBeNull();
-    await act(async () => {
-      undoBtn!.click();
-    });
-    await settle(80);
-
-    expect(commandSpy).toHaveBeenCalledWith({
-      type: "revert_checkpoint",
-      threadId: card.id,
-      restoreFiles: true,
-      undo: true,
-    });
+    // Consolidated Undo safety lives in the single inline strip above the composer (never duplicated in V1ChangesSurface).
+    expect(container.querySelector('[data-changes-undo-banner]')).toBeNull();
+    expect(container.querySelector('[data-changes-undo-action]')).toBeNull();
+    expect(useCheckpointRollbackStore.getState().undoByThread[card.id]).toBeDefined();
   });
 
   it("FileChangeInlineDiff renders Codex inline wireItem.patch immediately mid-turn without get_turn_item or vcs_diff", async () => {

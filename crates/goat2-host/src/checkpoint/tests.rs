@@ -1824,3 +1824,473 @@ async fn active_running_turn_serves_live_diff_and_patch_once_files_change() {
         assert!(patch.patch.contains("+brand-new"), "{}", patch.patch);
     }
 }
+
+#[tokio::test]
+async fn revert_rescue_ref_created_survives_new_turn_and_prunes_after_30_days() {
+    let fx = Fixture::new();
+    fx.run_turn("run-1", |repo| write(repo, "a.txt", "turn1\n"))
+        .await;
+    fx.run_turn("run-2", |repo| write(repo, "a.txt", "turn2\n"))
+        .await;
+    write(&fx.repo, "pre-revert.txt", "keep-safe\n");
+
+    // 1. Revert to turn 1 creates both undo_ref and a rescue ref pointing to the safety commit.
+    fx.svc
+        .restore_checkpoint(&fx.thread, fx.cwd(), 1)
+        .await
+        .expect("restore turn 1");
+    let undo_commit = capture::resolve_commit(&fx.repo, &undo_ref(fx.thread.as_str()))
+        .await
+        .unwrap()
+        .expect("undo ref exists");
+    assert!(
+        restore::has_rescue_ref_for_commit(&fx.repo, &undo_commit).await,
+        "revert must create a refs/goat/revert-rescue/<ts> ref for the safety commit"
+    );
+
+    // 2. Starting a new turn deletes active undo_ref while keeping the rescue ref intact.
+    fx.run_turn("run-3", |repo| write(repo, "a.txt", "turn3\n"))
+        .await;
+    assert!(!fx.svc.has_undo(&fx.thread, fx.cwd()).await);
+    assert!(
+        restore::has_rescue_ref_for_commit(&fx.repo, &undo_commit).await,
+        "rescue ref must survive before_run_with even after undo_ref is deleted"
+    );
+
+    // 3. If an undo ref exists whose commit has no rescue ref yet, before_run_with archives it
+    //    into refs/goat/revert-rescue/<ts> before deleting undo_ref.
+    let head = capture::resolve_head(&fx.repo).await.unwrap().unwrap();
+    restore::update_undo_ref(&fx.repo, &undo_ref(fx.thread.as_str()), &head)
+        .await
+        .unwrap();
+    assert!(!restore::has_rescue_ref_for_commit(&fx.repo, &head).await);
+    fx.svc
+        .before_run(&fx.thread, fx.cwd(), &RunId::new("run-4"))
+        .await;
+    assert!(!fx.svc.has_undo(&fx.thread, fx.cwd()).await);
+    assert!(
+        restore::has_rescue_ref_for_commit(&fx.repo, &head).await,
+        "before_run_with must archive unrescued undo commit before deleting undo_ref"
+    );
+
+    // 4. Same-millisecond collision writes <ts>-1 instead of failing or overwriting.
+    let fixed_ms = 1_750_000_000_000u64;
+    let first = restore::write_rescue_ref(&fx.repo, &undo_commit, fixed_ms)
+        .await
+        .expect("first rescue ref");
+    let second = restore::write_rescue_ref(&fx.repo, &head, fixed_ms)
+        .await
+        .expect("second same-ms rescue ref");
+    assert_eq!(
+        first,
+        format!("{}1750000000000", restore::RESCUE_REF_PREFIX)
+    );
+    assert_eq!(
+        second,
+        format!("{}1750000000000-1", restore::RESCUE_REF_PREFIX)
+    );
+
+    // 5. prune_expired_rescue_refs removes refs > 30 days old (ms or secs) and preserves
+    //    refs <= 30 days old as well as unparseable refs.
+    let now_ms = 1_800_000_000_000u64;
+    let expired_ms = now_ms - restore::RESCUE_RETENTION_MS - 1_000;
+    let expired_secs = (now_ms - restore::RESCUE_RETENTION_MS - 60_000) / 1_000;
+    let boundary_ms = now_ms - restore::RESCUE_RETENTION_MS;
+    let fresh_ms = now_ms - 60_000;
+    let unparseable = format!("{}keep-manual-note", restore::RESCUE_REF_PREFIX);
+    let r_expired_ms = restore::write_rescue_ref(&fx.repo, &head, expired_ms)
+        .await
+        .unwrap();
+    let r_expired_secs = restore::write_rescue_ref(&fx.repo, &head, expired_secs)
+        .await
+        .unwrap();
+    let r_boundary = restore::write_rescue_ref(&fx.repo, &head, boundary_ms)
+        .await
+        .unwrap();
+    let r_fresh = restore::write_rescue_ref(&fx.repo, &head, fresh_ms)
+        .await
+        .unwrap();
+    git(&fx.repo, &["update-ref", &unparseable, &head]);
+
+    let pruned = restore::prune_expired_rescue_refs(&fx.repo, now_ms).await;
+    assert!(
+        pruned >= 2,
+        "expected at least 2 expired refs pruned, got {pruned}"
+    );
+    assert!(
+        capture::resolve_commit(&fx.repo, &r_expired_ms)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        capture::resolve_commit(&fx.repo, &r_expired_secs)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        capture::resolve_commit(&fx.repo, &r_boundary)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        capture::resolve_commit(&fx.repo, &r_fresh)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        capture::resolve_commit(&fx.repo, &unparseable)
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn restore_safety_detects_external_and_shared_folder_edits_without_false_positives() {
+    let fx = Fixture::new();
+
+    // Turn 1 edits tracked a.txt and creates an untracked file captured in the checkpoint.
+    fx.run_turn("run-1", |repo| {
+        write(repo, "a.txt", "turn1-a\n");
+        write(repo, "captured-untracked.txt", "part-of-turn1\n");
+    })
+    .await;
+
+    // 1. Clean against latest checkpoint: untracked file already in checkpoint -> 0 edits.
+    let clean = fx
+        .svc
+        .restore_safety(&fx.thread, fx.cwd())
+        .await
+        .expect("clean restore safety");
+    assert_eq!(clean.external_edit_count, 0);
+    assert!(clean.external_edit_paths.is_empty());
+    assert!(!clean.truncated);
+
+    let turn_list = fx.list(DiffScope::Turn).await;
+    assert_eq!(turn_list.restore_safety, Some(clean));
+
+    // 2. External tracked modification + external untracked files -> exact count & sorted paths.
+    write(&fx.repo, "a.txt", "external-a\n");
+    write(&fx.repo, "z-extra.txt", "new-z\n");
+    write(&fx.repo, "m-extra.txt", "new-m\n");
+    let dirty = fx
+        .svc
+        .restore_safety(&fx.thread, fx.cwd())
+        .await
+        .expect("dirty restore safety");
+    assert_eq!(dirty.external_edit_count, 3);
+    assert_eq!(
+        dirty.external_edit_paths,
+        vec![
+            "a.txt".to_owned(),
+            "m-extra.txt".to_owned(),
+            "z-extra.txt".to_owned(),
+        ]
+    );
+    assert!(!dirty.truncated);
+
+    // 3. Shared-folder edit by another thread is detected by the original thread.
+    let other_thread = ThreadId::new("thread-b");
+    std::fs::create_dir_all(fx.data.join("threads").join(other_thread.as_str())).unwrap();
+    fx.svc
+        .before_run(&other_thread, fx.cwd(), &RunId::new("other-1"))
+        .await;
+    write(&fx.repo, "shared-from-other.txt", "other-thread\n");
+    fx.svc
+        .after_run(&other_thread, fx.cwd(), &RunId::new("other-1"));
+    fx.svc.settled(&other_thread).await;
+
+    let shared_dirty = fx
+        .svc
+        .restore_safety(&fx.thread, fx.cwd())
+        .await
+        .expect("shared folder dirty safety");
+    assert_eq!(shared_dirty.external_edit_count, 4);
+    assert!(
+        shared_dirty
+            .external_edit_paths
+            .contains(&"shared-from-other.txt".to_owned())
+    );
+
+    // 4. Immediately after restoring thread A to turn 1, post-restore baseline -> 0 external edits.
+    fx.svc
+        .restore_checkpoint(&fx.thread, fx.cwd(), 1)
+        .await
+        .expect("restore to turn 1");
+    let after_restore = fx
+        .svc
+        .restore_safety(&fx.thread, fx.cwd())
+        .await
+        .expect("post-restore safety");
+    assert_eq!(after_restore.external_edit_count, 0);
+    assert!(after_restore.external_edit_paths.is_empty());
+    assert!(!after_restore.truncated);
+
+    // 5. Paths are capped at 50 with truncated=true when more than 50 files are externally edited.
+    for i in 0..55 {
+        write(&fx.repo, &format!("bulk-{i:02}.txt"), "bulk\n");
+    }
+    let capped = fx
+        .svc
+        .restore_safety(&fx.thread, fx.cwd())
+        .await
+        .expect("capped restore safety");
+    assert_eq!(capped.external_edit_count, 55);
+    assert_eq!(capped.external_edit_paths.len(), 50);
+    assert!(capped.truncated);
+}
+
+#[tokio::test]
+async fn diff_list_has_undo_is_durable_across_service_reload_and_clears_on_new_turn() {
+    let fx = Fixture::new();
+
+    // Non-repository folder leaves has_undo and restore_safety as None.
+    let plain = tempfile::tempdir().unwrap();
+    let plain_list = fx
+        .svc
+        .diff_list(
+            &fx.thread,
+            plain.path().to_str().unwrap(),
+            &DiffScope::Turn,
+            None,
+            false,
+            None,
+        )
+        .await;
+    assert_eq!(plain_list.state, DiffListState::NotRepository);
+    assert_eq!(plain_list.has_undo, None);
+    assert_eq!(plain_list.restore_safety, None);
+
+    // Initially false in a git repository.
+    fx.run_turn("run-1", |repo| write(repo, "a.txt", "turn1\n"))
+        .await;
+    let initial = fx.list(DiffScope::Turn).await;
+    assert_eq!(initial.has_undo, Some(false));
+
+    // After revert, has_undo is true.
+    fx.svc
+        .restore_checkpoint(&fx.thread, fx.cwd(), 0)
+        .await
+        .expect("revert to turn 0");
+    let after_revert = fx.list(DiffScope::Turn).await;
+    assert_eq!(after_revert.has_undo, Some(true));
+
+    // Fresh CheckpointService (simulating host/UI reload) still reports has_undo == Some(true).
+    let reloaded = CheckpointService::new(&fx.data);
+    let after_reload = reloaded
+        .diff_list(&fx.thread, fx.cwd(), &DiffScope::Turn, None, false, None)
+        .await;
+    assert_eq!(after_reload.has_undo, Some(true));
+
+    // Starting a new turn clears has_undo back to Some(false).
+    fx.run_turn("run-2", |repo| write(repo, "a.txt", "turn2\n"))
+        .await;
+    let after_new_turn = fx.list(DiffScope::Turn).await;
+    assert_eq!(after_new_turn.has_undo, Some(false));
+}
+
+#[tokio::test]
+async fn live_vcs_diff_coalesces_concurrent_requests_under_folder_lock() {
+    let fx = Fixture::new();
+    fx.run_turn("run-1", |repo| write(repo, "a.txt", "turn1\n"))
+        .await;
+    let active = RunId::new("run-2");
+    fx.svc.before_run(&fx.thread, fx.cwd(), &active).await;
+    write(&fx.repo, "b.txt", "live-concurrent-edit\n");
+
+    // Hold the folder lock so the leader waits on lock_for(cwd) while 3 peer callers coalesce.
+    let folder_lock = fx.svc.lock_for(&fx.repo);
+    let held_guard = folder_lock.lock().await;
+
+    let mut handles = Vec::new();
+    for _ in 0..4 {
+        let svc = fx.svc.clone();
+        let thread = fx.thread.clone();
+        let cwd = fx.cwd().to_owned();
+        let active = active.clone();
+        handles.push(tokio::spawn(async move {
+            svc.diff_list_with(
+                &thread,
+                &cwd,
+                &DiffScope::Turn,
+                None,
+                false,
+                Some(&active),
+                Some(&active),
+                None,
+            )
+            .await
+        }));
+    }
+
+    // Wait until 1 leader is registered in live_inflight and all 3 other callers joined as waiters.
+    for _ in 0..200 {
+        let inflight = fx
+            .svc
+            .live_inflight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .len();
+        let waiters = fx
+            .svc
+            .live_waiter_count
+            .load(std::sync::atomic::Ordering::SeqCst);
+        if inflight == 1 && waiters == 3 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(
+        fx.svc
+            .live_inflight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .len(),
+        1
+    );
+    assert_eq!(
+        fx.svc
+            .live_waiter_count
+            .load(std::sync::atomic::Ordering::SeqCst),
+        3
+    );
+    assert_eq!(
+        fx.svc
+            .live_capture_count
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "leader must wait for lock_for(cwd) before capturing"
+    );
+
+    // Release the folder lock: a single capture runs and satisfies all 4 concurrent callers.
+    drop(held_guard);
+
+    let mut commits = Vec::new();
+    for handle in handles {
+        let list = handle.await.expect("live diff task");
+        assert_eq!(list.state, DiffListState::Ready, "{list:?}");
+        assert_eq!(paths(&list), vec![("b.txt".into(), "change".into())]);
+        assert!(list.restore_safety.is_none());
+        commits.push(list.to.expect("live to commit"));
+    }
+    assert!(
+        commits.windows(2).all(|w| w[0] == w[1]),
+        "all 4 coalesced callers must observe the same snapshot commit: {commits:?}"
+    );
+    assert_eq!(
+        fx.svc
+            .live_capture_count
+            .load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "4 concurrent live vcs_diff calls must coalesce onto a single capture"
+    );
+    assert!(
+        fx.svc
+            .live_inflight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty(),
+        "live_inflight entry must be removed after completion"
+    );
+}
+
+#[tokio::test]
+async fn restore_safety_persists_restored_baseline_across_host_restart() {
+    let fx = Fixture::new();
+
+    // Turn 1 edits a.txt and adds an untracked file captured in Turn 1.
+    fx.run_turn("run-1", |repo| {
+        write(repo, "a.txt", "turn1-a\n");
+        write(repo, "t1-untracked.txt", "keep-in-turn1\n");
+    })
+    .await;
+
+    // Turn 2 modifies b.txt and creates a Turn-2-only file.
+    fx.run_turn("run-2", |repo| {
+        write(repo, "b.txt", "turn2-b\n");
+        write(repo, "t2-only.txt", "turn2-only\n");
+    })
+    .await;
+
+    // Restore Turn 1 (persists refs/goat/checkpoints/<id>/restored).
+    fx.svc
+        .restore_checkpoint(&fx.thread, fx.cwd(), 1)
+        .await
+        .expect("restore to turn 1");
+
+    // /restored ref must never pollute rebuild_index.
+    let rebuilt = rebuild_index(&fx.thread, &fx.repo).await;
+    assert_eq!(
+        rebuilt.turns.iter().map(|t| t.turn).collect::<Vec<_>>(),
+        vec![0, 1, 2]
+    );
+
+    // Simulate host restart with a brand-new CheckpointService (empty in-memory last_restored).
+    let reloaded = CheckpointService::new(&fx.data);
+    let clean = reloaded
+        .restore_safety(&fx.thread, fx.cwd())
+        .await
+        .expect("post-restart restore safety");
+    assert_eq!(clean.external_edit_count, 0);
+    assert!(clean.external_edit_paths.is_empty());
+    assert!(!clean.truncated);
+
+    // Externally editing one file is reported accurately against the persisted Turn 1 baseline.
+    write(&fx.repo, "a.txt", "external-after-restart\n");
+    let dirty = reloaded
+        .restore_safety(&fx.thread, fx.cwd())
+        .await
+        .expect("external edit after restart");
+    assert_eq!(dirty.external_edit_count, 1);
+    assert_eq!(dirty.external_edit_paths, vec!["a.txt".to_owned()]);
+    assert!(!dirty.truncated);
+
+    // Deleting an untracked file that was captured in Turn 1 is also detected.
+    std::fs::remove_file(fx.repo.join("t1-untracked.txt")).unwrap();
+    let deleted_untracked = reloaded
+        .restore_safety(&fx.thread, fx.cwd())
+        .await
+        .expect("deleted baseline untracked file");
+    assert_eq!(deleted_untracked.external_edit_count, 2);
+    assert_eq!(
+        deleted_untracked.external_edit_paths,
+        vec!["a.txt".to_owned(), "t1-untracked.txt".to_owned()]
+    );
+
+    // Starting a new turn clears the persisted restored baseline ref.
+    reloaded
+        .before_run(&fx.thread, fx.cwd(), &RunId::new("run-3"))
+        .await;
+    assert!(
+        capture::resolve_commit(&fx.repo, &restored_ref(fx.thread.as_str()))
+            .await
+            .unwrap()
+            .is_none(),
+        "before_run must delete the persisted restored baseline ref"
+    );
+}
+
+#[tokio::test]
+async fn diff_list_bounds_restore_safety_by_baseline_budget() {
+    let fx = Fixture::new();
+    fx.run_turn("run-1", |repo| write(repo, "a.txt", "turn1\n"))
+        .await;
+    fx.svc
+        .set_baseline_budget(std::time::Duration::from_millis(100));
+
+    // Hold lock_for(cwd) so restore_safety cannot acquire it within the short budget.
+    let held = fx.svc.lock_for(&fx.repo).lock_owned().await;
+    let started = std::time::Instant::now();
+    let list = fx.list(DiffScope::Turn).await;
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "vcs_diff must not stall past baseline_budget when folder lock is held"
+    );
+    assert_eq!(list.state, DiffListState::Ready);
+    assert_eq!(list.restore_safety, None);
+    drop(held);
+}

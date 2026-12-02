@@ -2513,6 +2513,22 @@ export class HostClient {
     return this.command({ type: "thread_pull_request", ...input }, clientRequestId);
   }
 
+  /** Link a pull request to a thread (multi-PR link). */
+  linkThreadPullRequest(
+    input: Omit<CommandBody<"link_thread_pull_request">, "type">,
+    clientRequestId = newId(),
+  ): Promise<CommandResult> {
+    return this.command({ type: "link_thread_pull_request", ...input }, clientRequestId);
+  }
+
+  /** Unlink a pull request from a thread. */
+  unlinkThreadPullRequest(
+    input: Omit<CommandBody<"unlink_thread_pull_request">, "type">,
+    clientRequestId = newId(),
+  ): Promise<CommandResult> {
+    return this.command({ type: "unlink_thread_pull_request", ...input }, clientRequestId);
+  }
+
   /** Read a pull request summary and optional detail/checks (P3-G / S12). */
   pullRequestGet(
     input: Omit<CommandBody<"pull_request_get">, "type">,

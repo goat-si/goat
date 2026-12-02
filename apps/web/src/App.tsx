@@ -499,7 +499,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         />
       ),
     },
-  }), [forgeEnabled, inbox.count, locale, setUi, ui.mode, ui.threadId]);
+  }), [forgeEnabled, inbox.count, locale, setUi, ui.mode, ui.settingsPath, ui.threadId]);
 
   const railMoreDestinations = useMemo<RailMoreDestinationEntry[]>(
     () =>

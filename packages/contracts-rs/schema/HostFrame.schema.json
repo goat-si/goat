@@ -994,6 +994,33 @@
       "description": "A turn checkpoint (v1 `CheckpointId`).",
       "type": "string"
     },
+    "CheckpointRestoreSafety": {
+      "description": "Shared-folder external edit conflict summary for checkpoint rollback.",
+      "properties": {
+        "externalEditCount": {
+          "description": "Total number of files edited outside GOAT since the thread's latest checkpoint or restore\nthat would be overwritten by restoring a checkpoint.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "externalEditPaths": {
+          "description": "Sorted relative paths of externally edited files (capped at 50 for wire safety).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "description": "True when `external_edit_paths` is a prefix of `external_edit_count`.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "externalEditCount"
+      ],
+      "type": "object"
+    },
     "CheckpointRevertResult": {
       "description": "Answer to `revert_checkpoint` in `CommandValue.checkpointRevert`.",
       "properties": {
@@ -3178,6 +3205,13 @@
             "null"
           ]
         },
+        "hasUndo": {
+          "description": "Durable indicator that an undo snapshot ref exists for this thread (survives UI reload).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "headRef": {
           "description": "\\`branch\\` scope: the folder's branch (v1 \\`headRef\\`); absent on a detached HEAD.",
           "type": [
@@ -3190,6 +3224,17 @@
             "string",
             "null"
           ]
+        },
+        "restoreSafety": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CheckpointRestoreSafety"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "External-edit safety summary for checkpoint restore on this thread's folder."
         },
         "runId": {
           "anyOf": [

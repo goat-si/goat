@@ -658,6 +658,9 @@ describe("G23 Items A & C + R1 guards: ThreadFrame, FleetSidebar, SideChat gutte
     expect(appSrc).toContain("settingsPath={ui.settingsPath ?? SETTINGS_GENERAL_PATH}");
     expect(appSrc).toContain("flexGrow: 0");
     expect(appSrc).toContain("flexShrink: 1");
+    // RailMemory is live and opens Settings > Memory directly without plannedProps.
+    expect(appSrc).toMatch(/memory:\s*\{[\s\S]*?live:\s*true[\s\S]*?SETTINGS_MEMORY_PATH/);
+    expect(appSrc).not.toContain('<P.RailMemory key="memory" button={plannedProps("library-memory")}');
     // R3 P2: V1CommandPalette.onToggleRightPanel routes via toggleBotRightPanel & narrow overlay closes on mode switch / Cmd+W.
     expect(appSrc).toContain('if (ui.mode !== "bots") closeRightPanelOverlay();');
     expect(appSrc).toMatch(/dispatchDailyShortcut\([\s\S]*?toggleBotRightPanel[\s\S]*?closeRightPanelOverlay/);

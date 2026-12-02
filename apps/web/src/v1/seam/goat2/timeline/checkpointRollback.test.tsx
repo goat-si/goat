@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-import { act, createElement } from "react";
+import { act, createElement, memo } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ThreadId } from "@goat/contracts";
 
 vi.mock("@legendapp/list/react", () => ({
   LegendList: (props: {
@@ -50,6 +51,13 @@ import {
   deriveTurnDiffSummaries,
   toTimelineTurnDiffSummaries,
 } from "./turnDiffSummaries.ts";
+import { useV2ItemSupport } from "../../state/v2ItemSupport.ts";
+import {
+  __resetComposerDraftStoreForTests,
+  composerDraftKeyForThread,
+  getComposerDraft,
+} from "../composer/composerDraftStore.ts";
+import { useTimelineProjectedItems } from "./threadContext.ts";
 import { V1ThreadTimeline } from "./V1ThreadTimeline.tsx";
 import { V2ItemInspector } from "../../../components/chat/V2ItemInspector.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
@@ -163,6 +171,7 @@ describe("Checkpoint Rollback UI, Undo safety & FakeHost", () => {
 
   beforeEach(() => {
     useCheckpointRollbackStore.getState().resetForTests();
+    __resetComposerDraftStoreForTests({ clearStorage: true });
     container = document.createElement("div");
     container.style.height = "600px";
     document.body.appendChild(container);
@@ -230,7 +239,7 @@ describe("Checkpoint Rollback UI, Undo safety & FakeHost", () => {
     expect(map.get("u-3" as never)).toBe(2);
   });
 
-  it("opens CheckpointRollbackDialog from Edit from here, supports Inspect diff, Copy only, Restore files & edit, and Undo", async () => {
+  it("opens EditFromHereMenu popover -> Fork & edit OR Restore files dialog (with external-edit warning), ONE Undo strip, and no duplicate Undo toast", async () => {
     const world = demoWorld();
     const lines = threeTurnLines("t-rb-ui");
     const card = makeCard("t-rb-ui");
@@ -241,18 +250,24 @@ describe("Checkpoint Rollback UI, Undo safety & FakeHost", () => {
       scope: "turn",
       state: "ready",
       files: [],
-      totals: { count: 0, additions: 0, deletions: 0 },
+      totals: { count: 1, additions: 10, deletions: 4 },
       turns: [
         { turn: 0, runId: null, status: "ready", capturedAt: "2026-12-01T00:00:00.000Z", files: { count: 0, additions: 0, deletions: 0 } },
         { turn: 1, runId: "r-1", status: "ready", capturedAt: "2026-12-01T00:00:05.000Z", files: { count: 0, additions: 0, deletions: 0 } },
         { turn: 2, runId: "r-2", status: "ready", capturedAt: "2026-12-01T00:00:15.000Z", files: { count: 1, additions: 10, deletions: 4 } },
         { turn: 3, runId: "r-3", status: "ready", capturedAt: "2026-12-01T00:00:25.000Z", files: { count: 0, additions: 0, deletions: 0 } },
       ],
+      restoreSafety: {
+        externalEditCount: 3,
+        externalEditPaths: ["src/local.ts", "README.md"],
+        truncated: true,
+      },
     });
     const commandSpy = vi.spyOn(client, "command");
     const toastSpy = vi.spyOn(toastManager, "add").mockReturnValue("toast-rb");
     const onSetComposerDraft = vi.fn();
     const onOpenTurnDiff = vi.fn();
+    const onOpenThread = vi.fn();
 
     await act(async () => {
       root.render(
@@ -264,7 +279,7 @@ describe("Checkpoint Rollback UI, Undo safety & FakeHost", () => {
               lines,
               streaming: {},
               cwd: "/repo",
-              onOpenThread: vi.fn(),
+              onOpenThread,
               onOpenTurnDiff,
               onSetComposerDraft,
             }),
@@ -277,15 +292,60 @@ describe("Checkpoint Rollback UI, Undo safety & FakeHost", () => {
     const editButtons = container.querySelectorAll<HTMLButtonElement>('button[aria-label="Edit from here"]');
     expect(editButtons.length).toBe(3);
 
-    // Click Edit from here on user message 3 (rolls back to Turn 2)
+    // Clicking Edit from here on user message 3 opens the anchored EditFromHereMenu popover
     await act(async () => {
       editButtons[2]!.click();
+    });
+    const editMenu = document.querySelector("[data-edit-from-here-menu]");
+    expect(editMenu).not.toBeNull();
+    expect(editMenu?.textContent).toContain("Fork & edit from here");
+    expect(editMenu?.textContent).toContain("Restore files in this thread");
+    expect(editMenu?.textContent).toContain("Rewrites files only; keeps conversation");
+
+    // Primary option: Fork & edit from here forks at r-2, seeds the forked thread's composer draft, and opens it
+    const forkAndEditBtn = document.querySelector<HTMLButtonElement>('[data-edit-from-here-option="fork"]');
+    await act(async () => {
+      forkAndEditBtn!.click();
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(commandSpy).toHaveBeenCalledWith({
+      type: "fork_thread",
+      threadId: "t-rb-ui",
+      runId: "r-2",
+    });
+    expect(onOpenThread).toHaveBeenCalledTimes(1);
+    const forkedThreadId = onOpenThread.mock.calls[0]?.[0] as string;
+    expect(getComposerDraft(composerDraftKeyForThread(forkedThreadId)).text).toBe("Add helper");
+
+    // Re-open EditFromHereMenu and choose secondary "Restore files in this thread" -> opens CheckpointRollbackDialog
+    await act(async () => {
+      editButtons[2]!.click();
+    });
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>('[data-edit-from-here-option="restore"]')!.click();
     });
 
     const dialog = document.querySelector('[data-checkpoint-rollback-dialog]');
     expect(dialog).not.toBeNull();
     expect(dialog?.textContent).toContain("Roll back workspace to Turn 2");
     expect(dialog?.textContent).toContain("safety snapshot");
+
+    // Expandable external-edits warning shows collapsed summary -> expands paths + truncated count
+    const safetyToggle = document.querySelector<HTMLButtonElement>("[data-checkpoint-external-edits-toggle]");
+    expect(safetyToggle).not.toBeNull();
+    expect(safetyToggle?.getAttribute("aria-expanded")).toBe("false");
+    expect(safetyToggle?.textContent).toContain("3 files edited outside GOAT will be overwritten · Show");
+    expect(document.querySelector("[data-checkpoint-external-edits-list]")).toBeNull();
+
+    await act(async () => {
+      safetyToggle!.click();
+    });
+    expect(safetyToggle?.getAttribute("aria-expanded")).toBe("true");
+    expect(safetyToggle?.textContent).toContain("Hide");
+    const safetyList = document.querySelector("[data-checkpoint-external-edits-list]");
+    expect(safetyList?.textContent).toContain("src/local.ts");
+    expect(safetyList?.textContent).toContain("README.md");
+    expect(safetyList?.textContent).toContain("+1 more");
 
     // Inspect diff opens Changes panel on Turn 2
     const inspectBtn = document.querySelector<HTMLButtonElement>('[data-checkpoint-inspect-diff]');
@@ -300,6 +360,9 @@ describe("Checkpoint Rollback UI, Undo safety & FakeHost", () => {
     await act(async () => {
       editButtons[2]!.click();
     });
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>('[data-edit-from-here-option="restore"]')!.click();
+    });
     const copyOnlyBtn = document.querySelector<HTMLButtonElement>('[data-checkpoint-copy-only]');
     expect(copyOnlyBtn).not.toBeNull();
     await act(async () => {
@@ -311,6 +374,9 @@ describe("Checkpoint Rollback UI, Undo safety & FakeHost", () => {
     // Re-open and test "Restore files & edit"
     await act(async () => {
       editButtons[2]!.click();
+    });
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>('[data-edit-from-here-option="restore"]')!.click();
     });
     const confirmBtn = document.querySelector<HTMLButtonElement>('[data-checkpoint-confirm-restore]');
     expect(confirmBtn).not.toBeNull();
@@ -329,14 +395,14 @@ describe("Checkpoint Rollback UI, Undo safety & FakeHost", () => {
     });
     expect(useCheckpointRollbackStore.getState().diffEpochByThread[card.id]).toBe(1);
     expect(onSetComposerDraft).toHaveBeenCalledTimes(2);
-    expect(toastSpy).toHaveBeenCalledWith(
+    // Consolidated Undo: NO duplicate Undo toast on rollback success!
+    expect(toastSpy).not.toHaveBeenCalledWith(
       expect.objectContaining({
-        type: "success",
-        title: "Workspace restored to Turn 2",
+        title: expect.stringContaining("Workspace restored"),
       }),
     );
 
-    // Inline Undo banner appears and triggers undo: true (omitting turn!)
+    // Inline Undo strip appears and triggers undo: true (omitting turn!)
     const undoBtn = container.querySelector<HTMLButtonElement>('[data-checkpoint-undo-action]');
     expect(undoBtn).not.toBeNull();
     await act(async () => {
@@ -358,6 +424,288 @@ describe("Checkpoint Rollback UI, Undo safety & FakeHost", () => {
     expect(container.querySelector('[data-checkpoint-undo-banner]')).toBeNull();
     // Silence unused import lint
     expect(useRightPanelStore).toBeDefined();
+  });
+
+  it("hides rollback controls for non-git folders and remote threads, and hydrates durable Undo from DiffList.hasUndo", async () => {
+    const world = demoWorld();
+    const lines = threeTurnLines("t-nongit");
+    const nonGitCard = makeCard("t-nongit");
+    const remoteCard = makeCard("t-remote", {
+      machine: { nodeId: "node-remote", name: "Remote Mac" },
+    });
+    const durableCard = makeCard("t-durable-undo");
+    world.threads[nonGitCard.id] = { card: nonGitCard, lines };
+    world.threads[remoteCard.id] = { card: remoteCard, lines: threeTurnLines("t-remote") };
+    world.threads[durableCard.id] = { card: durableCard, lines: threeTurnLines("t-durable-undo") };
+    const fake = new FakeHost(world, { connect: "open" });
+    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: null });
+
+    // 1. Non-git folder (FakeHost returns not_repository) -> hides Edit from here buttons
+    await act(async () => {
+      root.render(
+        createElement(HostProvider, {
+          value: { client, now: () => new Date(), desktop: false, build: null },
+          children: createElement(V1I18n, {
+            children: createElement(V1ThreadTimeline, {
+              threadId: nonGitCard.id,
+              lines,
+              streaming: {},
+              cwd: "/plain-folder",
+              onOpenThread: vi.fn(),
+            }),
+          }),
+        }),
+      );
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    expect(container.querySelectorAll('button[aria-label="Edit from here"]').length).toBe(0);
+
+    // 2. Remote thread -> hides Edit from here buttons without calling vcsDiff
+    const vcsDiffSpy = vi.spyOn(client, "vcsDiff");
+    await act(async () => {
+      root.render(
+        createElement(HostProvider, {
+          value: { client, now: () => new Date(), desktop: false, build: null },
+          children: createElement(V1I18n, {
+            children: createElement(V1ThreadTimeline, {
+              threadId: remoteCard.id,
+              lines: threeTurnLines("t-remote"),
+              streaming: {},
+              cwd: "/remote/repo",
+              onOpenThread: vi.fn(),
+            }),
+          }),
+        }),
+      );
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    expect(container.querySelectorAll('button[aria-label="Edit from here"]').length).toBe(0);
+    expect(vcsDiffSpy).not.toHaveBeenCalled();
+
+    // 3. Durable cross-reload Undo hydration from DiffList.hasUndo === true
+    vcsDiffSpy.mockResolvedValueOnce({
+      scope: "turn",
+      state: "ready",
+      files: [],
+      totals: { count: 0, additions: 0, deletions: 0 },
+      turns: [{ turn: 0, runId: null, status: "ready", files: { count: 0, additions: 0, deletions: 0 } }],
+      hasUndo: true,
+    });
+    await act(async () => {
+      root.render(
+        createElement(HostProvider, {
+          value: { client, now: () => new Date(), desktop: false, build: null },
+          children: createElement(V1I18n, {
+            children: createElement(V1ThreadTimeline, {
+              threadId: durableCard.id,
+              lines: threeTurnLines("t-durable-undo"),
+              streaming: {},
+              cwd: "/repo",
+              onOpenThread: vi.fn(),
+            }),
+          }),
+        }),
+      );
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    const durableBanner = container.querySelector("[data-checkpoint-undo-banner]");
+    expect(durableBanner).not.toBeNull();
+    expect(durableBanner?.textContent).toContain("Workspace restored to a previous checkpoint.");
+  });
+
+  it("keeps TimelineProjectedItemsContext & useV2ItemSupport consumer at EXACTLY 1 render across 5 live streaming token deltas (P1-1)", async () => {
+    const world = demoWorld();
+    const t0 = "2026-12-01T00:00:00.000Z";
+    const baseLines = [
+      ...threeTurnLines("t-stream-memo"),
+      makeLine(14, t0, { type: "input.accepted", inputId: "u-4", text: "Stream reply", from: { kind: "user" }, mode: "steer" }),
+      makeLine(15, t0, { type: "run.started", runId: "r-4", inputIds: ["u-4"], generation: 1, engineRef: null }),
+    ];
+    const card = makeCard("t-stream-memo", { status: "running", activeRunId: "r-4" });
+    world.threads[card.id] = { card, lines: baseLines };
+    const fake = new FakeHost(world, { connect: "open" });
+    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: null });
+    // Keep initial mount card snapshot settled before counting renders.
+    await new Promise((r) => setTimeout(r, 25));
+
+    let consumerRenders = 0;
+    const observedMaps: Array<unknown> = [];
+    const stableThreadId = ThreadId.make(card.id);
+    const stableOnOpenThread = vi.fn();
+    const stableRunning = { "a-live": { runId: "r-4", kind: "assistant_message" as const, startedAt: t0 } };
+    const stableStreamKinds = { "a-live": "assistant_message" as const };
+
+    const MemoRowConsumer = memo(function MemoRowConsumer() {
+      consumerRenders += 1;
+      observedMaps.push(useTimelineProjectedItems());
+      const support = useV2ItemSupport({
+        environmentId: GOAT2_ENVIRONMENT_ID,
+        sourceThreadId: stableThreadId,
+        sourceItemId: "a-1",
+      });
+      return createElement("div", {
+        "data-consumer-item": support.item?.id ?? "",
+        "data-consumer-driver": support.providerSession?.driver ?? "",
+      });
+    });
+
+    const stableFooter = createElement(MemoRowConsumer);
+    const stableHostValue = { client, now: () => new Date(), desktop: false, build: null };
+
+    const renderWithStreaming = (streaming: Record<string, string>) =>
+      createElement(HostProvider, {
+        value: stableHostValue,
+        children: createElement(V1I18n, {
+          children: createElement(V1ThreadTimeline, {
+            threadId: card.id,
+            lines: baseLines,
+            streaming,
+            streamKinds: stableStreamKinds,
+            running: stableRunning,
+            cwd: "/repo",
+            onOpenThread: stableOnOpenThread,
+            footer: stableFooter,
+          }),
+        }),
+      });
+
+    await act(async () => {
+      root.render(renderWithStreaming({ "a-live": "a" }));
+    });
+    // Mount may add one render when the host checkpoint list hydrates (useV2ItemSupport reads the checkpoint store).
+    const mountRenders = consumerRenders;
+    expect(mountRenders).toBeLessThanOrEqual(2);
+    const initialMap = observedMaps[0];
+    expect(initialMap).toBeInstanceOf(Map);
+    for (const map of observedMaps) expect(map).toBe(initialMap);
+
+    // Push 5 incremental streaming token deltas with the SAME lines array -> consumer must NOT re-render!
+    for (const token of ["a", "ab", "abc", "abcd", "abcde"]) {
+      await act(async () => {
+        root.render(renderWithStreaming({ "a-live": token }));
+      });
+    }
+    expect(consumerRenders).toBe(mountRenders);
+    expect(observedMaps).toHaveLength(mountRenders);
+    expect(observedMaps[0]).toBe(initialMap);
+  });
+
+  it("disables Fork & edit on Turn 0 (never calls fork_thread without runId), forks Turn 1 with explicit runId, and fetches fresh restoreSafety on dialog open (P1-2 + P2-3)", async () => {
+    const world = demoWorld();
+    const lines = threeTurnLines("t-turn0-safety");
+    const card = makeCard("t-turn0-safety");
+    world.threads[card.id] = { card, lines };
+    const fake = new FakeHost(world, { connect: "open" });
+    const client = new HostClient(fake, { outbox: memoryStorage(), cache: null, demo: null });
+    const vcsDiffSpy = vi.spyOn(client, "vcsDiff").mockResolvedValue({
+      scope: "turn",
+      state: "ready",
+      files: [],
+      totals: { count: 0, additions: 0, deletions: 0 },
+      turns: [
+        { turn: 0, runId: null, status: "ready", files: { count: 0, additions: 0, deletions: 0 } },
+        { turn: 1, runId: "r-1", status: "ready", files: { count: 0, additions: 0, deletions: 0 } },
+        { turn: 2, runId: "r-2", status: "ready", files: { count: 1, additions: 10, deletions: 4 } },
+      ],
+    });
+    const commandSpy = vi.spyOn(client, "command");
+    const onOpenThread = vi.fn();
+
+    await act(async () => {
+      root.render(
+        createElement(HostProvider, {
+          value: { client, now: () => new Date(), desktop: false, build: null },
+          children: createElement(V1I18n, {
+            children: createElement(V1ThreadTimeline, {
+              threadId: card.id,
+              lines,
+              streaming: {},
+              cwd: "/repo",
+              onOpenThread,
+            }),
+          }),
+        }),
+      );
+      await new Promise((r) => setTimeout(r, 30));
+    });
+
+    const editButtons = container.querySelectorAll<HTMLButtonElement>('button[aria-label="Edit from here"]');
+    expect(editButtons.length).toBe(3);
+
+    // 1. Click Edit from here on FIRST user message (Turn 0) -> Fork & edit is aria-disabled, focus moves to Restore
+    await act(async () => {
+      editButtons[0]!.click();
+    });
+    const forkTurn0 = document.querySelector<HTMLButtonElement>('[data-edit-from-here-option="fork"]');
+    const restoreTurn0 = document.querySelector<HTMLButtonElement>('[data-edit-from-here-option="restore"]');
+    expect(forkTurn0?.getAttribute("aria-disabled")).toBe("true");
+    expect(forkTurn0?.textContent).toContain("Not available on the first message");
+    expect(document.activeElement).toBe(restoreTurn0);
+
+    // Clicking disabled Fork & edit on Turn 0 MUST NOT invoke fork_thread!
+    await act(async () => {
+      forkTurn0?.click();
+      await Promise.resolve();
+    });
+    expect(commandSpy).not.toHaveBeenCalledWith(expect.objectContaining({ type: "fork_thread" }));
+
+    // 2. External edits occur AFTER initial mount -> opening Restore dialog fetches fresh restoreSafety!
+    vcsDiffSpy.mockResolvedValueOnce({
+      scope: "turn",
+      state: "ready",
+      files: [],
+      totals: { count: 0, additions: 0, deletions: 0 },
+      turns: [
+        { turn: 0, runId: null, status: "ready", files: { count: 0, additions: 0, deletions: 0 } },
+        { turn: 1, runId: "r-1", status: "ready", files: { count: 0, additions: 0, deletions: 0 } },
+        { turn: 2, runId: "r-2", status: "ready", files: { count: 1, additions: 10, deletions: 4 } },
+      ],
+      restoreSafety: {
+        externalEditCount: 2,
+        externalEditPaths: ["src/edited-later.ts", "notes.md"],
+        truncated: false,
+      },
+    });
+    await act(async () => {
+      restoreTurn0?.click();
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    const toggle = document.querySelector<HTMLButtonElement>("[data-checkpoint-external-edits-toggle]");
+    expect(toggle).not.toBeNull();
+    expect(toggle?.getAttribute("aria-controls")).toBe("checkpoint-external-edits-list");
+    expect(toggle?.textContent).toContain("2 files edited outside GOAT will be overwritten · Show");
+    await act(async () => {
+      toggle?.click();
+    });
+    const listEl = document.getElementById("checkpoint-external-edits-list");
+    expect(listEl?.textContent).toContain("src/edited-later.ts");
+    expect(listEl?.textContent).toContain("notes.md");
+
+    // Close dialog via Cancel button
+    await act(async () => {
+      const cancelBtn = [
+        ...document.querySelectorAll<HTMLButtonElement>("[data-checkpoint-rollback-dialog] button"),
+      ].find((btn) => btn.textContent?.trim() === "Cancel");
+      expect(cancelBtn).toBeDefined();
+      cancelBtn?.click();
+    });
+    expect(document.querySelector("[data-checkpoint-rollback-dialog]")).toBeNull();
+
+    // 3. Click Edit from here on User Message #2 (Turn 1) -> Fork & edit IS enabled and sends explicit runId: "r-1"
+    await act(async () => {
+      editButtons[1]!.click();
+    });
+    const forkTurn1 = document.querySelector<HTMLButtonElement>('[data-edit-from-here-option="fork"]');
+    expect(forkTurn1?.getAttribute("aria-disabled")).toBeNull();
+    await act(async () => {
+      forkTurn1?.click();
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(commandSpy).toHaveBeenCalledWith({
+      type: "fork_thread",
+      threadId: "t-turn0-safety",
+      runId: "r-1",
+    });
   });
 
   it("refuses checkpoint rollback cleanly while a turn is active and FakeHost enforces active-turn / arg guards", async () => {
@@ -574,6 +922,9 @@ describe("Checkpoint Rollback UI, Undo safety & FakeHost", () => {
     expect(editButtons.length).toBe(3);
     await act(async () => {
       editButtons[0]!.click();
+    });
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>('[data-edit-from-here-option="restore"]')!.click();
     });
 
     const dialog = document.querySelector("[data-checkpoint-rollback-dialog]");
@@ -803,6 +1154,9 @@ describe("Checkpoint Rollback UI, Undo safety & FakeHost", () => {
     expect(editButtons.length).toBe(11);
     await act(async () => {
       editButtons[0]!.click();
+    });
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>('[data-edit-from-here-option="restore"]')!.click();
     });
     const dialog = document.querySelector("[data-checkpoint-rollback-dialog]");
     expect(dialog?.textContent).toContain("Roll back workspace to Turn 41");

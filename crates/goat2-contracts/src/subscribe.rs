@@ -2041,6 +2041,38 @@ pub enum ClientFrame {
         #[schemars(with = "bool")]
         refresh: Option<bool>,
     },
+    /// Link a pull request to a thread without replacing sibling linked pull requests.
+    /// Answer: `command_result` with `threadPullRequest`.
+    #[serde(deserialize_with = "closed_link_thread_pull_request")]
+    #[schemars(extend("additionalProperties" = false))]
+    LinkThreadPullRequest {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        thread_id: ThreadId,
+        pull_request: crate::PullRequestRef,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "String", length(min = 1, max = 2048))]
+        url: Option<String>,
+    },
+    /// Unlink one pull request from a thread, preserving any other linked pull requests.
+    /// Answer: `command_result` with `threadPullRequest`.
+    #[serde(deserialize_with = "closed_unlink_thread_pull_request")]
+    #[schemars(extend("additionalProperties" = false))]
+    UnlinkThreadPullRequest {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        thread_id: ThreadId,
+        pull_request: crate::PullRequestRef,
+    },
     /// Open a visibility lease on a pull request surface (P3-G): emits `pull_request_changed` on
     /// initial read, on push/PR-create invalidation, and on the v1 check/detail polling cadence
     /// while subscribed. Zero forge requests run once unsubscribed.
@@ -4187,6 +4219,12 @@ impl ClientFrame {
                 client_request_id, ..
             }
             | Self::ThreadPullRequest {
+                client_request_id, ..
+            }
+            | Self::LinkThreadPullRequest {
+                client_request_id, ..
+            }
+            | Self::UnlinkThreadPullRequest {
                 client_request_id, ..
             }
             | Self::SearchThreads {
@@ -7105,6 +7143,131 @@ fn closed_thread_pull_request<'de, D: serde::Deserializer<'de>>(
     Ok((r.req_id, r.client_request_id, r.thread_id, r.refresh))
 }
 
+/// Validate a client-supplied pull request URL against `pr`: requires `https://`, matching
+/// authority host (stripping optional `:443`, no userinfo), path starting with
+/// `/{pr.repository}/` (ASCII case-insensitive), and `/{pr.number}` as a complete path segment.
+pub fn valid_pr_url(url: &str, pr: &crate::PullRequestRef) -> bool {
+    if url.is_empty()
+        || url.len() > 2048
+        || url.trim() != url
+        || url.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return false;
+    }
+    let Some(stripped) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let Some((authority, after_slash)) = stripped.split_once('/') else {
+        return false;
+    };
+    if authority.is_empty() || authority.contains(['@', '?', '#', '\\']) {
+        return false;
+    }
+    let authority_host = authority.strip_suffix(":443").unwrap_or(authority);
+    let pr_host = pr.host.strip_suffix(":443").unwrap_or(&pr.host);
+    if !authority_host.eq_ignore_ascii_case(pr_host) {
+        return false;
+    }
+    let path_no_query = after_slash.split(['?', '#']).next().unwrap_or("");
+    let repo_prefix = format!("{}/", pr.repository);
+    let Some(prefix) = path_no_query.get(..repo_prefix.len()) else {
+        return false;
+    };
+    if !prefix.eq_ignore_ascii_case(&repo_prefix) {
+        return false;
+    }
+    let tail = &path_no_query[repo_prefix.len()..];
+    if tail.is_empty() || tail.starts_with('/') {
+        return false;
+    }
+    let num_str = pr.number.get().to_string();
+    let segments: Vec<&str> = tail.split('/').collect();
+    segments.iter().enumerate().any(|(idx, seg)| {
+        idx >= 1 && *seg == num_str && !segments[..idx].iter().any(|s| s.is_empty())
+    })
+}
+
+type LinkThreadPullRequestFields = (
+    String,
+    String,
+    ThreadId,
+    crate::PullRequestRef,
+    Option<String>,
+);
+fn closed_link_thread_pull_request<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<LinkThreadPullRequestFields, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct RawPrRef {
+        host: String,
+        repository: String,
+        number: std::num::NonZeroU32,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        #[serde(deserialize_with = "client_frame_id")]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        client_request_id: String,
+        thread_id: ThreadId,
+        pull_request: RawPrRef,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        url: Option<String>,
+    }
+    let invalid = || serde::de::Error::custom("invalid client frame");
+    let r = Raw::deserialize(d).map_err(|_| invalid())?;
+    let pr = crate::PullRequestRef {
+        host: r.pull_request.host,
+        repository: r.pull_request.repository,
+        number: r.pull_request.number,
+    };
+    if !valid_pr_ref(&pr) {
+        return Err(invalid());
+    }
+    if let Some(ref url) = r.url
+        && !valid_pr_url(url, &pr)
+    {
+        return Err(serde::de::Error::custom("invalid pull request url"));
+    }
+    Ok((r.req_id, r.client_request_id, r.thread_id, pr, r.url))
+}
+
+type UnlinkThreadPullRequestFields = (String, String, ThreadId, crate::PullRequestRef);
+fn closed_unlink_thread_pull_request<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<UnlinkThreadPullRequestFields, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct RawPrRef {
+        host: String,
+        repository: String,
+        number: std::num::NonZeroU32,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        #[serde(deserialize_with = "client_frame_id")]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        client_request_id: String,
+        thread_id: ThreadId,
+        pull_request: RawPrRef,
+    }
+    let invalid = || serde::de::Error::custom("invalid client frame");
+    let r = Raw::deserialize(d).map_err(|_| invalid())?;
+    let pr = crate::PullRequestRef {
+        host: r.pull_request.host,
+        repository: r.pull_request.repository,
+        number: r.pull_request.number,
+    };
+    if !valid_pr_ref(&pr) {
+        return Err(invalid());
+    }
+    Ok((r.req_id, r.client_request_id, r.thread_id, pr))
+}
+
 type SubscribePullRequestFields = (
     String,
     crate::ProjectText,
@@ -7530,5 +7693,75 @@ impl<'de> Deserialize<'de> for InboxUnreadable {
             return Err(serde::de::Error::custom("invalid inbox unreadable list"));
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod link_pr_url_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn decode_link(url: Option<&str>) -> Result<ClientFrame, serde_json::Error> {
+        let mut payload = json!({
+            "type": "link_thread_pull_request",
+            "reqId": "r1",
+            "clientRequestId": "c1",
+            "threadId": "thr-1",
+            "pullRequest": {
+                "host": "github.com",
+                "repository": "acme/app",
+                "number": 42
+            }
+        });
+        if let Some(u) = url {
+            payload["url"] = json!(u);
+        }
+        serde_json::from_value(payload)
+    }
+
+    #[test]
+    fn link_thread_pull_request_accepts_valid_https_urls_and_absent_url() {
+        assert!(decode_link(None).is_ok());
+        for good in [
+            "https://github.com/acme/app/pull/42",
+            "https://GitHub.com:443/ACME/APP/pull/42",
+            "https://github.com/acme/app/pulls/42",
+            "https://github.com/acme/app/merge_requests/42",
+            "https://github.com/acme/app/-/merge_requests/42",
+            "https://github.com/acme/app/pull-requests/42",
+            "https://github.com/acme/app/pull/42/files?w=1#diff-1",
+        ] {
+            assert!(
+                decode_link(Some(good)).is_ok(),
+                "expected valid URL: {good}"
+            );
+        }
+    }
+
+    #[test]
+    fn link_thread_pull_request_rejects_unsafe_or_mismatched_urls() {
+        for bad in [
+            "javascript:alert(1)",
+            "http://github.com/acme/app/pull/42",
+            "data:text/html,<script>alert(1)</script>",
+            "https://evil.example/acme/app/pull/42",
+            "https://github.com@evil.example/acme/app/pull/42",
+            "https://github.com:8443/acme/app/pull/42",
+            "https://github.com/other/app/pull/42",
+            "https://github.com/acme/app-extra/pull/42",
+            "https://github.com/acme/app/pull/420",
+            "https://github.com/acme/app/pull/41",
+            "https://github.com/acme/app/42",
+            "https://github.com/acme/app//42",
+            "https://github.com/acme/app/pull/42 ",
+            "",
+        ] {
+            let err =
+                decode_link(Some(bad)).expect_err(&format!("expected URL to be rejected: {bad}"));
+            assert!(
+                err.to_string().contains("invalid pull request url"),
+                "unexpected error for {bad}: {err}"
+            );
+        }
     }
 }

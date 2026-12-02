@@ -140,20 +140,71 @@ const FORKABLE_GIT_CAPABILITIES = Object.freeze(makeCapabilities(true, true));
 const FORKABLE_NONGIT_CAPABILITIES = Object.freeze(makeCapabilities(true, false));
 const NON_FORKABLE_CAPABILITIES = Object.freeze(makeCapabilities(false, false));
 
-function makeProviderSession(
+const VALID_DRIVER_SLUG_RE = /^[a-zA-Z][a-zA-Z0-9_-]*$/;
+
+const KNOWN_PROVIDER_DRIVERS: ReadonlyArray<readonly [string, string]> = [
+  ["claudeagent", "claudeAgent"],
+  ["claude", "claudeAgent"],
+  ["codex", "codex"],
+  ["antigravity", "antigravity"],
+  ["grok", "grok"],
+  ["cursor", "cursor"],
+  ["pi", "pi"],
+  ["opencode", "opencode"],
+  ["muse", "muse"],
+  ["omo", "omo"],
+];
+
+/**
+ * Resolves the canonical `ProviderDriverKind` for a thread card from its `providerInstanceId`,
+ * avoiding misclassifying non-Codex providers as `"codex"`.
+ */
+export function resolveProviderDriver(card: ThreadCard | null): ProviderDriverKind {
+  const raw = card?.engine.providerInstanceId?.trim() ?? "";
+  if (raw.length === 0) {
+    return ProviderDriverKind.make("codex");
+  }
+  const normalized = raw.toLowerCase();
+  for (const [prefix, canonical] of KNOWN_PROVIDER_DRIVERS) {
+    if (
+      normalized === prefix ||
+      normalized.startsWith(`${prefix}-`) ||
+      normalized.startsWith(`${prefix}_`) ||
+      normalized.startsWith(`${prefix}:`)
+    ) {
+      return ProviderDriverKind.make(canonical);
+    }
+  }
+  if (VALID_DRIVER_SLUG_RE.test(raw)) {
+    return ProviderDriverKind.make(raw);
+  }
+  return ProviderDriverKind.make("codex");
+}
+
+const PROVIDER_SESSION_CACHE_MAX = 256;
+const providerSessionCache = new Map<string, OrchestrationV2ProviderSession>();
+
+export function makeProviderSession(
   card: ThreadCard | null,
   canFork: boolean,
   canCheckpointFilesystem: boolean,
 ): OrchestrationV2ProviderSession {
-  const instanceId = card?.engine.providerInstanceId || "codex";
-  const driver = ProviderDriverKind.make(instanceId === "claudeAgent" ? "claudeAgent" : "codex");
-  return {
-    id: ProviderSessionId.make(`goat2-session:${card?.id ?? "unknown"}`),
+  const cardId = card?.id ?? "unknown";
+  const instanceId = card?.engine.providerInstanceId?.trim() || "codex";
+  const cwd = card?.engine.cwd || "/";
+  const model = card?.engine.modelSelection.model ?? null;
+  const cacheKey = `${cardId}\0${instanceId}\0${cwd}\0${model ?? ""}\0${canFork ? "1" : "0"}\0${canCheckpointFilesystem ? "1" : "0"}`;
+  const cached = providerSessionCache.get(cacheKey);
+  if (cached) return cached;
+
+  const driver = resolveProviderDriver(card);
+  const session: OrchestrationV2ProviderSession = Object.freeze({
+    id: ProviderSessionId.make(`goat2-session:${cardId}`),
     driver,
     providerInstanceId: ProviderInstanceId.make(instanceId),
     status: canFork ? "ready" : "stopped",
-    cwd: card?.engine.cwd || "/",
-    model: card?.engine.modelSelection.model ?? null,
+    cwd,
+    model,
     capabilities: canFork
       ? canCheckpointFilesystem
         ? FORKABLE_GIT_CAPABILITIES
@@ -163,7 +214,21 @@ function makeProviderSession(
     createdAt: EPOCH_UTC,
     updatedAt: EPOCH_UTC,
     lastError: null,
-  };
+  });
+
+  if (providerSessionCache.size >= PROVIDER_SESSION_CACHE_MAX) {
+    const oldestKey = providerSessionCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      providerSessionCache.delete(oldestKey);
+    }
+  }
+  providerSessionCache.set(cacheKey, session);
+  return session;
+}
+
+/** Clears the cached provider sessions (for unit tests). */
+export function resetProviderSessionCacheForTests(): void {
+  providerSessionCache.clear();
 }
 
 /** Whether a GOAT 2 thread card supports turn fork & checkpoint rollback in the UI. */
@@ -209,6 +274,7 @@ export function useV2ItemSupport(input: {
     client !== null || threadCheckpoints !== undefined || isGitRepoOverride !== null;
 
   const item = projectedItem?.item ?? null;
+
   let checkpoint: OrchestrationV2Checkpoint | null = null;
   if (item && item.type === "checkpoint") {
     const matchedHostTurn =
