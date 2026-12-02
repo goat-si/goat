@@ -114,11 +114,30 @@ try {
     window.__df2Client = new HostClient(new WebSocketTransport(value.wsUrl, value.token), { outbox: memoryStorage(), cache: null, demo: null });
   }, config);
   await page.waitForFunction(() => window.__df2Client.getSnapshot().connection === "open", null, { timeout: 8000 }).catch(async error => { console.log("direct connection", await page.evaluate(() => window.__df2Client.getSnapshot().connection)); throw error; });
-  const opened = await page.evaluate(async cwd => {
-    const answer = await window.__df2Client.command({ type: "open_project_folder", workspaceRoot: cwd });
-    if (!answer.ok) throw new Error("open_project_folder failed");
-    return answer.value.projectOpened.project;
-  }, gitDir);
+  await page.getByRole("button", { name: "Threads", exact: true }).click();
+  await page.locator("[data-thread-sidebar-header]").getByRole("button", { name: "New thread" }).click();
+  await expect(page.locator("[data-new-thread-toolbar]")).not.toContainText("Local");
+  await page.locator("[data-draft-project-trigger]").click();
+  await page.getByRole("option", { name: "Add project" }).click();
+  const palette = page.getByTestId("command-palette");
+  await palette.getByRole("option", { name: /Local folder/ }).click();
+  await palette.getByRole("combobox").fill(gitDir);
+  await expect(palette.getByRole("combobox")).toHaveValue(gitDir);
+  await expect(palette.getByText("Loading folders...")).toHaveCount(0, { timeout: 30000 });
+  await palette.getByRole("button", { name: /^(Create & )?Add/ }).click();
+  await expect(palette).toHaveCount(0, { timeout: 15000 });
+  const opened = await page.evaluate(async cwd => new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { stop(); reject(new Error("project feed timeout")); }, 10000);
+    const stop = window.__df2Client.watchProjects(feed => {
+      const project = feed.projects.find(item => item.workspaceRoot === cwd);
+      if (!project) return;
+      clearTimeout(timer);
+      stop();
+      resolve(project);
+    });
+  }), gitDir);
+  await expect(page.locator("[data-new-thread-hero]")).toContainText(opened.title);
+  await expect(page.locator("[data-new-thread-toolbar]"), "project added after mount must reveal workspace controls").toContainText("Local");
   await page.evaluate(async projectId => {
     const answer = await window.__df2Client.command({ type: "update_project", projectId, scripts: [{ id: "setup", name: "Setup", command: "pwd", icon: "terminal", runOnWorktreeCreate: false }] });
     if (!answer.ok) throw new Error("update_project with a forward-compatible script icon failed");
