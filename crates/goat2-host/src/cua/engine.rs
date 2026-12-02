@@ -7542,10 +7542,12 @@ for raw in sys.stdin:
 
         // Start the cached driver via list_apps; after it finishes, computer use is idle
         // (no in-flight call and active_until == 0).
-        let _ = engine
-            .call(ctx(None, None), AppMethod::ListApps, json!({}))
-            .await
-            .expect("initial list_apps");
+        let _ = wait_fake_driver_startup(
+            &log,
+            engine.call(startup_ctx(), AppMethod::ListApps, json!({})),
+        )
+        .await
+        .expect("initial list_apps");
         let wait_start = std::time::Instant::now();
         while !helper_ready.exists() {
             assert!(
@@ -7591,14 +7593,16 @@ for raw in sys.stdin:
         std::fs::remove_file(&helper_ready).unwrap();
 
         // Now perform a real input so active_until covers the active lease window.
-        let _ = engine
-            .call(
-                ctx(None, None),
+        let _ = wait_fake_driver_startup(
+            &log,
+            engine.call(
+                startup_ctx(),
                 AppMethod::BindApp,
                 json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
-            )
-            .await
-            .expect("bind_app");
+            ),
+        )
+        .await
+        .expect("bind_app");
         let _ = engine
             .call(bound_ctx(), AppMethod::PressKey, json!({"key": "a"}))
             .await
@@ -9092,14 +9096,16 @@ for raw in sys.stdin:
         let engine = CuaAppEngine::new(Some(launch), None, desk);
 
         // Bind + observe only (NO input call, so active_until == 0 and no call is in flight).
-        let _ = engine
-            .call(
-                ctx(None, None),
+        let _ = wait_fake_driver_startup(
+            &log,
+            engine.call(
+                startup_ctx(),
                 AppMethod::BindApp,
                 json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
-            )
-            .await
-            .expect("bind_app");
+            ),
+        )
+        .await
+        .expect("bind_app");
         let _ = engine
             .call(bound_ctx(), AppMethod::GetWindowState, json!({}))
             .await
