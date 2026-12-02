@@ -7,6 +7,7 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/AppText";
 import { useSafeGT } from "../../i18n/safeGT";
 import type { FleetMachineSummary } from "../fleet/fleetModel";
+import { statusDotClassName, statusLabel } from "../fleet/FleetSwitcherSheet";
 
 export function LibraryMachineSheet(props: {
   readonly open: boolean;
@@ -78,7 +79,7 @@ export function LibraryMachineSheet(props: {
           ) : null}
           <ScrollView keyboardShouldPersistTaps="handled">
             {machines.map((machine) => {
-              const status = machine.status === "online" ? gt("Online") : gt("Offline");
+              const status = statusLabel(machine.status, gt);
               const selected = machine.environmentId === props.selectedEnvironmentId;
               return (
                 <Pressable
@@ -93,13 +94,7 @@ export function LibraryMachineSheet(props: {
                   }}
                   className="mx-3 min-h-[54px] flex-row items-center gap-3 rounded-2xl px-3.5 py-2.5 active:bg-row-hover"
                 >
-                  <View
-                    className={
-                      machine.status === "online"
-                        ? "size-2.5 rounded-full bg-status-online"
-                        : "size-2.5 rounded-full bg-icon-muted"
-                    }
-                  />
+                  <View className={`size-2.5 rounded-full ${statusDotClassName(machine)}`} />
                   <View className="min-w-0 flex-1">
                     <Text className="font-goat-medium text-[15px] text-foreground">
                       {machine.label}

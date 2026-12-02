@@ -20,7 +20,7 @@ import {
 import { useWorkspaceState } from "../../state/workspace";
 import { hotShellSnapshotAtom } from "../../state/threads";
 import { defaultHotShellKvStore } from "../../persistence/hot-shell-store";
-import { useFleetUiState } from "../fleet/fleetModel";
+import { fleetMachineIsOnline, fleetMachineSortRank, useFleetUiState } from "../fleet/fleetModel";
 import { useFleetMachines } from "../fleet/useFleetMachines";
 import { LibraryMachineSheet } from "./LibraryMachineSheet";
 import { MobileBotLibrary } from "../goat-bot/MobileBotLibrary";
@@ -140,7 +140,8 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
   }
   const orderedMachines = [...fleetMachines].sort(
     (a, b) =>
-      Number(b.status === "online") - Number(a.status === "online") ||
+      Number(fleetMachineIsOnline(b)) - Number(fleetMachineIsOnline(a)) ||
+      fleetMachineSortRank(a) - fleetMachineSortRank(b) ||
       (latestActivity.get(b.environmentId) ?? 0) - (latestActivity.get(a.environmentId) ?? 0) ||
       a.label.localeCompare(b.label) ||
       String(a.environmentId).localeCompare(String(b.environmentId)),
@@ -153,20 +154,14 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
     null;
   const effectiveEnvId = activeEnvironment?.environmentId ?? null;
 
-  // Remember the machine actually displayed, including one chosen by the shared filter.
-  // oxlint-disable-next-line goat/react-effect-budget -- Persist the visible machine for the next Library visit.
-  useEffect(() => {
-    if (effectiveEnvId === null || effectiveEnvId === lastMachine) return;
-    setLastMachine(effectiveEnvId);
+  const chooseMachine = (id: EnvironmentId) => {
+    setOverride({ shared: sharedId, id });
+    setLastMachine(id);
     try {
-      defaultHotShellKvStore.setStringSync(LIBRARY_MACHINE_KEY, effectiveEnvId);
+      defaultHotShellKvStore.setStringSync(LIBRARY_MACHINE_KEY, id);
     } catch {
       // Keep the current selection even if device storage is unavailable.
     }
-  }, [effectiveEnvId, lastMachine]);
-
-  const chooseMachine = (id: EnvironmentId) => {
-    setOverride({ shared: sharedId, id });
   };
 
   const activeCapabilities = activeEnvironment

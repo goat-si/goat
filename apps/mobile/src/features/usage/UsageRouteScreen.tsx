@@ -122,16 +122,16 @@ function UsageScreen(props: {
         (include[0].provider === undefined || include[0].provider === selectedModel.provider)
       );
     }) &&
-    summaries.some(
-      (summary) =>
-        (summary.periodModels?.length ?? 0) > 0 &&
-        summary.sources.some(
-          (source) =>
-            source.status === "partial" &&
-            source.message?.includes(
-              "Daily breakdown for this usage is not available from the host usage ledger.",
-            ),
-        ),
+    summaries.every((summary) =>
+      summary.buckets.every(
+        (bucket) =>
+          bucket.provider !== selectedModel.provider || bucket.model !== selectedModel.model,
+      ),
+    ) &&
+    summaries.some((summary) =>
+      summary.periodModels?.some(
+        (model) => model.provider === selectedModel.provider && model.model === selectedModel.model,
+      ),
     )
       ? selectedModel
       : undefined;

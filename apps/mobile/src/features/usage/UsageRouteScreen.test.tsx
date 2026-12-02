@@ -660,6 +660,25 @@ describe("UsageRouteScreen", () => {
     }
   });
 
+  it("shows a filtered period total when the source message changes", () => {
+    mockState.tabParam = "usage";
+    const summary = makeFilteredPeriodSummary();
+    mockState.usageView = makeUsageView({
+      summary: {
+        ...summary,
+        sources: summary.sources.map((source) => ({ ...source, message: "Different wording." })),
+      },
+    });
+    const view = renderScreen();
+    try {
+      expect(view.container.textContent).toContain("gpt-5.4, 30d");
+      expect(view.container.textContent).toContain("120K tokens");
+      expect(view.container.textContent).not.toContain("No activity in this window.");
+    } finally {
+      view.cleanup();
+    }
+  });
+
   it("keeps the empty state for zero totals and the chart for all models", () => {
     mockState.tabParam = "usage";
     const filtered = makeFilteredPeriodSummary();

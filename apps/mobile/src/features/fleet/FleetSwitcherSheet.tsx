@@ -31,7 +31,7 @@ export interface FleetSwitcherSheetProps {
   readonly onPairMachine: () => void;
 }
 
-function statusDotClassName(machine: FleetMachineSummary): string {
+export function statusDotClassName(machine: FleetMachineSummary): string {
   if (machine.waitingCount > 0) return "bg-attention";
   switch (machine.status) {
     case "online":
@@ -46,10 +46,7 @@ function statusDotClassName(machine: FleetMachineSummary): string {
   }
 }
 
-function statusLabel(
-  status: FleetMachineStatus,
-  gt: ReturnType<typeof useSafeGT>,
-): string {
+export function statusLabel(status: FleetMachineStatus, gt: ReturnType<typeof useSafeGT>): string {
   switch (status) {
     case "online":
       return gt("Online");
@@ -64,10 +61,7 @@ function statusLabel(
   }
 }
 
-function sectionTitle(
-  section: FleetSwitcherSectionKind,
-  gt: ReturnType<typeof useSafeGT>,
-): string {
+function sectionTitle(section: FleetSwitcherSectionKind, gt: ReturnType<typeof useSafeGT>): string {
   switch (section) {
     case "pinned":
       return gt("Pinned");
@@ -370,9 +364,7 @@ export function FleetSwitcherSheet(props: FleetSwitcherSheetProps) {
                   onPress={() => setFilter(chip.id)}
                   className={cn(
                     "min-h-[44px] flex-row items-center gap-1.5 rounded-full border px-3 py-1.5 active:opacity-80",
-                    active
-                      ? "border-primary bg-primary"
-                      : "border-border bg-grouped-card",
+                    active ? "border-primary bg-primary" : "border-border bg-grouped-card",
                   )}
                 >
                   <Text

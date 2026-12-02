@@ -110,8 +110,10 @@ vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
   Modal: (props: { visible?: boolean; children?: ReactNode }) =>
     props.visible ? <div data-testid="fleet-modal">{props.children}</div> : null,
-  View: (props: { children?: ReactNode; testID?: string }) => (
-    <div data-testid={props.testID}>{props.children}</div>
+  View: (props: { children?: ReactNode; testID?: string; className?: string }) => (
+    <div data-testid={props.testID} className={props.className}>
+      {props.children}
+    </div>
   ),
   ScrollView: (props: { children?: ReactNode; testID?: string }) => (
     <div data-testid={props.testID}>{props.children}</div>
@@ -643,7 +645,7 @@ describe("LibraryTabScreen live production data", () => {
     act(() => selectFleetMachine(EnvironmentId.make("newer")));
     act(() => selectFleetMachine(null));
     expect(first.host.querySelector('[data-testid="host-memory-browser"]')?.textContent).toBe(
-      "newer",
+      "older",
     );
     act(() =>
       (
@@ -667,8 +669,43 @@ describe("LibraryTabScreen live production data", () => {
     act(() => selectFleetMachine(null));
     expect(
       second.host.querySelector('[data-testid="library-machine-pill"]')?.textContent,
-    ).toContain("C newer");
+    ).toContain("B older");
     second.unmount();
+  });
+
+  it("orders connecting machines before offline machines and shows their status", () => {
+    mocks.workspace.environments = [
+      { environmentId: "offline", environmentLabel: "A offline", connectionState: "disconnected" },
+      {
+        environmentId: "connecting",
+        environmentLabel: "B connecting",
+        connectionState: "connecting",
+      },
+      { environmentId: "online", environmentLabel: "C online", connectionState: "connected" },
+      { environmentId: "sleeping", environmentLabel: "D sleeping", connectionState: "available" },
+      { environmentId: "error", environmentLabel: "E error", connectionState: "error" },
+    ];
+    mocks.cachedMachines = [{ id: "offline", lastActivityMs: 10, waiting: 0, running: 0 }];
+    const { host, unmount } = renderLibrary();
+    try {
+      act(() =>
+        (host.querySelector('[data-testid="library-machine-pill"]') as HTMLButtonElement).click(),
+      );
+      const rows = Array.from(host.querySelectorAll('[data-testid^="fleet-machine-"]'));
+      expect(rows.map((row) => row.getAttribute("aria-label"))).toEqual([
+        "C online, Online",
+        "B connecting, Connecting",
+        "A offline, Offline",
+        "D sleeping, Sleeping",
+        "E error, Error",
+      ]);
+      expect(rows[1]?.querySelector(".bg-attention")).not.toBeNull();
+      expect(rows[2]?.querySelector(".bg-icon-muted")).not.toBeNull();
+      expect(rows[3]?.querySelector(".bg-icon-muted")).not.toBeNull();
+      expect(rows[4]?.querySelector(".bg-danger-foreground")).not.toBeNull();
+    } finally {
+      unmount();
+    }
   });
 
   it("shows a noninteractive machine name when only one machine exists", () => {
