@@ -618,6 +618,10 @@ pub trait WsHost: Send + Sync + 'static {
     /// A cards subscription's first frames (every card, then `cards_caught_up`) went out. Work
     /// that must not touch the start-up budget starts here (the search backfill, P5-S).
     fn cards_caught_up(&self) {}
+    /// The host's Slack channel runtime (CORE-P8-SLACK-WIRE); `None` when Slack is not wired.
+    fn slack_runtime(&self) -> Option<Arc<crate::channels::slack::runtime::SlackRuntime>> {
+        None
+    }
     /// Handle one authenticated Pen 2 peer RPC request (`/mesh/rpc`).
     async fn handle_peer_rpc(
         &self,

@@ -431,14 +431,61 @@ impl SlackOutboxLedger {
         Ok(updated)
     }
 
-    /// Requeues any `in_flight` rows left behind by an older lease (`lease_seq < current_lease_seq`).
-    /// Rows that already exhausted `max_attempts` transition to `dead_letter`.
+    /// Marks an entry non-retryable `dead_letter` when its delivery outcome is ambiguous
+    /// (for example `partial_unknown` multi-chunk failure or network timeout after HTTP send)
+    /// so it is never automatically retried and cannot produce duplicate Slack posts.
+    pub fn mark_ambiguous_failure(
+        &self,
+        outbox_id: &str,
+        lease_seq: u64,
+        raw_error: &str,
+        extra_secrets: &[&str],
+        now_ms: u64,
+    ) -> Result<SlackOutboxEntry, OutboxError> {
+        let mut conn = self
+            .conn
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let existing =
+            fetch_by_id(&tx, outbox_id)?.ok_or_else(|| OutboxError::NotFound(outbox_id.into()))?;
+        check_row_fence(&tx, &existing, lease_seq)?;
+
+        let redacted = redact_slack_error(raw_error, extra_secrets);
+        tx.execute(
+            "UPDATE slack_outbox
+             SET status = 'dead_letter',
+                 lease_seq = ?2,
+                 last_error = ?3,
+                 updated_at_ms = ?4
+             WHERE outbox_id = ?1",
+            params![
+                outbox_id,
+                u64_to_i64(lease_seq),
+                redacted,
+                u64_to_i64(now_ms),
+            ],
+        )?;
+        let updated =
+            fetch_by_id(&tx, outbox_id)?.ok_or_else(|| OutboxError::NotFound(outbox_id.into()))?;
+        tx.commit()?;
+        Ok(updated)
+    }
+
+    /// Settles any `in_flight` rows left behind by an older lease (`lease_seq < current_lease_seq`).
+    ///
+    /// Because an `in_flight` entry may already have been transmitted to Slack's `chat.postMessage`
+    /// before the previous lease holder crashed or lost its lease, stale `in_flight` rows are NEVER
+    /// auto-requeued to `pending` (which would cause duplicate Slack posts on failover). Instead,
+    /// they transition directly to non-retryable `dead_letter` with an explicit ambiguous-failover
+    /// diagnostic error.
     pub fn requeue_stale_in_flight(
         &self,
         connection_id: &str,
         current_lease_seq: u64,
         now_ms: u64,
     ) -> Result<usize, OutboxError> {
+        const AMBIGUOUS_FAILOVER_ERROR: &str = "ambiguous: previous lease lost while in_flight; delivery outcome unknown (not auto-retried to prevent duplicate post)";
         let mut conn = self
             .conn
             .lock()
@@ -448,31 +495,22 @@ impl SlackOutboxLedger {
 
         let now_i64 = u64_to_i64(now_ms);
         let fence_i64 = u64_to_i64(current_lease_seq);
-        let dead = tx.execute(
+        let settled = tx.execute(
             "UPDATE slack_outbox
              SET status = 'dead_letter',
                  lease_seq = ?2,
+                 last_error = CASE
+                     WHEN last_error IS NULL OR TRIM(last_error) = '' THEN ?4
+                     ELSE last_error
+                 END,
                  updated_at_ms = ?3
              WHERE connection_id = ?1
                AND status = 'in_flight'
-               AND lease_seq < ?2
-               AND attempts >= max_attempts",
-            params![connection_id, fence_i64, now_i64],
-        )?;
-        let requeued = tx.execute(
-            "UPDATE slack_outbox
-             SET status = 'pending',
-                 lease_seq = ?2,
-                 next_attempt_at_ms = ?3,
-                 updated_at_ms = ?3
-             WHERE connection_id = ?1
-               AND status = 'in_flight'
-               AND lease_seq < ?2
-               AND attempts < max_attempts",
-            params![connection_id, fence_i64, now_i64],
+               AND lease_seq < ?2",
+            params![connection_id, fence_i64, now_i64, AMBIGUOUS_FAILOVER_ERROR],
         )?;
         tx.commit()?;
-        Ok(dead + requeued)
+        Ok(settled)
     }
 
     pub fn get(&self, outbox_id: &str) -> Result<Option<SlackOutboxEntry>, OutboxError> {

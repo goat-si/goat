@@ -236,17 +236,101 @@ impl SlackDedupStore {
         Ok(DedupOutcome::Admitted)
     }
 
-    /// Removes all dedup entries whose `expires_at_ms <= now_ms` and returns the count deleted.
+    /// Records an outbound Slack message timestamp sent by this host so any inbound echo with
+    /// `(connection_id, channel_id, slack_message_ts)` is immediately rejected as a self-loop.
+    pub fn record_spent_send(
+        &self,
+        connection_id: &str,
+        channel_id: &str,
+        slack_message_ts: &str,
+        outbox_id: Option<&str>,
+        now_ms: u64,
+    ) -> Result<(), SlackDedupError> {
+        let connection_id = connection_id.trim();
+        let channel_id = channel_id.trim();
+        let slack_message_ts = slack_message_ts.trim();
+        if connection_id.is_empty() {
+            return Err(SlackDedupError::EmptyConnectionId);
+        }
+        if channel_id.is_empty() || slack_message_ts.is_empty() {
+            return Ok(());
+        }
+        let conn = self
+            .conn
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let now_i64 = u64_to_i64(now_ms);
+        let expires_at_i64 = u64_to_i64(now_ms.saturating_add(self.ttl_ms));
+        conn.execute(
+            "INSERT OR REPLACE INTO slack_spent_sends
+                (connection_id, channel_id, slack_message_ts, outbox_id, recorded_at_ms, expires_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                connection_id,
+                channel_id,
+                slack_message_ts,
+                outbox_id,
+                now_i64,
+                expires_at_i64,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Returns `true` if `(connection_id, channel_id, slack_message_ts)` matches a live
+    /// outbound message sent by this host (spent-send echo guard).
+    pub fn is_spent_send(
+        &self,
+        connection_id: &str,
+        channel_id: &str,
+        slack_message_ts: &str,
+        now_ms: u64,
+    ) -> Result<bool, SlackDedupError> {
+        let connection_id = connection_id.trim();
+        let channel_id = channel_id.trim();
+        let slack_message_ts = slack_message_ts.trim();
+        if connection_id.is_empty() {
+            return Err(SlackDedupError::EmptyConnectionId);
+        }
+        if channel_id.is_empty() || slack_message_ts.is_empty() {
+            return Ok(false);
+        }
+        let conn = self
+            .conn
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut stmt = conn.prepare_cached(
+            "SELECT 1 FROM slack_spent_sends
+             WHERE connection_id = ?1 AND channel_id = ?2 AND slack_message_ts = ?3
+               AND expires_at_ms > ?4
+             LIMIT 1",
+        )?;
+        let mut rows = stmt.query(params![
+            connection_id,
+            channel_id,
+            slack_message_ts,
+            u64_to_i64(now_ms)
+        ])?;
+        Ok(rows.next()?.is_some())
+    }
+
+    /// Removes all dedup and spent-send entries whose `expires_at_ms <= now_ms` and returns the
+    /// total count deleted.
     pub fn prune_expired(&self, now_ms: u64) -> Result<usize, SlackDedupError> {
         let conn = self
             .conn
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let removed = conn.execute(
+        let now_i64 = u64_to_i64(now_ms);
+        let removed_keys = conn.execute(
             "DELETE FROM slack_dedup_keys WHERE expires_at_ms <= ?1",
-            params![u64_to_i64(now_ms)],
+            params![now_i64],
         )?;
-        Ok(removed)
+        let removed_spent = conn.execute(
+            "DELETE FROM slack_spent_sends WHERE expires_at_ms <= ?1",
+            params![now_i64],
+        )?;
+        Ok(removed_keys + removed_spent)
     }
 
     /// Number of currently live (unexpired) dedup keys at `now_ms`.
@@ -284,7 +368,18 @@ fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
             PRIMARY KEY (connection_id, key_kind, key_value)
         );
         CREATE INDEX IF NOT EXISTS idx_slack_dedup_expires
-            ON slack_dedup_keys (expires_at_ms);",
+            ON slack_dedup_keys (expires_at_ms);
+        CREATE TABLE IF NOT EXISTS slack_spent_sends (
+            connection_id TEXT NOT NULL,
+            channel_id TEXT NOT NULL,
+            slack_message_ts TEXT NOT NULL,
+            outbox_id TEXT,
+            recorded_at_ms INTEGER NOT NULL,
+            expires_at_ms INTEGER NOT NULL,
+            PRIMARY KEY (connection_id, channel_id, slack_message_ts)
+        );
+        CREATE INDEX IF NOT EXISTS idx_slack_spent_sends_expires
+            ON slack_spent_sends (expires_at_ms);",
     )
 }
 

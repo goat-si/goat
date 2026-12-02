@@ -237,6 +237,40 @@ export interface SlackInboundEnvelope {
   readonly receivedAt: string;
 }
 
+export interface SlackInteractiveEvent {
+  readonly connectionId: string;
+  readonly leaseSeq: number;
+  readonly envelopeId: string;
+  readonly interactionType: string;
+  readonly teamId: string;
+  readonly channelId?: string;
+  readonly userId: string;
+  readonly threadTs?: string;
+  readonly messageTs?: string;
+  readonly actionId?: string;
+  readonly actionValue?: string;
+  readonly callbackId?: string;
+  readonly responseUrl?: string;
+  readonly triggerId?: string;
+  readonly rawPayload: Readonly<Record<string, unknown>>;
+  readonly receivedAt: string;
+}
+
+export interface SlackSlashCommandEvent {
+  readonly connectionId: string;
+  readonly leaseSeq: number;
+  readonly envelopeId: string;
+  readonly teamId: string;
+  readonly channelId: string;
+  readonly userId: string;
+  readonly command: string;
+  readonly text: string;
+  readonly responseUrl?: string;
+  readonly triggerId?: string;
+  readonly rawPayload: Readonly<Record<string, unknown>>;
+  readonly receivedAt: string;
+}
+
 export interface SlackOutboundMessage {
   readonly leaseSeq: number;
   readonly replyAddress: SlackReplyAddress;
@@ -302,6 +336,8 @@ export interface SlackSidecarStatus {
 export type SlackSidecarEvent =
   | { readonly type: "status"; readonly status: SlackSidecarStatus }
   | { readonly type: "inbound"; readonly envelope: SlackInboundEnvelope }
+  | { readonly type: "interactive"; readonly event: SlackInteractiveEvent }
+  | { readonly type: "slash_command"; readonly event: SlackSlashCommandEvent }
   | { readonly type: "ack"; readonly envelopeId: string; readonly duplicate: boolean }
   | {
       readonly type: "disconnect_notice";

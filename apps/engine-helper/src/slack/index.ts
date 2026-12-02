@@ -65,6 +65,20 @@ export {
 } from "./socketBridge.ts";
 
 export {
+  buildInteractionSidecarEvent,
+  parseSlackInteractivePayload,
+  parseSlackSlashCommandPayload,
+  type SlackInteractionContext,
+  type SlackInteractionParseResult,
+} from "./interactions.ts";
+
+export {
+  createSlackIpcServer,
+  type SlackIpcServer,
+  type SlackIpcServerOptions,
+} from "./ipc.ts";
+
+export {
   createSlackLeaseFence,
   defaultSlackClock,
   makeSlackLeaseKey,
@@ -88,6 +102,7 @@ export {
   type SlackInboundDedupMetadata,
   type SlackInboundEnvelope,
   type SlackInboundSurface,
+  type SlackInteractiveEvent,
   type SlackKnownEvent,
   type SlackLeaseFence,
   type SlackLeaseKey,
@@ -102,6 +117,7 @@ export {
   type SlackSidecarEvent,
   type SlackSidecarState,
   type SlackSidecarStatus,
+  type SlackSlashCommandEvent,
   type SlackSocketAck,
   type SlackSocketDisconnectEnvelope,
   type SlackSocketEnvelope,

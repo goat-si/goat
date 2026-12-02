@@ -405,7 +405,8 @@ fn outbox_ledger_idempotency_backoff_429_dead_letter_fencing_and_redaction() {
         .unwrap();
     let _in_flight = ledger.claim_due("conn-1", 2, T0 + 50_000, 10).unwrap();
 
-    // New holder with lease_seq 3 requeues stale in-flight row from lease_seq 2.
+    // New holder with lease_seq 3 settles stale in-flight row from lease_seq 2 as non-retryable
+    // dead_letter (ambiguous failover) so it is NEVER auto-retried / duplicated.
     assert_eq!(
         ledger
             .requeue_stale_in_flight("conn-1", 3, T0 + 51_000)
@@ -421,19 +422,21 @@ fn outbox_ledger_idempotency_backoff_429_dead_letter_fencing_and_redaction() {
         })
     ));
 
-    // Reopen from disk and finish delivering under lease_seq 3.
+    // Reopen from disk and confirm the stale in-flight row is dead_letter with ambiguous error
+    // and is NOT reclaimed by claim_due under lease_seq 3.
     drop(ledger);
     let reopened = SlackOutboxLedger::open(&db_path).unwrap();
     let reclaimed = reopened.claim_due("conn-1", 3, T0 + 51_200, 10).unwrap();
-    assert_eq!(reclaimed.len(), 1);
-    assert_eq!(reclaimed[0].outbox_id, second.entry.outbox_id);
-    let delivered = reopened
-        .mark_delivered(&reclaimed[0].outbox_id, 3, "1700000052.000100", T0 + 51_300)
-        .unwrap();
-    assert_eq!(delivered.status, SlackOutboxStatus::Delivered);
-    assert_eq!(
-        delivered.slack_message_ts.as_deref(),
-        Some("1700000052.000100")
+    assert!(reclaimed.is_empty());
+    let settled = reopened.get(&second.entry.outbox_id).unwrap().unwrap();
+    assert_eq!(settled.status, SlackOutboxStatus::DeadLetter);
+    assert!(
+        settled
+            .last_error
+            .as_deref()
+            .is_some_and(|e| e.contains("ambiguous")),
+        "expected ambiguous failover reason, got {:?}",
+        settled.last_error
     );
 }
 
@@ -764,6 +767,8 @@ fn manager_lifecycle_ingest_outbox_and_secret_redaction() {
         reply_broadcast: false,
         text: "deploy staging".into(),
         requested_runtime_mode: Some(RuntimeMode::FullAccess),
+        from_me: false,
+        is_bot_message: false,
     };
     assert!(matches!(
         mgr.ingest_event(base_event.clone(), T0 + 800).unwrap(),
@@ -1181,6 +1186,8 @@ fn ingest_event_deduplicates_on_team_channel_message_ts_without_client_msg_id() 
         reply_broadcast: false,
         text: "status check".into(),
         requested_runtime_mode: None,
+        from_me: false,
+        is_bot_message: false,
     };
     assert!(matches!(
         mgr.ingest_event(first.clone(), T0 + 100).unwrap(),
@@ -1226,6 +1233,8 @@ fn denied_event_does_not_poison_dedup_after_user_is_linked() {
         reply_broadcast: false,
         text: "hello after linking".into(),
         requested_runtime_mode: None,
+        from_me: false,
+        is_bot_message: false,
     };
 
     // Denied while unlinked.
@@ -1650,6 +1659,8 @@ fn one_time_dm_link_code_end_to_end_flow() {
         reply_broadcast: false,
         text: "run tests".into(),
         requested_runtime_mode: None,
+        from_me: false,
+        is_bot_message: false,
     };
     assert_eq!(
         mgr.ingest_event(channel_msg.clone(), T0 + 100).unwrap(),
@@ -1694,6 +1705,8 @@ fn one_time_dm_link_code_end_to_end_flow() {
         reply_broadcast: false,
         text: format!("  LINK   {}  ", issued.code.to_ascii_lowercase()),
         requested_runtime_mode: None,
+        from_me: false,
+        is_bot_message: false,
     };
     match mgr.ingest_event(dm_link, T0 + 300).unwrap() {
         SlackIngestOutcome::AccountLinked {
@@ -1736,6 +1749,8 @@ fn one_time_dm_link_code_end_to_end_flow() {
         reply_broadcast: false,
         text: format!("link {}", issued.code),
         requested_runtime_mode: None,
+        from_me: false,
+        is_bot_message: false,
     };
     assert!(matches!(
         mgr.ingest_event(reuse_dm, T0 + 500).unwrap(),
@@ -1761,6 +1776,8 @@ fn one_time_dm_link_code_end_to_end_flow() {
         reply_broadcast: false,
         text: format!("link {}", expiring.code),
         requested_runtime_mode: None,
+        from_me: false,
+        is_bot_message: false,
     };
     assert!(matches!(
         mgr.ingest_event(expired_dm, T0 + 1_500).unwrap(),
@@ -1878,6 +1895,8 @@ fn linked_user_runtime_mode_is_capped_by_link_code_and_issuer_ceiling() {
         reply_broadcast: false,
         text: format!("link {}", default_code.code),
         requested_runtime_mode: None,
+        from_me: false,
+        is_bot_message: false,
     };
     assert!(matches!(
         mgr.ingest_event(redeem_default, T0 + 20).unwrap(),
@@ -1900,6 +1919,8 @@ fn linked_user_runtime_mode_is_capped_by_link_code_and_issuer_ceiling() {
         reply_broadcast: false,
         text: "run deploy".into(),
         requested_runtime_mode: Some(RuntimeMode::FullAccess),
+        from_me: false,
+        is_bot_message: false,
     };
     match mgr.ingest_event(ask_default, T0 + 30).unwrap() {
         SlackIngestOutcome::Accepted(accepted) => {
@@ -1941,6 +1962,8 @@ fn linked_user_runtime_mode_is_capped_by_link_code_and_issuer_ceiling() {
         reply_broadcast: false,
         text: format!("link {}", capped_code.code),
         requested_runtime_mode: None,
+        from_me: false,
+        is_bot_message: false,
     };
     assert!(matches!(
         mgr.ingest_event(redeem_capped, T0 + 50).unwrap(),
@@ -1962,6 +1985,8 @@ fn linked_user_runtime_mode_is_capped_by_link_code_and_issuer_ceiling() {
         reply_broadcast: false,
         text: "edit file".into(),
         requested_runtime_mode: Some(RuntimeMode::FullAccess),
+        from_me: false,
+        is_bot_message: false,
     };
     match mgr.ingest_event(ask_capped, T0 + 60).unwrap() {
         SlackIngestOutcome::Accepted(accepted) => {
@@ -1985,4 +2010,568 @@ fn linked_user_runtime_mode_is_capped_by_link_code_and_issuer_ceiling() {
     );
     let pruned = mgr.auth().prune_expired_link_codes(T0 + 120_000).unwrap();
     assert!(pruned >= 1, "expected consumed/expired codes to be pruned");
+}
+
+// =========================================================================
+// CORE-P8-SLACK-WIRE tests: OpenRaft lease backend, self-loop / spent_sends,
+// failover non-retryable dead_letter + Ambiguous, and Host reply loop
+// =========================================================================
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn openraft_control_lease_backend_active_node_and_disabled_fallback() {
+    use std::time::Duration;
+
+    use super::lease::OpenRaftControlLeaseBackend;
+    use crate::control_plane::{ControlPlaneConfig, ControlPlaneHandle};
+
+    // 1. Disabled control plane -> clean fallback to InMemoryControlLeaseBackend preserving seed_min_fence.
+    let disabled_cp = ControlPlaneHandle::disabled();
+    let fallback_backend = Arc::new(OpenRaftControlLeaseBackend::new(disabled_cp));
+    assert!(!fallback_backend.is_raft_active());
+    fallback_backend.seed_min_fence(41);
+    let fallback_coord = SlackLeaseCoordinator::new(fallback_backend);
+    let lease = fallback_coord.acquire("conn-fb", "mac-local", T0).unwrap();
+    assert_eq!(lease.lease_seq, 42);
+    assert!(lease.active);
+    fallback_coord
+        .verify_fence("conn-fb", "mac-local", 42, T0 + 1_000)
+        .unwrap();
+
+    // 2. Failed control plane -> fail-closed (never silently falls back to in-memory).
+    let failed_cp = ControlPlaneHandle::failed("corrupt control log".into());
+    let failed_backend = Arc::new(OpenRaftControlLeaseBackend::new(failed_cp));
+    let failed_coord = SlackLeaseCoordinator::new(failed_backend);
+    assert!(matches!(
+        failed_coord.acquire("conn-fail", "mac-local", T0),
+        Err(LeaseError::Backend(_))
+    ));
+
+    // 3. Active single-node OpenRaft ControlPlaneHandle -> real Raft propose/read/check_fence.
+    let dir = TempDir::new().expect("tempdir");
+    let cp = ControlPlaneHandle::start(ControlPlaneConfig::standalone(
+        dir.path().to_path_buf(),
+        "mac-raft-1".into(),
+    ))
+    .await
+    .expect("start standalone control plane");
+    cp.wait_for_leader(Duration::from_secs(10))
+        .await
+        .expect("single-node leader elected");
+
+    let raft_backend = Arc::new(OpenRaftControlLeaseBackend::new(Arc::clone(&cp)));
+    assert!(raft_backend.is_raft_active());
+    let raft_coord =
+        SlackLeaseCoordinator::new(Arc::clone(&raft_backend) as Arc<dyn SlackLeaseBackend>);
+
+    let now = super::runtime::now_ms();
+    let l1 = raft_coord
+        .acquire("conn-raft", "mac-raft-1", now)
+        .expect("acquire lease via OpenRaft");
+    assert!(l1.active);
+    assert!(l1.lease_seq >= 1);
+
+    // Another machine cannot steal while active.
+    assert!(matches!(
+        raft_coord.acquire("conn-raft", "mac-raft-2", now),
+        Err(LeaseError::HeldByOther { ref holder, .. }) if holder == "mac-raft-1"
+    ));
+
+    // Linearizable leader fence check succeeds for active holder and fails for wrong holder / stale seq.
+    assert!(
+        raft_backend
+            .check_fence_linearizable("conn-raft", "mac-raft-1", l1.lease_seq, now)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !raft_backend
+            .check_fence_linearizable("conn-raft", "mac-raft-2", l1.lease_seq, now)
+            .await
+            .unwrap()
+    );
+
+    // Renew and release via OpenRaft, then reacquire gets strictly higher Raft log index fence.
+    let renewed = raft_coord
+        .renew("conn-raft", "mac-raft-1", l1.lease_seq, now + 100)
+        .expect("renew lease via OpenRaft");
+    assert_eq!(renewed.lease_seq, l1.lease_seq);
+
+    raft_coord
+        .release("conn-raft", "mac-raft-1", l1.lease_seq, now + 200)
+        .expect("release lease via OpenRaft");
+    let l2 = raft_coord
+        .acquire("conn-raft", "mac-raft-2", now + 300)
+        .expect("second holder acquires after release");
+    assert!(l2.lease_seq > l1.lease_seq);
+
+    cp.shutdown().await;
+}
+
+#[test]
+fn host_self_loop_guard_and_spent_sends_echo_dedup() {
+    use super::SlackSelfLoopReason;
+
+    let (_dir, mgr) = new_test_manager();
+    configure_ready_connection(&mgr, "slack-loop", Some(SlackAuthMode::Workspace));
+    let started = mgr.start_connection("slack-loop", "mac-1", T0).unwrap();
+    let seq = started.lease.as_ref().unwrap().lease_seq;
+
+    let make_event =
+        |user_id: &str, message_ts: &str, from_me: bool, is_bot: bool| SlackInboundEvent {
+            connection_id: "slack-loop".into(),
+            holder_machine_id: "mac-1".into(),
+            lease_seq: seq,
+            event_id: Some(format!("Ev_{message_ts}")),
+            client_msg_id: None,
+            team_id: "T01234567".into(),
+            channel_id: "C01234567".into(),
+            is_direct_message: false,
+            user_id: user_id.into(),
+            thread_ts: Some("1700000000.000100".into()),
+            message_ts: message_ts.into(),
+            reply_broadcast: false,
+            text: "hello".into(),
+            requested_runtime_mode: None,
+            from_me,
+            is_bot_message: is_bot,
+        };
+
+    // 1. Own bot_user_id (case-insensitive trimmed) -> IgnoredSelfLoop(OwnBotUser).
+    assert_eq!(
+        mgr.ingest_event(
+            make_event(" u0bot ", "1700000010.000001", false, false),
+            T0 + 10
+        )
+        .unwrap(),
+        SlackIngestOutcome::IgnoredSelfLoop {
+            reason: SlackSelfLoopReason::OwnBotUser
+        }
+    );
+
+    // 2. Explicit from_me -> IgnoredSelfLoop(FromMe).
+    assert_eq!(
+        mgr.ingest_event(
+            make_event("U_HUMAN", "1700000010.000002", true, false),
+            T0 + 20
+        )
+        .unwrap(),
+        SlackIngestOutcome::IgnoredSelfLoop {
+            reason: SlackSelfLoopReason::FromMe
+        }
+    );
+
+    // 3. Bot message flag -> IgnoredSelfLoop(BotMessage).
+    assert_eq!(
+        mgr.ingest_event(
+            make_event("U_OTHER_BOT", "1700000010.000003", false, true),
+            T0 + 30
+        )
+        .unwrap(),
+        SlackIngestOutcome::IgnoredSelfLoop {
+            reason: SlackSelfLoopReason::BotMessage
+        }
+    );
+
+    // 4. Outbound delivery records spent_send; inbound echo with that message_ts is immediately
+    //    rejected as IgnoredSelfLoop(SpentSendEcho), even if user_id looks human!
+    mgr.enqueue_reply(
+        "slack-loop",
+        "mac-1",
+        seq,
+        "idem-reply-1",
+        sample_reply_address(),
+        "Bot reply text",
+        T0 + 40,
+    )
+    .unwrap();
+    let flushed = mgr
+        .flush_outbox("slack-loop", "mac-1", seq, T0 + 50, 10, |_| {
+            SlackDeliveryResult::Delivered {
+                slack_message_ts: "1700000050.000999".into(),
+            }
+        })
+        .unwrap();
+    assert_eq!(flushed.len(), 1);
+    assert_eq!(flushed[0].status, SlackOutboxStatus::Delivered);
+
+    assert_eq!(
+        mgr.ingest_event(
+            make_event("U_HUMAN", "1700000050.000999", false, false),
+            T0 + 60
+        )
+        .unwrap(),
+        SlackIngestOutcome::IgnoredSelfLoop {
+            reason: SlackSelfLoopReason::SpentSendEcho
+        }
+    );
+
+    // 5. Normal human message with fresh message_ts is accepted cleanly.
+    assert!(matches!(
+        mgr.ingest_event(
+            make_event("U_HUMAN", "1700000060.000111", false, false),
+            T0 + 70
+        )
+        .unwrap(),
+        SlackIngestOutcome::Accepted(_)
+    ));
+
+    // 6. Expiry pruning clears spent_sends after TTL.
+    let pruned = mgr
+        .dedup()
+        .prune_expired(T0 + 50 + SLACK_DEDUP_TTL_MS + 1)
+        .unwrap();
+    assert!(pruned >= 1);
+    assert!(
+        !mgr.dedup()
+            .is_spent_send(
+                "slack-loop",
+                "C01234567",
+                "1700000050.000999",
+                T0 + 50 + SLACK_DEDUP_TTL_MS + 1,
+            )
+            .unwrap()
+    );
+}
+
+#[test]
+fn failover_in_flight_and_ambiguous_delivery_are_non_retryable_dead_letter() {
+    use super::SlackSelfLoopReason;
+
+    let (_dir, mgr) = new_test_manager();
+    configure_ready_connection(&mgr, "slack-failover", Some(SlackAuthMode::Workspace));
+    let s1 = mgr.start_connection("slack-failover", "mac-1", T0).unwrap();
+    let seq1 = s1.lease.as_ref().unwrap().lease_seq;
+
+    // 1. Enqueue reply A and claim it into in_flight under lease 1, then simulate crash/failover.
+    let enq_a = mgr
+        .enqueue_reply(
+            "slack-failover",
+            "mac-1",
+            seq1,
+            "idem-failover-a",
+            sample_reply_address(),
+            "Do not duplicate on failover",
+            T0 + 100,
+        )
+        .unwrap();
+    let claimed = mgr
+        .outbox()
+        .claim_due("slack-failover", seq1, T0 + 100, 10)
+        .unwrap();
+    assert_eq!(claimed.len(), 1);
+    assert_eq!(claimed[0].status, SlackOutboxStatus::InFlight);
+
+    // Lease 1 expires; mac-2 takes over at T0 + 20_000 -> start_connection calls requeue_stale_in_flight.
+    let s2 = mgr
+        .start_connection("slack-failover", "mac-2", T0 + 20_000)
+        .unwrap();
+    let seq2 = s2.lease.as_ref().unwrap().lease_seq;
+    assert!(seq2 > seq1);
+
+    let after_failover = mgr.outbox().get(&enq_a.entry.outbox_id).unwrap().unwrap();
+    assert_eq!(after_failover.status, SlackOutboxStatus::DeadLetter);
+    assert!(
+        after_failover
+            .last_error
+            .as_deref()
+            .is_some_and(|e| e.contains("ambiguous")),
+        "expected ambiguous failover error, got {:?}",
+        after_failover.last_error
+    );
+
+    // Flushing under mac-2 must NOT retry or re-deliver reply A!
+    let deliver_calls = AtomicUsize::new(0);
+    let flushed = mgr
+        .flush_outbox("slack-failover", "mac-2", seq2, T0 + 20_100, 10, |_| {
+            deliver_calls.fetch_add(1, Ordering::SeqCst);
+            SlackDeliveryResult::Delivered {
+                slack_message_ts: "1700020100.000100".into(),
+            }
+        })
+        .unwrap();
+    assert!(flushed.is_empty());
+    assert_eq!(deliver_calls.load(Ordering::SeqCst), 0);
+
+    // 2. Ambiguous (partial_unknown) delivery outcome transitions directly to non-retryable dead_letter
+    //    AND records any already-delivered chunk timestamps into spent_sends.
+    let enq_b = mgr
+        .enqueue_reply(
+            "slack-failover",
+            "mac-2",
+            seq2,
+            "idem-partial-b",
+            sample_reply_address(),
+            "Multi-chunk reply",
+            T0 + 20_200,
+        )
+        .unwrap();
+    let res_b = mgr
+        .flush_outbox("slack-failover", "mac-2", seq2, T0 + 20_300, 10, |_| {
+            SlackDeliveryResult::Ambiguous {
+                code: "partial_unknown".into(),
+                message: "chunk 2 timed out after chunk 1 posted with xoxb-secret-token-123456"
+                    .into(),
+                delivered_timestamps: vec!["1700020300.000111".into()],
+            }
+        })
+        .unwrap();
+    assert_eq!(res_b.len(), 1);
+    assert_eq!(res_b[0].outbox_id, enq_b.entry.outbox_id);
+    assert_eq!(res_b[0].status, SlackOutboxStatus::DeadLetter);
+    assert!(
+        !res_b[0]
+            .last_error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("xoxb-secret-token-123456")
+    );
+
+    // Subsequent flush does NOT retry the dead-lettered ambiguous row.
+    let retry_calls = AtomicUsize::new(0);
+    let second_flush = mgr
+        .flush_outbox("slack-failover", "mac-2", seq2, T0 + 25_000, 10, |_| {
+            retry_calls.fetch_add(1, Ordering::SeqCst);
+            SlackDeliveryResult::Delivered {
+                slack_message_ts: "1700025000.000100".into(),
+            }
+        })
+        .unwrap();
+    assert!(second_flush.is_empty());
+    assert_eq!(retry_calls.load(Ordering::SeqCst), 0);
+
+    // Partial chunk timestamp was recorded in spent_sends so its echo is rejected.
+    let echo = SlackInboundEvent {
+        connection_id: "slack-failover".into(),
+        holder_machine_id: "mac-2".into(),
+        lease_seq: seq2,
+        event_id: Some("Ev_PARTIAL_ECHO".into()),
+        client_msg_id: None,
+        team_id: "T01234567".into(),
+        channel_id: "C01234567".into(),
+        is_direct_message: false,
+        user_id: "U_HUMAN".into(),
+        thread_ts: Some("1700000000.000100".into()),
+        message_ts: "1700020300.000111".into(),
+        reply_broadcast: false,
+        text: "partial chunk echo".into(),
+        requested_runtime_mode: None,
+        from_me: false,
+        is_bot_message: false,
+    };
+    assert_eq!(
+        mgr.ingest_event(echo, T0 + 20_400).unwrap(),
+        SlackIngestOutcome::IgnoredSelfLoop {
+            reason: SlackSelfLoopReason::SpentSendEcho
+        }
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn slack_reply_loop_enqueues_assistant_reply_with_deterministic_idempotency_key() {
+    use std::collections::BTreeMap;
+    use std::time::Duration;
+
+    use goat2_contracts::{EngineConfig, ModelSelection, ProviderInstanceId, ThreadKind};
+
+    use crate::core::actor::{Msg, NewInput};
+    use crate::core::commands::{NewThread, create_thread};
+    use crate::core::{Host, HostOptions};
+    use crate::engine::EngineFactory;
+    use crate::engine::fake::{FakeEngine, FakeScript};
+    use crate::stall::StallRecorder;
+    use crate::store::LaneAStore;
+
+    let dir = TempDir::new().expect("tempdir");
+    let (lane_store, _) = LaneAStore::open_unsynced(dir.path()).unwrap();
+    let store: Arc<dyn crate::store::ThreadStore> = Arc::new(lane_store);
+    let opts = HostOptions::new(
+        dir.path().to_path_buf(),
+        1,
+        "test-token".into(),
+        dir.path().display().to_string(),
+    );
+    let fake = Arc::new(FakeEngine::new(FakeScript {
+        turn_ms: 10,
+        ..FakeScript::default()
+    }));
+    let mut factories: BTreeMap<String, Arc<dyn EngineFactory>> = BTreeMap::new();
+    factories.insert("codex".into(), fake);
+
+    let host = Host::open_with_factories(
+        opts,
+        store,
+        factories,
+        StallRecorder::open(dir.path()).unwrap(),
+    )
+    .unwrap();
+    host.start(&[]).await.unwrap();
+
+    // Configure & activate a Slack connection on this host (no external sidecar needed).
+    let slack = host.slack_runtime();
+    slack.set_sidecar_factory(None);
+    let saved = slack
+        .save_settings(SlackConfigureRequest {
+            connection_id: "default".into(),
+            enabled: true,
+            credentials: Some(SlackCredentialsUpdate {
+                app_token: Some(fake_token("xapp", "1-A123-456-replyloop")),
+                bot_token: Some(fake_token("xoxb", "123-456-replyloop")),
+                signing_secret: None,
+                clear_credentials: false,
+            }),
+            team_id: Some("T01REPLY".into()),
+            bot_user_id: Some("U01BOT".into()),
+            auth_mode: Some(SlackAuthMode::Workspace),
+            unlinked_runtime_mode_ceiling: Some(RuntimeMode::ApprovalRequired),
+            channel_scope: Some(SlackChannelScope::All),
+            allowed_channel_ids: Some(Vec::new()),
+            bot_bindings: Some(Vec::new()),
+        })
+        .await
+        .expect("save slack settings");
+    assert_eq!(saved.status, SlackConnectionStatus::Connected);
+
+    // Create a thread and send a turn triggered by InputSource::Slack.
+    let card = create_thread(
+        &host,
+        None,
+        NewThread {
+            kind: ThreadKind::User,
+            title: "Slack reply loop test".into(),
+            bot_id: None,
+            parent: None,
+            launched_by: None,
+            side_chat_of: None,
+            engine: EngineConfig {
+                provider_instance_id: ProviderInstanceId("codex".into()),
+                model_selection: ModelSelection {
+                    instance_id: ProviderInstanceId("codex".into()),
+                    model: "gpt-6-astra".into(),
+                    options: None,
+                },
+                runtime_mode: RuntimeMode::ApprovalRequired,
+                cwd: dir.path().display().to_string(),
+            },
+            project_id: None,
+        },
+    )
+    .unwrap();
+    let thread_id = card.id.clone();
+
+    let reply_address = ReplyAddress {
+        channel_id: "C01REPLY".into(),
+        thread_ts: Some("1700000100.000200".into()),
+        team_id: Some("T01REPLY".into()),
+        reply_broadcast: false,
+    };
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    assert!(host.send(
+        &thread_id,
+        Msg::Input(
+            NewInput {
+                caller_run: None,
+                from: InputSource::Slack {
+                    connection_id: "default".into(),
+                    team_id: "T01REPLY".into(),
+                    channel_id: "C01REPLY".into(),
+                    user_id: "U01HUMAN".into(),
+                    thread_ts: Some("1700000100.000200".into()),
+                    message_ts: "1700000101.000300".into(),
+                    reply_address: reply_address.clone(),
+                },
+                created_by: None,
+                sender_thread_id: None,
+                creation_source: None,
+                text: "summarize deployment".into(),
+                attachments: Vec::new(),
+                mode: None,
+                client_request_id: "slack-turn-1".into(),
+                kind: None,
+                source: None,
+                request_hash: None,
+                target_boundary: None,
+            },
+            tx,
+        ),
+    ));
+    let _ack = rx.await.unwrap().unwrap();
+
+    // Wait (bounded) for the fake turn to finish and enqueue the Slack outbox reply.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let entries = loop {
+        let list = slack
+            .manager()
+            .outbox()
+            .list_by_connection("default")
+            .unwrap();
+        if !list.is_empty() {
+            break list;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for Slack outbox reply enqueue"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(entries.len(), 1);
+    let reply = &entries[0];
+    assert_eq!(reply.reply_address, reply_address);
+    assert!(
+        reply.text.contains("summarize deployment"),
+        "expected assistant reply text, got {:?}",
+        reply.text
+    );
+    assert!(
+        reply
+            .idempotency_key
+            .starts_with(&format!("slack-reply:{}:", thread_id.as_str())),
+        "expected deterministic slack-reply:<thread>:<run>:<item> key, got {}",
+        reply.idempotency_key
+    );
+
+    // A normal InputSource::User turn on the same thread must NOT enqueue anything to Slack outbox!
+    let (tx2, rx2) = tokio::sync::oneshot::channel();
+    assert!(host.send(
+        &thread_id,
+        Msg::Input(
+            NewInput {
+                caller_run: None,
+                from: InputSource::User,
+                created_by: None,
+                sender_thread_id: None,
+                creation_source: None,
+                text: "local ui message".into(),
+                attachments: Vec::new(),
+                mode: None,
+                client_request_id: "user-turn-2".into(),
+                kind: None,
+                source: None,
+                request_hash: None,
+                target_boundary: None,
+            },
+            tx2,
+        ),
+    ));
+    let _ack2 = rx2.await.unwrap().unwrap();
+    // Wait until the thread finishes its second run.
+    let deadline2 = tokio::time::Instant::now() + Duration::from_secs(5);
+    while host
+        .runtime_of(&thread_id)
+        .is_some_and(|rt| rt.busy || rt.active_run.is_some())
+    {
+        assert!(tokio::time::Instant::now() < deadline2);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let entries_after_user = slack
+        .manager()
+        .outbox()
+        .list_by_connection("default")
+        .unwrap();
+    assert_eq!(
+        entries_after_user.len(),
+        1,
+        "non-Slack user turn must not enqueue into Slack outbox"
+    );
+
+    host.shutdown().await;
 }

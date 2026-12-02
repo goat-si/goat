@@ -838,6 +838,60 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                             }
                             continue;
                         }
+                        // Slack WS RPCs carry write-only credentials: handled from the raw frame
+                        // before ClientFrame deserialization so secrets never enter the command dedup cache.
+                        if let Some(frame_type) = value.get("type").and_then(Value::as_str)
+                            && crate::channels::slack::ws::is_slack_rpc(frame_type)
+                        {
+                            if phone.is_some() {
+                                phone::deny_raw_frame(&tx, &value);
+                                continue;
+                            }
+                            let Some(req_id) = value
+                                .get("reqId")
+                                .and_then(Value::as_str)
+                                .filter(|r| !r.is_empty() && r.encode_utf16().count() <= 256)
+                                .map(str::to_owned)
+                            else {
+                                error(&tx, None, None, "bad_frame", "missing reqId");
+                                continue;
+                            };
+                            let frame_type = frame_type.to_owned();
+                            let host = app.host.clone();
+                            let tx = tx.clone();
+                            tokio::spawn(async move {
+                                match host.slack_runtime() {
+                                    Some(runtime) => {
+                                        match crate::channels::slack::ws::handle_rpc(
+                                            &runtime,
+                                            &frame_type,
+                                            value,
+                                        )
+                                        .await
+                                        {
+                                            Ok(result) => send(
+                                                &tx,
+                                                crate::channels::slack::ws::command_ok_frame(
+                                                    req_id, result,
+                                                ),
+                                            ),
+                                            Err(err) => send(&tx, HostFrame::command_err(req_id, err)),
+                                        }
+                                    }
+                                    None => send(
+                                        &tx,
+                                        HostFrame::command_err(
+                                            req_id,
+                                            crate::api::command_error(
+                                                crate::api::Reason::NotAvailable,
+                                                "Slack channel is not available on this host",
+                                            ),
+                                        ),
+                                    ),
+                                }
+                            });
+                            continue;
+                        }
                         let req_id = value.get("reqId").and_then(Value::as_str).map(str::to_owned);
                         let frame: ClientFrame = match serde_json::from_value(value.clone()) { Ok(f) => f, Err(_) => {
                             if let Some(req_id) = overlong_worktree_path(&value) {
@@ -11239,6 +11293,250 @@ mod tests {
         assert!(http_diag["hostLog"]["ringLen"].as_u64().unwrap_or(0) >= 1);
 
         write(&mut ws, json!({"type": "unsubscribe", "subId": "u1"})).await;
+        drop(ws);
+        server.abort();
+        host.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn slack_ws_rpc_roundtrip_and_phone_denial() {
+        let dir = tempfile::tempdir().unwrap();
+        let (lane_store, _) = crate::store::LaneAStore::open_unsynced(dir.path()).unwrap();
+        let store: Arc<dyn crate::store::ThreadStore> = Arc::new(lane_store);
+        let opts = crate::core::HostOptions::new(
+            dir.path().to_path_buf(),
+            1,
+            "secret".into(),
+            dir.path().display().to_string(),
+        );
+        let host = Arc::new(
+            crate::core::Host::open_with_factories(
+                opts,
+                store,
+                std::collections::BTreeMap::new(),
+                crate::stall::StallRecorder::open(dir.path()).unwrap(),
+            )
+            .unwrap(),
+        );
+        host.start(&[]).await.unwrap();
+        // Ensure no external sidecar binary is spawned during this WS RPC roundtrip test.
+        host.slack_runtime().set_sidecar_factory(None);
+
+        let app = router(host.clone());
+        let listener = super::test_listener();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let url = format!("ws://{addr}/ws");
+        let mut ws = connect(&url).await;
+
+        async fn rpc(ws: &mut Socket, req_id: &str, mut frame: Value) -> Value {
+            frame["reqId"] = json!(req_id);
+            write(ws, frame).await;
+            read_until(ws, |f| {
+                f["type"] == "command_result" && f["reqId"] == req_id
+            })
+            .await
+        }
+
+        // 0. Missing reqId -> bad_frame error.
+        write(&mut ws, json!({"type": "slack_get_settings"})).await;
+        let bad = read_until(&mut ws, |f| f["type"] == "error").await;
+        assert_eq!(bad["code"], "bad_frame");
+
+        // 1. slack_get_settings when unconfigured -> null connection, empty arrays.
+        let initial = rpc(&mut ws, "s1", json!({"type": "slack_get_settings"})).await;
+        assert_eq!(initial["ok"], true, "{initial}");
+        assert!(initial["value"]["connection"].is_null());
+        assert_eq!(initial["value"]["connections"], json!([]));
+        assert_eq!(initial["value"]["linkedUsers"], json!([]));
+
+        // 2. slack_save_settings with write-only tokens -> saved, lease acquired, tokens NEVER echoed!
+        let app_tok = "xapp-1-A123-456-wsroundtripsecretapp";
+        let bot_tok = "xoxb-123-456-wsroundtripsecretbot";
+        let sig_sec = "signing-secret-wsroundtrip-9999";
+        let saved = rpc(
+            &mut ws,
+            "s2",
+            json!({
+                "type": "slack_save_settings",
+                "enabled": true,
+                "authMode": "linked",
+                "unlinkedRuntimeModeCeiling": "approval-required",
+                "channelScope": "listed",
+                "allowedChannelIds": ["C01ALPHA"],
+                "botBindings": [{"channelId": "C01ALPHA", "botId": "bot-ops"}],
+                "credentials": {
+                    "appToken": app_tok,
+                    "botToken": bot_tok,
+                    "signingSecret": sig_sec
+                }
+            }),
+        )
+        .await;
+        assert_eq!(saved["ok"], true, "{saved}");
+        let saved_str = saved.to_string();
+        assert!(!saved_str.contains(app_tok));
+        assert!(!saved_str.contains(bot_tok));
+        assert!(!saved_str.contains(sig_sec));
+        assert_eq!(saved["value"]["connection"]["connectionId"], "default");
+        assert_eq!(saved["value"]["connection"]["enabled"], true);
+        assert_eq!(saved["value"]["connection"]["hasAppToken"], true);
+        assert_eq!(saved["value"]["connection"]["hasBotToken"], true);
+        assert_eq!(saved["value"]["connection"]["hasSigningSecret"], true);
+        assert_eq!(saved["value"]["connection"]["status"], "connected");
+        let seq1 = saved["value"]["connection"]["lease"]["leaseSeq"]
+            .as_u64()
+            .expect("leaseSeq set");
+        assert!(seq1 >= 1);
+
+        // 3. slack_test_ping -> ready, leaseActive, leaseSeq, latencyMs, never echoes tokens.
+        let ping = rpc(&mut ws, "s3", json!({"type": "slack_test_ping"})).await;
+        assert_eq!(ping["ok"], true, "{ping}");
+        assert_eq!(ping["value"]["ok"], true);
+        assert_eq!(ping["value"]["ready"], true);
+        assert_eq!(ping["value"]["connectionId"], "default");
+        assert_eq!(ping["value"]["leaseActive"], true);
+        assert_eq!(ping["value"]["leaseSeq"], json!(seq1));
+        assert!(ping["value"]["latencyMs"].is_u64());
+        assert!(!ping.to_string().contains(bot_tok));
+
+        // 4. slack_generate_link_code -> code + RFC3339 expiresAt; link user -> slack_get_settings -> slack_unlink_user.
+        let code_res = rpc(&mut ws, "s4", json!({"type": "slack_generate_link_code"})).await;
+        assert_eq!(code_res["ok"], true, "{code_res}");
+        let code = code_res["value"]["code"].as_str().unwrap();
+        assert!(!code.is_empty());
+        assert!(
+            code_res["value"]["expiresAt"]
+                .as_str()
+                .unwrap()
+                .contains('T')
+        );
+
+        // Link a user directly using the generated code via auth guard, then inspect via WS RPC.
+        let redeemed = host
+            .slack_runtime()
+            .manager()
+            .auth()
+            .redeem_link_code(
+                "default",
+                "T01WS",
+                "U01LINKED",
+                code,
+                crate::channels::slack::runtime::now_ms(),
+            )
+            .unwrap();
+        assert!(matches!(
+            redeemed,
+            crate::channels::slack::auth::RedeemLinkOutcome::Linked { ref goat_account_id }
+                if goat_account_id == "local-owner"
+        ));
+
+        let with_user = rpc(&mut ws, "s5", json!({"type": "slack_get_settings"})).await;
+        assert_eq!(with_user["ok"], true);
+        assert_eq!(
+            with_user["value"]["linkedUsers"][0]["slackUserId"],
+            "U01LINKED"
+        );
+        assert_eq!(
+            with_user["value"]["linkedUsers"][0]["goatAccountId"],
+            "local-owner"
+        );
+
+        let unlinked = rpc(
+            &mut ws,
+            "s6",
+            json!({"type": "slack_unlink_user", "slackUserId": "U01LINKED"}),
+        )
+        .await;
+        assert_eq!(unlinked["ok"], true, "{unlinked}");
+        assert_eq!(unlinked["value"]["unlinked"], true);
+        assert_eq!(unlinked["value"]["linkedUsers"], json!([]));
+
+        // 5. slack_reconnect bumps leaseSeq monotonically.
+        let reconn = rpc(&mut ws, "s7", json!({"type": "slack_reconnect"})).await;
+        assert_eq!(reconn["ok"], true, "{reconn}");
+        let seq2 = reconn["value"]["connection"]["lease"]["leaseSeq"]
+            .as_u64()
+            .unwrap();
+        assert!(
+            seq2 > seq1,
+            "reconnect must bump leaseSeq ({seq2} > {seq1})"
+        );
+
+        // 6. slack_disconnect releases lease and sets status disabled.
+        let disc = rpc(&mut ws, "s8", json!({"type": "slack_disconnect"})).await;
+        assert_eq!(disc["ok"], true, "{disc}");
+        assert_eq!(disc["value"]["connection"]["status"], "disabled");
+        assert_eq!(disc["value"]["connection"]["lease"]["active"], false);
+
+        // 7. Phone sessions are denied Slack WS RPC frames.
+        let phone_id = "aaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned();
+        let paired_pub = "iIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIg";
+        std::fs::create_dir_all(dir.path().join("mesh")).unwrap();
+        std::fs::write(
+            dir.path().join("mesh/phones.json"),
+            serde_json::to_vec(&json!({
+                "phones": [crate::phones::StoredPhone {
+                    id: phone_id.clone(),
+                    noise_pub: paired_pub.into(),
+                    name: "Test Phone".into(),
+                    platform: "ios".into(),
+                    paired_at: "2026-12-01T00:00:00Z".into(),
+                    last_seen_at: None,
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let phones = Arc::new(crate::phones::Phones::load(dir.path()));
+        host.set_machine(
+            serde_json::from_value(json!({ "nodeId": "mac-test-1", "name": "Test Mac" })).unwrap(),
+        );
+        let gate = phone::PhoneGate::new();
+        let (phone_tx, phone_rx) = mpsc::channel(4);
+        let phone_server = tokio::spawn(phone::serve_phones(
+            phone_rx,
+            phone::phone_router(host.clone(), phones, gate, WsOptions::default()),
+        ));
+        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+        phone_tx
+            .send((
+                Box::pin(server_io),
+                goat2_mesh::pen::ServiceClient {
+                    id: phone_id,
+                    noise_pub: paired_pub.into(),
+                },
+            ))
+            .await
+            .unwrap();
+        let (mut phone_ws, _) = tokio_tungstenite::client_async(
+            format!("ws://phone.local{}", phone::PHONE_WS_PATH),
+            client_io,
+        )
+        .await
+        .unwrap();
+        // Read initial phone_hello.
+        let hello_msg = phone_ws.next().await.unwrap().unwrap();
+        let hello: Value = serde_json::from_str(hello_msg.to_text().unwrap()).unwrap();
+        assert_eq!(hello["type"], "phone_hello");
+
+        // Send slack_get_settings on phone connection -> denied with not_authorized!
+        phone_ws
+            .send(tokio_tungstenite::tungstenite::Message::Text(
+                json!({"type": "slack_get_settings", "reqId": "p1"})
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+        let denied_msg = phone_ws.next().await.unwrap().unwrap();
+        let denied: Value = serde_json::from_str(denied_msg.to_text().unwrap()).unwrap();
+        assert_eq!(denied["type"], "error");
+        assert_eq!(denied["code"], "not_authorized");
+        assert_eq!(denied["reqId"], "p1");
+
+        drop(phone_ws);
+        phone_server.abort();
         drop(ws);
         server.abort();
         host.shutdown().await;

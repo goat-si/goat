@@ -8,6 +8,7 @@ import {
   SETTINGS_CHANNELS_PATH,
   SETTINGS_GENERAL_PATH,
   SETTINGS_MEMORY_PATH,
+  SETTINGS_SLACK_PATH,
   SETTINGS_SOURCE_CONTROL_PATH,
 } from "./SettingsMode.tsx";
 import { SETTINGS_GROUPS, SettingsNav, searchSettingsNav, settingsSection } from "./SettingsNav.tsx";
@@ -150,6 +151,7 @@ describe("SettingsNav keyword search & Planned badge", () => {
 
     expect(searchSettingsNav("source control").some((i) => i.path === SETTINGS_SOURCE_CONTROL_PATH)).toBe(true);
     expect(searchSettingsNav("github").some((i) => i.path === SETTINGS_SOURCE_CONTROL_PATH)).toBe(true);
+    expect(searchSettingsNav("slack").some((i) => i.path === SETTINGS_SLACK_PATH)).toBe(true);
     expect(searchSettingsNav("slack").some((i) => i.path === SETTINGS_CHANNELS_PATH)).toBe(true);
     expect(searchSettingsNav("telegram").some((i) => i.path === SETTINGS_CHANNELS_PATH)).toBe(true);
     expect(searchSettingsNav("discord").some((i) => i.path === SETTINGS_CHANNELS_PATH)).toBe(true);
@@ -167,13 +169,23 @@ describe("SettingsNav keyword search & Planned badge", () => {
     expect(onOpen).toHaveBeenCalledWith(SETTINGS_CHANNELS_PATH);
   });
 
-  it("renders ChannelsSettingsMain as an honest read-only overview for Slack, Telegram, and Discord", () => {
-    const host = render(createElement(ChannelsSettingsMain));
+  it("renders ChannelsSettingsMain with interactive Slack drill-in and honest coming-soon status for Telegram and Discord", () => {
+    const onChannelChange = vi.fn();
+    const host = render(createElement(ChannelsSettingsMain, { onChannelChange }));
     expect(host.querySelector('[data-channel-card="slack"]')).not.toBeNull();
     expect(host.querySelector('[data-channel-card="telegram"]')).not.toBeNull();
     expect(host.querySelector('[data-channel-card="discord"]')).not.toBeNull();
     expect(host.querySelector('[data-channels-readonly-note]')).not.toBeNull();
-    expect(host.textContent).toContain("Not connected · Host connector not available yet");
+    expect(host.querySelector('[data-channel-card="telegram"]')?.textContent).toContain("Coming soon");
+    expect(host.querySelector('[data-channel-card="discord"]')?.textContent).toContain("Coming soon");
     expect(host.querySelectorAll('button[role="switch"]').length).toBe(0);
+
+    const configureSlack = host.querySelector<HTMLButtonElement>('button[data-channel-configure="slack"]');
+    expect(configureSlack).not.toBeNull();
+    act(() => {
+      configureSlack?.click();
+    });
+    expect(onChannelChange).toHaveBeenCalledWith("slack");
+    expect(host.querySelector('[data-channels-breadcrumb=""]')).not.toBeNull();
   });
 });

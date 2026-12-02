@@ -9,7 +9,7 @@ import {
   ServerIcon, Settings2Icon, SnapShotIcon, FolderIcon, XIcon,
 } from "../v1/components/solar/index.tsx";
 import { FAINT, INK, text } from "../providers/ui.tsx";
-import { SETTINGS_ABOUT_PATH, SETTINGS_APPEARANCE_PATH, SETTINGS_ARCHIVED_PATH, SETTINGS_CHANNELS_PATH, SETTINGS_COMPUTER_USE_PATH, SETTINGS_DEVELOPER_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_INTEGRATIONS_PATH, SETTINGS_KEYBINDINGS_PATH, SETTINGS_MEMORY_PATH, SETTINGS_PROVIDERS_PATH, SETTINGS_PROJECTS_PATH, SETTINGS_SOURCE_CONTROL_PATH, SETTINGS_STORAGE_PATH } from "./SettingsMode.tsx";
+import { SETTINGS_ABOUT_PATH, SETTINGS_APPEARANCE_PATH, SETTINGS_ARCHIVED_PATH, SETTINGS_CHANNELS_PATH, SETTINGS_COMPUTER_USE_PATH, SETTINGS_DEVELOPER_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_INTEGRATIONS_PATH, SETTINGS_KEYBINDINGS_PATH, SETTINGS_MEMORY_PATH, SETTINGS_PROVIDERS_PATH, SETTINGS_PROJECTS_PATH, SETTINGS_SLACK_PATH, SETTINGS_SOURCE_CONTROL_PATH, SETTINGS_STORAGE_PATH } from "./SettingsMode.tsx";
 
 import { SETTINGS_PERMISSIONS_PATH, permissionsAvailable } from "./PermissionsPage.tsx";
 import { normalizeSettingsQuery, SETTINGS_SEARCH_ENTRIES } from "./settingsSearch.ts";
@@ -235,7 +235,7 @@ const EXTRA_NAV_SEARCH_ITEMS: ReadonlyArray<NavSearchItem> = [
   {
     id: "channels-messaging",
     title: "Slack, Telegram & Discord",
-    description: "View messaging channel availability and connection status.",
+    description: "Configure Slack and view Telegram and Discord channel status.",
     section: "Channels",
     path: SETTINGS_CHANNELS_PATH,
     pageLabel: "Channels",
@@ -376,7 +376,8 @@ function scheduleTargetScroll(targetId: string, samePage: boolean): void {
 }
 
 function sectionIconForPath(targetPath: string): ComponentType<{ size?: number }> {
-  return settingsSection(targetPath)?.icon ?? Settings2Icon;
+  const normalizedPath = targetPath === SETTINGS_SLACK_PATH ? SETTINGS_CHANNELS_PATH : targetPath;
+  return settingsSection(normalizedPath)?.icon ?? Settings2Icon;
 }
 
 export function SettingsNav({ path, onOpen }: { path: string; onOpen: (path: string) => void }) {

@@ -6,6 +6,7 @@ import { engineLoaders } from "./engines.ts";
 import { guardInspector } from "./inspectorGuard.ts";
 import { createServer } from "./server.ts";
 import { classifyRejection } from "./rejections.ts";
+import { createSlackIpcServer } from "./slack/ipc.ts";
 
 // Electron-as-Node needs this only to start the helper. Engines and the agent commands they run
 // inherit process.env, and the variable breaks every Electron app they launch.
@@ -25,13 +26,22 @@ for (const method of ["log", "info", "debug", "warn", "error", "trace"] as const
   };
 }
 
-const server = createServer({
-  engines: engineLoaders,
-  write: (line, done) => {
-    protocolWrite(`${line}\n`, done === undefined ? undefined : () => done());
-  },
-  exit: (code) => process.exit(code),
-});
+const isSlackSidecarMode = process.argv.includes("--slack-sidecar");
+
+const server = isSlackSidecarMode
+  ? createSlackIpcServer({
+      write: (line, done) => {
+        protocolWrite(`${line}\n`, done === undefined ? undefined : () => done());
+      },
+      exit: (code) => process.exit(code),
+    })
+  : createServer({
+      engines: engineLoaders,
+      write: (line, done) => {
+        protocolWrite(`${line}\n`, done === undefined ? undefined : () => done());
+      },
+      exit: (code) => process.exit(code),
+    });
 
 process.on("uncaughtException", (error) => {
   server.fail(`engine-helper crashed: ${error instanceof Error ? error.message : String(error)}`);

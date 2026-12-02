@@ -42,6 +42,16 @@ describe("resolveV1Navigation (CommandPalette & v1 router bridge)", () => {
       settingsPath: "/settings/machines",
       settingsSearch: {},
     });
+    expect(resolveV1Navigation({ pathname: "/settings/slack" }, CTX)).toEqual({
+      mode: "settings",
+      settingsPath: "/settings/channels",
+      settingsSearch: { channel: "slack" },
+    });
+    expect(resolveV1Navigation({ pathname: "/settings/slack/", search: { tab: "policy" } }, CTX)).toEqual({
+      mode: "settings",
+      settingsPath: "/settings/channels",
+      settingsSearch: { tab: "policy", channel: "slack" },
+    });
   });
 
   it("routes /projects/<projectKey> to /settings/projects before thread matching", () => {

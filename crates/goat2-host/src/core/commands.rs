@@ -5786,6 +5786,9 @@ impl WsHost for Host {
     fn memory(&self) -> Option<Arc<crate::memory::MemoryService>> {
         Some(self.inner.memory.clone())
     }
+    fn slack_runtime(&self) -> Option<Arc<crate::channels::slack::runtime::SlackRuntime>> {
+        Some(Host::slack_runtime(self))
+    }
     fn remote_update(&self) -> Option<Arc<crate::remote_update::RemoteUpdateCoordinator>> {
         Some(self.remote_update())
     }

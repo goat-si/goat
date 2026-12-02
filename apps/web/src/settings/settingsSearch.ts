@@ -13,6 +13,7 @@ export type SettingsPagePath =
   | "/settings/goat-bot"
   | "/settings/integrations"
   | "/settings/channels"
+  | "/settings/slack"
   | "/settings/machines"
   | "/settings/projects"
   | "/settings/source-control"
@@ -583,12 +584,22 @@ export const OTHER_SETTINGS_SEARCH_ENTRIES: ReadonlyArray<SettingsSearchEntry> =
   {
     id: "page-channels",
     title: "Channels",
-    description: "View Slack, Telegram, and Discord channel availability and host connector status.",
+    description: "Configure Slack and view Telegram and Discord channel connector status.",
     section: "Agents",
     path: "/settings/channels",
     pageLabel: "Channels",
     scope: "page",
     keywords: ["channels", "slack", "telegram", "discord", "messaging", "bot routing", "chat"],
+  },
+  {
+    id: "channels-slack",
+    title: "Slack",
+    description: "Connect a Slack app with Socket Mode, manage access policy, linked accounts, and channel bot bindings.",
+    section: "Channels",
+    path: "/settings/slack",
+    pageLabel: "Channels",
+    scope: "host",
+    keywords: ["slack", "socket mode", "xapp", "xoxb", "bot token", "channels", "account linking", "mentions", "dm"],
   },
   {
     id: "page-machines",

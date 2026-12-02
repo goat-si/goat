@@ -4,19 +4,25 @@
 //! `slack.socket/<connectionId>` with strictly monotonic `lease_seq` fencing tokens derived from
 //! [`goat2_control::ControlState`].
 //!
-//! [`InMemoryControlLeaseBackend`] provides single-node lease fencing with persisted SQLite
-//! fence-floor continuity across restarts (via [`SlackLeaseBackend::seed_min_fence`]), while the
-//! [`SlackLeaseBackend`] trait is the seam for future replicated `goat2_control::ControlNode`
-//! coordination paired with replicated outbox/dedup storage for multi-node failover.
+//! [`OpenRaftControlLeaseBackend`] delegates lease mutations and reads to the host's replicated
+//! OpenRaft [`crate::control_plane::ControlPlaneHandle`] when active, and falls back cleanly to
+//! [`InMemoryControlLeaseBackend`] (with persisted SQLite fence-floor continuity via
+//! [`SlackLeaseBackend::seed_min_fence`]) when the control plane is disabled in single-node mode.
 
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use goat2_contracts::SlackLeaseState;
 use goat2_control::state::{Command, ControlEntry, ControlState, Lease, Response};
 
+use crate::control_plane::{ControlPlaneHandle, ControlPlaneState};
+
 /// Default TTL (milliseconds) for a Slack Socket Mode control lease.
 pub const DEFAULT_SLACK_LEASE_TTL_MS: u64 = 15_000;
+/// Default timeout for synchronous bridges into async OpenRaft control-plane operations.
+const DEFAULT_CONTROL_OP_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Canonical control-record lease key for a Slack Socket Mode connection.
 pub fn slack_socket_lease_key(connection_id: &str) -> String {
@@ -139,6 +145,287 @@ impl SlackLeaseBackend for InMemoryControlLeaseBackend {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         guard.next_index = guard.next_index.max(min_fence.saturating_add(1));
+    }
+}
+
+enum ControlPlaneSource {
+    Direct(Arc<ControlPlaneHandle>),
+    Dynamic(Arc<dyn Fn() -> Arc<ControlPlaneHandle> + Send + Sync>),
+}
+
+/// Replicated [`SlackLeaseBackend`] backed by the host's OpenRaft [`ControlPlaneHandle`].
+///
+/// When the control plane is [`ControlPlaneState::Active`] with a live `ControlNode`, lease
+/// mutations are proposed through OpenRaft (`ControlPlaneHandle::propose`) and reads come from
+/// the replicated state machine (`ControlNode::read`).
+///
+/// When the control plane is [`ControlPlaneState::Disabled`] (single-node mode), operations fall
+/// back cleanly to [`InMemoryControlLeaseBackend`] while preserving the persisted SQLite fence
+/// floor via [`SlackLeaseBackend::seed_min_fence`]. Fail-closed control-plane states
+/// (`Superseded`, `Failed`, `Stopped`) return [`LeaseError::Backend`].
+pub struct OpenRaftControlLeaseBackend {
+    source: ControlPlaneSource,
+    fallback: InMemoryControlLeaseBackend,
+    runtime: Option<tokio::runtime::Handle>,
+    op_timeout: Duration,
+}
+
+impl OpenRaftControlLeaseBackend {
+    /// Creates a backend bound to a specific [`ControlPlaneHandle`].
+    pub fn new(control_plane: Arc<ControlPlaneHandle>) -> Self {
+        Self {
+            source: ControlPlaneSource::Direct(control_plane),
+            fallback: InMemoryControlLeaseBackend::new(),
+            runtime: tokio::runtime::Handle::try_current().ok(),
+            op_timeout: DEFAULT_CONTROL_OP_TIMEOUT,
+        }
+    }
+
+    /// Creates a backend whose [`ControlPlaneHandle`] is resolved dynamically (used by `Host`
+    /// where the control plane may be attached after `Host::new`).
+    pub fn with_dynamic(provider: Arc<dyn Fn() -> Arc<ControlPlaneHandle> + Send + Sync>) -> Self {
+        Self {
+            source: ControlPlaneSource::Dynamic(provider),
+            fallback: InMemoryControlLeaseBackend::new(),
+            runtime: tokio::runtime::Handle::try_current().ok(),
+            op_timeout: DEFAULT_CONTROL_OP_TIMEOUT,
+        }
+    }
+
+    /// Overrides the timeout applied to synchronous bridges into async Raft operations.
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.op_timeout = timeout.max(Duration::from_millis(50));
+        self
+    }
+
+    /// Returns the currently resolved [`ControlPlaneHandle`].
+    pub fn control_plane(&self) -> Arc<ControlPlaneHandle> {
+        match &self.source {
+            ControlPlaneSource::Direct(handle) => Arc::clone(handle),
+            ControlPlaneSource::Dynamic(provider) => provider(),
+        }
+    }
+
+    /// Returns `true` when the backing OpenRaft control plane is active with a live node.
+    pub fn is_raft_active(&self) -> bool {
+        let cp = self.control_plane();
+        cp.is_active() && cp.node().is_some()
+    }
+
+    /// Direct access to the single-node fallback backend (useful for diagnostics and tests).
+    pub fn fallback(&self) -> &InMemoryControlLeaseBackend {
+        &self.fallback
+    }
+
+    /// Async version of [`SlackLeaseBackend::apply_command`] (avoids blocking Tokio worker threads).
+    pub async fn apply_command_async(
+        &self,
+        now_ms: u64,
+        cmd: Command,
+    ) -> Result<Response, LeaseError> {
+        let cp = self.control_plane();
+        match cp.state() {
+            ControlPlaneState::Active => {
+                if cp.node().is_none() {
+                    return Err(LeaseError::Backend(
+                        "control plane reported active without a live node".into(),
+                    ));
+                }
+                let (_index, resp) = cp
+                    .propose(cmd)
+                    .await
+                    .map_err(|err| LeaseError::Backend(err.to_string()))?;
+                Ok(resp)
+            }
+            ControlPlaneState::Disabled => self.fallback.apply_command(now_ms, cmd),
+            other => Err(LeaseError::Backend(format!(
+                "control plane unavailable for lease command ({other:?})"
+            ))),
+        }
+    }
+
+    /// Async version of [`SlackLeaseBackend::current_lease`].
+    pub async fn current_lease_async(&self, key: &str) -> Result<Option<Lease>, LeaseError> {
+        let cp = self.control_plane();
+        match cp.state() {
+            ControlPlaneState::Active => {
+                let Some(node) = cp.node() else {
+                    return Err(LeaseError::Backend(
+                        "control plane reported active without a live node".into(),
+                    ));
+                };
+                let key = key.to_owned();
+                Ok(node.read(|s| s.leases.get(&key).cloned()).await)
+            }
+            ControlPlaneState::Disabled => self.fallback.current_lease(key),
+            other => Err(LeaseError::Backend(format!(
+                "control plane unavailable for lease read ({other:?})"
+            ))),
+        }
+    }
+
+    /// Async version of [`SlackLeaseBackend::clock_ms`].
+    pub async fn clock_ms_async(&self) -> Result<u64, LeaseError> {
+        let cp = self.control_plane();
+        match cp.state() {
+            ControlPlaneState::Active => {
+                let Some(node) = cp.node() else {
+                    return Err(LeaseError::Backend(
+                        "control plane reported active without a live node".into(),
+                    ));
+                };
+                Ok(node.read(|s| s.clock_ms).await)
+            }
+            ControlPlaneState::Disabled => self.fallback.clock_ms(),
+            other => Err(LeaseError::Backend(format!(
+                "control plane unavailable for clock read ({other:?})"
+            ))),
+        }
+    }
+
+    /// Linearizable fence check through the Raft leader when active, or fallback check when disabled.
+    pub async fn check_fence_linearizable(
+        &self,
+        connection_id: &str,
+        holder: &str,
+        fence: u64,
+        now_ms: u64,
+    ) -> Result<bool, LeaseError> {
+        let key = slack_socket_lease_key(connection_id);
+        let cp = self.control_plane();
+        match cp.state() {
+            ControlPlaneState::Active => {
+                let Some(node) = cp.node() else {
+                    return Err(LeaseError::Backend(
+                        "control plane reported active without a live node".into(),
+                    ));
+                };
+                node.check_fence(&key, holder, fence)
+                    .await
+                    .map_err(|err| LeaseError::Backend(err.to_string()))
+            }
+            ControlPlaneState::Disabled => {
+                let state = self.fallback.snapshot();
+                Ok(state.lease_fence_ok(&key, holder, fence, now_ms))
+            }
+            other => Err(LeaseError::Backend(format!(
+                "control plane unavailable for fence check ({other:?})"
+            ))),
+        }
+    }
+
+    fn run_async<F, T>(&self, fut: F) -> Result<T, LeaseError>
+    where
+        F: Future<Output = Result<T, LeaseError>> + Send + 'static,
+        T: Send + 'static,
+    {
+        let timeout = self.op_timeout;
+        let bounded = async move {
+            tokio::time::timeout(timeout, fut).await.map_err(|_| {
+                LeaseError::Backend("control plane lease operation timed out".into())
+            })?
+        };
+
+        match tokio::runtime::Handle::try_current() {
+            Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+                tokio::task::block_in_place(|| handle.block_on(bounded))
+            }
+            Ok(handle) => {
+                // Current-thread Tokio runtime: `block_in_place` panics here, and calling
+                // `handle.block_on` directly on a runtime-entered thread also panics. Offload to
+                // a plain OS thread with a bounded wait so `spawn_blocking` callers succeed
+                // cleanly without ever panicking or deadlocking.
+                let (tx, rx) = std::sync::mpsc::sync_channel(1);
+                std::thread::spawn(move || {
+                    let res = handle.block_on(bounded);
+                    let _ = tx.send(res);
+                });
+                rx.recv_timeout(timeout + Duration::from_millis(500))
+                    .map_err(|_| {
+                        LeaseError::Backend(
+                            "control plane lease bridge timed out on current_thread runtime".into(),
+                        )
+                    })?
+            }
+            Err(_) => {
+                if let Some(handle) = self.runtime.clone() {
+                    handle.block_on(bounded)
+                } else {
+                    let rt = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .map_err(|err| LeaseError::Backend(err.to_string()))?;
+                    rt.block_on(bounded)
+                }
+            }
+        }
+    }
+}
+
+impl SlackLeaseBackend for OpenRaftControlLeaseBackend {
+    fn apply_command(&self, now_ms: u64, cmd: Command) -> Result<Response, LeaseError> {
+        let cp = self.control_plane();
+        match cp.state() {
+            ControlPlaneState::Active => {
+                if cp.node().is_none() {
+                    return Err(LeaseError::Backend(
+                        "control plane reported active without a live node".into(),
+                    ));
+                }
+                self.run_async(async move {
+                    let (_idx, resp) = cp
+                        .propose(cmd)
+                        .await
+                        .map_err(|err| LeaseError::Backend(err.to_string()))?;
+                    Ok(resp)
+                })
+            }
+            ControlPlaneState::Disabled => self.fallback.apply_command(now_ms, cmd),
+            other => Err(LeaseError::Backend(format!(
+                "control plane unavailable for lease command ({other:?})"
+            ))),
+        }
+    }
+
+    fn current_lease(&self, key: &str) -> Result<Option<Lease>, LeaseError> {
+        let cp = self.control_plane();
+        match cp.state() {
+            ControlPlaneState::Active => {
+                let Some(node) = cp.node() else {
+                    return Err(LeaseError::Backend(
+                        "control plane reported active without a live node".into(),
+                    ));
+                };
+                let key = key.to_owned();
+                self.run_async(async move { Ok(node.read(|s| s.leases.get(&key).cloned()).await) })
+            }
+            ControlPlaneState::Disabled => self.fallback.current_lease(key),
+            other => Err(LeaseError::Backend(format!(
+                "control plane unavailable for lease read ({other:?})"
+            ))),
+        }
+    }
+
+    fn clock_ms(&self) -> Result<u64, LeaseError> {
+        let cp = self.control_plane();
+        match cp.state() {
+            ControlPlaneState::Active => {
+                let Some(node) = cp.node() else {
+                    return Err(LeaseError::Backend(
+                        "control plane reported active without a live node".into(),
+                    ));
+                };
+                self.run_async(async move { Ok(node.read(|s| s.clock_ms).await) })
+            }
+            ControlPlaneState::Disabled => self.fallback.clock_ms(),
+            other => Err(LeaseError::Backend(format!(
+                "control plane unavailable for clock read ({other:?})"
+            ))),
+        }
+    }
+
+    fn seed_min_fence(&self, min_fence: u64) {
+        self.fallback.seed_min_fence(min_fence);
     }
 }
 

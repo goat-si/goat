@@ -584,6 +584,15 @@ struct ActiveRun {
     /// records stoppedBy person), written on its run.finished only when it ends interrupted.
     /// The only source of run.finished stoppedBy. Boxed: rare, and Phase stays small.
     interrupted_by: Option<Box<InterruptedBy>>,
+    /// Slack reply destination when this run was triggered (or steered) by `InputSource::Slack`.
+    /// Boxed so `Phase::Running` stays compact for non-Slack threads.
+    slack_reply_target: Option<Box<SlackReplyContext>>,
+}
+
+struct SlackReplyContext {
+    connection_id: String,
+    reply_address: goat2_contracts::ReplyAddress,
+    last_answer_item_id: Option<ItemId>,
 }
 
 /// [ActiveRun::interrupted_by].
@@ -2128,6 +2137,22 @@ impl Actor {
                 {
                     run.steered.push(q.input_id.clone());
                     run.steers.accepted += 1;
+                    if let InputSource::Slack {
+                        connection_id,
+                        reply_address,
+                        ..
+                    } = &q.source
+                    {
+                        let prev_item = run
+                            .slack_reply_target
+                            .as_ref()
+                            .and_then(|ctx| ctx.last_answer_item_id.clone());
+                        run.slack_reply_target = Some(Box::new(SlackReplyContext {
+                            connection_id: connection_id.clone(),
+                            reply_address: reply_address.clone(),
+                            last_answer_item_id: prev_item,
+                        }));
+                    }
                 }
                 Ok(Some(run_id))
             }
@@ -3811,6 +3836,18 @@ impl Actor {
             .wait_while_restoring(&card.engine.cwd)
             .await;
         let run_id = RunId::new(new_id("run"));
+        let slack_reply_target = batch.iter().rev().find_map(|q| match &q.source {
+            InputSource::Slack {
+                connection_id,
+                reply_address,
+                ..
+            } => Some(Box::new(SlackReplyContext {
+                connection_id: connection_id.clone(),
+                reply_address: reply_address.clone(),
+                last_answer_item_id: None,
+            })),
+            _ => None,
+        });
         let input_ids: Vec<InputId> = batch.iter().map(|q| q.input_id.clone()).collect();
         // The run before this one by the durable log, read before this run's run.started: only its
         // own checkpoint may be this run's start (lane P3-D, final review r5).
@@ -4136,6 +4173,7 @@ impl Actor {
                     no_cascade: false,
                     interrupted_by: None,
                     steers: RunSteers::default(),
+                    slack_reply_target,
                 });
             }
             TurnStartResult::RefusedUnowned { reason } => {
@@ -4267,6 +4305,7 @@ impl Actor {
                     no_cascade: false,
                     interrupted_by: None,
                     steers: RunSteers::default(),
+                    slack_reply_target,
                 });
                 self.finish_run(RunOutcome::KnownUnknown, Some(reason))
                     .await;
@@ -4380,6 +4419,11 @@ impl Actor {
                     let text = text.clone();
                     self.host
                         .runtime_update(&self.id, |rt| rt.last_answer = text);
+                    if let Phase::Running(run) = &mut self.phase
+                        && let Some(target) = run.slack_reply_target.as_deref_mut()
+                    {
+                        target.last_answer_item_id = Some(item_id.clone());
+                    }
                 }
                 // The stream leaves the live set before its item.completed is appended: a
                 // subscriber never sends its text after that line (core/mod.rs StreamingText).
@@ -5260,6 +5304,28 @@ impl Actor {
             );
         }
         drop(fenced);
+        if outcome == RunOutcome::Completed
+            && let Some(target) = run.slack_reply_target.as_ref()
+        {
+            let reply_text = self
+                .host
+                .runtime_of(&self.id)
+                .map(|rt| rt.last_answer)
+                .unwrap_or_default();
+            if !reply_text.trim().is_empty() {
+                self.host
+                    .slack_runtime()
+                    .on_turn_completed(
+                        &self.id,
+                        &run.run_id,
+                        target.last_answer_item_id.as_ref(),
+                        &target.connection_id,
+                        target.reply_address.clone(),
+                        &reply_text,
+                    )
+                    .await;
+            }
+        }
         if run.no_cascade {
             // Interrupted on its own: the waits on its children end with it, the children run on.
             self.host.drop_waiters_of(&run.run_id);

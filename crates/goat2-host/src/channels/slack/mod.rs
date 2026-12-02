@@ -7,8 +7,11 @@ pub mod config_store;
 pub mod dedup;
 pub mod lease;
 pub mod outbox;
+pub mod runtime;
+pub mod sidecar;
 #[cfg(test)]
 mod tests;
+pub mod ws;
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -120,6 +123,23 @@ pub struct SlackInboundEvent {
     pub reply_broadcast: bool,
     pub text: String,
     pub requested_runtime_mode: Option<RuntimeMode>,
+    /// True when the sidecar/event indicates the message originated from this bot/app itself.
+    pub from_me: bool,
+    /// True when the Slack event carries a `bot_id` or `bot_message` subtype.
+    pub is_bot_message: bool,
+}
+
+/// Why an inbound Slack event was dropped by the host-side self-loop / echo guard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlackSelfLoopReason {
+    /// Event `user_id` matched the connection's own `bot_user_id`.
+    OwnBotUser,
+    /// Event explicitly marked `from_me`.
+    FromMe,
+    /// Event came from a Slack bot (`is_bot_message`).
+    BotMessage,
+    /// Event `(connection_id, channel_id, message_ts)` matched a recently sent outbound message.
+    SpentSendEcho,
 }
 
 /// Validated, deduplicated, and authorized Slack input ready to enter a GOAT thread mailbox.
@@ -145,6 +165,9 @@ pub enum SlackIngestOutcome {
     },
     LinkCodeRejected {
         reply_address: ReplyAddress,
+    },
+    IgnoredSelfLoop {
+        reason: SlackSelfLoopReason,
     },
     Duplicate {
         matched_by: DedupMatchKind,
@@ -200,6 +223,13 @@ pub enum SlackDeliveryResult {
     PermanentError {
         code: String,
         message: String,
+    },
+    /// Delivery outcome is unknown (e.g. `partial_unknown` multi-chunk failure or timeout after
+    /// HTTP send); transitions directly to non-retryable `dead_letter` to avoid duplicate posts.
+    Ambiguous {
+        code: String,
+        message: String,
+        delivered_timestamps: Vec<String>,
     },
 }
 
@@ -463,6 +493,100 @@ impl SlackChannelManager {
     ) -> Result<Vec<LinkedSlackUser>, SlackManagerError> {
         self.ensure_exists(connection_id)?;
         Ok(self.auth.list_linked_users(connection_id)?)
+    }
+
+    /// Removes any identity link for `slack_user_id` under `connection_id` regardless of team ID.
+    pub fn unlink_user_by_slack_id(
+        &self,
+        connection_id: &str,
+        slack_user_id: &str,
+    ) -> Result<bool, SlackManagerError> {
+        self.ensure_exists(connection_id)?;
+        let target = slack_user_id.trim();
+        if target.is_empty() {
+            return Ok(false);
+        }
+        let linked = self.auth.list_linked_users(connection_id)?;
+        let mut removed_any = false;
+        for user in linked {
+            if user.slack_user_id == target
+                && self
+                    .auth
+                    .unlink_user(connection_id, &user.team_id, &user.slack_user_id)?
+            {
+                removed_any = true;
+            }
+        }
+        Ok(removed_any)
+    }
+
+    /// Records a sent Slack message timestamp into the spent-sends echo guard.
+    pub fn record_spent_send(
+        &self,
+        connection_id: &str,
+        channel_id: &str,
+        slack_message_ts: &str,
+        outbox_id: Option<&str>,
+        now_ms: u64,
+    ) -> Result<(), SlackManagerError> {
+        self.dedup.record_spent_send(
+            connection_id,
+            channel_id,
+            slack_message_ts,
+            outbox_id,
+            now_ms,
+        )?;
+        Ok(())
+    }
+
+    /// Persists verified `team_id` and `bot_user_id` discovered from a live `auth.test` check.
+    pub fn update_identity(
+        &self,
+        connection_id: &str,
+        team_id: Option<String>,
+        bot_user_id: Option<String>,
+    ) -> Result<(), SlackManagerError> {
+        let updated = {
+            let mut map = self
+                .connections
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let conn = map
+                .get_mut(connection_id)
+                .ok_or_else(|| SlackManagerError::ConnectionNotFound(connection_id.to_owned()))?;
+            if let Some(tid) = team_id.and_then(non_empty_trimmed) {
+                conn.team_id = Some(tid);
+            }
+            if let Some(buid) = bot_user_id.and_then(non_empty_trimmed) {
+                conn.bot_user_id = Some(buid);
+            }
+            conn.clone()
+        };
+        self.persist_connection(&updated)?;
+        Ok(())
+    }
+
+    /// Loads stored `(app_token, bot_token)` for internal sidecar startup via stdin JSON only.
+    pub(crate) fn load_tokens(
+        &self,
+        connection_id: &str,
+    ) -> Result<(Option<String>, Option<String>), SlackManagerError> {
+        self.ensure_exists(connection_id)?;
+        let app = self.get_secret_string(&app_token_secret_name(connection_id))?;
+        let bot = self.get_secret_string(&bot_token_secret_name(connection_id))?;
+        Ok((app, bot))
+    }
+
+    /// Updates connection runtime status with optional redacted error summary.
+    pub(crate) fn mark_status(
+        &self,
+        connection_id: &str,
+        status: SlackConnectionStatus,
+        raw_error: Option<&str>,
+    ) -> Result<(), SlackManagerError> {
+        let redacted = raw_error.map(|e| self.redact_for_connection(connection_id, e));
+        let _ = self.set_status(connection_id, status, redacted)?;
+        Ok(())
     }
 
     /// Creates or updates a Slack connection's configuration and write-only credentials.
@@ -1012,6 +1136,43 @@ impl SlackChannelManager {
             return Ok(SlackIngestOutcome::RejectedStaleLease { error });
         }
 
+        // 1b. Host-side self-loop and spent-send echo guard (defense-in-depth alongside sidecar).
+        if event.from_me {
+            return Ok(SlackIngestOutcome::IgnoredSelfLoop {
+                reason: SlackSelfLoopReason::FromMe,
+            });
+        }
+        if event.is_bot_message {
+            return Ok(SlackIngestOutcome::IgnoredSelfLoop {
+                reason: SlackSelfLoopReason::BotMessage,
+            });
+        }
+        if let Some(bot_user_id) = cfg
+            .bot_user_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            && !event.user_id.trim().is_empty()
+            && event.user_id.trim().eq_ignore_ascii_case(bot_user_id)
+        {
+            return Ok(SlackIngestOutcome::IgnoredSelfLoop {
+                reason: SlackSelfLoopReason::OwnBotUser,
+            });
+        }
+        if !event.channel_id.trim().is_empty()
+            && !event.message_ts.trim().is_empty()
+            && self.dedup.is_spent_send(
+                &event.connection_id,
+                &event.channel_id,
+                &event.message_ts,
+                now_ms,
+            )?
+        {
+            return Ok(SlackIngestOutcome::IgnoredSelfLoop {
+                reason: SlackSelfLoopReason::SpentSendEcho,
+            });
+        }
+
         let message_key =
             build_message_dedup_key(&event.team_id, &event.channel_id, &event.message_ts);
 
@@ -1273,12 +1434,22 @@ impl SlackChannelManager {
             let delivery = deliver(&entry);
             let outcome_now = clock();
             let updated = match delivery {
-                SlackDeliveryResult::Delivered { slack_message_ts } => self.outbox.mark_delivered(
-                    &entry.outbox_id,
-                    lease_seq,
-                    &slack_message_ts,
-                    outcome_now,
-                )?,
+                SlackDeliveryResult::Delivered { slack_message_ts } => {
+                    let updated = self.outbox.mark_delivered(
+                        &entry.outbox_id,
+                        lease_seq,
+                        &slack_message_ts,
+                        outcome_now,
+                    )?;
+                    let _ = self.dedup.record_spent_send(
+                        connection_id,
+                        &entry.reply_address.channel_id,
+                        &slack_message_ts,
+                        Some(&entry.outbox_id),
+                        outcome_now,
+                    );
+                    updated
+                }
                 SlackDeliveryResult::RetryableError {
                     message,
                     retry_after_ms,
@@ -1304,6 +1475,40 @@ impl SlackChannelManager {
                         &entry.outbox_id,
                         lease_seq,
                         &message,
+                        &secret_refs,
+                        outcome_now,
+                    )?;
+                    self.record_delivery_error(
+                        connection_id,
+                        &code,
+                        Some(entry.reply_address.channel_id.clone()),
+                        outcome_now,
+                    );
+                    updated
+                }
+                SlackDeliveryResult::Ambiguous {
+                    code,
+                    message,
+                    delivered_timestamps,
+                } => {
+                    for ts in &delivered_timestamps {
+                        let _ = self.dedup.record_spent_send(
+                            connection_id,
+                            &entry.reply_address.channel_id,
+                            ts,
+                            Some(&entry.outbox_id),
+                            outcome_now,
+                        );
+                    }
+                    let summary = if message.trim().is_empty() {
+                        format!("ambiguous:{code}")
+                    } else {
+                        format!("ambiguous:{code}: {message}")
+                    };
+                    let updated = self.outbox.mark_ambiguous_failure(
+                        &entry.outbox_id,
+                        lease_seq,
+                        &summary,
                         &secret_refs,
                         outcome_now,
                     )?;

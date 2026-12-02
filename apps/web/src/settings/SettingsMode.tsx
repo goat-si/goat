@@ -19,6 +19,8 @@ export const SETTINGS_PROJECTS_PATH = "/settings/projects";
 export const SETTINGS_SOURCE_CONTROL_PATH = "/settings/source-control";
 /** Settings > Channels: messaging channel connectors (Slack, Telegram, Discord) and bot routing. */
 export const SETTINGS_CHANNELS_PATH = "/settings/channels";
+/** Legacy/direct shortcut to Settings > Channels > Slack (redirects onto Channels with channel=slack). */
+export const SETTINGS_SLACK_PATH = "/settings/slack";
 /** Settings > Storage: worktree retention, cleanup preview panel, and manual cleanup (Neon W8). */
 export const SETTINGS_STORAGE_PATH = "/settings/storage";
 /** Settings > Memory: markdown memory browser/editor, storage budget, and multi-device sync status (Lane MS-W). */

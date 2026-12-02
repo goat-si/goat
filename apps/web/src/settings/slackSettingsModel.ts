@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import type {
   RuntimeMode,
   SlackAuthMode,
@@ -9,6 +10,8 @@ import type {
   SlackLeaseState,
 } from "@goat2/contracts-rs";
 import type { Dot } from "../providers/view.ts";
+import { webT, type WebTranslationKey, type WebTranslationVars } from "../i18n/index.ts";
+import { SETTINGS_SLACK_PATH } from "./SettingsMode.tsx";
 
 export type {
   RuntimeMode,
@@ -22,8 +25,9 @@ export type {
 };
 
 export type SlackUnlinkedRuntimeMode = RuntimeMode;
+export type WebTranslate = (key: WebTranslationKey, vars?: WebTranslationVars) => string;
 
-export const SETTINGS_SLACK_PATH = "/settings/slack";
+export { SETTINGS_SLACK_PATH };
 export const SLACK_BOT_BINDING_LIMIT = 100;
 export const DEFAULT_SLACK_AUTH_MODE: SlackAuthMode = "linked";
 export const DEFAULT_SLACK_UNLINKED_RUNTIME_MODE: RuntimeMode = "approval-required";
@@ -85,6 +89,7 @@ export interface SlackSettingsPageProps {
   readonly loadError?: string | null | undefined;
   readonly availableBots?: ReadonlyArray<SlackBotOption> | undefined;
   readonly linkedUsers?: ReadonlyArray<SlackLinkedUser> | undefined;
+  readonly headerLead?: ReactNode | undefined;
   readonly onSave?: ((patch: SlackSettingsSavePayload) => Promise<void> | void) | undefined;
   readonly onTestPing?: ((connectionId: string) => Promise<SlackPingResult>) | undefined;
   readonly onReconnect?: ((connectionId: string) => Promise<void>) | undefined;
@@ -132,56 +137,118 @@ export const EMPTY_REVEALED: RevealState = {
   signingSecret: false,
 };
 
+export interface SlackActionFeedback {
+  readonly tone: "neutral" | "error";
+  readonly text: string;
+}
+
+export interface SlackFormSessionState {
+  readonly connectionId: string | null;
+  readonly baselineOverride: EditableSettings | null;
+  readonly baselineOverrideConfigKey: string | null;
+  readonly draft: EditableSettings | null;
+  readonly creds: TypedCredentials;
+  readonly revealed: RevealState;
+  readonly signingSecretToggled: boolean | null;
+  readonly bindingsToggled: boolean | null;
+  readonly confirmClear: boolean;
+  readonly channelInput: string;
+  readonly channelInputError: string | null;
+  readonly bindingChannelInput: string;
+  readonly bindingBotInput: string | null;
+  readonly bindingError: string | null;
+  readonly saveError: string | null;
+  readonly saveStatus: string | null;
+  readonly actionFeedback: SlackActionFeedback | null;
+  readonly linkCode: SlackLinkCodeResult | null;
+  readonly linkCodeError: string | null;
+  readonly unlinkError: string | null;
+}
+
+export function createEmptySlackSession(
+  connectionId: string | null,
+  preservedSaveStatus: string | null = null,
+): SlackFormSessionState {
+  return {
+    connectionId,
+    baselineOverride: null,
+    baselineOverrideConfigKey: null,
+    draft: null,
+    creds: EMPTY_CREDS,
+    revealed: EMPTY_REVEALED,
+    signingSecretToggled: null,
+    bindingsToggled: null,
+    confirmClear: false,
+    channelInput: "",
+    channelInputError: null,
+    bindingChannelInput: "",
+    bindingBotInput: null,
+    bindingError: null,
+    saveError: null,
+    saveStatus: preservedSaveStatus,
+    actionFeedback: null,
+    linkCode: null,
+    linkCodeError: null,
+    unlinkError: null,
+  };
+}
+
 const SLACK_CHANNEL_ID_PATTERN = /^[CG][A-Z0-9]{8,31}$/;
 const RAW_TOKEN_PATTERN = /\b(?:xapp|xoxb|xoxp|xoxe|xoxa)-/i;
 
-export const STATUS_META: Readonly<Record<SlackConnectionStatus, { readonly dot: Dot; readonly label: string }>> = {
-  disabled: { dot: "grey", label: "Disabled" },
-  connecting: { dot: "blue", label: "Connecting" },
-  connected: { dot: "green", label: "Connected" },
-  reconnecting: { dot: "amber", label: "Reconnecting" },
-  error: { dot: "red", label: "Error" },
+export const STATUS_META: Readonly<
+  Record<SlackConnectionStatus, { readonly dot: Dot; readonly labelKey: WebTranslationKey }>
+> = {
+  disabled: { dot: "grey", labelKey: "settings.slack.status.disabled" },
+  connecting: { dot: "amber", labelKey: "settings.slack.status.connecting" },
+  connected: { dot: "green", labelKey: "settings.slack.status.connected" },
+  reconnecting: { dot: "amber", labelKey: "settings.slack.status.reconnecting" },
+  error: { dot: "red", labelKey: "settings.slack.status.error" },
 };
 
-const CONNECTION_ERROR_COPY: Readonly<Record<string, string>> = {
-  token_revoked: "Slack revoked the bot token. Enter a new bot token and save to reconnect.",
-  app_uninstalled: "The Slack app was removed from the workspace. Reinstall it and save new tokens.",
-  invalid_token: "Slack rejected a token. Check both the App-Level Token and Bot Token.",
-  missing_token: "Add both the App-Level Token and Bot Token to connect.",
-  owner_missing: "Save these settings again to re-establish connection ownership.",
-  workspace_mismatch: "Slack sent events from a different workspace than the saved bot token.",
-  lease_conflict: "Another host currently holds the Socket Mode lease for this connection.",
+const CONNECTION_ERROR_KEYS: Readonly<Record<string, WebTranslationKey>> = {
+  token_revoked: "settings.slack.error.tokenRevoked",
+  app_uninstalled: "settings.slack.error.appUninstalled",
+  invalid_token: "settings.slack.error.invalidToken",
+  missing_token: "settings.slack.error.missingToken",
+  owner_missing: "settings.slack.error.ownerMissing",
+  workspace_mismatch: "settings.slack.error.workspaceMismatch",
+  lease_conflict: "settings.slack.error.leaseConflict",
 };
 
-export const UNLINKED_MODE_OPTIONS: ReadonlyArray<{ readonly value: RuntimeMode; readonly label: string }> = [
-  { value: "approval-required", label: "Approval required (Default)" },
-  { value: "auto-accept-edits", label: "Auto-accept edits" },
-  { value: "auto", label: "Auto" },
-  { value: "full-access", label: "Full access" },
+export const UNLINKED_MODE_OPTIONS: ReadonlyArray<{
+  readonly value: RuntimeMode;
+  readonly labelKey: WebTranslationKey;
+}> = [
+  { value: "approval-required", labelKey: "settings.slack.unlinkedLimit.mode.approvalRequired" },
+  { value: "auto-accept-edits", labelKey: "settings.slack.unlinkedLimit.mode.autoAcceptEdits" },
+  { value: "auto", labelKey: "settings.slack.unlinkedLimit.mode.auto" },
+  { value: "full-access", labelKey: "settings.slack.unlinkedLimit.mode.fullAccess" },
 ];
 
 export const AUTH_MODE_OPTIONS: ReadonlyArray<{
   readonly value: SlackAuthMode;
-  readonly heading: string;
-  readonly description: string;
+  readonly headingKey: WebTranslationKey;
+  readonly descriptionKey: WebTranslationKey;
 }> = [
   {
     value: "linked",
-    heading: "Linked accounts only (Default)",
-    description:
-      "Only Slack users linked to a GOAT account can start or steer work. Unlinked users receive instructions to link.",
+    headingKey: "settings.slack.authMode.linked.heading",
+    descriptionKey: "settings.slack.authMode.linked.description",
   },
   {
     value: "workspace",
-    heading: "Workspace members",
-    description:
-      "Allows unlinked members of the connected Slack workspace to start work up to the runtime mode ceiling below.",
+    headingKey: "settings.slack.authMode.workspace.heading",
+    descriptionKey: "settings.slack.authMode.workspace.description",
   },
 ];
 
-export const SCOPE_OPTIONS: ReadonlyArray<{ readonly value: SlackChannelScope; readonly label: string }> = [
-  { value: "all", label: "All channels the bot joins" },
-  { value: "listed", label: "Selected channels only" },
+export const SCOPE_OPTIONS: ReadonlyArray<{
+  readonly value: SlackChannelScope;
+  readonly labelKey: WebTranslationKey;
+}> = [
+  { value: "all", labelKey: "settings.slack.scope.all" },
+  { value: "listed", labelKey: "settings.slack.scope.listed" },
 ];
 
 export function normalizeSlackChannelId(raw: string): string {
@@ -196,56 +263,65 @@ export function isKnownRuntimeMode(value: string): boolean {
   return UNLINKED_MODE_OPTIONS.some((option) => option.value === value);
 }
 
-export function formatSlackConnectionError(lastError: string | null | undefined): string | null {
+export function formatSlackConnectionError(
+  lastError: string | null | undefined,
+  translate: WebTranslate = webT,
+): string | null {
   const trimmed = lastError?.trim();
   if (!trimmed) return null;
-  if (CONNECTION_ERROR_COPY[trimmed]) return CONNECTION_ERROR_COPY[trimmed];
+  const knownKey = CONNECTION_ERROR_KEYS[trimmed];
+  if (knownKey) return translate(knownKey);
   if (RAW_TOKEN_PATTERN.test(trimmed)) {
-    return "Slack could not connect. Check your saved credentials and try reconnecting.";
+    return translate("settings.slack.error.redacted");
   }
   return trimmed;
 }
 
-export function formatSlackDeliveryError(error: SlackDeliveryError | null | undefined): string | null {
+export function formatSlackDeliveryError(
+  error: SlackDeliveryError | null | undefined,
+  translate: WebTranslate = webT,
+): string | null {
   if (!error) return null;
-  const ch = error.channelId?.trim() || "that channel";
+  const channel = error.channelId?.trim() || translate("settings.slack.delivery.fallbackChannel");
   switch (error.code) {
     case "not_in_channel":
-      return `Invite the bot to ${ch} so it can post replies.`;
+      return translate("settings.slack.delivery.notInChannel", { channel });
     case "channel_not_found":
-      return `The bot cannot access ${ch}. Check the channel ID or invite the bot.`;
+      return translate("settings.slack.delivery.channelNotFound", { channel });
     case "invalid_auth":
     case "token_revoked":
-      return "A reply failed because Slack rejected the bot token.";
+      return translate("settings.slack.delivery.invalidAuth");
     case "rate_limited":
-      return "Slack is rate limiting replies. Delivery will retry automatically.";
+      return translate("settings.slack.delivery.rateLimited");
     case "timeout":
     case "network":
-      return "A reply may not have reached Slack because the connection dropped.";
+      return translate("settings.slack.delivery.network");
     default:
-      return `Last reply to ${ch} failed (${error.code}).`;
+      return translate("settings.slack.delivery.other", { channel, code: error.code });
   }
 }
 
-export function formatSlackPingFeedback(result: SlackPingResult): {
+export function formatSlackPingFeedback(
+  result: SlackPingResult,
+  translate: WebTranslate = webT,
+): {
   readonly tone: "neutral" | "error";
   readonly text: string;
 } {
   if (!result.ok) {
     return {
       tone: "error",
-      text: result.message?.trim() || "Slack ping failed. Check your tokens and try reconnecting.",
+      text: result.message?.trim() || translate("settings.slack.ping.failed"),
     };
   }
   const base =
     result.latencyMs !== undefined
-      ? `Connected in ${result.latencyMs} ms`
-      : result.message?.trim() || "Slack ping succeeded";
+      ? translate("settings.slack.ping.connectedLatency", { ms: result.latencyMs })
+      : result.message?.trim() || translate("settings.slack.ping.succeeded");
   const parts = [
     base,
-    result.teamName ? `workspace ${result.teamName}` : null,
-    result.botUserId ? `bot ${result.botUserId}` : null,
-    result.leaseSeq !== undefined && result.leaseSeq !== null ? `lease seq ${result.leaseSeq}` : null,
+    result.teamName ? translate("settings.slack.ping.workspace", { teamName: result.teamName }) : null,
+    result.botUserId ? translate("settings.slack.ping.bot", { botUserId: result.botUserId }) : null,
   ].filter((part): part is string => part !== null);
   return { tone: "neutral", text: parts.join(", ") };
 }
@@ -339,36 +415,37 @@ export function validateSlackSettingsDraft(
   draft: EditableSettings,
   creds: TypedCredentials,
   config: SlackConnectionConfig | null,
+  translate: WebTranslate = webT,
 ): string | null {
   const appToken = creds.appToken.trim();
   const botToken = creds.botToken.trim();
   if (appToken.length > 0 && !appToken.startsWith("xapp-")) {
-    return "App-Level Token must start with xapp-.";
+    return translate("settings.slack.validation.appTokenPrefix");
   }
   if (botToken.length > 0 && !botToken.startsWith("xoxb-")) {
-    return "Bot User OAuth Token must start with xoxb-.";
+    return translate("settings.slack.validation.botTokenPrefix");
   }
   if (draft.enabled && !((appToken.length > 0 || config?.hasAppToken) && (botToken.length > 0 || config?.hasBotToken))) {
-    return "Add both an App-Level Token and a Bot Token before enabling Slack.";
+    return translate("settings.slack.validation.tokensRequired");
   }
   if (draft.channelScope === "listed" && draft.allowedChannelIds.length === 0) {
-    return "Add at least one allowed channel ID, or switch to all channels.";
+    return translate("settings.slack.validation.channelRequired");
   }
-  for (const id of draft.allowedChannelIds) {
-    if (!isValidSlackChannelId(id)) {
-      return `Invalid channel ID in allowlist: ${id}.`;
+  for (const channelId of draft.allowedChannelIds) {
+    if (!isValidSlackChannelId(channelId)) {
+      return translate("settings.slack.validation.invalidAllowlistChannel", { channelId });
     }
   }
   if (draft.botBindings.length > SLACK_BOT_BINDING_LIMIT) {
-    return `Bot bindings cannot exceed ${SLACK_BOT_BINDING_LIMIT} entries.`;
+    return translate("settings.slack.validation.bindingLimit", { limit: SLACK_BOT_BINDING_LIMIT });
   }
   const seen = new Set<string>();
   for (const binding of draft.botBindings) {
     if (!isValidSlackChannelId(binding.channelId)) {
-      return `Invalid channel ID in bot bindings: ${binding.channelId}.`;
+      return translate("settings.slack.validation.invalidBindingChannel", { channelId: binding.channelId });
     }
     if (seen.has(binding.channelId)) {
-      return `Duplicate bot binding for channel ${binding.channelId}.`;
+      return translate("settings.slack.validation.duplicateBindingChannel", { channelId: binding.channelId });
     }
     seen.add(binding.channelId);
   }
@@ -382,12 +459,16 @@ export function errorMessageOf(error: unknown, fallback: string): string {
 export function mergeAllowedChannelIds(
   existing: readonly string[],
   rawInput: string,
+  translate: WebTranslate = webT,
 ): { readonly ok: true; readonly next: readonly string[] } | { readonly ok: false; readonly error: string } {
   const parts = rawInput.split(/[\s,]+/).map(normalizeSlackChannelId).filter((p) => p.length > 0);
-  if (parts.length === 0) return { ok: false, error: "Enter a Slack channel ID such as C0123456789." };
+  if (parts.length === 0) return { ok: false, error: translate("settings.slack.validation.enterChannelId") };
   const invalid = parts.filter((p) => !isValidSlackChannelId(p));
   if (invalid.length > 0) {
-    return { ok: false, error: `Use Slack channel IDs starting with C or G (invalid: ${invalid.join(", ")}).` };
+    return {
+      ok: false,
+      error: translate("settings.slack.validation.channelPrefix", { invalid: invalid.join(", ") }),
+    };
   }
   const next = [...existing];
   for (const part of parts) {
@@ -401,20 +482,24 @@ export function appendBotBinding(
   rawChannelId: string,
   rawBotId: string,
   availableBots?: ReadonlyArray<SlackBotOption>,
+  translate: WebTranslate = webT,
 ): { readonly ok: true; readonly next: readonly SlackBotBinding[] } | { readonly ok: false; readonly error: string } {
   if (existing.length >= SLACK_BOT_BINDING_LIMIT) {
-    return { ok: false, error: `You can configure at most ${SLACK_BOT_BINDING_LIMIT} channel bot bindings.` };
+    return {
+      ok: false,
+      error: translate("settings.slack.validation.maxBindings", { limit: SLACK_BOT_BINDING_LIMIT }),
+    };
   }
   const channelId = normalizeSlackChannelId(rawChannelId);
   const botId = (availableBots && availableBots.length > 0 ? rawBotId || availableBots[0]?.id || "" : rawBotId).trim();
   if (!isValidSlackChannelId(channelId)) {
-    return { ok: false, error: "Enter a valid Slack channel ID such as C0123456789." };
+    return { ok: false, error: translate("settings.slack.validation.validChannelId") };
   }
   if (botId.length === 0) {
-    return { ok: false, error: "Choose or enter a bot ID to bind to this channel." };
+    return { ok: false, error: translate("settings.slack.validation.chooseBotId") };
   }
   if (existing.some((item) => item.channelId === channelId)) {
-    return { ok: false, error: `Channel ${channelId} already has a bot binding.` };
+    return { ok: false, error: translate("settings.slack.validation.channelAlreadyBound", { channelId }) };
   }
   return { ok: true, next: [...existing, { channelId, botId }] };
 }

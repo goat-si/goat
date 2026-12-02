@@ -31,7 +31,7 @@ import { FaceGallery, type RenderFace } from "@goat2/bot-face";
 import { NewBotDialog } from "./bot-home/NewBot.tsx";
 import { ThreadMode } from "./threads/ThreadMode.tsx";
 import { WorkerPanel } from "./bot-home/WorkerPanel.tsx";
-import { SETTINGS_ARCHIVED_PATH, SETTINGS_CHANNELS_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_INTEGRATIONS_PATH, SETTINGS_PROVIDERS_PATH, SETTINGS_PROJECTS_PATH, SETTINGS_SOURCE_CONTROL_PATH } from "./settings/SettingsMode.tsx";
+import { SETTINGS_ARCHIVED_PATH, SETTINGS_CHANNELS_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_INTEGRATIONS_PATH, SETTINGS_PROVIDERS_PATH, SETTINGS_PROJECTS_PATH, SETTINGS_SLACK_PATH, SETTINGS_SOURCE_CONTROL_PATH } from "./settings/SettingsMode.tsx";
 import { ProjectsSettingsMain } from "./settings/ProjectsSettingsPage.tsx";
 import { SourceControlSettingsMain } from "./settings/SourceControlSettingsPage.tsx";
 import { ChannelsSettingsMain } from "./settings/ChannelsSettingsPage.tsx";
@@ -746,27 +746,41 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
         </V1Boundary>} />
     );
   } else if (ui.mode === "settings") {
-    const activeSettingsSection = settingsSection(ui.settingsPath ?? SETTINGS_PROVIDERS_PATH);
+    const isSlackShortcutPath =
+      ui.settingsPath === SETTINGS_SLACK_PATH || ui.settingsPath === `${SETTINGS_SLACK_PATH}/`;
+    const effectiveSettingsPath = isSlackShortcutPath
+      ? SETTINGS_CHANNELS_PATH
+      : (ui.settingsPath ?? SETTINGS_PROVIDERS_PATH);
+    const effectiveSettingsChannel =
+      isSlackShortcutPath || ui.settingsSearch?.channel === "slack" ? "slack" : null;
+    const activeSettingsSection = settingsSection(effectiveSettingsPath);
     const activeSettingsLabel = activeSettingsSection
       ? webT(activeSettingsSection.labelKey)
       : webT("settings.section.providers");
     const top = renderTopBar(
       <TopBarTitle>{webT("settings.topbar.breadcrumb", { section: activeSettingsLabel })}</TopBarTitle>,
     );
+    const openSettingsPath = (path: string) => {
+      if (path === SETTINGS_SLACK_PATH || path === `${SETTINGS_SLACK_PATH}/`) {
+        setUi({ settingsPath: SETTINGS_CHANNELS_PATH, settingsSearch: { channel: "slack" } });
+      } else {
+        setUi({ settingsPath: path, settingsSearch: {} });
+      }
+    };
     const settingsNav = (
       <SettingsNav
-        path={ui.settingsPath ?? SETTINGS_PROVIDERS_PATH}
+        path={effectiveSettingsPath}
         onOpen={(path) => {
-          setUi({ settingsPath: path, settingsSearch: {} });
+          openSettingsPath(path);
           if (responsiveSidebar.overlayOpen) responsiveSidebar.closeOverlay();
         }}
       />
     );
     const settingsSidebar = responsiveSidebar.effectiveOpen ? wrapFrameSidebar(settingsNav) : null;
     screen = (
-      ui.settingsPath === SETTINGS_GOAT_BOT_PATH
+      effectiveSettingsPath === SETTINGS_GOAT_BOT_PATH
         ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<BotSettingsPage bot={settingsBot} />} />
-        : ui.settingsPath === SETTINGS_GENERAL_PATH
+        : effectiveSettingsPath === SETTINGS_GENERAL_PATH
           ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={
               <GeneralSettingsMain
                 hash={settingsHash}
@@ -774,7 +788,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
                 onResetRail={() => setUi(resetRailPrefs())}
                 onOpenSettings={(path, hash) => {
                   setSettingsHash(hash ?? "");
-                  setUi({ settingsPath: path, settingsSearch: {} });
+                  openSettingsPath(path);
                 }}
               />
             } />
@@ -819,8 +833,18 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
               />} />
         : ui.settingsPath === SETTINGS_SOURCE_CONTROL_PATH
           ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<SourceControlSettingsMain />} />
-        : ui.settingsPath === SETTINGS_CHANNELS_PATH
-          ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<ChannelsSettingsMain />} />
+        : effectiveSettingsPath === SETTINGS_CHANNELS_PATH
+          ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={
+              <ChannelsSettingsMain
+                channel={effectiveSettingsChannel}
+                onChannelChange={(channel) =>
+                  setUi({
+                    settingsPath: SETTINGS_CHANNELS_PATH,
+                    settingsSearch: channel ? { channel } : {},
+                  })
+                }
+              />
+            } />
         : ui.settingsPath === SETTINGS_ARCHIVED_PATH
           ? <P.Frame top={top} rail={rail} sidebar={settingsSidebar} main={<ArchivedThreadsMain onDeleted={(threadId) => setUi((s) => (s.threadId === threadId ? { threadId: null } : {}))} />} />
         : ui.settingsPath === SETTINGS_PROJECTS_PATH

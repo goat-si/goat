@@ -549,6 +549,9 @@ pub(crate) struct Inner {
     pub pen_service: OnceLock<tokio::task::JoinHandle<()>>,
     /// This host's embedded Raft control plane (`goat2-control`): stopped on shutdown.
     pub control_plane: OnceLock<Arc<crate::control_plane::ControlPlaneHandle>>,
+    /// This host's Slack channel runtime (`<dataDir>/slack`), initialized on first access so
+    /// hosts without Slack pay zero startup cost and `Arc::get_mut(&mut host.inner)` stays valid.
+    pub slack: OnceLock<Arc<crate::channels::slack::runtime::SlackRuntime>>,
     /// The test-only overflow trigger (set only under the mesh test switch).
     pub overflow_trigger: OnceLock<Arc<crate::ws::OverflowTrigger>>,
     /// The current Pen service run's member links (R-D S16): set while a run is in a mesh.
@@ -1013,6 +1016,7 @@ impl Host {
                 remote_links: OnceLock::new(),
                 pen_service: OnceLock::new(),
                 control_plane: OnceLock::new(),
+                slack: OnceLock::new(),
                 overflow_trigger: OnceLock::new(),
                 pen_links: pen_links.clone(),
                 remote_dispatch: crate::mcp::remote_dispatch::RemoteDispatchService::open(
@@ -1632,6 +1636,47 @@ impl Host {
         self.inner.remote_dispatch.clone()
     }
 
+    pub(crate) fn from_inner(inner: Arc<Inner>) -> Self {
+        Self { inner }
+    }
+
+    /// Access this host's Slack channel runtime (`<dataDir>/slack`), backed by OpenRaft when the
+    /// control plane is active and falling back cleanly to single-node lease coordination when
+    /// disabled.
+    pub fn slack_runtime(&self) -> Arc<crate::channels::slack::runtime::SlackRuntime> {
+        self.inner
+            .slack
+            .get_or_init(|| {
+                let weak_inner = Arc::downgrade(&self.inner);
+                let weak_for_cp = weak_inner.clone();
+                let lease_backend = Arc::new(
+                    crate::channels::slack::lease::OpenRaftControlLeaseBackend::with_dynamic(
+                        Arc::new(move || {
+                            weak_for_cp
+                                .upgrade()
+                                .and_then(|inner| inner.control_plane.get().cloned())
+                                .unwrap_or_else(crate::control_plane::ControlPlaneHandle::disabled)
+                        }),
+                    ),
+                );
+                let machine_id = self
+                    .inner
+                    .machine
+                    .get()
+                    .and_then(|r| r.as_ref().ok())
+                    .map(|m| m.node_id.clone())
+                    .unwrap_or_else(|| format!("host-{}", self.inner.opts.host_generation));
+                let runtime = crate::channels::slack::runtime::SlackRuntime::open(
+                    &self.inner.opts.data_dir,
+                    machine_id,
+                    lease_backend,
+                );
+                runtime.attach_host(weak_inner);
+                runtime
+            })
+            .clone()
+    }
+
     /// Access this host's embedded Raft control plane (returns a disabled handle if not started).
     pub fn control_plane(&self) -> Arc<crate::control_plane::ControlPlaneHandle> {
         self.inner
@@ -1647,6 +1692,9 @@ impl Host {
         self.inner.usage_ledger.shutdown();
         self.inner.forge.shutdown().await;
         self.inner.remote_dispatch.shutdown();
+        if let Some(slack) = self.inner.slack.get() {
+            slack.shutdown().await;
+        }
         if let Some(links) = self.inner.remote_links.get() {
             links.stop_all();
         }

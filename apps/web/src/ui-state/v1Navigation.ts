@@ -1,7 +1,12 @@
 // Resolves lifted v1 router navigations (setV1Navigator) onto GOAT 2's UiState patches.
 import type { Project } from "@goat2/contracts-rs";
 import type { UiState } from "./uiState.ts";
-import { SETTINGS_GENERAL_PATH, SETTINGS_PROJECTS_PATH } from "../settings/SettingsMode.tsx";
+import {
+  SETTINGS_CHANNELS_PATH,
+  SETTINGS_GENERAL_PATH,
+  SETTINGS_PROJECTS_PATH,
+  SETTINGS_SLACK_PATH,
+} from "../settings/SettingsMode.tsx";
 import { SETTINGS_MACHINES_PATH } from "../settings/MachinesSettingsPage.tsx";
 
 export interface V1NavigationTarget {
@@ -50,6 +55,13 @@ export function resolveV1Navigation(
       mode: "settings",
       settingsPath: SETTINGS_MACHINES_PATH,
       settingsSearch: stringSearch(to.search),
+    };
+  }
+  if (pathname === SETTINGS_SLACK_PATH || pathname === `${SETTINGS_SLACK_PATH}/`) {
+    return {
+      mode: "settings",
+      settingsPath: SETTINGS_CHANNELS_PATH,
+      settingsSearch: { ...stringSearch(to.search), channel: "slack" },
     };
   }
   if (pathname.startsWith("/settings/")) {

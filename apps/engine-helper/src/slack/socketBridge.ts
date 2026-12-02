@@ -5,6 +5,7 @@
  */
 import type { SlackAttachmentPolicy } from "./attachments.ts";
 import { deliverSlackOutboundMessage, SlackAckHandoffGate } from "./handoff.ts";
+import { buildInteractionSidecarEvent } from "./interactions.ts";
 import {
   MAX_RETRY_AFTER_MS,
   parseRetryAfterMs,
@@ -30,12 +31,14 @@ import {
   type SlackClock,
   type SlackHttpFetch,
   type SlackInboundEnvelope,
+  type SlackInteractiveEvent,
   type SlackLeaseFence,
   type SlackOutboundMessage,
   type SlackOutboundResult,
   type SlackSidecarEvent,
   type SlackSidecarState,
   type SlackSidecarStatus,
+  type SlackSlashCommandEvent,
   type SlackWebSocketCloseEvent,
   type SlackWebSocketFactory,
   type SlackWebSocketLike,
@@ -117,6 +120,8 @@ export interface SlackSocketSidecarOptions {
   readonly webSocketFactory?: SlackWebSocketFactory;
   readonly clock?: SlackClock;
   readonly onInbound?: (envelope: SlackInboundEnvelope) => void | Promise<void>;
+  readonly onInteractive?: (event: SlackInteractiveEvent) => void | Promise<void>;
+  readonly onSlashCommand?: (event: SlackSlashCommandEvent) => void | Promise<void>;
   readonly onRevocation?: (event: SlackRevocationSidecarEvent) => void | Promise<void>;
   readonly onEvent?: (event: SlackSidecarEvent) => void | Promise<void>;
 }
@@ -136,6 +141,8 @@ export class SlackSocketSidecar {
   private readonly clock: SlackClock;
   private readonly handoffGate: SlackAckHandoffGate;
   private readonly onInbound?: (envelope: SlackInboundEnvelope) => void | Promise<void>;
+  private readonly onInteractive?: (event: SlackInteractiveEvent) => void | Promise<void>;
+  private readonly onSlashCommand?: (event: SlackSlashCommandEvent) => void | Promise<void>;
   private readonly onRevocation?: (event: SlackRevocationSidecarEvent) => void | Promise<void>;
   private readonly onEvent?: (event: SlackSidecarEvent) => void | Promise<void>;
 
@@ -208,6 +215,12 @@ export class SlackSocketSidecar {
     this.webSocketFactory = options.webSocketFactory ?? defaultWebSocketFactory;
     if (options.onInbound !== undefined) {
       this.onInbound = options.onInbound;
+    }
+    if (options.onInteractive !== undefined) {
+      this.onInteractive = options.onInteractive;
+    }
+    if (options.onSlashCommand !== undefined) {
+      this.onSlashCommand = options.onSlashCommand;
     }
     if (options.onRevocation !== undefined) {
       this.onRevocation = options.onRevocation;
@@ -580,6 +593,12 @@ export class SlackSocketSidecar {
       case "events_api":
         void this.handleEventsApiEnvelope(socket, envelope, envelopeId);
         return;
+      case "interactive":
+        void this.handleInteractiveOrSlashEnvelope(socket, "interactive", envelope, envelopeId);
+        return;
+      case "slash_commands":
+        void this.handleInteractiveOrSlashEnvelope(socket, "slash_commands", envelope, envelopeId);
+        return;
       default:
         if (envelopeId !== undefined) {
           const duplicate = this.handoffGate.recordEnvelopeId(envelopeId);
@@ -590,6 +609,85 @@ export class SlackSocketSidecar {
     }
   }
 
+  private async handleInteractiveOrSlashEnvelope(
+    socket: SlackWebSocketLike,
+    kind: "interactive" | "slash_commands",
+    envelope: Record<string, unknown>,
+    envelopeId: string | undefined,
+  ): Promise<void> {
+    if (this.checkLeaseExpiry() || !this.isLeaseActive()) return;
+    if (envelopeId !== undefined && this.dedupOrSkipEnvelope(socket, envelopeId)) return;
+
+    const sidecarEvent = buildInteractionSidecarEvent(kind, envelope.payload, {
+      connectionId: this.connectionId,
+      leaseSeq: this.lease.leaseSeq,
+      envelopeId: envelopeId ?? "",
+      receivedAt: new Date(this.clock.now()).toISOString(),
+      routingConfig: this.routingConfig,
+    });
+    if (sidecarEvent === undefined) {
+      if (envelopeId !== undefined && !this.checkLeaseExpiry() && this.isLeaseActive()) {
+        this.ackEnvelope(socket, envelopeId);
+      }
+      return;
+    }
+
+    if (envelopeId !== undefined) this.handoffGate.markInFlight(envelopeId);
+    try {
+      const cancelReason = () => this.disconnectedReason ?? "lease_lost";
+      if (sidecarEvent.type === "interactive" && this.onInteractive !== undefined) {
+        const handler = this.onInteractive;
+        await this.handoffGate.runWithTimeout(() => handler(sidecarEvent.event), cancelReason);
+        if (!this.checkLeaseExpiry() && this.isLeaseActive()) this.emit(sidecarEvent);
+      } else if (sidecarEvent.type === "slash_command" && this.onSlashCommand !== undefined) {
+        const handler = this.onSlashCommand;
+        await this.handoffGate.runWithTimeout(() => handler(sidecarEvent.event), cancelReason);
+        if (!this.checkLeaseExpiry() && this.isLeaseActive()) this.emit(sidecarEvent);
+      } else if (this.onEvent !== undefined) {
+        const handler = this.onEvent;
+        await this.handoffGate.runWithTimeout(() => handler(sidecarEvent), cancelReason);
+      }
+    } catch (error: unknown) {
+      if (this.isLeaseActive()) {
+        this.emit({
+          type: "error",
+          connectionId: this.connectionId,
+          code: kind === "interactive" ? "interactive_handoff_failed" : "slash_command_handoff_failed",
+          message: redactSlackError(error),
+          retryable: true,
+        });
+      }
+      return;
+    } finally {
+      if (envelopeId !== undefined) this.handoffGate.clearInFlight(envelopeId);
+    }
+
+    if (
+      envelopeId !== undefined &&
+      !this.checkLeaseExpiry() &&
+      this.isLeaseActive() &&
+      this.socket === socket &&
+      socket.readyState === SLACK_WS_OPEN
+    ) {
+      this.ackEnvelope(socket, envelopeId);
+    }
+  }
+
+  private dedupOrSkipEnvelope(socket: SlackWebSocketLike, envelopeId: string): boolean {
+    if (this.handoffGate.hasSeen(envelopeId)) {
+      this.sendAck(socket, envelopeId);
+      this.emit({ type: "ack", envelopeId, duplicate: true });
+      return true;
+    }
+    return this.handoffGate.isInFlight(envelopeId);
+  }
+
+  private ackEnvelope(socket: SlackWebSocketLike, envelopeId: string): void {
+    const duplicate = this.handoffGate.recordEnvelopeId(envelopeId);
+    this.sendAck(socket, envelopeId);
+    this.emit({ type: "ack", envelopeId, duplicate });
+  }
+
   private async handleEventsApiEnvelope(
     socket: SlackWebSocketLike,
     envelope: Record<string, unknown>,
@@ -597,21 +695,12 @@ export class SlackSocketSidecar {
   ): Promise<void> {
     if (this.checkLeaseExpiry() || !this.isLeaseActive()) return;
 
-    if (envelopeId !== undefined) {
-      if (this.handoffGate.hasSeen(envelopeId)) {
-        this.sendAck(socket, envelopeId);
-        this.emit({ type: "ack", envelopeId, duplicate: true });
-        return;
-      }
-      if (this.handoffGate.isInFlight(envelopeId)) return;
-    }
+    if (envelopeId !== undefined && this.dedupOrSkipEnvelope(socket, envelopeId)) return;
 
     const decision = routeSlackEvent(envelope.payload, this.routingConfig);
     if (decision.kind === "ignore") {
       if (envelopeId !== undefined && !this.checkLeaseExpiry() && this.isLeaseActive()) {
-        const duplicate = this.handoffGate.recordEnvelopeId(envelopeId);
-        this.sendAck(socket, envelopeId);
-        this.emit({ type: "ack", envelopeId, duplicate });
+        this.ackEnvelope(socket, envelopeId);
       }
       return;
     }
