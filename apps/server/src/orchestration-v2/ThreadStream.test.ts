@@ -26,7 +26,11 @@ import {
   THREAD_RESUME_MAX_REPLAY_ENCODED_BYTES,
   THREAD_RESUME_MAX_REPLAY_EVENTS,
 } from "./ThreadStream.ts";
-import { buildBoundedThreadProjection, decodeThreadHistoryCursor } from "./threadHistoryPaging.ts";
+import {
+  buildBoundedThreadProjection,
+  decodeThreadHistoryCursor,
+  THREAD_HISTORY_PAGE_POLICY,
+} from "./threadHistoryPaging.ts";
 import { projectDomainEventForWire, projectThreadProjectionForWire } from "./WireProjection.ts";
 
 const NOW = DateTime.makeUnsafe("2026-09-08T00:00:00.000Z");
@@ -262,8 +266,8 @@ describe("decideThreadResume", () => {
 
     expect(snapshot.kind).toBe("snapshot");
     expect(snapshot.snapshotSequence).toBe(44);
-    expect(snapshot.projection.visibleTurnItems).toHaveLength(75);
-    expect(snapshot.projection.turnItems).toHaveLength(75);
+    expect(snapshot.projection.visibleTurnItems).toHaveLength(THREAD_HISTORY_PAGE_POLICY.maxItems);
+    expect(snapshot.projection.turnItems).toHaveLength(THREAD_HISTORY_PAGE_POLICY.maxItems);
     expect(snapshot.historyCursor).not.toBeNull();
     expect(snapshot.hasMoreHistory).toBe(true);
     expect(snapshot.latestLocalTurnOrdinal).toBe(80);
@@ -413,10 +417,14 @@ describe("compact bounded snapshots", () => {
       expect(full.hasMoreHistory).toBe(true);
       expect(compact.hasMoreHistory).toBe(true);
       expect(compact.historyCursor).toBe(full.historyCursor);
+      const expectedStart = 80 - THREAD_HISTORY_PAGE_POLICY.maxItems;
       expect(restored.visibleTurnItems.map((entry) => entry.sourceItemId)).toEqual(
-        Array.from({ length: 75 }, (_, index) => `item-${index + 5}`),
+        Array.from(
+          { length: THREAD_HISTORY_PAGE_POLICY.maxItems },
+          (_, index) => `item-${index + expectedStart}`,
+        ),
       );
-      expect(decodeThreadHistoryCursor(full.historyCursor!).si).toBe("item-5");
+      expect(decodeThreadHistoryCursor(full.historyCursor!).si).toBe(`item-${expectedStart}`);
       // The HTTP snapshot loader wire-projects before building the bounded response.
       const bounded = buildBoundedThreadProjection({
         projection: projectThreadProjectionForWire(projection),

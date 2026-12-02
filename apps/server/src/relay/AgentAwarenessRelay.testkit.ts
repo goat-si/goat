@@ -161,6 +161,7 @@ export const makeTestRelay = Effect.fnUntraced(function* (
     listAppOwnedChildThreadIds: unused,
     countThreads: unused,
     listLaunchEdges: unused,
+    listActiveShellIndex: unused,
     listOlderSettledThreads: unused,
     readShellSnapshot: unused,
     ensureLegacyTranscript: unused,

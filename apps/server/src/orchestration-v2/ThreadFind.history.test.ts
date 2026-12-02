@@ -189,7 +189,12 @@ describe("V2 history materialization", () => {
         sizes.push(page.items.length);
         cursor = page.nextCursor;
       }
-      assert.deepEqual(sizes, [1, 1, 75, 3]);
+      assert.deepEqual(sizes, [
+        1,
+        1,
+        THREAD_HISTORY_PAGE_POLICY.maxItems,
+        78 - THREAD_HISTORY_PAGE_POLICY.maxItems,
+      ]);
     }).pipe(Effect.provide(layerTest)),
   );
 });

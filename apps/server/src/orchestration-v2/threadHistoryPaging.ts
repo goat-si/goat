@@ -20,9 +20,9 @@ import {
  * thread or the inside of one very long turn, stops at `maxItems` rows.
  */
 export const THREAD_HISTORY_PAGE_POLICY = {
-  maxUserTurns: 10,
-  maxItems: 75,
-  maxTurnItems: 500,
+  maxUserTurns: 6,
+  maxItems: 48,
+  maxTurnItems: 250,
   maxEncodedBytes: 1_048_576,
 } as const;
 
@@ -34,7 +34,7 @@ export const COMPACT_THREAD_HISTORY_PAGE_POLICY = {
   maxEncodedBytes: 131_072,
 } as const;
 
-export const THREAD_HISTORY_INLINE_WORK_ITEM_LIMIT = 150;
+export const THREAD_HISTORY_INLINE_WORK_ITEM_LIMIT = 24;
 export const COMPACT_THREAD_HISTORY_INLINE_WORK_ITEM_LIMIT = 12;
 
 const OLDER_THREAD_USER_TURN_LIMIT = 20;

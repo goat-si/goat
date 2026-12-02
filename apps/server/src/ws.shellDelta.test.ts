@@ -54,10 +54,14 @@ it.effect.each(["project", "thread"] as const)(
       const parts: Effect.Success<
         ReturnType<ShellSnapshotLoads.ShellSnapshotLoads["Service"]["active"]>
       > = {
-        projects: [],
-        threads: { schemaVersion: 1, snapshotSequence: 0, threads: [], archivedThreads: [] },
-        shellIndex: undefined,
-        snapshotSequence: 0,
+        snapshot: {
+          schemaVersion: 1,
+          snapshotSequence: 0,
+          projects: [],
+          threads: [],
+          archivedThreads: [],
+        },
+        subagentThreadIds: new Set(),
       };
       const subscription = subscribeOrchestrationV2Shell({}).pipe(
         Effect.flatMap((stream) => stream.pipe(Stream.take(2), Stream.runCollect)),

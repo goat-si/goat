@@ -39,10 +39,14 @@ it.effect(
       >;
       const flight = yield* ShellSnapshotLoads.makeSingleFlight<Parts, LoadError>();
       const parts: Parts = {
-        projects: [],
-        threads: { schemaVersion: 1, snapshotSequence: 0, threads: [], archivedThreads: [] },
-        shellIndex: undefined,
-        snapshotSequence: 0,
+        snapshot: {
+          schemaVersion: 1,
+          snapshotSequence: 0,
+          projects: [],
+          threads: [],
+          archivedThreads: [],
+        },
+        subagentThreadIds: new Set(),
       };
       let loads = 0;
       const load = Effect.sync(() => {
@@ -53,7 +57,7 @@ it.effect(
         Effect.as(parts),
       );
       const owner = yield* flight
-        .run(false, load)
+        .run("false:false", load)
         .pipe(Effect.forkChild({ startImmediately: true }));
       yield* Deferred.await(started);
       const insert = (id: string) => sql<{ sequence: number }>`
@@ -71,7 +75,9 @@ it.effect(
         Effect.flatMap((stream) => stream.pipe(Stream.take(3), Stream.runCollect)),
         Effect.provideService(ShellSnapshotLoads.ShellSnapshotLoads, {
           active: () =>
-            Deferred.succeed(joined, undefined).pipe(Effect.andThen(flight.run(false, load))),
+            Deferred.succeed(joined, undefined).pipe(
+              Effect.andThen(flight.run("false:false", load)),
+            ),
           projectDeltas: (events, project) => project(events),
         }),
         Effect.provideService(OrchestrationEventStore.OrchestrationEventStore, {

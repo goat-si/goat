@@ -1,4 +1,5 @@
 import * as ShellSnapshotLoads from "./ShellSnapshotLoads.ts";
+import { THREAD_HISTORY_PAGE_POLICY } from "./threadHistoryPaging.ts";
 import { assert, describe, it } from "@effect/vitest";
 import {
   AuthOrchestrationReadScope,
@@ -492,7 +493,7 @@ function autonomousWorkEvents(at: DateTime.Utc): OrchestrationV2DomainEvent[] {
     runCreated(COMPACT_AUTONOMOUS, autonomousRun, at),
     ...handoffs,
     prompt,
-    ...Array.from({ length: 25 }, (_, index) =>
+    ...Array.from({ length: 20 }, (_, index) =>
       itemUpdated(COMPACT_AUTONOMOUS, autonomousRun, `auto-work-${index}`, index + 2, at),
     ),
   ];
@@ -750,7 +751,7 @@ it.layer(TestLayer)("compact bounded snapshot transport", (it) => {
               )
             ).text(),
           );
-          assert.isAtMost(page.items.length, 75);
+          assert.isAtMost(page.items.length, THREAD_HISTORY_PAGE_POLICY.maxItems);
           for (const row of page.items) loaded.add(String(row.sourceItemId));
           cursor = page.nextCursor;
         }
@@ -915,11 +916,11 @@ it.layer(TestLayer)("compact bounded snapshot transport", (it) => {
         Effect.gen(function* () {
           const base = `/api/orchestration/threads/${encodeURIComponent(COMPACT_AUTONOMOUS)}`;
           yield* withHttp(async (get) => {
-            // Desktop deferWork (limit 150) keeps all 25 completed commands inline, while capping ready handoffs to the newest one.
+            // Desktop deferWork (limit 24) keeps all 20 completed commands inline, while capping ready handoffs to the newest one.
             const desktop = decodeBounded(
               await (await get(`${base}/bounded?deferWork=1&compactTurnItems=1`)).text(),
             );
-            assert.lengthOf(desktop.projection.visibleTurnItems, 26);
+            assert.lengthOf(desktop.projection.visibleTurnItems, 21);
             assert.isFalse(
               desktop.projection.visibleTurnItems.some(
                 (row) => row.item.deferredWork !== undefined,
@@ -930,7 +931,7 @@ it.layer(TestLayer)("compact bounded snapshot transport", (it) => {
               [`handoff:${COMPACT_AUTONOMOUS}:9`],
             );
 
-            // Compact mobile deferWork (limit 12) folds all 25 completed commands even when boundary.latest is null.
+            // Compact mobile deferWork (limit 12) folds all 20 completed commands even when boundary.latest is null.
             const compact = decodeBounded(
               await (
                 await get(`${base}/bounded?deferWork=1&compactWindow=1&compactTurnItems=1`)
@@ -938,13 +939,13 @@ it.layer(TestLayer)("compact bounded snapshot transport", (it) => {
             );
             assert.lengthOf(compact.projection.visibleTurnItems, 2);
             const anchor = compact.projection.visibleTurnItems[1]!;
-            assert.strictEqual(anchor.item.deferredWork?.itemCount, 25);
+            assert.strictEqual(anchor.item.deferredWork?.itemCount, 20);
             assert.deepStrictEqual(
               compact.projection.contextHandoffs.map((handoff) => String(handoff.id)),
               [`handoff:${COMPACT_AUTONOMOUS}:9`],
             );
 
-            // Work expansion cleanly returns all 25 deferred commands.
+            // Work expansion cleanly returns all 20 deferred commands.
             const workPage = decodeHistoryPage(
               await (
                 await get(
@@ -952,7 +953,7 @@ it.layer(TestLayer)("compact bounded snapshot transport", (it) => {
                 )
               ).text(),
             );
-            assert.lengthOf(workPage.items, 25);
+            assert.lengthOf(workPage.items, 20);
             assert.isFalse(workPage.hasMoreHistory);
           });
 
@@ -966,7 +967,7 @@ it.layer(TestLayer)("compact bounded snapshot transport", (it) => {
           assert.lengthOf(wsCompact.decoded.projection.visibleTurnItems, 2);
           assert.strictEqual(
             wsCompact.decoded.projection.visibleTurnItems[1]?.item.deferredWork?.itemCount,
-            25,
+            20,
           );
           assert.deepStrictEqual(
             wsCompact.decoded.projection.contextHandoffs.map((handoff) => String(handoff.id)),

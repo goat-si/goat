@@ -600,12 +600,12 @@ describe("compact mobile threadHistoryPaging", () => {
     const raw = buildHeavyCoordinator250TurnFixture();
     const rawBytes = Buffer.byteLength(JSON.stringify(raw), "utf8");
 
-    // Default inline limit (150) keeps 50-command turns inline, whereas compact limit (12) folds them.
+    // Both desktop (limit 24) and compact mobile (limit 12) fold 50-command turns into one anchor per turn.
     const defaultDeferred = deferWorkHistoryRows(
       raw.visibleTurnItems,
       threadHistoryInlineWorkItemLimit(false),
     );
-    expect(defaultDeferred).toHaveLength(raw.visibleTurnItems.length);
+    expect(defaultDeferred.filter((row) => row.item.deferredWork !== undefined)).toHaveLength(250);
 
     const compactDeferred = deferWorkHistoryRows(
       raw.visibleTurnItems,
