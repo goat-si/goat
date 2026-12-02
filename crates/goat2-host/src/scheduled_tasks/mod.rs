@@ -29,6 +29,12 @@ pub const SCHEDULED_TASKS_DB_FILE: &str = "scheduled-tasks.sqlite";
 /// Minimum allowed interval cadence in milliseconds (1 minute).
 pub const MIN_INTERVAL_MS: u64 = 60_000;
 
+/// Minimum catch-up grace window in milliseconds (2 minutes).
+pub const MIN_CATCH_UP_GRACE_MS: i64 = 2 * 60 * 1000;
+
+/// Maximum catch-up grace window in milliseconds (2 hours).
+pub const MAX_CATCH_UP_GRACE_MS: i64 = 2 * 60 * 60 * 1000;
+
 /// Prefix used for scheduled task firing client request IDs.
 pub(crate) const SCHEDULED_FIRING_PREFIX: &str = "fire_";
 

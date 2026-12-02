@@ -49,7 +49,8 @@ use crate::pen_links::PenLinks;
 use crate::remote_links::{HelloCheck, read_hello, ws_config};
 use crate::util::{new_id, now_rfc3339};
 use crate::ws::peer::{
-    MESH_CAP_REMOTE_DISPATCH, MESH_CAP_REMOTE_DISPATCH_LINEAGE, PEER_RPC_PATH, Peer, PeerIo,
+    MESH_CAP_REMOTE_DISPATCH, MESH_CAP_REMOTE_DISPATCH_LINEAGE,
+    MESH_CAP_REMOTE_DISPATCH_SCHEDULE_GUARD, PEER_RPC_PATH, Peer, PeerIo,
 };
 
 /// Maximum UTF-16 code units permitted for an `origin.report` summary (v1 `origin.ts`).
@@ -365,6 +366,10 @@ pub enum PeerRpcBody {
         caller_thread_title: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         launched_by: Option<LaunchLineage>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scheduled_origin: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scheduled_origin_depth: Option<u32>,
     },
     SendThread {
         caller_thread_id: ThreadId,
@@ -374,6 +379,10 @@ pub enum PeerRpcBody {
         mode: Option<InputMode>,
         #[serde(default)]
         client_request_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scheduled_origin: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scheduled_origin_depth: Option<u32>,
     },
     ReadThread {
         caller_thread_id: ThreadId,
@@ -1025,6 +1034,7 @@ struct PeerRpcClient {
     peer_node_id: String,
     peer_name: String,
     supports_lineage: bool,
+    supports_schedule_guard: bool,
     deadline: tokio::time::Instant,
 }
 
@@ -1129,12 +1139,18 @@ async fn open_and_handshake_peer_rpc(
         .capabilities
         .iter()
         .any(|c| c == MESH_CAP_REMOTE_DISPATCH_LINEAGE);
+    let supports_schedule_guard = hello
+        .hello
+        .capabilities
+        .iter()
+        .any(|c| c == MESH_CAP_REMOTE_DISPATCH_SCHEDULE_GUARD);
 
     Ok(PeerRpcClient {
         socket,
         peer_node_id,
         peer_name,
         supports_lineage,
+        supports_schedule_guard,
         deadline,
     })
 }
@@ -1455,6 +1471,22 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
     let runtime_mode =
         start_runtime_mode(args.runtime_mode, Some(&caller_card.engine.runtime_mode));
 
+    let scheduled_depth = match host
+        .inner
+        .scheduled_tasks
+        .scheduled_task_origin_depth(host, &caller.thread_id, &caller.run_id)
+        .await
+    {
+        Ok(depth) => depth,
+        Err(()) => {
+            return SurfaceResult::err(
+                ErrorCode::Unavailable,
+                "unavailable",
+                "Could not verify scheduled-task origin; local thread launch aborted.",
+                true,
+            );
+        }
+    };
     let correlation_id = new_id("corr");
     let launched_by = ProjectText::parse(caller.thread_id.as_str())
         .ok()
@@ -1532,16 +1564,19 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         );
         host.inner.remote_dispatch.persist_locked(&guard.persisted);
     }
-    if host
-        .inner
-        .scheduled_tasks
-        .is_scheduled_task_origin(host, &caller.thread_id, &caller.run_id)
-        .await
-        .unwrap_or(false)
-    {
-        host.inner
+    if let Some(depth) = scheduled_depth
+        && host
+            .inner
             .scheduled_tasks
-            .mark_scheduled_descendant(card.id.clone());
+            .mark_scheduled_descendant_with_depth(card.id.clone(), depth.saturating_add(1))
+            .is_err()
+    {
+        return SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "unavailable",
+            "Could not persist scheduled-task origin guard; local thread launch aborted.",
+            true,
+        );
     }
     if notify_on_completion && report_delivery == ReportDeliveryMode::Wake {
         spawn_local_completion_watcher(
@@ -1820,6 +1855,24 @@ async fn launch_on_remote_peer(
         return e;
     }
 
+    // Fail closed if scheduled-task origin cannot be verified locally before dispatching over Pen 2.
+    let scheduled_depth = match host
+        .inner
+        .scheduled_tasks
+        .scheduled_task_origin_depth(host, &caller.thread_id, &caller.run_id)
+        .await
+    {
+        Ok(depth) => depth,
+        Err(()) => {
+            return SurfaceResult::err(
+                ErrorCode::Unavailable,
+                "unavailable",
+                "Could not verify scheduled-task origin; remote thread launch aborted.",
+                true,
+            );
+        }
+    };
+
     // Phase 1: Dial & handshake BEFORE inserting provisional dispatched entry so we bind the exact
     // authenticated Pen `peer_node_id` (no hijackable `peer.name` fallback; works for deviceId and
     // case-insensitive aliases; pre-send errors cleanly release keyed clientRequestId) (P0-3, P1-2).
@@ -1829,6 +1882,25 @@ async fn launch_on_remote_peer(
     };
     let peer_node_id = client.peer_node_id.clone();
     let peer_name = client.peer_name.clone();
+
+    // Fail closed if the caller is scheduled-origin and the peer does not advertise
+    // `remote_dispatch.schedule_guard/1` (older peers would reject or drop the guard).
+    let (scheduled_origin, scheduled_origin_depth) = match scheduled_depth {
+        Some(depth) => {
+            if !client.supports_schedule_guard {
+                return SurfaceResult::err(
+                    ErrorCode::FailedPrecondition,
+                    "schedule_guard_unsupported",
+                    format!(
+                        "Peer '{peer_name}' does not advertise {MESH_CAP_REMOTE_DISPATCH_SCHEDULE_GUARD}; refusing scheduled-origin remote launch."
+                    ),
+                    false,
+                );
+            }
+            (Some(true), Some(depth.saturating_add(1)))
+        }
+        None => (None, None),
+    };
 
     let correlation_id = new_id("corr");
     // Pre-register provisional dispatched entry pinned to exact `peer_node_id` before sending the
@@ -1908,6 +1980,8 @@ async fn launch_on_remote_peer(
         client_request_id,
         caller_thread_title,
         launched_by: outbound_launched_by,
+        scheduled_origin,
+        scheduled_origin_depth,
     };
     // Phase 2: Send RPC frame. If transport fails post-send (uncertain outcome), KEEP the
     // provisional dispatched entry so reports from a remotely-started thread are still accepted!
@@ -2013,14 +2087,53 @@ pub async fn thread_send_remote(
     if let Err(e) = verify_caller_active(host, caller).await {
         return e;
     }
+    let scheduled_depth = match host
+        .inner
+        .scheduled_tasks
+        .scheduled_task_origin_depth(host, &caller.thread_id, &caller.run_id)
+        .await
+    {
+        Ok(depth) => depth,
+        Err(()) => {
+            return SurfaceResult::err(
+                ErrorCode::Unavailable,
+                "unavailable",
+                "Could not verify scheduled-task origin; remote thread send aborted.",
+                true,
+            );
+        }
+    };
+    let client = match open_and_handshake_peer_rpc(&host.inner.remote_dispatch, peer_host).await {
+        Ok(c) => c,
+        Err(err) => return err,
+    };
+    let (scheduled_origin, scheduled_origin_depth) = match scheduled_depth {
+        Some(depth) => {
+            if !client.supports_schedule_guard {
+                return SurfaceResult::err(
+                    ErrorCode::FailedPrecondition,
+                    "schedule_guard_unsupported",
+                    format!(
+                        "Peer '{}' does not advertise {MESH_CAP_REMOTE_DISPATCH_SCHEDULE_GUARD}; refusing scheduled-origin remote send.",
+                        client.peer_name
+                    ),
+                    false,
+                );
+            }
+            (Some(true), Some(depth.saturating_add(1)))
+        }
+        None => (None, None),
+    };
     let body = PeerRpcBody::SendThread {
         caller_thread_id: caller.thread_id.clone(),
         thread_id: args.thread_id,
         text: args.text,
         mode: args.mode,
         client_request_id: args.client_request_id,
+        scheduled_origin,
+        scheduled_origin_depth,
     };
-    match call_peer_rpc(&host.inner.remote_dispatch, peer_host, body).await {
+    match send_peer_rpc(client, body).await {
         Ok((resp, _, peer_name)) => {
             if resp.ok {
                 let mut value = resp.value.unwrap_or_else(|| json!({}));
@@ -2396,6 +2509,8 @@ pub async fn handle_peer_rpc(host: &Host, peer: &Peer, req: PeerRpcRequest) -> P
             client_request_id,
             caller_thread_title,
             launched_by,
+            scheduled_origin,
+            scheduled_origin_depth,
         } => {
             handle_remote_launch(
                 host,
@@ -2418,6 +2533,8 @@ pub async fn handle_peer_rpc(host: &Host, peer: &Peer, req: PeerRpcRequest) -> P
                 client_request_id,
                 caller_thread_title,
                 launched_by,
+                scheduled_origin,
+                scheduled_origin_depth,
             )
             .await
         }
@@ -2427,6 +2544,8 @@ pub async fn handle_peer_rpc(host: &Host, peer: &Peer, req: PeerRpcRequest) -> P
             text,
             mode,
             client_request_id,
+            scheduled_origin,
+            scheduled_origin_depth,
         } => {
             handle_remote_send(
                 host,
@@ -2436,6 +2555,8 @@ pub async fn handle_peer_rpc(host: &Host, peer: &Peer, req: PeerRpcRequest) -> P
                 text,
                 mode,
                 client_request_id,
+                scheduled_origin,
+                scheduled_origin_depth,
             )
             .await
         }
@@ -2499,6 +2620,8 @@ async fn handle_remote_launch(
     client_request_id: Option<String>,
     caller_thread_title: Option<String>,
     incoming_launched_by: Option<LaunchLineage>,
+    scheduled_origin: Option<bool>,
+    scheduled_origin_depth: Option<u32>,
 ) -> SurfaceResult {
     let title = title.trim().to_owned();
     if title.is_empty() || title.chars().count() > 200 {
@@ -2671,6 +2794,8 @@ async fn handle_remote_launch(
                     client_request_id,
                     caller_thread_title,
                     incoming_launched_by,
+                    scheduled_origin,
+                    scheduled_origin_depth,
                     Some(&key_bg),
                     &fp_bg,
                 )
@@ -2723,6 +2848,8 @@ async fn handle_remote_launch(
         client_request_id,
         caller_thread_title,
         incoming_launched_by,
+        scheduled_origin,
+        scheduled_origin_depth,
         None,
         &fingerprint,
     )
@@ -2751,6 +2878,8 @@ async fn execute_remote_launch(
     client_request_id: Option<String>,
     caller_thread_title: Option<String>,
     incoming_launched_by: Option<LaunchLineage>,
+    scheduled_origin: Option<bool>,
+    scheduled_origin_depth: Option<u32>,
     dedupe_key: Option<&str>,
     fingerprint: &str,
 ) -> SurfaceResult {
@@ -2911,6 +3040,25 @@ async fn execute_remote_launch(
         host.inner.remote_dispatch.persist_locked(&guard.persisted);
     }
 
+    // Persist propagated scheduled-task origin / depth BEFORE delivering the initial message so
+    // the remote thread cannot recursively create/update/run scheduled tasks, even across restarts.
+    if scheduled_origin == Some(true) || scheduled_origin_depth.is_some() {
+        let depth = scheduled_origin_depth.unwrap_or(1).max(1);
+        if host
+            .inner
+            .scheduled_tasks
+            .mark_scheduled_descendant_with_depth(card.id.clone(), depth)
+            .is_err()
+        {
+            return SurfaceResult::err(
+                ErrorCode::Unavailable,
+                "unavailable",
+                "Could not persist scheduled-task origin guard; remote thread launch aborted.",
+                true,
+            );
+        }
+    }
+
     // Subscribe to thread completion BEFORE dispatching initial input so fast runs are never missed.
     if notify_on_completion && report_delivery == ReportDeliveryMode::Wake {
         spawn_remote_completion_watcher(host.clone(), binding);
@@ -3035,6 +3183,7 @@ fn authorize_peer_thread(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn handle_remote_send(
     host: &Host,
     peer: &Peer,
@@ -3043,6 +3192,8 @@ async fn handle_remote_send(
     text: String,
     mode: Option<InputMode>,
     client_request_id: Option<String>,
+    scheduled_origin: Option<bool>,
+    scheduled_origin_depth: Option<u32>,
 ) -> SurfaceResult {
     let card = match authorize_peer_thread(host, peer, &caller_thread_id, &thread_id) {
         Ok(c) => c,
@@ -3105,6 +3256,30 @@ async fn handle_remote_send(
             }
         }
     }
+    let input_key = key.unwrap_or_else(|| {
+        format!(
+            "remote:{}:{}:send:{}",
+            peer.node_id,
+            caller_thread_id,
+            new_id("call")
+        )
+    });
+    if scheduled_origin == Some(true) || scheduled_origin_depth.is_some() {
+        let depth = scheduled_origin_depth.unwrap_or(1).max(1);
+        if host
+            .inner
+            .scheduled_tasks
+            .mark_scheduled_input_key(&card.id, &input_key, depth)
+            .is_err()
+        {
+            return SurfaceResult::err(
+                ErrorCode::Unavailable,
+                "unavailable",
+                "Could not persist scheduled-task origin guard; remote thread send aborted.",
+                true,
+            );
+        }
+    }
     let input = NewInput {
         caller_run: None,
         from: InputSource::System,
@@ -3119,14 +3294,7 @@ async fn handle_remote_send(
         text,
         attachments: Vec::new(),
         mode,
-        client_request_id: key.unwrap_or_else(|| {
-            format!(
-                "remote:{}:{}:send:{}",
-                peer.node_id,
-                caller_thread_id,
-                new_id("call")
-            )
-        }),
+        client_request_id: input_key,
     };
     match ask(host, &card.id, |tx| Msg::Input(input, tx)).await {
         Ok(InputAck { input_id, run_id }) => SurfaceResult::ok(json!({

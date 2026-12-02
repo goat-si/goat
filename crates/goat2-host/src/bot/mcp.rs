@@ -11,8 +11,11 @@ use std::sync::Mutex;
 
 use super::notes::{self, Saved};
 use super::registry::bot_of_thread;
-use crate::api::{BotNotesChangeArgs, BotNotesReadArgs, Caller, ErrorCode, SurfaceResult};
+use crate::api::{
+    BotNotesChangeArgs, BotNotesReadArgs, Caller, ErrorCode, SurfaceError, SurfaceResult,
+};
 use crate::core::Host;
+use crate::memory::BotNotesError;
 
 /// One writer at a time per process for notes files. Writes run synchronously while it is held
 /// (no await in between), so a cancelled request can never leave a write going on after it
@@ -36,23 +39,34 @@ pub(crate) async fn notes_read(
     let Some(bot) = bot_of_thread(host, &caller.thread_id) else {
         return not_a_bot();
     };
-    let path = notes::notes_path(&host.options().data_dir, bot.bot_id.as_str());
     let query = args.query.unwrap_or_default();
-    match tokio::task::spawn_blocking(move || notes::snapshot(&path, &query)).await {
-        Ok(Ok(snap)) => SurfaceResult::ok(json!({
+    match host
+        .inner
+        .memory
+        .snapshot_bot_notes_unified(bot.bot_id.as_str().to_owned(), query)
+        .await
+    {
+        Ok(snap) => SurfaceResult::ok(json!({
             "notes": snap.section(),
             "standing": snap.standing,
             "matched": snap.matched,
             "revision": snap.revision,
             "rule": notes::NOTES_REPLACED_RULE,
         })),
-        Ok(Err(e)) => SurfaceResult::err(
+        Err(BotNotesError::InvalidBotId { .. } | BotNotesError::SymlinkRefused { .. }) => {
+            SurfaceResult::err(
+                ErrorCode::InvalidRequest,
+                "invalid_request",
+                "bot notes path is invalid",
+                false,
+            )
+        }
+        Err(e) => SurfaceResult::err(
             ErrorCode::Unavailable,
             "notes_unreadable",
             e.to_string(),
             true,
         ),
-        Err(e) => SurfaceResult::err(ErrorCode::Internal, "internal", e.to_string(), false),
     }
 }
 
@@ -72,7 +86,6 @@ pub(crate) async fn notes_change(
             false,
         );
     }
-    let path = notes::notes_path(&host.options().data_dir, bot.bot_id.as_str());
     let day = crate::util::now_rfc3339();
     // Every saved note names the call that asked (v1 "(asked in <input id>)"): a retry with the
     // same clientRequestId saves nothing twice, and a correction marker only counts after a
@@ -81,17 +94,18 @@ pub(crate) async fn notes_change(
         Some(k) => crate::util::stable_id(&[caller.thread_id.as_str(), "bot.notes_change", k]),
         None => crate::util::new_id("note"),
     });
-    let saved = {
-        let _writer = NOTES_LOCK.lock().expect("notes lock");
-        notes::append(
-            &path,
-            &args.note,
-            &day,
-            source.as_deref(),
-            args.replaces.as_deref(),
+    match host
+        .inner
+        .memory
+        .append_bot_note_unified(
+            bot.bot_id.as_str().to_owned(),
+            args.note,
+            day,
+            source,
+            args.replaces,
         )
-    };
-    match saved {
+        .await
+    {
         Ok(Saved::Wrote { line, correction }) => SurfaceResult::ok(json!({
             "saved": true,
             "line": line,
@@ -103,6 +117,24 @@ pub(crate) async fn notes_change(
             "reason": reason,
             "alike": alike,
         })),
+        Err(BotNotesError::SecretRefused { rules }) => SurfaceResult::Error {
+            error: SurfaceError {
+                code: ErrorCode::InvalidRequest,
+                reason: "memory_secret_refused".to_owned(),
+                message: "Bot note write refused because content appears to contain a secret."
+                    .to_owned(),
+                retryable: false,
+                details: Some(json!({ "rules": rules })),
+            },
+        },
+        Err(BotNotesError::InvalidBotId { .. } | BotNotesError::SymlinkRefused { .. }) => {
+            SurfaceResult::err(
+                ErrorCode::InvalidRequest,
+                "invalid_request",
+                "bot notes path is invalid",
+                false,
+            )
+        }
         Err(e) => SurfaceResult::err(
             ErrorCode::Unavailable,
             "notes_unwritable",

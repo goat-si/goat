@@ -980,6 +980,7 @@ pub struct DreamSchedulerHandle {
     trigger: Arc<Notify>,
     shutdown_tx: watch::Sender<bool>,
     engine: Arc<MemoryDreamEngine>,
+    task: tokio::task::AbortHandle,
 }
 
 impl DreamSchedulerHandle {
@@ -996,6 +997,22 @@ impl DreamSchedulerHandle {
     /// Signals the background scheduler loop to exit cleanly.
     pub fn shutdown(&self) {
         let _ = self.shutdown_tx.send(true);
+    }
+
+    /// Returns `true` once the background scheduler task has exited.
+    pub fn is_finished(&self) -> bool {
+        self.task.is_finished()
+    }
+
+    /// Aborts the background scheduler task immediately (fallback when cooperative shutdown
+    /// exceeds its grace budget).
+    pub fn abort(&self) {
+        self.task.abort();
+    }
+
+    /// Returns a clone of the underlying scheduler task's abort handle.
+    pub(crate) fn abort_handle(&self) -> tokio::task::AbortHandle {
+        self.task.clone()
     }
 }
 
@@ -1019,7 +1036,7 @@ pub fn spawn_dream_scheduler(
     let min_cooldown = schedule.min_cooldown;
     let schedule_cfg = schedule.dream_config;
 
-    tokio::spawn(async move {
+    let task = tokio::spawn(async move {
         let mut ticker = tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut last_run: Option<tokio::time::Instant> = None;
@@ -1113,6 +1130,7 @@ pub fn spawn_dream_scheduler(
         trigger,
         shutdown_tx,
         engine,
+        task: task.abort_handle(),
     }
 }
 

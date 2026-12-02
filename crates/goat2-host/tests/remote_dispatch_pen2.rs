@@ -1512,6 +1512,8 @@ async fn launched_by_distinguishes_local_launch_local_subagent_and_remote_dispat
             client_request_id: None,
             caller_thread_title: None,
             launched_by: None,
+            scheduled_origin: None,
+            scheduled_origin_depth: None,
         },
     };
     let wire_json = serde_json::to_value(&wire_req).unwrap();
@@ -1861,6 +1863,8 @@ async fn remote_launch_carries_caller_title_and_never_trusts_spoofed_launched_by
                 work_kind: None,
                 run_id: None,
             }),
+            scheduled_origin: None,
+            scheduled_origin_depth: None,
         },
     };
     let resp = peer_b.host.handle_peer_rpc(&auth_peer, req).await;

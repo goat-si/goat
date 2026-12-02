@@ -35,16 +35,20 @@ pub const MESH_MIN_PROTOCOL: u32 = 1;
 pub const MESH_CAP_REMOTE_DISPATCH: &str = "remote_dispatch/1";
 /// Peer accepts `callerThreadTitle` and `launchedBy` on `PeerRpcBody::LaunchThread`.
 pub const MESH_CAP_REMOTE_DISPATCH_LINEAGE: &str = "remote_dispatch.lineage/1";
+/// Peer accepts `scheduledOrigin` and `scheduledOriginDepth` on `PeerRpcBody::LaunchThread` and
+/// `PeerRpcBody::SendThread` to propagate the scheduled-task recursion guard across Pen 2 hops.
+pub const MESH_CAP_REMOTE_DISPATCH_SCHEDULE_GUARD: &str = "remote_dispatch.schedule_guard/1";
 pub const MESH_CAP_MEMORY_SYNC: &str = goat2_mesh::memory_sync::MESH_CAP_MEMORY_SYNC;
 /// Capability advertised only when a live remote-update transport executor is configured.
 pub const MESH_CAP_REMOTE_UPDATE: &str = "remote_update/1";
 pub const MESH_CAP_MUX: &str = "mux/1";
-pub const MESH_CAPABILITIES: [&str; 7] = [
+pub const MESH_CAPABILITIES: [&str; 8] = [
     "cards",
     "host_status",
     "usage",
     MESH_CAP_REMOTE_DISPATCH,
     MESH_CAP_REMOTE_DISPATCH_LINEAGE,
+    MESH_CAP_REMOTE_DISPATCH_SCHEDULE_GUARD,
     MESH_CAP_MEMORY_SYNC,
     MESH_CAP_MUX,
 ];

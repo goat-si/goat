@@ -1,8 +1,9 @@
 //! Bot-notes unification with a shared derived BM25/FTS5 search index and
 //! CJK-aware multilingual tokenization.
 //!
-//! Authoritative note files remain `<data_dir>/bots/<bot_id>/MEMORY.md` and stay
-//! 100% compatible with [`crate::bot::notes`]. The derived index lives at
+//! Canonical authoritative note files live at `<data_dir>/memory/bots/<bot_id>/MEMORY.md`
+//! with backward-compatible read fallback from legacy `<data_dir>/bots/<bot_id>/MEMORY.md`,
+//! staying 100% compatible with [`crate::bot::notes`]. The derived index lives at
 //! `<data_dir>/memory/.index/bot_notes.sqlite`, is delete-safe, and rebuilds
 //! per-bot automatically whenever missing or whenever the authoritative file
 //! revision drifts.
@@ -27,7 +28,7 @@ use unicode_general_category::{GeneralCategory as Gc, get_general_category};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::bot::mcp::NOTES_LOCK;
-use crate::bot::notes::{self, NOTES_SCAN_BYTES, WriteError};
+use crate::bot::notes::{self, NOTES_MATCHED_CHARS, NOTES_SCAN_BYTES, WriteError};
 
 /// Maximum allowed length for a bot identifier.
 pub const MAX_BOT_ID_LEN: usize = 128;
@@ -274,9 +275,9 @@ struct IndexedNoteRow {
     tokens: String,
 }
 
-/// Unified bot-notes store combining authoritative `<data_dir>/bots/<bot_id>/MEMORY.md` files
-/// with a derived, delete-safe BM25/FTS5 SQLite index at
-/// `<data_dir>/memory/.index/bot_notes.sqlite`.
+/// Unified bot-notes store combining canonical `<data_dir>/memory/bots/<bot_id>/MEMORY.md` files
+/// (with backward-compatible read fallback from `<data_dir>/bots/<bot_id>/MEMORY.md`) and a
+/// derived, delete-safe BM25/FTS5 SQLite index at `<data_dir>/memory/.index/bot_notes.sqlite`.
 pub struct UnifiedBotNotesStore {
     data_dir: PathBuf,
     index_db_path: PathBuf,
@@ -315,12 +316,51 @@ impl UnifiedBotNotesStore {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn resolve_notes_path(&self, bot_id: &str) -> Result<PathBuf, BotNotesError> {
+    /// Resolves the canonical authoritative notes path (`<data_dir>/memory/bots/<bot_id>/MEMORY.md`).
+    pub fn canonical_notes_path(&self, bot_id: &str) -> Result<PathBuf, BotNotesError> {
         validate_bot_id(bot_id)?;
-        let rel = Path::new("bots").join(bot_id).join("MEMORY.md");
+        let rel = Path::new("memory")
+            .join("bots")
+            .join(bot_id)
+            .join("MEMORY.md");
         let resolved = resolve_no_symlinks(&self.data_dir, &rel).map_err(map_memory_err)?;
         debug_assert_eq!(resolved, notes::notes_path(&self.data_dir, bot_id));
         Ok(resolved)
+    }
+
+    /// Resolves the legacy notes path (`<data_dir>/bots/<bot_id>/MEMORY.md`) used as a read
+    /// fallback when the canonical path does not yet exist.
+    pub fn legacy_notes_path(&self, bot_id: &str) -> Result<PathBuf, BotNotesError> {
+        validate_bot_id(bot_id)?;
+        let rel = Path::new("bots").join(bot_id).join("MEMORY.md");
+        let resolved = resolve_no_symlinks(&self.data_dir, &rel).map_err(map_memory_err)?;
+        debug_assert_eq!(resolved, notes::legacy_notes_path(&self.data_dir, bot_id));
+        Ok(resolved)
+    }
+
+    /// Resolves the active path to read for `bot_id`: prefers canonical
+    /// `memory/bots/<bot_id>/MEMORY.md`, falling back to legacy `bots/<bot_id>/MEMORY.md` when
+    /// the canonical file does not yet exist. Refuses symlinks on either path.
+    fn resolve_read_path(&self, bot_id: &str) -> Result<PathBuf, BotNotesError> {
+        let canonical = self.canonical_notes_path(bot_id)?;
+        match fs::symlink_metadata(&canonical) {
+            Ok(_) => Ok(canonical),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                let legacy = self.legacy_notes_path(bot_id)?;
+                match fs::symlink_metadata(&legacy) {
+                    Ok(_) => Ok(legacy),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(canonical),
+                    Err(e) => Err(BotNotesError::Io(e)),
+                }
+            }
+            Err(err) => Err(BotNotesError::Io(err)),
+        }
+    }
+
+    fn ensure_canonical_notes_dir(&self, bot_id: &str) -> Result<(), BotNotesError> {
+        let rel_dir = Path::new("memory").join("bots").join(bot_id);
+        ensure_dir_no_symlinks(&self.data_dir, &rel_dir).map_err(map_memory_err)?;
+        Ok(())
     }
 
     fn open_index_db(&self) -> Result<Connection, BotNotesError> {
@@ -338,13 +378,14 @@ impl UnifiedBotNotesStore {
         }
     }
 
-    /// Lists a bot's authoritative notes and synchronizes its derived index partition if the
-    /// revision has drifted or the index database was removed.
+    /// Lists a bot's authoritative notes (falling back to legacy `bots/<bot_id>/MEMORY.md` when
+    /// canonical does not exist) and synchronizes its derived index partition if the revision has
+    /// drifted or the index database was removed.
     pub fn list_bot_notes(&self, bot_id: &str) -> Result<ChannelListBotNotesResult, BotNotesError> {
         validate_bot_id(bot_id)?;
-        let path = self.resolve_notes_path(bot_id)?;
         let listed = {
             let _notes_guard = NOTES_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+            let path = self.resolve_read_path(bot_id)?;
             notes::list(&path)?
         };
         let _guard = self.lock_store();
@@ -353,8 +394,10 @@ impl UnifiedBotNotesStore {
         Ok(listed)
     }
 
-    /// Atomically replaces a bot's authoritative notes file with optimistic concurrency and secret
-    /// scanning, then re-indexes only `bot_id`'s active (non-superseded) notes.
+    /// Atomically replaces a bot's authoritative notes file at the canonical path
+    /// `memory/bots/<bot_id>/MEMORY.md` with optimistic concurrency (validating against the
+    /// legacy path when migrating) and secret scanning, then re-indexes only `bot_id`'s active
+    /// (non-superseded) notes.
     pub fn write_bot_notes(
         &self,
         bot_id: &str,
@@ -366,23 +409,115 @@ impl UnifiedBotNotesStore {
             return Err(BotNotesError::SecretRefused { rules });
         }
 
-        let path = self.resolve_notes_path(bot_id)?;
+        let canonical = self.canonical_notes_path(bot_id)?;
         let listed = {
             let _notes_guard = NOTES_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-            notes::write(&path, text, expected_revision).map_err(|err| match err {
-                WriteError::Changed => BotNotesError::Changed,
-                WriteError::TooLarge => BotNotesError::TooLarge {
-                    max_bytes: NOTES_SCAN_BYTES,
-                },
-                WriteError::Io(io_err) => BotNotesError::Io(io_err),
+            let read_path = self.resolve_read_path(bot_id)?;
+            self.ensure_canonical_notes_dir(bot_id)?;
+            notes::write_from(&read_path, &canonical, text, expected_revision).map_err(|err| {
+                match err {
+                    WriteError::Changed => BotNotesError::Changed,
+                    WriteError::TooLarge => BotNotesError::TooLarge {
+                        max_bytes: NOTES_SCAN_BYTES,
+                    },
+                    WriteError::Io(io_err) => BotNotesError::Io(io_err),
+                }
             })?;
-            notes::list(&path)?
+            notes::list(&canonical)?
         };
 
         let _guard = self.lock_store();
         let mut conn = self.open_index_db()?;
         sync_bot_index_locked(&mut conn, bot_id, &listed)?;
         Ok(listed)
+    }
+
+    /// Appends or replaces a single standing note for `bot_id`, refusing secrets, migrating any
+    /// legacy `bots/<bot_id>/MEMORY.md` content seamlessly into canonical
+    /// `memory/bots/<bot_id>/MEMORY.md`, and refreshing the derived BM25/FTS5 CJK index.
+    pub fn append_bot_note(
+        &self,
+        bot_id: &str,
+        note: &str,
+        day: &str,
+        source: Option<&str>,
+        replaces: Option<&str>,
+    ) -> Result<notes::Saved, BotNotesError> {
+        validate_bot_id(bot_id)?;
+        if let Err(rules) = scan_for_secrets(note) {
+            return Err(BotNotesError::SecretRefused { rules });
+        }
+
+        let canonical = self.canonical_notes_path(bot_id)?;
+        let (saved, listed) = {
+            let _notes_guard = NOTES_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+            let read_path = self.resolve_read_path(bot_id)?;
+            self.ensure_canonical_notes_dir(bot_id)?;
+            let saved = notes::append_from(&read_path, &canonical, note, day, source, replaces)?;
+            let listed = if matches!(saved, notes::Saved::Wrote { .. }) {
+                Some(notes::list(&canonical)?)
+            } else {
+                None
+            };
+            (saved, listed)
+        };
+
+        if let Some(listed) = listed {
+            let _guard = self.lock_store();
+            let mut conn = self.open_index_db()?;
+            sync_bot_index_locked(&mut conn, bot_id, &listed)?;
+        }
+        Ok(saved)
+    }
+
+    /// Builds a bot-brief / `bot.notes_read` [`notes::NotesSnapshot`] from canonical
+    /// `memory/bots/<bot_id>/MEMORY.md` (with legacy fallback), preserving standing/matched UTF-16
+    /// budgets and augmenting older-note recall with the unified CJK/BM25/FTS5 index when `query`
+    /// is non-empty.
+    pub fn snapshot_bot_notes(
+        &self,
+        bot_id: &str,
+        query: &str,
+    ) -> Result<notes::NotesSnapshot, BotNotesError> {
+        validate_bot_id(bot_id)?;
+        let (mut snap, listed, parsed_lines) = {
+            let _notes_guard = NOTES_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+            let read_path = self.resolve_read_path(bot_id)?;
+            notes::snapshot_and_list(&read_path, query)?
+        };
+
+        let trimmed_query = query.trim();
+        let active_count = parsed_lines
+            .iter()
+            .filter(|line| line.replaced_by.is_none())
+            .count();
+
+        let _guard = self.lock_store();
+        match self.open_index_db() {
+            Ok(mut conn) => {
+                if let Err(err) = sync_bot_index_locked(&mut conn, bot_id, &listed) {
+                    tracing::warn!(bot = bot_id, %err, "failed to refresh derived bot-notes index during snapshot");
+                    return Ok(snap);
+                }
+                if !trimmed_query.is_empty() && active_count > 0 {
+                    let standing_count = snap.standing.lines().filter(|l| !l.is_empty()).count();
+                    if standing_count < active_count
+                        && let Ok(search_res) =
+                            search_bot_notes_locked(&conn, bot_id, &listed, trimmed_query, 64)
+                    {
+                        merge_cjk_search_hits_into_snapshot(
+                            &mut snap,
+                            &parsed_lines,
+                            &search_res.hits,
+                        );
+                    }
+                }
+            }
+            Err(err) => {
+                tracing::warn!(bot = bot_id, %err, "derived bot-notes index unavailable during snapshot; using markdown fallback");
+            }
+        }
+        Ok(snap)
     }
 
     /// Searches a single bot's active notes using exact substring matching, CJK-tokenized BM25,
@@ -394,150 +529,15 @@ impl UnifiedBotNotesStore {
         limit: usize,
     ) -> Result<BotNoteSearchResult, BotNotesError> {
         validate_bot_id(bot_id)?;
-        let scope = bot_scope_key(bot_id);
-
-        let path = self.resolve_notes_path(bot_id)?;
         let listed = {
             let _notes_guard = NOTES_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+            let path = self.resolve_read_path(bot_id)?;
             notes::list(&path)?
         };
         let _guard = self.lock_store();
         let mut conn = self.open_index_db()?;
         sync_bot_index_locked(&mut conn, bot_id, &listed)?;
-
-        let total_notes = listed.notes.len() as u32;
-        let active_notes = listed
-            .notes
-            .iter()
-            .filter(|note| note.replaced_by.is_none())
-            .count() as u32;
-
-        let trimmed_query = query.trim();
-        if trimmed_query.is_empty() || limit == 0 || active_notes == 0 {
-            return Ok(BotNoteSearchResult {
-                bot_id: bot_id.to_owned(),
-                query: query.to_owned(),
-                hits: Vec::new(),
-                total_notes,
-                active_notes,
-                revision: listed.revision,
-                incomplete: listed.truncated,
-            });
-        }
-
-        let rows = load_bot_rows(&conn, bot_id, &scope)?;
-        if rows.is_empty() {
-            return Ok(BotNoteSearchResult {
-                bot_id: bot_id.to_owned(),
-                query: query.to_owned(),
-                hits: Vec::new(),
-                total_notes,
-                active_notes,
-                revision: listed.revision,
-                incomplete: listed.truncated,
-            });
-        }
-
-        let norm_query = normalize_lower(trimmed_query);
-        let query_tokens = tokenize_cjk_aware(trimmed_query);
-        let unique_query_terms: Vec<String> = {
-            let mut seen = BTreeSet::new();
-            let mut terms = Vec::new();
-            for tok in &query_tokens {
-                if seen.insert(tok.clone()) {
-                    terms.push(tok.clone());
-                }
-            }
-            terms
-        };
-
-        let fts_ranks = query_fts_candidates(&conn, bot_id, &scope, &norm_query, &query_tokens);
-
-        let doc_count = rows.len() as f64;
-        let mut doc_term_freqs: Vec<(HashMap<&str, usize>, f64)> = Vec::with_capacity(rows.len());
-        let mut doc_freqs: HashMap<&str, usize> = HashMap::new();
-        let mut total_dl = 0.0_f64;
-
-        for row in &rows {
-            let mut tf: HashMap<&str, usize> = HashMap::new();
-            let mut dl = 0usize;
-            for tok in row.tokens.split_whitespace() {
-                *tf.entry(tok).or_insert(0) += 1;
-                dl += 1;
-            }
-            for &term in tf.keys() {
-                *doc_freqs.entry(term).or_insert(0) += 1;
-            }
-            let dl_f = dl as f64;
-            total_dl += dl_f;
-            doc_term_freqs.push((tf, dl_f));
-        }
-        let avgdl = (total_dl / doc_count).max(1.0);
-
-        let mut hits: Vec<BotNoteSearchHit> = Vec::new();
-        for (row, (tf_map, dl)) in rows.iter().zip(doc_term_freqs.iter()) {
-            let norm_text = normalize_lower(&row.text);
-            let is_exact = !norm_query.is_empty() && norm_text.contains(&norm_query);
-
-            let mut bm25 = 0.0_f64;
-            for qterm in &unique_query_terms {
-                let Some(&tf_raw) = tf_map.get(qterm.as_str()) else {
-                    continue;
-                };
-                let tf = tf_raw as f64;
-                let df = doc_freqs.get(qterm.as_str()).copied().unwrap_or(0) as f64;
-                let idf = ((doc_count - df + 0.5) / (df + 0.5) + 1.0).ln();
-                let denom = tf + BM25_K1 * (1.0 - BM25_B + BM25_B * (*dl / avgdl));
-                bm25 += idf * (tf * (BM25_K1 + 1.0)) / denom;
-            }
-
-            let fts_boost = fts_ranks
-                .get(&row.note_index)
-                .map_or(0.0, |rank| 0.5 + ((-*rank).clamp(0.0, 20.0) * 0.1));
-
-            if !is_exact && bm25 <= 0.0 && fts_boost <= 0.0 {
-                continue;
-            }
-
-            let match_kind = if is_exact {
-                MemoryMatchKind::Exact
-            } else {
-                MemoryMatchKind::Fts
-            };
-            let exact_score = if is_exact { EXACT_MATCH_BONUS } else { 0 };
-            let bm25_score = (bm25 * 1_000.0).round() as i64;
-            let fts_score = (fts_boost * 250.0).round() as i64;
-            let score = (exact_score + bm25_score + fts_score).max(1);
-
-            hits.push(BotNoteSearchHit {
-                bot_id: bot_id.to_owned(),
-                scope: scope.clone(),
-                note_index: row.note_index,
-                date: row.date.clone(),
-                text: row.text.clone(),
-                score,
-                match_kind,
-                revision: listed.revision.clone(),
-            });
-        }
-
-        hits.sort_by(|a, b| {
-            b.score
-                .cmp(&a.score)
-                .then_with(|| match_kind_rank(b.match_kind).cmp(&match_kind_rank(a.match_kind)))
-                .then_with(|| b.note_index.cmp(&a.note_index))
-        });
-        hits.truncate(limit);
-
-        Ok(BotNoteSearchResult {
-            bot_id: bot_id.to_owned(),
-            query: query.to_owned(),
-            hits,
-            total_notes,
-            active_notes,
-            revision: listed.revision,
-            incomplete: listed.truncated,
-        })
+        search_bot_notes_locked(&conn, bot_id, &listed, query, limit)
     }
 
     /// Removes a single bot's derived index entries without affecting any other bot.
@@ -563,6 +563,207 @@ impl UnifiedBotNotesStore {
         )?;
         tx.commit()?;
         Ok(())
+    }
+}
+
+fn search_bot_notes_locked(
+    conn: &Connection,
+    bot_id: &str,
+    listed: &ChannelListBotNotesResult,
+    query: &str,
+    limit: usize,
+) -> Result<BotNoteSearchResult, BotNotesError> {
+    let scope = bot_scope_key(bot_id);
+    let total_notes = listed.notes.len() as u32;
+    let active_notes = listed
+        .notes
+        .iter()
+        .filter(|note| note.replaced_by.is_none())
+        .count() as u32;
+
+    let trimmed_query = query.trim();
+    if trimmed_query.is_empty() || limit == 0 || active_notes == 0 {
+        return Ok(BotNoteSearchResult {
+            bot_id: bot_id.to_owned(),
+            query: query.to_owned(),
+            hits: Vec::new(),
+            total_notes,
+            active_notes,
+            revision: listed.revision.clone(),
+            incomplete: listed.truncated,
+        });
+    }
+
+    let rows = load_bot_rows(conn, bot_id, &scope)?;
+    if rows.is_empty() {
+        return Ok(BotNoteSearchResult {
+            bot_id: bot_id.to_owned(),
+            query: query.to_owned(),
+            hits: Vec::new(),
+            total_notes,
+            active_notes,
+            revision: listed.revision.clone(),
+            incomplete: listed.truncated,
+        });
+    }
+
+    let norm_query = normalize_lower(trimmed_query);
+    let query_tokens = tokenize_cjk_aware(trimmed_query);
+    let unique_query_terms: Vec<String> = {
+        let mut seen = BTreeSet::new();
+        let mut terms = Vec::new();
+        for tok in &query_tokens {
+            if seen.insert(tok.clone()) {
+                terms.push(tok.clone());
+            }
+        }
+        terms
+    };
+
+    let fts_ranks = query_fts_candidates(conn, bot_id, &scope, &norm_query, &query_tokens);
+
+    let doc_count = rows.len() as f64;
+    let mut doc_term_freqs: Vec<(HashMap<&str, usize>, f64)> = Vec::with_capacity(rows.len());
+    let mut doc_freqs: HashMap<&str, usize> = HashMap::new();
+    let mut total_dl = 0.0_f64;
+
+    for row in &rows {
+        let mut tf: HashMap<&str, usize> = HashMap::new();
+        let mut dl = 0usize;
+        for tok in row.tokens.split_whitespace() {
+            *tf.entry(tok).or_insert(0) += 1;
+            dl += 1;
+        }
+        for &term in tf.keys() {
+            *doc_freqs.entry(term).or_insert(0) += 1;
+        }
+        let dl_f = dl as f64;
+        total_dl += dl_f;
+        doc_term_freqs.push((tf, dl_f));
+    }
+    let avgdl = (total_dl / doc_count).max(1.0);
+
+    let mut hits: Vec<BotNoteSearchHit> = Vec::new();
+    for (row, (tf_map, dl)) in rows.iter().zip(doc_term_freqs.iter()) {
+        let norm_text = normalize_lower(&row.text);
+        let is_exact = !norm_query.is_empty() && norm_text.contains(&norm_query);
+
+        let mut bm25 = 0.0_f64;
+        for qterm in &unique_query_terms {
+            let Some(&tf_raw) = tf_map.get(qterm.as_str()) else {
+                continue;
+            };
+            let tf = tf_raw as f64;
+            let df = doc_freqs.get(qterm.as_str()).copied().unwrap_or(0) as f64;
+            let idf = ((doc_count - df + 0.5) / (df + 0.5) + 1.0).ln();
+            let denom = tf + BM25_K1 * (1.0 - BM25_B + BM25_B * (*dl / avgdl));
+            bm25 += idf * (tf * (BM25_K1 + 1.0)) / denom;
+        }
+
+        let fts_boost = fts_ranks
+            .get(&row.note_index)
+            .map_or(0.0, |rank| 0.5 + ((-*rank).clamp(0.0, 20.0) * 0.1));
+
+        if !is_exact && bm25 <= 0.0 && fts_boost <= 0.0 {
+            continue;
+        }
+
+        let match_kind = if is_exact {
+            MemoryMatchKind::Exact
+        } else {
+            MemoryMatchKind::Fts
+        };
+        let exact_score = if is_exact { EXACT_MATCH_BONUS } else { 0 };
+        let bm25_score = (bm25 * 1_000.0).round() as i64;
+        let fts_score = (fts_boost * 250.0).round() as i64;
+        let score = (exact_score + bm25_score + fts_score).max(1);
+
+        hits.push(BotNoteSearchHit {
+            bot_id: bot_id.to_owned(),
+            scope: scope.clone(),
+            note_index: row.note_index,
+            date: row.date.clone(),
+            text: row.text.clone(),
+            score,
+            match_kind,
+            revision: listed.revision.clone(),
+        });
+    }
+
+    hits.sort_by(|a, b| {
+        b.score
+            .cmp(&a.score)
+            .then_with(|| match_kind_rank(b.match_kind).cmp(&match_kind_rank(a.match_kind)))
+            .then_with(|| b.note_index.cmp(&a.note_index))
+    });
+    hits.truncate(limit);
+
+    Ok(BotNoteSearchResult {
+        bot_id: bot_id.to_owned(),
+        query: query.to_owned(),
+        hits,
+        total_notes,
+        active_notes,
+        revision: listed.revision.clone(),
+        incomplete: listed.truncated,
+    })
+}
+
+fn merge_cjk_search_hits_into_snapshot(
+    snap: &mut notes::NotesSnapshot,
+    parsed_lines: &[notes::NoteLine],
+    hits: &[BotNoteSearchHit],
+) {
+    if hits.is_empty() {
+        return;
+    }
+    let standing_raws: BTreeSet<&str> = snap
+        .standing
+        .lines()
+        .filter(|line| !line.is_empty())
+        .collect();
+    let existing_matched_raws: BTreeSet<&str> = snap
+        .matched
+        .lines()
+        .filter(|line| !line.is_empty())
+        .collect();
+
+    let mut matched_indices: BTreeSet<usize> = BTreeSet::new();
+    let mut used_units = 0usize;
+    for line in parsed_lines {
+        if line.replaced_by.is_none() && existing_matched_raws.contains(line.raw.as_str()) {
+            matched_indices.insert(line.index);
+            used_units = used_units.saturating_add(line.raw.encode_utf16().count() + 1);
+        }
+    }
+
+    let mut room = NOTES_MATCHED_CHARS.saturating_sub(used_units);
+    let mut added = false;
+    for hit in hits {
+        let Some(line) = parsed_lines.get(hit.note_index as usize) else {
+            continue;
+        };
+        if line.replaced_by.is_some()
+            || standing_raws.contains(line.raw.as_str())
+            || matched_indices.contains(&line.index)
+        {
+            continue;
+        }
+        let cost = line.raw.encode_utf16().count() + 1;
+        if cost > room {
+            continue;
+        }
+        matched_indices.insert(line.index);
+        room -= cost;
+        added = true;
+    }
+
+    if added {
+        snap.matched = matched_indices
+            .into_iter()
+            .filter_map(|idx| parsed_lines.get(idx).map(|l| l.raw.as_str()))
+            .collect::<Vec<_>>()
+            .join("\n");
     }
 }
 
@@ -1056,5 +1257,118 @@ mod tests {
             "Authoritative markdown survives index deletion."
         );
         assert_eq!(rebuilt.hits[0].match_kind, MemoryMatchKind::Exact);
+    }
+
+    #[test]
+    fn canonical_path_and_legacy_fallback_read_search_and_migrate_cleanly() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = UnifiedBotNotesStore::open(dir.path().to_path_buf()).expect("open store");
+
+        // 1. Fresh write lands under canonical `memory/bots/<id>/MEMORY.md` (not legacy `bots/<id>/MEMORY.md`).
+        let canon_body = format!("{NOTES_HEADER}- 2026-12-01: Canonical note in memory dir.\n");
+        store
+            .write_bot_notes("canon-bot", &canon_body, None)
+            .expect("write canonical");
+        let canon_path = notes::notes_path(dir.path(), "canon-bot");
+        let legacy_path = notes::legacy_notes_path(dir.path(), "canon-bot");
+        assert!(canon_path.is_file());
+        assert!(!legacy_path.exists());
+
+        // 2. Legacy-only notes under `bots/<id>/MEMORY.md` are read, snapshotted, and CJK-searched.
+        let legacy_only_path = notes::legacy_notes_path(dir.path(), "legacy-bot");
+        std::fs::create_dir_all(legacy_only_path.parent().unwrap()).expect("mkdir legacy");
+        let legacy_body = format!(
+            "{NOTES_HEADER}- 2026-11-15: 東京サーバーのリリース前に必ずスモークテストを実行する。\n"
+        );
+        std::fs::write(&legacy_only_path, &legacy_body).expect("write legacy file");
+        assert!(!notes::notes_path(dir.path(), "legacy-bot").exists());
+
+        let listed_legacy = store
+            .list_bot_notes("legacy-bot")
+            .expect("list legacy fallback");
+        assert_eq!(listed_legacy.notes.len(), 1);
+        assert!(listed_legacy.notes[0].text.contains("スモークテスト"));
+        let legacy_rev = listed_legacy.revision.clone().expect("legacy revision");
+
+        let snap_legacy = store
+            .snapshot_bot_notes("legacy-bot", "東京サーバー")
+            .expect("snapshot legacy fallback");
+        assert_eq!(snap_legacy.revision.as_deref(), Some(legacy_rev.as_str()));
+        assert!(snap_legacy.standing.contains("スモークテスト"));
+
+        let hits_legacy = store
+            .search_bot_notes("legacy-bot", "スモークテスト", 5)
+            .expect("search legacy fallback");
+        assert_eq!(hits_legacy.hits.len(), 1);
+
+        // 3. Editing with expected_revision = legacy_rev migrates atomically to canonical path.
+        let updated_body = format!("{NOTES_HEADER}- 2026-12-02: Migrated canonical policy.\n");
+        let migrated = store
+            .write_bot_notes("legacy-bot", &updated_body, Some(&legacy_rev))
+            .expect("migrate write");
+        assert!(notes::notes_path(dir.path(), "legacy-bot").is_file());
+        assert_eq!(migrated.notes.len(), 1);
+        assert_eq!(migrated.notes[0].text, "Migrated canonical policy.");
+
+        // 4. Deleting all notes writes an empty canonical file so legacy notes are NOT resurrected.
+        let cleared = store
+            .write_bot_notes("legacy-bot", "", migrated.revision.as_deref())
+            .expect("clear notes");
+        assert!(cleared.notes.is_empty());
+        let after_clear = store.list_bot_notes("legacy-bot").expect("list cleared");
+        assert!(
+            after_clear.notes.is_empty(),
+            "legacy file must not resurrect deleted canonical notes"
+        );
+
+        // 5. Appending a replacement against a legacy-only bot preserves history, writes canonical,
+        //    refuses secrets, and updates the index so superseded notes no longer match.
+        let leg2_path = notes::legacy_notes_path(dir.path(), "legacy-append-bot");
+        std::fs::create_dir_all(leg2_path.parent().unwrap()).expect("mkdir leg2");
+        std::fs::write(
+            &leg2_path,
+            format!("{NOTES_HEADER}- 2026-11-20: Open PRs as drafts (asked in req_old)\n"),
+        )
+        .expect("write leg2");
+
+        let secret_err = store.append_bot_note(
+            "legacy-append-bot",
+            "API token is ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
+            "2026-12-02",
+            Some("req_sec"),
+            None,
+        );
+        assert!(matches!(
+            secret_err,
+            Err(BotNotesError::SecretRefused { .. })
+        ));
+        assert!(!notes::notes_path(dir.path(), "legacy-append-bot").exists());
+
+        let appended = store
+            .append_bot_note(
+                "legacy-append-bot",
+                "Open PRs ready for review",
+                "2026-12-02",
+                Some("req_new"),
+                Some("Open PRs as drafts"),
+            )
+            .expect("append replacement");
+        assert!(matches!(
+            appended,
+            notes::Saved::Wrote {
+                correction: Some("replaced"),
+                ..
+            }
+        ));
+        assert!(notes::notes_path(dir.path(), "legacy-append-bot").is_file());
+
+        let old_hits = store
+            .search_bot_notes("legacy-append-bot", "drafts", 5)
+            .expect("search replaced note");
+        assert!(old_hits.hits.is_empty());
+        let new_hits = store
+            .search_bot_notes("legacy-append-bot", "ready for review", 5)
+            .expect("search active note");
+        assert_eq!(new_hits.hits.len(), 1);
     }
 }

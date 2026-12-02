@@ -21,7 +21,7 @@ use crate::core::Host;
 use crate::core::actor::{InputAck, Msg, NewInput};
 use crate::core::commands::{DEFAULT_RUNTIME_MODE, NewThread, create_thread, engine_config};
 
-use super::store::ScheduleStore;
+use super::store::{ScheduleStore, catch_up_grace_ms};
 use super::time::{compute_next_run_ms, format_rfc3339_ms};
 use super::{
     CreateTaskRequest, DEFAULT_DELIVERIES_LIMIT, LastRunRecord, LastRunStatus, NewWebhookDelivery,
@@ -52,7 +52,6 @@ pub struct ScheduledTaskService {
     dispatching: Arc<Mutex<HashSet<String>>>,
     running: Arc<AtomicBool>,
     active_runs: Arc<Mutex<HashMap<String, ActiveScheduledRun>>>,
-    scheduled_descendants: Arc<Mutex<HashSet<ThreadId>>>,
 }
 
 impl ScheduledTaskService {
@@ -60,7 +59,9 @@ impl ScheduledTaskService {
     pub fn open(data_dir: &Path, clock: Option<ScheduleClock>) -> Result<Arc<Self>, ScheduleError> {
         let clock = clock.unwrap_or_else(system_clock);
         let mut store = ScheduleStore::open(data_dir)?;
-        let _ = store.settle_stale_running((clock)())?;
+        let now_ms = (clock)();
+        let _ = store.settle_stale_running(now_ms)?;
+        let _ = store.advance_expired_due_tasks(now_ms)?;
         Ok(Arc::new(Self {
             store: Arc::new(Mutex::new(store)),
             clock,
@@ -68,7 +69,6 @@ impl ScheduledTaskService {
             dispatching: Arc::new(Mutex::new(HashSet::new())),
             running: Arc::new(AtomicBool::new(false)),
             active_runs: Arc::new(Mutex::new(HashMap::new())),
-            scheduled_descendants: Arc::new(Mutex::new(HashSet::new())),
         }))
     }
 
@@ -82,7 +82,6 @@ impl ScheduledTaskService {
             dispatching: Arc::new(Mutex::new(HashSet::new())),
             running: Arc::new(AtomicBool::new(false)),
             active_runs: Arc::new(Mutex::new(HashMap::new())),
-            scheduled_descendants: Arc::new(Mutex::new(HashSet::new())),
         }))
     }
 
@@ -91,33 +90,67 @@ impl ScheduledTaskService {
         self.running.load(Ordering::SeqCst)
     }
 
-    /// Mark a child or launched thread spawned during a scheduled task run so it cannot bypass
-    /// the recursive scheduling hard-block.
-    pub(crate) fn mark_scheduled_descendant(&self, thread_id: ThreadId) {
-        let mut guard = self
-            .scheduled_descendants
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        guard.insert(thread_id);
+    /// Persist a thread-level scheduled-origin marker (depth >= 1) in SQLite for a thread born
+    /// from a scheduled task run (`thread.start`, local `thread.launch`, or remote `LaunchThread`)
+    /// so lineage survives host restarts.
+    pub(crate) fn mark_scheduled_descendant_with_depth(
+        &self,
+        thread_id: ThreadId,
+        depth: u32,
+    ) -> Result<(), ScheduleError> {
+        let now_ms = self.now_ms();
+        let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
+        store.record_scheduled_origin_thread(thread_id.as_str(), depth.max(1), now_ms)
     }
 
-    /// Returns `Ok(true)` if `(thread_id, run_id)` is executing a scheduled task firing OR was
-    /// spawned/launched by a scheduled task run (including transitive descendants).
-    /// Returns `Err(())` if thread logs cannot be read so callers fail closed.
-    pub async fn is_scheduled_task_origin(
+    /// Convenience helper recording a depth-1 thread-level scheduled-origin descendant.
+    #[allow(dead_code)]
+    pub(crate) fn mark_scheduled_descendant(
+        &self,
+        thread_id: ThreadId,
+    ) -> Result<(), ScheduleError> {
+        self.mark_scheduled_descendant_with_depth(thread_id, 1)
+    }
+
+    /// Persist an input-scoped scheduled-origin marker `(thread_id, client_request_id)` in SQLite
+    /// BEFORE admitting the input (`thread.send`, `continueFrom`, or remote `SendThread`).
+    ///
+    /// Scoped strictly to that input so existing human-owned threads are NEVER permanently tainted
+    /// for subsequent human turns.
+    pub(crate) fn mark_scheduled_input_key(
+        &self,
+        thread_id: &ThreadId,
+        client_request_id: &str,
+        depth: u32,
+    ) -> Result<(), ScheduleError> {
+        let now_ms = self.now_ms();
+        let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
+        store.record_scheduled_origin_input(
+            thread_id.as_str(),
+            client_request_id,
+            depth.max(1),
+            now_ms,
+        )
+    }
+
+    /// Returns `Ok(Some(depth))` (>= 1) if `(thread_id, run_id)` is executing a scheduled task
+    /// firing OR was spawned/launched/messaged by a scheduled task run (including transitive
+    /// descendants and persisted SQLite lineage across host restarts), `Ok(None)` if it is NOT
+    /// scheduled-origin, or `Err(())` if SQLite or thread logs cannot be read so callers fail
+    /// closed.
+    pub async fn scheduled_task_origin_depth(
         &self,
         host: &Host,
         thread_id: &ThreadId,
         run_id: &RunId,
-    ) -> Result<bool, ()> {
-        // Fast path 1: descendant threads explicitly marked when spawned from a scheduled run.
+    ) -> Result<Option<u32>, ()> {
+        // Fast path 1: persisted thread-level scheduled-origin marker in SQLite (fail closed on DB error).
         {
-            let descendants = self
-                .scheduled_descendants
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            if descendants.contains(thread_id) {
-                return Ok(true);
+            let store = self.store.lock().unwrap_or_else(|p| p.into_inner());
+            match store.scheduled_origin_thread_depth(thread_id.as_str()) {
+                Ok(Some(depth)) => return Ok(Some(depth)),
+                Ok(None) => {}
+                Err(_) => return Err(()),
             }
         }
 
@@ -153,19 +186,13 @@ impl ScheduledTaskService {
             false
         };
         if is_active_match(thread_id, Some(run_id)) {
-            return Ok(true);
+            return Ok(Some(1));
         }
 
-        // Durable check: inspect the thread log and walk `parent` / `launched_by` ancestry
-        // (fail-closed on any log read error).
-        let store = host.inner.store.clone();
-        let descendants_snapshot: HashSet<ThreadId> = {
-            let descendants = self
-                .scheduled_descendants
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            descendants.clone()
-        };
+        // Durable check: inspect SQLite guard metadata + thread log and walk `parent` / `launched_by`
+        // ancestry (fail-closed on any SQLite or log read error).
+        let thread_store = host.inner.store.clone();
+        let sched_store = Arc::clone(&self.store);
         let start_tid = thread_id.clone();
         let start_rid = run_id.clone();
         tokio::task::spawn_blocking(move || {
@@ -174,60 +201,97 @@ impl ScheduledTaskService {
             let mut cur_tid = start_tid;
             let mut cur_rid: Option<RunId> = Some(start_rid);
 
-            for _ in 0..MAX_ANCESTRY_DEPTH {
+            for hop in 0..MAX_ANCESTRY_DEPTH {
                 if !visited.insert(cur_tid.clone()) {
                     break;
                 }
-                if descendants_snapshot.contains(&cur_tid) {
-                    return Ok(true);
+                let (thread_depth, origin_input_keys) = {
+                    let store = sched_store.lock().unwrap_or_else(|p| p.into_inner());
+                    let td = store
+                        .scheduled_origin_thread_depth(cur_tid.as_str())
+                        .map_err(|_| ())?;
+                    let inputs = store
+                        .scheduled_origin_inputs_for_thread(cur_tid.as_str())
+                        .map_err(|_| ())?;
+                    (td, inputs)
+                };
+                if let Some(depth) = thread_depth {
+                    return Ok(Some(depth.saturating_add(hop as u32)));
                 }
-                let lines = store.read_after(&cur_tid, 0).map_err(|_| ())?;
-                let mut scheduled_inputs: HashSet<InputId> = HashSet::new();
-                let mut first_input_is_scheduled: Option<bool> = None;
+                let lines = thread_store.read_after(&cur_tid, 0).map_err(|_| ())?;
+                let mut scheduled_inputs: HashMap<InputId, u32> = HashMap::new();
+                let mut first_input_depth: Option<Option<u32>> = None;
                 for line in &lines {
                     match &line.event {
                         LogEvent::InputAccepted(input) => {
-                            let is_sched = input.from == InputSource::System
-                                && input.client_request_id.starts_with(SCHEDULED_FIRING_PREFIX);
-                            if first_input_is_scheduled.is_none() {
-                                first_input_is_scheduled = Some(is_sched);
+                            let sched_depth = if input.from == InputSource::System
+                                && input.client_request_id.starts_with(SCHEDULED_FIRING_PREFIX)
+                            {
+                                Some(1u32)
+                            } else {
+                                origin_input_keys.get(&input.client_request_id).copied()
+                            };
+                            if first_input_depth.is_none() {
+                                first_input_depth = Some(sched_depth);
                             }
-                            if is_sched {
-                                scheduled_inputs.insert(input.input_id.clone());
+                            if let Some(d) = sched_depth {
+                                scheduled_inputs.insert(input.input_id.clone(), d.max(1));
                             }
                         }
                         LogEvent::RunStarted(started)
-                            if cur_rid.as_ref() == Some(&started.run_id)
-                                && started
-                                    .input_ids
-                                    .iter()
-                                    .any(|id| scheduled_inputs.contains(id)) =>
+                            if cur_rid.as_ref() == Some(&started.run_id) =>
                         {
-                            return Ok(true);
+                            if let Some(d) = started
+                                .input_ids
+                                .iter()
+                                .filter_map(|id| scheduled_inputs.get(id).copied())
+                                .max()
+                            {
+                                return Ok(Some(d.saturating_add(hop as u32)));
+                            }
                         }
                         LogEvent::InputDelivered(delivered)
-                            if cur_rid.as_ref() == Some(&delivered.run_id)
-                                && scheduled_inputs.contains(&delivered.input_id) =>
+                            if cur_rid.as_ref() == Some(&delivered.run_id) =>
                         {
-                            return Ok(true);
+                            if let Some(&d) = scheduled_inputs.get(&delivered.input_id) {
+                                return Ok(Some(d.saturating_add(hop as u32)));
+                            }
                         }
                         _ => {}
                     }
                 }
+                if let (Some(target_rid), Some(fold)) =
+                    (cur_rid.as_ref(), thread_store.fold(&cur_tid))
+                    && fold.active_run_id.as_ref() == Some(target_rid)
+                    && let Some(d) = fold
+                        .active_run_input_ids
+                        .iter()
+                        .filter_map(|id| scheduled_inputs.get(id).copied())
+                        .max()
+                {
+                    return Ok(Some(d.saturating_add(hop as u32)));
+                }
                 // For an ancestor reached via `launched_by` without a recorded `run_id`,
                 // treat a fresh scheduled thread (whose first input was a scheduled firing)
                 // as scheduled origin.
-                if cur_rid.is_none() && first_input_is_scheduled == Some(true) {
-                    return Ok(true);
+                if cur_rid.is_none()
+                    && let Some(Some(d)) = first_input_depth
+                {
+                    return Ok(Some(d.saturating_add(hop as u32)));
                 }
 
-                let Some(card) = store.card(&cur_tid) else {
+                let Some(card) = thread_store.card(&cur_tid) else {
                     break;
                 };
                 if let Some(parent_ref) = card.parent {
                     let parent_tid = parent_ref.thread_id;
-                    let parent_rid = parse_parent_run_from_item_id(parent_ref.by_item_id.as_str())
-                        .or_else(|| find_parent_run_for_child(&store, &parent_tid, &cur_tid));
+                    let parent_rid =
+                        match parse_parent_run_from_item_id(parent_ref.by_item_id.as_str()) {
+                            Some(rid) => Some(rid),
+                            None => {
+                                find_parent_run_for_child(&thread_store, &parent_tid, &cur_tid)?
+                            }
+                        };
                     if active_snapshot.iter().any(|entry| {
                         entry.thread_id == parent_tid
                             && match parent_rid.as_ref() {
@@ -238,7 +302,7 @@ impl ScheduledTaskService {
                                 None => true,
                             }
                     }) {
-                        return Ok(true);
+                        return Ok(Some(1u32.saturating_add(hop as u32 + 1)));
                     }
                     cur_tid = parent_tid;
                     cur_rid = parent_rid;
@@ -260,7 +324,7 @@ impl ScheduledTaskService {
                                 None => true,
                             }
                     }) {
-                        return Ok(true);
+                        return Ok(Some(1u32.saturating_add(hop as u32 + 1)));
                     }
                     cur_tid = launcher_tid;
                     cur_rid = launcher_rid;
@@ -268,10 +332,24 @@ impl ScheduledTaskService {
                     break;
                 }
             }
-            Ok(false)
+            Ok(None)
         })
         .await
         .map_err(|_| ())?
+    }
+
+    /// Returns `Ok(true)` if `(thread_id, run_id)` is executing a scheduled task firing OR was
+    /// spawned/launched/messaged by a scheduled task run (including transitive descendants).
+    /// Returns `Err(())` if SQLite or thread logs cannot be read so callers fail closed.
+    pub async fn is_scheduled_task_origin(
+        &self,
+        host: &Host,
+        thread_id: &ThreadId,
+        run_id: &RunId,
+    ) -> Result<bool, ()> {
+        self.scheduled_task_origin_depth(host, thread_id, run_id)
+            .await
+            .map(|depth| depth.is_some())
     }
 
     /// Current Unix epoch milliseconds from the configured clock.
@@ -630,9 +708,18 @@ impl ScheduledTaskService {
             }
 
             let schedule_changed = schedule_replaced && next_schedule != existing.schedule;
+            let stale_beyond_grace = existing.next_run_at_ms.is_some_and(|due_at| {
+                due_at <= now_ms
+                    && catch_up_grace_ms(&next_schedule, due_at)
+                        .is_none_or(|grace| now_ms.saturating_sub(due_at) > grace)
+            });
             let next_run_at_ms = if !next_enabled || is_webhook {
                 None
-            } else if !existing.enabled || schedule_changed || existing.next_run_at_ms.is_none() {
+            } else if !existing.enabled
+                || schedule_changed
+                || existing.next_run_at_ms.is_none()
+                || stale_beyond_grace
+            {
                 compute_next_run_ms(&next_schedule, now_ms)
             } else {
                 existing.next_run_at_ms
@@ -1272,6 +1359,7 @@ impl ScheduledTaskService {
                     notification_policy,
                     &firing_id,
                     &thread_id,
+                    &input_id,
                     tracked_run_id.as_ref(),
                     succeeded,
                     error,
@@ -1316,6 +1404,7 @@ impl ScheduledTaskService {
                                                 notification_policy,
                                                 &firing_id,
                                                 &thread_id,
+                                                &input_id,
                                                 tracked_run_id.as_ref(),
                                                 false,
                                                 Some(
@@ -1340,6 +1429,7 @@ impl ScheduledTaskService {
                                             notification_policy,
                                             &firing_id,
                                             &thread_id,
+                                            &input_id,
                                             tracked_run_id.as_ref(),
                                             false,
                                             Some("scheduled input was cancelled".to_owned()),
@@ -1370,6 +1460,7 @@ impl ScheduledTaskService {
                                             notification_policy,
                                             &firing_id,
                                             &thread_id,
+                                            &input_id,
                                             Some(&finished.run_id),
                                             succeeded,
                                             error,
@@ -1397,6 +1488,7 @@ impl ScheduledTaskService {
                                         notification_policy,
                                         &firing_id,
                                         &thread_id,
+                                        &input_id,
                                         tracked_run_id.as_ref(),
                                         succeeded,
                                         error,
@@ -1422,6 +1514,7 @@ impl ScheduledTaskService {
                                         notification_policy,
                                         &firing_id,
                                         &thread_id,
+                                        &input_id,
                                         tracked_run_id.as_ref(),
                                         succeeded,
                                         error,
@@ -1446,6 +1539,7 @@ impl ScheduledTaskService {
                                     notification_policy,
                                     &firing_id,
                                     &thread_id,
+                                    &input_id,
                                     tracked_run_id.as_ref(),
                                     false,
                                     Some("target thread was deleted".to_owned()),
@@ -1484,6 +1578,7 @@ impl ScheduledTaskService {
                                         notification_policy,
                                         &firing_id,
                                         &thread_id,
+                                        &input_id,
                                         tracked_run_id.as_ref(),
                                         succeeded,
                                         error,
@@ -1511,12 +1606,13 @@ fn parse_parent_run_from_item_id(by_item_id: &str) -> Option<RunId> {
 }
 
 /// Find the parent `RunId` that was active when `ChildStarted { child_thread_id }` was appended.
+/// Returns `Err(())` if the parent log cannot be read so callers fail closed.
 fn find_parent_run_for_child(
     store: &Arc<dyn crate::store::ThreadStore>,
     parent_tid: &ThreadId,
     child_tid: &ThreadId,
-) -> Option<RunId> {
-    let lines = store.read_after(parent_tid, 0).ok()?;
+) -> Result<Option<RunId>, ()> {
+    let lines = store.read_after(parent_tid, 0).map_err(|_| ())?;
     let mut active_run: Option<RunId> = None;
     for line in &lines {
         match &line.event {
@@ -1525,21 +1621,23 @@ fn find_parent_run_for_child(
                 active_run = None;
             }
             LogEvent::ChildStarted(child) if &child.child_thread_id == child_tid => {
-                return active_run;
+                return Ok(active_run);
             }
             _ => {}
         }
     }
-    None
+    Ok(None)
 }
 
 /// Returns `true` when an assistant reply starts with the `[SILENT]` suppression sentinel.
 pub(crate) fn is_silent_reply(text: &str) -> bool {
     let trimmed = text.trim();
     trimmed == "[SILENT]"
-        || trimmed
-            .strip_prefix("[SILENT]")
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+        || trimmed.strip_prefix("[SILENT]").is_some_and(|rest| {
+            rest.is_empty()
+                || rest.starts_with(char::is_whitespace)
+                || rest.starts_with([':', '.', '-', '—', '–'])
+        })
 }
 
 /// Determine whether a settled scheduled task run should notify the user according to its
@@ -1567,13 +1665,16 @@ async fn finish_watched_run(
     notification_policy: StoredNotificationPolicy,
     firing_id: &str,
     thread_id: &ThreadId,
+    input_id: &InputId,
     run_id: Option<&RunId>,
     succeeded: bool,
     error: Option<String>,
 ) {
-    let (reply_text, already_notified) = read_run_reply_and_notified(host, thread_id, run_id).await;
+    let (resolved_run_id, reply_text, already_notified) =
+        read_run_reply_and_notified(host, thread_id, input_id, run_id).await;
+    let effective_run_id = run_id.cloned().or(resolved_run_id);
     let notify = should_notify_for_run(notification_policy, succeeded, reply_text.as_deref());
-    let notification_suppressed = Some(!notify);
+    let notification_suppressed = Some(!notify && !already_notified);
 
     if notify && !already_notified && host.inner.store.card(thread_id).is_some() {
         let text = if succeeded {
@@ -1591,7 +1692,7 @@ async fn finish_watched_run(
             )
         };
         let event = LogEvent::UserNotified(UserNotified {
-            run_id: run_id.cloned(),
+            run_id: effective_run_id.clone(),
             kind: NotifyKind::Result,
             text,
             source: Some(NotificationSource::Fallback),
@@ -1612,7 +1713,7 @@ async fn finish_watched_run(
     if let Err(err) = guard.record_run_finished(
         task_id,
         firing_id,
-        run_id.map(RunId::as_str),
+        effective_run_id.as_ref().map(RunId::as_str),
         succeeded,
         finished_at_ms,
         error,
@@ -1625,40 +1726,67 @@ async fn finish_watched_run(
 async fn read_run_reply_and_notified(
     host: &Host,
     thread_id: &ThreadId,
+    input_id: &InputId,
     run_id: Option<&RunId>,
-) -> (Option<String>, bool) {
-    let Some(rid) = run_id.cloned() else {
-        return (None, false);
-    };
+) -> (Option<RunId>, Option<String>, bool) {
     let thread_store = host.inner.store.clone();
     let tid = thread_id.clone();
+    let iid = input_id.clone();
+    let initial_rid = run_id.cloned();
     tokio::task::spawn_blocking(move || {
+        let Ok(lines) = thread_store.read_after(&tid, 0) else {
+            return (initial_rid, None, false);
+        };
+        let resolved_rid = initial_rid.or_else(|| {
+            lines.iter().find_map(|line| match &line.event {
+                LogEvent::RunStarted(rs) if rs.input_ids.contains(&iid) => Some(rs.run_id.clone()),
+                LogEvent::InputDelivered(delivered) if delivered.input_id == iid => {
+                    Some(delivered.run_id.clone())
+                }
+                _ => None,
+            })
+        });
+        let Some(rid) = resolved_rid else {
+            return (None, None, false);
+        };
         let mut last_assistant_text: Option<String> = None;
         let mut already_notified = false;
-        if let Ok(lines) = thread_store.read_after(&tid, 0) {
-            for line in &lines {
-                match &line.event {
-                    LogEvent::ItemCompleted(done)
-                        if done.run_id == rid && done.item.parent_item_id.is_none() =>
+        for line in &lines {
+            match &line.event {
+                LogEvent::ItemCompleted(done)
+                    if done.run_id == rid && done.item.parent_item_id.is_none() =>
+                {
+                    if let TurnItemBody::AssistantMessage {
+                        text,
+                        streaming: false,
+                        ..
+                    } = &done.item.body
                     {
-                        if let TurnItemBody::AssistantMessage { text, .. } = &done.item.body {
-                            last_assistant_text = Some(text.clone());
-                        }
+                        let resolved_text = if text.is_empty()
+                            && let Some(blob) = &done.blob
+                            && let Ok(bytes) = thread_store.read_blob(&tid, blob)
+                            && let Ok(utf8) = String::from_utf8(bytes)
+                        {
+                            utf8
+                        } else {
+                            text.clone()
+                        };
+                        last_assistant_text = Some(resolved_text);
                     }
-                    LogEvent::UserNotified(notified)
-                        if notified.run_id.as_ref() == Some(&rid)
-                            && notified.kind == NotifyKind::Result =>
-                    {
-                        already_notified = true;
-                    }
-                    _ => {}
                 }
+                LogEvent::UserNotified(notified)
+                    if notified.run_id.as_ref() == Some(&rid)
+                        && notified.kind == NotifyKind::Result =>
+                {
+                    already_notified = true;
+                }
+                _ => {}
             }
         }
-        (last_assistant_text, already_notified)
+        (Some(rid), last_assistant_text, already_notified)
     })
     .await
-    .unwrap_or((None, false))
+    .unwrap_or((run_id.cloned(), None, false))
 }
 
 /// Check if the dispatched input/run has already finished according to the store's card and fold.

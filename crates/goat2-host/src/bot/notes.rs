@@ -33,8 +33,18 @@ const QUERY_EDGE_CHARS: usize = 2_000;
 const QUERY_HEAD_TERMS: usize = 48;
 const QUERY_TAIL_TERMS: usize = 16;
 
-/// The notes file of a bot.
+/// The canonical notes file of a bot (`<dataDir>/memory/bots/<botId>/MEMORY.md`).
 pub fn notes_path(data_dir: &Path, bot_id: &str) -> PathBuf {
+    data_dir
+        .join("memory")
+        .join("bots")
+        .join(bot_id)
+        .join("MEMORY.md")
+}
+
+/// The legacy notes file location (`<dataDir>/bots/<botId>/MEMORY.md`), read as a fallback when
+/// the canonical path does not yet exist.
+pub fn legacy_notes_path(data_dir: &Path, bot_id: &str) -> PathBuf {
     data_dir.join("bots").join(bot_id).join("MEMORY.md")
 }
 
@@ -718,6 +728,47 @@ pub fn snapshot(path: &Path, query: &str) -> std::io::Result<NotesSnapshot> {
     Ok(snap)
 }
 
+/// Single-pass read returning the snapshot, list result, and parsed lines from one opened handle.
+pub(crate) fn snapshot_and_list(
+    path: &Path,
+    query: &str,
+) -> std::io::Result<(
+    NotesSnapshot,
+    goat2_contracts::ChannelListBotNotesResult,
+    Vec<NoteLine>,
+)> {
+    let Some(file) = scan(path)? else {
+        return Ok((
+            NotesSnapshot::default(),
+            goat2_contracts::ChannelListBotNotesResult {
+                revision: None,
+                notes: Vec::new(),
+                truncated: false,
+            },
+            Vec::new(),
+        ));
+    };
+    let parsed = parse_lines(&file.tail);
+    let mut snap = select(&file.tail, query, NOTES_SECTION_CHARS);
+    snap.revision = Some(file.revision.clone());
+    let notes = parsed
+        .iter()
+        .map(|l| goat2_contracts::ChannelBotNote {
+            index: l.index as u32,
+            date: l.date.clone(),
+            text: l.text.clone(),
+            replaces: l.replaces.clone(),
+            replaced_by: l.replaced_by.map(|i| i as u32),
+        })
+        .collect();
+    let listed = goat2_contracts::ChannelListBotNotesResult {
+        revision: Some(file.revision),
+        notes,
+        truncated: file.truncated,
+    };
+    Ok((snap, listed, parsed))
+}
+
 /// v1 ChannelBotNoteSaved.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Saved {
@@ -824,16 +875,26 @@ pub fn append(
     source: Option<&str>,
     replaces: Option<&str>,
 ) -> std::io::Result<Saved> {
+    append_from(path, path, note, day, source, replaces)
+}
+
+/// Like [`append`], reading any existing notes from `read_path` and writing atomically to
+/// `write_path` (supporting seamless migration from a legacy notes path to the canonical path).
+pub(crate) fn append_from(
+    read_path: &Path,
+    write_path: &Path,
+    note: &str,
+    day: &str,
+    source: Option<&str>,
+    replaces: Option<&str>,
+) -> std::io::Result<Saved> {
     if note_line(note, day, source, None).is_none() {
         return Ok(Saved::Unchanged {
             reason: "empty",
             alike: None,
         });
     }
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let existing = match std::fs::read_to_string(path) {
+    let existing = match std::fs::read_to_string(read_path) {
         Ok(t) => Some(t),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(e),
@@ -865,6 +926,9 @@ pub fn append(
             }
         }
     }
+    if let Some(dir) = write_path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
     let line = note_line(note, day, source, replaces_found.as_deref()).expect("non-empty");
     let prefix = match &existing {
         None => NOTES_HEADER,
@@ -873,7 +937,7 @@ pub fn append(
     };
     // The whole new file goes to a temporary file first, then replaces the notes at once: a
     // reader sees the old notes or the new ones, never a torn line.
-    replace_file(path, &format!("{text}{prefix}{line}\n"))?;
+    replace_file(write_path, &format!("{text}{prefix}{line}\n"))?;
     Ok(Saved::Wrote { line, correction })
 }
 
@@ -940,17 +1004,28 @@ pub enum WriteError {
 /// `write_bot_notes`: replace the whole notes file (the person's own edit). The caller holds the
 /// notes lock.
 pub fn write(path: &Path, text: &str, expected: Option<&str>) -> Result<(), WriteError> {
+    write_from(path, path, text, expected)
+}
+
+/// Like [`write`], validating `expected` against `read_path` and writing atomically to
+/// `write_path` (supporting seamless migration from a legacy notes path to the canonical path).
+pub(crate) fn write_from(
+    read_path: &Path,
+    write_path: &Path,
+    text: &str,
+    expected: Option<&str>,
+) -> Result<(), WriteError> {
     if text.len() as u64 > NOTES_SCAN_BYTES {
         return Err(WriteError::TooLarge);
     }
-    let current = scan(path).map_err(WriteError::Io)?.map(|s| s.revision);
+    let current = scan(read_path).map_err(WriteError::Io)?.map(|s| s.revision);
     // The edit must start from the file as it is now: a revision names that file, and no
     // revision means the person edited while there was no file (list gave revision null), so a
     // note saved since then is never overwritten silently.
     if current.as_deref() != expected {
         return Err(WriteError::Changed);
     }
-    if let Some(dir) = path.parent() {
+    if let Some(dir) = write_path.parent() {
         std::fs::create_dir_all(dir).map_err(WriteError::Io)?;
     }
     let body = if text.is_empty() || text.ends_with('\n') {
@@ -958,7 +1033,7 @@ pub fn write(path: &Path, text: &str, expected: Option<&str>) -> Result<(), Writ
     } else {
         format!("{text}\n")
     };
-    replace_file(path, &body).map_err(WriteError::Io)
+    replace_file(write_path, &body).map_err(WriteError::Io)
 }
 
 #[cfg(test)]

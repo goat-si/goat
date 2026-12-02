@@ -1269,7 +1269,13 @@ async fn handle_merge_back_inner(
         ..
     } = &frame
     {
-        let reply = handoff_take_over(host, thread_id, request_id);
+        let thread_id = thread_id.clone();
+        let request_id = request_id.clone();
+        // Run takeover outside `command_lock` so any desktop tab relay round-trip never stalls
+        // unrelated commands; re-acquire the lock to reserve the key without evicting existing entries.
+        drop(guard);
+        let reply = handoff_take_over(host, &thread_id, &request_id).await;
+        let _guard = host.inner.command_lock.lock().await;
         let mut dedupe = host.inner.dedupe.lock().expect("dedupe");
         // Only a new reservation may evict: an identical repeat never changes eviction order
         // beyond the LRU touch above.
@@ -1282,8 +1288,6 @@ async fn handle_merge_back_inner(
                 rerun: true,
             },
         );
-        drop(dedupe);
-        drop(guard);
         return reply;
     }
     // External work runs outside the lock so other commands can proceed.
@@ -1296,6 +1300,7 @@ async fn handle_merge_back_inner(
             | Command::WorkspaceWriteFile { .. }
             | Command::GetTurnItem { .. }
             | Command::CreateAssetUrl { .. }
+            | Command::McpAppRequest { .. }
             // Waits up to stop_agents_wait for runs to end: never under the command lock.
             | Command::StopAgents { .. }
             // git, a snapshot and a folder move (P5-W): never under the command lock.
@@ -1354,7 +1359,15 @@ async fn handle_merge_back_inner(
     // fence means it never stops a later run.
     let read_only = matches!(
         frame,
-        Command::GetTurnItem { .. } | Command::CreateAssetUrl { .. } | Command::StopAgents { .. }
+        Command::GetTurnItem { .. }
+            | Command::CreateAssetUrl { .. }
+            | Command::StopAgents { .. }
+            | Command::McpAppRequest {
+                request: goat2_contracts::McpAppRequestBody::ToolInfo { .. }
+                    | goat2_contracts::McpAppRequestBody::ReadResource { .. }
+                    | goat2_contracts::McpAppRequestBody::UpdateModelContext { .. },
+                ..
+            }
     );
     // MCP thread.send_attachments: the person's send_input arm, with the calling run checked by the
     // thread's actor when it admits the input (see [send_with_attachments]).
@@ -4828,7 +4841,1008 @@ async fn execute_10(host: &Host, frame: Command, arrived: tokio::time::Instant) 
                 }
             }
         }
+        Command::McpAppRequest {
+            thread_id,
+            item_id,
+            request,
+            ..
+        } => execute_mcp_app_request(host, thread_id, item_id, request).await,
         _ => Err(command_error(Reason::InvalidRequest, "not a command frame").into()),
+    }
+}
+
+/// Stored MCP App model context per `(data_dir, conversation_thread_id, source_thread_id, item_id)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StoredMcpAppModelContext {
+    pub(crate) server: String,
+    pub(crate) tool: String,
+    pub(crate) content: Option<Vec<Value>>,
+    pub(crate) structured_content: Option<serde_json::Map<String, Value>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct McpAppModelContextKey {
+    data_dir: std::path::PathBuf,
+    conversation_thread_id: ThreadId,
+    source_thread_id: ThreadId,
+    item_id: ItemId,
+}
+
+static MCP_APP_MODEL_CONTEXTS: std::sync::OnceLock<
+    std::sync::Mutex<HashMap<McpAppModelContextKey, StoredMcpAppModelContext>>,
+> = std::sync::OnceLock::new();
+
+const MCP_APP_MODEL_CONTEXT_MAX_ENTRIES: usize = 512;
+const MCP_APP_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+fn mcp_app_context_store()
+-> &'static std::sync::Mutex<HashMap<McpAppModelContextKey, StoredMcpAppModelContext>> {
+    MCP_APP_MODEL_CONTEXTS.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+fn mcp_app_refusal(
+    reason: goat2_contracts::McpAppRequestErrorReason,
+    message: impl Into<String>,
+) -> Refused {
+    use goat2_contracts::{AgentSurfaceErrorCode, McpAppRequestErrorReason};
+    let code = match &reason {
+        McpAppRequestErrorReason::NotAnApp
+        | McpAppRequestErrorReason::ProviderUnsupported
+        | McpAppRequestErrorReason::SessionStopped => AgentSurfaceErrorCode::FailedPrecondition,
+        McpAppRequestErrorReason::ToolNotCallable => AgentSurfaceErrorCode::PermissionDenied,
+        McpAppRequestErrorReason::UnsupportedContent => AgentSurfaceErrorCode::InvalidRequest,
+        McpAppRequestErrorReason::RequestFailed | McpAppRequestErrorReason::Unknown(_) => {
+            AgentSurfaceErrorCode::Internal
+        }
+    };
+    Refused::passing_error(CommandError {
+        code,
+        reason: reason.as_str().to_owned(),
+        message: message.into(),
+        retryable: false,
+        details: None,
+    })
+}
+
+fn extract_mcp_app_from_value(value: &Value) -> Option<goat2_contracts::McpAppReference> {
+    let obj = value.as_object()?;
+    let raw = obj
+        .get(goat2_contracts::tool_output::MCP_APP_OUTPUT_KEY)
+        .or_else(|| obj.get("t3McpApp"))?;
+    serde_json::from_value(raw.clone()).ok()
+}
+
+fn find_mcp_app_reference_blocking(
+    store: &Arc<dyn ThreadStore>,
+    thread_id: &ThreadId,
+    item_id: &ItemId,
+) -> Result<Option<goat2_contracts::McpAppReference>, Box<Refused>> {
+    let Some(head) = store.last_seq(thread_id) else {
+        return Err(Box::new(Refused::passing(
+            Reason::ThreadNotFound,
+            "thread not found",
+        )));
+    };
+    let mut before = head.saturating_add(1);
+    let completed = loop {
+        let (lines, more, first) = store
+            .read_page_cursor(thread_id, before, 200)
+            .map_err(|e| Box::new(Refused::from(store_error(e))))?;
+        if let Some(found) = lines.into_iter().rev().find_map(|line| match line.event {
+            LogEvent::ItemCompleted(item) if item.item.id == *item_id => Some(*item),
+            _ => None,
+        }) {
+            break Some(found);
+        }
+        if !more {
+            break None;
+        }
+        before = first.filter(|seq| *seq < before).ok_or_else(|| {
+            Box::new(Refused::from(command_error(
+                Reason::Internal,
+                "thread history page did not advance",
+            )))
+        })?;
+    };
+    let Some(completed) = completed else {
+        return Ok(None);
+    };
+    let TurnItemBody::DynamicTool {
+        output_meta,
+        output,
+        ..
+    } = completed.item.body
+    else {
+        return Ok(None);
+    };
+    if let Some(app) = output_meta.and_then(|meta| meta.mcp_app) {
+        return Ok(Some(app));
+    }
+    if let Some(value) = output
+        && let Some(app) = extract_mcp_app_from_value(&value)
+    {
+        return Ok(Some(app));
+    }
+    if let Some(blob) = completed.blob
+        && let Ok(bytes) = store.read_blob(thread_id, &blob)
+        && let Ok(value) = serde_json::from_slice::<Value>(&bytes)
+        && let Some(app) = extract_mcp_app_from_value(&value)
+    {
+        return Ok(Some(app));
+    }
+    Ok(None)
+}
+
+#[allow(clippy::result_large_err)]
+fn validate_mcp_app_model_context(
+    content: Option<&Vec<Value>>,
+    structured_content: Option<&serde_json::Map<String, Value>>,
+) -> Result<(), Refused> {
+    use goat2_contracts::McpAppRequestErrorReason;
+    if let Some(blocks) = content {
+        for block in blocks {
+            let Some(obj) = block.as_object() else {
+                return Err(mcp_app_refusal(
+                    McpAppRequestErrorReason::UnsupportedContent,
+                    "Only text and structured content are supported.",
+                ));
+            };
+            let is_text = obj.get("type").and_then(Value::as_str) == Some("text")
+                && obj.get("text").and_then(Value::as_str).is_some();
+            if !is_text {
+                return Err(mcp_app_refusal(
+                    McpAppRequestErrorReason::UnsupportedContent,
+                    "Only text and structured content are supported.",
+                ));
+            }
+        }
+    }
+    let payload_bytes = serde_json::to_vec(&(content, structured_content))
+        .map(|b| b.len())
+        .unwrap_or(usize::MAX);
+    if payload_bytes > BLOB_THRESHOLD_BYTES {
+        return Err(mcp_app_refusal(
+            McpAppRequestErrorReason::UnsupportedContent,
+            "Model context exceeds the maximum allowed size.",
+        ));
+    }
+    Ok(())
+}
+
+fn mcp_app_tool_info_from_json(tool: &Value) -> goat2_contracts::McpAppToolInfo {
+    let visibility = tool
+        .get("_meta")
+        .and_then(|m| m.get("ui"))
+        .and_then(|u| u.get("visibility"))
+        .and_then(Value::as_array);
+    let callable = match visibility {
+        Some(entries) => entries.iter().any(|v| v.as_str() == Some("app")),
+        None => true,
+    };
+    let read_only = tool
+        .get("annotations")
+        .and_then(|a| a.get("readOnlyHint"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let title = tool
+        .get("title")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            tool.get("annotations")
+                .and_then(|a| a.get("title"))
+                .and_then(Value::as_str)
+        })
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    goat2_contracts::McpAppToolInfo {
+        callable,
+        read_only,
+        title,
+        tool: Some(tool.clone()),
+    }
+}
+
+fn scrub_mcp_app_json(
+    approval_values: &crate::secrets::approval_values::ApprovalValues,
+    value: &mut Value,
+) {
+    match value {
+        Value::String(s) => {
+            let redacted = approval_values.redact(s);
+            if redacted != *s {
+                *s = redacted;
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                scrub_mcp_app_json(approval_values, item);
+            }
+        }
+        Value::Object(map) => {
+            for entry in map.values_mut() {
+                scrub_mcp_app_json(approval_values, entry);
+            }
+        }
+        _ => {}
+    }
+}
+
+enum McpAppServerOp {
+    ToolInfo {
+        name: String,
+    },
+    CallTool {
+        name: String,
+        arguments: serde_json::Map<String, Value>,
+    },
+    ReadResource {
+        uri: String,
+    },
+}
+
+enum McpAppServerAnswer {
+    ToolInfo(goat2_contracts::McpAppToolInfo),
+    CallTool(goat2_contracts::McpAppCallToolResult),
+    ReadResource(goat2_contracts::McpAppReadResourceResult),
+}
+
+async fn run_mcp_app_stdio_op(
+    command: &str,
+    args: &[String],
+    env: &std::collections::BTreeMap<String, String>,
+    cwd: Option<&std::path::Path>,
+    op: McpAppServerOp,
+) -> Result<McpAppServerAnswer, Refused> {
+    use goat2_contracts::{
+        McpAppCallToolResult, McpAppReadResourceResult, McpAppRequestErrorReason, McpAppToolInfo,
+    };
+    use rmcp::ServiceExt as _;
+    use rmcp::model::{CallToolRequestParams, ReadResourceRequestParams};
+    use rmcp::transport::TokioChildProcess;
+
+    let mut cmd = tokio::process::Command::new(command);
+    cmd.args(args).envs(env).kill_on_drop(true);
+    if let Some(dir) = cwd
+        && dir.is_dir()
+    {
+        cmd.current_dir(dir);
+    }
+    let (transport, _stderr) = TokioChildProcess::builder(cmd)
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|_| {
+            mcp_app_refusal(
+                McpAppRequestErrorReason::RequestFailed,
+                "The app's MCP server request failed.",
+            )
+        })?;
+    let client = tokio::time::timeout(MCP_APP_REQUEST_TIMEOUT, ().serve(transport))
+        .await
+        .map_err(|_| {
+            mcp_app_refusal(
+                McpAppRequestErrorReason::RequestFailed,
+                "The app's MCP server request timed out.",
+            )
+        })?
+        .map_err(|_| {
+            mcp_app_refusal(
+                McpAppRequestErrorReason::RequestFailed,
+                "The app's MCP server request failed.",
+            )
+        })?;
+
+    let outcome = match op {
+        McpAppServerOp::ToolInfo { name } => {
+            let tools = tokio::time::timeout(MCP_APP_REQUEST_TIMEOUT, client.list_all_tools())
+                .await
+                .map_err(|_| {
+                    mcp_app_refusal(
+                        McpAppRequestErrorReason::RequestFailed,
+                        "The app's MCP server request timed out.",
+                    )
+                })?
+                .map_err(|_| {
+                    mcp_app_refusal(
+                        McpAppRequestErrorReason::RequestFailed,
+                        "The app's MCP server request failed.",
+                    )
+                })?;
+            let found = tools.into_iter().find(|t| t.name.as_ref() == name);
+            let info = match found {
+                Some(tool) => {
+                    let tool_json = serde_json::to_value(&tool).unwrap_or(Value::Null);
+                    mcp_app_tool_info_from_json(&tool_json)
+                }
+                None => McpAppToolInfo {
+                    callable: false,
+                    read_only: false,
+                    title: None,
+                    tool: None,
+                },
+            };
+            Ok(McpAppServerAnswer::ToolInfo(info))
+        }
+        McpAppServerOp::CallTool { name, arguments } => {
+            let tools = tokio::time::timeout(MCP_APP_REQUEST_TIMEOUT, client.list_all_tools())
+                .await
+                .map_err(|_| {
+                    mcp_app_refusal(
+                        McpAppRequestErrorReason::RequestFailed,
+                        "The app's MCP server request timed out.",
+                    )
+                })?
+                .map_err(|_| {
+                    mcp_app_refusal(
+                        McpAppRequestErrorReason::RequestFailed,
+                        "The app's MCP server request failed.",
+                    )
+                })?;
+            let info = tools
+                .into_iter()
+                .find(|t| t.name.as_ref() == name)
+                .map(|t| {
+                    let tool_json = serde_json::to_value(&t).unwrap_or(Value::Null);
+                    mcp_app_tool_info_from_json(&tool_json)
+                });
+            if !info.is_some_and(|i| i.callable) {
+                Err(mcp_app_refusal(
+                    McpAppRequestErrorReason::ToolNotCallable,
+                    "This app cannot call that tool.",
+                ))
+            } else {
+                let params = CallToolRequestParams::new(name).with_arguments(arguments);
+                let result =
+                    tokio::time::timeout(MCP_APP_REQUEST_TIMEOUT, client.call_tool(params))
+                        .await
+                        .map_err(|_| {
+                            mcp_app_refusal(
+                                McpAppRequestErrorReason::RequestFailed,
+                                "The app's MCP server request timed out.",
+                            )
+                        })?
+                        .map_err(|_| {
+                            mcp_app_refusal(
+                                McpAppRequestErrorReason::RequestFailed,
+                                "The app's MCP server request failed.",
+                            )
+                        })?;
+                let content = result
+                    .content
+                    .into_iter()
+                    .filter_map(|c| serde_json::to_value(c).ok())
+                    .collect();
+                let meta = result.meta.and_then(|m| serde_json::to_value(m).ok());
+                Ok(McpAppServerAnswer::CallTool(McpAppCallToolResult {
+                    content,
+                    structured_content: result.structured_content,
+                    is_error: result.is_error,
+                    meta,
+                }))
+            }
+        }
+        McpAppServerOp::ReadResource { uri } => {
+            let params = ReadResourceRequestParams::new(uri);
+            let result =
+                tokio::time::timeout(MCP_APP_REQUEST_TIMEOUT, client.read_resource(params))
+                    .await
+                    .map_err(|_| {
+                        mcp_app_refusal(
+                            McpAppRequestErrorReason::RequestFailed,
+                            "The app's MCP server request timed out.",
+                        )
+                    })?
+                    .map_err(|_| {
+                        mcp_app_refusal(
+                            McpAppRequestErrorReason::RequestFailed,
+                            "The app's MCP server request failed.",
+                        )
+                    })?;
+            let contents = result
+                .contents
+                .into_iter()
+                .filter_map(|c| serde_json::to_value(c).ok())
+                .collect();
+            Ok(McpAppServerAnswer::ReadResource(McpAppReadResourceResult {
+                contents,
+            }))
+        }
+    };
+    let _ = client.cancel().await;
+    outcome
+}
+
+async fn post_loopback_mcp_jsonrpc(
+    url: &url::Url,
+    headers: &std::collections::BTreeMap<String, String>,
+    session_id: Option<&str>,
+    body: &Value,
+) -> Result<(Option<String>, Option<Value>), Refused> {
+    use goat2_contracts::McpAppRequestErrorReason;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let fail = |msg: &str| mcp_app_refusal(McpAppRequestErrorReason::RequestFailed, msg);
+    if url.scheme() != "http" {
+        return Err(fail(
+            "HTTPS external MCP app requests are not supported by the direct host client.",
+        ));
+    }
+    let host = url
+        .host_str()
+        .ok_or_else(|| fail("Invalid MCP server URL."))?;
+    let port = url.port_or_known_default().unwrap_or(80);
+    let connect_host = if host.starts_with('[') && host.ends_with(']') {
+        &host[1..host.len() - 1]
+    } else {
+        host
+    };
+    let mut stream = tokio::time::timeout(
+        MCP_APP_REQUEST_TIMEOUT,
+        tokio::net::TcpStream::connect((connect_host, port)),
+    )
+    .await
+    .map_err(|_| fail("The app's MCP server request timed out."))?
+    .map_err(|_| fail("The app's MCP server request failed."))?;
+
+    let payload = serde_json::to_vec(body).map_err(|_| fail("Failed to encode MCP request."))?;
+    let path = if url.path().is_empty() {
+        "/"
+    } else {
+        url.path()
+    };
+    let host_header = match url.port() {
+        Some(p) => format!("{host}:{p}"),
+        None => host.to_owned(),
+    };
+    let mut req = format!(
+        "POST {path} HTTP/1.1\r\nHost: {host_header}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n",
+        payload.len()
+    );
+    if let Some(sid) = session_id {
+        req.push_str(&format!("Mcp-Session-Id: {sid}\r\n"));
+    }
+    for (k, v) in headers {
+        if !k.eq_ignore_ascii_case("host")
+            && !k.eq_ignore_ascii_case("content-length")
+            && !k.eq_ignore_ascii_case("connection")
+            && !k.eq_ignore_ascii_case("content-type")
+            && !k.eq_ignore_ascii_case("accept")
+        {
+            req.push_str(&format!("{k}: {v}\r\n"));
+        }
+    }
+    req.push_str("\r\n");
+
+    let raw = tokio::time::timeout(MCP_APP_REQUEST_TIMEOUT, async {
+        stream.write_all(req.as_bytes()).await?;
+        stream.write_all(&payload).await?;
+        stream.flush().await?;
+        let mut raw = Vec::new();
+        let mut buf = [0u8; 8192];
+        const MAX_HTTP_BYTES: usize = 2 * 1024 * 1024;
+        loop {
+            let n = stream.read(&mut buf).await?;
+            if n == 0 {
+                break;
+            }
+            if raw.len().saturating_add(n) > MAX_HTTP_BYTES {
+                return Err(std::io::Error::other("response too large"));
+            }
+            raw.extend_from_slice(&buf[..n]);
+        }
+        Ok::<Vec<u8>, std::io::Error>(raw)
+    })
+    .await
+    .map_err(|_| fail("The app's MCP server request timed out."))?
+    .map_err(|_| fail("The app's MCP server request failed."))?;
+
+    let split = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or_else(|| fail("Invalid HTTP response from MCP server."))?;
+    let head = std::str::from_utf8(&raw[..split])
+        .map_err(|_| fail("Invalid HTTP headers from MCP server."))?;
+    let mut lines = head.split("\r\n");
+    let status_line = lines
+        .next()
+        .ok_or_else(|| fail("Missing HTTP status line from MCP server."))?;
+    let status_code: u16 = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| fail("Invalid HTTP status from MCP server."))?;
+    let mut chunked = false;
+    let mut content_type = String::new();
+    let mut next_session_id: Option<String> = None;
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            let key = k.trim();
+            let val = v.trim();
+            if key.eq_ignore_ascii_case("transfer-encoding")
+                && val.to_ascii_lowercase().contains("chunked")
+            {
+                chunked = true;
+            } else if key.eq_ignore_ascii_case("content-type") {
+                content_type = val.to_ascii_lowercase();
+            } else if key.eq_ignore_ascii_case("mcp-session-id") && !val.is_empty() {
+                next_session_id = Some(val.to_owned());
+            }
+        }
+    }
+    if !(200..300).contains(&status_code) {
+        return Err(fail("The app's MCP server request failed."));
+    }
+    let body_raw = &raw[split + 4..];
+    let body_bytes = if chunked {
+        decode_http_chunked(body_raw).ok_or_else(|| fail("Malformed chunked MCP response."))?
+    } else {
+        body_raw.to_vec()
+    };
+    if body_bytes.is_empty() || status_code == 202 || status_code == 204 {
+        return Ok((next_session_id, None));
+    }
+    let body_text =
+        std::str::from_utf8(&body_bytes).map_err(|_| fail("Invalid UTF-8 MCP response."))?;
+    if content_type.contains("text/event-stream") {
+        let mut last_json: Option<Value> = None;
+        for line in body_text.lines() {
+            if let Some(data) = line.strip_prefix("data:") {
+                let trimmed = data.trim();
+                if let Ok(parsed) = serde_json::from_str::<Value>(trimmed) {
+                    last_json = Some(parsed);
+                }
+            }
+        }
+        Ok((next_session_id, last_json))
+    } else {
+        let parsed: Value = serde_json::from_str(body_text)
+            .map_err(|_| fail("Invalid JSON response from MCP server."))?;
+        Ok((next_session_id, Some(parsed)))
+    }
+}
+
+fn decode_http_chunked(mut input: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    loop {
+        let crlf = input.windows(2).position(|w| w == b"\r\n")?;
+        let size_str = std::str::from_utf8(&input[..crlf]).ok()?;
+        let size_hex = size_str.split(';').next()?.trim();
+        let size = usize::from_str_radix(size_hex, 16).ok()?;
+        input = &input[crlf + 2..];
+        if size == 0 {
+            return Some(out);
+        }
+        if input.len() < size + 2 {
+            return None;
+        }
+        out.extend_from_slice(&input[..size]);
+        input = &input[size + 2..];
+    }
+}
+
+async fn list_http_mcp_tools(
+    parsed_url: &url::Url,
+    headers: &std::collections::BTreeMap<String, String>,
+    session_id: Option<&str>,
+) -> Result<Vec<Value>, Refused> {
+    use goat2_contracts::McpAppRequestErrorReason;
+    let fail = || {
+        mcp_app_refusal(
+            McpAppRequestErrorReason::RequestFailed,
+            "The app's MCP server request failed.",
+        )
+    };
+    let mut tools: Vec<Value> = Vec::new();
+    let mut cursor: Option<String> = None;
+    for req_id in 2u64..18 {
+        let params = match &cursor {
+            Some(c) => serde_json::json!({ "cursor": c }),
+            None => serde_json::json!({}),
+        };
+        let (_, resp) = post_loopback_mcp_jsonrpc(
+            parsed_url,
+            headers,
+            session_id,
+            &serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "method": "tools/list",
+                "params": params
+            }),
+        )
+        .await?;
+        let resp = resp.ok_or_else(fail)?;
+        if resp.get("error").is_some() {
+            return Err(fail());
+        }
+        let result = resp.get("result").ok_or_else(fail)?;
+        if let Some(arr) = result.get("tools").and_then(Value::as_array) {
+            tools.extend(arr.iter().cloned());
+        }
+        cursor = result
+            .get("nextCursor")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        if cursor.is_none() {
+            break;
+        }
+    }
+    Ok(tools)
+}
+
+async fn run_mcp_app_http_op(
+    raw_url: &str,
+    headers: &std::collections::BTreeMap<String, String>,
+    op: McpAppServerOp,
+) -> Result<McpAppServerAnswer, Refused> {
+    use goat2_contracts::{
+        McpAppCallToolResult, McpAppReadResourceResult, McpAppRequestErrorReason, McpAppToolInfo,
+    };
+    let fail = || {
+        mcp_app_refusal(
+            McpAppRequestErrorReason::RequestFailed,
+            "The app's MCP server request failed.",
+        )
+    };
+    let parsed_url = url::Url::parse(raw_url).map_err(|_| fail())?;
+    let (session_id, init_resp) = post_loopback_mcp_jsonrpc(
+        &parsed_url,
+        headers,
+        None,
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {},
+                "clientInfo": { "name": "goat2-host", "version": "2" }
+            }
+        }),
+    )
+    .await?;
+    if init_resp.as_ref().and_then(|v| v.get("error")).is_some() {
+        return Err(fail());
+    }
+    let _ = post_loopback_mcp_jsonrpc(
+        &parsed_url,
+        headers,
+        session_id.as_deref(),
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/initialized",
+            "params": {}
+        }),
+    )
+    .await;
+
+    match op {
+        McpAppServerOp::ToolInfo { name } => {
+            let tools = list_http_mcp_tools(&parsed_url, headers, session_id.as_deref()).await?;
+            let found = tools
+                .iter()
+                .find(|t| t.get("name").and_then(Value::as_str) == Some(name.as_str()));
+            let info = match found {
+                Some(tool) => mcp_app_tool_info_from_json(tool),
+                None => McpAppToolInfo {
+                    callable: false,
+                    read_only: false,
+                    title: None,
+                    tool: None,
+                },
+            };
+            Ok(McpAppServerAnswer::ToolInfo(info))
+        }
+        McpAppServerOp::CallTool { name, arguments } => {
+            let tools = list_http_mcp_tools(&parsed_url, headers, session_id.as_deref()).await?;
+            let info = tools
+                .iter()
+                .find(|t| t.get("name").and_then(Value::as_str) == Some(name.as_str()))
+                .map(mcp_app_tool_info_from_json);
+            if !info.is_some_and(|i| i.callable) {
+                return Err(mcp_app_refusal(
+                    McpAppRequestErrorReason::ToolNotCallable,
+                    "This app cannot call that tool.",
+                ));
+            }
+            let (_, resp) = post_loopback_mcp_jsonrpc(
+                &parsed_url,
+                headers,
+                session_id.as_deref(),
+                &serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": 100,
+                    "method": "tools/call",
+                    "params": {
+                        "name": name,
+                        "arguments": arguments
+                    }
+                }),
+            )
+            .await?;
+            let resp = resp.ok_or_else(fail)?;
+            if resp.get("error").is_some() {
+                return Err(fail());
+            }
+            let result = resp.get("result").ok_or_else(fail)?;
+            let content = result
+                .get("content")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let structured_content = result.get("structuredContent").cloned();
+            let is_error = result.get("isError").and_then(Value::as_bool);
+            let meta = result.get("_meta").cloned();
+            Ok(McpAppServerAnswer::CallTool(McpAppCallToolResult {
+                content,
+                structured_content,
+                is_error,
+                meta,
+            }))
+        }
+        McpAppServerOp::ReadResource { uri } => {
+            let (_, resp) = post_loopback_mcp_jsonrpc(
+                &parsed_url,
+                headers,
+                session_id.as_deref(),
+                &serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": 100,
+                    "method": "resources/read",
+                    "params": { "uri": uri }
+                }),
+            )
+            .await?;
+            let resp = resp.ok_or_else(fail)?;
+            if resp.get("error").is_some() {
+                return Err(fail());
+            }
+            let result = resp.get("result").ok_or_else(fail)?;
+            let contents = result
+                .get("contents")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            Ok(McpAppServerAnswer::ReadResource(McpAppReadResourceResult {
+                contents,
+            }))
+        }
+    }
+}
+
+async fn execute_mcp_app_request(
+    host: &Host,
+    thread_id: ThreadId,
+    item_id: ItemId,
+    request: goat2_contracts::McpAppRequestBody,
+) -> Executed {
+    use goat2_contracts::{McpAppRequestBody, McpAppRequestErrorReason};
+
+    // 1. Validate request-specific fields before any I/O (v1 non-blank checks).
+    match &request {
+        McpAppRequestBody::CallTool { name, .. } | McpAppRequestBody::ToolInfo { name } => {
+            if name.trim().is_empty() {
+                return Err(Refused::passing(
+                    Reason::InvalidRequest,
+                    "tool name must not be blank",
+                ));
+            }
+        }
+        McpAppRequestBody::ReadResource { uri } => {
+            if uri.trim().is_empty() {
+                return Err(Refused::passing(
+                    Reason::InvalidRequest,
+                    "resource uri must not be blank",
+                ));
+            }
+        }
+        McpAppRequestBody::UpdateModelContext {
+            conversation_thread_id,
+            content,
+            structured_content,
+        } => {
+            if host.inner.store.card(conversation_thread_id).is_none() {
+                return Err(Refused::passing(
+                    Reason::ThreadNotFound,
+                    "conversation thread not found",
+                ));
+            }
+            validate_mcp_app_model_context(content.as_ref(), structured_content.as_ref())?;
+        }
+    }
+
+    // 2. Validate thread exists and read producing item's McpAppReference.
+    let card = host
+        .inner
+        .store
+        .card(&thread_id)
+        .ok_or_else(|| Refused::passing(Reason::ThreadNotFound, "thread not found"))?;
+    let store = host.inner.store.clone();
+    let tid = thread_id.clone();
+    let iid = item_id.clone();
+    let mcp_app =
+        tokio::task::spawn_blocking(move || find_mcp_app_reference_blocking(&store, &tid, &iid))
+            .await
+            .map_err(|_| command_error(Reason::Internal, "could not inspect thread item"))?
+            .map_err(|err| *err)?
+            .ok_or_else(|| {
+                mcp_app_refusal(
+                    McpAppRequestErrorReason::NotAnApp,
+                    "This tool call has no MCP app.",
+                )
+            })?;
+
+    // 3. Handle UpdateModelContext directly against host-scoped conversation context storage.
+    if let McpAppRequestBody::UpdateModelContext {
+        conversation_thread_id,
+        content,
+        structured_content,
+    } = request
+    {
+        let key = McpAppModelContextKey {
+            data_dir: host.inner.opts.data_dir.clone(),
+            conversation_thread_id,
+            source_thread_id: thread_id,
+            item_id,
+        };
+        let is_empty = content.as_ref().is_none_or(Vec::is_empty)
+            && structured_content
+                .as_ref()
+                .is_none_or(serde_json::Map::is_empty);
+        let mut contexts = mcp_app_context_store()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if is_empty {
+            contexts.remove(&key);
+        } else {
+            if !contexts.contains_key(&key)
+                && contexts.len() >= MCP_APP_MODEL_CONTEXT_MAX_ENTRIES
+                && let Some(evict) = contexts.keys().next().cloned()
+            {
+                contexts.remove(&evict);
+            }
+            contexts.insert(
+                key,
+                StoredMcpAppModelContext {
+                    server: mcp_app.server,
+                    tool: mcp_app.tool,
+                    content,
+                    structured_content,
+                },
+            );
+        }
+        return Ok(CommandValue::default());
+    }
+
+    // 4. For server requests (`call_tool`, `tool_info`, `read_resource`), enforce provider support
+    //    and live thread session semantics, then route exclusively to the app's source MCP server.
+    let driver_kind = host
+        .inner
+        .providers
+        .factory_for_start(card.engine.provider_instance_id.as_str())
+        .map(|(_, _, driver)| driver)
+        .unwrap_or_else(|_| card.engine.provider_instance_id.as_str().to_owned());
+    if crate::mcp_servers::supported_transports_for_driver_kind(&driver_kind).is_empty() {
+        return Err(mcp_app_refusal(
+            McpAppRequestErrorReason::ProviderUnsupported,
+            "This thread's provider cannot run MCP app requests.",
+        ));
+    }
+    let session_live = host
+        .inner
+        .sessions
+        .lock()
+        .expect("sessions")
+        .contains_key(&thread_id);
+    if !session_live {
+        return Err(mcp_app_refusal(
+            McpAppRequestErrorReason::SessionStopped,
+            "The app's thread is not running. Send a message in the thread that created it to use the app again.",
+        ));
+    }
+
+    let mcp_server_store = match &host.inner.mcp_servers {
+        Ok(store) => store.clone(),
+        Err(_) => {
+            return Err(mcp_app_refusal(
+                McpAppRequestErrorReason::RequestFailed,
+                "The app's MCP server request failed.",
+            ));
+        }
+    };
+    let settings = host.inner.settings.get();
+    let bundle = mcp_server_store
+        .resolve_for_driver_kind(
+            &driver_kind,
+            &settings,
+            Some(host.inner.secret_reader.as_ref()),
+            &host.inner.approval_values,
+        )
+        .await;
+    let _approval_guards = bundle.approval_guards;
+
+    let server_target = mcp_app.server.trim();
+    let Some(resolved) = bundle
+        .servers
+        .iter()
+        .find(|s| s.name == server_target || s.provider_name == server_target)
+    else {
+        if bundle.skipped.iter().any(|skip| {
+            (skip.name == server_target
+                || crate::mcp_servers::goat_mcp_provider_name(&skip.name) == server_target)
+                && skip.reason == crate::mcp_servers::SkipReason::UnsupportedTransport
+        }) {
+            return Err(mcp_app_refusal(
+                McpAppRequestErrorReason::ProviderUnsupported,
+                "This thread's provider cannot run MCP app requests.",
+            ));
+        }
+        return Err(mcp_app_refusal(
+            McpAppRequestErrorReason::RequestFailed,
+            "The app's MCP server request failed.",
+        ));
+    };
+
+    let op = match request {
+        McpAppRequestBody::ToolInfo { name } => McpAppServerOp::ToolInfo {
+            name: name.trim().to_owned(),
+        },
+        McpAppRequestBody::CallTool { name, arguments } => McpAppServerOp::CallTool {
+            name: name.trim().to_owned(),
+            arguments,
+        },
+        McpAppRequestBody::ReadResource { uri } => McpAppServerOp::ReadResource {
+            uri: uri.trim().to_owned(),
+        },
+        McpAppRequestBody::UpdateModelContext { .. } => unreachable!(),
+    };
+
+    let cwd = (!card.engine.cwd.is_empty()).then(|| std::path::PathBuf::from(&card.engine.cwd));
+    let answer = match &resolved.transport {
+        goat2_engine_api::ExternalMcpTransport::Stdio { command, args, env } => {
+            run_mcp_app_stdio_op(command, args, env, cwd.as_deref(), op).await?
+        }
+        goat2_engine_api::ExternalMcpTransport::Http { url, headers } => {
+            run_mcp_app_http_op(url, headers, op).await?
+        }
+    };
+
+    let approval_values = &host.inner.approval_values;
+    match answer {
+        McpAppServerAnswer::ToolInfo(mut info) => {
+            if let Some(tool) = info.tool.as_mut() {
+                scrub_mcp_app_json(approval_values, tool);
+            }
+            Ok(CommandValue {
+                mcp_tool_info: Some(info),
+                ..Default::default()
+            })
+        }
+        McpAppServerAnswer::CallTool(mut result) => {
+            for item in &mut result.content {
+                scrub_mcp_app_json(approval_values, item);
+            }
+            if let Some(sc) = result.structured_content.as_mut() {
+                scrub_mcp_app_json(approval_values, sc);
+            }
+            if let Some(meta) = result.meta.as_mut() {
+                scrub_mcp_app_json(approval_values, meta);
+            }
+            Ok(CommandValue {
+                mcp_call_tool: Some(result),
+                ..Default::default()
+            })
+        }
+        McpAppServerAnswer::ReadResource(mut result) => {
+            for item in &mut result.contents {
+                scrub_mcp_app_json(approval_values, item);
+            }
+            Ok(CommandValue {
+                mcp_read_resource: Some(result),
+                ..Default::default()
+            })
+        }
     }
 }
 
@@ -6296,15 +7310,21 @@ async fn list_desktop_apps(host: &Host, thread_id: Option<ThreadId>) -> CommandR
     })
 }
 
-/// `handoff_take_over`: the thread, an open request and its kind are checked here; the take over
-/// itself goes to the lane that owns the tab (P3-B) or desktop (P3-U), which this host build does
-/// not have yet.
-#[allow(clippy::result_large_err)]
-fn handoff_take_over(
+/// `handoff_take_over`: validates the thread, open request, and `RequestKind::Handoff`, then
+/// executes browser tab or desktop takeover control transition (cancelling active screen cells,
+/// yielding the agent cursor with `CursorHideReason::Takeover`, and selecting the target browser
+/// tab through the desktop screen relay when attached) without writing any log event, remaining
+/// repeatable and state-free per contract.
+async fn handoff_take_over(
     host: &Host,
     thread_id: &goat2_contracts::ThreadId,
     request_id: &goat2_contracts::RequestId,
 ) -> CommandReply {
+    use crate::cursor::{CursorHideReason, ScreenTargetKind, ScreenTargetRef};
+    use crate::screen::relay::{LOCAL_SCREEN_ENVIRONMENT_ID, TabPort as _, TabSend};
+    use goat2_contracts::screen_relay::{ScreenRelayTabId, ScreenTabOutcome, ScreenTabRequest};
+    use goat2_contracts::{HandoffTarget, HandoffTargetKnown};
+
     let fold = host.inner.store.fold(thread_id).ok_or_else(|| {
         command_error(
             Reason::ThreadNotFound,
@@ -6322,10 +7342,106 @@ fn handoff_take_over(
             "only a handoff request can be taken over",
         ));
     }
-    Err(command_error(
-        Reason::NotAvailable,
-        "taking over an agent's screen is not available in this host build yet",
-    ))
+    let handoff = request.handoff.as_ref().ok_or_else(|| {
+        command_error(
+            Reason::InvalidRequest,
+            "handoff request is missing target details",
+        )
+    })?;
+    let run_id = request
+        .run_id
+        .as_ref()
+        .or(fold.active_run_id.as_ref())
+        .map(|r| r.as_str().to_owned())
+        .unwrap_or_default();
+
+    let yield_cursor = |kind: ScreenTargetKind, target_id: &str, generation: u64| {
+        let mut target_ref = ScreenTargetRef {
+            thread_id: thread_id.clone(),
+            id: target_id.to_owned(),
+            kind,
+            environment_id: LOCAL_SCREEN_ENVIRONMENT_ID.to_owned(),
+            run_id: run_id.clone(),
+            turn_id: String::new(),
+            generation,
+        };
+        let active_gen = host.inner.cursor_phases.generation_of(&target_ref, None);
+        if active_gen > 0 {
+            target_ref.generation = active_gen;
+        }
+        host.inner
+            .cursor_phases
+            .ended(&target_ref, CursorHideReason::Takeover);
+    };
+
+    match &handoff.target {
+        HandoffTarget::Known(HandoffTargetKnown::Browser { tab_id }) => {
+            host.inner.screen.cancel(thread_id.as_str());
+            yield_cursor(ScreenTargetKind::Tab, tab_id.as_str(), 1);
+            if host.inner.screen_relay.is_attached() {
+                let relay_tab_id =
+                    ScreenRelayTabId::new(tab_id.as_str().to_owned()).ok_or_else(|| {
+                        command_error(Reason::InvalidRequest, "invalid browser tab id")
+                    })?;
+                let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+                match host
+                    .inner
+                    .screen_relay
+                    .send(
+                        thread_id,
+                        ScreenTabRequest::SelectTab {
+                            tab_id: Some(relay_tab_id),
+                            url: None,
+                        },
+                        deadline,
+                    )
+                    .await
+                {
+                    TabSend::Answered(ScreenTabOutcome::Ok { value, .. }) => {
+                        if let Some(gen_val) = value
+                            .as_ref()
+                            .and_then(|v| v.as_value().get("tabRef"))
+                            .and_then(|r| r.get("generation"))
+                            .and_then(Value::as_u64)
+                        {
+                            yield_cursor(ScreenTargetKind::Tab, tab_id.as_str(), gen_val);
+                        }
+                        Ok(CommandValue::default())
+                    }
+                    TabSend::Answered(ScreenTabOutcome::Refused { reason, .. }) => {
+                        Err(command_error(
+                            Reason::NotAvailable,
+                            format!(
+                                "browser tab is not available for takeover ({})",
+                                reason.as_str()
+                            ),
+                        ))
+                    }
+                    TabSend::Answered(_)
+                    | TabSend::Unavailable
+                    | TabSend::NotSent
+                    | TabSend::NoAnswer => Err(command_error(
+                        Reason::NotAvailable,
+                        "desktop browser relay could not complete takeover",
+                    )),
+                }
+            } else {
+                Ok(CommandValue::default())
+            }
+        }
+        HandoffTarget::Known(HandoffTargetKnown::Desktop { control_id }) => {
+            host.inner.screen.cancel(thread_id.as_str());
+            yield_cursor(ScreenTargetKind::App, control_id.as_str(), 1);
+            if let Some(engine) = host.inner.opts.app_engine.as_ref() {
+                let _ = engine.set_agent_cursor_enabled(false).await;
+            }
+            Ok(CommandValue::default())
+        }
+        HandoffTarget::Unknown(_) => Err(command_error(
+            Reason::NotAvailable,
+            "this handoff target kind is not supported by this host build",
+        )),
+    }
 }
 
 impl Host {

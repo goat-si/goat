@@ -234,7 +234,7 @@ fn check_task_scope_and_ceiling(
     let existing = match host.inner.scheduled_tasks.get_task(task_id) {
         Ok(Some(task)) => task,
         Ok(None) => return Ok(()),
-        Err(_) => return Ok(()),
+        Err(_) => return Err(unavailable()),
     };
     if existing.project_id != caller_project_id {
         return Err(SurfaceResult::err(
@@ -373,10 +373,10 @@ pub(crate) async fn fence_and_authorize_schedule_write(
     let fenced = host.fence_lock(&caller.thread_id).lock_owned().await;
     let card = check_preconditions(host, caller)?;
 
-    // Hard-block recursive `schedule.create` and `schedule.run` from any active scheduled task
-    // run (or child/launched descendant of one) before opening any approval card or consuming
-    // an idempotency key. Fail closed if lineage logs cannot be read.
-    if matches!(path, "schedule.create" | "schedule.run") {
+    // Hard-block recursive `schedule.create`, `schedule.update`, and `schedule.run` from any
+    // active scheduled task run (or child/launched descendant of one) before opening any approval
+    // card or consuming an idempotency key. Fail closed if lineage logs or SQLite cannot be read.
+    if matches!(path, "schedule.create" | "schedule.update" | "schedule.run") {
         match host
             .inner
             .scheduled_tasks
@@ -384,10 +384,10 @@ pub(crate) async fn fence_and_authorize_schedule_write(
             .await
         {
             Ok(true) => {
-                let verb = if path == "schedule.run" {
-                    "trigger"
-                } else {
-                    "create"
+                let verb = match path {
+                    "schedule.run" => "trigger",
+                    "schedule.update" => "update",
+                    _ => "create",
                 };
                 return Err(SurfaceResult::err(
                     ErrorCode::PermissionDenied,

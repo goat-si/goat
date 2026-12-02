@@ -280,18 +280,26 @@ pub fn write_worker_record(
 
 /// The notes for a brief: v1 readChannelBotNotesSnapshot (channelBotNotes.ts:94-110) logs a
 /// failed read at warn and the brief goes on without notes; the same here, never silently.
-fn notes_or_warn(path: &std::path::Path, query: &str, bot: &BotProfile) -> notes::NotesSnapshot {
-    notes::snapshot(path, query).unwrap_or_else(|err| {
-        tracing::warn!(bot = %bot.bot_id, %err, "bot notes could not be read; the brief goes on without them");
-        notes::NotesSnapshot::default()
-    })
+fn notes_or_warn(host: &Host, query: &str, bot: &BotProfile) -> notes::NotesSnapshot {
+    host.inner
+        .memory
+        .bot_notes()
+        .snapshot_bot_notes(bot.bot_id.as_str(), query)
+        .unwrap_or_else(|err| {
+            tracing::warn!(bot = %bot.bot_id, %err, "bot notes could not be read; the brief goes on without them");
+            notes::NotesSnapshot::default()
+        })
 }
 
 /// The standing notes a new brief would carry now; None when the notes cannot be read (a
 /// failed read never rotates, v1 sessionRotationReason).
 pub fn current_standing_notes(host: &Host, bot: &BotProfile) -> Option<String> {
-    let path = notes::notes_path(&host.options().data_dir, bot.bot_id.as_str());
-    notes::snapshot(&path, "").ok().map(|s| s.standing)
+    host.inner
+        .memory
+        .bot_notes()
+        .snapshot_bot_notes(bot.bot_id.as_str(), "")
+        .ok()
+        .map(|s| s.standing)
 }
 
 /// Why the bot's engine session must be replaced before its next message (v1
@@ -478,8 +486,7 @@ pub fn build_with_handoff(
     exclude: &[goat2_contracts::InputId],
     handoff: Option<&HandoffContext>,
 ) -> (String, SessionRecord) {
-    let path = notes::notes_path(&host.options().data_dir, bot.bot_id.as_str());
-    let snap = notes_or_warn(&path, query, bot);
+    let snap = notes_or_warn(host, query, bot);
     let notes_text = if snap.section().is_empty() {
         String::new()
     } else {
@@ -548,8 +555,7 @@ pub const FINISH: &str = "When you finish, end with a short summary of the resul
 /// where it came from, the bot's notes in force, and the worker rules. Adapted: no notes file
 /// path or skills folder (the bot's notes are given inline; GOAT 2 has no skills folder yet).
 pub fn worker_prefix(host: &Host, bot: &BotProfile, task: &str, worker: &ThreadId) -> String {
-    let path = notes::notes_path(&host.options().data_dir, bot.bot_id.as_str());
-    let snap = notes_or_warn(&path, task, bot);
+    let snap = notes_or_warn(host, task, bot);
     let notes_rule = if snap.section().is_empty() {
         String::new()
     } else {

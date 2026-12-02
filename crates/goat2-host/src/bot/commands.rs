@@ -7,10 +7,11 @@ use std::sync::{Arc, LazyLock};
 use goat2_contracts::{BotFace, BotId, BotRole, LogEvent, ModelSelection, ThreadChanged, ThreadId};
 use serde::{Deserialize, Serialize};
 
-use super::{attention, mcp::NOTES_LOCK, notes, registry};
+use super::{attention, registry};
 use crate::api::{CommandReply, CommandValue, Reason, command_error};
 use crate::core::Host;
 use crate::core::actor::{Msg, QueueEdit};
+use crate::memory::BotNotesError;
 
 const ARCHIVED_ROUTINES_FILE: &str = "archived-routines.json";
 
@@ -335,18 +336,42 @@ pub(crate) async fn update_bot(host: &Host, bot_id: &BotId, change: BotChange) -
 }
 
 #[allow(clippy::result_large_err)] // the contracts CommandError, as core/commands.rs change()
-fn notes_path(host: &Host, bot_id: &BotId) -> Result<std::path::PathBuf, crate::api::CommandError> {
+fn require_bot(host: &Host, bot_id: &BotId) -> Result<(), crate::api::CommandError> {
     host.bot(bot_id)
         .ok_or_else(|| command_error(Reason::BotNotFound, "bot not found"))?;
-    Ok(notes::notes_path(&host.options().data_dir, bot_id.as_str()))
+    Ok(())
+}
+
+fn map_bot_notes_error(err: BotNotesError) -> crate::api::CommandError {
+    match err {
+        BotNotesError::Changed => command_error(
+            Reason::NotesChanged,
+            "the notes changed since you opened them; reload and edit again",
+        ),
+        BotNotesError::TooLarge { .. } => {
+            command_error(Reason::PayloadTooLarge, "notes are larger than 256 KiB")
+        }
+        BotNotesError::SecretRefused { .. } => command_error(
+            Reason::InvalidRequest,
+            "bot notes write refused because content appears to contain a secret",
+        ),
+        BotNotesError::InvalidBotId { .. } | BotNotesError::SymlinkRefused { .. } => {
+            command_error(Reason::InvalidRequest, err.to_string())
+        }
+        BotNotesError::Io(e) => command_error(Reason::Internal, e.to_string()),
+        BotNotesError::Sqlite(e) => command_error(Reason::Internal, e.to_string()),
+        BotNotesError::Memory(e) => command_error(Reason::Internal, e.to_string()),
+    }
 }
 
 pub(crate) async fn list_bot_notes(host: &Host, bot_id: &BotId) -> CommandReply {
-    let path = notes_path(host, bot_id)?;
-    let listed = tokio::task::spawn_blocking(move || notes::list(&path))
+    require_bot(host, bot_id)?;
+    let listed = host
+        .inner
+        .memory
+        .list_bot_notes_unified(bot_id.as_str().to_owned())
         .await
-        .map_err(|e| command_error(Reason::Internal, e.to_string()))?
-        .map_err(|e| command_error(Reason::Internal, e.to_string()))?;
+        .map_err(map_bot_notes_error)?;
     Ok(CommandValue {
         bot_id: Some(bot_id.clone()),
         notes: Some(listed),
@@ -369,34 +394,12 @@ pub(crate) async fn write_bot_notes(
             "this bot is archived; restore it before editing its notes",
         ));
     }
-    let path = notes::notes_path(&host.options().data_dir, bot_id.as_str());
-    // Synchronous under the lock: a dropped request cannot leave the write running unlocked.
-    let written = {
-        let _writer = NOTES_LOCK.lock().expect("notes lock");
-        notes::write(&path, &text, expected_revision.as_deref())
-    };
-    match written {
-        Ok(()) => {}
-        Err(notes::WriteError::Changed) => {
-            return Err(command_error(
-                Reason::NotesChanged,
-                "the notes changed since you opened them; reload and edit again",
-            ));
-        }
-        Err(notes::WriteError::TooLarge) => {
-            return Err(command_error(
-                Reason::PayloadTooLarge,
-                "notes are larger than 256 KiB",
-            ));
-        }
-        Err(notes::WriteError::Io(e)) => {
-            return Err(command_error(Reason::Internal, e.to_string()));
-        }
-    }
-    let listed = tokio::task::spawn_blocking(move || notes::list(&path))
+    let listed = host
+        .inner
+        .memory
+        .write_bot_notes_unified(bot_id.as_str().to_owned(), text, expected_revision)
         .await
-        .map_err(|e| command_error(Reason::Internal, e.to_string()))?
-        .map_err(|e| command_error(Reason::Internal, e.to_string()))?;
+        .map_err(map_bot_notes_error)?;
     Ok(CommandValue {
         bot_id: Some(bot_id.clone()),
         notes: Some(listed),
@@ -1626,6 +1629,188 @@ mod tests {
                 .contains_key(&bot_id),
             "deleted bot's lifecycle lock entry should be removed"
         );
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn unified_bot_notes_integrate_commands_mcp_brief_and_legacy_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = open_test_host(dir.path()).await;
+
+        let bot = host.bots_snapshot()[0].clone();
+        let caller = crate::api::Caller {
+            thread_id: bot.session_thread_id.clone(),
+            run_id: goat2_contracts::RunId::new("run-bot-notes-1"),
+            process_generation: 1,
+            kind: goat2_contracts::ThreadKind::Bot,
+        };
+
+        // 1. Seed notes ONLY in legacy `bots/<id>/MEMORY.md` (with enough filler lines so the
+        //    oldest CJK note falls outside the 6,000-unit standing tail and must be recalled!).
+        let legacy_path = crate::bot::notes::legacy_notes_path(dir.path(), bot.bot_id.as_str());
+        std::fs::create_dir_all(legacy_path.parent().unwrap()).unwrap();
+        let mut legacy_body = String::from(crate::bot::notes::NOTES_HEADER);
+        legacy_body
+            .push_str("- 2026-01-05: 東京サーバーのリリース前に必ずスモークテストを実行する。\n");
+        for i in 0..160 {
+            legacy_body.push_str(&format!(
+                "- 2026-02-01: filler standing note entry number {i:03} keeping the recent window full\n"
+            ));
+        }
+        std::fs::write(&legacy_path, &legacy_body).unwrap();
+        let canonical_path = crate::bot::notes::notes_path(dir.path(), bot.bot_id.as_str());
+        assert!(!canonical_path.exists());
+
+        // 2. `bot::commands::list_bot_notes` reads legacy fallback cleanly.
+        let listed = super::list_bot_notes(&host, &bot.bot_id)
+            .await
+            .expect("list legacy via command")
+            .notes
+            .expect("notes payload");
+        assert_eq!(listed.notes.len(), 161);
+        let legacy_rev = listed.revision.clone().expect("legacy revision");
+
+        // 3. `bot::brief::build_with_handoff` & `bot::brief::worker_prefix` & `bot::mcp::notes_read`
+        //    all read legacy fallback AND recall the older Japanese note via the unified CJK index!
+        let (brief_text, record) = crate::bot::brief::build_with_handoff(
+            &host,
+            &bot,
+            "スモークテストの手順を教えて",
+            "スモークテスト",
+            &[],
+            None,
+        );
+        assert!(
+            brief_text.contains("スモークテストを実行する"),
+            "bot brief must recall older CJK note from legacy path via unified index"
+        );
+        assert!(
+            !record.standing_notes.contains("スモークテスト"),
+            "older note belongs to matched recall, not standing tail"
+        );
+        let worker_brief = crate::bot::brief::worker_prefix(
+            &host,
+            &bot,
+            "東京サーバーのスモークテスト確認",
+            &goat2_contracts::ThreadId::new("worker-cjk-1"),
+        );
+        assert!(worker_brief.contains("スモークテストを実行する"));
+
+        let mcp_read = crate::bot::mcp::notes_read(
+            &host,
+            &caller,
+            crate::api::BotNotesReadArgs {
+                query: Some("スモークテスト".into()),
+            },
+        )
+        .await;
+        let crate::api::SurfaceResult::Ok { value, .. } = mcp_read else {
+            panic!("expected Ok from notes_read: {mcp_read:?}");
+        };
+        assert!(
+            value["matched"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("スモークテストを実行する")
+        );
+        assert_eq!(value["revision"].as_str(), Some(legacy_rev.as_str()));
+
+        // 4. `bot::mcp::notes_change` refuses secrets and migrates clean writes to canonical path.
+        let secret_save = crate::bot::mcp::notes_change(
+            &host,
+            &caller,
+            crate::api::BotNotesChangeArgs {
+                note: "Save ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".into(),
+                replaces: None,
+                client_request_id: Some("sec-1".into()),
+            },
+        )
+        .await;
+        assert!(matches!(
+            secret_save,
+            crate::api::SurfaceResult::Error { ref error }
+                if error.reason == "memory_secret_refused"
+        ));
+        assert!(!canonical_path.exists());
+
+        let saved = crate::bot::mcp::notes_change(
+            &host,
+            &caller,
+            crate::api::BotNotesChangeArgs {
+                note: "Deploy releases on Tuesdays".into(),
+                replaces: None,
+                client_request_id: Some("save-1".into()),
+            },
+        )
+        .await;
+        let crate::api::SurfaceResult::Ok {
+            value: saved_val, ..
+        } = saved
+        else {
+            panic!("expected Ok from notes_change: {saved:?}");
+        };
+        assert_eq!(saved_val["saved"], serde_json::json!(true));
+        assert!(
+            canonical_path.is_file(),
+            "notes_change must write to canonical memory/bots/<id>/MEMORY.md"
+        );
+
+        // 5. `bot::commands::write_bot_notes` enforces optimistic revision, refuses secrets,
+        //    and replaces/deletes notes cleanly on the canonical file.
+        let stale =
+            super::write_bot_notes(&host, &bot.bot_id, "stale edit".into(), Some(legacy_rev))
+                .await
+                .expect_err("stale legacy revision must be rejected after migration");
+        assert_eq!(stale.reason, "notes_changed");
+
+        let current_rev = super::list_bot_notes(&host, &bot.bot_id)
+            .await
+            .unwrap()
+            .notes
+            .unwrap()
+            .revision
+            .unwrap();
+
+        let secret_cmd = super::write_bot_notes(
+            &host,
+            &bot.bot_id,
+            "- 2026-12-02: ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789\n".into(),
+            Some(current_rev.clone()),
+        )
+        .await
+        .expect_err("secret write via command must be refused");
+        assert_eq!(secret_cmd.reason, "invalid_request");
+
+        let replaced_text = format!(
+            "{}- 2026-12-02: Deploy releases on Wednesdays\n",
+            crate::bot::notes::NOTES_HEADER
+        );
+        let written = super::write_bot_notes(&host, &bot.bot_id, replaced_text, Some(current_rev))
+            .await
+            .expect("write canonical notes via command")
+            .notes
+            .unwrap();
+        assert_eq!(written.notes.len(), 1);
+        assert_eq!(written.notes[0].text, "Deploy releases on Wednesdays");
+        assert!(
+            crate::bot::brief::current_standing_notes(&host, &bot)
+                .unwrap_or_default()
+                .contains("Deploy releases on Wednesdays")
+        );
+
+        // Delete all notes: canonical file stays empty and legacy notes do not return.
+        let deleted = super::write_bot_notes(&host, &bot.bot_id, String::new(), written.revision)
+            .await
+            .expect("delete notes")
+            .notes
+            .unwrap();
+        assert!(deleted.notes.is_empty());
+        assert!(
+            crate::bot::brief::current_standing_notes(&host, &bot)
+                .unwrap_or_default()
+                .is_empty()
+        );
+
         host.shutdown().await;
     }
 }

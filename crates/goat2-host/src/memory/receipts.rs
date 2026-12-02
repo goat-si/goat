@@ -48,6 +48,7 @@ struct ThreadReceiptState {
     turn_order: VecDeque<String>,
     turns: HashMap<String, TurnMemoryReceipt>,
     last_seq: u64,
+    loaded_from_disk: bool,
 }
 
 impl ThreadReceiptState {
@@ -544,6 +545,69 @@ impl TurnMemoryReceiptStore {
         atomic_write(memory_root, &rel, &bytes)
     }
 
+    /// Persists receipts for `thread_id` atomically while preserving prior on-disk turn receipts
+    /// from earlier host runs when the thread has not yet been hydrated into memory.
+    pub fn persist_thread_receipts_merged(
+        &self,
+        memory_root: &Path,
+        thread_id: &ThreadId,
+    ) -> Result<(), MemoryError> {
+        let needs_hydrate = {
+            let state = self.lock_state();
+            state
+                .threads
+                .get(thread_id)
+                .is_none_or(|thread| !thread.loaded_from_disk)
+        };
+        let prior = if needs_hydrate {
+            read_persisted_receipts(memory_root, thread_id).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+
+        let merged = {
+            let mut state = self.lock_state();
+            let thread = state.touch_thread(thread_id);
+            if !thread.loaded_from_disk {
+                if !prior.is_empty() {
+                    let existing_order = std::mem::take(&mut thread.turn_order);
+                    let existing_turns = std::mem::take(&mut thread.turns);
+                    for receipt in prior {
+                        if !existing_turns.contains_key(&receipt.turn_id)
+                            && !thread.turns.contains_key(&receipt.turn_id)
+                        {
+                            thread.turn_order.push_back(receipt.turn_id.clone());
+                            thread.turns.insert(receipt.turn_id.clone(), receipt);
+                        }
+                    }
+                    for turn_id in existing_order {
+                        if let Some(receipt) = existing_turns.get(&turn_id) {
+                            if !thread.turns.contains_key(&turn_id) {
+                                thread.turn_order.push_back(turn_id.clone());
+                            }
+                            thread.turns.insert(turn_id, receipt.clone());
+                        }
+                    }
+                    while thread.turn_order.len() > MAX_RECEIPT_TURNS_PER_THREAD {
+                        if let Some(evicted) = thread.turn_order.pop_front() {
+                            thread.turns.remove(&evicted);
+                        }
+                    }
+                }
+                thread.loaded_from_disk = true;
+            }
+            thread
+                .turn_order
+                .iter()
+                .filter_map(|turn_id| thread.turns.get(turn_id).cloned())
+                .collect::<Vec<_>>()
+        };
+
+        let rel = receipt_rel_path(thread_id);
+        let bytes = serde_json::to_vec_pretty(&merged)?;
+        atomic_write(memory_root, &rel, &bytes)
+    }
+
     /// Loads persisted receipts for `thread_id` from
     /// `<memory_root>/.receipts/<sanitized_thread_id>.json`, enforces caps and strict thread
     /// isolation, populates the in-memory store for `thread_id`, and returns the loaded receipts.
@@ -552,24 +616,13 @@ impl TurnMemoryReceiptStore {
         memory_root: &Path,
         thread_id: &ThreadId,
     ) -> Result<Vec<TurnMemoryReceipt>, MemoryError> {
-        let rel = receipt_rel_path(thread_id);
-        let abs = resolve_no_symlinks(memory_root, &rel)?;
-        let raw = match fs::read_to_string(&abs) {
-            Ok(content) => content,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(err) => return Err(MemoryError::Io(err)),
-        };
-
-        let parsed: Vec<TurnMemoryReceipt> = serde_json::from_str(&raw)?;
-        let mut normalized: Vec<TurnMemoryReceipt> = parsed
-            .into_iter()
-            .filter(|r| r.thread_id == thread_id.as_str())
-            .map(|r| normalize_loaded_receipt(r, thread_id))
-            .collect();
-
-        if normalized.len() > MAX_RECEIPT_TURNS_PER_THREAD {
-            let drain_count = normalized.len() - MAX_RECEIPT_TURNS_PER_THREAD;
-            normalized.drain(..drain_count);
+        let normalized = read_persisted_receipts(memory_root, thread_id)?;
+        if normalized.is_empty() {
+            let mut state = self.lock_state();
+            if let Some(thread) = state.threads.get_mut(thread_id) {
+                thread.loaded_from_disk = true;
+            }
+            return Ok(Vec::new());
         }
 
         let mut state = self.lock_state();
@@ -584,9 +637,41 @@ impl TurnMemoryReceiptStore {
                 .turns
                 .insert(receipt.turn_id.clone(), receipt.clone());
         }
+        thread.loaded_from_disk = true;
 
         Ok(normalized)
     }
+}
+
+/// Returns `true` when `receipt` records at least one memory interaction or boundedness flag.
+pub fn has_activity(receipt: &TurnMemoryReceipt) -> bool {
+    !receipt.entries.is_empty() || receipt.truncated || receipt.incomplete
+}
+
+fn read_persisted_receipts(
+    memory_root: &Path,
+    thread_id: &ThreadId,
+) -> Result<Vec<TurnMemoryReceipt>, MemoryError> {
+    let rel = receipt_rel_path(thread_id);
+    let abs = resolve_no_symlinks(memory_root, &rel)?;
+    let raw = match fs::read_to_string(&abs) {
+        Ok(content) => content,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(MemoryError::Io(err)),
+    };
+
+    let parsed: Vec<TurnMemoryReceipt> = serde_json::from_str(&raw)?;
+    let mut normalized: Vec<TurnMemoryReceipt> = parsed
+        .into_iter()
+        .filter(|r| r.thread_id == thread_id.as_str())
+        .map(|r| normalize_loaded_receipt(r, thread_id))
+        .collect();
+
+    if normalized.len() > MAX_RECEIPT_TURNS_PER_THREAD {
+        let drain_count = normalized.len() - MAX_RECEIPT_TURNS_PER_THREAD;
+        normalized.drain(..drain_count);
+    }
+    Ok(normalized)
 }
 
 /// Wraps a [`TurnMemoryReceipt`] in the `{ "turnMemory": ... }` envelope consumed by the UI.

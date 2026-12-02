@@ -8231,10 +8231,11 @@ async fn an_agent_ask_in_the_start_window_then_a_crash_keeps_the_input() {
     );
 }
 
-/// Lane P3-V stage 0: handoff_take_over is checked against the open request, then refused as
-/// not available until a screen owner (P3-B tab, P3-U desktop) is in the host.
+/// `handoff_take_over` validates thread, open request and kind, succeeds end-to-end for browser
+/// and desktop handoff targets without writing a log event, and remains repeatable/state-free
+/// while reserving its `clientRequestId` against conflicting commands.
 #[tokio::test]
-async fn handoff_take_over_checks_the_request_and_is_not_available_yet() {
+async fn handoff_take_over_checks_the_request_and_succeeds_end_to_end() {
     let t = setup(manual()).await;
     let id = start_user_thread(&t, "handoff", None).await;
     let open =
@@ -8258,10 +8259,16 @@ async fn handoff_take_over_checks_the_request_and_is_not_available_yet() {
                 code_cell_approval: None,
             })
         };
-    let card: goat2_contracts::RequestHandoff = serde_json::from_value(serde_json::json!({
+    let browser_card: goat2_contracts::RequestHandoff = serde_json::from_value(serde_json::json!({
         "target": {"kind": "browser", "tabId": "tab-1"},
         "title": "Finish a step in Sign in",
         "location": "The agent's browser tab on this environment.",
+    }))
+    .unwrap();
+    let desktop_card: goat2_contracts::RequestHandoff = serde_json::from_value(serde_json::json!({
+        "target": {"kind": "desktop", "controlId": "control:1"},
+        "title": "Finish a step on this computer",
+        "location": "The computer this environment runs on.",
     }))
     .unwrap();
     t.host
@@ -8269,7 +8276,8 @@ async fn handoff_take_over_checks_the_request_and_is_not_available_yet() {
         .append(
             &id,
             vec![
-                open("handoff:1", RequestKind::Handoff, Some(card)),
+                open("handoff:1", RequestKind::Handoff, Some(browser_card)),
+                open("handoff:2", RequestKind::Handoff, Some(desktop_card)),
                 open("question:1", RequestKind::Question, None),
             ],
         )
@@ -8293,16 +8301,27 @@ async fn handoff_take_over_checks_the_request_and_is_not_available_yet() {
         reason(take(id.clone(), "question:1", "k3")).await,
         "invalid_request"
     );
-    assert_eq!(
-        reason(take(id.clone(), "handoff:1", "k4")).await,
-        "not_available"
+    // Browser and desktop handoff takeovers succeed without writing any log event.
+    assert!(
+        t.host
+            .command(take(id.clone(), "handoff:1", "k4"))
+            .await
+            .is_ok()
+    );
+    assert!(
+        t.host
+            .command(take(id.clone(), "handoff:2", "k4-desktop"))
+            .await
+            .is_ok()
     );
     // Nothing was written for any of them.
     assert_eq!(count(&t, &id, "request.resolved"), 0);
     // Not deduped: the same clientRequestId is checked again, before and after the request closes.
-    assert_eq!(
-        reason(take(id.clone(), "handoff:1", "k4")).await,
-        "not_available"
+    assert!(
+        t.host
+            .command(take(id.clone(), "handoff:1", "k4"))
+            .await
+            .is_ok()
     );
     t.host
         .store()
@@ -10168,4 +10187,412 @@ async fn operation_handoff_pages_past_unknown_only_events() {
         t.host.handoff_read(&id, "older-approval").await.unwrap(),
         HandoffObservation::Cancelled
     );
+}
+
+#[tokio::test]
+async fn mcp_app_request_routes_operations_and_enforces_refusal_reasons() {
+    use axum::Json;
+    use axum::routing::post;
+    use goat2_contracts::{
+        CompactToolOutput, ItemCompleted, ItemId, McpAppReference, McpAppRequestBody,
+        McpServerInput, RunId, TurnItem, TurnItemBody, TurnItemStatus,
+    };
+    use serde_json::{Map, Value, json};
+    use std::collections::BTreeMap;
+
+    // Spin up a real loopback HTTP MCP server implementing initialize, tools/list, tools/call,
+    // and resources/read for the app's source server ("weather").
+    let app = axum::Router::new().route(
+        "/mcp",
+        post(|Json(req): Json<Value>| async move {
+            let id = req.get("id").cloned().unwrap_or(json!(1));
+            let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+            match method {
+                "initialize" => Json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "protocolVersion": "2025-03-26",
+                        "capabilities": { "tools": {}, "resources": {} },
+                        "serverInfo": { "name": "weather", "version": "1.0" }
+                    }
+                })),
+                "notifications/initialized" => Json(json!({})),
+                "tools/list" => Json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "tools": [
+                            {
+                                "name": "get_forecast",
+                                "title": "Get Forecast",
+                                "description": "Read weather forecast",
+                                "inputSchema": { "type": "object" },
+                                "annotations": { "readOnlyHint": true },
+                                "_meta": { "ui": { "visibility": ["model", "app"] } }
+                            },
+                            {
+                                "name": "model_only_tool",
+                                "description": "Hidden from apps",
+                                "inputSchema": { "type": "object" },
+                                "_meta": { "ui": { "visibility": ["model"] } }
+                            }
+                        ]
+                    }
+                })),
+                "tools/call" => {
+                    let params = req.get("params").cloned().unwrap_or(json!({}));
+                    let city = params["arguments"]["city"].as_str().unwrap_or("unknown");
+                    Json(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "content": [{ "type": "text", "text": format!("Sunny in {city}") }],
+                            "structuredContent": { "city": city, "tempC": 22 },
+                            "isError": false
+                        }
+                    }))
+                }
+                "resources/read" => {
+                    let uri = req["params"]["uri"].as_str().unwrap_or("");
+                    Json(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "contents": [{ "uri": uri, "mimeType": "text/html", "text": "<p>Forecast</p>" }]
+                        }
+                    }))
+                }
+                _ => Json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": { "code": -32601, "message": "method not found" }
+                })),
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "mcp-app", None).await;
+    // Register external MCP server "weather" pointing to our loopback HTTP MCP server.
+    t.host
+        .command(ClientFrame::UpsertMcpServer {
+            req_id: "upsert".into(),
+            client_request_id: "upsert-weather".into(),
+            name: "weather".into(),
+            server: McpServerInput::Http {
+                enabled: true,
+                url: format!("http://{addr}/mcp"),
+                headers: BTreeMap::new(),
+            },
+        })
+        .await
+        .unwrap();
+
+    // Append one non-app item and one dynamic_tool item carrying a goatMcpApp reference.
+    let app_item_id = ItemId::new("item-weather-app");
+    let plain_item_id = ItemId::new("item-plain");
+    let mcp_app_item = TurnItem {
+        id: app_item_id.clone(),
+        thread_id: id.clone(),
+        run_id: Some(RunId::new("run-1")),
+        provider_thread_id: None,
+        provider_turn_id: None,
+        native_item_ref: None,
+        parent_item_id: None,
+        ordinal: 1,
+        status: TurnItemStatus::Completed,
+        title: Some("weather".into()),
+        started_at: Some("2026-12-01T00:00:00Z".into()),
+        completed_at: Some("2026-12-01T00:00:01Z".into()),
+        updated_at: "2026-12-01T00:00:01Z".into(),
+        body: TurnItemBody::DynamicTool {
+            tool_name: Some("weather_ui".into()),
+            tool_summary: None,
+            input: json!({}),
+            output: None,
+            output_omitted: None,
+            output_meta: Some(Box::new(CompactToolOutput {
+                mcp_app: Some(McpAppReference {
+                    attachment_id: "att-1".into(),
+                    server: "weather".into(),
+                    tool: "weather_ui".into(),
+                    resource_uri: "ui://weather/widget".into(),
+                    csp: None,
+                    permissions: None,
+                    prefers_border: None,
+                    extra: BTreeMap::new(),
+                }),
+                ..Default::default()
+            })),
+        },
+    };
+    let plain_item = TurnItem {
+        id: plain_item_id.clone(),
+        thread_id: id.clone(),
+        run_id: Some(RunId::new("run-1")),
+        provider_thread_id: None,
+        provider_turn_id: None,
+        native_item_ref: None,
+        parent_item_id: None,
+        ordinal: 2,
+        status: TurnItemStatus::Completed,
+        title: None,
+        started_at: None,
+        completed_at: Some("2026-12-01T00:00:02Z".into()),
+        updated_at: "2026-12-01T00:00:02Z".into(),
+        body: TurnItemBody::AssistantMessage {
+            phase: None,
+            delivery: None,
+            message_id: goat2_contracts::MessageId::new("msg-plain"),
+            text: "hello".into(),
+            attachments: None,
+            streaming: false,
+        },
+    };
+    t.host
+        .store()
+        .append(
+            &id,
+            vec![
+                LogEvent::ItemCompleted(Box::new(ItemCompleted {
+                    run_id: RunId::new("run-1"),
+                    item: mcp_app_item,
+                    blob: None,
+                    engine_locator: None,
+                })),
+                LogEvent::ItemCompleted(Box::new(ItemCompleted {
+                    run_id: RunId::new("run-1"),
+                    item: plain_item,
+                    blob: None,
+                    engine_locator: None,
+                })),
+            ],
+        )
+        .unwrap();
+
+    let send_app = |tid: ThreadId, iid: ItemId, key: &str, request: McpAppRequestBody| {
+        t.host.command(ClientFrame::McpAppRequest {
+            req_id: "r".into(),
+            client_request_id: key.into(),
+            thread_id: tid,
+            item_id: iid,
+            request,
+        })
+    };
+
+    // 1. Validation & refusal reasons before a session is started.
+    assert_eq!(
+        send_app(
+            id.clone(),
+            app_item_id.clone(),
+            "blank-tool",
+            McpAppRequestBody::ToolInfo { name: "   ".into() }
+        )
+        .await
+        .unwrap_err()
+        .reason,
+        "invalid_request"
+    );
+    assert_eq!(
+        send_app(
+            id.clone(),
+            app_item_id.clone(),
+            "blank-uri",
+            McpAppRequestBody::ReadResource { uri: " ".into() }
+        )
+        .await
+        .unwrap_err()
+        .reason,
+        "invalid_request"
+    );
+    assert_eq!(
+        send_app(
+            "missing-thread".into(),
+            app_item_id.clone(),
+            "missing-thread",
+            McpAppRequestBody::ToolInfo {
+                name: "get_forecast".into()
+            }
+        )
+        .await
+        .unwrap_err()
+        .reason,
+        "thread_not_found"
+    );
+    assert_eq!(
+        send_app(
+            id.clone(),
+            plain_item_id.clone(),
+            "not-an-app",
+            McpAppRequestBody::ToolInfo {
+                name: "get_forecast".into()
+            }
+        )
+        .await
+        .unwrap_err()
+        .reason,
+        "not-an-app"
+    );
+    assert_eq!(
+        send_app(
+            id.clone(),
+            app_item_id.clone(),
+            "session-stopped",
+            McpAppRequestBody::ToolInfo {
+                name: "get_forecast".into()
+            }
+        )
+        .await
+        .unwrap_err()
+        .reason,
+        "session-stopped"
+    );
+
+    // 2. update_model_context: rejects unsupported content, accepts valid text/structured, and clears.
+    assert_eq!(
+        send_app(
+            id.clone(),
+            app_item_id.clone(),
+            "bad-context",
+            McpAppRequestBody::UpdateModelContext {
+                conversation_thread_id: id.clone(),
+                content: Some(vec![json!({ "type": "image", "data": "abc" })]),
+                structured_content: None,
+            }
+        )
+        .await
+        .unwrap_err()
+        .reason,
+        "unsupported-content"
+    );
+    let mut sc = Map::new();
+    sc.insert("selectedCity".into(), json!("Seoul"));
+    assert!(
+        send_app(
+            id.clone(),
+            app_item_id.clone(),
+            "good-context",
+            McpAppRequestBody::UpdateModelContext {
+                conversation_thread_id: id.clone(),
+                content: Some(vec![json!({ "type": "text", "text": "Selected Seoul" })]),
+                structured_content: Some(sc),
+            }
+        )
+        .await
+        .is_ok()
+    );
+    assert!(
+        send_app(
+            id.clone(),
+            app_item_id.clone(),
+            "clear-context",
+            McpAppRequestBody::UpdateModelContext {
+                conversation_thread_id: id.clone(),
+                content: None,
+                structured_content: None,
+            }
+        )
+        .await
+        .is_ok()
+    );
+
+    // 3. Start a live session on `id` so external MCP server requests execute end-to-end.
+    send(&t, &id, "boot session", "boot-mcp-app", InputMode::Followup).await;
+    let boot_deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while t.fake.active_turn(&id).is_none() {
+        assert!(
+            std::time::Instant::now() < boot_deadline,
+            "session did not start"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    let info = send_app(
+        id.clone(),
+        app_item_id.clone(),
+        "tool-info-ok",
+        McpAppRequestBody::ToolInfo {
+            name: "get_forecast".into(),
+        },
+    )
+    .await
+    .unwrap()
+    .mcp_tool_info
+    .expect("mcpToolInfo");
+    assert!(info.callable);
+    assert!(info.read_only);
+    assert_eq!(info.title.as_deref(), Some("Get Forecast"));
+
+    let hidden_info = send_app(
+        id.clone(),
+        app_item_id.clone(),
+        "tool-info-hidden",
+        McpAppRequestBody::ToolInfo {
+            name: "model_only_tool".into(),
+        },
+    )
+    .await
+    .unwrap()
+    .mcp_tool_info
+    .expect("mcpToolInfo");
+    assert!(!hidden_info.callable);
+
+    let mut args = Map::new();
+    args.insert("city".into(), json!("Tokyo"));
+    let called = send_app(
+        id.clone(),
+        app_item_id.clone(),
+        "call-tool-ok",
+        McpAppRequestBody::CallTool {
+            name: "get_forecast".into(),
+            arguments: args,
+        },
+    )
+    .await
+    .unwrap()
+    .mcp_call_tool
+    .expect("mcpCallTool");
+    assert_eq!(called.content[0]["text"], "Sunny in Tokyo");
+    assert_eq!(
+        called.structured_content,
+        Some(json!({ "city": "Tokyo", "tempC": 22 }))
+    );
+
+    assert_eq!(
+        send_app(
+            id.clone(),
+            app_item_id.clone(),
+            "call-tool-hidden",
+            McpAppRequestBody::CallTool {
+                name: "model_only_tool".into(),
+                arguments: Map::new(),
+            }
+        )
+        .await
+        .unwrap_err()
+        .reason,
+        "tool-not-callable"
+    );
+
+    let resource = send_app(
+        id.clone(),
+        app_item_id.clone(),
+        "read-resource-ok",
+        McpAppRequestBody::ReadResource {
+            uri: "ui://weather/widget".into(),
+        },
+    )
+    .await
+    .unwrap()
+    .mcp_read_resource
+    .expect("mcpReadResource");
+    assert_eq!(resource.contents[0]["text"], "<p>Forecast</p>");
+
+    server_task.abort();
 }

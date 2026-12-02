@@ -381,6 +381,9 @@ pub enum Msg {
         /// Approval-redaction guards for resolved external MCP server secrets; transferred into
         /// [Session] on success and dropped immediately on any failed, cancelled, or fenced start.
         approval_guards: Vec<crate::secrets::approval_values::ApprovalValueRegistration>,
+        /// Provenance metadata for the `<goat_memory>` L1 block injected into this engine session,
+        /// recorded as a `Provided` turn memory receipt when the session's first turn is accepted.
+        injected_memory: Option<crate::memory::context::InjectedMemoryContext>,
     },
     Engine {
         pgen: u64,
@@ -724,6 +727,9 @@ struct Actor {
     /// A bot provider switch requested while the bot thread was busy: running work keeps its
     /// current model, and the switch is applied as soon as the thread becomes idle.
     deferred_bot_switch: Option<goat2_contracts::ModelSelection>,
+    /// `<goat_memory>` L1 context injected when the current engine session started; recorded on
+    /// the first accepted turn's `TurnMemoryReceipt` and cleared when the session stops.
+    pending_session_memory: Option<crate::memory::context::InjectedMemoryContext>,
 }
 
 pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> {
@@ -791,6 +797,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         tx: tx.clone(),
         brief_due: None,
         deferred_bot_switch: None,
+        pending_session_memory: None,
     };
     let task = tokio::spawn(async move {
         actor.settle_interrupted_preparation();
@@ -1319,9 +1326,17 @@ impl Actor {
                     result,
                     usage_epoch,
                     approval_guards,
+                    injected_memory,
                 } => {
-                    self.on_started(pgen, start, result, usage_epoch, approval_guards)
-                        .await;
+                    self.on_started(
+                        pgen,
+                        start,
+                        result,
+                        usage_epoch,
+                        approval_guards,
+                        injected_memory,
+                    )
+                    .await;
                     self.pending_starts -= 1;
                 }
                 Msg::Forget => self.forgotten = true,
@@ -1542,9 +1557,17 @@ impl Actor {
                 result,
                 usage_epoch,
                 approval_guards,
+                injected_memory,
             } => {
-                self.on_started(pgen, start, result, usage_epoch, approval_guards)
-                    .await;
+                self.on_started(
+                    pgen,
+                    start,
+                    result,
+                    usage_epoch,
+                    approval_guards,
+                    injected_memory,
+                )
+                .await;
                 self.pending_starts -= 1;
             }
             Msg::Engine { pgen, event } => {
@@ -3320,6 +3343,7 @@ impl Actor {
                     start,
                     result: Err("the host is shutting down".to_owned()),
                     approval_guards: Vec::new(),
+                    injected_memory: None,
                 });
                 return;
             }
@@ -3329,6 +3353,7 @@ impl Actor {
             let mut approval_guards: Vec<
                 crate::secrets::approval_values::ApprovalValueRegistration,
             > = Vec::new();
+            let mut injected_memory: Option<crate::memory::context::InjectedMemoryContext> = None;
             // The thread's provider instance picks the driver (the factory registry).
             let result = match host.inner.providers.factory_for_start(&instance) {
                 Ok((factory, target, driver)) => {
@@ -3401,6 +3426,9 @@ impl Actor {
                         && provider_code_mode != goat2_contracts::ProviderCodeMode::Off
                         && host.inner.sandbox_probe.gate_reason().is_none()
                         && crate::mcp::code_mode::static_native_code_mode(&driver) == Some(false);
+                    injected_memory = memory_block
+                        .as_deref()
+                        .map(crate::memory::context::extract_injected_memory_context);
                     let instr_ctx = super::instructions::SessionInstructionsContext {
                         has_goat_tools,
                         harness: super::instructions::harness_label(&driver),
@@ -3498,15 +3526,22 @@ impl Actor {
                     start,
                     result: Err("the host is shutting down".to_owned()),
                     approval_guards: Vec::new(),
+                    injected_memory: None,
                 });
                 return;
             }
+            let injected_memory = if result.is_ok() {
+                injected_memory
+            } else {
+                None
+            };
             let _ = tx.send(Msg::Started {
                 usage_epoch,
                 pgen,
                 start,
                 result,
                 approval_guards,
+                injected_memory,
             });
         });
         self.host.start_task(start, task.abort_handle());
@@ -3519,6 +3554,7 @@ impl Actor {
         result: Result<EngineHandle, String>,
         usage_epoch: u64,
         approval_guards: Vec<crate::secrets::approval_values::ApprovalValueRegistration>,
+        injected_memory: Option<crate::memory::context::InjectedMemoryContext>,
     ) {
         // Every way out settles the start, after any engine shutdown below has finished.
         let _settle = SettleStart(self.host.clone(), start);
@@ -3565,6 +3601,7 @@ impl Actor {
                     return;
                 }
                 self.host.engine_groups_changed();
+                self.pending_session_memory = injected_memory;
                 self.session = Some(Session {
                     pgen,
                     session,
@@ -4044,8 +4081,12 @@ impl Actor {
         {
             super::handoff::prepend_handoff_context(prompt_context, &mut inputs);
         }
-        // Bound before the engine can call goat_send_to_user for this run (the start window).
+        // Bound before the engine can call goat_send_to_user or memory.* MCP tools (the start window).
         crate::bot::inputs_bound(&self.host, &run_id, &input_ids);
+        self.host
+            .inner
+            .memory
+            .begin_turn_receipt(&self.id, run_id.as_str());
         let (pgen, slot) = (self.pgen, permit.slot());
         // The TurnStarted promise covers start_turn only; a continuation start publishes early.
         if continuation.is_none() && session.reports_turn_started() {
@@ -4134,6 +4175,14 @@ impl Actor {
                 }
                 self.forget_settled_turn();
                 self.turn_runs.push_back((turn_id.clone(), run_id.clone()));
+                if let Some(injected) = self.pending_session_memory.take() {
+                    self.host.inner.memory.receipts().record_provided(
+                        &self.id,
+                        Some(run_id.as_str()),
+                        &injected.sources,
+                        injected.excerpt.as_deref(),
+                    );
+                }
                 if let Some((_, brief)) = brief {
                     crate::bot::brief_taken(&self.host, brief);
                 }
@@ -5030,6 +5079,12 @@ impl Actor {
                 gate.state.send_if_modified(super::refuse);
             }
         });
+        let _ = self
+            .host
+            .inner
+            .memory
+            .finalize_turn_receipt(&self.id, run_id.as_str())
+            .await;
         // Built under the fence: MCP writes for the run in the start window are all in by now.
         let mut combined = Vec::new();
         if let Some(fold) = self.host.inner.store.fold(&self.id) {
@@ -5090,6 +5145,14 @@ impl Actor {
                 gate.state.send_if_modified(super::refuse);
             }
         });
+        // Finalize per-turn memory provenance receipt under `fenced` once no further MCP calls
+        // can attach to this run (only emits and persists when memory was consumed or written).
+        let _ = self
+            .host
+            .inner
+            .memory
+            .finalize_turn_receipt(&self.id, run.run_id.as_str())
+            .await;
         let mut events = Vec::new();
         // A start whose answer was lost (its turn was never accepted): the inputs still queued
         // are held as maybe delivered. Without this, an agent's request in the start window
@@ -6283,6 +6346,7 @@ impl Actor {
     }
 
     fn drop_session(&mut self) {
+        self.pending_session_memory = None;
         self.host.running_items_clear(&self.id);
         self.signin_keys.clear();
         self.undeclined_signin_keys.clear();

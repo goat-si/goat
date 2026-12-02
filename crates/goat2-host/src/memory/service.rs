@@ -65,6 +65,7 @@ pub struct MemoryService {
     status_tx: watch::Sender<MemoryStatusSnapshot>,
     status_dirty: Arc<Notify>,
     sync_triggers: broadcast::Sender<SyncTrigger>,
+    receipt_tx: broadcast::Sender<TurnMemoryReceipt>,
     background_started: AtomicBool,
 }
 
@@ -84,6 +85,7 @@ impl MemoryService {
         let initial_status = store.status_snapshot(memory_enabled, memory_sync_enabled)?;
         let (status_tx, _) = watch::channel(initial_status);
         let (sync_triggers, _) = broadcast::channel(64);
+        let (receipt_tx, _) = broadcast::channel(128);
         Ok(Arc::new(Self {
             memory_root: root,
             store: Arc::new(Mutex::new(store)),
@@ -96,6 +98,7 @@ impl MemoryService {
             status_tx,
             status_dirty: Arc::new(Notify::new()),
             sync_triggers,
+            receipt_tx,
             background_started: AtomicBool::new(false),
         }))
     }
@@ -128,6 +131,61 @@ impl MemoryService {
     /// Clears the active receipt turn binding for `thread_id`.
     pub fn end_turn_receipt(&self, thread_id: &ThreadId) {
         self.receipts.end_turn(thread_id);
+    }
+
+    /// Subscribes to live finalized [`TurnMemoryReceipt`] emissions across all threads.
+    pub fn subscribe_turn_receipts(&self) -> broadcast::Receiver<TurnMemoryReceipt> {
+        self.receipt_tx.subscribe()
+    }
+
+    /// Finalizes `turn_id` on `thread_id`: clears the active turn binding, and — only when the
+    /// turn actually consumed or wrote memory — broadcasts the receipt and persists the thread's
+    /// receipts atomically under `<memory_root>/.receipts/<thread>.json`.
+    pub async fn finalize_turn_receipt(
+        &self,
+        thread_id: &ThreadId,
+        turn_id: &str,
+    ) -> Option<TurnMemoryReceipt> {
+        self.receipts.end_turn(thread_id);
+        let receipt = self.receipts.receipt_for_turn(thread_id, turn_id)?;
+        if !super::receipts::has_activity(&receipt) {
+            return None;
+        }
+        let _ = self.receipt_tx.send(receipt.clone());
+        let receipts = Arc::clone(&self.receipts);
+        let root = self.memory_root.clone();
+        let tid = thread_id.clone();
+        match tokio::task::spawn_blocking(move || {
+            receipts.persist_thread_receipts_merged(&root, &tid)
+        })
+        .await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => {
+                tracing::warn!(thread = %thread_id, turn = %turn_id, %err, "failed to persist turn memory receipt");
+            }
+            Err(err) => {
+                tracing::warn!(thread = %thread_id, turn = %turn_id, %err, "turn memory receipt persistence worker failed");
+            }
+        }
+        Some(receipt)
+    }
+
+    /// Loads persisted turn memory receipts for `thread_id` off the async worker.
+    pub async fn load_thread_receipts(
+        &self,
+        thread_id: &ThreadId,
+    ) -> Result<Vec<TurnMemoryReceipt>, MemoryError> {
+        let receipts = Arc::clone(&self.receipts);
+        let root = self.memory_root.clone();
+        let tid = thread_id.clone();
+        tokio::task::spawn_blocking(move || receipts.load_thread_receipts(&root, &tid))
+            .await
+            .map_err(|e| {
+                MemoryError::Io(std::io::Error::other(format!(
+                    "turn memory receipt loader failed: {e}"
+                )))
+            })?
     }
 
     /// Returns the recorded receipt for a specific `(thread_id, turn_id)` pair.
@@ -194,6 +252,46 @@ impl MemoryService {
         let store = Arc::clone(&self.bot_notes);
         tokio::task::spawn_blocking(move || {
             store.write_bot_notes(&bot_id, &text, expected_revision.as_deref())
+        })
+        .await
+        .map_err(|e| {
+            BotNotesError::Io(std::io::Error::other(format!(
+                "bot notes worker failed: {e}"
+            )))
+        })?
+    }
+
+    /// Reads a bot's brief/MCP notes snapshot from canonical `memory/bots/<bot_id>/MEMORY.md`
+    /// (falling back to legacy `bots/<bot_id>/MEMORY.md`) with unified CJK/BM25 recall.
+    pub async fn snapshot_bot_notes_unified(
+        &self,
+        bot_id: String,
+        query: String,
+    ) -> Result<crate::bot::notes::NotesSnapshot, BotNotesError> {
+        let store = Arc::clone(&self.bot_notes);
+        tokio::task::spawn_blocking(move || store.snapshot_bot_notes(&bot_id, &query))
+            .await
+            .map_err(|e| {
+                BotNotesError::Io(std::io::Error::other(format!(
+                    "bot notes worker failed: {e}"
+                )))
+            })?
+    }
+
+    /// Appends or replaces a standing note for `bot_id` under canonical
+    /// `memory/bots/<bot_id>/MEMORY.md` (migrating legacy notes seamlessly), refusing secrets and
+    /// refreshing the derived BM25/FTS5 CJK index.
+    pub async fn append_bot_note_unified(
+        &self,
+        bot_id: String,
+        note: String,
+        day: String,
+        source: Option<String>,
+        replaces: Option<String>,
+    ) -> Result<crate::bot::notes::Saved, BotNotesError> {
+        let store = Arc::clone(&self.bot_notes);
+        tokio::task::spawn_blocking(move || {
+            store.append_bot_note(&bot_id, &note, &day, source.as_deref(), replaces.as_deref())
         })
         .await
         .map_err(|e| {
@@ -790,5 +888,508 @@ mod tests {
             .await
             .expect("list bot alpha");
         assert_eq!(listed_a.revision, bot_a.revision);
+    }
+
+    async fn wait_until(label: &str, mut cond: impl FnMut() -> bool) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !cond() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for: {label}"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    fn create_test_thread(
+        host: &crate::core::Host,
+        thread_id: &str,
+        kind: ThreadKind,
+        cwd: &str,
+    ) -> ThreadId {
+        let tid = ThreadId::new(thread_id);
+        let provider_id = goat2_contracts::ProviderInstanceId::new("codex");
+        host.store()
+            .create(
+                &tid,
+                goat2_contracts::ThreadCreated {
+                    kind,
+                    title: format!("Test {thread_id}"),
+                    project_id: None,
+                    bot_id: None,
+                    parent: None,
+                    launched_by: None,
+                    side_chat_of: None,
+                    forked_from: None,
+                    engine: goat2_contracts::EngineConfig {
+                        provider_instance_id: provider_id.clone(),
+                        model_selection: goat2_contracts::ModelSelection {
+                            instance_id: provider_id,
+                            model: "gpt-5".into(),
+                            options: None,
+                        },
+                        runtime_mode: goat2_contracts::RuntimeMode::Auto,
+                        cwd: cwd.to_owned(),
+                    },
+                    follow_up_mode: goat2_contracts::FollowUpMode::Followup,
+                    engine_ref: None,
+                    workspace: None,
+                    client_request_id: None,
+                    request_hash: None,
+                },
+            )
+            .expect("create thread");
+        tid
+    }
+
+    async fn send_user_message(
+        host: &crate::core::Host,
+        tid: &ThreadId,
+        client_request_id: &str,
+        text: &str,
+    ) {
+        let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+        assert!(host.send(
+            tid,
+            crate::core::actor::Msg::Input(
+                crate::core::actor::NewInput {
+                    caller_run: None,
+                    from: goat2_contracts::InputSource::User,
+                    created_by: None,
+                    sender_thread_id: None,
+                    creation_source: None,
+                    text: text.to_owned(),
+                    attachments: Vec::new(),
+                    mode: None,
+                    client_request_id: client_request_id.to_owned(),
+                    kind: None,
+                    source: None,
+                    request_hash: None,
+                    target_boundary: None,
+                },
+                reply_tx,
+            ),
+        ));
+        reply_rx.await.expect("actor reply").expect("input ack");
+    }
+
+    #[tokio::test]
+    async fn actor_emits_and_persists_turn_memory_receipt_only_when_memory_used() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).expect("open store");
+        let fake = Arc::new(crate::engine::fake::FakeEngine::new(
+            crate::engine::fake::FakeScript {
+                auto_finish: false,
+                ..Default::default()
+            },
+        ));
+        let host = crate::core::Host::open(
+            crate::core::HostOptions::new(
+                dir.path().to_path_buf(),
+                1,
+                "t".into(),
+                dir.path().display().to_string(),
+            ),
+            Arc::new(store),
+            fake.clone(),
+            crate::stall::StallRecorder::open(dir.path()).expect("stall"),
+        )
+        .expect("open host");
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.expect("start host");
+
+        let mut receipt_rx = host.memory().subscribe_turn_receipts();
+        let cwd = dir.path().display().to_string();
+
+        // 1. Turn with NO memory injected and NO memory MCP tool calls -> NO receipt emitted or persisted.
+        let unused_tid = create_test_thread(&host, "thread-mem-unused", ThreadKind::User, &cwd);
+        send_user_message(&host, &unused_tid, "req-unused-1", "Hello without memory").await;
+        wait_until("unused turn running", || {
+            host.runtime_of(&unused_tid)
+                .and_then(|rt| rt.active_run)
+                .is_some()
+        })
+        .await;
+        let unused_run_id = host
+            .runtime_of(&unused_tid)
+            .and_then(|rt| rt.active_run)
+            .expect("active run");
+        assert_eq!(
+            host.memory().receipts().active_turn(&unused_tid).as_deref(),
+            Some(unused_run_id.as_str())
+        );
+        assert!(fake.finish_turn(&unused_tid, "plain reply"));
+        wait_until("unused turn finished", || {
+            host.runtime_of(&unused_tid)
+                .is_none_or(|rt| rt.active_run.is_none())
+        })
+        .await;
+        assert!(host.memory().receipts().active_turn(&unused_tid).is_none());
+        assert!(
+            host.memory()
+                .turn_receipt(&unused_tid, unused_run_id.as_str())
+                .is_none(),
+            "turn without memory activity must not create a receipt"
+        );
+        assert!(
+            matches!(
+                receipt_rx.try_recv(),
+                Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+            ),
+            "turn without memory activity must not broadcast a receipt"
+        );
+        let unused_loaded = host
+            .memory()
+            .load_thread_receipts(&unused_tid)
+            .await
+            .expect("load unused receipts");
+        assert!(unused_loaded.is_empty());
+
+        // 2. Seed L1 MEMORY.md -> new session injects `<goat_memory>` and records/emits Provided receipt.
+        host.memory()
+            .write_file(EditRequest {
+                path: "MEMORY.md".into(),
+                content: "# Memory\n\n- Prefer deterministic CI pipelines.\n".into(),
+                base_revision: None,
+                require_base_if_exists: false,
+                allow_shrink: false,
+                actor: "test".into(),
+                source: None,
+            })
+            .await
+            .expect("seed MEMORY.md");
+
+        let used_tid = create_test_thread(&host, "thread-mem-used", ThreadKind::User, &cwd);
+        send_user_message(&host, &used_tid, "req-used-1", "Check my preferences").await;
+        wait_until("used turn 1 running", || {
+            host.runtime_of(&used_tid)
+                .and_then(|rt| rt.active_run)
+                .is_some()
+        })
+        .await;
+        let run1_id = host
+            .runtime_of(&used_tid)
+            .and_then(|rt| rt.active_run)
+            .expect("run 1");
+        assert!(fake.finish_turn(&used_tid, "noted"));
+        wait_until("used turn 1 finished", || {
+            host.runtime_of(&used_tid)
+                .is_none_or(|rt| rt.active_run.is_none())
+        })
+        .await;
+
+        let emitted1 = tokio::time::timeout(Duration::from_secs(2), receipt_rx.recv())
+            .await
+            .expect("receipt broadcast 1")
+            .expect("receipt channel open");
+        assert_eq!(emitted1.thread_id, used_tid.as_str());
+        assert_eq!(emitted1.turn_id, run1_id.as_str());
+        assert!(
+            emitted1
+                .entries
+                .iter()
+                .any(|e| e.kind == TurnMemoryEntryKind::Provided
+                    && e.source.as_deref() == Some("MEMORY.md")),
+            "expected Provided entry for MEMORY.md: {emitted1:?}"
+        );
+        let envelope1 = to_turn_memory_envelope(&emitted1);
+        assert_eq!(envelope1["turnMemory"]["turnId"], run1_id.as_str());
+
+        // 3. Second turn on SAME warm session without memory MCP calls -> NO receipt emitted.
+        send_user_message(&host, &used_tid, "req-used-2", "Just chatting").await;
+        wait_until("used turn 2 running", || {
+            host.runtime_of(&used_tid)
+                .and_then(|rt| rt.active_run)
+                .is_some()
+        })
+        .await;
+        let run2_id = host
+            .runtime_of(&used_tid)
+            .and_then(|rt| rt.active_run)
+            .expect("run 2");
+        assert!(fake.finish_turn(&used_tid, "chat reply"));
+        wait_until("used turn 2 finished", || {
+            host.runtime_of(&used_tid)
+                .is_none_or(|rt| rt.active_run.is_none())
+        })
+        .await;
+        assert!(
+            host.memory()
+                .turn_receipt(&used_tid, run2_id.as_str())
+                .is_none()
+        );
+        assert!(matches!(
+            receipt_rx.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+        ));
+
+        // 4. Third turn on SAME warm session invoking memory MCP write + search -> emitted & persisted.
+        send_user_message(&host, &used_tid, "req-used-3", "Remember workspace policy").await;
+        wait_until("used turn 3 running", || {
+            host.runtime_of(&used_tid)
+                .and_then(|rt| rt.active_run)
+                .is_some()
+        })
+        .await;
+        let run3_id = host
+            .runtime_of(&used_tid)
+            .and_then(|rt| rt.active_run)
+            .expect("run 3");
+        let caller = Caller {
+            thread_id: used_tid.clone(),
+            run_id: run3_id.clone(),
+            process_generation: 1,
+            kind: ThreadKind::User,
+        };
+        let rem = mcp::handle_remember(
+            host.memory(),
+            &caller,
+            MemoryRememberArgs {
+                scope: MemoryScope::User,
+                text: "Always keep release artifacts reproducible.".into(),
+                memory_id: Some("pref-repro".into()),
+                project_key: None,
+                source_id: None,
+                provenance: None,
+                client_request_id: None,
+            },
+            None,
+        )
+        .await;
+        assert!(matches!(rem, SurfaceResult::Ok { .. }));
+        let search = mcp::handle_search(
+            host.memory(),
+            &caller,
+            MemorySearchArgs {
+                query: "reproducible".into(),
+                scope: Some(MemoryScope::User),
+                project_key: None,
+                thread_id: None,
+                limit: Some(5),
+            },
+        )
+        .await;
+        assert!(matches!(search, SurfaceResult::Ok { .. }));
+        assert!(fake.finish_turn(&used_tid, "saved"));
+        wait_until("used turn 3 finished", || {
+            host.runtime_of(&used_tid)
+                .is_none_or(|rt| rt.active_run.is_none())
+        })
+        .await;
+
+        let emitted3 = tokio::time::timeout(Duration::from_secs(2), receipt_rx.recv())
+            .await
+            .expect("receipt broadcast 3")
+            .expect("receipt channel open");
+        assert_eq!(emitted3.turn_id, run3_id.as_str());
+        assert!(
+            emitted3
+                .entries
+                .iter()
+                .any(|e| e.kind == TurnMemoryEntryKind::Write)
+        );
+        assert!(
+            emitted3
+                .entries
+                .iter()
+                .any(|e| e.kind == TurnMemoryEntryKind::Recalled)
+        );
+
+        // 5. Verify disk persistence survived and merges cleanly across a simulated restart.
+        let fresh_store = TurnMemoryReceiptStore::new();
+        let reloaded = fresh_store
+            .load_thread_receipts(host.memory().memory_root(), &used_tid)
+            .expect("reload receipts from disk");
+        let turn_ids: Vec<&str> = reloaded.iter().map(|r| r.turn_id.as_str()).collect();
+        assert_eq!(turn_ids, vec![run1_id.as_str(), run3_id.as_str()]);
+
+        let restarted_svc =
+            MemoryService::open(dir.path().to_path_buf(), "dev-restart", true, false)
+                .expect("reopen memory service");
+        restarted_svc.begin_turn_receipt(&used_tid, "run-after-restart");
+        restarted_svc.receipts().record_write(
+            &used_tid,
+            Some("run-after-restart"),
+            Some("mem-post-restart"),
+            "MEMORY.md",
+            Some("user"),
+            "rev-post",
+            Some("Post-restart write"),
+        );
+        assert!(
+            restarted_svc
+                .finalize_turn_receipt(&used_tid, "run-after-restart")
+                .await
+                .is_some()
+        );
+        let merged = TurnMemoryReceiptStore::new()
+            .load_thread_receipts(host.memory().memory_root(), &used_tid)
+            .expect("reload merged receipts");
+        let merged_ids: Vec<&str> = merged.iter().map(|r| r.turn_id.as_str()).collect();
+        assert_eq!(
+            merged_ids,
+            vec![run1_id.as_str(), run3_id.as_str(), "run-after-restart"]
+        );
+
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn host_starts_dream_scheduler_consolidates_eligible_threads_and_shuts_down_cleanly() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).expect("open store");
+        let mut opts = crate::core::HostOptions::new(
+            dir.path().to_path_buf(),
+            1,
+            "t".into(),
+            dir.path().display().to_string(),
+        );
+        opts.dream_schedule = Some(DreamScheduleConfig {
+            interval: Duration::from_secs(3600),
+            min_cooldown: Duration::ZERO,
+            dream_config: DreamConfig::default(),
+        });
+        let host = crate::core::Host::open(
+            opts,
+            Arc::new(store),
+            Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+            crate::stall::StallRecorder::open(dir.path()).expect("stall"),
+        )
+        .expect("open host");
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.expect("start host");
+
+        let scheduler = host
+            .dream_scheduler()
+            .expect("Host::start must start dream scheduler");
+        assert!(
+            !scheduler.is_finished(),
+            "dream scheduler should be running"
+        );
+
+        let cwd = dir.path().display().to_string();
+        // 1. Eligible User thread -> should be consolidated into MEMORY.md.
+        let user_tid = create_test_thread(&host, "thread-dream-user", ThreadKind::User, &cwd);
+        host.store()
+            .append(
+                &user_tid,
+                vec![goat2_contracts::LogEvent::InputAccepted(
+                    goat2_contracts::InputAccepted {
+                        input_id: goat2_contracts::InputId::new("in-dream-user-1"),
+                        from: goat2_contracts::InputSource::User,
+                        created_by: None,
+                        sender_thread_id: None,
+                        creation_source: None,
+                        text: "We always prefer cargo workspace checks and strict rustfmt before merging."
+                            .into(),
+                        attachments: Vec::new(),
+                        mode: goat2_contracts::InputMode::Followup,
+                        client_request_id: "req-dream-user-1".into(),
+                        kind: None,
+                        source: None,
+                        request_hash: None,
+                        starts_run: true,
+                    },
+                )],
+            )
+            .expect("append user input");
+
+        // 2. Worker thread (kind ceiling = Read) -> MUST NOT be consolidated.
+        let worker_tid = create_test_thread(&host, "thread-dream-worker", ThreadKind::Worker, &cwd);
+        host.store()
+            .append(
+                &worker_tid,
+                vec![goat2_contracts::LogEvent::InputAccepted(
+                    goat2_contracts::InputAccepted {
+                        input_id: goat2_contracts::InputId::new("in-dream-worker-1"),
+                        from: goat2_contracts::InputSource::User,
+                        created_by: None,
+                        sender_thread_id: None,
+                        creation_source: None,
+                        text: "Always prefer worker-only-canary-token for isolated workers.".into(),
+                        attachments: Vec::new(),
+                        mode: goat2_contracts::InputMode::Followup,
+                        client_request_id: "req-dream-worker-1".into(),
+                        kind: None,
+                        source: None,
+                        request_hash: None,
+                        starts_run: true,
+                    },
+                )],
+            )
+            .expect("append worker input");
+
+        // 3. Privacy-narrowed User thread (explicit ceiling = Read) -> MUST NOT be consolidated.
+        let private_tid = create_test_thread(&host, "thread-dream-private", ThreadKind::User, &cwd);
+        host.memory()
+            .set_thread_ceiling(private_tid.clone(), MemoryAccessCeiling::Read);
+        host.store()
+            .append(
+                &private_tid,
+                vec![goat2_contracts::LogEvent::InputAccepted(
+                    goat2_contracts::InputAccepted {
+                        input_id: goat2_contracts::InputId::new("in-dream-private-1"),
+                        from: goat2_contracts::InputSource::User,
+                        created_by: None,
+                        sender_thread_id: None,
+                        creation_source: None,
+                        text: "Always prefer private-only-canary-token for restricted threads."
+                            .into(),
+                        attachments: Vec::new(),
+                        mode: goat2_contracts::InputMode::Followup,
+                        client_request_id: "req-dream-private-1".into(),
+                        kind: None,
+                        source: None,
+                        request_hash: None,
+                        starts_run: true,
+                    },
+                )],
+            )
+            .expect("append private input");
+
+        scheduler.trigger_now();
+        wait_until("first dream cycle completes", || {
+            scheduler.last_report().is_some()
+        })
+        .await;
+        let report1 = scheduler.last_report().expect("first report");
+        assert_eq!(report1.status, MemoryDreamStatus::Completed);
+        assert_eq!(report1.threads_scanned, 1);
+        assert!(report1.facts_written >= 1);
+
+        let mem_doc = host
+            .memory()
+            .read_file("MEMORY.md".into(), false)
+            .await
+            .expect("MEMORY.md created by dream cycle");
+        assert!(mem_doc.content.contains("strict rustfmt"));
+        assert!(!mem_doc.content.contains("worker-only-canary-token"));
+        assert!(!mem_doc.content.contains("private-only-canary-token"));
+
+        // Disabling memory skips subsequent dream cycles without writing.
+        host.memory().update_settings(false, false);
+        let first_run_id = report1.run_id.clone();
+        scheduler.trigger_now();
+        wait_until("disabled dream cycle skips", || {
+            scheduler
+                .last_report()
+                .is_some_and(|r| r.run_id != first_run_id)
+        })
+        .await;
+        let report2 = scheduler.last_report().expect("second report");
+        assert_eq!(report2.status, MemoryDreamStatus::Skipped);
+
+        // Host::shutdown cleanly cancels and stops the dream scheduler without hanging.
+        tokio::time::timeout(Duration::from_secs(5), host.shutdown())
+            .await
+            .expect("Host::shutdown must complete cleanly without hanging");
+        assert!(
+            scheduler.is_finished(),
+            "dream scheduler task must finish during Host::shutdown"
+        );
+        assert!(
+            host.dream_scheduler().is_none(),
+            "Host::shutdown must clear the dream scheduler handle"
+        );
     }
 }

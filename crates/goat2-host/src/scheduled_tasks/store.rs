@@ -4,6 +4,7 @@
 //! `busy_timeout = 5000`, and `foreign_keys = ON`. Also supports an in-memory SQLite database
 //! for unit tests.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
@@ -17,12 +18,10 @@ const SCHEDULE_MAINTENANCE_WRITE_INTERVAL: u64 = 64;
 
 use super::time::{compute_next_run_ms, format_rfc3339_ms};
 use super::{
-    LastRunRecord, LastRunStatus, MAX_RECENT_RUNS, MIN_INTERVAL_MS, SCHEDULED_TASKS_DB_FILE,
-    ScheduleError, StoredNotificationPolicy, StoredSchedule, TaskRecord, WebhookDeliveryRecord,
+    LastRunRecord, LastRunStatus, MAX_CATCH_UP_GRACE_MS, MAX_RECENT_RUNS, MIN_CATCH_UP_GRACE_MS,
+    MIN_INTERVAL_MS, SCHEDULED_TASKS_DB_FILE, ScheduleError, StoredNotificationPolicy,
+    StoredSchedule, TaskRecord, WebhookDeliveryRecord,
 };
-
-/// Maximum catch-up grace window for fixed-time schedules (12 hours).
-const MAX_FIXED_TIME_GRACE_MS: i64 = 12 * 60 * 60 * 1000;
 
 /// Clamp legacy pre-existing interval schedules below `MIN_INTERVAL_MS` up to the minimum cadence
 /// so tasks saved before the 1-minute floor cannot spin on claim or tick.
@@ -35,20 +34,20 @@ fn effective_schedule(schedule: &StoredSchedule) -> StoredSchedule {
     }
 }
 
-/// Compute the half-period catch-up grace window for a due scheduled task.
+/// Compute the bounded `[2m, 2h]` half-period catch-up grace window for a due scheduled task.
 /// Overdue firings beyond this window have `next_run_at_ms` advanced forward silently without
 /// dispatching so sleeping/restarted hosts never stampede stale scheduled runs.
 pub(crate) fn catch_up_grace_ms(schedule: &StoredSchedule, due_at_ms: i64) -> Option<i64> {
     let schedule = effective_schedule(schedule);
     match &schedule {
         StoredSchedule::Interval { every_ms } => {
-            let half = (every_ms / 2).max(1);
-            Some(i64::try_from(half).unwrap_or(i64::MAX))
+            let half = i64::try_from(every_ms / 2).unwrap_or(i64::MAX);
+            Some(half.clamp(MIN_CATCH_UP_GRACE_MS, MAX_CATCH_UP_GRACE_MS))
         }
         StoredSchedule::FixedTime { .. } => {
             let following_ms = compute_next_run_ms(&schedule, due_at_ms)?;
             let gap = following_ms.saturating_sub(due_at_ms);
-            Some((gap / 2).clamp(MIN_INTERVAL_MS as i64, MAX_FIXED_TIME_GRACE_MS))
+            Some((gap / 2).clamp(MIN_CATCH_UP_GRACE_MS, MAX_CATCH_UP_GRACE_MS))
         }
         StoredSchedule::Webhook { .. } => None,
     }
@@ -110,6 +109,23 @@ CREATE TABLE IF NOT EXISTS webhook_deliveries (
 
 CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_task_received
     ON webhook_deliveries(task_id, received_at_ms DESC, id DESC);
+
+CREATE TABLE IF NOT EXISTS scheduled_origin_threads (
+    thread_id TEXT PRIMARY KEY,
+    depth INTEGER NOT NULL DEFAULT 1,
+    created_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS scheduled_origin_inputs (
+    thread_id TEXT NOT NULL,
+    client_request_id TEXT NOT NULL,
+    depth INTEGER NOT NULL DEFAULT 1,
+    created_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (thread_id, client_request_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_scheduled_origin_inputs_thread
+    ON scheduled_origin_inputs(thread_id);
 ";
 
 const SELECT_TASK_COLUMNS: &str = "
@@ -549,6 +565,141 @@ impl ScheduleStore {
         }
         tx.commit().map_err(db_err)?;
         Ok(eligible)
+    }
+
+    /// Advance any enabled due tasks that are already overdue beyond their bounded `[2m, 2h]`
+    /// catch-up grace window (e.g. after host sleep or restart), leaving tasks still within their
+    /// catch-up grace window untouched so the ticker can fire them.
+    pub fn advance_expired_due_tasks(&mut self, now_ms: i64) -> Result<usize, ScheduleError> {
+        let tx = self.conn.transaction().map_err(db_err)?;
+        let sql = format!(
+            "SELECT {SELECT_TASK_COLUMNS} FROM scheduled_tasks
+             WHERE enabled = 1 AND next_run_at_ms IS NOT NULL AND next_run_at_ms <= ?1
+             ORDER BY next_run_at_ms ASC, id ASC"
+        );
+        let mut due = Vec::new();
+        {
+            let mut stmt = tx.prepare(&sql).map_err(db_err)?;
+            let rows = stmt
+                .query_map(params![now_ms], |r| Ok(row_to_task_raw(r)))
+                .map_err(db_err)?;
+            for row in rows {
+                due.push(row.map_err(db_err)??);
+            }
+        }
+        let mut advanced = 0usize;
+        for task in due {
+            let due_at_ms = task.next_run_at_ms.unwrap_or(now_ms);
+            let effective = effective_schedule(&task.schedule);
+            let overdue_ms = now_ms.saturating_sub(due_at_ms);
+            let expired = catch_up_grace_ms(&effective, due_at_ms)
+                .is_none_or(|grace_ms| overdue_ms > grace_ms);
+            if expired {
+                let next_ms = compute_next_run_ms(&effective, now_ms);
+                tx.execute(
+                    "UPDATE scheduled_tasks SET next_run_at_ms = ?2, updated_at_ms = ?3 WHERE id = ?1",
+                    params![task.id, next_ms, now_ms],
+                )
+                .map_err(db_err)?;
+                advanced += 1;
+            }
+        }
+        tx.commit().map_err(db_err)?;
+        if advanced > 0 {
+            self.record_write();
+        }
+        Ok(advanced)
+    }
+
+    /// Persist a thread-level scheduled-origin marker (for threads born from a scheduled task
+    /// run: child threads, locally launched threads, or remotely launched threads).
+    pub fn record_scheduled_origin_thread(
+        &mut self,
+        thread_id: &str,
+        depth: u32,
+        now_ms: i64,
+    ) -> Result<(), ScheduleError> {
+        let depth = i64::from(depth.max(1));
+        self.conn
+            .execute(
+                "INSERT INTO scheduled_origin_threads (thread_id, depth, created_at_ms)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(thread_id) DO UPDATE SET
+                    depth = MAX(scheduled_origin_threads.depth, excluded.depth)",
+                params![thread_id, depth, now_ms],
+            )
+            .map_err(db_err)?;
+        self.record_write();
+        Ok(())
+    }
+
+    /// Look up the persisted thread-level scheduled-origin depth for `thread_id`.
+    pub fn scheduled_origin_thread_depth(
+        &self,
+        thread_id: &str,
+    ) -> Result<Option<u32>, ScheduleError> {
+        let depth: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT depth FROM scheduled_origin_threads WHERE thread_id = ?1",
+                params![thread_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db_err)?;
+        Ok(depth.map(|d| u32::try_from(d.max(1)).unwrap_or(u32::MAX)))
+    }
+
+    /// Persist an input-scoped scheduled-origin marker `(thread_id, client_request_id)` so a
+    /// scheduled-origin message delivered to an existing thread (via `thread.send`, `continueFrom`,
+    /// or remote `SendThread`) taints ONLY the run executing that input without permanently
+    /// tainting future human messages on that thread.
+    pub fn record_scheduled_origin_input(
+        &mut self,
+        thread_id: &str,
+        client_request_id: &str,
+        depth: u32,
+        now_ms: i64,
+    ) -> Result<(), ScheduleError> {
+        let depth = i64::from(depth.max(1));
+        self.conn
+            .execute(
+                "INSERT INTO scheduled_origin_inputs (thread_id, client_request_id, depth, created_at_ms)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(thread_id, client_request_id) DO UPDATE SET
+                    depth = MAX(scheduled_origin_inputs.depth, excluded.depth)",
+                params![thread_id, client_request_id, depth, now_ms],
+            )
+            .map_err(db_err)?;
+        self.record_write();
+        Ok(())
+    }
+
+    /// Load all persisted input-scoped scheduled-origin `client_request_id -> depth` entries for
+    /// `thread_id`.
+    pub fn scheduled_origin_inputs_for_thread(
+        &self,
+        thread_id: &str,
+    ) -> Result<HashMap<String, u32>, ScheduleError> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT client_request_id, depth FROM scheduled_origin_inputs WHERE thread_id = ?1",
+            )
+            .map_err(db_err)?;
+        let rows = stmt
+            .query_map(params![thread_id], |r| {
+                let key: String = r.get(0)?;
+                let depth: i64 = r.get(1)?;
+                Ok((key, u32::try_from(depth.max(1)).unwrap_or(u32::MAX)))
+            })
+            .map_err(db_err)?;
+        let mut out = HashMap::new();
+        for row in rows {
+            let (k, d) = row.map_err(db_err)?;
+            out.insert(k, d);
+        }
+        Ok(out)
     }
 
     /// Record that a firing was accepted/dispatched into a thread.

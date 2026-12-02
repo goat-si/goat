@@ -178,6 +178,9 @@ pub struct HostOptions {
     /// Optional clock override for the host's [crate::scheduled_tasks::ScheduledTaskService];
     /// `None` uses the system clock. Tests inject one to advance time deterministically.
     pub schedule_clock: Option<crate::scheduled_tasks::ScheduleClock>,
+    /// Optional schedule override for the background memory dreaming scheduler; `None` uses
+    /// [`crate::memory::DreamScheduleConfig::default`].
+    pub dream_schedule: Option<crate::memory::DreamScheduleConfig>,
 }
 
 impl std::fmt::Debug for HostOptions {
@@ -284,6 +287,7 @@ impl HostOptions {
             grant_wait: crate::grants::DEFAULT_GRANT_WAIT,
             usage_ledger_config: None,
             schedule_clock: None,
+            dream_schedule: None,
         }
     }
 
@@ -690,6 +694,8 @@ pub(crate) struct Inner {
     pub search: OnceLock<Arc<crate::search::SearchIndex>>,
     /// Markdown-first memory store & Pen 2 memory sync service (Lane MS-H).
     pub memory: Arc<crate::memory::MemoryService>,
+    /// Background memory dreaming consolidation scheduler handle; stopped cleanly in [Host::shutdown].
+    dream_scheduler: Mutex<Option<crate::memory::DreamSchedulerHandle>>,
     /// Non-blocking incremental Usage Ledger service.
     pub usage_ledger: Arc<crate::providers::usage_ledger::UsageLedgerService>,
     /// Persistent scheduled tasks (interval, fixed_time, webhook) and background ticker.
@@ -777,6 +783,158 @@ impl Drop for SecretAnswerGuard {
         }
         drop(in_flight);
         self.host.notify_secret_request(&self.key.0);
+    }
+}
+
+/// `ThreadStore`-backed turn source for the background memory dreaming consolidation scheduler.
+///
+/// Holds only a `Weak<Inner>` so the background task never keeps the host or thread store lock
+/// alive past shutdown, respects `memory_enabled`, thread kinds, and per-thread privacy ceilings,
+/// and extracts only bounded unprocessed turns beyond each thread's persisted watermark.
+struct HostDreamTurnSource {
+    inner: std::sync::Weak<Inner>,
+    max_threads: usize,
+    max_turns: usize,
+    max_bytes: usize,
+}
+
+impl crate::memory::DreamTurnSource for HostDreamTurnSource {
+    fn collect_threads(&self) -> Vec<crate::memory::DreamThreadInput> {
+        let Some(inner) = self.inner.upgrade() else {
+            return Vec::new();
+        };
+        if inner
+            .shutting_down
+            .load(std::sync::atomic::Ordering::SeqCst)
+            || !inner.memory.is_enabled()
+            || !inner.settings.get().memory_enabled
+        {
+            return Vec::new();
+        }
+        let watermarks = inner
+            .memory
+            .dream_engine()
+            .watermark_store()
+            .load()
+            .unwrap_or_default();
+
+        let mut cards = inner.store.cards();
+        cards.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+
+        let mut out = Vec::new();
+        let mut total_turns = 0usize;
+        let mut total_bytes = 0usize;
+
+        for card in cards {
+            if inner
+                .shutting_down
+                .load(std::sync::atomic::Ordering::SeqCst)
+                || out.len() >= self.max_threads
+                || total_turns >= self.max_turns
+                || total_bytes >= self.max_bytes
+            {
+                break;
+            }
+            if card.archived_at.is_some() {
+                continue;
+            }
+            let ceiling = inner.memory.thread_ceiling(&card.id);
+            let effective = ceiling.resolve(true, &card.kind);
+            if effective != goat2_contracts::MemoryAccessCeiling::ReadWrite {
+                continue;
+            }
+            let last_seq = watermarks
+                .get(card.id.as_str())
+                .map_or(0, |w| w.last_processed_seq);
+            if card.applied_seq <= last_seq {
+                continue;
+            }
+            let Ok(lines) = inner.store.read_after(&card.id, last_seq) else {
+                continue;
+            };
+            let mut turns = Vec::new();
+            for line in lines {
+                if total_turns >= self.max_turns || total_bytes >= self.max_bytes {
+                    break;
+                }
+                let extracted = match line.event {
+                    LogEvent::InputAccepted(input) if input.from.is_human() => {
+                        let text = input.text.trim();
+                        (!text.is_empty()).then(|| {
+                            (
+                                input.input_id.as_str().to_owned(),
+                                crate::memory::DreamTurnRole::User,
+                                text.to_owned(),
+                            )
+                        })
+                    }
+                    LogEvent::ItemCompleted(done) => match done.item.body {
+                        goat2_contracts::TurnItemBody::AssistantMessage { text, .. } => {
+                            let trimmed = text.trim();
+                            (!trimmed.is_empty()).then(|| {
+                                (
+                                    done.item.id.as_str().to_owned(),
+                                    crate::memory::DreamTurnRole::Assistant,
+                                    trimmed.to_owned(),
+                                )
+                            })
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let Some((turn_id, role, mut text)) = extracted else {
+                    continue;
+                };
+                let remaining = self.max_bytes.saturating_sub(total_bytes);
+                if remaining == 0 {
+                    break;
+                }
+                if text.len() > remaining {
+                    if !turns.is_empty() || total_bytes > 0 {
+                        break;
+                    }
+                    let mut end = remaining;
+                    while end > 0 && !text.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    text.truncate(end);
+                    if text.is_empty() {
+                        break;
+                    }
+                }
+                total_bytes = total_bytes.saturating_add(text.len());
+                total_turns = total_turns.saturating_add(1);
+                turns.push(crate::memory::DreamTurn {
+                    seq: line.seq,
+                    turn_id,
+                    role,
+                    text,
+                    timestamp: line.at,
+                });
+            }
+            if turns.is_empty() {
+                continue;
+            }
+            let (scope, project_key) = match card.project_id.as_ref() {
+                Some(pid) => (
+                    goat2_contracts::MemoryScope::Project,
+                    Some(crate::memory::mcp::derive_project_key(
+                        Some(pid.as_str()),
+                        Some(card.engine.cwd.as_str()),
+                        &card.id,
+                    )),
+                ),
+                None => (goat2_contracts::MemoryScope::User, None),
+            };
+            out.push(crate::memory::DreamThreadInput {
+                thread_id: card.id.as_str().to_owned(),
+                project_key,
+                scope,
+                turns,
+            });
+        }
+        out
     }
 }
 
@@ -1146,6 +1304,7 @@ impl Host {
                 acp_registry: OnceLock::new(),
                 search: OnceLock::new(),
                 memory,
+                dream_scheduler: Mutex::new(None),
                 usage_ledger,
                 scheduled_tasks,
                 diagnostics,
@@ -1454,6 +1613,7 @@ impl Host {
         self.spawn_secret_sweep();
         crate::worktree::cleanup_run::start_schedule(self);
         self.inner.memory.start_background();
+        self.start_dream_scheduler();
         self.inner.usage_ledger.start_background();
         self.inner.scheduled_tasks.start_background(self);
         self.spawn_memory_sync_trigger_loop();
@@ -1509,6 +1669,35 @@ impl Host {
     /// Admits an engine start, or None once shutdown began (nothing new starts after that).
     pub fn memory(&self) -> &Arc<crate::memory::MemoryService> {
         &self.inner.memory
+    }
+
+    /// Handle to this host's background dreaming consolidation scheduler, if started.
+    pub fn dream_scheduler(&self) -> Option<crate::memory::DreamSchedulerHandle> {
+        self.inner
+            .dream_scheduler
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    fn start_dream_scheduler(&self) {
+        let mut slot = self
+            .inner
+            .dream_scheduler
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if slot.is_some() {
+            return;
+        }
+        let schedule = self.inner.opts.dream_schedule.clone().unwrap_or_default();
+        let cfg = &schedule.dream_config;
+        let source: Arc<dyn crate::memory::DreamTurnSource> = Arc::new(HostDreamTurnSource {
+            inner: Arc::downgrade(&self.inner),
+            max_threads: cfg.max_threads_per_run.max(1),
+            max_turns: cfg.max_turns_per_run.max(1),
+            max_bytes: cfg.max_bytes_per_run.max(1024),
+        });
+        *slot = Some(self.inner.memory.start_dream_scheduler(source, schedule));
     }
 
     pub fn usage_ledger(&self) -> &Arc<crate::providers::usage_ledger::UsageLedgerService> {
@@ -1671,6 +1860,15 @@ impl Host {
     /// Stop every engine process (app quit).
     pub async fn shutdown(&self) {
         let _shutdown = self.inner.shutdown_lock.lock().await;
+        let dream_handle = self
+            .inner
+            .dream_scheduler
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take();
+        if let Some(ref dream) = dream_handle {
+            dream.shutdown();
+        }
         self.inner.usage_ledger.shutdown();
         self.inner.forge.shutdown().await;
         self.inner.remote_dispatch.shutdown();
@@ -1816,6 +2014,16 @@ impl Host {
             task.abort();
         }
         aborted.extend(tasks);
+        if let Some(dream) = dream_handle {
+            let dream_grace = Instant::now() + Duration::from_millis(500);
+            while !dream.is_finished() && Instant::now() < dream_grace {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            if !dream.is_finished() {
+                dream.abort();
+            }
+            aborted.push(dream.abort_handle());
+        }
         // An aborted task drops its Host clone (and, with the last one, the store lock) only
         // when the runtime polls it again; the flush below may finish without yielding, so wait
         // for them (bounded) and a caller can reopen the data folder right after (P3-T: 4 of 722

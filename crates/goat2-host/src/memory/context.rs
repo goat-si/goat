@@ -28,6 +28,21 @@ pub async fn session_memory_block(
     }
 }
 
+/// Provenance metadata extracted from a rendered `<goat_memory>` L1 prompt block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InjectedMemoryContext {
+    pub sources: Vec<String>,
+    pub excerpt: Option<String>,
+}
+
+/// Extracts receipt provenance (`sources`, `excerpt`) from a rendered `<goat_memory>` L1 block.
+pub fn extract_injected_memory_context(block: &str) -> InjectedMemoryContext {
+    InjectedMemoryContext {
+        sources: extract_injected_l1_sources(block),
+        excerpt: extract_first_injected_fact(block),
+    }
+}
+
 /// Builds the `<goat_memory>` L1 context block and records a `Provided` turn memory receipt
 /// whenever a non-empty block is injected for `thread_id`.
 pub async fn session_memory_block_with_receipt(
@@ -39,11 +54,13 @@ pub async fn session_memory_block_with_receipt(
     ceiling: LaunchMemoryCeiling,
 ) -> Option<String> {
     let block = session_memory_block(service, memory_enabled, kind, ceiling).await?;
-    let sources = extract_injected_l1_sources(&block);
-    let excerpt = extract_first_injected_fact(&block);
-    service
-        .receipts()
-        .record_provided(thread_id, turn_id, &sources, excerpt.as_deref());
+    let injected = extract_injected_memory_context(&block);
+    service.receipts().record_provided(
+        thread_id,
+        turn_id,
+        &injected.sources,
+        injected.excerpt.as_deref(),
+    );
     Some(block)
 }
 

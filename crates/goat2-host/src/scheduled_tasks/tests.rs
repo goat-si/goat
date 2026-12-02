@@ -966,12 +966,17 @@ fn interval_below_min_is_rejected_at_validation_create_and_update() {
 }
 
 #[test]
-fn claim_due_tasks_enforces_half_period_catch_up_grace_window() {
+fn claim_due_tasks_enforces_bounded_catch_up_grace_window() {
+    use super::{MAX_CATCH_UP_GRACE_MS, MIN_CATCH_UP_GRACE_MS};
+
+    assert_eq!(MIN_CATCH_UP_GRACE_MS, 120_000);
+    assert_eq!(MAX_CATCH_UP_GRACE_MS, 7_200_000);
+
     let mut store = ScheduleStore::open_in_memory().unwrap();
     let t0 = 1_796_153_400_000_i64;
     let due_at = t0 + 60_000;
 
-    let make_task = |id: &str, every_ms: u64, next_run_at_ms: i64| super::TaskRecord {
+    let make_task = |id: &str, schedule: StoredSchedule, next_run_at_ms: i64| super::TaskRecord {
         id: id.to_owned(),
         project_id: "proj_1".to_owned(),
         title: id.to_owned(),
@@ -979,7 +984,7 @@ fn claim_due_tasks_enforces_half_period_catch_up_grace_window() {
         enabled: true,
         bound_thread_id: None,
         fresh_session: false,
-        schedule: StoredSchedule::Interval { every_ms },
+        schedule,
         notification_policy: StoredNotificationPolicy::AllRuns,
         next_run_at_ms: Some(next_run_at_ms),
         last_run_status: LastRunStatus::Never,
@@ -998,27 +1003,133 @@ fn claim_due_tasks_enforces_half_period_catch_up_grace_window() {
         updated_at_ms: t0,
     };
 
-    // Task A: due at t0 + 60_000 with every_ms = 60_000 -> grace = 30_000.
-    // Overdue by exactly 30_000 -> MUST fire.
+    // 1. Floor bound (2m): every_ms = 60_000 -> half = 30s, clamped UP to MIN_CATCH_UP_GRACE_MS (120_000 ms).
     store
-        .insert_task(&make_task("sched_within", 60_000, due_at))
+        .insert_task(&make_task(
+            "sched_floor_within",
+            StoredSchedule::Interval { every_ms: 60_000 },
+            due_at,
+        ))
         .unwrap();
-    // Task B: due at t0 + 60_000 with every_ms = 60_000 -> grace = 30_000.
-    // Make it due 1 ms earlier so at due_at + 30_000 it is overdue by 30_001 -> MUST skip and advance.
     store
-        .insert_task(&make_task("sched_stale", 60_000, due_at - 1))
+        .insert_task(&make_task(
+            "sched_floor_stale",
+            StoredSchedule::Interval { every_ms: 60_000 },
+            due_at - 1,
+        ))
         .unwrap();
 
-    let now = due_at + 30_000;
-    let claimed = store.claim_due_tasks(now).unwrap();
+    let now_floor = due_at + MIN_CATCH_UP_GRACE_MS;
+    let claimed = store.claim_due_tasks(now_floor).unwrap();
     let ids: Vec<&str> = claimed.iter().map(|t| t.id.as_str()).collect();
-    assert_eq!(ids, vec!["sched_within"]);
+    assert_eq!(ids, vec!["sched_floor_within"]);
 
-    // Both tasks had next_run_at_ms advanced forward in SQLite.
-    let within = store.get_task("sched_within").unwrap().unwrap();
-    assert_eq!(within.next_run_at_ms, Some(now + 60_000));
-    let stale = store.get_task("sched_stale").unwrap().unwrap();
-    assert_eq!(stale.next_run_at_ms, Some(now + 60_000));
+    let within = store.get_task("sched_floor_within").unwrap().unwrap();
+    assert_eq!(within.next_run_at_ms, Some(now_floor + 60_000));
+    let stale = store.get_task("sched_floor_stale").unwrap().unwrap();
+    assert_eq!(stale.next_run_at_ms, Some(now_floor + 60_000));
+
+    // 2. Interior (half-period): every_ms = 600_000 (10m) -> grace = 300_000 (5m).
+    let mut store2 = ScheduleStore::open_in_memory().unwrap();
+    store2
+        .insert_task(&make_task(
+            "sched_mid_within",
+            StoredSchedule::Interval { every_ms: 600_000 },
+            due_at,
+        ))
+        .unwrap();
+    store2
+        .insert_task(&make_task(
+            "sched_mid_stale",
+            StoredSchedule::Interval { every_ms: 600_000 },
+            due_at - 1,
+        ))
+        .unwrap();
+    let claimed_mid = store2.claim_due_tasks(due_at + 300_000).unwrap();
+    assert_eq!(
+        claimed_mid
+            .iter()
+            .map(|t| t.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["sched_mid_within"]
+    );
+
+    // 3. Ceiling bound (2h): every_ms = 24h -> half = 12h, clamped DOWN to MAX_CATCH_UP_GRACE_MS (7_200_000 ms).
+    let mut store3 = ScheduleStore::open_in_memory().unwrap();
+    let day_ms = 24 * 60 * 60 * 1000;
+    store3
+        .insert_task(&make_task(
+            "sched_ceil_within",
+            StoredSchedule::Interval { every_ms: day_ms },
+            due_at,
+        ))
+        .unwrap();
+    store3
+        .insert_task(&make_task(
+            "sched_ceil_stale",
+            StoredSchedule::Interval { every_ms: day_ms },
+            due_at - 1,
+        ))
+        .unwrap();
+    let claimed_ceil = store3
+        .claim_due_tasks(due_at + MAX_CATCH_UP_GRACE_MS)
+        .unwrap();
+    assert_eq!(
+        claimed_ceil
+            .iter()
+            .map(|t| t.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["sched_ceil_within"]
+    );
+
+    // 4. FixedTime daily also clamps at MAX_CATCH_UP_GRACE_MS (2h).
+    let fixed_grace = super::store::catch_up_grace_ms(
+        &StoredSchedule::FixedTime {
+            time_of_day: "09:00".to_owned(),
+            weekdays: None,
+        },
+        due_at,
+    )
+    .unwrap();
+    assert_eq!(fixed_grace, MAX_CATCH_UP_GRACE_MS);
+
+    // 5. Startup load (`advance_expired_due_tasks`) advances expired overdue tasks while keeping
+    //    tasks within `[2m, 2h]` catch-up grace ready to fire.
+    let mut store4 = ScheduleStore::open_in_memory().unwrap();
+    store4
+        .insert_task(&make_task(
+            "sched_load_within",
+            StoredSchedule::Interval { every_ms: 60_000 },
+            due_at,
+        ))
+        .unwrap();
+    store4
+        .insert_task(&make_task(
+            "sched_load_expired",
+            StoredSchedule::Interval { every_ms: 60_000 },
+            due_at - 1,
+        ))
+        .unwrap();
+    let advanced = store4
+        .advance_expired_due_tasks(due_at + MIN_CATCH_UP_GRACE_MS)
+        .unwrap();
+    assert_eq!(advanced, 1);
+    assert_eq!(
+        store4
+            .get_task("sched_load_within")
+            .unwrap()
+            .unwrap()
+            .next_run_at_ms,
+        Some(due_at)
+    );
+    assert_eq!(
+        store4
+            .get_task("sched_load_expired")
+            .unwrap()
+            .unwrap()
+            .next_run_at_ms,
+        Some(due_at + MIN_CATCH_UP_GRACE_MS + 60_000)
+    );
 }
 
 #[test]
@@ -1400,4 +1511,376 @@ async fn unbound_task_picks_enabled_non_codex_provider_and_refuses_zero_provider
     assert_eq!(last_run.dispatched_at, None);
     assert!(last_run.completed_at.is_some());
     host2.shutdown().await;
+}
+
+#[tokio::test]
+async fn scheduled_origin_guard_persists_across_restart_blocks_update_and_preserves_human_threads()
+{
+    use std::time::{Duration, Instant};
+
+    use crate::api::{Caller, ErrorCode, ReportDeliveryMode, SurfaceResult, WsHost};
+    use crate::core::{Host, HostOptions};
+    use crate::engine::fake::{FakeEngine, FakeScript};
+    use crate::stall::StallRecorder;
+    use crate::store::LaneAStore;
+    use goat2_contracts::{
+        ClientFrame, InputAccepted, InputId, InputMode, InputSource, LogEvent, RunFinished, RunId,
+        RunOutcome, RunStarted, ThreadId, ThreadKind,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let t0 = 1_770_000_000_000_i64;
+    let (_, clock1) = fixed_clock(t0);
+
+    // Phase 1: open host, record a thread-level descendant AND an input-scoped message on a human thread.
+    let (descendant_tid, human_tid, sched_run_id, human_run_id, task_id) = {
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let fake = FakeEngine::new(FakeScript {
+            auto_finish: false,
+            ..FakeScript::default()
+        });
+        let host = Host::open(
+            HostOptions {
+                schedule_clock: Some(clock1),
+                ..HostOptions::new(
+                    dir.path().to_path_buf(),
+                    1,
+                    "tok".into(),
+                    dir.path().display().to_string(),
+                )
+            },
+            Arc::new(store),
+            Arc::new(fake.clone()),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+
+        let start = |title: &str, key: &str| ClientFrame::StartThread {
+            attachments: None,
+            machine: None,
+            req_id: key.into(),
+            client_request_id: key.into(),
+            kind: ThreadKind::User,
+            title: Some(title.into()),
+            bot_id: None,
+            parent: None,
+            side_chat_of: None,
+            model_selection: Some(ModelSelection {
+                instance_id: "codex".into(),
+                model: "gpt-6-astra".into(),
+                options: None,
+            }),
+            runtime_mode: Some(RuntimeMode::FullAccess),
+            cwd: Some("/tmp".into()),
+            text: None,
+            mode: None,
+            workspace_strategy: None,
+            project_id: None,
+        };
+        let descendant_tid = host
+            .command(start("Scheduled descendant", "start-desc"))
+            .await
+            .unwrap()
+            .thread_id
+            .unwrap();
+        let human_tid = host
+            .command(start("Human thread", "start-human"))
+            .await
+            .unwrap()
+            .thread_id
+            .unwrap();
+
+        let created = host
+            .scheduled_tasks()
+            .create_task(base_interval_request("default", "Guard target"))
+            .unwrap();
+
+        // Persist thread-level guard for `descendant_tid` (depth 2).
+        host.scheduled_tasks()
+            .mark_scheduled_descendant_with_depth(descendant_tid.clone(), 2)
+            .unwrap();
+
+        // Persist input-scoped guard for a scheduled-origin `thread.send` into `human_tid`.
+        let sched_key = "mcp:sched-parent:send:msg-1";
+        host.scheduled_tasks()
+            .mark_scheduled_input_key(&human_tid, sched_key, 2)
+            .unwrap();
+
+        let sched_input_id = InputId::new("in-sched-1");
+        let sched_run_id = RunId::new("run-sched-1");
+        let human_input_id = InputId::new("in-human-1");
+        let human_run_id = RunId::new("run-human-1");
+        host.inner
+            .store
+            .append(
+                &human_tid,
+                vec![
+                    LogEvent::InputAccepted(InputAccepted {
+                        input_id: sched_input_id.clone(),
+                        from: InputSource::System,
+                        text: "automated follow-up".into(),
+                        attachments: Vec::new(),
+                        mode: InputMode::Followup,
+                        starts_run: true,
+                        client_request_id: sched_key.to_owned(),
+                        kind: None,
+                        source: None,
+                        request_hash: None,
+                        created_by: None,
+                        sender_thread_id: None,
+                        creation_source: None,
+                    }),
+                    LogEvent::RunStarted(RunStarted {
+                        run_id: sched_run_id.clone(),
+                        input_ids: vec![sched_input_id],
+                        generation: 1,
+                        engine_ref: None,
+                    }),
+                    LogEvent::RunFinished(RunFinished {
+                        run_id: sched_run_id.clone(),
+                        outcome: RunOutcome::Completed,
+                        reason: None,
+                        token_usage: None,
+                        stopped_by: None,
+                    }),
+                    LogEvent::InputAccepted(InputAccepted {
+                        input_id: human_input_id.clone(),
+                        from: InputSource::User,
+                        text: "human follow-up".into(),
+                        attachments: Vec::new(),
+                        mode: InputMode::Followup,
+                        starts_run: true,
+                        client_request_id: "user-msg-1".into(),
+                        kind: None,
+                        source: None,
+                        request_hash: None,
+                        created_by: None,
+                        sender_thread_id: None,
+                        creation_source: None,
+                    }),
+                    LogEvent::RunStarted(RunStarted {
+                        run_id: human_run_id.clone(),
+                        input_ids: vec![human_input_id],
+                        generation: 1,
+                        engine_ref: None,
+                    }),
+                ],
+            )
+            .unwrap();
+
+        host.shutdown().await;
+        (
+            descendant_tid,
+            human_tid,
+            sched_run_id,
+            human_run_id,
+            created.scheduled_task_id,
+        )
+    };
+
+    // Phase 2: restart host from the same data_dir and verify SQLite guard persistence + scoping.
+    let (_, clock2) = fixed_clock(t0 + 5_000);
+    let (store2, _) = LaneAStore::open(dir.path()).unwrap();
+    let fake2 = FakeEngine::new(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    });
+    let host2 = Host::open(
+        HostOptions {
+            schedule_clock: Some(clock2),
+            ..HostOptions::new(
+                dir.path().to_path_buf(),
+                1,
+                "tok".into(),
+                dir.path().display().to_string(),
+            )
+        },
+        Arc::new(store2),
+        Arc::new(fake2.clone()),
+        StallRecorder::open(dir.path()).unwrap(),
+    )
+    .unwrap();
+    host2.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host2.start(&[]).await.unwrap();
+
+    // 1. Thread-level scheduled descendant survives host restart with its depth intact.
+    assert_eq!(
+        host2
+            .scheduled_tasks()
+            .scheduled_task_origin_depth(&host2, &descendant_tid, &RunId::new("run-after-restart"))
+            .await,
+        Ok(Some(2))
+    );
+
+    // 2. Scheduled input on human thread is recognized as scheduled-origin across restart...
+    assert_eq!(
+        host2
+            .scheduled_tasks()
+            .scheduled_task_origin_depth(&host2, &human_tid, &sched_run_id)
+            .await,
+        Ok(Some(2))
+    );
+    // ...while the subsequent HUMAN run on that exact same thread is NOT tainted!
+    assert_eq!(
+        host2
+            .scheduled_tasks()
+            .scheduled_task_origin_depth(&host2, &human_tid, &human_run_id)
+            .await,
+        Ok(None)
+    );
+
+    // 3. Start an active run on `descendant_tid` and verify `schedule.update` is hard-blocked
+    //    with `recursive_schedule_forbidden`.
+    host2
+        .command(ClientFrame::SendInput {
+            req_id: "send-desc".into(),
+            client_request_id: "send-desc".into(),
+            thread_id: descendant_tid.clone(),
+            text: "try updating schedule".into(),
+            attachments: None,
+            mode: InputMode::Followup,
+            workspace_strategy: None,
+        })
+        .await
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let active_run = loop {
+        if let Some(rt) = host2.runtime_of(&descendant_tid)
+            && let Some(run_id) = rt.active_run
+        {
+            break (run_id, rt.process_generation);
+        }
+        assert!(Instant::now() < deadline, "descendant turn did not start");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    let caller = Caller {
+        thread_id: descendant_tid.clone(),
+        run_id: active_run.0,
+        process_generation: active_run.1,
+        kind: ThreadKind::User,
+    };
+    for path in ["schedule.create", "schedule.update", "schedule.run"] {
+        let res = super::gate::fence_and_authorize_schedule_write(
+            &host2,
+            &caller,
+            path,
+            Some(&task_id),
+            true,
+        )
+        .await;
+        match res {
+            Err(SurfaceResult::Error { error }) => {
+                assert_eq!(error.code, ErrorCode::PermissionDenied, "path={path}");
+                assert_eq!(error.reason, "recursive_schedule_forbidden", "path={path}");
+                if path == "schedule.update" {
+                    assert!(
+                        error.message.contains("update"),
+                        "expected 'update' verb in message: {}",
+                        error.message
+                    );
+                }
+            }
+            other => panic!("expected recursive_schedule_forbidden for {path}, got {other:?}"),
+        }
+    }
+
+    // 4. Remote Pen 2 `LaunchThread` and `SendThread` wire compatibility + receiver persistence.
+    use crate::mcp::remote_dispatch::{
+        PeerRpcBody, PeerRpcRequest, RemoteWorkKind, handle_peer_rpc,
+    };
+    use crate::ws::peer::Peer;
+
+    let legacy_launch = PeerRpcRequest {
+        req_id: "r-legacy".into(),
+        body: PeerRpcBody::LaunchThread {
+            caller_thread_id: ThreadId::new("origin-t"),
+            caller_runtime_mode: RuntimeMode::FullAccess,
+            correlation_id: "corr-legacy".into(),
+            work_kind: RemoteWorkKind::Launch,
+            title: "Normal Remote".into(),
+            project_id: None,
+            cwd: Some("/tmp".into()),
+            scratch: Some(true),
+            model_selection: None,
+            fallback_model_selection: None,
+            runtime_mode: None,
+            workspace_strategy: None,
+            message: None,
+            notify_on_completion: false,
+            report_delivery: ReportDeliveryMode::None,
+            client_request_id: None,
+            caller_thread_title: None,
+            launched_by: None,
+            scheduled_origin: None,
+            scheduled_origin_depth: None,
+        },
+    };
+    let legacy_json = serde_json::to_value(&legacy_launch).unwrap();
+    assert!(legacy_json["body"].get("scheduledOrigin").is_none());
+    assert!(legacy_json["body"].get("scheduledOriginDepth").is_none());
+
+    let peer = Peer {
+        node_id: "peer-sched".into(),
+        name: "Peer Sched".into(),
+    };
+    let sched_launch = PeerRpcRequest {
+        req_id: "r-sched".into(),
+        body: PeerRpcBody::LaunchThread {
+            caller_thread_id: ThreadId::new("origin-sched"),
+            caller_runtime_mode: RuntimeMode::FullAccess,
+            correlation_id: "corr-sched".into(),
+            work_kind: RemoteWorkKind::Launch,
+            title: "Remote Scheduled Child".into(),
+            project_id: None,
+            cwd: Some("/tmp".into()),
+            scratch: Some(true),
+            model_selection: Some(ModelSelection {
+                instance_id: "codex".into(),
+                model: "gpt-6-astra".into(),
+                options: None,
+            }),
+            fallback_model_selection: None,
+            runtime_mode: Some(RuntimeMode::FullAccess),
+            workspace_strategy: None,
+            message: None,
+            notify_on_completion: false,
+            report_delivery: ReportDeliveryMode::None,
+            client_request_id: None,
+            caller_thread_title: None,
+            launched_by: None,
+            scheduled_origin: Some(true),
+            scheduled_origin_depth: Some(3),
+        },
+    };
+    let resp = handle_peer_rpc(&host2, &peer, sched_launch).await;
+    assert!(resp.ok, "remote launch failed: {resp:?}");
+    let remote_tid = ThreadId::new(
+        resp.value.unwrap()["threadId"]
+            .as_str()
+            .expect("threadId")
+            .to_owned(),
+    );
+    assert_eq!(
+        host2
+            .scheduled_tasks()
+            .scheduled_task_origin_depth(&host2, &remote_tid, &RunId::new("any-run"))
+            .await,
+        Ok(Some(3))
+    );
+
+    host2.shutdown().await;
+}
+
+#[test]
+fn silent_reply_handles_punctuation_and_rejects_false_positives() {
+    use super::runner::is_silent_reply;
+    assert!(is_silent_reply("[SILENT]"));
+    assert!(is_silent_reply("  [SILENT]  "));
+    assert!(is_silent_reply("[SILENT]: nothing to report"));
+    assert!(is_silent_reply("[SILENT]."));
+    assert!(is_silent_reply("[SILENT] - no updates"));
+    assert!(!is_silent_reply("[SILENTLY] ok"));
+    assert!(!is_silent_reply("Not [SILENT]"));
 }

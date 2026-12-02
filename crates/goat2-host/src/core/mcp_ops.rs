@@ -1058,16 +1058,43 @@ impl Host {
         {
             return internal(e);
         }
-        if self
+        let scheduled_depth = match self
             .inner
             .scheduled_tasks
-            .is_scheduled_task_origin(self, &caller.thread_id, &caller.run_id)
+            .scheduled_task_origin_depth(self, &caller.thread_id, &caller.run_id)
             .await
-            .unwrap_or(false)
         {
-            self.inner
+            Ok(depth) => depth,
+            Err(()) => {
+                return SurfaceResult::err(
+                    ErrorCode::Unavailable,
+                    "unavailable",
+                    "Could not verify scheduled-task origin; continuing child thread aborted.",
+                    true,
+                );
+            }
+        };
+        let input_key = continue_key.unwrap_or_else(|| {
+            format!(
+                "mcp:{}:continue:{}:{}",
+                caller.thread_id,
+                child.id,
+                new_id("call")
+            )
+        });
+        if let Some(depth) = scheduled_depth
+            && self
+                .inner
                 .scheduled_tasks
-                .mark_scheduled_descendant(child.id.clone());
+                .mark_scheduled_input_key(&child.id, &input_key, depth.saturating_add(1))
+                .is_err()
+        {
+            return SurfaceResult::err(
+                ErrorCode::Unavailable,
+                "unavailable",
+                "Could not persist scheduled-task origin guard; continuing child thread aborted.",
+                true,
+            );
         }
         let wait = args.mode == Some(StartMode::Wait);
         let rx = wait.then(|| {
@@ -1087,14 +1114,7 @@ impl Host {
             text: args.task,
             attachments: Vec::new(),
             mode: None,
-            client_request_id: continue_key.unwrap_or_else(|| {
-                format!(
-                    "mcp:{}:continue:{}:{}",
-                    caller.thread_id,
-                    child.id,
-                    new_id("call")
-                )
-            }),
+            client_request_id: input_key,
         };
         if crate::bot::registry::bot_of_thread(self, &child.id)
             .is_some_and(|b| b.archived_at.is_some())
@@ -3548,16 +3568,35 @@ impl McpHost for Host {
         ) {
             return internal(e);
         }
-        if self
+        let scheduled_depth = match self
             .inner
             .scheduled_tasks
-            .is_scheduled_task_origin(self, &caller.thread_id, &caller.run_id)
+            .scheduled_task_origin_depth(self, &caller.thread_id, &caller.run_id)
             .await
-            .unwrap_or(false)
         {
-            self.inner
+            Ok(depth) => depth,
+            Err(()) => {
+                return SurfaceResult::err(
+                    ErrorCode::Unavailable,
+                    "unavailable",
+                    "Could not verify scheduled-task origin; starting child thread aborted.",
+                    true,
+                );
+            }
+        };
+        if let Some(depth) = scheduled_depth
+            && self
+                .inner
                 .scheduled_tasks
-                .mark_scheduled_descendant(child.id.clone());
+                .mark_scheduled_descendant_with_depth(child.id.clone(), depth.saturating_add(1))
+                .is_err()
+        {
+            return SurfaceResult::err(
+                ErrorCode::Unavailable,
+                "unavailable",
+                "Could not persist scheduled-task origin guard; starting child thread aborted.",
+                true,
+            );
         }
         let wait = args.mode == Some(StartMode::Wait);
         // Register the waiter before the child can finish; the run owns this child as a
@@ -3704,16 +3743,37 @@ impl McpHost for Host {
                 }
             }
         };
-        if self
+        let scheduled_depth = match self
             .inner
             .scheduled_tasks
-            .is_scheduled_task_origin(self, &caller.thread_id, &caller.run_id)
+            .scheduled_task_origin_depth(self, &caller.thread_id, &caller.run_id)
             .await
-            .unwrap_or(false)
         {
-            self.inner
+            Ok(depth) => depth,
+            Err(()) => {
+                return SurfaceResult::err(
+                    ErrorCode::Unavailable,
+                    "unavailable",
+                    "Could not verify scheduled-task origin; sending message aborted.",
+                    true,
+                );
+            }
+        };
+        let input_key =
+            key.unwrap_or_else(|| format!("mcp:{}:send:{}", caller.thread_id, new_id("call")));
+        if let Some(depth) = scheduled_depth
+            && self
+                .inner
                 .scheduled_tasks
-                .mark_scheduled_descendant(child.id.clone());
+                .mark_scheduled_input_key(&child.id, &input_key, depth.saturating_add(1))
+                .is_err()
+        {
+            return SurfaceResult::err(
+                ErrorCode::Unavailable,
+                "unavailable",
+                "Could not persist scheduled-task origin guard; sending message aborted.",
+                true,
+            );
         }
         let input = NewInput {
             caller_run: None,
@@ -3728,8 +3788,7 @@ impl McpHost for Host {
             text: args.text,
             attachments: Vec::new(),
             mode: args.mode,
-            client_request_id: key
-                .unwrap_or_else(|| format!("mcp:{}:send:{}", caller.thread_id, new_id("call"))),
+            client_request_id: input_key,
         };
         match ask(self, &child.id, |tx| Msg::Input(input, tx)).await {
             Ok(InputAck { input_id, run_id }) => SurfaceResult::ok(json!({
