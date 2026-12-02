@@ -31,6 +31,20 @@ pub enum CursorNameLabel {
     Always,
 }
 
+/// Retention policy for daily episodic memory shards.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema,
+)]
+pub enum MemoryEpisodicRetention {
+    #[serde(rename = "never")]
+    Never,
+    #[serde(rename = "30d")]
+    Days30,
+    #[default]
+    #[serde(rename = "90d")]
+    Days90,
+}
+
 /// Settings the host applies. Each field has a default, so a file written by an older build reads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -152,6 +166,22 @@ pub struct HostSettings {
     #[serde(default)]
     #[ts(as = "Option<bool>", optional)]
     pub memory_sync_enabled: bool,
+    /// Retention policy for daily episodic memory shards (default `90d`).
+    #[serde(default)]
+    #[ts(as = "Option<MemoryEpisodicRetention>", optional)]
+    pub memory_episodic_retention: MemoryEpisodicRetention,
+    /// Whether scheduled background memory dreaming consolidation is enabled (default true).
+    #[serde(default = "default_true")]
+    #[ts(as = "Option<bool>", optional)]
+    pub memory_dream_enabled: bool,
+    /// Whether memory dreaming proposals affecting L1 require user approval (default true).
+    #[serde(default = "default_true")]
+    #[ts(as = "Option<bool>", optional)]
+    pub memory_dream_require_l1_approval: bool,
+    /// Whether local semantic memory embeddings are enabled on this host (default true).
+    #[serde(default = "default_true")]
+    #[ts(as = "Option<bool>", optional)]
+    pub memory_semantic_enabled: bool,
 }
 
 fn default_goat_bot_alerts() -> GoatBotAlerts {
@@ -223,6 +253,10 @@ impl Default for HostSettings {
             cursor_window_border: true,
             memory_enabled: true,
             memory_sync_enabled: false,
+            memory_episodic_retention: MemoryEpisodicRetention::Days90,
+            memory_dream_enabled: true,
+            memory_dream_require_l1_approval: true,
+            memory_semantic_enabled: true,
         }
     }
 }
@@ -292,6 +326,14 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         memory_enabled: bool,
         #[serde(default)]
         memory_sync_enabled: bool,
+        #[serde(default)]
+        memory_episodic_retention: MemoryEpisodicRetention,
+        #[serde(default = "default_true")]
+        memory_dream_enabled: bool,
+        #[serde(default = "default_true")]
+        memory_dream_require_l1_approval: bool,
+        #[serde(default = "default_true")]
+        memory_semantic_enabled: bool,
     }
     let f = FileSettings::deserialize(d)?;
     Ok(HostSettings {
@@ -316,6 +358,10 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         cursor_window_border: f.cursor_window_border,
         memory_enabled: f.memory_enabled,
         memory_sync_enabled: f.memory_sync_enabled,
+        memory_episodic_retention: f.memory_episodic_retention,
+        memory_dream_enabled: f.memory_dream_enabled,
+        memory_dream_require_l1_approval: f.memory_dream_require_l1_approval,
+        memory_semantic_enabled: f.memory_semantic_enabled,
     })
 }
 

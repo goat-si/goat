@@ -31,10 +31,31 @@ pub enum PeerSyncOutcome {
     Failed(String),
 }
 
+/// Validates that an outbound Pen 2 memory sync target is a bound, trusted personal peer.
+///
+/// Refuses empty or whitespace-only `pen_node_id` / `expected_device_id`. When `access` is
+/// supplied, enforces [`crate::ws::peer::PeerCapability::MemorySync`] (failing closed against
+/// `Worker`, `Voter`, `Phone`, self, non-members, and revoked peers).
+pub fn is_trusted_outbound_memory_peer(
+    access: Option<&crate::ws::peer::PeerAccess>,
+    pen_node_id: &str,
+    expected_device_id: &str,
+) -> bool {
+    if pen_node_id.trim().is_empty() || expected_device_id.trim().is_empty() {
+        return false;
+    }
+    match access {
+        Some(peer_access) => {
+            peer_access.peer_may(pen_node_id, crate::ws::peer::PeerCapability::MemorySync)
+        }
+        None => true,
+    }
+}
+
 /// Runs one complete bidirectional Pen 2 memory sync exchange on `socket` with bound peer
 /// `(pen_node_id, expected_device_id, peer_name)`.
 pub async fn run_client_sync_round<S>(
-    mut socket: WebSocketStream<S>,
+    socket: WebSocketStream<S>,
     service: &MemoryService,
     pen_node_id: &str,
     expected_device_id: &str,
@@ -43,8 +64,40 @@ pub async fn run_client_sync_round<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
+    run_client_sync_round_trusted(
+        socket,
+        service,
+        None,
+        pen_node_id,
+        expected_device_id,
+        peer_name,
+    )
+    .await
+}
+
+/// Runs one complete bidirectional Pen 2 memory sync exchange on `socket` with bound peer
+/// `(pen_node_id, expected_device_id, peer_name)`, enforcing [`is_trusted_outbound_memory_peer`]
+/// against `access` before opening the protocol handshake.
+pub async fn run_client_sync_round_trusted<S>(
+    mut socket: WebSocketStream<S>,
+    service: &MemoryService,
+    access: Option<&crate::ws::peer::PeerAccess>,
+    pen_node_id: &str,
+    expected_device_id: &str,
+    peer_name: &str,
+) -> PeerSyncOutcome
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
     if !service.is_sync_enabled() {
+        let _ = socket.close(None).await;
         return PeerSyncOutcome::Failed("memory sync is disabled".to_owned());
+    }
+    if !is_trusted_outbound_memory_peer(access, pen_node_id, expected_device_id) {
+        let _ = socket.close(None).await;
+        return PeerSyncOutcome::Failed(
+            "outbound memory sync refused: peer is not a trusted memory sync member".to_owned(),
+        );
     }
     let _ = service
         .set_peer_state(
@@ -102,6 +155,7 @@ where
         service,
         &mut session,
         pen_node_id,
+        expected_device_id,
         peer_name,
         &mut batch_counter,
         &mut outbound_caught_up,
@@ -179,6 +233,7 @@ where
                     service,
                     &mut session,
                     pen_node_id,
+                    expected_device_id,
                     peer_name,
                     &mut batch_counter,
                     &mut outbound_caught_up,
@@ -232,6 +287,7 @@ async fn execute_client_actions<S>(
     service: &MemoryService,
     session: &mut MemorySyncSession,
     pen_node_id: &str,
+    expected_device_id: &str,
     peer_name: &str,
     batch_counter: &mut u64,
     outbound_caught_up: &mut bool,
@@ -264,11 +320,24 @@ where
                 vector,
             } => {
                 let is_final = seq + 1 >= total_chunks;
+                let peer_vector = vector.clone();
                 let new_vec = service
                     .apply_snapshot(files, forgotten_lines, vector, is_final)
                     .await
                     .map_err(|e| e.to_string())?;
                 if is_final {
+                    let peer_dev = session
+                        .peer_device_id()
+                        .unwrap_or(expected_device_id)
+                        .to_owned();
+                    let _ = service
+                        .record_peer_ack(
+                            peer_dev,
+                            Some(pen_node_id.to_owned()),
+                            Some(peer_name.to_owned()),
+                            peer_vector,
+                        )
+                        .await;
                     for next in session.snapshot_applied(snapshot_id, new_vec) {
                         queue.push_back(next);
                     }
@@ -382,4 +451,98 @@ where
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    use crate::ws::peer::{PeerAccess, PeerRole};
+
+    fn test_access_with_members(members: &[&str]) -> std::sync::Arc<PeerAccess> {
+        let access = PeerAccess::new("self-node");
+        let set: BTreeSet<String> = members.iter().map(|s| (*s).to_owned()).collect();
+        access.set_members(set);
+        access
+    }
+
+    #[test]
+    fn outbound_trust_gate_allows_only_bound_full_peers_and_rejects_narrower_or_revoked() {
+        let access = test_access_with_members(&[
+            "peer-node",
+            "worker-node",
+            "voter-node",
+            "phone-node",
+            "revoked-peer",
+        ]);
+        access.set_member_role("peer-node", PeerRole::Peer);
+        access.set_member_role("worker-node", PeerRole::Worker);
+        access.set_member_role("voter-node", PeerRole::Voter);
+        access.set_member_role("phone-node", PeerRole::Phone);
+        access.set_member_role("revoked-peer", PeerRole::Peer);
+        access.revoke_member("revoked-peer");
+
+        // Bound full Peer -> allowed.
+        assert!(is_trusted_outbound_memory_peer(
+            Some(&access),
+            "peer-node",
+            "dev-peer-1"
+        ));
+
+        // Narrower roles -> strictly refused.
+        assert!(!is_trusted_outbound_memory_peer(
+            Some(&access),
+            "worker-node",
+            "dev-worker-1"
+        ));
+        assert!(!is_trusted_outbound_memory_peer(
+            Some(&access),
+            "voter-node",
+            "dev-voter-1"
+        ));
+        assert!(!is_trusted_outbound_memory_peer(
+            Some(&access),
+            "phone-node",
+            "dev-phone-1"
+        ));
+
+        // Revoked peer, self, or non-member -> refused.
+        assert!(!is_trusted_outbound_memory_peer(
+            Some(&access),
+            "revoked-peer",
+            "dev-revoked-1"
+        ));
+        assert!(!is_trusted_outbound_memory_peer(
+            Some(&access),
+            "self-node",
+            "dev-self"
+        ));
+        assert!(!is_trusted_outbound_memory_peer(
+            Some(&access),
+            "unknown-node",
+            "dev-unknown"
+        ));
+
+        // Empty or whitespace IDs -> refused regardless of access handle.
+        assert!(!is_trusted_outbound_memory_peer(
+            Some(&access),
+            "",
+            "dev-peer-1"
+        ));
+        assert!(!is_trusted_outbound_memory_peer(
+            Some(&access),
+            "peer-node",
+            "   "
+        ));
+        assert!(!is_trusted_outbound_memory_peer(None, "", "dev-peer-1"));
+        assert!(!is_trusted_outbound_memory_peer(None, "peer-node", " "));
+
+        // When access is None (legacy callsite), non-empty bound IDs are allowed.
+        assert!(is_trusted_outbound_memory_peer(
+            None,
+            "peer-node",
+            "dev-peer-1"
+        ));
+    }
 }

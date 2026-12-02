@@ -643,7 +643,7 @@ struct SettingSchemaSpec {
     reason: Option<&'static str>,
 }
 
-const SETTINGS_SCHEMA: [SettingSchemaSpec; 21] = [
+const SETTINGS_SCHEMA: [SettingSchemaSpec; 25] = [
     // 12 agent-writable keys (matches crates/goat2-host/src/control/settings.rs)
     SettingSchemaSpec {
         key: "computerUseEnabled",
@@ -837,6 +837,42 @@ const SETTINGS_SCHEMA: [SettingSchemaSpec; 21] = [
         readable_by_agent: false,
         allowed_values: None,
         reason: Some("Multi-device memory sync policy is person-only via the settings UI."),
+    },
+    SettingSchemaSpec {
+        key: "memoryEpisodicRetention",
+        value_type: "enum",
+        description: "Retention policy for daily episodic memory shards.",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: Some(&["never", "30d", "90d"]),
+        reason: Some("Episodic memory retention policy is person-only via the settings UI."),
+    },
+    SettingSchemaSpec {
+        key: "memoryDreamEnabled",
+        value_type: "boolean",
+        description: "Whether scheduled background memory dreaming consolidation is enabled on this host.",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: None,
+        reason: Some("Background memory dreaming toggle is person-only via the settings UI."),
+    },
+    SettingSchemaSpec {
+        key: "memoryDreamRequireL1Approval",
+        value_type: "boolean",
+        description: "Whether memory dreaming proposals affecting L1 memory require user approval.",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: None,
+        reason: Some("Memory dreaming L1 approval policy is person-only via the settings UI."),
+    },
+    SettingSchemaSpec {
+        key: "memorySemanticEnabled",
+        value_type: "boolean",
+        description: "Whether local semantic memory embeddings are enabled on this host.",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: None,
+        reason: Some("Local semantic memory embeddings toggle is person-only via the settings UI."),
     },
 ];
 

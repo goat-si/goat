@@ -419,6 +419,10 @@ async fn cleanup_then_status_and_restore_from_snapshot() {
             cursor_window_border: None,
             memory_enabled: None,
             memory_sync_enabled: None,
+            memory_episodic_retention: None,
+            memory_dream_enabled: None,
+            memory_dream_require_l1_approval: None,
+            memory_semantic_enabled: None,
         })
         .await
         .unwrap();
@@ -677,6 +681,10 @@ async fn snapshot_conflict_and_passing_retry_and_fresh_mode_idempotency() {
             cursor_window_border: None,
             memory_enabled: None,
             memory_sync_enabled: None,
+            memory_episodic_retention: None,
+            memory_dream_enabled: None,
+            memory_dream_require_l1_approval: None,
+            memory_semantic_enabled: None,
         })
         .await
         .unwrap();

@@ -6,10 +6,10 @@ use std::io::Read;
 
 use goat2_contracts::{
     AgentToolListing, ClientFrame, CursorNameLabel, GoatBotAlertsKnown, HostSettings,
-    McpSecretInput, McpSecretSource, McpServerConfig, McpServerInput, ModelSelection,
-    SnoozePresetInput, StorageCleanupSettingsPatch, THREAD_TITLE_INSTRUCTIONS_MAX_UTF16,
-    WorktreeCleanupPatch, is_ecmascript_whitespace, is_reserved_mcp_server_name,
-    limits::MAX_SNOOZE_PRESETS, validate_mcp_server_name,
+    McpSecretInput, McpSecretSource, McpServerConfig, McpServerInput, MemoryEpisodicRetention,
+    ModelSelection, SnoozePresetInput, StorageCleanupSettingsPatch,
+    THREAD_TITLE_INSTRUCTIONS_MAX_UTF16, WorktreeCleanupPatch, is_ecmascript_whitespace,
+    is_reserved_mcp_server_name, limits::MAX_SNOOZE_PRESETS, validate_mcp_server_name,
 };
 use serde_json::{Map, Value, json};
 
@@ -37,7 +37,7 @@ const AGENT_WRITABLE_KEYS: [&str; 12] = [
     "autoResumeLimitedThreads",
 ];
 
-const PERSON_ONLY_KEYS: [&str; 9] = [
+const PERSON_ONLY_KEYS: [&str; 13] = [
     "mcpServers",
     "goatBotAlerts",
     "keepAwakeWhileAgentsWork",
@@ -47,9 +47,13 @@ const PERSON_ONLY_KEYS: [&str; 9] = [
     "cursorWindowBorder",
     "memoryEnabled",
     "memorySyncEnabled",
+    "memoryEpisodicRetention",
+    "memoryDreamEnabled",
+    "memoryDreamRequireL1Approval",
+    "memorySemanticEnabled",
 ];
 
-const ALL_KNOWN_KEYS: [&str; 21] = [
+const ALL_KNOWN_KEYS: [&str; 25] = [
     "computerUseEnabled",
     "newWorktreesStartFromOrigin",
     "textGenerationModelSelection",
@@ -71,6 +75,10 @@ const ALL_KNOWN_KEYS: [&str; 21] = [
     "cursorWindowBorder",
     "memoryEnabled",
     "memorySyncEnabled",
+    "memoryEpisodicRetention",
+    "memoryDreamEnabled",
+    "memoryDreamRequireL1Approval",
+    "memorySemanticEnabled",
 ];
 
 /// Metadata describing one `HostSettings` field for CLI discovery and documentation.
@@ -83,7 +91,7 @@ pub(crate) struct SettingDescriptor {
     pub description: &'static str,
 }
 
-const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 21] = [
+const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 25] = [
     SettingDescriptor {
         key: "computerUseEnabled",
         value_type: "boolean",
@@ -210,6 +218,30 @@ const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 21] = [
         agent_writable: false,
         description: "Enable multi-device memory synchronization over Pen.",
     },
+    SettingDescriptor {
+        key: "memoryEpisodicRetention",
+        value_type: "enum",
+        agent_writable: false,
+        description: "Retention policy for daily episodic memory shards (never, 30d, or 90d).",
+    },
+    SettingDescriptor {
+        key: "memoryDreamEnabled",
+        value_type: "boolean",
+        agent_writable: false,
+        description: "Enable scheduled background memory dreaming consolidation.",
+    },
+    SettingDescriptor {
+        key: "memoryDreamRequireL1Approval",
+        value_type: "boolean",
+        agent_writable: false,
+        description: "Require user approval before memory dreaming modifies L1 memory.",
+    },
+    SettingDescriptor {
+        key: "memorySemanticEnabled",
+        value_type: "boolean",
+        agent_writable: false,
+        description: "Enable local semantic memory embeddings on this host.",
+    },
 ];
 
 /// Returns static descriptors for every field defined on `HostSettings`.
@@ -242,6 +274,10 @@ fn person_only_reason(key: &str) -> &'static str {
         "cursorWindowBorder" => "Controlled window border highlight is person-only.",
         "memoryEnabled" => "Host memory layer toggle is person-only.",
         "memorySyncEnabled" => "Multi-device memory sync toggle is person-only.",
+        "memoryEpisodicRetention" => "Episodic memory retention policy is person-only.",
+        "memoryDreamEnabled" => "Background memory dreaming toggle is person-only.",
+        "memoryDreamRequireL1Approval" => "Memory dreaming L1 approval policy is person-only.",
+        "memorySemanticEnabled" => "Local semantic memory embeddings toggle is person-only.",
         _ => "This setting can only be changed by a person.",
     }
 }
@@ -393,6 +429,16 @@ fn parse_goat_bot_alerts(
 }
 
 fn parse_cursor_name_label(key: &str, value: &Value) -> Result<CursorNameLabel, Box<SurfaceError>> {
+    if !value.is_string() {
+        return Err(invalid_value_error(key));
+    }
+    serde_json::from_value(value.clone()).map_err(|_| invalid_value_error(key))
+}
+
+fn parse_memory_episodic_retention(
+    key: &str,
+    value: &Value,
+) -> Result<MemoryEpisodicRetention, Box<SurfaceError>> {
     if !value.is_string() {
         return Err(invalid_value_error(key));
     }
@@ -685,6 +731,10 @@ pub(crate) fn build_update_frame(
         disabled_built_in_skills,
         memory_enabled: None,
         memory_sync_enabled: None,
+        memory_episodic_retention: None,
+        memory_dream_enabled: None,
+        memory_dream_require_l1_approval: None,
+        memory_semantic_enabled: None,
     })
 }
 
@@ -760,12 +810,19 @@ fn validate_human_value_for_key(key: &str, value: &Value) -> Result<(), Box<Surf
         | "showAgentCursor"
         | "cursorWindowBorder"
         | "memoryEnabled"
-        | "memorySyncEnabled" => {
+        | "memorySyncEnabled"
+        | "memoryDreamEnabled"
+        | "memoryDreamRequireL1Approval"
+        | "memorySemanticEnabled" => {
             parse_bool_value(key, value)?;
             Ok(())
         }
         "cursorNameLabel" => {
             parse_cursor_name_label(key, value)?;
+            Ok(())
+        }
+        "memoryEpisodicRetention" => {
+            parse_memory_episodic_retention(key, value)?;
             Ok(())
         }
         "mcpServers" => {
@@ -843,6 +900,10 @@ pub(crate) fn build_human_update_frame(
     let mut cursor_window_border = None;
     let mut memory_enabled = None;
     let mut memory_sync_enabled = None;
+    let mut memory_episodic_retention = None;
+    let mut memory_dream_enabled = None;
+    let mut memory_dream_require_l1_approval = None;
+    let mut memory_semantic_enabled = None;
     let mut new_worktrees_start_from_origin = None;
     let mut text_generation_model_selection = None;
     let mut thread_title_instructions = None;
@@ -892,6 +953,18 @@ pub(crate) fn build_human_update_frame(
             "memorySyncEnabled" => {
                 memory_sync_enabled = Some(parse_bool_value(key, value)?);
             }
+            "memoryEpisodicRetention" => {
+                memory_episodic_retention = Some(parse_memory_episodic_retention(key, value)?);
+            }
+            "memoryDreamEnabled" => {
+                memory_dream_enabled = Some(parse_bool_value(key, value)?);
+            }
+            "memoryDreamRequireL1Approval" => {
+                memory_dream_require_l1_approval = Some(parse_bool_value(key, value)?);
+            }
+            "memorySemanticEnabled" => {
+                memory_semantic_enabled = Some(parse_bool_value(key, value)?);
+            }
             "newWorktreesStartFromOrigin" => {
                 new_worktrees_start_from_origin = Some(parse_bool_value(key, value)?);
             }
@@ -935,6 +1008,10 @@ pub(crate) fn build_human_update_frame(
         cursor_window_border,
         memory_enabled,
         memory_sync_enabled,
+        memory_episodic_retention,
+        memory_dream_enabled,
+        memory_dream_require_l1_approval,
+        memory_semantic_enabled,
         new_worktrees_start_from_origin,
         text_generation_model_selection,
         thread_title_instructions,
@@ -1089,7 +1166,10 @@ pub(crate) fn parse_human_cli_value(key: &str, raw: &str) -> Result<Value, Box<S
             | "showAgentCursor"
             | "cursorWindowBorder"
             | "memoryEnabled"
-            | "memorySyncEnabled" => match raw.trim().to_ascii_lowercase().as_str() {
+            | "memorySyncEnabled"
+            | "memoryDreamEnabled"
+            | "memoryDreamRequireL1Approval"
+            | "memorySemanticEnabled" => match raw.trim().to_ascii_lowercase().as_str() {
                 "true" | "on" | "1" => Value::Bool(true),
                 "false" | "off" | "0" => Value::Bool(false),
                 _ => return Err(invalid_value_error(key)),
@@ -1097,7 +1177,8 @@ pub(crate) fn parse_human_cli_value(key: &str, raw: &str) -> Result<Value, Box<S
             "threadTitleInstructions"
             | "agentToolListing"
             | "goatBotAlerts"
-            | "cursorNameLabel" => Value::String(raw.to_owned()),
+            | "cursorNameLabel"
+            | "memoryEpisodicRetention" => Value::String(raw.to_owned()),
             "textGenerationModelSelection"
             | "disabledGlobalSkills"
             | "disabledBuiltInSkills"

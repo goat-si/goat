@@ -887,6 +887,14 @@ impl Host {
             initial_settings.memory_sync_enabled,
         )
         .map_err(|e| crate::store::StoreError::Io(std::io::Error::other(e.to_string())))?;
+        memory.update_settings_v2(
+            initial_settings.memory_enabled,
+            initial_settings.memory_sync_enabled,
+            initial_settings.memory_episodic_retention,
+            initial_settings.memory_dream_enabled,
+            initial_settings.memory_dream_require_l1_approval,
+            initial_settings.memory_semantic_enabled,
+        );
         let scheduled_tasks = crate::scheduled_tasks::ScheduledTaskService::open(
             &opts.data_dir,
             opts.schedule_clock.clone(),
@@ -1458,6 +1466,7 @@ impl Host {
         self.spawn_secret_sweep();
         crate::worktree::cleanup_run::start_schedule(self);
         self.inner.memory.start_background();
+        self.start_memory_v2_subsystems();
         self.inner.usage_ledger.start_background();
         self.inner.scheduled_tasks.start_background(self);
         self.spawn_memory_sync_trigger_loop();
@@ -1543,6 +1552,38 @@ impl Host {
             }
         });
         self.track(&task);
+    }
+
+    fn start_memory_v2_subsystems(&self) {
+        let memory = self.inner.memory.clone();
+        let control_plane = self.control_plane();
+        let pen_links = self.inner.pen_links.clone();
+
+        // Boot crash recovery + Home-leader oracle + hourly transactional dreaming scheduler.
+        let mem_for_boot = memory.clone();
+        let boot_task = tokio::spawn(async move {
+            let device_id = mem_for_boot
+                .device_id()
+                .await
+                .unwrap_or_else(|_| "local".to_owned());
+            let oracle = Arc::new(crate::memory::HostDreamLeaderOracle::new(
+                device_id,
+                Arc::downgrade(&mem_for_boot),
+                control_plane,
+                pen_links,
+            ));
+            mem_for_boot.dream_engine().set_leader_oracle(oracle);
+            if let Err(err) = mem_for_boot.recover_incomplete_dreams().await {
+                tracing::warn!(%err, "startup memory dream crash recovery failed");
+            }
+            let _ = mem_for_boot.start_transactional_dream_scheduler(Duration::from_secs(3_600));
+        });
+        self.track(&boot_task);
+
+        // Start 750ms-debounced recursive filesystem watcher on `<dataDir>/memory/`.
+        if let Err(err) = memory.start_watcher(crate::memory::MemoryWatcherConfig::default()) {
+            tracing::warn!(%err, "failed to start memory filesystem watcher");
+        }
     }
 
     fn spawn_memory_sync_trigger_loop(&self) {
@@ -1675,6 +1716,7 @@ impl Host {
     /// Stop every engine process (app quit).
     pub async fn shutdown(&self) {
         let _shutdown = self.inner.shutdown_lock.lock().await;
+        self.inner.memory.shutdown();
         self.inner.usage_ledger.shutdown();
         self.inner.forge.shutdown().await;
         self.inner.remote_dispatch.shutdown();

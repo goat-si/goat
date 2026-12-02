@@ -22,6 +22,24 @@ use super::service::{MemoryService, SyncTrigger};
 const SNAPSHOT_CHUNK_BYTES: usize = 512 * 1024;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// Returns `true` ONLY when the peer is an active, non-revoked mesh member authorized for
+/// [`PeerCapability::MemorySync`] (which allows exclusively [`crate::ws::peer::PeerRole::Peer`]
+/// and strictly denies `Worker`, `Voter`, `Phone`, self, non-members, and revoked peers), and
+/// any bound `expected_device_id` is non-empty.
+pub fn is_trusted_memory_peer(
+    access: &PeerAccess,
+    node_id: &str,
+    expected_device_id: Option<&str>,
+) -> bool {
+    if node_id.trim().is_empty() {
+        return false;
+    }
+    if expected_device_id.is_some_and(|d| d.trim().is_empty()) {
+        return false;
+    }
+    access.peer_may(node_id, PeerCapability::MemorySync)
+}
+
 /// Runs the server-side Pen 2 memory sync session over an upgraded peer WebSocket.
 pub async fn serve_peer_memory_connection(
     mut socket: WebSocket,
@@ -32,7 +50,9 @@ pub async fn serve_peer_memory_connection(
     machine: goat2_contracts::MachineRef,
     expected_device_id: Option<String>,
 ) {
-    if !service.is_sync_enabled() || !access.peer_may(&peer.node_id, PeerCapability::MemorySync) {
+    if !service.is_sync_enabled()
+        || !is_trusted_memory_peer(&access, &peer.node_id, expected_device_id.as_deref())
+    {
         let _ = socket.close().await;
         return;
     }
@@ -93,16 +113,26 @@ pub async fn serve_peer_memory_connection(
                             let _ = send_sync_frame(&mut socket, &err).await;
                             break;
                         };
-                        if let MemorySyncFrame::Hello { ref device_id, .. } = frame
-                            && let Some(ref bound_dev) = expected_device_id
-                            && device_id != bound_dev
-                        {
-                            let err = MemorySyncFrame::SyncError {
-                                code: "identity_mismatch".to_owned(),
-                                message: "memory sync Hello deviceId does not match bound Pen peer".to_owned(),
-                            };
-                            let _ = send_sync_frame(&mut socket, &err).await;
-                            break;
+                        if let MemorySyncFrame::Hello { ref device_id, .. } = frame {
+                            if device_id.trim().is_empty() {
+                                let err = MemorySyncFrame::SyncError {
+                                    code: "identity_mismatch".to_owned(),
+                                    message: "memory sync Hello deviceId must be non-empty"
+                                        .to_owned(),
+                                };
+                                let _ = send_sync_frame(&mut socket, &err).await;
+                                break;
+                            }
+                            if let Some(ref bound_dev) = expected_device_id
+                                && device_id != bound_dev
+                            {
+                                let err = MemorySyncFrame::SyncError {
+                                    code: "identity_mismatch".to_owned(),
+                                    message: "memory sync Hello deviceId does not match bound Pen peer".to_owned(),
+                                };
+                                let _ = send_sync_frame(&mut socket, &err).await;
+                                break;
+                            }
                         }
                         let actions = session.on_frame(frame);
                         if !execute_actions(&mut socket, &service, &mut session, &peer, &mut batch_counter, actions).await {
@@ -144,7 +174,13 @@ pub async fn serve_peer_memory_connection(
                 }
             }
             changed = members.changed() => {
-                if changed.is_err() || !access.peer_may(&peer.node_id, PeerCapability::MemorySync) {
+                if changed.is_err()
+                    || !is_trusted_memory_peer(
+                        &access,
+                        &peer.node_id,
+                        expected_device_id.as_deref(),
+                    )
+                {
                     tracing::info!(node = %peer.node_id, "peer lost memory_sync access; closing stream");
                     break;
                 }
@@ -218,12 +254,23 @@ async fn execute_actions(
                 vector,
             } => {
                 let is_final = seq + 1 >= total_chunks;
+                let peer_vector = vector.clone();
                 match service
                     .apply_snapshot(files, forgotten_lines, vector, is_final)
                     .await
                 {
                     Ok(new_vec) => {
                         if is_final {
+                            if let Some(peer_dev) = session.peer_device_id().map(str::to_owned) {
+                                let _ = service
+                                    .record_peer_ack(
+                                        peer_dev,
+                                        Some(peer.node_id.clone()),
+                                        Some(peer.name.clone()),
+                                        peer_vector,
+                                    )
+                                    .await;
+                            }
                             for next in session.snapshot_applied(snapshot_id, new_vec) {
                                 queue.push_back(next);
                             }
@@ -368,4 +415,83 @@ async fn execute_actions(
         }
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ws::peer::PeerRole;
+
+    fn test_access_with_members(members: &[&str]) -> Arc<PeerAccess> {
+        let access = PeerAccess::new("self-node");
+        let set: BTreeSet<String> = members.iter().map(|s| (*s).to_owned()).collect();
+        access.set_members(set);
+        access
+    }
+
+    #[test]
+    fn trusted_memory_peer_allows_bound_full_peer_only() {
+        let access = test_access_with_members(&[
+            "peer-node",
+            "worker-node",
+            "voter-node",
+            "phone-node",
+            "revoked-peer",
+        ]);
+        access.set_member_role("peer-node", PeerRole::Peer);
+        access.set_member_role("worker-node", PeerRole::Worker);
+        access.set_member_role("voter-node", PeerRole::Voter);
+        access.set_member_role("phone-node", PeerRole::Phone);
+        access.set_member_role("revoked-peer", PeerRole::Peer);
+        access.revoke_member("revoked-peer");
+
+        // Bound PeerRole::Peer in mesh -> trusted.
+        assert!(is_trusted_memory_peer(
+            &access,
+            "peer-node",
+            Some("dev-peer-1")
+        ));
+
+        // Narrower roles -> strictly refused even when bound.
+        assert!(!is_trusted_memory_peer(
+            &access,
+            "worker-node",
+            Some("dev-worker-1")
+        ));
+        assert!(!is_trusted_memory_peer(
+            &access,
+            "voter-node",
+            Some("dev-voter-1")
+        ));
+        assert!(!is_trusted_memory_peer(
+            &access,
+            "phone-node",
+            Some("dev-phone-1")
+        ));
+
+        // Revoked full peer -> refused.
+        assert!(!is_trusted_memory_peer(
+            &access,
+            "revoked-peer",
+            Some("dev-revoked-1")
+        ));
+
+        // First-contact PeerRole::Peer (before device_id is bound locally) is allowed;
+        // blank/whitespace expected_device_id is rejected.
+        assert!(is_trusted_memory_peer(&access, "peer-node", None));
+        assert!(!is_trusted_memory_peer(&access, "peer-node", Some("   ")));
+
+        // Self, empty node_id, or non-member -> refused.
+        assert!(!is_trusted_memory_peer(
+            &access,
+            "self-node",
+            Some("dev-self")
+        ));
+        assert!(!is_trusted_memory_peer(&access, "", Some("dev-peer-1")));
+        assert!(!is_trusted_memory_peer(
+            &access,
+            "unknown-node",
+            Some("dev-unknown")
+        ));
+    }
 }
