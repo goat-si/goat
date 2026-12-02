@@ -469,7 +469,7 @@ mod public_conversion_tests {
     #[test]
     fn activity_author_bot_type_survives_wire_validation() {
         let activity = validate_activity(serde_json::json!({
-            "comments": [{"id":"IC_recorded", "kind":"issue-comment",
+            "comments": [{"id":"IC_fixture", "kind":"issue-comment",
                 "author":{"login":"automation", "name":null, "avatarUrl":null, "isBot":true},
                 "body":"automated review", "createdAt":"2026-01-01T00:00:00Z",
                 "editedAt":null, "url":null, "path":null, "reviewState":null}],
