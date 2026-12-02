@@ -397,6 +397,9 @@ pub enum Msg {
         approval_guards: Vec<crate::secrets::approval_values::ApprovalValueRegistration>,
         /// Frozen session-start L1 `<goat_memory>` snapshot (Memory v2 §4.1, Invariant #6).
         frozen_l1: Option<crate::memory::context::FrozenL1Context>,
+        /// Restored session memory state when resuming an existing `EngineRef` after idle stop /
+        /// restart (preserves `l1_hash`, `recalled_chunks`, and `provided_receipt_recorded`).
+        resumed_memory_state: Option<crate::memory::context::PersistedSessionMemoryState>,
     },
     Engine {
         pgen: u64,
@@ -621,6 +624,8 @@ struct InterruptedBy {
 struct Session {
     pgen: u64,
     session: Arc<dyn EngineSession>,
+    /// The engine reference this session runs (used for session-memory sidecar persistence).
+    engine_ref: goat2_contracts::EngineRef,
     /// The engine driver this session runs (from its EngineRef at start): recorded on each
     /// run.accepted.
     driver: goat2_contracts::EngineDriver,
@@ -639,6 +644,32 @@ struct Session {
     recalled_turns_count: u32,
     /// Most recent raw user message in this session (context for short follow-up recall queries).
     last_user_message: Option<String>,
+}
+
+/// Resolves the owning [`goat2_contracts::BotProfile`] for a thread:
+/// - For `ThreadKind::Bot`, looks up the bot directly.
+/// - For `ThreadKind::Worker`, walks `card.parent` (up to depth 8) so workers spawned by an
+///   isolated bot inherit its `exclude_shared_memory` boundary and can never bypass isolation.
+fn resolve_owning_bot(host: &Host, card: &ThreadCard) -> Option<goat2_contracts::BotProfile> {
+    match card.kind {
+        ThreadKind::Bot => crate::bot::registry::bot_of_thread(host, &card.id),
+        ThreadKind::Worker => {
+            let mut parent_id = card.parent.as_ref().map(|p| p.thread_id.clone());
+            for _ in 0..8 {
+                let pid = parent_id?;
+                if let Some(bot) = crate::bot::registry::bot_of_thread(host, &pid) {
+                    return Some(bot);
+                }
+                let pcard = host.inner.store.card(&pid)?;
+                if pcard.kind != ThreadKind::Worker {
+                    return None;
+                }
+                parent_id = pcard.parent.map(|p| p.thread_id);
+            }
+            None
+        }
+        ThreadKind::User | ThreadKind::Unknown(_) => None,
+    }
 }
 
 /// An armed end-of-turn settle (v1 ThreadSettlementAfterRun.ts `make` / `settleAfterRun`).
@@ -1361,9 +1392,18 @@ impl Actor {
                     usage_epoch,
                     approval_guards,
                     frozen_l1,
+                    resumed_memory_state,
                 } => {
-                    self.on_started(pgen, start, result, usage_epoch, approval_guards, frozen_l1)
-                        .await;
+                    self.on_started(
+                        pgen,
+                        start,
+                        result,
+                        usage_epoch,
+                        approval_guards,
+                        frozen_l1,
+                        resumed_memory_state,
+                    )
+                    .await;
                     self.pending_starts -= 1;
                 }
                 Msg::Forget => self.forgotten = true,
@@ -1589,9 +1629,18 @@ impl Actor {
                 usage_epoch,
                 approval_guards,
                 frozen_l1,
+                resumed_memory_state,
             } => {
-                self.on_started(pgen, start, result, usage_epoch, approval_guards, frozen_l1)
-                    .await;
+                self.on_started(
+                    pgen,
+                    start,
+                    result,
+                    usage_epoch,
+                    approval_guards,
+                    frozen_l1,
+                    resumed_memory_state,
+                )
+                .await;
                 self.pending_starts -= 1;
             }
             Msg::Engine { pgen, event } => {
@@ -3417,6 +3466,7 @@ impl Actor {
                     result: Err("the host is shutting down".to_owned()),
                     approval_guards: Vec::new(),
                     frozen_l1: None,
+                    resumed_memory_state: None,
                 });
                 return;
             }
@@ -3427,6 +3477,9 @@ impl Actor {
                 crate::secrets::approval_values::ApprovalValueRegistration,
             > = Vec::new();
             let mut frozen_l1: Option<crate::memory::context::FrozenL1Context> = None;
+            let mut resumed_memory_state: Option<
+                crate::memory::context::PersistedSessionMemoryState,
+            > = None;
             // The thread's provider instance picks the driver (the factory registry).
             let result = match host.inner.providers.factory_for_start(&instance) {
                 Ok((factory, target, driver)) => {
@@ -3478,26 +3531,46 @@ impl Actor {
                     frozen_l1 = match host.inner.store.card(&spec.thread_id) {
                         Some(card) => {
                             let memory_ceiling = host.inner.memory.thread_ceiling(&spec.thread_id);
-                            let bot_profile = if card.kind == ThreadKind::Bot {
-                                crate::bot::registry::bot_of_thread(&host, &spec.thread_id)
+                            let bot_profile = resolve_owning_bot(&host, &card);
+                            let exclude_shared_memory = bot_profile
+                                .as_ref()
+                                .is_some_and(|b| b.exclude_shared_memory);
+                            let effective =
+                                memory_ceiling.resolve(settings.memory_enabled, &card.kind);
+                            // If resuming an existing provider conversation (`spec.resume`), reuse
+                            // its persisted frozen L1 + dedup state so prompt cache & `l1_hash`
+                            // stay immutable across idle stops and restarts (Invariant #6, §2 #4).
+                            if effective != goat2_contracts::MemoryAccessCeiling::None
+                                && let Some(resume_ref) = &spec.resume
+                                && let Some(persisted) =
+                                    crate::memory::context::load_resumed_session_memory_state(
+                                        &host.inner.memory,
+                                        &spec.thread_id,
+                                        resume_ref,
+                                        exclude_shared_memory,
+                                    )
+                                    .await
+                            {
+                                let reused_l1 = persisted.frozen_l1.clone();
+                                resumed_memory_state = Some(persisted);
+                                reused_l1
                             } else {
-                                None
-                            };
-                            let opts = crate::memory::context::SessionMemoryOptions {
-                                memory_enabled: settings.memory_enabled,
-                                thread_kind: card.kind.clone(),
-                                ceiling: memory_ceiling,
-                                bot_id: bot_profile.as_ref().map(|b| b.bot_id.as_str().to_owned()),
-                                exclude_shared_memory: bot_profile
-                                    .as_ref()
-                                    .is_some_and(|b| b.exclude_shared_memory),
-                                incognito: false,
-                            };
-                            crate::memory::context::build_frozen_session_l1(
-                                &host.inner.memory,
-                                &opts,
-                            )
-                            .await
+                                let opts = crate::memory::context::SessionMemoryOptions {
+                                    memory_enabled: settings.memory_enabled,
+                                    thread_kind: card.kind.clone(),
+                                    ceiling: memory_ceiling,
+                                    bot_id: bot_profile
+                                        .as_ref()
+                                        .map(|b| b.bot_id.as_str().to_owned()),
+                                    exclude_shared_memory,
+                                    incognito: false,
+                                };
+                                crate::memory::context::build_frozen_session_l1(
+                                    &host.inner.memory,
+                                    &opts,
+                                )
+                                .await
+                            }
                         }
                         // Fail closed when the thread card is missing.
                         None => None,
@@ -3611,6 +3684,7 @@ impl Actor {
                     result: Err("the host is shutting down".to_owned()),
                     approval_guards: Vec::new(),
                     frozen_l1: None,
+                    resumed_memory_state: None,
                 });
                 return;
             }
@@ -3621,11 +3695,13 @@ impl Actor {
                 result,
                 approval_guards,
                 frozen_l1,
+                resumed_memory_state,
             });
         });
         self.host.start_task(start, task.abort_handle());
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn on_started(
         &mut self,
         pgen: u64,
@@ -3634,6 +3710,7 @@ impl Actor {
         usage_epoch: u64,
         approval_guards: Vec<crate::secrets::approval_values::ApprovalValueRegistration>,
         frozen_l1: Option<crate::memory::context::FrozenL1Context>,
+        resumed_memory_state: Option<crate::memory::context::PersistedSessionMemoryState>,
     ) {
         // Every way out settles the start, after any engine shutdown below has finished.
         let _settle = SettleStart(self.host.clone(), start);
@@ -3680,17 +3757,44 @@ impl Actor {
                     return;
                 }
                 self.host.engine_groups_changed();
+                let (
+                    provided_receipt_recorded,
+                    recalled_chunks,
+                    recalled_turns_count,
+                    last_user_message,
+                ) = match resumed_memory_state {
+                    Some(restored) if restored.engine_ref == handle.engine_ref => (
+                        restored.provided_receipt_recorded,
+                        restored.recalled_chunks.into_iter().collect(),
+                        restored.recalled_turns_count,
+                        restored.last_user_message,
+                    ),
+                    _ => (false, std::collections::HashSet::new(), 0, None),
+                };
+                crate::memory::context::persist_session_memory_state(
+                    self.host.inner.memory.memory_root().to_path_buf(),
+                    self.id.clone(),
+                    crate::memory::context::PersistedSessionMemoryState {
+                        engine_ref: handle.engine_ref.clone(),
+                        frozen_l1: frozen_l1.clone(),
+                        provided_receipt_recorded,
+                        recalled_chunks: recalled_chunks.iter().cloned().collect(),
+                        recalled_turns_count,
+                        last_user_message: last_user_message.clone(),
+                    },
+                );
                 self.session = Some(Session {
                     pgen,
                     session,
+                    engine_ref: handle.engine_ref.clone(),
                     driver: handle.engine_ref.driver.clone(),
                     usage_epoch,
                     _secret_guards: approval_guards,
                     frozen_l1,
-                    provided_receipt_recorded: false,
-                    recalled_chunks: std::collections::HashSet::new(),
-                    recalled_turns_count: 0,
-                    last_user_message: None,
+                    provided_receipt_recorded,
+                    recalled_chunks,
+                    recalled_turns_count,
+                    last_user_message,
                 });
                 let mut events = handle.events;
                 let tx = self.tx.clone();
@@ -4216,60 +4320,45 @@ impl Actor {
             self.continuations
                 .push((batch[0].input_id.clone(), key.clone()));
         }
-        // Memory v2 §4.1 + §4.2: record session-start L1 `Provided` receipt once against the first
-        // turn's run_id, and perform universal per-turn `<recalled_memories>` append-only input
-        // injection (120ms hard deadline) right before `session.start_turn(inputs, &settings)`.
+        // Memory v2 §4.1 + §4.2: perform universal per-turn `<recalled_memories>` append-only
+        // input injection (120ms hard deadline) right before `session.start_turn(inputs, &settings)`.
+        // Both `Provided` and `Recalled` turn receipts are recorded ONLY after `TurnStartResult::Accepted`
+        // so declined or refused turns never leave phantom receipts (F9).
         let mut newly_recalled_keys: Vec<(String, String)> = Vec::new();
-        let mut recalled_this_turn = false;
-        let mut recorded_provided_this_turn = false;
+        let mut pending_provided_l1: Option<crate::memory::context::FrozenL1Context> = None;
+        let mut pending_recall_receipt: Option<(
+            crate::memory::recall::TurnRecallRequest,
+            crate::memory::recall::TurnRecallOutput,
+        )> = None;
         if portable.is_ok() && continuation.is_none() {
-            let (
-                frozen_l1_for_receipt,
-                frozen_has_bot_mem,
-                prior_recalled_chunks,
-                prior_recall_turns,
-                prev_user_msg,
-            ) = if let Some(live) = self.session.as_mut() {
-                let receipt_l1 = if !live.provided_receipt_recorded {
-                    live.provided_receipt_recorded = true;
-                    live.frozen_l1.clone()
+            let (receipt_l1, prior_recalled_chunks, prior_recall_turns, prev_user_msg) =
+                if let Some(live) = self.session.as_ref() {
+                    let l1 = if !live.provided_receipt_recorded {
+                        live.frozen_l1.clone()
+                    } else {
+                        None
+                    };
+                    (
+                        l1,
+                        live.recalled_chunks.clone(),
+                        live.recalled_turns_count,
+                        live.last_user_message.clone(),
+                    )
                 } else {
-                    None
+                    (None, std::collections::HashSet::new(), 0, None)
                 };
-                let has_bot_mem = live
-                    .frozen_l1
-                    .as_ref()
-                    .is_some_and(|f| f.bot_memory_included);
-                (
-                    receipt_l1,
-                    has_bot_mem,
-                    live.recalled_chunks.clone(),
-                    live.recalled_turns_count,
-                    live.last_user_message.clone(),
-                )
-            } else {
-                (None, false, std::collections::HashSet::new(), 0, None)
-            };
-
-            if let Some(frozen) = &frozen_l1_for_receipt {
-                recorded_provided_this_turn = true;
-                crate::memory::context::record_frozen_l1_receipt(
-                    &self.host.inner.memory,
-                    &self.id,
-                    Some(run_id.as_str()),
-                    frozen,
-                );
-            }
+            pending_provided_l1 = receipt_l1;
 
             if let Some(current_msg) = raw_user_query.as_deref() {
-                let bot_profile = if card.kind == ThreadKind::Bot {
-                    crate::bot::registry::bot_of_thread(&self.host, &self.id)
-                } else {
-                    None
-                };
+                let bot_profile = resolve_owning_bot(&self.host, &card);
                 let memory_settings = self.host.inner.settings.get();
                 let is_slash = super::handoff::is_deferred_slash_command(&batch)
                     || crate::memory::recall::is_bare_slash_input(current_msg);
+                let brief_included_bot_notes = brief.is_some()
+                    && inputs.first().is_some_and(|i| {
+                        i.text.contains("## Standing notes\n")
+                            && !i.text.contains("## Standing notes\n(none)")
+                    });
                 let recall_req = crate::memory::recall::TurnRecallRequest {
                     thread_id: self.id.clone(),
                     turn_id: Some(run_id.as_str().to_owned()),
@@ -4288,7 +4377,7 @@ impl Actor {
                     project_key: card.project_id.as_ref().map(|p| p.as_str().to_owned()),
                     cwd: Some(cwd.clone()),
                     prior_recall_turns,
-                    brief_included_bot_notes: brief.is_some() && !frozen_has_bot_mem,
+                    brief_included_bot_notes,
                 };
                 let mut dedup_set = prior_recalled_chunks;
                 if let Some(recalled) = crate::memory::recall::recall_for_turn(
@@ -4310,7 +4399,7 @@ impl Actor {
                         .iter()
                         .map(|c| c.chunk_key.clone())
                         .collect();
-                    recalled_this_turn = true;
+                    pending_recall_receipt = Some((recall_req, recalled));
                     if let Some(live) = self.session.as_mut() {
                         live.recalled_chunks = dedup_set;
                     }
@@ -4329,9 +4418,6 @@ impl Actor {
         if !matches!(result, TurnStartResult::Accepted { .. }) {
             self.host.refuse_start_gate(&self.id, &run_id);
             if let Some(live) = self.session.as_mut() {
-                if recorded_provided_this_turn {
-                    live.provided_receipt_recorded = false;
-                }
                 for key in &newly_recalled_keys {
                     live.recalled_chunks.remove(key);
                 }
@@ -4366,7 +4452,28 @@ impl Actor {
                 if let Some((_, brief)) = brief {
                     crate::bot::brief_taken(&self.host, brief);
                 }
+                if let Some(frozen) = &pending_provided_l1 {
+                    crate::memory::context::record_frozen_l1_receipt(
+                        &self.host.inner.memory,
+                        &self.id,
+                        Some(run_id.as_str()),
+                        frozen,
+                    );
+                }
+                let recalled_this_turn = if let Some((req, recalled)) = &pending_recall_receipt {
+                    crate::memory::recall::record_recall_receipt(
+                        &self.host.inner.memory,
+                        req,
+                        recalled,
+                    );
+                    true
+                } else {
+                    false
+                };
                 if let Some(live) = self.session.as_mut() {
+                    if pending_provided_l1.is_some() {
+                        live.provided_receipt_recorded = true;
+                    }
                     if recalled_this_turn {
                         live.recalled_turns_count = live.recalled_turns_count.saturating_add(1);
                     }
@@ -4376,6 +4483,18 @@ impl Actor {
                     {
                         live.last_user_message = Some(msg.clone());
                     }
+                    crate::memory::context::persist_session_memory_state(
+                        self.host.inner.memory.memory_root().to_path_buf(),
+                        self.id.clone(),
+                        crate::memory::context::PersistedSessionMemoryState {
+                            engine_ref: live.engine_ref.clone(),
+                            frozen_l1: live.frozen_l1.clone(),
+                            provided_receipt_recorded: live.provided_receipt_recorded,
+                            recalled_chunks: live.recalled_chunks.iter().cloned().collect(),
+                            recalled_turns_count: live.recalled_turns_count,
+                            last_user_message: live.last_user_message.clone(),
+                        },
+                    );
                 }
                 let run_user_messages: Vec<String> = batch
                     .iter()
@@ -5559,11 +5678,7 @@ impl Actor {
                         .memory
                         .thread_ceiling(&self.id)
                         .resolve(settings.memory_enabled, &card.kind);
-                    let bot_profile = if card.kind == ThreadKind::Bot {
-                        crate::bot::registry::bot_of_thread(&self.host, &self.id)
-                    } else {
-                        None
-                    };
+                    let bot_profile = resolve_owning_bot(&self.host, &card);
                     let final_answer = self
                         .host
                         .runtime_of(&self.id)
@@ -8309,7 +8424,10 @@ mod switch_blocker_tests {
             .await
             .expect("isolate bot");
 
-        // Write bot-only Memory v2 file + legacy file to prove zero duplicate standing notes.
+        // Write bot-only Memory v2 file + legacy file containing BOTH a duplicated note (already
+        // in L1) and a distinct legacy note (saved via goat_bot_notes_change) to prove:
+        // - Duplicated lines already delivered by L1 are suppressed (zero double-injection)
+        // - Distinct legacy notes NOT in v2 L1 are preserved (zero v1 regression).
         let v2_bot_path = crate::bot::notes::v2_notes_path(dir.path(), main.bot_id.as_str());
         std::fs::create_dir_all(v2_bot_path.parent().unwrap()).unwrap();
         std::fs::write(
@@ -8320,7 +8438,15 @@ mod switch_blocker_tests {
         let legacy_bot_path = crate::bot::notes::notes_path(dir.path(), main.bot_id.as_str());
         crate::bot::notes::append(
             &legacy_bot_path,
-            "LEGACY_DUPLICATE_NOTE_MUST_NOT_APPEAR",
+            "Bot-only rule: run canary_secret_project verification in Seoul.",
+            "2026-11-30",
+            None,
+            None,
+        )
+        .unwrap();
+        crate::bot::notes::append(
+            &legacy_bot_path,
+            "DISTINCT_LEGACY_NOTE_STILL_PRESERVED",
             "2026-11-30",
             None,
             None,
@@ -8359,13 +8485,22 @@ mod switch_blocker_tests {
         assert!(!sys_prompt.contains("SHARED_USER_SECRET_42"));
         assert!(!sys_prompt.contains("SHARED_GLOBAL_RULE_42"));
 
-        // 2. First-turn brief omits duplicate standing notes; recall includes ONLY [Bot] (no [Shared]).
+        // 2. First-turn brief suppresses the duplicated L1 line while preserving distinct legacy
+        //    notes; recall includes ONLY [Bot] (zero [Shared]).
         let turn_text = fake.turn_texts(&tid)[0].clone();
+        let standing_section = turn_text
+            .split("## Standing notes\n")
+            .nth(1)
+            .and_then(|s| s.split("\n\n## Journal\n").next())
+            .expect("Standing notes section present");
         assert!(
-            turn_text.contains("## Standing notes\n(none)"),
-            "{turn_text}"
+            !standing_section.contains("canary_secret_project"),
+            "duplicate L1 line must be omitted from Standing notes: {standing_section}"
         );
-        assert!(!turn_text.contains("LEGACY_DUPLICATE_NOTE_MUST_NOT_APPEAR"));
+        assert!(
+            standing_section.contains("DISTINCT_LEGACY_NOTE_STILL_PRESERVED"),
+            "distinct legacy note must NOT be dropped: {standing_section}"
+        );
         assert!(!turn_text.contains("projects/canary.md"));
         assert!(!turn_text.contains("[Shared"));
 
@@ -8438,6 +8573,260 @@ mod switch_blocker_tests {
         assert_eq!(d.touched_paths, vec!["deploy/canary.yaml".to_owned()]);
 
         unregister_post_run_memory_hook(host.inner.memory.memory_root());
+        host.shutdown().await;
+    }
+
+    /// F1 regression test: a `Worker` thread started by an isolated bot (`exclude_shared_memory = true`)
+    /// MUST inherit the owning bot's isolation — zero `USER.md`/`MEMORY.md` in L1, zero `[Shared]`
+    /// per-turn recall, and `exclude_shared_memory == true` on its post-run digest.
+    #[tokio::test]
+    async fn memory_v2_worker_of_isolated_bot_cannot_read_or_recall_shared_memory() {
+        use crate::api::WsHost;
+        use crate::core::HostOptions;
+        use crate::engine::fake::FakeEngine;
+        use goat2_contracts::{
+            ClientFrame, ModelSelection, ProviderInstanceId, RuntimeMode, ThreadStatus,
+        };
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mem_root = dir.path().join("memory");
+        std::fs::create_dir_all(mem_root.join("projects")).unwrap();
+        std::fs::write(mem_root.join("USER.md"), "- SHARED_USER_TOP_SECRET.\n").unwrap();
+        std::fs::write(mem_root.join("MEMORY.md"), "- SHARED_GLOBAL_TOP_SECRET.\n").unwrap();
+        std::fs::write(
+            mem_root.join("projects/omega.md"),
+            "## Current\n<!-- fact:omega observed:2026-12-01 src:user -->\n- Shared omega_project_secret lives in Seoul vault.\n",
+        )
+        .unwrap();
+
+        let fake = Arc::new(FakeEngine::new(Default::default()));
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+            Arc::new(store),
+            fake.clone(),
+            crate::stall::StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+
+        let main = host.bots_snapshot()[0].clone();
+        crate::bot::commands::set_bot_exclude_shared_memory(&host, &main.bot_id, true)
+            .await
+            .expect("isolate parent bot");
+        let v2_bot_path = crate::bot::notes::v2_notes_path(dir.path(), main.bot_id.as_str());
+        std::fs::create_dir_all(v2_bot_path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &v2_bot_path,
+            "## Current\n<!-- fact:ops.omega observed:2026-12-01 src:user -->\n- Bot-local omega_project_secret checklist.\n",
+        )
+        .unwrap();
+        host.inner.memory.rebuild_index().await.unwrap();
+
+        // Launch a Worker thread whose parent is the isolated bot's session thread.
+        let worker_tid = host
+            .command(ClientFrame::StartThread {
+                attachments: None,
+                machine: None,
+                req_id: "r".into(),
+                client_request_id: "iso-worker-1".into(),
+                kind: ThreadKind::Worker,
+                title: Some("Isolated bot worker".into()),
+                bot_id: None,
+                parent: Some(main.session_thread_id.clone()),
+                side_chat_of: None,
+                model_selection: Some(ModelSelection {
+                    instance_id: ProviderInstanceId::new("codex"),
+                    model: "gpt-5".into(),
+                    options: None,
+                }),
+                runtime_mode: Some(RuntimeMode::FullAccess),
+                cwd: Some("/tmp".into()),
+                text: Some("Inspect omega_project_secret checklist".into()),
+                mode: None,
+                workspace_strategy: None,
+                project_id: None,
+            })
+            .await
+            .unwrap()
+            .thread_id
+            .unwrap();
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while fake.active_turn(&worker_tid).is_none() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("worker turn active");
+
+        let starts = fake.start_instructions();
+        let sys_prompt = starts[0]
+            .as_ref()
+            .and_then(|i| i.append_system_prompt.as_deref())
+            .expect("append_system_prompt");
+        assert!(!sys_prompt.contains("SHARED_USER_TOP_SECRET"));
+        assert!(!sys_prompt.contains("SHARED_GLOBAL_TOP_SECRET"));
+        assert!(sys_prompt.contains(&format!("scope=\"bot:{}\"", main.bot_id)));
+
+        let turn_text = fake.turn_texts(&worker_tid)[0].clone();
+        assert!(!turn_text.contains("projects/omega.md"));
+        assert!(!turn_text.contains("Seoul vault"));
+        assert!(!turn_text.contains("[Shared"));
+
+        assert!(fake.finish_turn(&worker_tid, "Worker done."));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while host.store().card(&worker_tid).unwrap().status != ThreadStatus::Idle {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("worker settled");
+        host.shutdown().await;
+    }
+
+    /// F5 regression test: resuming the same provider conversation (`EngineRef`) after an engine
+    /// restart preserves the exact frozen L1 (`l1_hash` + `rendered`) and `recalled_chunks` dedup
+    /// set even when `USER.md` was modified on disk in between.
+    #[tokio::test]
+    async fn memory_v2_resumed_session_preserves_frozen_l1_hash_and_dedup_across_restart() {
+        use crate::api::WsHost;
+        use crate::core::HostOptions;
+        use crate::engine::fake::FakeEngine;
+        use goat2_contracts::{
+            ClientFrame, InputMode, ModelSelection, ProviderInstanceId, RuntimeMode, ThreadStatus,
+        };
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mem_root = dir.path().join("memory");
+        std::fs::create_dir_all(mem_root.join("projects")).unwrap();
+        std::fs::write(mem_root.join("USER.md"), "- ORIGINAL_FROZEN_USER_FACT.\n").unwrap();
+        std::fs::write(
+            mem_root.join("projects/quartz.md"),
+            "---\nid: 01JE9QUARTZ000000000000001\nkind: project\n---\n\n## Current\n<!-- fact:quartz observed:2026-12-01 src:user -->\n- Quartz cluster runs on port 9443.\n",
+        )
+        .unwrap();
+
+        let fake = Arc::new(FakeEngine::new(Default::default()));
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+            Arc::new(store),
+            fake.clone(),
+            crate::stall::StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        host.inner.memory.rebuild_index().await.unwrap();
+
+        let tid = host
+            .command(ClientFrame::StartThread {
+                attachments: None,
+                machine: None,
+                req_id: "r".into(),
+                client_request_id: "resume-create".into(),
+                kind: ThreadKind::User,
+                title: Some("Resume stability".into()),
+                bot_id: None,
+                parent: None,
+                side_chat_of: None,
+                model_selection: Some(ModelSelection {
+                    instance_id: ProviderInstanceId::new("codex"),
+                    model: "gpt-5".into(),
+                    options: None,
+                }),
+                runtime_mode: Some(RuntimeMode::FullAccess),
+                cwd: Some("/tmp".into()),
+                text: Some("Which port does Quartz cluster run on?".into()),
+                mode: None,
+                workspace_strategy: None,
+                project_id: None,
+            })
+            .await
+            .unwrap()
+            .thread_id
+            .unwrap();
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while fake.active_turn(&tid).is_none() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("turn 1 active");
+        assert!(fake.turn_texts(&tid)[0].contains("port 9443"));
+        assert!(fake.finish_turn(&tid, "Port 9443."));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while host.store().card(&tid).unwrap().status != ThreadStatus::Idle {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("turn 1 settled");
+
+        // Wait for the detached sidecar write to land, mutate USER.md on disk, and mark the live
+        // engine session exited so the next turn resumes the same `EngineRef`.
+        let sidecar = mem_root.join(".sessions").join(format!(
+            "{}.json",
+            goat2_memory::paths::sanitize_slug(tid.as_str())
+        ));
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !sidecar.is_file() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("session sidecar persisted");
+
+        std::fs::write(
+            mem_root.join("USER.md"),
+            "- MUTATED_AFTER_STOP_MUST_NOT_BUST_RESUMED_CACHE.\n",
+        )
+        .unwrap();
+        fake.mark_exited(&tid);
+
+        // Turn 2 resumes the same `EngineRef`: must keep the EXACT same frozen L1 (`l1_hash` +
+        // original fact) and MUST NOT re-inject the already-recalled Quartz chunk!
+        host.command(ClientFrame::SendInput {
+            req_id: "r".into(),
+            client_request_id: "resume-in-2".into(),
+            thread_id: tid.clone(),
+            text: "Confirm Quartz cluster port again?".into(),
+            mode: InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+        })
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while fake.turn_texts(&tid).len() < 2 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("turn 2 active");
+
+        let starts = fake.start_instructions();
+        assert_eq!(starts.len(), 2, "resumed engine started second process");
+        assert_eq!(
+            starts[0]
+                .as_ref()
+                .and_then(|i| i.append_system_prompt.as_deref()),
+            starts[1]
+                .as_ref()
+                .and_then(|i| i.append_system_prompt.as_deref()),
+            "resumed session must preserve identical frozen L1 block and l1_hash"
+        );
+        assert!(
+            !fake.turn_texts(&tid)[1].contains("<recalled_memories"),
+            "resumed session must preserve recalled_chunks dedup set: {}",
+            fake.turn_texts(&tid)[1]
+        );
+        assert!(fake.finish_turn(&tid, "Confirmed."));
         host.shutdown().await;
     }
 }

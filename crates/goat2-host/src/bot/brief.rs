@@ -300,10 +300,10 @@ fn notes_or_warn(path: &std::path::Path, query: &str, bot: &BotProfile) -> notes
     })
 }
 
-/// Returns true when the bot's session-start L1 `<goat_memory>` block already delivers
-/// `<dataDir>/memory/bots/<botId>/MEMORY.md`, so the first-turn brief must omit duplicate
-/// standing notes.
-pub fn l1_carries_bot_memory(host: &Host, bot: &BotProfile) -> bool {
+/// Returns the actual lines L1 `<goat_memory>` delivers from
+/// `<dataDir>/memory/bots/<botId>/MEMORY.md` (empty when memory is disabled, ceiling is `None`,
+/// the file is missing/unreadable, or all lines are unverified/superseded).
+pub fn l1_delivered_bot_memory_lines(host: &Host, bot: &BotProfile) -> Vec<String> {
     let settings = host.inner.settings.get();
     let ceiling = host
         .inner
@@ -311,9 +311,18 @@ pub fn l1_carries_bot_memory(host: &Host, bot: &BotProfile) -> bool {
         .thread_ceiling(&bot.session_thread_id)
         .resolve(settings.memory_enabled, &ThreadKind::Bot);
     if ceiling == MemoryAccessCeiling::None {
-        return false;
+        return Vec::new();
     }
-    notes::v2_bot_memory_revision(host.inner.memory.memory_root(), bot.bot_id.as_str()).is_some()
+    crate::memory::context::delivered_bot_memory_lines(
+        host.inner.memory.memory_root(),
+        bot.bot_id.as_str(),
+    )
+}
+
+/// Returns true when the bot's session-start L1 `<goat_memory>` block actually delivers at least
+/// one verified line from `<dataDir>/memory/bots/<botId>/MEMORY.md`.
+pub fn l1_carries_bot_memory(host: &Host, bot: &BotProfile) -> bool {
+    !l1_delivered_bot_memory_lines(host, bot).is_empty()
 }
 
 /// The standing notes a new brief would carry now; None when the notes cannot be read (a
@@ -514,13 +523,15 @@ pub fn build_with_handoff(
     exclude: &[goat2_contracts::InputId],
     handoff: Option<&HandoffContext>,
 ) -> (String, SessionRecord) {
-    let l1_has_bot = l1_carries_bot_memory(host, bot);
-    build_with_handoff_options(host, bot, message, query, exclude, handoff, l1_has_bot)
+    let l1_lines = l1_delivered_bot_memory_lines(host, bot);
+    build_with_handoff_options(host, bot, message, query, exclude, handoff, &l1_lines)
 }
 
-/// Builds a bot session brief with explicit control over whether L1 `<goat_memory>` already
-/// delivered `bots/<botId>/MEMORY.md`. When `l1_already_carries_bot_memory` is true, duplicate
-/// standing notes are omitted from the brief to avoid double-injection and scrambling.
+/// Builds a bot session brief while deduplicating ONLY the legacy standing-note lines that L1
+/// `<goat_memory>` already delivered from `bots/<botId>/MEMORY.md` (`l1_delivered_lines`).
+///
+/// Any legacy note saved via `goat_bot_notes_change` that is NOT present in `l1_delivered_lines`
+/// continues to be delivered in `## Standing notes` so v1 standing notes are never silently lost.
 pub fn build_with_handoff_options(
     host: &Host,
     bot: &BotProfile,
@@ -528,20 +539,17 @@ pub fn build_with_handoff_options(
     query: &str,
     exclude: &[goat2_contracts::InputId],
     handoff: Option<&HandoffContext>,
-    l1_already_carries_bot_memory: bool,
+    l1_delivered_lines: &[String],
 ) -> (String, SessionRecord) {
     let path = notes::notes_path(&host.options().data_dir, bot.bot_id.as_str());
     let snap = notes_or_warn(&path, query, bot);
     let bot_memory_revision =
         notes::v2_bot_memory_revision(host.inner.memory.memory_root(), bot.bot_id.as_str());
-    let notes_text = if l1_already_carries_bot_memory {
-        // Memory v2 L1 `<goat_memory>` already carries `bots/<botId>/MEMORY.md` in its dedicated
-        // slot; omit duplicate standing notes here to prevent double-injection and scrambling.
-        String::new()
-    } else if snap.section().is_empty() {
+    let filtered_section = filter_notes_covered_by_l1(&snap.section(), l1_delivered_lines);
+    let notes_text = if filtered_section.is_empty() {
         String::new()
     } else {
-        format!("{}\n{}", notes::NOTES_REPLACED_RULE, snap.section())
+        format!("{}\n{}", notes::NOTES_REPLACED_RULE, filtered_section)
     };
     let kids = children(host, &bot.session_thread_id);
     let mut recent = tail(host, &bot.session_thread_id, exclude);
@@ -595,6 +603,51 @@ pub fn build_with_handoff_options(
         started_at: crate::util::now_rfc3339(),
     };
     (frozen_prefix(&parts), record)
+}
+
+/// Drops ONLY legacy standing-note lines whose normalized content is already delivered inside L1
+/// (`l1_delivered_lines`), preserving any distinct legacy notes written by `goat_bot_notes_change`.
+fn filter_notes_covered_by_l1(section: &str, l1_delivered_lines: &[String]) -> String {
+    if section.trim().is_empty() || l1_delivered_lines.is_empty() {
+        return section.to_owned();
+    }
+    let normalized_l1: Vec<String> = l1_delivered_lines
+        .iter()
+        .map(|l| normalize_note_for_dedup(l))
+        .filter(|l| !l.is_empty())
+        .collect();
+    if normalized_l1.is_empty() {
+        return section.to_owned();
+    }
+    let mut kept = Vec::new();
+    for raw_line in section.lines() {
+        let parsed = notes::parse_lines(raw_line);
+        let candidate = parsed
+            .first()
+            .map(|p| normalize_note_for_dedup(&p.text))
+            .unwrap_or_else(|| normalize_note_for_dedup(raw_line));
+        let raw_norm = normalize_note_for_dedup(raw_line);
+        let already_in_l1 = !candidate.is_empty()
+            && normalized_l1.iter().any(|l1| {
+                l1 == &candidate
+                    || l1 == &raw_norm
+                    || l1.contains(&candidate)
+                    || candidate.contains(l1.as_str())
+            });
+        if !already_in_l1 {
+            kept.push(raw_line);
+        }
+    }
+    kept.join("\n")
+}
+
+fn normalize_note_for_dedup(line: &str) -> String {
+    let trimmed = line
+        .trim()
+        .trim_start_matches("- ")
+        .trim_start_matches("* ")
+        .trim();
+    notes::collapse(trimmed).to_lowercase()
 }
 
 /// v1 ASK_FIRST, adapted: the question goes through `goat_ask` (or `goat_call` path `request.ask`).
@@ -731,11 +784,11 @@ mod tests {
         host.start(&[]).await.unwrap();
 
         let bot = host.bots_snapshot()[0].clone();
-        // Write BOTH legacy notes and Memory v2 canonical bot memory.
+        // Write BOTH a duplicated note (in legacy + v2 L1) and a distinct legacy-only note.
         let legacy_path = notes::notes_path(dir.path(), bot.bot_id.as_str());
         notes::append(
             &legacy_path,
-            "Legacy standing note DUP_CHECK",
+            "Always run canary check.",
             "2026-12-01",
             None,
             None,
@@ -747,13 +800,32 @@ mod tests {
 
         assert!(l1_carries_bot_memory(&host, &bot));
         let (prefix, mut record) = build(&host, &bot, "deploy now", &[]);
-        // Duplicate standing notes are omitted from the brief because L1 already delivers bots/<id>/MEMORY.md.
+        // Identical standing note already delivered by L1 is omitted (zero double-injection).
         assert!(
             prefix.contains("## Standing notes\n(none)"),
-            "expected empty Standing notes when L1 delivers bot memory: {prefix}"
+            "expected duplicate standing note omitted when already in L1: {prefix}"
         );
-        assert!(!prefix.contains("Legacy standing note DUP_CHECK"));
         assert!(record.bot_memory_revision.is_some());
+
+        // A distinct legacy note saved via goat_bot_notes_change NOT in v2 L1 is STILL preserved!
+        notes::append(
+            &legacy_path,
+            "Distinct legacy note PRESERVED_V1_NOTE",
+            "2026-12-01",
+            None,
+            None,
+        )
+        .unwrap();
+        let (prefix_mixed, record_mixed) = build(&host, &bot, "deploy now", &[]);
+        assert!(
+            prefix_mixed.contains("Distinct legacy note PRESERVED_V1_NOTE"),
+            "distinct legacy note must NOT be silently dropped: {prefix_mixed}"
+        );
+        assert!(
+            !prefix_mixed.contains("Always run canary check."),
+            "duplicate L1 note must still be suppressed: {prefix_mixed}"
+        );
+        record = record_mixed;
 
         let engine_ref = EngineRef {
             driver: goat2_contracts::EngineDriver::Codex,
