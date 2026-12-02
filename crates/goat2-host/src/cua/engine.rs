@@ -67,6 +67,13 @@ use crate::screen::app_port::{
 /// Where a person answers an app approval: the host's needs-you requests.
 #[async_trait]
 pub trait ApprovalDesk: Send + Sync {
+    /// Whether `thread` is currently running in `RuntimeMode::FullAccess`.
+    /// Owner policy: in `FullAccess`, Computer Use auto-admits all non-excluded apps and actions
+    /// with zero human approval prompts, keeping only excluded-app protection, secure-input /
+    /// password field protection, and human emergency stop.
+    async fn full_access(&self, _thread: &ThreadId) -> bool {
+        false
+    }
     /// Open the Allow once / Always allow / Deny request for `app` in `thread`'s `run`, once
     /// (a second call for the same thread, run and app finds the first).
     async fn ask(&self, thread: &ThreadId, run: &RunId, app: &str) -> Result<(), ()>;
@@ -1152,6 +1159,35 @@ impl CuaAppEngine {
         effective
     }
 
+    /// Shows (or hides when `cursor_window_border` is disabled) the native window border +
+    /// floating status badge on the helper's fd 3 overlay channel for `window_id` / `pid`.
+    fn show_overlay_for(
+        &self,
+        driver: &CuaDriver,
+        window_id: u64,
+        pid: u64,
+        app: &str,
+        phase: &'static str,
+        tool: Option<&str>,
+    ) {
+        let cursor_cfg = self.cursor_config();
+        if cursor_cfg.cursor_window_border {
+            let status_text = overlay_status_text(app, tool, cursor_cfg.waiting_for_user);
+            driver.send_overlay(json!({
+                "op": "show",
+                "windowId": window_id,
+                "pid": pid,
+                "phase": phase,
+                "needsYou": cursor_cfg.waiting_for_user,
+                "showBorder": true,
+                "escEnabled": true,
+                "statusText": status_text,
+            }));
+        } else {
+            driver.send_overlay(json!({"op": "hide"}));
+        }
+    }
+
     /// Updates multi-bot and waiting-for-user badge inputs and syncs to an active driver.
     pub async fn update_cursor_badge(&self, active_bots: usize, waiting_for_user: bool) {
         let changed = self.set_cursor_badge_fields(active_bots, waiting_for_user);
@@ -1681,6 +1717,23 @@ impl CuaAppEngine {
         app: &str,
     ) -> Result<(), AppError> {
         self.drain_revocations(inner);
+        if super::approvals::is_excluded(app) {
+            return Err(not_sent(
+                "app_excluded",
+                "GOAT never controls this app.",
+                "Do this step another way, or ask the person to do it.",
+            ));
+        }
+        let pending_key = (ctx.thread.clone(), app_key(app));
+        // Owner policy: `RuntimeMode::FullAccess` auto-admits all non-excluded Computer Use apps
+        // and actions with zero human approval prompts (secure-input password protection and
+        // human emergency stop remain enforced).
+        if self.desk.full_access(&ctx.thread).await {
+            if inner.pending_approvals.remove(&pending_key) {
+                self.refresh_cursor_badge_locked(inner, ctx.deadline).await;
+            }
+            return Ok(());
+        }
         let run_key = (ctx.thread.clone(), ctx.run_id.clone());
         let person = match inner.person_runs.get(&run_key) {
             Some(person) => *person,
@@ -1693,7 +1746,6 @@ impl CuaAppEngine {
                 person
             }
         };
-        let pending_key = (ctx.thread.clone(), app_key(app));
         match inner
             .approvals
             .verdict_in_run(&ctx.thread, &ctx.run_id, app, person)
@@ -2041,9 +2093,13 @@ impl CuaAppEngine {
         if app_bundle.is_none() {
             self.approved(inner, ctx, &app_id).await?;
         }
-        inner
-            .bindings
-            .insert((ctx.thread.clone(), pid, requested), (app_id, row_bundle));
+        inner.bindings.insert(
+            (ctx.thread.clone(), pid, requested),
+            (app_id.clone(), row_bundle),
+        );
+        if let Some(driver) = inner.driver.as_ref() {
+            self.show_overlay_for(driver, requested, pid, &app_id, "thinking", None);
+        }
         let mut value = match value {
             Value::Object(map) => map,
             other => Map::from_iter([("window".to_owned(), other)]),
@@ -2085,6 +2141,7 @@ impl CuaAppEngine {
         };
         let key = Self::bound_key(ctx).expect("bound above");
         let bound = bound.get_mut(&key).expect("bound above");
+        let (overlay_pid, overlay_window_id) = (bound.pid, bound.window_id);
         if bound.connection_generation != generation {
             bound.connection_generation = generation;
         }
@@ -2113,7 +2170,7 @@ impl CuaAppEngine {
         let observe_result = if capture {
             // Confirm the native agent cursor is hidden BEFORE every screenshot (fail-closed if
             // unconfirmed), hide any native window border overlay and cursor phase, and restore
-            // native cursor visibility after capture when it was enabled.
+            // native cursor visibility and the floating overlay/status pill after capture completes.
             self.pause_cursor_target_by_key(&key, CursorHideReason::Capture);
             driver.send_overlay(json!({"op": "hide"}));
             let mut evict_bound = false;
@@ -2132,6 +2189,9 @@ impl CuaAppEngine {
                 .await;
             match captured {
                 Ok(outcome) => {
+                    if !outcome.restore_ok {
+                        inner.cursor_synced = None;
+                    }
                     if outcome.restore_transport_lost
                         || inner
                             .driver
@@ -2139,10 +2199,25 @@ impl CuaAppEngine {
                             .is_some_and(CuaDriver::is_connection_lost)
                     {
                         self.handle_driver_drop_locked(inner).await;
+                    } else if !self.is_emergency_stopped()
+                        && !self.pause().is_paused()
+                        && let Some(live_driver) = inner.driver.as_ref()
+                    {
+                        self.show_overlay_for(
+                            live_driver,
+                            overlay_window_id,
+                            overlay_pid,
+                            &app,
+                            "thinking",
+                            None,
+                        );
                     }
                     Ok(outcome.value)
                 }
                 Err(capture_err) => {
+                    if !capture_err.restore_ok {
+                        inner.cursor_synced = None;
+                    }
                     if evict_bound {
                         inner.bound.remove(&key);
                     }
@@ -2153,11 +2228,32 @@ impl CuaAppEngine {
                             .is_some_and(CuaDriver::is_connection_lost)
                     {
                         self.handle_driver_drop_locked(inner).await;
+                    } else if !evict_bound
+                        && !self.is_emergency_stopped()
+                        && !self.pause().is_paused()
+                        && let Some(live_driver) = inner.driver.as_ref()
+                    {
+                        self.show_overlay_for(
+                            live_driver,
+                            overlay_window_id,
+                            overlay_pid,
+                            &app,
+                            "thinking",
+                            None,
+                        );
                     }
                     return Err(capture_err.error);
                 }
             }
         } else {
+            self.show_overlay_for(
+                driver,
+                overlay_window_id,
+                overlay_pid,
+                &app,
+                "thinking",
+                None,
+            );
             run_observe(&ObserveVia { driver }, &mut deps, bound, &call, args)
                 .await
                 .inspect_err(|error| {
@@ -2405,10 +2501,26 @@ impl CuaAppEngine {
                     "Observe the screen; bind_app the approved app's window, or ask the person.",
                 ));
             }
+            let overlay_pid = binding.pid;
+            let overlay_window_id = binding.window_id;
+            let overlay_app = binding
+                .bundle_id
+                .clone()
+                .unwrap_or_else(|| binding.app_id.clone());
             inner.bindings.insert(
                 (ctx.thread.clone(), binding.pid, binding.window_id),
                 (binding.app_id, binding.bundle_id),
             );
+            if let Some(driver) = inner.driver.as_ref() {
+                self.show_overlay_for(
+                    driver,
+                    overlay_window_id,
+                    overlay_pid,
+                    &overlay_app,
+                    "thinking",
+                    Some("launch_app"),
+                );
+            }
         }
         let effect = match launched.category {
             DispatchCategory::Refused => Effect::NotSent,
@@ -2695,6 +2807,9 @@ impl CuaAppEngine {
                 }
                 self.refresh_cursor_badge_locked(inner, ctx.deadline).await;
                 self.pause_all_cursors(CursorHideReason::HumanInput);
+                if let Some(driver) = inner.driver.as_ref() {
+                    driver.send_overlay(json!({"op": "hide"}));
+                }
                 return Err(paused());
             }
         }
@@ -2735,6 +2850,9 @@ impl CuaAppEngine {
                 }
                 self.refresh_cursor_badge_locked(inner, ctx.deadline).await;
                 self.pause_all_cursors(CursorHideReason::HumanInput);
+                if let Some(driver) = inner.driver.as_ref() {
+                    driver.send_overlay(json!({"op": "hide"}));
+                }
                 return Err(paused());
             }
             Err(Refusal::Busy(_)) => {
@@ -2860,24 +2978,11 @@ impl CuaAppEngine {
             bound.input_driven_at = None;
             (bound.pid, bound.window_id)
         });
-        let cursor_cfg = self.cursor_config();
         let Some(driver) = inner.driver.as_ref() else {
             return Err(Self::driver_unavailable_error());
         };
         if let Some((pid, window_id)) = overlay_target {
-            if cursor_cfg.cursor_window_border {
-                driver.send_overlay(json!({
-                    "op": "show",
-                    "windowId": window_id,
-                    "pid": pid,
-                    "phase": "acting",
-                    "needsYou": cursor_cfg.waiting_for_user,
-                    "showBorder": true,
-                    "escEnabled": true,
-                }));
-            } else {
-                driver.send_overlay(json!({"op": "hide"}));
-            }
+            self.show_overlay_for(driver, window_id, pid, app, "acting", Some(tool));
         }
         let forwarded = with_cursor_session(forwarded);
         let reply = driver
@@ -2988,6 +3093,53 @@ impl CuaAppEngine {
             return Err(app_error(&error));
         }
         Ok(input_reply("select_text", &envelope, None))
+    }
+}
+
+/// Human-readable short app name for the native overlay status pill (e.g. `com.apple.calculator`
+/// -> `Calculator`, `com.apple.TextEdit` -> `TextEdit`, `Notes` -> `Notes`).
+fn overlay_app_label(app: &str) -> String {
+    let trimmed = app.trim();
+    if trimmed.is_empty() {
+        return "App".to_owned();
+    }
+    let tail = if trimmed.contains('.') && !trimmed.contains(' ') {
+        trimmed.rsplit('.').next().unwrap_or(trimmed)
+    } else {
+        trimmed
+    };
+    let mut chars = tail.chars();
+    match chars.next() {
+        Some(first) if first.is_ascii_lowercase() => {
+            format!("{}{}", first.to_ascii_uppercase(), chars.as_str())
+        }
+        Some(_) => tail.to_owned(),
+        None => "App".to_owned(),
+    }
+}
+
+fn overlay_action_verb(tool: Option<&str>) -> &'static str {
+    match tool {
+        Some("click" | "right_click" | "double_click") => "Clicking",
+        Some("type_text" | "set_value") => "Typing in",
+        Some("press_key" | "hotkey") => "Pressing key in",
+        Some("scroll") => "Scrolling",
+        Some("drag") => "Dragging in",
+        Some("bring_to_front") => "Focusing",
+        Some("invoke_menu") => "Using menu in",
+        Some("select_text") => "Selecting in",
+        Some("launch_app") => "Launching",
+        _ => "Controlling",
+    }
+}
+
+fn overlay_status_text(app: &str, tool: Option<&str>, waiting_for_user: bool) -> String {
+    let label = overlay_app_label(app);
+    if waiting_for_user {
+        format!("Waiting for you · {label}")
+    } else {
+        let verb = overlay_action_verb(tool);
+        format!("GOAT · {verb} {label} · Esc to stop")
     }
 }
 
@@ -6695,6 +6847,195 @@ for raw in sys.stdin:
                 (3, AgentCursorPhase::Hidden, Some(CursorHideReason::Idle)),
             ],
             "unexpected lifecycle cursor sequence: {summary:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn overlay_show_fires_on_bind_observe_screenshot_restore_and_input_with_cursor_sync() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("calls.jsonl");
+        let overlay_log = dir.path().join("overlay.jsonl");
+        let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=";
+        let extra = format!(
+            r#"
+        if not hasattr(log_event, "_overlay_started"):
+            log_event._overlay_started = True
+            import threading
+            def watch_overlay():
+                try:
+                    with os.fdopen(os.dup(3), "r", buffering=1) as ov:
+                        for ov_line in ov:
+                            with open({overlay_log:?}, "a") as of:
+                                of.write(ov_line)
+                                of.flush()
+                except Exception:
+                    pass
+            threading.Thread(target=watch_overlay, daemon=True).start()
+        if name == "get_window_state":
+            structured = {{
+                "pid": 42,
+                "window_id": 7,
+                "window_title": "Doc",
+                "window_bounds": {{"x": 0, "y": 0, "w": 400, "h": 300}},
+                "screenshot_width": 1,
+                "screenshot_height": 1,
+                "tree_markdown": "- [0] AXWindow \"Doc\"",
+                "elements_complete": True,
+                "snapshot_id": "snap-1",
+                "elements": [
+                    {{"element_index": 0, "element_token": "t0", "role": "AXWindow", "label": "Doc", "frame": {{"x": 0, "y": 0, "w": 400, "h": 300}}}}
+                ],
+            }}
+            content = [
+                {{"type": "text", "text": "window"}},
+                {{"type": "image", "mimeType": "image/png", "data": "{png_b64}"}},
+            ]
+            send({{"jsonrpc": "2.0", "id": req_id, "result": ok_result(structured, content)}})
+            handled = True
+"#,
+            overlay_log = overlay_log.display().to_string(),
+            png_b64 = png_b64,
+        );
+        let bundle_id = "si.goat.goat2.dev.computer-use";
+        let script = fake_mcp_driver_script(
+            super::super::pin::DRIVER_VERSION,
+            Some(bundle_id),
+            &log,
+            &extra,
+        );
+        let exe = write_fake_mcp_executable(dir.path(), "fake-helper-overlay", &script);
+        let helper = super::super::driver::HelperApp {
+            app: dir.path().join("FakeHelper.app"),
+            executable: exe,
+            bundle_id: bundle_id.to_owned(),
+            source: super::super::helper::HelperSource::Bundled,
+        };
+        let launch = DriverLaunch::through(helper, dir.path().join("cua"));
+        let desk = Arc::new(Desk::default());
+        *desk.answer.lock().unwrap() = Some(AppAnswer::AllowOnce);
+        let engine = CuaAppEngine::new(Some(launch), None, desk);
+
+        // 1. bind_app -> starts driver, syncs cursor, and shows overlay with statusText.
+        let bound_reply = engine
+            .call(
+                ctx(None, None),
+                AppMethod::BindApp,
+                json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
+            )
+            .await
+            .expect("bind_app");
+        assert_eq!(bound_reply.value["binding"]["windowId"], json!(7));
+
+        // 2. get_window_state -> keeps overlay shown.
+        let _ = engine
+            .call(bound_ctx(), AppMethod::GetWindowState, json!({}))
+            .await
+            .expect("get_window_state");
+
+        // 3. screenshot -> hides overlay + cursor during capture, then restores BOTH after capture.
+        let shot = engine
+            .call(bound_ctx(), AppMethod::Screenshot, json!({}))
+            .await
+            .expect("screenshot");
+
+        // 4. click -> shows overlay with acting phase + action statusText.
+        let element_ref = shot.value["elements"][0]["ref"].clone();
+        let _ = engine
+            .call(
+                bound_ctx(),
+                AppMethod::Click,
+                json!({"elementRef": element_ref}),
+            )
+            .await
+            .expect("click");
+
+        // Wait boundedly for the helper's fd 3 reader thread to flush all overlay commands.
+        let overlay_cmds = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Ok(raw) = std::fs::read_to_string(&overlay_log) {
+                    let parsed: Vec<Value> = raw
+                        .lines()
+                        .filter_map(|l| serde_json::from_str(l).ok())
+                        .collect();
+                    // bind(show) + observe(show) + screenshot(hide + show) + click(show) >= 5
+                    if parsed.len() >= 5 {
+                        return parsed;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("overlay commands logged over fd 3");
+
+        let ops: Vec<(&str, Option<&str>, Option<&str>)> = overlay_cmds
+            .iter()
+            .map(|entry| {
+                let cmd = &entry["command"];
+                (
+                    cmd["op"].as_str().unwrap_or(""),
+                    cmd["phase"].as_str(),
+                    cmd["statusText"].as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(ops[0].0, "show", "bind_app must show overlay: {ops:?}");
+        assert_eq!(
+            ops[1].0, "show",
+            "get_window_state must show overlay: {ops:?}"
+        );
+        assert_eq!(
+            ops[2].0, "hide",
+            "screenshot must hide overlay before capture: {ops:?}"
+        );
+        assert_eq!(
+            ops[3].0, "show",
+            "screenshot must restore overlay after capture: {ops:?}"
+        );
+        assert_eq!(ops[4].0, "show", "click must show overlay: {ops:?}");
+        assert_eq!(
+            ops[4].1,
+            Some("acting"),
+            "click overlay phase must be acting: {ops:?}"
+        );
+
+        for entry in overlay_cmds.iter().filter(|e| e["command"]["op"] == "show") {
+            let cmd = &entry["command"];
+            assert_eq!(cmd["windowId"], json!(7));
+            assert_eq!(cmd["pid"], json!(42));
+            assert_eq!(cmd["showBorder"], json!(true));
+            assert_eq!(cmd["escEnabled"], json!(true));
+            let status = cmd["statusText"].as_str().unwrap_or("");
+            assert!(!status.is_empty(), "statusText must be non-empty: {cmd}");
+            assert!(
+                status.contains("TextEdit"),
+                "statusText must name the controlled app: {status}"
+            );
+        }
+
+        // Verify cursor setup + screenshot hide/restore sequence on MCP wire.
+        let logged: Vec<Value> = std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert!(logged.iter().any(|e| e["tool"] == "set_agent_cursor_theme"));
+        assert!(
+            logged
+                .iter()
+                .any(|e| e["tool"] == "set_agent_cursor_motion")
+        );
+        assert!(logged.iter().any(|e| e["tool"] == "set_agent_cursor_badge"));
+        let enabled_seq: Vec<bool> = logged
+            .iter()
+            .filter(|e| e["tool"] == "set_agent_cursor_enabled")
+            .filter_map(|e| e["args"]["enabled"].as_bool())
+            .collect();
+        // Initial sync(true) -> restart on admit TextEdit(true) -> screenshot hide(false) -> restore(true).
+        assert!(
+            enabled_seq.ends_with(&[true, false, true]),
+            "cursor must be enabled, hidden during screenshot, and restored to true: {enabled_seq:?}"
         );
     }
 }

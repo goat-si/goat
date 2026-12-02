@@ -357,6 +357,18 @@ pub fn mcp_call_with_commands(state: &ToolState, embedded_commands: &[&str]) -> 
             .captures(name)
             .and_then(|c| c.name("name"))
             .map_or(name, |m| m.as_str());
+        // Gemini / Antigravity function declarations may carry a `default_api:` namespace prefix
+        // (e.g. `default_api:goat_run` or `default_api:mcp_goat_goat_run`).
+        let name = name
+            .get(..12)
+            .filter(|prefix| prefix.eq_ignore_ascii_case("default_api:"))
+            .map_or(name, |_| &name[12..]);
+        if name.eq_ignore_ascii_case("code.run")
+            || name.eq_ignore_ascii_case("mcp__goat__code.run")
+            || name.eq_ignore_ascii_case("mcp_goat_code.run")
+        {
+            return Some(call(SERVER_NAME, "goat_run", fallback_arguments()));
+        }
         for convention in [&*GOAT_TITLE, &*GOAT_SUFFIX_TITLE, &*GOAT_BARE_TITLE] {
             if let Some(tool) = convention.captures(name).and_then(|c| c.name("tool"))
                 && is_goat_mcp_tool(tool.as_str())

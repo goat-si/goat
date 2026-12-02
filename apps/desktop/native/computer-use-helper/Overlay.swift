@@ -38,32 +38,44 @@ final class AgentOverlayView: NSView {
       borderPath.stroke()
     }
     if !statusText.isEmpty && (strokeVisible || showsBorder) {
+      let paragraph = NSMutableParagraphStyle()
+      paragraph.lineBreakMode = .byTruncatingTail
       let attributes: [NSAttributedString.Key: Any] = [
         .font: NSFont.systemFont(ofSize: 11.5, weight: .medium),
         .foregroundColor: NSColor.white,
+        .paragraphStyle: paragraph,
       ]
       let label = NSAttributedString(string: statusText, attributes: attributes)
-      let size = label.size()
+      let rawSize = label.size()
+      let maxBoxWidth = max(64, windowRect.width - 16)
+      let boxWidth = min(rawSize.width + 16, maxBoxWidth)
+      let textWidth = max(48, boxWidth - 16)
       let box = NSRect(
         x: windowRect.minX + 8,
-        y: windowRect.maxY - size.height - 14,
-        width: size.width + 16,
-        height: size.height + 8)
+        y: windowRect.maxY - rawSize.height - 14,
+        width: boxWidth,
+        height: rawSize.height + 8)
       let badgeColor =
         borderStyle.needsYou
         ? NSColor(
           srgbRed: CGFloat(OverlayBorderStyle.needsYouRed),
           green: CGFloat(OverlayBorderStyle.needsYouGreen),
           blue: CGFloat(OverlayBorderStyle.needsYouBlue),
-          alpha: 0.92)
+          alpha: 0.94)
         : NSColor(
           srgbRed: CGFloat(OverlayBorderStyle.neutralRed),
           green: CGFloat(OverlayBorderStyle.neutralGreen),
           blue: CGFloat(OverlayBorderStyle.neutralBlue),
-          alpha: 0.85)
+          alpha: 0.88)
+      let pillPath = NSBezierPath(roundedRect: box, xRadius: 8, yRadius: 8)
       badgeColor.setFill()
-      NSBezierPath(roundedRect: box, xRadius: 8, yRadius: 8).fill()
-      label.draw(at: NSPoint(x: box.minX + 8, y: box.minY + 4))
+      pillPath.fill()
+      NSColor.white.withAlphaComponent(0.22).setStroke()
+      pillPath.lineWidth = 1
+      pillPath.stroke()
+      label.draw(
+        with: NSRect(x: box.minX + 8, y: box.minY + 4, width: textWidth, height: rawSize.height),
+        options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
     }
   }
 }
@@ -195,12 +207,16 @@ final class AgentOverlay {
     let stopHint =
       escapeAvailable && command["escEnabled"] as? Bool == true
       ? "Esc to stop" : "Stop in GOAT"
-    if needsYou {
-      view.statusText = "Waiting for you · \(app)"
-    } else if showBorder {
-      view.statusText = "Agent controlling \(app) · \(stopHint)"
-    } else {
+    let customStatus = (command["statusText"] as? String)?
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    if !showBorder {
       view.statusText = ""
+    } else if let customStatus, !customStatus.isEmpty {
+      view.statusText = customStatus
+    } else if needsYou {
+      view.statusText = "Waiting for you · \(app)"
+    } else {
+      view.statusText = "Agent controlling \(app) · \(stopHint)"
     }
 
     let previous = targetWindowId
@@ -279,7 +295,9 @@ final class AgentOverlay {
       view.frame = NSRect(origin: .zero, size: panel.frame.size)
     }
     view.windowRect = NSRect(x: margin, y: margin, width: frame.width, height: frame.height)
+    view.needsDisplay = true
     keepStacked()
+    panel.displayIfNeeded()
   }
 
   /// Orders the panel above the target only when it is not there already, so a steady window
@@ -421,7 +439,10 @@ func runOverlayIfConnected(native: McpNativeSession) {
   let channel: Int32 = 3
   var info = stat()
   guard fstat(channel, &info) == 0, (info.st_mode & S_IFMT) == S_IFSOCK else { return }
+  // Initialize AppKit before creating the NSPanel inside OverlayChannel so window-server
+  // ordering and drawing never run against an uninitialized NSApplication singleton.
+  let app = NSApplication.shared
+  app.setActivationPolicy(.accessory)
   retained.append(OverlayChannel(channel: channel, closesChannel: false, native: { native }))
-  NSApplication.shared.setActivationPolicy(.accessory)
-  NSApplication.shared.run()
+  app.run()
 }

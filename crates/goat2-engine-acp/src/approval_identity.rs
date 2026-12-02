@@ -68,6 +68,40 @@ impl ToolIdentity {
                 || (self.tool == "goat_call" && self.target.as_deref() == Some("screen.run")))
     }
 
+    /// GOAT's Universal Code Mode outer runner (`goat_run`), called directly or through `goat_call`.
+    /// The outer runner is sandboxed and every gated `goat_call` inside the cell enforces policy
+    /// individually, so `goat_run` is auto-allowed across all runtime modes once identity resolves.
+    pub fn is_code_run(&self) -> bool {
+        self.server == SERVER_NAME
+            && (matches!(
+                self.tool.as_str(),
+                "goat_run" | "goat_code_run" | "code.run"
+            ) || (self.tool == "goat_call"
+                && matches!(
+                    self.target.as_deref(),
+                    Some("code.run" | "goat_run" | "goat_code_run")
+                )))
+    }
+
+    /// GOAT's strictly read-only catalog lookup (`goat_describe`), direct or through `goat_call`.
+    pub fn is_describe(&self) -> bool {
+        self.server == SERVER_NAME
+            && (matches!(
+                self.tool.as_str(),
+                "goat_describe" | "goat_surface_describe"
+            ) || (self.tool == "goat_call"
+                && matches!(
+                    self.target.as_deref(),
+                    Some("surface.describe" | "goat_describe" | "goat_surface_describe")
+                )))
+    }
+
+    /// True when this identity is either GOAT's screen runner or GOAT's Code Mode runner (both
+    /// carry code payloads redacted by `goat2_contracts::is_screen_tool_call`).
+    pub fn is_redacted_code_tool(&self) -> bool {
+        self.is_screen() || self.is_code_run()
+    }
+
     /// The line the approval shows: `Tool: goat.goat_call (screen.run); call c1`.
     pub fn label(&self) -> String {
         let target = self
@@ -110,7 +144,8 @@ pub struct Claim {
 }
 
 /// Two complete identities are the same tool when both are GOAT's screen tool (directly or
-/// through goat_call), or when server, tool and target all match.
+/// through goat_call), when both are GOAT's Code Mode runner (`goat_run` / `code.run`), or when
+/// server, tool and target all match.
 fn same_tool(a: &(String, String, Option<String>), b: &(String, String, Option<String>)) -> bool {
     let screen = |(server, tool, target): &(String, String, Option<String>)| {
         server == SERVER_NAME
@@ -119,6 +154,18 @@ fn same_tool(a: &(String, String, Option<String>), b: &(String, String, Option<S
     };
     if screen(a) || screen(b) {
         return screen(a) && screen(b);
+    }
+    let code_run = |(server, tool, target): &(String, String, Option<String>)| {
+        server == SERVER_NAME
+            && (matches!(tool.as_str(), "goat_run" | "goat_code_run" | "code.run")
+                || (tool == "goat_call"
+                    && matches!(
+                        target.as_deref(),
+                        Some("code.run" | "goat_run" | "goat_code_run")
+                    )))
+    };
+    if code_run(a) || code_run(b) {
+        return code_run(a) && code_run(b);
     }
     a == b
 }
@@ -226,7 +273,7 @@ impl RecordView {
                 server.as_ref().is_some_and(|s| *s != identity.server)
                     || tool.as_ref().is_some_and(|t| *t != identity.tool)
             })
-            || (self.claim.screen && !identity.is_screen())
+            || (self.claim.screen && !identity.is_redacted_code_tool())
     }
 }
 
@@ -408,7 +455,7 @@ pub fn resolve(
         target,
         call_id: call_id.to_owned(),
     };
-    if screen && !identity.is_screen() {
+    if screen && !identity.is_redacted_code_tool() {
         return Resolution::Refused("a screen call whose identity is not GOAT's screen tool");
     }
     Resolution::Identified(identity)
@@ -737,5 +784,70 @@ mod tests {
         }
         assert!(records.view("root", "c0").is_none());
         assert!(records.calls.len() <= MAX_RECORDED_CALLS_TOTAL);
+    }
+
+    #[test]
+    fn goat_run_spellings_and_antigravity_normalization_resolve_without_refusal() {
+        let antigravity_normalized = |update_payload: Value| {
+            let wrapped = json!({"sessionId": "s", "update": update_payload});
+            let normalized = crate::agents::antigravity_protocol::normalize_session_update(wrapped);
+            payload(normalized["update"].clone())
+        };
+
+        for (permission_payload, update_payload) in [
+            (
+                json!({"toolCallId":"c1", "title":"MCP Tool goat_run", "rawInput":{"ServerName":"goat", "ToolName":"goat_run", "Arguments":{"code":"return 1"}}}),
+                json!({"sessionUpdate":"tool_call", "toolCallId":"c1", "title":"Run mcp_goat_goat_run?", "rawInput":{"code":"return 1"}}),
+            ),
+            (
+                json!({"toolCallId":"c1", "title":"mcp__goat__goat_run", "rawInput":{"code":"return 1"}}),
+                json!({"sessionUpdate":"tool_call", "toolCallId":"c1", "title":"mcp_goat_goat_run", "rawInput":{"code":"return 1"}}),
+            ),
+            (
+                json!({"toolCallId":"c1", "title":"default_api:goat_run", "rawInput":{"code":"return 1"}}),
+                json!({"sessionUpdate":"tool_call", "toolCallId":"c1", "title":"Run default_api:mcp_goat_goat_run?", "rawInput":{"code":"return 1"}}),
+            ),
+            (
+                json!({"toolCallId":"c1", "title":"code.run", "rawInput":{"code":"return 1"}}),
+                json!({"sessionUpdate":"tool_call", "toolCallId":"c1", "title":"mcp__goat__goat_call", "rawInput":{"path":"code.run", "args":{"code":"return 1"}}}),
+            ),
+        ] {
+            let permission = payload(permission_payload.clone());
+            let recorded = record(std::slice::from_ref(&update_payload));
+            let tracked = antigravity_normalized(update_payload.clone());
+            let resolved = resolve(Some("c1"), &permission, Some(&recorded), Some(&tracked));
+            let Resolution::Identified(identity) = resolved else {
+                panic!("expected Identified for {permission_payload}, got {resolved:?}");
+            };
+            assert!(identity.is_code_run(), "{identity:?}");
+            assert!(!identity.is_screen(), "{identity:?}");
+            assert!(!recorded.contradicts(&identity));
+        }
+
+        // Real tool-name mismatches remain strictly refused:
+        // 1) bash vs read_file (explicit MCP server/tool mismatch)
+        let bash = payload(
+            json!({"toolCallId":"c1", "title":"mcp__shell__bash", "rawInput":{"cmd":"ls"}}),
+        );
+        let read_file_rec = record(&[update(json!({"title":"mcp__fs__read_file"}))]);
+        assert_eq!(
+            resolve(Some("c1"), &bash, Some(&read_file_rec), None),
+            Resolution::Refused("the approval request and the tool call name different tools")
+        );
+
+        // 2) goat_run vs goat_screen_run (distinct tools, never conflated)
+        let code_run = payload(json!({"toolCallId":"c1", "title":"mcp__goat__goat_run"}));
+        let screen_rec = record(&[update(json!({"title":"mcp__goat__goat_screen_run"}))]);
+        assert_eq!(
+            resolve(Some("c1"), &code_run, Some(&screen_rec), None),
+            Resolution::Refused("the approval request and the tool call name different tools")
+        );
+
+        // 3) Foreign server naming goat_run is refused
+        let foreign = payload(json!({"toolCallId":"c1", "title":"mcp__other__goat_run"}));
+        assert!(matches!(
+            resolve(Some("c1"), &foreign, None, None),
+            Resolution::Refused(_)
+        ));
     }
 }

@@ -2903,3 +2903,80 @@ async fn initialize_emits_native_code_mode_detected_for_meta_true_false_and_abse
         handle.session.shutdown().await;
     }
 }
+
+#[tokio::test]
+async fn goat_run_is_auto_allowed_across_all_runtime_modes_without_mismatch_refusal() {
+    let dir = tempfile::tempdir().unwrap();
+    let cases = [
+        (
+            "antigravity_prefixed",
+            serde_json::json!({"sessionUpdate":"tool_call", "toolCallId":"c-run", "title":"Run mcp_goat_goat_run?", "rawInput":{"code":"return 1"}}),
+            serde_json::json!({"toolCallId":"c-run", "title":"MCP Tool goat_run", "kind":"execute", "rawInput":{"ServerName":"goat", "ToolName":"goat_run", "Arguments":{"code":"return 1"}}}),
+        ),
+        (
+            "qualified_mcp",
+            serde_json::json!({"sessionUpdate":"tool_call", "toolCallId":"c-run", "title":"mcp__goat__goat_run", "rawInput":{"code":"return 1"}}),
+            serde_json::json!({"toolCallId":"c-run", "title":"mcp__goat__goat_run", "kind":"execute", "rawInput":{"code":"return 1"}}),
+        ),
+        (
+            "default_api_prefix",
+            serde_json::json!({"sessionUpdate":"tool_call", "toolCallId":"c-run", "title":"default_api:goat_run", "rawInput":{"code":"return 1"}}),
+            serde_json::json!({"toolCallId":"c-run", "title":"default_api:goat_run", "kind":"execute", "rawInput":{"code":"return 1"}}),
+        ),
+        (
+            "code_run_alias",
+            serde_json::json!({"sessionUpdate":"tool_call", "toolCallId":"c-run", "title":"mcp__goat__goat_call", "rawInput":{"path":"code.run", "args":{"code":"return 1"}}}),
+            serde_json::json!({"toolCallId":"c-run", "title":"code.run", "kind":"execute", "rawInput":{"code":"return 1"}}),
+        ),
+    ];
+
+    for mode in [
+        RuntimeMode::ApprovalRequired,
+        RuntimeMode::AutoAcceptEdits,
+        RuntimeMode::Auto,
+        RuntimeMode::FullAccess,
+    ] {
+        for (label, update_payload, perm_payload) in &cases {
+            let steps = [
+                tool_update(update_payload.clone()),
+                permission_step(perm_payload.clone()),
+            ];
+            let script = dir.path().join(format!("goat-run-{label}-{mode:?}.jsonl"));
+            std::fs::write(
+                &script,
+                steps
+                    .iter()
+                    .map(Value::to_string)
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            )
+            .unwrap();
+            let mut handle = start(
+                MockFlavor::new(&[("GOAT_ACP_SCRIPT", script.to_str().unwrap())]),
+                spec(dir.path(), mode.clone()),
+            )
+            .await;
+            handle
+                .session
+                .start_turn(input("run code"), &settings(mode.clone()))
+                .await;
+            let (events, _) = until_finished(&mut handle).await;
+            handle.session.shutdown().await;
+            assert!(
+                approvals(&events).is_empty(),
+                "mode={mode:?} case={label} must auto-allow goat_run without opening approval: {:?}",
+                approvals(&events)
+            );
+            assert_eq!(
+                refusal_notices(&events),
+                0,
+                "mode={mode:?} case={label} must not emit refusal notice"
+            );
+            let text = answer_text(&events);
+            assert!(
+                text.contains("\"optionId\":\"allow\""),
+                "mode={mode:?} case={label} must reply allow: {text}"
+            );
+        }
+    }
+}

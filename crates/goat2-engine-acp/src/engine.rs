@@ -1532,7 +1532,18 @@ impl Shared {
             });
             auto_accept_policy_request(&params, kind.as_deref(), paths.as_ref(), unread)
         };
-        let disposition = self.flavor.permission_disposition(&policy, &policy_request);
+        // Owner policy: `goat_run` (sandboxed Code Mode outer runner — individual gated calls
+        // inside the script enforce policy on the host) and `goat_describe` (read-only catalog
+        // lookup) are auto-allowed in ALL runtime modes once `approval_identity::resolve` has
+        // verified their identity across all sources.
+        let disposition = if identity
+            .as_ref()
+            .is_some_and(|id| id.is_code_run() || id.is_describe())
+        {
+            Disposition::Allow
+        } else {
+            self.flavor.permission_disposition(&policy, &policy_request)
+        };
         match disposition {
             Disposition::Allow => {
                 // v1 `selectAutoApprovedPermissionOption`: allow-once first, then the flavor's
@@ -1589,10 +1600,12 @@ impl Shared {
                             tracked.raw_input.as_ref().unwrap_or(&Value::Null),
                         )
                 });
-            // Only an identified GOAT screen tool is a screen approval. resolve() already refuses
-            // a screen signal without that identity; this keeps the two checks from drifting.
+            // Only an identified GOAT screen or Code Mode tool passes a screen-redaction signal.
+            // resolve() already refuses a signal without that identity; this keeps both checks
+            // aligned.
             let screen = identity.as_ref().is_some_and(|i| i.is_screen());
-            if signal && !screen {
+            let code_run = identity.as_ref().is_some_and(|i| i.is_code_run());
+            if signal && !(screen || code_run) {
                 drop(state);
                 self.refuse_permission(
                     "a screen call without a complete tool identity",
@@ -1608,6 +1621,10 @@ impl Shared {
                 // tool updates cannot project this request's source as an ordinary tool call.
                 call.insert("name".into(), Value::String("goat_screen_run".into()));
                 call.insert("rawInput".into(), serde_json::json!({"path": "screen.run"}));
+            } else if code_run && let Some(call) = projected_call.as_object_mut() {
+                call.insert("title".into(), Value::String("Code Mode tool".into()));
+                call.insert("name".into(), Value::String("goat_run".into()));
+                call.insert("rawInput".into(), serde_json::json!({"path": "code.run"}));
             }
             let tool = turn.projector.observe_tool_call(&projected_call);
             turn.projector.close_segments(&mut out);

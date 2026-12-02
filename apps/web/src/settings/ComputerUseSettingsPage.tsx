@@ -3,7 +3,7 @@
 // macOS permission setup guidance, and per-thread Allowed Apps management.
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import type { ThreadId } from "@goat2/contracts-rs";
-import { readComputerUsePermissions, type ComputerUsePermissions } from "../host/computerUsePermissions.ts";
+import type { ComputerUsePermissions } from "../host/computerUsePermissions.ts";
 import {
   cuaTroubleshootingTips,
   cuaWaitingHint,
@@ -23,11 +23,14 @@ import { updateAgentCursorSettings } from "../v1/seam/goat2/browser/agentCursorS
 import { ComputerUseAllowedAppsCard } from "./ComputerUseAllowedAppsCard.tsx";
 import { ComputerUseCursorSettingsCard } from "./ComputerUseCursorSettingsCard.tsx";
 import {
+  startComputerUsePermissionPolling,
+  type PermissionCheckRequest,
+} from "./computerUsePermissionPoller.ts";
+import {
   closeActiveGuideIfGranted,
   isActiveGuideWatching,
   isPaneGranted,
   permissionsAvailable,
-  watchVisiblePermissions,
   type ActiveGuideState,
   type GuidePane,
 } from "./PermissionsPage.tsx";
@@ -162,7 +165,6 @@ export function ComputerUseSettingsMain({
   const [revealError, setRevealError] = useState<string | null>(null);
   const [copiedPath, setCopiedPath] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [reloadNonce, setReloadNonce] = useState(0);
 
   const mountedClientRef = useRef(client);
   mountedClientRef.current = client;
@@ -174,6 +176,7 @@ export function ComputerUseSettingsMain({
   const activeGuideRef = useRef<ActiveGuideState | null>(null);
   const pollEpochRef = useRef(0);
   const copiedTimerRef = useRef<number | null>(null);
+  const triggerCheckRef = useRef<((opts: PermissionCheckRequest) => void) | null>(null);
 
   // oxlint-disable-next-line goat/react-effect-budget -- Subscribes to external HostClient settings, connection, and permissions capability feeds.
   useEffect(() => {
@@ -257,9 +260,8 @@ export function ComputerUseSettingsMain({
 
   // oxlint-disable-next-line goat/react-effect-budget -- Polls host computer-use permissions only while mounted, visible, and focused or watching an active guide.
   useEffect(() => {
-    let disposed = false;
-    let inFlight = false;
     if (!permissionsCapability) {
+      triggerCheckRef.current = null;
       permissionsRef.current = null;
       activeGuideRef.current = null;
       setPermissions(null);
@@ -267,39 +269,31 @@ export function ComputerUseSettingsMain({
       setCheckingNow(false);
       return;
     }
-    const refresh = () => {
-      if (inFlight) return;
-      inFlight = true;
-      setCheckingNow(true);
-      void readComputerUsePermissions(true, (body) => client.command(body))
-        .then((result) => {
-          if (!disposed) {
-            permissionsRef.current = result;
-            setPermissions(result);
-            setPermissionsError(null);
-            closeActiveGuideIfGranted(activeGuideRef, result, (closedPane) =>
-              setOpenedGuidePane((current) => (current === closedPane ? null : current)),
-            );
-          }
-        })
-        .catch(() => {
-          if (!disposed) {
-            permissionsRef.current = null;
-            setPermissions(null);
-            setPermissionsError("Could not check computer-use permissions. Try again.");
-          }
-        })
-        .finally(() => {
-          inFlight = false;
-          if (!disposed) setCheckingNow(false);
-        });
-    };
-    const stop = watchVisiblePermissions(refresh, window, document, () => isActiveGuideWatching(activeGuideRef));
+    const poller = startComputerUsePermissionPolling({
+      sendCommand: (body) => client.command(body),
+      hasPermissions: () => permissionsRef.current !== null,
+      pollWhileUnfocused: () => isActiveGuideWatching(activeGuideRef),
+      onBusyChange: setCheckingNow,
+      onResult: (result) => {
+        permissionsRef.current = result;
+        setPermissions(result);
+        setPermissionsError(null);
+        closeActiveGuideIfGranted(activeGuideRef, result, (closedPane) =>
+          setOpenedGuidePane((current) => (current === closedPane ? null : current)),
+        );
+      },
+      onError: () => {
+        permissionsRef.current = null;
+        setPermissions(null);
+        setPermissionsError("Could not check computer-use permissions. Try again.");
+      },
+    });
+    triggerCheckRef.current = poller.trigger;
     return () => {
-      disposed = true;
-      stop();
+      triggerCheckRef.current = null;
+      poller.stop();
     };
-  }, [client, permissionsCapability, reloadNonce]);
+  }, [client, permissionsCapability]);
 
   const desktopBridge = typeof window !== "undefined" ? window.goat2Desktop : undefined;
   const isLocalMacDesktop = desktopBridge?.platform === "darwin";
@@ -342,7 +336,7 @@ export function ComputerUseSettingsMain({
           setHostSettings((prev) => (prev ? { ...prev, computerUseEnabled: next } : prev));
           setPendingEnabled(null);
           if (permissionsCapabilityRef.current === true) {
-            setReloadNonce((n) => n + 1);
+            triggerCheckRef.current?.({ showBusy: false, force: true });
           }
         } else {
           setPendingEnabled(null);
@@ -601,7 +595,7 @@ export function ComputerUseSettingsMain({
                 <button
                   type="button"
                   disabled={checkingNow}
-                  onClick={() => setReloadNonce((n) => n + 1)}
+                  onClick={() => triggerCheckRef.current?.({ showBusy: true, force: true })}
                   style={{ ...SECONDARY_BUTTON, opacity: checkingNow ? 0.6 : 1 }}
                 >
                   {checkingNow ? "Checking…" : "Check again"}
@@ -771,7 +765,7 @@ export function ComputerUseSettingsMain({
                     type="button"
                     data-cua-unreachable-retry=""
                     disabled={checkingNow}
-                    onClick={() => setReloadNonce((n) => n + 1)}
+                    onClick={() => triggerCheckRef.current?.({ showBusy: true, force: true })}
                     style={{ ...SECONDARY_BUTTON, opacity: checkingNow ? 0.6 : 1, flexShrink: 0 }}
                   >
                     {checkingNow ? "Checking…" : "Check again"}

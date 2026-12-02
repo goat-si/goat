@@ -102,6 +102,12 @@ export const SINGLE_CALL_APPROVAL_DECISIONS: ReadonlySet<string> = new Set([
   "decline",
   "cancel",
 ]);
+const DEFAULT_APPROVAL_OPTIONS: ReadonlyArray<ProviderApprovalOption> = [
+  { decision: "cancel", label: "Cancel" },
+  { decision: "decline", label: "Decline" },
+  { decision: "acceptForSession", label: "Always allow this session" },
+  { decision: "accept", label: "Approve" },
+];
 const DEFAULT_SINGLE_CALL_APPROVAL_OPTIONS: ReadonlyArray<ProviderApprovalOption> = [
   { decision: "cancel", label: "Cancel" },
   { decision: "decline", label: "Decline" },
@@ -135,9 +141,30 @@ const CUA_PERMISSION_TEXT_PATTERN =
   /accessibility|screen\s*(?:&|and)?\s*(?:system\s+audio\s+)?recording|computer[\s-]use\s+permission|helper\s+(?:did\s+not|didn't)\s+(?:answer|respond)/i;
 const CUA_HUMAN_PAUSE_PATTERN =
   /paused,\s*you\s+used\s+the\s+screen|stopped\s+sending\s+input\s+to\s+apps\s+when\s+you\s+used\s+the\s+mouse\s+or\s+keyboard/i;
+const CUA_SUMMARY_APP_PATTERN = /^allow\s+computer\s+use\s+for\s+([^:\n]+?)(?::|\s*$)/i;
+const CUA_CONTEXT_APP_PATTERN =
+  /requested\s+(?:additional\s+)?computer\s+use(?:\s+access)?\s+for\s+apps:\s*([^\n.]+)/i;
+const CUA_APPROVAL_TEXT_PATTERN = /^(?:allow|request(?:ed)?)\s+computer\s+use\b/i;
 const BRING_TO_FRONT_PATTERN = /bring\s+.*to\s+(?:the\s+)?front|bring[_\s-]+to[_\s-]+front|activate\s+window/i;
 const SENSITIVE_VERB_PATTERN = /\b(send|buy|purchase|pay|checkout|delete|remove|submit)\b/i;
 const SITE_TARGET_PATTERN = /^https?:\/\/|^[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d+)?(?:\/|$)/i;
+
+function extractComputerUseTarget(r: Goat2OpenRequest): { readonly target: string; readonly isAppTarget: boolean } | null {
+  const structured = r.computerUseApp?.app?.trim();
+  if (structured) return { target: structured, isAppTarget: true };
+  const fromSummary = CUA_SUMMARY_APP_PATTERN.exec(r.summary.trim())?.[1]?.trim();
+  if (fromSummary) return { target: fromSummary, isAppTarget: true };
+  const fromContext = r.context ? CUA_CONTEXT_APP_PATTERN.exec(r.context)?.[1]?.trim() : undefined;
+  if (fromContext) return { target: fromContext, isAppTarget: true };
+  if (
+    r.requestId.startsWith("cua_") ||
+    CUA_APPROVAL_TEXT_PATTERN.test(r.summary.trim()) ||
+    (r.context ? CUA_APPROVAL_TEXT_PATTERN.test(r.context.trim()) : false)
+  ) {
+    return { target: "Desktop", isAppTarget: true };
+  }
+  return null;
+}
 
 function knownOptions(
   options: ReadonlyArray<{ readonly decision: string; readonly label: string }>,
@@ -206,15 +233,21 @@ function buildComputerUseApprovalMeta(
     readonly reason?: string;
     readonly options?: ReadonlyArray<{ readonly decision: string; readonly label: string }>;
   },
+  inferredTarget?: { readonly target: string; readonly isAppTarget: boolean } | null,
 ): ComputerUseApprovalMeta | null {
   const appName = r.computerUseApp?.app?.trim() ?? "";
   const isCuaKind = CUA_APPROVAL_KINDS.has(a.requestKind);
-  if (!appName && !isCuaKind) return null;
+  const resolvedInferred = inferredTarget === undefined ? extractComputerUseTarget(r) : inferredTarget;
+  if (!appName && !isCuaKind && !resolvedInferred) return null;
 
-  const target = appName || a.prompt?.trim() || r.summary.trim() || "Desktop";
+  const target = appName || (isCuaKind ? a.prompt?.trim() : undefined) || resolvedInferred?.target || a.prompt?.trim() || r.summary.trim() || "Desktop";
+  const hasAppField =
+    appName.length > 0 ||
+    a.requestKind === "computer_use_app" ||
+    resolvedInferred?.isAppTarget === true;
   const category = classifyComputerUseCategory({
     requestKind: a.requestKind,
-    hasAppField: appName.length > 0,
+    hasAppField,
     target,
     prompt: a.prompt,
     reason: a.reason,
@@ -226,12 +259,14 @@ function buildComputerUseApprovalMeta(
       ? extractSensitiveActionLabel(a.prompt, a.reason)
       : null;
 
-  const offered = a.options?.map((o) => o.decision) ?? null;
-  const isHostDeskRequest = r.requestId.startsWith("cua_") || r.computerUseApp !== undefined;
-  const hasAcceptAlways = offered ? offered.includes("acceptAlways") : !isHostDeskRequest;
-  const hasAcceptForSession = offered ? offered.includes("acceptForSession") : isHostDeskRequest;
-  const allowAlways =
-    offered !== null
+  const offered = a.options && a.options.length > 0 ? a.options.map((o) => o.decision) : null;
+  // Host actor.rs accepts Accept | AcceptForSession | Decline | Cancel for RequestKind::Approval;
+  // only send acceptAlways when the engine/item explicitly offered it in options.
+  const hasAcceptAlways = offered ? offered.includes("acceptAlways") : false;
+  const hasAcceptForSession = offered ? offered.includes("acceptForSession") : true;
+  const allowAlways = r.codeCellApproval
+    ? false
+    : offered !== null
       ? hasAcceptAlways || hasAcceptForSession
       : category !== "sensitive_action";
   const acceptAlwaysDecision: "acceptAlways" | "acceptForSession" = hasAcceptAlways
@@ -312,7 +347,11 @@ export function dockRequests(
       const a = item && isKnownTurnItem(item) && item.type === "approval_request" ? item : null;
       if (!a) {
         const directText = `${r.summary} ${r.context ?? ""}`;
+        const codeCellMeta = r.codeCellApproval;
         if (r.computerUseApp?.app?.trim()) {
+          if (codeCellMeta) {
+            codeCellApprovals.set(r.requestId, codeCellMeta);
+          }
           const cuaMeta = buildComputerUseApprovalMeta(r, {
             requestKind: "computer_use_app",
             prompt: r.summary,
@@ -326,6 +365,7 @@ export function dockRequests(
               createdAt,
               detail: r.summary,
               ...(r.context ? { reason: r.context } : {}),
+              options: codeCellMeta ? DEFAULT_SINGLE_CALL_APPROVAL_OPTIONS : DEFAULT_APPROVAL_OPTIONS,
               responseCapability: "live",
               supportsFeedback: false,
             });
@@ -351,6 +391,43 @@ export function dockRequests(
           });
           continue;
         }
+        // Item-less approval (itemId is null/omitted, e.g. MCP computer_use.request / computer_use.update /
+        // request.ask(approval)): no TurnItem exists in older pages, so dock directly as a live approval
+        // instead of flattening into an unanswerable "not_resumable" user-input card with 0 buttons.
+        if (r.itemId === null || r.itemId === undefined) {
+          if (codeCellMeta) {
+            codeCellApprovals.set(r.requestId, codeCellMeta);
+          }
+          const inferredCua = extractComputerUseTarget(r);
+          if (inferredCua) {
+            const detailText =
+              r.context?.trim() ||
+              (r.summary.trim() && r.summary.trim() !== inferredCua.target ? r.summary.trim() : undefined);
+            const cuaMeta = buildComputerUseApprovalMeta(
+              r,
+              {
+                requestKind: "computer_use_app",
+                prompt: inferredCua.target,
+                ...(detailText ? { reason: detailText } : {}),
+              },
+              inferredCua,
+            );
+            if (cuaMeta) {
+              computerUseApprovals.set(r.requestId, cuaMeta);
+            }
+          }
+          approvals.push({
+            requestId,
+            requestKind: "permission" as ProviderRequestKind,
+            createdAt,
+            detail: r.summary,
+            ...(r.context ? { reason: r.context } : {}),
+            options: codeCellMeta ? DEFAULT_SINGLE_CALL_APPROVAL_OPTIONS : DEFAULT_APPROVAL_OPTIONS,
+            responseCapability: "live",
+            supportsFeedback: false,
+          });
+          continue;
+        }
         notLoaded(requestId, createdAt, webT("dock.approval.header"), r.summary);
         continue;
       }
@@ -364,7 +441,7 @@ export function dockRequests(
         });
         continue;
       }
-      if (a.requestKind === "permission" && (r.computerUseApp !== undefined || CUA_PERMISSION_TEXT_PATTERN.test(permCombined))) {
+      if (a.requestKind === "permission" && CUA_PERMISSION_TEXT_PATTERN.test(permCombined)) {
         computerUsePermissions.push({
           requestId,
           createdAt,
@@ -382,11 +459,12 @@ export function dockRequests(
       if (codeCellMeta) {
         codeCellApprovals.set(r.requestId, codeCellMeta);
       }
-      const options = a.options
-        ? knownOptions(a.options, codeCellMeta ? SINGLE_CALL_APPROVAL_DECISIONS : KNOWN_APPROVAL_DECISIONS)
-        : codeCellMeta
-          ? DEFAULT_SINGLE_CALL_APPROVAL_OPTIONS
-          : undefined;
+      const options =
+        Array.isArray(a.options) && a.options.length > 0
+          ? knownOptions(a.options, codeCellMeta ? SINGLE_CALL_APPROVAL_DECISIONS : KNOWN_APPROVAL_DECISIONS)
+          : codeCellMeta
+            ? DEFAULT_SINGLE_CALL_APPROVAL_OPTIONS
+            : DEFAULT_APPROVAL_OPTIONS;
       approvals.push({
         requestId,
         requestKind: a.requestKind as ProviderRequestKind,
@@ -396,7 +474,7 @@ export function dockRequests(
         // Only decisions this client knows are offered: a newer one is never sent. If the engine offered only newer
         // ones, the person can still dismiss (cancel), never approve something the engine did not offer.
         // Code Mode (`goat_run`) approvals strip session/always decisions so approval applies to 1 call only.
-        ...(options ? { options } : {}),
+        options,
         responseCapability: "live",
         supportsFeedback: false,
       });

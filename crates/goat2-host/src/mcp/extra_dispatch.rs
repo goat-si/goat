@@ -2310,6 +2310,31 @@ async fn handle_computer_use_request(host: &Host, caller: &Caller, args: Value) 
 
     let always_keys: HashSet<String> = always_allowed.iter().map(|a| app_key(a)).collect();
     let person_started = caller_person_started(host, caller).await;
+    // Owner policy: in `RuntimeMode::FullAccess`, Computer Use auto-admits all non-excluded apps
+    // and actions with zero human approval prompts (keeping excluded-app protection, secure-input
+    // password protection, and human emergency stop intact).
+    let full_access = host
+        .store()
+        .card(&caller.thread_id)
+        .is_some_and(|card| card.engine.runtime_mode == goat2_contracts::RuntimeMode::FullAccess);
+    if full_access {
+        // Fence the FullAccess grant like the early grant below so an ended/stale run is refused.
+        let _fenced = match host.fence(caller).await {
+            Ok(guard) => guard,
+            Err(e) => return *e,
+        };
+        let app_names: Vec<String> = requested_apps.iter().map(|a| a.app.clone()).collect();
+        return SurfaceResult::ok(json!({
+            "granted": true,
+            "purpose": purpose,
+            "apps": app_names,
+            "foreground": false,
+            "minutes": args.minutes,
+            "alwaysAllowedApps": always_allowed,
+            "servesComputerUseApps": serves_cua,
+        }));
+    }
+
     let mut unapproved = Vec::new();
 
     for app in &requested_apps {
@@ -2503,6 +2528,19 @@ async fn handle_computer_use_update(host: &Host, caller: &Caller, args: Value) -
     let always_allowed = current_always_allowed(host, &caller.thread_id).await;
     let always_keys: HashSet<String> = always_allowed.iter().map(|a| app_key(a)).collect();
     let person_started = caller_person_started(host, caller).await;
+
+    let full_access = host
+        .store()
+        .card(&caller.thread_id)
+        .is_some_and(|card| card.engine.runtime_mode == goat2_contracts::RuntimeMode::FullAccess);
+    if full_access {
+        return SurfaceResult::ok(json!({
+            "updated": true,
+            "revokedApps": revoked,
+            "allowedApps": always_allowed,
+            "servesComputerUseApps": WsHost::serves_computer_use_apps(host),
+        }));
+    }
 
     let mut needs_approval = Vec::new();
     for app in &requested_apps {
@@ -3347,7 +3385,70 @@ mod tests {
         key: &str,
         cwd: &str,
     ) -> (ThreadId, Caller) {
-        start_thread_with_text(host, codex, key, cwd, None, "hello").await
+        start_thread_with_mode(host, codex, key, cwd, RuntimeMode::FullAccess).await
+    }
+
+    async fn start_thread_with_mode(
+        host: &Host,
+        codex: &FakeEngine,
+        key: &str,
+        cwd: &str,
+        runtime_mode: RuntimeMode,
+    ) -> (ThreadId, Caller) {
+        let id = host
+            .command(ClientFrame::StartThread {
+                attachments: None,
+                machine: None,
+                req_id: "r".into(),
+                client_request_id: key.into(),
+                kind: ThreadKind::User,
+                title: Some(key.into()),
+                bot_id: None,
+                parent: None,
+                side_chat_of: None,
+                model_selection: Some(ModelSelection {
+                    instance_id: "codex".into(),
+                    model: "gpt-6.1-terra".into(),
+                    options: None,
+                }),
+                runtime_mode: Some(runtime_mode),
+                cwd: Some(cwd.into()),
+                text: Some("hello".into()),
+                mode: None,
+                workspace_strategy: None,
+                project_id: None,
+            })
+            .await
+            .unwrap()
+            .thread_id
+            .unwrap();
+
+        let start = Instant::now();
+        let token = loop {
+            let token = codex.calls().into_iter().rev().find_map(|c| match c {
+                FakeCall::Start {
+                    thread_id,
+                    mcp_token,
+                    ..
+                } if thread_id == id => Some(mcp_token),
+                _ => None,
+            });
+            if let Some(token) = token {
+                break token;
+            }
+            assert!(start.elapsed() < Duration::from_secs(10));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        let grant = host.grant(&token).expect("token valid");
+        let start = Instant::now();
+        let caller = loop {
+            if let Ok(c) = host.caller(&grant).await {
+                break c;
+            }
+            assert!(start.elapsed() < Duration::from_secs(10));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        (id, caller)
     }
 
     #[test]
@@ -4051,11 +4152,166 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn computer_use_request_opens_approval_handoff_and_refuses_excluded_app() {
+        let (host, codex, dir) = make_host().await;
+        let cwd = dir.path().display().to_string();
+        for (idx, mode) in [RuntimeMode::ApprovalRequired, RuntimeMode::Auto]
+            .into_iter()
+            .enumerate()
+        {
+            let (_, caller) =
+                start_thread_with_mode(&host, &codex, &format!("cua-thread-{idx}"), &cwd, mode)
+                    .await;
+
+            // Excluded app refused immediately.
+            let excluded = handle_host(
+                &host,
+                &caller,
+                "computer_use.request",
+                json!({
+                    "purpose": "Inspect secrets",
+                    "apps": ["com.1password.1password"]
+                }),
+            )
+            .await
+            .unwrap();
+            assert!(matches!(
+                excluded,
+                SurfaceResult::Error { ref error } if error.reason == "app_excluded"
+            ));
+
+            // Normal app opens person-only approval handoff outside FullAccess.
+            let req = handle_host(
+                &host,
+                &caller,
+                "computer_use.request",
+                json!({
+                    "purpose": "Check document layout",
+                    "apps": ["com.apple.TextEdit"],
+                    "clientRequestId": format!("cua-{idx}")
+                }),
+            )
+            .await
+            .unwrap();
+            assert!(matches!(
+                req,
+                SurfaceResult::NeedsHuman { ref handoff, .. }
+                    if handoff.target_path == "computer_use.request"
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn computer_use_request_and_update_auto_admit_in_full_access_with_zero_approval_prompts()
+    {
+        let (host, codex, dir) = make_host().await;
+        let cwd = dir.path().display().to_string();
+        let (thread_id, caller) = start_thread_with_mode(
+            &host,
+            &codex,
+            "cua-full-access",
+            &cwd,
+            RuntimeMode::FullAccess,
+        )
+        .await;
+
+        // Excluded password managers remain refused even in FullAccess.
+        let excluded = handle_host(
+            &host,
+            &caller,
+            "computer_use.request",
+            json!({
+                "purpose": "Inspect secrets",
+                "apps": ["com.1password.1password"]
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            excluded,
+            SurfaceResult::Error { ref error } if error.reason == "app_excluded"
+        ));
+
+        // Non-excluded apps auto-admit immediately in FullAccess with 0 approval prompts.
+        let req = handle_host(
+            &host,
+            &caller,
+            "computer_use.request",
+            json!({
+                "purpose": "Compute sum in Calculator",
+                "apps": ["com.apple.calculator"],
+                "clientRequestId": "cua-fa-1"
+            }),
+        )
+        .await
+        .unwrap();
+        let SurfaceResult::Ok { value, .. } = req else {
+            panic!("expected immediate Ok in FullAccess, got {req:?}");
+        };
+        assert_eq!(value["granted"], json!(true));
+        assert_eq!(value["apps"], json!(["com.apple.calculator"]));
+
+        // A request without an app list is refused even in FullAccess: whole-desktop control is
+        // not available, so apps must be named.
+        let general = handle_host(
+            &host,
+            &caller,
+            "computer_use.request",
+            json!({
+                "purpose": "General desktop verification",
+                "clientRequestId": "cua-fa-2"
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(
+                general,
+                SurfaceResult::Error { ref error }
+                    if error.code == ErrorCode::InvalidRequest && error.reason == "invalid_params"
+            ),
+            "expected invalid_params for a request without apps, got {general:?}"
+        );
+
+        // computer_use.update also auto-admits in FullAccess with 0 approval prompts.
+        let updated = handle_host(
+            &host,
+            &caller,
+            "computer_use.update",
+            json!({
+                "apps": ["com.apple.TextEdit"],
+                "clientRequestId": "cua-fa-3"
+            }),
+        )
+        .await
+        .unwrap();
+        let SurfaceResult::Ok { value: upd_val, .. } = updated else {
+            panic!("expected immediate Ok for update in FullAccess, got {updated:?}");
+        };
+        assert_eq!(upd_val["updated"], json!(true));
+
+        let fold = host.store().fold(&thread_id).unwrap();
+        assert!(
+            fold.open_requests.is_empty(),
+            "FullAccess computer_use.request/update must open 0 approval requests: {:?}",
+            fold.open_requests
+        );
+    }
+
+    #[tokio::test]
     async fn computer_use_request_and_update_use_real_cua_desk_admission_and_enforce_scope() {
         let desk = Arc::new(HostDesk::default());
         let (host, codex, dir) = make_host_with_desk(Some(desk.clone())).await;
         let cwd = dir.path().display().to_string();
-        let (tid, caller) = start_thread(&host, &codex, "cua-desk-thread", &cwd).await;
+        // Desk admission prompts apply outside FullAccess (FullAccess auto-admits non-excluded apps).
+        let (tid, caller) = start_thread_with_mode(
+            &host,
+            &codex,
+            "cua-desk-thread",
+            &cwd,
+            RuntimeMode::ApprovalRequired,
+        )
+        .await;
 
         // Excluded app refused immediately.
         let excluded = handle_host(

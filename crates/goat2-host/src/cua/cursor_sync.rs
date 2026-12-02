@@ -220,6 +220,9 @@ impl CursorSyncOutcome {
 pub struct CursorCaptureOutcome<T> {
     pub value: T,
     pub restore_transport_lost: bool,
+    /// False when restoring `set_agent_cursor_enabled(true)` failed or was not confirmed, so the
+    /// engine must invalidate `cursor_synced` and re-enable the cursor on the next call.
+    pub restore_ok: bool,
 }
 
 /// Error returned when a cursor-guarded capture fails (either during hide or during capture).
@@ -227,6 +230,7 @@ pub struct CursorCaptureOutcome<T> {
 pub struct CursorCaptureError {
     pub error: AppError,
     pub transport_lost: bool,
+    pub restore_ok: bool,
 }
 
 /// Minimal port for dispatching cursor control tools to a driver (mocked in unit tests).
@@ -404,6 +408,7 @@ pub async fn confirm_cursor_hidden(
         Err(CursorCaptureError {
             error: cursor_hide_unconfirmed_error(),
             transport_lost,
+            restore_ok: true,
         })
     }
 }
@@ -424,6 +429,7 @@ where
     confirm_cursor_hidden(port, deadline).await?;
     let outcome = capture_fn().await;
     let mut restore_transport_lost = false;
+    let mut restore_ok = true;
     if restore_enabled {
         let restore_deadline = tokio::time::Instant::now() + CURSOR_RESTORE_TIMEOUT;
         let args = serde_json::to_value(cursor_enabled_input(true))
@@ -437,6 +443,7 @@ where
             .await;
         restore_transport_lost = is_driver_connection_lost(&restored.envelope);
         if !is_settled_ok(&restored.envelope) {
+            restore_ok = false;
             tracing::warn!(
                 target: "goat2_host::cua::cursor_sync",
                 transport_lost = restore_transport_lost,
@@ -448,10 +455,12 @@ where
         Ok(value) => Ok(CursorCaptureOutcome {
             value,
             restore_transport_lost,
+            restore_ok,
         }),
         Err(error) => Err(CursorCaptureError {
             error,
             transport_lost: restore_transport_lost,
+            restore_ok,
         }),
     }
 }

@@ -577,6 +577,10 @@ pub fn is_screen_tool_call(name: Option<&str>, input: &serde_json::Value) -> boo
                 "goat__goat_run",
                 "mcp__goat__goat_run",
                 "mcp_goat_goat_run",
+                "goat_code_run",
+                "goat__goat_code_run",
+                "mcp__goat__goat_code_run",
+                "mcp_goat_goat_code_run",
             ],
         )
     }
@@ -720,10 +724,106 @@ pub fn is_screen_tool_call(name: Option<&str>, input: &serde_json::Value) -> boo
     match goat_call_target(args).get("path").and_then(Value::as_str) {
         Some(path) => matches!(
             path,
-            "screen.run" | "goat_screen_run" | "code.run" | "goat_run"
+            "screen.run" | "goat_screen_run" | "code.run" | "goat_run" | "goat_code_run"
         ),
         None => true,
     }
+}
+
+/// True when a tool call is GOAT's own Universal Code Mode runner (`goat_run` / `goat_code_run` /
+/// `goat_call` targeting `code.run`). Unlike [is_screen_tool_call] (which covers both screen and
+/// code cells for log redaction), this distinguishes Code Mode calls from `goat_screen_run` so
+/// ACP normalization preserves `goat_run` identity instead of relabelling it as `goat_screen_run`.
+pub fn is_code_run_tool_call(name: Option<&str>, input: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    fn has_name(name: &str, names: &[&str]) -> bool {
+        name.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .any(|part| names.contains(&part))
+    }
+    fn direct_code_run(name: &str) -> bool {
+        has_name(
+            name,
+            &[
+                "goat_run",
+                "goat__goat_run",
+                "mcp__goat__goat_run",
+                "mcp_goat_goat_run",
+                "goat_code_run",
+                "goat__goat_code_run",
+                "mcp__goat__goat_code_run",
+                "mcp_goat_goat_code_run",
+            ],
+        ) || name.eq_ignore_ascii_case("code.run")
+            || name.eq_ignore_ascii_case("mcp__goat__code.run")
+            || name.eq_ignore_ascii_case("mcp_goat_code.run")
+    }
+    fn dispatcher(name: &str) -> bool {
+        has_name(
+            name,
+            &[
+                "goat_call",
+                "goat__goat_call",
+                "mcp__goat__goat_call",
+                "mcp_goat_goat_call",
+            ],
+        )
+    }
+    let object = input.as_object();
+    let get = |key: &str| object.and_then(|o| o.get(key));
+    if [get("server"), get("ServerName")]
+        .iter()
+        .flatten()
+        .any(|v| v.as_str() != Some("goat"))
+    {
+        return false;
+    }
+    let own = name.unwrap_or_default().trim();
+    if direct_code_run(own) {
+        return true;
+    }
+    let has_server = get("server").is_some() || get("ServerName").is_some();
+    let identities = [
+        get("tool_name"),
+        get("ToolName"),
+        if has_server { get("tool") } else { None },
+    ];
+    if identities
+        .iter()
+        .flatten()
+        .any(|v| v.as_str().is_some_and(direct_code_run))
+    {
+        return true;
+    }
+    let proxy = own.is_empty()
+        || has_name(own, &["use_tool", "call_mcp_tool"])
+        || own.starts_with("MCP Tool");
+    let embedded_dispatcher = identities
+        .iter()
+        .flatten()
+        .any(|v| v.as_str().is_some_and(dispatcher));
+    if !(dispatcher(own) || (proxy && embedded_dispatcher)) {
+        return false;
+    }
+    let route_fields = ["path", "name", "resource", "verb"];
+    let is_wrapper = has_server
+        || get("ToolName").is_some()
+        || (get("tool_name").is_some() && !route_fields.iter().any(|k| get(k).is_some()));
+    let args = if is_wrapper {
+        let values: Vec<_> = ["tool_input", "Arguments", "arguments", "args", "input"]
+            .iter()
+            .filter_map(|key| get(key))
+            .collect();
+        if values.is_empty() || !values.windows(2).all(|p| p[0] == p[1]) {
+            return false;
+        }
+        values[0]
+    } else {
+        input
+    };
+    matches!(
+        goat_call_target(args).get("path").and_then(Value::as_str),
+        Some("code.run" | "goat_run" | "goat_code_run")
+    )
 }
 
 #[cfg(test)]

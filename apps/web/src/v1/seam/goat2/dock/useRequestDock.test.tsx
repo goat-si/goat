@@ -749,4 +749,116 @@ describe("useV1RequestDock", () => {
     expect(host.querySelector("[data-dock-pager]")).toBeNull();
     expect(host.textContent).toContain("Which region?");
   });
+
+  it("renders clickable Allow / Disallow buttons for item-less computer_use.request Approval and sends host-valid outcomes", async () => {
+    const cuaRequest = (requestId: string): Goat2OpenRequest => ({
+      requestId,
+      runId: null,
+      itemId: null,
+      kind: "approval",
+      summary: "Allow computer use for com.apple.calculator: Open Calculator and compute 2+2",
+      context: "Requested computer use for apps: com.apple.calculator.\nPurpose: Open Calculator and compute 2+2",
+      at: T,
+    });
+
+    const { state, resolved, container: host, rerender } = mountDock({
+      openRequests: [cuaRequest("req_calc_allow")],
+    });
+
+    expect(state.dock?.active).toBe("approval");
+    expect(state.dock?.primary).toBeNull();
+    expect(state.dock?.placeholder ?? "").not.toContain("Choose an option above");
+    expect(host.textContent).not.toContain("Submit answer");
+    expect(host.textContent).toContain("Allow GOAT to use com.apple.calculator on your computer?");
+
+    const allowOnceBtn = host.querySelector<HTMLButtonElement>('button[data-cua-action="allow_once"]');
+    const alwaysAllowBtn = host.querySelector<HTMLButtonElement>('button[data-cua-action="always_allow"]');
+    const denyBtn = host.querySelector<HTMLButtonElement>('button[data-cua-action="deny"]');
+    expect(allowOnceBtn).not.toBeNull();
+    expect(alwaysAllowBtn).not.toBeNull();
+    expect(denyBtn).not.toBeNull();
+    expect(allowOnceBtn?.disabled).toBe(false);
+    expect(alwaysAllowBtn?.disabled).toBe(false);
+    expect(denyBtn?.disabled).toBe(false);
+
+    await act(async () => {
+      allowOnceBtn?.click();
+    });
+    expect(resolved).toEqual([{ requestId: "req_calc_allow", outcome: "accept" }]);
+
+    resolved.length = 0;
+    rerender([cuaRequest("req_calc_session")]);
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('button[data-cua-action="always_allow"]')?.click();
+    });
+    expect(resolved).toEqual([{ requestId: "req_calc_session", outcome: "acceptForSession" }]);
+
+    resolved.length = 0;
+    rerender([cuaRequest("req_calc_deny")]);
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('button[data-cua-action="deny"]')?.click();
+    });
+    expect(resolved).toEqual([{ requestId: "req_calc_deny", outcome: "decline" }]);
+  });
+
+  it("renders Approve / Decline for empty-options approvals and keeps Code Mode (goat_run) single-call only", async () => {
+    const emptyOptsItem = item("t-1", "r1", "it-empty", T, {
+      type: "approval_request",
+      requestId: "req-empty",
+      requestKind: "permission",
+      prompt: "Allow file export?",
+      options: [],
+    });
+
+    const { resolved, container: host, rerender } = mountDock({
+      openRequests: [
+        { requestId: "req-empty", runId: "r1", itemId: "it-empty", kind: "approval", summary: "Allow file export?", at: T },
+      ],
+      requestItems: { "req-empty": emptyOptsItem },
+    });
+
+    const approveBtn = [...host.querySelectorAll<HTMLButtonElement>("button")].find(
+      (b) => b.textContent?.trim() === "Approve",
+    );
+    const declineBtn = [...host.querySelectorAll<HTMLButtonElement>("button")].find(
+      (b) => b.textContent?.trim() === "Decline",
+    );
+    expect(approveBtn).toBeDefined();
+    expect(declineBtn).toBeDefined();
+    await act(async () => {
+      approveBtn?.click();
+    });
+    expect(resolved).toEqual([{ requestId: "req-empty", outcome: "accept" }]);
+
+    // Code Mode (goat_run) CUA approval must offer only Allow once + Deny (never Always allow).
+    resolved.length = 0;
+    rerender([
+      {
+        requestId: "req_code_cua",
+        runId: null,
+        itemId: null,
+        kind: "approval",
+        summary: "Allow computer use for com.apple.calculator: Scripted step",
+        context: "Requested computer use for apps: com.apple.calculator.\nPurpose: Scripted step",
+        codeCellApproval: {
+          cellId: "cell-1",
+          lineageId: "lin-1",
+          blockedStep: 1,
+          blockedPath: "computer_use.request",
+          blockedLine: 2,
+          blockedArgsSummary: '{"apps":["com.apple.calculator"]}',
+          scriptBlobId: "blob-1",
+        },
+        at: T,
+      },
+    ]);
+    expect(host.querySelector('button[data-cua-action="allow_once"]')).not.toBeNull();
+    expect(host.querySelector('button[data-cua-action="deny"]')).not.toBeNull();
+    expect(host.querySelector('button[data-cua-action="always_allow"]')).toBeNull();
+
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('button[data-cua-action="deny"]')?.click();
+    });
+    expect(resolved).toEqual([{ requestId: "req_code_cua", outcome: "decline" }]);
+  });
 });

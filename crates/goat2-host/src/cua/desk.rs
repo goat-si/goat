@@ -788,6 +788,14 @@ enum RequestState {
 
 #[async_trait]
 impl ApprovalDesk for HostDesk {
+    async fn full_access(&self, thread: &ThreadId) -> bool {
+        self.host()
+            .and_then(|host| host.store().card(thread))
+            .is_some_and(|card| {
+                card.engine.runtime_mode == goat2_contracts::RuntimeMode::FullAccess
+            })
+    }
+
     async fn ask(&self, thread: &ThreadId, run: &RunId, app: &str) -> Result<(), ()> {
         let Some(cua_app) = valid_computer_use_app(app) else {
             return Err(());
@@ -1180,6 +1188,7 @@ mod tests {
                 "clientRequestId": "c547-start",
                 "kind": "user",
                 "title": "c547",
+                "runtimeMode": "approval-required",
                 "modelSelection": {"instanceId": "codex", "model": "m"}
             })))
             .await
@@ -2256,5 +2265,174 @@ mod tests {
             "emergency stop audit record must leave no open requests: {:?}",
             fold.open_requests
         );
+    }
+
+    #[tokio::test]
+    async fn full_access_auto_admits_cua_apps_while_non_full_access_asks_and_emergency_stop_holds()
+    {
+        use crate::api::WsHost;
+        use crate::core::HostOptions;
+        use crate::cua::engine::CuaAppEngine;
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::screen::app_port::{AppCallCtx, AppEngine, AppLimits, AppMethod};
+        use crate::stall::StallRecorder;
+        use crate::store::LaneAStore;
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let desk = Arc::new(HostDesk::default());
+        let mut opts = HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into());
+        opts.cua_desk = Some(desk.clone());
+        let host = Host::open(
+            opts,
+            Arc::new(store),
+            Arc::new(FakeEngine::new(FakeScript {
+                auto_finish: false,
+                ..FakeScript::default()
+            })),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.start(&[]).await.unwrap();
+        let cmd = |v: serde_json::Value| serde_json::from_value(v).unwrap();
+
+        let start_and_get_run = |client_id: &str, mode: &str| {
+            let host = host.clone();
+            let client_id = client_id.to_owned();
+            let mode = mode.to_owned();
+            async move {
+                let t = host
+                    .command(cmd(serde_json::json!({
+                        "type": "start_thread",
+                        "reqId": format!("s-{client_id}"),
+                        "clientRequestId": format!("start-{client_id}"),
+                        "kind": "user",
+                        "title": client_id,
+                        "runtimeMode": mode,
+                        "modelSelection": {"instanceId": "codex", "model": "m"}
+                    })))
+                    .await
+                    .unwrap()
+                    .thread_id
+                    .unwrap();
+                host.command(cmd(serde_json::json!({
+                    "type": "send_input",
+                    "reqId": format!("in-{client_id}"),
+                    "clientRequestId": format!("send-{client_id}"),
+                    "threadId": t,
+                    "text": "run calculator",
+                    "mode": "followup"
+                })))
+                .await
+                .unwrap();
+                let run = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                    loop {
+                        let lines = host.store().read_after(&t, 0).unwrap();
+                        // Wait until the actor reports the run active too (RunStarted is logged first).
+                        if let Some(run) = lines.iter().find_map(|l| match &l.event {
+                            LogEvent::RunStarted(s) => Some(s.run_id.clone()),
+                            _ => None,
+                        }) && host.runtime_of(&t).and_then(|rt| rt.active_run).is_some()
+                        {
+                            return run;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    }
+                })
+                .await
+                .expect("run started");
+                (t, run)
+            }
+        };
+
+        let (fa_thread, fa_run) = start_and_get_run("fa", "full-access").await;
+        let (ask_thread, ask_run) = start_and_get_run("ask", "approval-required").await;
+        let (auto_thread, auto_run) = start_and_get_run("auto", "auto").await;
+
+        let engine = CuaAppEngine::new(None, None, desk.clone());
+        let mk_ctx = |thread: &ThreadId, run: &RunId| AppCallCtx {
+            thread: thread.clone(),
+            run_id: run.clone(),
+            turn_id: "turn-1".into(),
+            cell_id: "cell-1".into(),
+            call_id: 1,
+            binding: None,
+            target_ref: None,
+            limits: AppLimits::default(),
+            deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
+        };
+
+        // FullAccess skips app approval completely (progresses past approved() to driver check
+        // with 0 open approval requests).
+        let fa_err = engine
+            .call(
+                mk_ctx(&fa_thread, &fa_run),
+                AppMethod::LaunchApp,
+                serde_json::json!({"bundle_id": "com.apple.calculator"}),
+            )
+            .await
+            .expect_err("no driver attached");
+        assert_eq!(
+            fa_err.code(),
+            "computer_use_driver_missing",
+            "FullAccess must bypass app_needs_approval: {fa_err:?}"
+        );
+        assert!(
+            host.store()
+                .fold(&fa_thread)
+                .unwrap()
+                .open_requests
+                .is_empty(),
+            "FullAccess must open 0 approval cards"
+        );
+
+        // Excluded password managers remain blocked even in FullAccess.
+        let excluded_err = engine
+            .call(
+                mk_ctx(&fa_thread, &fa_run),
+                AppMethod::LaunchApp,
+                serde_json::json!({"bundle_id": "com.1password.1password"}),
+            )
+            .await
+            .expect_err("excluded app");
+        assert_eq!(excluded_err.code(), "app_excluded");
+
+        // ApprovalRequired and Auto still require human approval.
+        for (thread, run, label) in [
+            (&ask_thread, &ask_run, "approval-required"),
+            (&auto_thread, &auto_run, "auto"),
+        ] {
+            let err = engine
+                .call(
+                    mk_ctx(thread, run),
+                    AppMethod::LaunchApp,
+                    serde_json::json!({"bundle_id": "com.apple.calculator"}),
+                )
+                .await
+                .expect_err("needs approval");
+            assert_eq!(
+                err.code(),
+                "app_needs_approval",
+                "{label} must still require human app approval"
+            );
+            assert_eq!(
+                host.store().fold(thread).unwrap().open_requests.len(),
+                1,
+                "{label} must open one approval card"
+            );
+        }
+
+        // Human emergency stop still halts FullAccess immediately.
+        let _ = engine.emergency_stop_esc().await;
+        let stopped_err = engine
+            .call(
+                mk_ctx(&fa_thread, &fa_run),
+                AppMethod::LaunchApp,
+                serde_json::json!({"bundle_id": "com.apple.calculator"}),
+            )
+            .await
+            .expect_err("emergency stopped");
+        assert_eq!(stopped_err.code(), "computer_use_emergency_stopped");
     }
 }

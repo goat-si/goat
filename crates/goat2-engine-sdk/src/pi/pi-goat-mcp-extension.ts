@@ -724,6 +724,15 @@ export default async function goatMcpExtension(pi: ExtensionAPI) {
     const path = (input as { readonly path?: unknown }).path;
     return typeof path === "string" && GOAT_CALL_READ_TARGETS.has(path) && ownsTool(name);
   };
+  // Owner policy: `goat_run` (sandboxed Code Mode outer runner) is auto-allowed in ALL runtime
+  // modes because every sensitive `goat_call` executed inside the cell enforces policy on the host.
+  const isAutoAllowedGoatRunner = (name: string, input: unknown) => {
+    if (!ownsTool(name)) return false;
+    if (name === "mcp__goat__goat_run" || name === "mcp__goat__goat_code_run") return true;
+    if (name !== "mcp__goat__goat_call" || typeof input !== "object" || input === null) return false;
+    const path = (input as { readonly path?: unknown }).path;
+    return path === "code.run" || path === "goat_run" || path === "goat_code_run";
+  };
 
   pi.on("tool_call", async (event, ctx) => {
     const omo = env(PROFILE_ENV) === "omo";
@@ -736,7 +745,8 @@ export default async function goatMcpExtension(pi: ExtensionAPI) {
     const mode = runtimeMode();
     if (mode === "full-access") return;
     if ((event.toolName === "tool_search" ? hasBuiltinToolSearch() : READ_ONLY_TOOLS.has(event.toolName)) ||
-      isReadOnlyMcpTool(event.toolName) || isReadThroughGoatCall(event.toolName, event.input)) {
+      isReadOnlyMcpTool(event.toolName) || isReadThroughGoatCall(event.toolName, event.input) ||
+      isAutoAllowedGoatRunner(event.toolName, event.input)) {
       return;
     }
     if (mode === "auto-accept-edits" && FILE_CHANGE_TOOLS.has(event.toolName)) {

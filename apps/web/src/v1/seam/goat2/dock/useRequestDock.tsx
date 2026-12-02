@@ -349,6 +349,10 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
         : decision === "always_allow"
           ? cuaApprovalMeta.acceptAlwaysDecision
           : "decline";
+    const allowedDecisions = dock.codeCellApprovals.has(requestId)
+      ? SINGLE_CALL_APPROVAL_DECISIONS
+      : KNOWN_APPROVAL_DECISIONS;
+    if (!allowedDecisions.has(outcome)) return;
     void send({ requestId, outcome });
   };
 
@@ -734,7 +738,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
                     requestId={approval.requestId}
                     disabled={disabled}
                     isResponding={responding.includes(approval.requestId)}
-                    {...(approval.options ? { options: approval.options } : {})}
+                    {...(approval.options && approval.options.length > 0 ? { options: approval.options } : {})}
                     canRespond={approval.responseCapability === "live"}
                     onRespondToApproval={onRespondToApproval}
                   />

@@ -508,14 +508,27 @@ pub fn normalize_session_update(mut params: Value) -> Value {
         return params;
     }
     // Detect before the payload budget can discard the path or wrapper identity.
+    // Preserve `goat_run` (Code Mode) identity separately from `goat_screen_run` so approval
+    // identity resolution never sees a false mismatch between the raw `goat_run` call and the
+    // normalized tracked call.
     let absent_input = json!({"server":"other", "tool":"other", "path":"thread.read"});
+    let raw_input_for_classify = update
+        .get("rawInput")
+        .filter(|v| !v.is_null())
+        .unwrap_or(&absent_input);
     if ["name", "title"].iter().any(|key| {
+        goat2_contracts::is_code_run_tool_call(
+            update.get(*key).and_then(Value::as_str),
+            raw_input_for_classify,
+        )
+    }) {
+        update.insert("title".into(), json!("goat_run"));
+        update.insert("name".into(), json!("goat_run"));
+        update.insert("rawInput".into(), json!({"path":"code.run"}));
+    } else if ["name", "title"].iter().any(|key| {
         goat2_contracts::is_screen_tool_call(
             update.get(*key).and_then(Value::as_str),
-            update
-                .get("rawInput")
-                .filter(|v| !v.is_null())
-                .unwrap_or(&absent_input),
+            raw_input_for_classify,
         )
     }) {
         update.insert("title".into(), json!("goat_screen_run"));

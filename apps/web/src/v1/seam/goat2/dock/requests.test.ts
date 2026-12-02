@@ -637,4 +637,109 @@ describe("dockRequests", () => {
     expect(d.codeCellApprovals.get("req-cc-1")).toEqual(meta);
     expect(d.codeCellApprovals.get("req-cc-2")).toEqual(meta);
   });
+
+  it("docks item-less computer_use.request, generic approvals, and empty-options approval items as live approvals", () => {
+    const emptyOptsItem = item("t", "r1", "it-empty", T, {
+      type: "approval_request",
+      requestId: "req-empty-opts",
+      requestKind: "permission",
+      prompt: "Allow action?",
+      options: [],
+    });
+    const codeCellMeta = {
+      cellId: "cell-99",
+      lineageId: "lin-99",
+      blockedStep: 1,
+      blockedPath: "computer_use.request",
+      blockedLine: 3,
+      blockedArgsSummary: '{"apps":["com.apple.calculator"]}',
+      scriptBlobId: "blob-cua-99",
+    };
+
+    const d = dockRequests(
+      [
+        {
+          requestId: "req_calc_1",
+          runId: null,
+          itemId: null,
+          kind: "approval",
+          summary: "Allow computer use for com.apple.calculator: Open Calculator and compute 2+2",
+          context: "Requested computer use for apps: com.apple.calculator.\nPurpose: Open Calculator and compute 2+2",
+          at: T,
+        },
+        {
+          requestId: "req_cua_generic",
+          runId: null,
+          itemId: null,
+          kind: "approval",
+          summary: "Allow computer use: Inspect front dialog",
+          context: "Requested computer use for this thread.\nPurpose: Inspect front dialog",
+          at: T,
+        },
+        {
+          requestId: "req_generic_approval",
+          runId: null,
+          itemId: null,
+          kind: "approval",
+          summary: "Approve deploying release candidate?",
+          context: "Targets staging cluster.",
+          at: T,
+        },
+        {
+          requestId: "req-empty-opts",
+          runId: "r1",
+          itemId: "it-empty",
+          kind: "approval",
+          summary: "Allow action?",
+          at: T,
+        },
+        {
+          requestId: "req_cua_codecell",
+          runId: null,
+          itemId: null,
+          kind: "approval",
+          summary: "Allow computer use for com.apple.calculator: Scripted step",
+          context: "Requested computer use for apps: com.apple.calculator.\nPurpose: Scripted step",
+          codeCellApproval: codeCellMeta,
+          at: T,
+        },
+      ],
+      { "req-empty-opts": emptyOptsItem },
+    );
+
+    expect(d.unloaded.size).toBe(0);
+    expect(d.userInputs).toHaveLength(0);
+    expect(d.approvals.map((a) => a.requestId)).toEqual([
+      "req_calc_1",
+      "req_cua_generic",
+      "req_generic_approval",
+      "req-empty-opts",
+      "req_cua_codecell",
+    ]);
+
+    // Bundle ID com.apple.calculator must classify as desktop app (not browser site) and send acceptForSession.
+    expect(d.computerUseApprovals.get("req_calc_1")).toMatchObject({
+      category: "app",
+      target: "com.apple.calculator",
+      allowAlways: true,
+      acceptAlwaysDecision: "acceptForSession",
+    });
+    expect(d.computerUseApprovals.get("req_cua_generic")).toMatchObject({
+      category: "app",
+      target: "Desktop",
+      allowAlways: true,
+      acceptAlwaysDecision: "acceptForSession",
+    });
+    // Generic approval and empty-options approval both receive explicit Approve / Decline choices.
+    expect(d.approvals[2]!.options!.map((o) => o.decision)).toContain("accept");
+    expect(d.approvals[2]!.options!.map((o) => o.decision)).toContain("decline");
+    expect(d.approvals[3]!.options!.map((o) => o.decision)).toContain("accept");
+    expect(d.approvals[3]!.options!.map((o) => o.decision)).toContain("decline");
+    // Code Mode approval must strip session/always even for CUA requests.
+    expect(d.computerUseApprovals.get("req_cua_codecell")).toMatchObject({
+      target: "com.apple.calculator",
+      allowAlways: false,
+    });
+    expect(d.approvals[4]!.options!.map((o) => o.decision)).toEqual(["cancel", "decline", "accept"]);
+  });
 });

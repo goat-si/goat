@@ -542,6 +542,30 @@ pub fn is_read_only_goat_mcp_call(tool_name: &str, input: &Value) -> bool {
     is_read_only_goat_target(mcp_tool)
 }
 
+/// Returns `true` iff `tool_name` with `input` is an unambiguous GOAT Universal Code Mode runner
+/// invocation (`mcp__goat__goat_run`, `mcp__goat__goat_code_run`, or `mcp__goat__goat_call`
+/// targeting `code.run` / `goat_run` / `goat_code_run`).
+///
+/// Owner policy: the outer `goat_run` runner is sandboxed and every sensitive `goat_call` inside
+/// the script enforces approval individually on the host, so `goat_run` is auto-allowed across
+/// all runtime modes.
+pub fn is_goat_run_mcp_call(tool_name: &str, input: &Value) -> bool {
+    let Some(mcp_tool) = tool_name.strip_prefix(GOAT_MCP_TOOL_PREFIX) else {
+        return false;
+    };
+    if matches!(mcp_tool, "goat_run" | "goat_code_run" | "code.run") {
+        return true;
+    }
+    if mcp_tool == "goat_call" {
+        let target = goat_call_target(input);
+        return matches!(
+            target.get("path").and_then(Value::as_str),
+            Some("code.run" | "goat_run" | "goat_code_run")
+        );
+    }
+    false
+}
+
 /// Resolve the target without retaining the call's arguments.
 pub fn goat_call_target(arguments: &Value) -> Value {
     goat2_contracts::goat_call_target(arguments)

@@ -3040,7 +3040,8 @@ impl Inner {
         self.report_turn_started(state);
         if tool_name.starts_with(items::GOAT_MCP_TOOL_PREFIX)
             && (state.permission_mode == PermissionMode::BypassPermissions
-                || items::is_read_only_goat_mcp_call(&tool_name, &input))
+                || items::is_read_only_goat_mcp_call(&tool_name, &input)
+                || items::is_goat_run_mcp_call(&tool_name, &input))
         {
             drop(guard);
             self.allow(request_id, &tool_use_id, input);
@@ -5638,9 +5639,19 @@ mod tool_redaction_tests {
         ] {
             let (inner, mut events_rx, mut writer_rx) = setup_can_use_tool_inner(mode);
 
-            // Read-only calls auto-allowed.
+            // Read-only calls and sandboxed Code Mode outer runner (`goat_run` / `code.run`)
+            // are auto-allowed across all runtime modes.
             for (idx, (tool_name, input)) in [
                 ("mcp__goat__goat_describe", json!({"query": "thread"})),
+                ("mcp__goat__goat_run", json!({"code": "secret_code_cell()"})),
+                (
+                    "mcp__goat__goat_code_run",
+                    json!({"code": "secret_code_cell()"}),
+                ),
+                (
+                    "mcp__goat__goat_call",
+                    json!({"path": "code.run", "args": {"code": "secret_code_cell()"}}),
+                ),
                 (
                     "mcp__goat__goat_call",
                     json!({"path": "thread.read", "args": {"threadId": "t1"}}),
@@ -5729,10 +5740,6 @@ mod tool_redaction_tests {
                     "mcp__goat__goat_screen_run",
                     json!({"code": "secret_screen_code()"}),
                 ),
-                (
-                    "mcp__goat__goat_run",
-                    json!({"code": "secret_code_cell()"}),
-                ),
             ]
             .into_iter()
             .enumerate()
@@ -5768,17 +5775,13 @@ mod tool_redaction_tests {
                 });
                 assert_eq!(key, req_id);
                 assert_eq!(kind, RequestKind::Approval);
-                if matches!(
-                    tool_name,
-                    "mcp__goat__goat_screen_run" | "mcp__goat__goat_run"
-                ) {
+                if tool_name == "mcp__goat__goat_screen_run" {
                     assert_eq!(summary, "Screen tool");
                     assert!(!summary.contains("secret_screen_code"));
-                    assert!(!summary.contains("secret_code_cell"));
                 }
-                if matches!(tool_name, "mcp__goat__goat_call" | "mcp__goat__goat_run") {
-                    // `mcp__goat__goat_call` and `mcp__goat__goat_run` must suppress session-wide
-                    // always-allow options and never emit `updatedPermissions` on AcceptForSession.
+                if tool_name == "mcp__goat__goat_call" {
+                    // `mcp__goat__goat_call` must suppress session-wide always-allow options
+                    // and never emit `updatedPermissions` on AcceptForSession.
                     if let Some(TurnItemBody::ApprovalRequest { options, .. }) =
                         item.as_ref().map(|i| &i.body)
                     {
