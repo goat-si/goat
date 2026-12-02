@@ -1407,28 +1407,23 @@ pub(crate) async fn ui_start_remote(
     use crate::api::{Reason, command_error};
     use crate::core::commands::Refused;
     let svc = &host.inner.remote_dispatch;
-    let name = if machine.name.trim().is_empty() {
-        machine.node_id.as_str()
-    } else {
-        machine.name.as_str()
-    };
     let dialer = svc.current_dialer().ok_or_else(|| {
         Refused::passing(
             Reason::NotAvailable,
-            format!("Cannot reach {name}: this machine is not connected to a Pen mesh"),
+            "Cannot reach that machine: this machine is not connected to a Pen mesh",
         )
     })?;
     let node = dialer.resolve_ui_device(&machine.node_id).ok_or_else(|| {
         Refused::passing(
             Reason::NotAvailable,
-            format!("{name} is not connected right now: it is offline, not running GOAT 2, or no longer in this Pen mesh"),
+            "That machine is not connected right now: it is offline, not running GOAT 2, or no longer in this Pen mesh",
         )
     })?;
     check_target_placement_admission(host, &machine.node_id, "ui", &request.client_request_id)
         .map_err(|_| {
             Refused::passing(
                 Reason::NotAvailable,
-                format!("{name} is cordoned or draining: new threads are paused there"),
+                "That machine is cordoned or draining: new threads are paused there",
             )
         })?;
     let client = open_and_handshake_peer_rpc(svc, &node).await.map_err(|e| {
@@ -1438,14 +1433,15 @@ pub(crate) async fn ui_start_remote(
         };
         Refused::passing(
             Reason::NotAvailable,
-            format!("{name} is unreachable: {detail}"),
+            format!("Could not start the thread: {detail}"),
         )
     })?;
     if client.peer_node_id != node || client.peer_device_id != machine.node_id {
         return Err(Refused::passing(
             Reason::NotAvailable,
             format!(
-                "{name} answered with a different machine identity; check Fleet for an identity alert"
+                "{} answered with a different machine identity; check Fleet for an identity alert",
+                client.peer_name
             ),
         ));
     }
@@ -1453,7 +1449,8 @@ pub(crate) async fn ui_start_remote(
         return Err(Refused::passing(
             Reason::NotAvailable,
             format!(
-                "{name} runs an older GOAT 2 that cannot start threads for other machines; update it from Fleet"
+                "{} runs an older GOAT 2 that cannot start threads for other machines; update it from Fleet",
+                client.peer_name
             ),
         ));
     }

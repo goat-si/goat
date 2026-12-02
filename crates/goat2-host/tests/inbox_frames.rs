@@ -412,7 +412,7 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
         ),
         (
             "remote-start",
-            json!({"type":"start_thread","reqId":"remote-start","clientRequestId":"rc2-start","kind":"user","machine":{"nodeId":"remote","name":"Remote"}}),
+            json!({"type":"start_thread","reqId":"remote-start","clientRequestId":"rc2-start","kind":"user","modelSelection":{"instanceId":"codex","model":"example"},"machine":{"nodeId":"remote","name":"Remote"}}),
         ),
         (
             "project-start",
