@@ -27,7 +27,8 @@ import {
   buildBoundedThreadProjection,
   decodeThreadHistoryCursor,
   InvalidThreadHistoryCursorError,
-  OLDER_THREAD_USER_TURN_LIMIT,
+  olderThreadHistoryBasePolicy,
+  threadHistoryInlineWorkItemLimit,
   threadHistoryPagePolicy,
 } from "./threadHistoryPaging.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
@@ -138,12 +139,14 @@ export const layer = HttpApiBuilder.group(
         compactWindow = false,
       ) {
         const policy = threadHistoryPagePolicy(compactWindow);
+        const olderPolicy = olderThreadHistoryBasePolicy(compactWindow);
         return yield* threadManagement
           .getThreadSnapshotWindow(threadId, {
             rowLimit: policy.maxItems + 2,
             deferWork,
+            inlineWorkItemLimit: threadHistoryInlineWorkItemLimit(compactWindow),
             userTurnLimit:
-              anchorItemId === undefined ? policy.maxUserTurns : OLDER_THREAD_USER_TURN_LIMIT,
+              anchorItemId === undefined ? policy.maxUserTurns : olderPolicy.maxUserTurns,
             maxTurnItems: policy.maxTurnItems,
             ...(anchorItemId === undefined ? {} : { anchorItemId }),
             ...(anchorThreadId === undefined ? {} : { anchorThreadId }),

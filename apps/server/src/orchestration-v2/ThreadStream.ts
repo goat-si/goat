@@ -8,6 +8,7 @@ import { dedupeSnapshotBodies } from "@goat/shared/orchestrationV2DedupedBodies"
 
 import {
   buildBoundedThreadProjection,
+  threadHistoryInlineWorkItemLimit,
   threadHistoryPagePolicy,
   type BoundedProjectionResult,
 } from "./threadHistoryPaging.ts";
@@ -70,10 +71,12 @@ export function threadSnapshotWindowOptions(input: {
   readonly acceptCompactWindow?: boolean;
   readonly acceptDeferredWork?: boolean;
 }) {
-  const policy = threadHistoryPagePolicy(input.acceptCompactWindow === true);
+  const compactWindow = input.acceptCompactWindow === true;
+  const policy = threadHistoryPagePolicy(compactWindow);
   return {
     rowLimit: policy.maxItems + 2,
     deferWork: input.acceptDeferredWork === true,
+    inlineWorkItemLimit: threadHistoryInlineWorkItemLimit(compactWindow),
     userTurnLimit: policy.maxUserTurns,
     maxTurnItems: policy.maxTurnItems,
   };

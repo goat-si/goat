@@ -86,6 +86,7 @@ import {
   setMapsEqual,
   firstChangedIndex,
 } from "./threadFeedCacheEquality";
+import { getCachedProjectedEntries, setCachedProjectedEntries } from "./threadFeedProjectedCache";
 import * as DateTime from "effect/DateTime";
 import { groupAdjacentActivities } from "./threadActivityGroups";
 import {
@@ -128,14 +129,6 @@ export type {
   ThreadFeedActivityGroup,
 } from "./threadActivityTypes";
 
-// Immutable source rows let retained history keep its identities while the active item streams.
-const projectedEntriesCache = new WeakMap<
-  OrchestrationV2ProjectedTurnItem,
-  {
-    readonly attemptId: RunAttemptId | null;
-    readonly entries: ReadonlyArray<RawThreadFeedEntry>;
-  }
->();
 const localMessageEntriesCache = new WeakMap<
   LocalThreadMessage,
   Extract<RawThreadFeedEntry, { readonly type: "message" }>
@@ -1729,9 +1722,9 @@ export function buildThreadFeed(
       continue;
     }
     const attemptId = resolveAttemptId(item);
-    const cached = projectedEntriesCache.get(row);
-    if (cached?.attemptId === attemptId) {
-      for (const entry of cached.entries) {
+    const cached = getCachedProjectedEntries(row, attemptId);
+    if (cached) {
+      for (const entry of cached) {
         entries.push(entry);
         entryRows.push(index);
       }
@@ -1750,7 +1743,7 @@ export function buildThreadFeed(
         runId: item.runId,
         render,
       };
-      projectedEntriesCache.set(row, { attemptId, entries: [entry] });
+      setCachedProjectedEntries(row, attemptId, [entry]);
       entries.push(entry);
       entryRows.push(index);
       continue;
@@ -1764,7 +1757,7 @@ export function buildThreadFeed(
         runId: item.runId,
         text: sentMessage,
       };
-      projectedEntriesCache.set(row, { attemptId, entries: [entry] });
+      setCachedProjectedEntries(row, attemptId, [entry]);
       entries.push(entry);
       entryRows.push(index);
       continue;
@@ -1800,7 +1793,7 @@ export function buildThreadFeed(
           projectedItem: row,
         },
       };
-      projectedEntriesCache.set(row, { attemptId, entries: [entry] });
+      setCachedProjectedEntries(row, attemptId, [entry]);
       entries.push(entry);
       entryRows.push(index);
       continue;
@@ -1823,7 +1816,7 @@ export function buildThreadFeed(
         app,
       });
     }
-    projectedEntriesCache.set(row, { attemptId, entries: rowEntries });
+    setCachedProjectedEntries(row, attemptId, rowEntries);
     for (const entry of rowEntries) {
       entries.push(entry);
       entryRows.push(index);

@@ -14,12 +14,8 @@ import {
   isFreshTimestamp,
   isImageAttachment,
 } from "./threadFeedPresentationHelpers";
-import {
-  feedHasLanded,
-  feedHeaderHidden,
-  nextAutoLoadEarlierPageKey,
-  resolveThreadFeedItemType,
-} from "./thread-feed-landing";
+import { feedHasLanded, feedHeaderHidden, resolveThreadFeedItemType } from "./thread-feed-landing";
+import { useThreadFeedHistoryAndEndPin } from "./useThreadFeedHistoryAndEndPin";
 import { initialFeedViewportWidth } from "./thread-feed-initial-width";
 import { worktreeSetupPresentation } from "./worktree-setup-state";
 import { HumanHandoffCard } from "./HumanHandoffCard";
@@ -142,8 +138,6 @@ import {
   Image,
   Platform,
   type LayoutChangeEvent,
-  type NativeScrollEvent,
-  type NativeSyntheticEvent,
   Pressable,
   type ColorValue,
   useWindowDimensions,
@@ -2420,87 +2414,13 @@ export const ThreadFeed = memo(function ThreadFeed({
     headerMaterialVisibleRef.current = visible;
     onHeaderMaterialVisibilityChange?.(visible);
   };
-  const autoLoadedPageKeyRef = useRef<string | null>(null);
-  const handleScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
-    const distanceFromTop = Math.max(0, event.nativeEvent.contentOffset.y + anchorTopInset);
-    reportHeaderMaterialVisibility(distanceFromTop > 6);
-    reportLanding(loadedListKeyRef.current === listMountKey);
-    const listState = listRef.current?.getState();
-    if (!listState) return;
-    transitionEndFollow({
-      type: "scroll",
-      isAtEnd: listState.isAtEnd,
-      userScrollSessionActive: userScrollSessionRef.current,
-    });
-    const history = props.historyControls;
-    if (!history) return;
-    const nextPageKey = nextAutoLoadEarlierPageKey({
-      cursor: history.cursor,
-      hasMoreHistory: history.hasMoreHistory,
-      loading: history.loading,
-      hasError: history.error !== null,
-      threadKey: feedThreadKey,
-      feedLength: props.feed.length,
-      lastTriggeredKey: autoLoadedPageKeyRef.current,
-      settling,
-      listLoaded: loadedListKeyRef.current === listMountKey,
-      followsEnd,
-      distanceFromTop,
-      contentLength: listState.contentLength,
-      scrollLength: listState.scrollLength,
-    });
-    if (!nextPageKey) return;
-    autoLoadedPageKeyRef.current = nextPageKey;
-    history.onLoadEarlier();
-  };
+  const feedThreadKey = scopedThreadKey(props.environmentId, props.threadId);
+  const workGroupScrollPositions = new Map<string, ThreadWorkGroupScrollPosition>();
   const clearUserScrollSettle = () => {
     if (userScrollSettleTimerRef.current === null) return;
     clearTimeout(userScrollSettleTimerRef.current);
     userScrollSettleTimerRef.current = null;
   };
-  const handleScrollBeginDrag = () => {
-    clearUserScrollSettle();
-    userScrollSessionRef.current = true;
-    setLandedListKey(listMountKey);
-    cancelReflow();
-    // Pause before the first scroll event. Otherwise a stream update can run
-    // maintainScrollAtEnd between touch-down and the drag leaving its threshold.
-    transitionEndFollow({ type: "user-scroll-begin" });
-  };
-  const finishUserScroll = (releaseIsAtEnd?: boolean) => {
-    clearUserScrollSettle();
-    const userScrollSessionActive = userScrollSessionRef.current;
-    userScrollSessionRef.current = false;
-    transitionEndFollow({
-      type: "user-scroll-end",
-      // Without momentum, retain release position; stream growth during detection must not disable follow.
-      isAtEnd: releaseIsAtEnd ?? listRef.current?.getState().isAtEnd ?? false,
-      userScrollSessionActive,
-    });
-  };
-  // Zero release velocity may still produce momentum; wait for native detection before ending the session.
-  const handleScrollEndDrag = () => {
-    clearUserScrollSettle();
-    const releaseIsAtEnd = listRef.current?.getState().isAtEnd ?? false;
-    userScrollSettleTimerRef.current = setTimeout(() => finishUserScroll(releaseIsAtEnd), 160);
-  };
-  const handleMomentumScrollBegin = () => {
-    if (userScrollSessionRef.current) clearUserScrollSettle();
-  };
-  const handleMomentumScrollEnd = () => finishUserScroll();
-
-  const feedThreadKey = scopedThreadKey(props.environmentId, props.threadId);
-  const workGroupScrollPositions = new Map<string, ThreadWorkGroupScrollPosition>();
-  // ThreadDetailScreen remounts the feed per thread, so only a send resets following.
-  useImperativeHandle(ref, () => ({
-    resetEndFollow: () => {
-      clearUserScrollSettle();
-      userScrollSessionRef.current = false;
-      setDisclosureGap(null);
-      cancelReflow();
-      transitionEndFollow({ type: "reset" });
-    },
-  }));
 
   // Opening at a message: once the filled list has loaded, the render that sees
   // the jump unfolds a run hiding the message and stops following the end, so
@@ -2571,7 +2491,7 @@ export const ThreadFeed = memo(function ThreadFeed({
   // oxlint-disable-next-line goat/react-effect-budget -- A remounted list must cancel its pending reveal fallback and bound how long a large feed stays hidden waiting for onLoad.
   useEffect(() => {
     const mountRevealTimer = listMountKey.endsWith(":filled")
-      ? setTimeout(() => setLandedListKey(listMountKey), 220)
+      ? setTimeout(() => setLandedListKey(listMountKey), 650)
       : null;
     return () => {
       if (mountRevealTimer !== null) clearTimeout(mountRevealTimer);
@@ -2607,8 +2527,68 @@ export const ThreadFeed = memo(function ThreadFeed({
       landingFallback.current = null;
     }
   };
+  const historyAndEndPin = useThreadFeedHistoryAndEndPin({
+    listRef,
+    loadedListKeyRef,
+    userScrollSessionRef,
+    listMountKey,
+    feedThreadKey,
+    feedLength: props.feed.length,
+    anchorTopInset,
+    settling,
+    followsEnd,
+    jumpReady,
+    disclosureToggleSettling,
+    historyControls: props.historyControls,
+    reportHeaderMaterialVisibility,
+    reportLanding,
+    transitionEndFollow,
+  });
+  const handleScrollBeginDrag = () => {
+    clearUserScrollSettle();
+    historyAndEndPin.onUserScrollBegin();
+    userScrollSessionRef.current = true;
+    setLandedListKey(listMountKey);
+    cancelReflow();
+    // Pause before the first scroll event. Otherwise a stream update can run
+    // maintainScrollAtEnd between touch-down and the drag leaving its threshold.
+    transitionEndFollow({ type: "user-scroll-begin" });
+  };
+  const finishUserScroll = (releaseIsAtEnd?: boolean) => {
+    clearUserScrollSettle();
+    const userScrollSessionActive = userScrollSessionRef.current;
+    userScrollSessionRef.current = false;
+    transitionEndFollow({
+      type: "user-scroll-end",
+      // Without momentum, retain release position; stream growth during detection must not disable follow.
+      isAtEnd: releaseIsAtEnd ?? listRef.current?.getState().isAtEnd ?? false,
+      userScrollSessionActive,
+    });
+  };
+  // Zero release velocity may still produce momentum; wait for native detection before ending the session.
+  const handleScrollEndDrag = () => {
+    clearUserScrollSettle();
+    const releaseIsAtEnd = listRef.current?.getState().isAtEnd ?? false;
+    userScrollSettleTimerRef.current = setTimeout(() => finishUserScroll(releaseIsAtEnd), 160);
+  };
+  const handleMomentumScrollBegin = () => {
+    if (userScrollSessionRef.current) clearUserScrollSettle();
+  };
+  const handleMomentumScrollEnd = () => finishUserScroll();
+  // ThreadDetailScreen remounts the feed per thread, so only a send resets following.
+  useImperativeHandle(ref, () => ({
+    resetEndFollow: () => {
+      clearUserScrollSettle();
+      historyAndEndPin.onEndFollowReset();
+      userScrollSessionRef.current = false;
+      setDisclosureGap(null);
+      cancelReflow();
+      transitionEndFollow({ type: "reset" });
+    },
+  }));
   const landJump = useEffectEvent((index: number) => {
     if (index !== -1) {
+      historyAndEndPin.onEndFollowDisabled();
       setEndFollow(false);
       void listRef.current?.scrollToIndex({ index, viewPosition: 0.2, animated: false });
     }
@@ -2767,6 +2747,7 @@ export const ThreadFeed = memo(function ThreadFeed({
           });
         }
         disclosureAnchorKeyRef.current = null;
+        historyAndEndPin.onDisclosureSettlingChange(false);
         setDisclosureToggleSettling(false);
         const motion = disclosureMotionRef.current;
         if (motion && !motion.playing) {
@@ -2792,6 +2773,7 @@ export const ThreadFeed = memo(function ThreadFeed({
   // Every measured item-size change restarts it, so end maintenance cannot
   // wake between the data mutation and LegendList's final layout correction.
   const suspendEndScrollMaintenanceForDisclosure = (anchorKey: string | null) => {
+    historyAndEndPin.onDisclosureSettlingChange(true);
     cancelReflow();
     const list = listRef.current;
     if (list && anchorKey && !reduceMotion) {
@@ -2837,9 +2819,10 @@ export const ThreadFeed = memo(function ThreadFeed({
     settleDisclosureAfterLayout();
   };
 
-  const handleItemSizeChanged = () => {
+  const handleItemSizeChanged = (info: { size: number; previous: number }) => {
     if (disclosureAnchorKeyRef.current !== null) settleDisclosureAfterLayout();
     if (settleAnchorId !== null) releaseSettleAnchorAfterLayout();
+    historyAndEndPin.handleItemSizeGrowth(info);
   };
   const settleAnchorIndex =
     settleAnchorId === null ? -1 : presentedFeed.findIndex((row) => row.id === settleAnchorId);
@@ -3151,9 +3134,11 @@ export const ThreadFeed = memo(function ThreadFeed({
                     },
                   }
             }
-            // A reflow grows every visible row at once, well past the near-end threshold
+            // A reflow or initial settling grows tall rows well past the near-end threshold
             // that otherwise lets a status-bar tap leave the end.
-            maintainScrollAtEndThreshold={reflowFollowsEnd ? Number.POSITIVE_INFINITY : undefined}
+            maintainScrollAtEndThreshold={
+              reflowFollowsEnd || settling ? Number.POSITIVE_INFINITY : undefined
+            }
             sizeChangeAnchor={reflowAnchorsSizeChanges ? holdReflowAnchor : undefined}
             maintainVisibleContentPosition={
               (followsEnd && !disclosureToggleSettling) ||
@@ -3189,7 +3174,7 @@ export const ThreadFeed = memo(function ThreadFeed({
               if (landingFallback.current !== null) clearTimeout(landingFallback.current.timer);
               landingFallback.current = {
                 key: listMountKey,
-                timer: setTimeout(() => setLandedListKey(listMountKey), 150),
+                timer: setTimeout(() => setLandedListKey(listMountKey), 500),
               };
               reportLanding(true);
             }}
@@ -3198,7 +3183,7 @@ export const ThreadFeed = memo(function ThreadFeed({
               listHeaderSizeRef.current = metrics.headerSize;
               reportLanding(loadedListKeyRef.current === listMountKey);
             }}
-            onScroll={handleScroll}
+            onScroll={historyAndEndPin.handleScroll}
             onScrollBeginDrag={handleScrollBeginDrag}
             onScrollEndDrag={handleScrollEndDrag}
             onMomentumScrollBegin={handleMomentumScrollBegin}
@@ -3223,7 +3208,10 @@ export const ThreadFeed = memo(function ThreadFeed({
                   <WorktreePreparingHeader />
                 ) : null}
                 {props.historyControls ? (
-                  <ThreadFeedLoadEarlierControl {...props.historyControls} />
+                  <ThreadFeedLoadEarlierControl
+                    {...props.historyControls}
+                    onLoadEarlier={historyAndEndPin.triggerLoadEarlier}
+                  />
                 ) : null}
                 <View ref={headerEndRef} collapsable={false} />
               </View>

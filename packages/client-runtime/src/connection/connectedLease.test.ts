@@ -269,3 +269,60 @@ it.effect(
       expect(yield* Ref.get(h.sessionCount)).toBe(1);
     }),
 );
+
+it.effect(
+  "triggers probe and replaces a silent socket when a request goes unanswered, while leaving idle sockets unprobed",
+  () =>
+    Effect.gen(function* () {
+      const awaiting = yield* Ref.make(false);
+      const probes = yield* Ref.make(0);
+      const probeSocketOpens = yield* Ref.make(0);
+      const h = yield* connected({
+        awaitingReply: Ref.get(awaiting),
+        probe: () => Ref.update(probes, (n) => n + 1).pipe(Effect.andThen(Effect.never)),
+        openProbeSocket: Ref.update(probeSocketOpens, (n) => n + 1).pipe(Effect.andThen(opened())),
+      });
+
+      // Idle socket (awaitingReply === false) must never be probed or replaced.
+      yield* TestClock.adjust("20 seconds");
+      expect(yield* Ref.get(probes)).toBe(0);
+      expect(yield* Ref.get(probeSocketOpens)).toBe(0);
+      expect(yield* Ref.get(h.sessionCount)).toBe(1);
+
+      // Once a request is awaiting a reply with zero inbound frames across two 3500ms ticks,
+      // RequestUnanswered fires, probing and replacing the silent socket.
+      yield* Ref.set(awaiting, true);
+      yield* TestClock.adjust("3500 millis");
+      expect(yield* Ref.get(probes)).toBe(0);
+      yield* TestClock.adjust("3500 millis");
+      expect(yield* Ref.get(probes)).toBe(1);
+      expect(yield* Ref.get(probeSocketOpens)).toBe(1);
+
+      // Replacement finishes after the 1500ms quiet window while old socket stays silent.
+      yield* TestClock.adjust("1500 millis");
+      expect(yield* Ref.get(h.sessionCount)).toBe(2);
+      expect(yield* Ref.get(h.releaseCount)).toBe(1);
+    }),
+);
+
+it.effect(
+  "keeps the socket when inbound frames arrive between unanswered-request check ticks",
+  () =>
+    Effect.gen(function* () {
+      const frames = yield* Ref.make(0);
+      const probes = yield* Ref.make(0);
+      const h = yield* connected({
+        awaitingReply: Effect.succeed(true),
+        inboundFrames: Ref.get(frames),
+        probe: () => Ref.update(probes, (n) => n + 1),
+        openProbeSocket: opened(),
+      });
+
+      yield* TestClock.adjust("3500 millis");
+      expect(yield* Ref.get(probes)).toBe(0);
+      yield* Ref.update(frames, (n) => n + 1);
+      yield* TestClock.adjust("3500 millis");
+      expect(yield* Ref.get(probes)).toBe(0);
+      expect(yield* Ref.get(h.sessionCount)).toBe(1);
+    }),
+);

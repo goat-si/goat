@@ -502,12 +502,15 @@ interface SubscriptionOptions<TTag extends EnvironmentSubscriptionRpcTag> {
   readonly resubscribe?: Stream.Stream<unknown, never, never>;
 }
 
+let subscriptionAttempts = 0;
+
 function subscribeDynamicMapped<TTag extends EnvironmentSubscriptionRpcTag, A>(
   tag: TTag,
-  makeInput: (session: RpcSession) => Effect.Effect<EnvironmentRpcInput<TTag>>,
+  makeInput: (session: RpcSession, attempt: number) => Effect.Effect<EnvironmentRpcInput<TTag>>,
   mapStream: (
     session: RpcSession,
     stream: Stream.Stream<EnvironmentRpcStreamValue<TTag>, EnvironmentRpcStreamFailure<TTag>>,
+    attempt: number,
   ) => Stream.Stream<A, EnvironmentRpcStreamFailure<TTag>>,
   options?: SubscriptionOptions<TTag>,
   /** When set, any end but interruption emits this and waits for the next session. */
@@ -554,7 +557,8 @@ function subscribeDynamicMapped<TTag extends EnvironmentSubscriptionRpcTag, A>(
                 Stream.suspend(() =>
                   Stream.unwrap(
                     Effect.gen(function* () {
-                      const input = yield* makeInput(session);
+                      const attempt = ++subscriptionAttempts;
+                      const input = yield* makeInput(session, attempt);
                       streamStartedAt = yield* Clock.currentTimeMillis;
                       if (tag === WS_METHODS.memoryChanges) {
                         const config = yield* session.initialConfig.pipe(
@@ -591,6 +595,7 @@ function subscribeDynamicMapped<TTag extends EnvironmentSubscriptionRpcTag, A>(
                       const stream = mapStream(
                         session,
                         Stream.suspend(() => method(input)),
+                        attempt,
                       ).pipe(
                         Stream.onFirst(() =>
                           Effect.sync(() => {
@@ -757,25 +762,26 @@ export function subscribeDynamic<TTag extends EnvironmentSubscriptionRpcTag>(
   return subscribeDynamicMapped(tag, makeInput, (_session, stream) => stream, options);
 }
 
-/** Opts into live text appends and resolves them inside each subscription attempt. */
+/** Opts into live text appends, resolves them per attempt, and tags each item with its attempt. */
 export function subscribeThreadItems(
   threadId: ThreadId,
   makeInput: (
     session: RpcSession,
+    attempt: number,
   ) => Effect.Effect<EnvironmentRpcInput<typeof ORCHESTRATION_V2_WS_METHODS.subscribeThread>>,
   options?: SubscriptionOptions<typeof ORCHESTRATION_V2_WS_METHODS.subscribeThread>,
 ) {
   let acceptTextAppends = true;
   return subscribeDynamicMapped(
     ORCHESTRATION_V2_WS_METHODS.subscribeThread,
-    (session) =>
-      Effect.map(makeInput(session), ({ acceptTextAppends: _ignored, ...input }) =>
+    (session, attempt) =>
+      Effect.map(makeInput(session, attempt), ({ acceptTextAppends: _ignored, ...input }) =>
         acceptTextAppends ? { ...input, acceptTextAppends: true as const } : input,
       ),
-    (_session, stream) =>
+    (_session, stream, attempt) =>
       resolveThreadTextAppends(threadId, stream, () => {
         acceptTextAppends = false;
-      }),
+      }).pipe(Stream.map((item) => [attempt, item] as const)),
     options,
   );
 }
@@ -818,8 +824,6 @@ export type SessionStreamUpdate<A> =
   | { readonly subscription: number; readonly value: A }
   | { readonly subscription: number; readonly unavailable: true };
 
-let subscriptionAttempts = 0;
-
 /**
  * Like `subscribe`, for a caller with a fallback: a refusal, an end or a client failure is
  * reported as unavailable instead of ending the subscription, and only the next session asks
@@ -837,8 +841,7 @@ export function subscribeOrUnavailable<TTag extends EnvironmentSubscriptionRpcTa
   return subscribeDynamicMapped<TTag, SessionStreamUpdate<EnvironmentRpcStreamValue<TTag>>>(
     tag,
     () => Effect.succeed(input),
-    (_session, stream) => {
-      const attempt = ++subscriptionAttempts;
+    (_session, stream, attempt) => {
       subscription = attempt;
       // A stream that simply ends is as unavailable as a refused one.
       return stream.pipe(

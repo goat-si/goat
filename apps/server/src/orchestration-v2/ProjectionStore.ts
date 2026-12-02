@@ -239,9 +239,10 @@ import {
   olderThreadHistoryBasePolicy,
   selectHistoryPageFromCursor,
   selectRecentTimelineWindow,
+  threadHistoryInlineWorkItemLimit,
+  threadHistoryPagePolicy,
   THREAD_HISTORY_PAGE_POLICY,
   THREAD_HISTORY_INLINE_WORK_ITEM_LIMIT,
-  THREAD_HISTORY_TURN_SNAPSHOT_ROW_LIMIT,
   type SelectTimelinePageResult,
   type ThreadHistoryPrefix,
 } from "./threadHistoryPaging.ts";
@@ -899,6 +900,7 @@ export interface ProjectionStoreV2Shape
       readonly userTurnLimit?: number | undefined;
       readonly maxTurnItems?: number | undefined;
       readonly deferWork?: boolean | undefined;
+      readonly inlineWorkItemLimit?: number | undefined;
       readonly anchorItemId?: TurnItemId | undefined;
       readonly anchorThreadId?: ThreadId | undefined;
       readonly requiredRunId?: RunId | undefined;
@@ -2298,14 +2300,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               `;
       // A negative or fractional limit makes SQLite's LIMIT disagree with `tailRows`; keep the old start.
       const tail =
-        window.deferWork === true &&
-        boundary.latest !== null &&
-        Number.isSafeInteger(window.rowLimit) &&
-        window.rowLimit >= 0
+        window.deferWork === true && Number.isSafeInteger(window.rowLimit) && window.rowLimit >= 0
           ? (yield* tailWorkStart)[0]
           : undefined;
       const longTurn = tail?.long_turn === 1;
       const workStart = Math.max(boundary.ordinal, tail?.ordinal ?? 0);
+      const inlineWorkItemLimit =
+        window.inlineWorkItemLimit ?? THREAD_HISTORY_INLINE_WORK_ITEM_LIMIT;
       return sql`
                 ${eligible}, blocked_runs AS MATERIALIZED (
                   SELECT DISTINCT run_id FROM orchestration_v2_projection_turn_items
@@ -2331,18 +2332,16 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                       THEN 1 ELSE 0 END AS can_defer
                   FROM eligible AS item
                   WHERE ${deferWork} = 1
-                    AND ${boundary.latest === null ? 0 : 1} = 1
                     AND ordinal >= ${workStart}
                 ), deferred_work AS (
                   SELECT run_id, segment, attempt_id, MIN(ordinal) AS first_ordinal,
                     MAX(ordinal) AS last_ordinal, COUNT(*) AS item_count
                   FROM work_segments WHERE can_defer = 1
                   GROUP BY run_id, segment, attempt_id
-                  HAVING COUNT(*) > ${THREAD_HISTORY_INLINE_WORK_ITEM_LIMIT}
+                  HAVING COUNT(*) > ${inlineWorkItemLimit}
                 ), window_items AS NOT MATERIALIZED (
                   SELECT item_rowid, ordinal, turn_item_id, run_id, type
                   FROM eligible WHERE ${deferWork} = 0
-                    OR ${boundary.latest === null ? 1 : 0} = 1
                   UNION ALL
                   SELECT item.item_rowid, item.ordinal, item.turn_item_id, item.run_id, item.type
                   FROM work_segments item LEFT JOIN deferred_work deferred
@@ -3092,7 +3091,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 FROM orchestration_v2_projection_context_handoffs AS handoff
                 WHERE handoff.thread_id = ${threadId}
                   AND (
-                    handoff.status IN ('pending', 'ready')
+                    handoff.status = 'pending'
+                    OR handoff.context_handoff_id = (
+                      SELECT context_handoff_id
+                      FROM orchestration_v2_projection_context_handoffs
+                      WHERE thread_id = ${threadId} AND status = 'ready'
+                      ORDER BY rowid DESC
+                      LIMIT 1
+                    )
                     OR handoff.context_handoff_id IN (
                       SELECT value FROM json_each(${cohortHandoffIds})
                     )
@@ -3381,6 +3387,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                   userTurnLimit: window.userTurnLimit,
                   maxTurnItems: window.maxTurnItems,
                   deferWork: window.deferWork,
+                  inlineWorkItemLimit: window.inlineWorkItemLimit,
                   requiredRunId: forkedFrom.runId,
                   forkCreatedAt: projection.thread.createdAt,
                   suppressLocal: anchor === undefined || anchorIsInDescendant,
@@ -5722,6 +5729,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           readonly cursor: string;
           readonly throughEntryId: string | undefined;
           readonly workMode: "deferred" | "work" | undefined;
+          readonly compactWindow?: boolean | undefined;
         },
         select: (
           indexed: ReadonlyArray<IndexedTimelineRow>,
@@ -5790,7 +5798,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           );
         // `trusted` is the lowest ordinal the page may reach. `lower` can sit below it, because
         // a run that folds work is read whole.
-        let step = THREAD_HISTORY_TURN_SNAPSHOT_ROW_LIMIT;
+        const initialPolicy = threadHistoryPagePolicy(input.compactWindow === true);
+        let step = (initialPolicy.maxTurnItems ?? initialPolicy.maxItems) + 2;
         let trusted = yield* rowsBelow(upper, step);
         let lower = trusted;
         let higher = upper;
@@ -5914,7 +5923,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               Effect.try({
                 try: () => {
                   const historyItems =
-                    workMode === "deferred" ? deferWorkHistoryRows(indexed) : indexed;
+                    workMode === "deferred"
+                      ? deferWorkHistoryRows(
+                          indexed,
+                          threadHistoryInlineWorkItemLimit(compactWindow === true),
+                        )
+                      : indexed;
                   const policy = olderHistoryPagePolicy({
                     items: indexed,
                     cursor,
@@ -5958,7 +5972,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 ? null
                 : yield* selectHistoryPageInWindow(
                     local,
-                    { cursor, throughEntryId, workMode },
+                    { cursor, throughEntryId, workMode, compactWindow },
                     select,
                   );
             const whole = Effect.gen(function* () {
@@ -6378,6 +6392,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               userTurnLimit: options.userTurnLimit,
               maxTurnItems: options.maxTurnItems,
               deferWork: options.deferWork,
+              inlineWorkItemLimit: options.inlineWorkItemLimit,
               ...(historyAnchor?.threadId === threadId
                 ? { anchorItemId: historyAnchor.itemId }
                 : {}),

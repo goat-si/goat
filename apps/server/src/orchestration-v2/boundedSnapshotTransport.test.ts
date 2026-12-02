@@ -6,6 +6,7 @@ import {
   CheckpointId,
   CheckpointRef,
   CheckpointScopeId,
+  ContextHandoffId,
   EnvironmentAuthenticatedAuth,
   EnvironmentAuthenticatedPrincipal,
   EnvironmentHttpApi,
@@ -21,6 +22,7 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  ProviderThreadId,
   RunId,
   ThreadId,
   TurnItemId,
@@ -72,10 +74,12 @@ const FORK = ThreadId.make("thread:compact-transport:fork");
 const LONG = ThreadId.make("thread:compact-transport:long");
 const BODIES = ThreadId.make("thread:compact-transport:bodies");
 const WORK = ThreadId.make("thread:compact-transport:work");
+const COMPACT_AUTONOMOUS = ThreadId.make("thread:compact-transport:autonomous");
 const parentRun = RunId.make("run:compact-transport:parent");
 const longRun = RunId.make("run:compact-transport:long");
 const bodiesRun = RunId.make("run:compact-transport:bodies");
 const workRun = RunId.make("run:compact-transport:work");
+const autonomousRun = RunId.make("run:compact-transport:autonomous");
 
 const store = Layer.mergeAll(
   ProjectionStore.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory)),
@@ -430,6 +434,70 @@ function workEvents(at: DateTime.Utc): OrchestrationV2DomainEvent[] {
   ];
 }
 
+function autonomousWorkEvents(at: DateTime.Utc): OrchestrationV2DomainEvent[] {
+  const providerThreadId = ProviderThreadId.make(`provider-thread:${COMPACT_AUTONOMOUS}`);
+  const prompt = {
+    id: EventId.make(`event:${COMPACT_AUTONOMOUS}:prompt`),
+    type: "turn-item.updated",
+    threadId: COMPACT_AUTONOMOUS,
+    runId: autonomousRun,
+    occurredAt: at,
+    payload: {
+      id: TurnItemId.make(`turn-item:${COMPACT_AUTONOMOUS}:prompt`),
+      threadId: COMPACT_AUTONOMOUS,
+      runId: autonomousRun,
+      nodeId: null,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 1,
+      status: "completed",
+      title: null,
+      startedAt: at,
+      completedAt: at,
+      updatedAt: at,
+      type: "user_message",
+      messageId: MessageId.make(`message:${autonomousRun}`),
+      inputIntent: "turn_start",
+      text: "Autonomous coordinator step",
+      attachments: [],
+      createdBy: "agent",
+      creationSource: "provider",
+    },
+  } as OrchestrationV2DomainEvent;
+  const handoffs: OrchestrationV2DomainEvent[] = Array.from({ length: 10 }, (_, index) => ({
+    id: EventId.make(`event:${COMPACT_AUTONOMOUS}:handoff:${index}`),
+    type: "context-handoff.updated",
+    threadId: COMPACT_AUTONOMOUS,
+    occurredAt: at,
+    payload: {
+      id: ContextHandoffId.make(`handoff:${COMPACT_AUTONOMOUS}:${index}`),
+      threadId: COMPACT_AUTONOMOUS,
+      targetRunId: autonomousRun,
+      fromProviderThreadIds: [providerThreadId],
+      toProviderThreadId: providerThreadId,
+      coveredRunOrdinals: { from: 1, to: index + 1 },
+      strategy: "full_thread_summary",
+      status: "ready",
+      summaryMessageId: null,
+      summaryText: `Summary ${index}`,
+      createdByProviderInstanceId: provider,
+      createdAt: at,
+      updatedAt: at,
+    },
+  }));
+  return [
+    threadCreated(COMPACT_AUTONOMOUS, at),
+    runCreated(COMPACT_AUTONOMOUS, autonomousRun, at),
+    ...handoffs,
+    prompt,
+    ...Array.from({ length: 25 }, (_, index) =>
+      itemUpdated(COMPACT_AUTONOMOUS, autonomousRun, `auto-work-${index}`, index + 2, at),
+    ),
+  ];
+}
+
 const seed = Effect.gen(function* () {
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const at = yield* DateTime.now;
@@ -448,6 +516,7 @@ const seed = Effect.gen(function* () {
     itemUpdated(LONG, longRun, "result", 92, at, "run_interrupt_result"),
     ...bodiesEvents(at),
     ...workEvents(at),
+    ...autonomousWorkEvents(at),
   ];
   for (const event of events) yield* projections.apply(event);
 });
@@ -837,6 +906,72 @@ it.layer(TestLayer)("compact bounded snapshot transport", (it) => {
           if (wsCompact?.kind !== "snapshot") throw new Error("No WS snapshot");
           assert.isTrue(wsCompact.hasMoreHistory);
           assert.strictEqual(wsCompact.projection.visibleTurnItems.length, compactCount);
+        }),
+    );
+
+    it.effect(
+      "HTTP + WS: compactWindow lowers inlineWorkItemLimit to 12, defers autonomous agent-only turns, and caps ready contextHandoffs",
+      () =>
+        Effect.gen(function* () {
+          const base = `/api/orchestration/threads/${encodeURIComponent(COMPACT_AUTONOMOUS)}`;
+          yield* withHttp(async (get) => {
+            // Desktop deferWork (limit 150) keeps all 25 completed commands inline, while capping ready handoffs to the newest one.
+            const desktop = decodeBounded(
+              await (await get(`${base}/bounded?deferWork=1&compactTurnItems=1`)).text(),
+            );
+            assert.lengthOf(desktop.projection.visibleTurnItems, 26);
+            assert.isFalse(
+              desktop.projection.visibleTurnItems.some(
+                (row) => row.item.deferredWork !== undefined,
+              ),
+            );
+            assert.deepStrictEqual(
+              desktop.projection.contextHandoffs.map((handoff) => String(handoff.id)),
+              [`handoff:${COMPACT_AUTONOMOUS}:9`],
+            );
+
+            // Compact mobile deferWork (limit 12) folds all 25 completed commands even when boundary.latest is null.
+            const compact = decodeBounded(
+              await (
+                await get(`${base}/bounded?deferWork=1&compactWindow=1&compactTurnItems=1`)
+              ).text(),
+            );
+            assert.lengthOf(compact.projection.visibleTurnItems, 2);
+            const anchor = compact.projection.visibleTurnItems[1]!;
+            assert.strictEqual(anchor.item.deferredWork?.itemCount, 25);
+            assert.deepStrictEqual(
+              compact.projection.contextHandoffs.map((handoff) => String(handoff.id)),
+              [`handoff:${COMPACT_AUTONOMOUS}:9`],
+            );
+
+            // Work expansion cleanly returns all 25 deferred commands.
+            const workPage = decodeHistoryPage(
+              await (
+                await get(
+                  `${base}/history?view=work&cursor=${encodeURIComponent(anchor.item.deferredWork!.cursor)}&throughEntryId=${encodeURIComponent(anchor.sourceItemId)}`,
+                )
+              ).text(),
+            );
+            assert.lengthOf(workPage.items, 25);
+            assert.isFalse(workPage.hasMoreHistory);
+          });
+
+          const wsCompact = yield* firstSnapshot({
+            threadId: COMPACT_AUTONOMOUS,
+            acceptBoundedSnapshot: true,
+            acceptCompactWindow: true,
+            acceptDeferredWork: true,
+            acceptCompactTurnItems: true,
+          });
+          assert.lengthOf(wsCompact.decoded.projection.visibleTurnItems, 2);
+          assert.strictEqual(
+            wsCompact.decoded.projection.visibleTurnItems[1]?.item.deferredWork?.itemCount,
+            25,
+          );
+          assert.deepStrictEqual(
+            wsCompact.decoded.projection.contextHandoffs.map((handoff) => String(handoff.id)),
+            [`handoff:${COMPACT_AUTONOMOUS}:9`],
+          );
         }),
     );
   });

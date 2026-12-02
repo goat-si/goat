@@ -192,10 +192,13 @@ export function projectTurnItemForWire(item: OrchestrationV2TurnItem): Orchestra
             (output !== undefined &&
               toolOutputIndicatesFailure(output.slice(0, MAX_DETAIL_STRING_BYTES)))
           : item.exitCode !== 0;
+      const input = truncateDetail(item.input) ?? "";
+      const inputTruncated = input !== item.input;
       return {
         ...projected,
+        input,
         ...(failed ? { outputIndicatesFailure: true } : {}),
-        ...(output?.trim() ? { outputOmitted: true } : {}),
+        ...(output?.trim() || inputTruncated ? { outputOmitted: true } : {}),
       };
     }
     case "file_change": {
@@ -369,6 +372,20 @@ export function projectContextHandoffForWire(
   return { ...projected, summaryText: "" };
 }
 
+export function projectSubagentForWire(subagent: OrchestrationV2Subagent): OrchestrationV2Subagent {
+  const prompt = truncateDetail(subagent.prompt) ?? "";
+  const progress = truncateDetail(subagent.progress);
+  const result = subagent.result === null ? null : (truncateDetail(subagent.result) ?? null);
+  return prompt === subagent.prompt && progress === subagent.progress && result === subagent.result
+    ? subagent
+    : {
+        ...subagent,
+        prompt,
+        ...(progress === undefined ? {} : { progress }),
+        result,
+      };
+}
+
 export function projectThreadProjectionForWire(
   projection: OrchestrationV2ThreadProjection,
 ): OrchestrationV2ThreadProjection {
@@ -383,6 +400,7 @@ export function projectThreadProjectionForWire(
   };
   return {
     ...projection,
+    subagents: projection.subagents.map(projectSubagentForWire),
     checkpoints: projection.checkpoints.map(capCheckpointFiles),
     contextHandoffs: projection.contextHandoffs.map(projectContextHandoffForWire),
     turnItems: projection.turnItems.map(project),
@@ -396,13 +414,20 @@ export function projectThreadProjectionForWire(
 export function projectDomainEventForWire(
   event: OrchestrationV2DomainEvent,
 ): OrchestrationV2DomainEvent {
-  return event.type === "turn-item.updated"
-    ? { ...event, payload: projectTurnItemForWire(event.payload) }
-    : event.type === "context-handoff.updated"
-      ? { ...event, payload: projectContextHandoffForWire(event.payload) }
-      : event.type === "checkpoint.captured"
-        ? { ...event, payload: capCheckpointFiles(event.payload) }
-        : event;
+  if (event.type === "turn-item.updated") {
+    return { ...event, payload: projectTurnItemForWire(event.payload) };
+  }
+  if (event.type === "subagent.updated") {
+    const payload = projectSubagentForWire(event.payload);
+    return payload === event.payload ? event : { ...event, payload };
+  }
+  if (event.type === "context-handoff.updated") {
+    return { ...event, payload: projectContextHandoffForWire(event.payload) };
+  }
+  if (event.type === "checkpoint.captured") {
+    return { ...event, payload: capCheckpointFiles(event.payload) };
+  }
+  return event;
 }
 
 // Keyed on the stored event PubSub hands every subscriber, so all of them share one projection
