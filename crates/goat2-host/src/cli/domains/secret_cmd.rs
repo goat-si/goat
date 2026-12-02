@@ -1,10 +1,11 @@
 //! CLI subcommand handler for `goat2 secret ...`.
 //!
-//! Operates directly on the owner-only `FileSecretStore` under `<data_dir>/secrets`
-//! without ever reading, echoing, or printing secret values.
+//! Operates on an isolated CLI-managed `FileSecretStore` under `<data_dir>/secrets/cli`
+//! so CLI secrets never collide with host-internal MCP or secret-request entries in
+//! `<data_dir>/secrets`. Never reads, echoes, or prints secret values.
 
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
@@ -17,11 +18,25 @@ const MAX_SECRET_BYTES: usize = 64 * 1024;
 /// Maximum accepted secret name length in bytes/ASCII characters.
 const MAX_SECRET_NAME_LEN: usize = 128;
 
-/// Validates a secret store name before touching the filesystem.
+/// Dedicated subdirectory for CLI-managed user secrets, isolated from host-internal
+/// `<data_dir>/secrets` entries (`mcp_server_*`, `secret-request-*`).
+pub(crate) fn cli_secrets_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("secrets").join("cli")
+}
+
+/// Validates a CLI secret store name before touching the filesystem.
 ///
 /// Accepts 1..=128 ASCII characters from `[A-Za-z0-9._-]`, rejecting empty names,
-/// surrounding whitespace, control characters, path separators, NUL bytes, `.`, and `..`.
+/// surrounding whitespace, control characters, path separators, NUL bytes, `.`, `..`,
+/// and host-internal reserved prefixes (`mcp_server_`, `secret-request-`).
 pub fn validate_secret_name(name: &str) -> Result<(), CliOutcome> {
+    let lower = name.to_ascii_lowercase();
+    if lower.starts_with("mcp_server_") || lower.starts_with("secret-request-") {
+        return Err(CliOutcome::error(
+            "reserved_secret_name",
+            "secret name uses a reserved host-internal prefix",
+        ));
+    }
     if name.is_empty()
         || name.len() > MAX_SECRET_NAME_LEN
         || name.trim() != name
@@ -60,7 +75,7 @@ pub async fn execute_with_reader<R: Read>(
 }
 
 fn execute_list(data_dir: &Path) -> CliOutcome {
-    let secrets_dir = data_dir.join("secrets");
+    let secrets_dir = cli_secrets_dir(data_dir);
     if !secrets_dir.exists() {
         return CliOutcome::Applied(json!({ "secrets": [] }));
     }
@@ -108,7 +123,15 @@ fn execute_set<R: Read>(
         Err(err) => return err,
     };
 
-    let store = match FileSecretStore::open(data_dir.join("secrets")) {
+    // Ensure parent `<data_dir>/secrets` directory is also owner-only (0700).
+    if let Err(err) = FileSecretStore::open(data_dir.join("secrets")) {
+        return CliOutcome::error(
+            "secret_store_error",
+            format!("failed to open secret store ({})", err.kind()),
+        );
+    }
+
+    let store = match FileSecretStore::open(cli_secrets_dir(data_dir)) {
         Ok(store) => store,
         Err(err) => {
             return CliOutcome::error(
@@ -197,7 +220,7 @@ fn execute_delete(data_dir: &Path, name: &str) -> CliOutcome {
         return err;
     }
 
-    let secrets_dir = data_dir.join("secrets");
+    let secrets_dir = cli_secrets_dir(data_dir);
     if !secrets_dir.exists() {
         return CliOutcome::error("secret_not_found", format!("secret '{name}' not found"));
     }

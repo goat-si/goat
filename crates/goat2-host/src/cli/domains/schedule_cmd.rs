@@ -156,7 +156,7 @@ async fn execute_run(data_dir: &Path, id: &str) -> CliOutcome {
         Ok(s) => s,
         Err(err) => return map_schedule_error(err),
     };
-    let mut task = match store.get_task(id) {
+    let task = match store.get_task(id) {
         Ok(Some(t)) => t,
         Ok(None) => {
             return CliOutcome::error(
@@ -181,11 +181,18 @@ async fn execute_run(data_dir: &Path, id: &str) -> CliOutcome {
     }
 
     let now_ms = chrono::Utc::now().timestamp_millis();
-    task.next_run_at_ms = Some(now_ms);
-    task.updated_at_ms = now_ms;
-
-    if let Err(err) = store.update_task(&task) {
-        return map_schedule_error(err);
+    match store.schedule_immediate_run(id, now_ms) {
+        Ok(true) => {}
+        Ok(false) => {
+            return CliOutcome::error(
+                "schedule_disabled",
+                format!(
+                    "scheduled task '{}' could not be queued (disabled or removed)",
+                    scrub_text(id, &[])
+                ),
+            );
+        }
+        Err(err) => return map_schedule_error(err),
     }
 
     CliOutcome::Applied(json!({

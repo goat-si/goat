@@ -18,6 +18,10 @@ use crate::cli::CliOutcome;
 use crate::cli::args::McpCommand;
 use crate::cli::client::{COMMAND_TIMEOUT, HostClient, scrub_text};
 
+/// Minimum trimmed length for an env/header value to be added to literal text scrubbing,
+/// matching `mcp_servers` so short flags like `DEBUG=1` never mangle unrelated output.
+const MIN_LITERAL_SCRUB_LEN: usize = 8;
+
 /// Executes a parsed `mcp` subcommand against the running host at `data_dir`.
 pub async fn execute(data_dir: &Path, command: &McpCommand) -> CliOutcome {
     match command {
@@ -28,18 +32,49 @@ pub async fn execute(data_dir: &Path, command: &McpCommand) -> CliOutcome {
             command,
             args,
             env,
+            env_from_env,
             disabled,
-        } => execute_add_stdio(data_dir, name, command, args, env, *disabled).await,
+        } => execute_add_stdio(data_dir, name, command, args, env, env_from_env, *disabled).await,
         McpCommand::AddHttp {
             name,
             url,
             headers,
+            headers_from_env,
             disabled,
-        } => execute_add_http(data_dir, name, url, headers, *disabled).await,
+        } => execute_add_http(data_dir, name, url, headers, headers_from_env, *disabled).await,
         McpCommand::Enable { name } => execute_toggle(data_dir, name, true).await,
         McpCommand::Disable { name } => execute_toggle(data_dir, name, false).await,
         McpCommand::Remove { name } => execute_remove(data_dir, name).await,
     }
+}
+
+fn collect_scrub_secrets(pairs: &[(String, String)]) -> Vec<String> {
+    pairs
+        .iter()
+        .filter(|(_, value)| value.trim().len() >= MIN_LITERAL_SCRUB_LEN)
+        .map(|(_, value)| value.clone())
+        .collect()
+}
+
+fn resolve_from_env_pairs(pairs: &[(String, String)]) -> Result<Vec<(String, String)>, CliOutcome> {
+    let mut resolved = Vec::with_capacity(pairs.len());
+    for (target_key, env_var) in pairs {
+        if !is_valid_env_key(env_var) {
+            return Err(CliOutcome::error(
+                "invalid_env_var",
+                "environment variable name must start with a letter or underscore and contain only letters, numbers, or underscores",
+            ));
+        }
+        let value = std::env::var(env_var).ok().filter(|v| !v.is_empty());
+        let Some(value) = value else {
+            return Err(CliOutcome::error(
+                "missing_env_var",
+                format!("environment variable '{env_var}' is not set or empty"),
+            ));
+        };
+        resolved.push((target_key.clone(), value));
+    }
+    Ok(resolved)
 }
 
 fn summarize_secret_slot(slot: &McpSecretSlot) -> Value {
@@ -213,9 +248,15 @@ async fn execute_add_stdio(
     command: &str,
     args: &[String],
     env: &[(String, String)],
+    env_from_env: &[(String, String)],
     disabled: bool,
 ) -> CliOutcome {
-    let local_secrets: Vec<String> = env.iter().map(|(_, value)| value.clone()).collect();
+    let mut all_env = env.to_vec();
+    match resolve_from_env_pairs(env_from_env) {
+        Ok(resolved) => all_env.extend(resolved),
+        Err(err) => return err,
+    }
+    let local_secrets = collect_scrub_secrets(&all_env);
 
     if let Err(err) = validate_name(name) {
         return err;
@@ -228,7 +269,7 @@ async fn execute_add_stdio(
     }
 
     let mut env_input = BTreeMap::new();
-    for (key, value) in env {
+    for (key, value) in &all_env {
         if !is_valid_env_key(key) {
             return CliOutcome::error(
                 "invalid_env_key",
@@ -285,7 +326,7 @@ async fn execute_add_stdio(
                 enabled: !disabled,
                 command: command.to_owned(),
                 args: args.to_vec(),
-                env: env
+                env: all_env
                     .iter()
                     .map(|(k, _)| (k.clone(), McpSecretSlot::default()))
                     .collect(),
@@ -307,9 +348,15 @@ async fn execute_add_http(
     name: &str,
     url: &str,
     headers: &[(String, String)],
+    headers_from_env: &[(String, String)],
     disabled: bool,
 ) -> CliOutcome {
-    let local_secrets: Vec<String> = headers.iter().map(|(_, value)| value.clone()).collect();
+    let mut all_headers = headers.to_vec();
+    match resolve_from_env_pairs(headers_from_env) {
+        Ok(resolved) => all_headers.extend(resolved),
+        Err(err) => return err,
+    }
+    let local_secrets = collect_scrub_secrets(&all_headers);
 
     if let Err(err) = validate_name(name) {
         return err;
@@ -325,7 +372,7 @@ async fn execute_add_http(
     }
 
     let mut header_input = BTreeMap::new();
-    for (key, value) in headers {
+    for (key, value) in &all_headers {
         if !is_valid_header_name(key) {
             return CliOutcome::error(
                 "invalid_header_name",
@@ -380,7 +427,7 @@ async fn execute_add_http(
             let fallback = McpServerConfig::Http {
                 enabled: !disabled,
                 url: url.to_owned(),
-                headers: headers
+                headers: all_headers
                     .iter()
                     .map(|(k, _)| (k.clone(), McpSecretSlot::default()))
                     .collect(),

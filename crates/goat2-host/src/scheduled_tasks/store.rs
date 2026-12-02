@@ -492,6 +492,21 @@ impl ScheduleStore {
         Ok(changed)
     }
 
+    /// Atomically mark an enabled scheduled task due for immediate execution without touching
+    /// `last_run`, `run_count`, or `recent_runs`.
+    pub fn schedule_immediate_run(&mut self, id: &str, now_ms: i64) -> Result<bool, ScheduleError> {
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE scheduled_tasks
+                 SET next_run_at_ms = ?2, updated_at_ms = ?3
+                 WHERE id = ?1 AND enabled = 1",
+                params![id, now_ms, now_ms],
+            )
+            .map_err(db_err)?;
+        Ok(changed > 0)
+    }
+
     /// Return the earliest `next_run_at_ms` across all enabled non-webhook tasks.
     pub fn earliest_next_run_ms(&self) -> Result<Option<i64>, ScheduleError> {
         let min: Option<i64> = self

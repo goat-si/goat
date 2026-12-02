@@ -259,6 +259,7 @@ async fn execute_create(
                 "host created bot without returning a botId to apply instructions",
             );
         };
+        let bot_id_text = bot_id.as_str().to_owned();
         let update_req_id = client.next_id("bot-update");
         let update_frame = ClientFrame::UpdateBot {
             req_id: update_req_id.clone(),
@@ -282,7 +283,15 @@ async fn execute_create(
             Ok(None) => {}
             Err(err) => {
                 client.close().await;
-                return err;
+                return match err {
+                    CliOutcome::Error { code, message } => CliOutcome::Error {
+                        code,
+                        message: format!(
+                            "bot '{bot_id_text}' was created, but setting instructions failed: {message}; retry with `goat2 bot update {bot_id_text} --instructions ...`"
+                        ),
+                    },
+                    other => other,
+                };
             }
         }
     }

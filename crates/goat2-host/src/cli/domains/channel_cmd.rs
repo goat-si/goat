@@ -165,6 +165,7 @@ async fn execute_status(data_dir: &Path) -> CliOutcome {
         "phonesTotal": phones.len(),
         "phonesConnected": phones_connected,
         "recentAttentionCount": attention.len(),
+        "recentAttentionBestEffort": true,
         "externalMcpCount": settings.mcp_servers.len(),
         "hostPressure": host_pressure,
     });

@@ -229,16 +229,19 @@ async fn cli_controls_running_host_without_leaking_credentials() {
         "{body}"
     );
 
-    // 4d. mcp add / list / disable / enable / remove without leaking env secrets.
+    // 4d. mcp add / list / disable / enable / remove without leaking env secrets or mangling
+    // output on short env values (F4 regression guard: DEBUG=1 must not scrub "1" in "python31").
     let mcp_secret = "mcp-env-secret-canary-424242";
     let res = run_goat2(&[
         "mcp",
         "add",
         "local-tools",
         "--stdio",
-        "echo",
+        "python31",
         "--arg",
         "ok",
+        "--env",
+        "DEBUG=1",
         "--env",
         &format!("API_KEY={mcp_secret}"),
         "--json",
@@ -249,6 +252,8 @@ async fn cli_controls_running_host_without_leaking_credentials() {
     assert_eq!(res.code, 0, "stdout={} stderr={}", res.stdout, res.stderr);
     assert_no_secret_leak(&res, mcp_secret);
     assert_no_secret_leak(&res, TEST_UI_TOKEN);
+    let body = parse_stdout_json(&res);
+    assert_eq!(body["server"]["command"], "python31", "{body}");
 
     let res = run_goat2(&["mcp", "list", "--json", "--data-dir", data_dir]).await;
     assert_eq!(res.code, 0, "stdout={} stderr={}", res.stdout, res.stderr);

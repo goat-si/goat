@@ -540,9 +540,10 @@ impl HostClient {
     /// Subscribes to attention events, drains any currently buffered events, and unsubscribes.
     ///
     /// Note: `subscribe_attention` is an event-only stream that emits no initial frame when zero
-    /// events exist, so we drain pages until a short idle settle window elapses.
+    /// events exist, so we wait briefly for an initial page and then drain until idle.
     pub(crate) async fn get_attention(&mut self) -> Result<Vec<ChannelAttentionEvent>, CliOutcome> {
-        const IDLE_DRAIN: Duration = Duration::from_millis(150);
+        const INITIAL_WAIT: Duration = Duration::from_millis(400);
+        const PAGE_DRAIN: Duration = Duration::from_millis(150);
 
         let sub_id = self.next_id("attention");
         self.send_frame(&ClientFrame::SubscribeAttention {
@@ -553,7 +554,7 @@ impl HostClient {
 
         let mut collected = Vec::new();
         let overall_deadline = tokio::time::Instant::now() + COMMAND_TIMEOUT;
-        let mut idle_deadline = tokio::time::Instant::now() + IDLE_DRAIN;
+        let mut idle_deadline = tokio::time::Instant::now() + INITIAL_WAIT;
 
         loop {
             let step_deadline = overall_deadline.min(idle_deadline);
@@ -564,7 +565,7 @@ impl HostClient {
                     ..
                 }) if sid == sub_id => {
                     collected.extend(events);
-                    idle_deadline = tokio::time::Instant::now() + IDLE_DRAIN;
+                    idle_deadline = tokio::time::Instant::now() + PAGE_DRAIN;
                 }
                 Ok(HostFrame::Error {
                     sub_id: Some(sid),
@@ -821,6 +822,8 @@ async fn execute_settings_set(data_dir: &Path, key: &str, raw_value: &str) -> Cl
             }
         };
 
+        let total_frames = frames.len();
+        let mut applied_ops: Vec<String> = Vec::with_capacity(total_frames);
         for frame in &frames {
             let Some(req_id) = settings_frame_req_id(frame) else {
                 client.close().await;
@@ -829,10 +832,33 @@ async fn execute_settings_set(data_dir: &Path, key: &str, raw_value: &str) -> Cl
                     "unexpected frame type generated for settings update",
                 );
             };
+            let op_label = match frame {
+                ClientFrame::UpsertMcpServer { name, .. } => format!("upsert:{name}"),
+                ClientFrame::RemoveMcpServer { name, .. } => format!("remove:{name}"),
+                _ => "update_settings".to_owned(),
+            };
             if let Err(err) = client.send_command(req_id, frame, COMMAND_TIMEOUT).await {
+                let secrets = client.secrets.clone();
                 client.close().await;
-                return err;
+                if applied_ops.is_empty() {
+                    return err;
+                }
+                return match err {
+                    CliOutcome::Error { code, message } => CliOutcome::Error {
+                        code,
+                        message: scrub_text(
+                            &format!(
+                                "{message} (partial apply: {}/{total_frames} completed before '{op_label}': {})",
+                                applied_ops.len(),
+                                applied_ops.join(", ")
+                            ),
+                            &secrets,
+                        ),
+                    },
+                    other => other,
+                };
             }
+            applied_ops.push(op_label);
         }
 
         // Re-fetch host settings so output contains only redacted McpSecretSlot metadata.

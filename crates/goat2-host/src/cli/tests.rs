@@ -1812,6 +1812,9 @@ fn parses_new_domain_subcommands_and_aliases() {
             "--env",
             "API_KEY=val1",
             "--env=MODE=ro",
+            "--env-from-env",
+            "TOKEN_VAR",
+            "--env-from-env=CUSTOM_KEY=HOST_ENV_VAR",
             "--disabled",
         ])
         .unwrap()
@@ -1827,6 +1830,10 @@ fn parses_new_domain_subcommands_and_aliases() {
                 ("API_KEY".into(), "val1".into()),
                 ("MODE".into(), "ro".into()),
             ],
+            env_from_env: vec![
+                ("TOKEN_VAR".into(), "TOKEN_VAR".into()),
+                ("CUSTOM_KEY".into(), "HOST_ENV_VAR".into()),
+            ],
             disabled: true,
         })
     );
@@ -1839,6 +1846,8 @@ fn parses_new_domain_subcommands_and_aliases() {
             "--header",
             "Authorization=Bearer tok",
             "--header=X-Client=goat",
+            "--header-from-env",
+            "X-Api-Key=REMOTE_API_KEY",
         ])
         .unwrap()
         .command,
@@ -1849,6 +1858,7 @@ fn parses_new_domain_subcommands_and_aliases() {
                 ("Authorization".into(), "Bearer tok".into()),
                 ("X-Client".into(), "goat".into()),
             ],
+            headers_from_env: vec![("X-Api-Key".into(), "REMOTE_API_KEY".into())],
             disabled: false,
         })
     );
@@ -2281,6 +2291,64 @@ async fn secret_cmd_round_trip_never_prints_secret_bytes() {
         CliOutcome::Error { code, .. } => assert_eq!(code, "secret_not_found"),
         other => panic!("expected secret_not_found, got {other:?}"),
     }
+
+    // F1 regression guard: host-internal secrets in `<data_dir>/secrets` are isolated from
+    // CLI secrets in `<data_dir>/secrets/cli` and reserved prefixes are rejected.
+    use crate::secrets::{FileSecretStore, SecretStore};
+    let host_store = FileSecretStore::open(dir.path().join("secrets")).unwrap();
+    host_store
+        .set("mcp_server_docs_env_b64_TOKEN", b"{\"kind\":\"raw\"}")
+        .unwrap();
+    host_store
+        .set("secret-request-deadbeef", b"pending")
+        .unwrap();
+
+    // CLI list must NOT expose host-internal entries.
+    let isolated_list =
+        secret_cmd::execute_with_reader(dir.path(), &SecretCommand::List, std::io::empty()).await;
+    match isolated_list {
+        CliOutcome::Applied(val) => {
+            assert_eq!(val["secrets"].as_array().map(Vec::len), Some(0), "{val}");
+        }
+        other => panic!("expected Applied, got {other:?}"),
+    }
+
+    // CLI set/delete must reject host-internal reserved prefixes.
+    for reserved in ["mcp_server_docs_env_b64_TOKEN", "secret-request-deadbeef"] {
+        let set_err = secret_cmd::execute_with_reader(
+            dir.path(),
+            &SecretCommand::Set {
+                name: reserved.into(),
+                source: SecretValueSource::Stdin,
+            },
+            std::io::Cursor::new(b"value\n"),
+        )
+        .await;
+        match set_err {
+            CliOutcome::Error { code, .. } => assert_eq!(code, "reserved_secret_name"),
+            other => panic!("expected reserved_secret_name for {reserved}, got {other:?}"),
+        }
+        let del_err = secret_cmd::execute_with_reader(
+            dir.path(),
+            &SecretCommand::Delete {
+                name: reserved.into(),
+            },
+            std::io::empty(),
+        )
+        .await;
+        match del_err {
+            CliOutcome::Error { code, .. } => assert_eq!(code, "reserved_secret_name"),
+            other => panic!("expected reserved_secret_name for {reserved}, got {other:?}"),
+        }
+    }
+    // Host-internal entries remain intact.
+    assert!(
+        host_store
+            .get("mcp_server_docs_env_b64_TOKEN")
+            .unwrap()
+            .is_some()
+    );
+    assert!(host_store.get("secret-request-deadbeef").unwrap().is_some());
 }
 
 fn sample_task_record(
@@ -2433,6 +2501,26 @@ async fn schedule_cmd_list_status_and_delete_against_real_store() {
     );
     assert!(status_human.stdout.contains("Next run:"));
     assert!(status_human.stdout.contains("(task-interval)"));
+
+    // F2 regression guard: targeted schedule_immediate_run updates ONLY next_run_at_ms &
+    // updated_at_ms without overwriting run_count/last_run_status, and refuses disabled tasks.
+    {
+        let mut store = ScheduleStore::open(dir.path()).unwrap();
+        assert!(
+            store
+                .schedule_immediate_run("task-interval", 1_750_000_000_000)
+                .unwrap()
+        );
+        assert!(
+            !store
+                .schedule_immediate_run("task-fixed", 1_750_000_000_000)
+                .unwrap()
+        );
+        let updated = store.get_task("task-interval").unwrap().unwrap();
+        assert_eq!(updated.next_run_at_ms, Some(1_750_000_000_000));
+        assert_eq!(updated.last_run_status, LastRunStatus::Succeeded);
+        assert_eq!(updated.run_count, 0);
+    }
 
     // Run refuses when host is not running.
     let run_stopped = schedule_cmd::execute(

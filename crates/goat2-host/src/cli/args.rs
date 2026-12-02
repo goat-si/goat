@@ -52,8 +52,8 @@ Commands:
   update apply [--archive <path>] [--sha256 <hex>] [--base-url <url>] [--version <ver>] [--prefix <path>] [--stage-only] [--yes]
   mcp list
   mcp get <name>
-  mcp add <name> --stdio <cmd> [--arg <arg>...] [--env <K=V>...] [--disabled]
-  mcp add <name> --http <url> [--header <K=V>...] [--disabled]
+  mcp add <name> --stdio <cmd> [--arg <arg>...] [--env-from-env <K[=ENV]>...] [--env <K=V>...] [--disabled]
+  mcp add <name> --http <url> [--header-from-env <K=ENV>...] [--header <K=V>...] [--disabled]
   mcp enable <name>
   mcp disable <name>
   mcp remove <name>
@@ -121,12 +121,14 @@ pub enum McpCommand {
         command: String,
         args: Vec<String>,
         env: Vec<(String, String)>,
+        env_from_env: Vec<(String, String)>,
         disabled: bool,
     },
     AddHttp {
         name: String,
         url: String,
         headers: Vec<(String, String)>,
+        headers_from_env: Vec<(String, String)>,
         disabled: bool,
     },
     Enable {
@@ -1773,7 +1775,9 @@ fn parse_mcp_add(args: &[String], json: bool) -> Result<CliCommand, ParseError> 
     let mut http: Option<String> = None;
     let mut cmd_args: Vec<String> = Vec::new();
     let mut env: Vec<(String, String)> = Vec::new();
+    let mut env_from_env: Vec<(String, String)> = Vec::new();
     let mut headers: Vec<(String, String)> = Vec::new();
+    let mut headers_from_env: Vec<(String, String)> = Vec::new();
     let mut disabled = false;
 
     let mut idx = 0;
@@ -1846,6 +1850,23 @@ fn parse_mcp_add(args: &[String], json: bool) -> Result<CliCommand, ParseError> 
                 env.push(parse_key_value_pair(val, "--env", json)?);
                 idx += 1;
             }
+            "--env-from-env" => {
+                idx += 1;
+                let Some(val) = args.get(idx) else {
+                    return Err(ParseError::new(
+                        "invalid_arguments",
+                        "--env-from-env requires KEY or KEY=ENV_VAR",
+                        json,
+                    ));
+                };
+                env_from_env.push(parse_env_indirection_pair(
+                    val,
+                    "--env-from-env",
+                    true,
+                    json,
+                )?);
+                idx += 1;
+            }
             "--header" => {
                 idx += 1;
                 let Some(val) = args.get(idx) else {
@@ -1856,6 +1877,23 @@ fn parse_mcp_add(args: &[String], json: bool) -> Result<CliCommand, ParseError> 
                     ));
                 };
                 headers.push(parse_key_value_pair(val, "--header", json)?);
+                idx += 1;
+            }
+            "--header-from-env" => {
+                idx += 1;
+                let Some(val) = args.get(idx) else {
+                    return Err(ParseError::new(
+                        "invalid_arguments",
+                        "--header-from-env requires HEADER=ENV_VAR",
+                        json,
+                    ));
+                };
+                headers_from_env.push(parse_env_indirection_pair(
+                    val,
+                    "--header-from-env",
+                    false,
+                    json,
+                )?);
                 idx += 1;
             }
             other => {
@@ -1881,8 +1919,22 @@ fn parse_mcp_add(args: &[String], json: bool) -> Result<CliCommand, ParseError> 
                     cmd_args.push(val.to_owned());
                 } else if let Some(val) = other.strip_prefix("--env=") {
                     env.push(parse_key_value_pair(val, "--env", json)?);
+                } else if let Some(val) = other.strip_prefix("--env-from-env=") {
+                    env_from_env.push(parse_env_indirection_pair(
+                        val,
+                        "--env-from-env",
+                        true,
+                        json,
+                    )?);
                 } else if let Some(val) = other.strip_prefix("--header=") {
                     headers.push(parse_key_value_pair(val, "--header", json)?);
+                } else if let Some(val) = other.strip_prefix("--header-from-env=") {
+                    headers_from_env.push(parse_env_indirection_pair(
+                        val,
+                        "--header-from-env",
+                        false,
+                        json,
+                    )?);
                 } else if other.starts_with('-') {
                     return Err(ParseError::new(
                         "invalid_arguments",
@@ -1924,10 +1976,10 @@ fn parse_mcp_add(args: &[String], json: bool) -> Result<CliCommand, ParseError> 
             json,
         )),
         (Some(command), None) => {
-            if !headers.is_empty() {
+            if !headers.is_empty() || !headers_from_env.is_empty() {
                 return Err(ParseError::new(
                     "invalid_arguments",
-                    "--header cannot be used with --stdio",
+                    "--header and --header-from-env cannot be used with --stdio",
                     json,
                 ));
             }
@@ -1936,14 +1988,15 @@ fn parse_mcp_add(args: &[String], json: bool) -> Result<CliCommand, ParseError> 
                 command,
                 args: cmd_args,
                 env,
+                env_from_env,
                 disabled,
             }))
         }
         (None, Some(url)) => {
-            if !cmd_args.is_empty() || !env.is_empty() {
+            if !cmd_args.is_empty() || !env.is_empty() || !env_from_env.is_empty() {
                 return Err(ParseError::new(
                     "invalid_arguments",
-                    "--arg and --env cannot be used with --http",
+                    "--arg, --env, and --env-from-env cannot be used with --http",
                     json,
                 ));
             }
@@ -1951,6 +2004,7 @@ fn parse_mcp_add(args: &[String], json: bool) -> Result<CliCommand, ParseError> 
                 name,
                 url,
                 headers,
+                headers_from_env,
                 disabled,
             }))
         }
@@ -2490,6 +2544,46 @@ fn parse_key_value_pair(raw: &str, flag: &str, json: bool) -> Result<(String, St
         ));
     }
     Ok((key.to_owned(), value.to_owned()))
+}
+
+fn parse_env_indirection_pair(
+    raw: &str,
+    flag: &str,
+    allow_shorthand: bool,
+    json: bool,
+) -> Result<(String, String), ParseError> {
+    if let Some((key, env_var)) = raw.split_once('=') {
+        if key.trim().is_empty() {
+            return Err(ParseError::new(
+                "invalid_arguments",
+                format!("{flag} key cannot be empty"),
+                json,
+            ));
+        }
+        if env_var.trim().is_empty() {
+            return Err(ParseError::new(
+                "invalid_arguments",
+                format!("{flag} environment variable name cannot be empty"),
+                json,
+            ));
+        }
+        return Ok((key.to_owned(), env_var.to_owned()));
+    }
+    if allow_shorthand {
+        if raw.trim().is_empty() {
+            return Err(ParseError::new(
+                "invalid_arguments",
+                format!("{flag} key cannot be empty"),
+                json,
+            ));
+        }
+        return Ok((raw.to_owned(), raw.to_owned()));
+    }
+    Err(ParseError::new(
+        "invalid_arguments",
+        format!("{flag} expects HEADER=ENV_VAR"),
+        json,
+    ))
 }
 
 fn reject_flag(arg: &str, json: bool) -> Result<(), ParseError> {
