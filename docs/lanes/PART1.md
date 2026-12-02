@@ -99,8 +99,8 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
   other parts while waiting.
 
 ## Delivery (owner rule 2026-11-28: merge locally now, remote CI later)
-- **Merge v3: the lane lands itself (owner rule 2026-12-03, supersedes coordinator merge trains and the
-  READY_TO_MERGE hand-off; where older bullets below disagree, this block wins).**
+- **Merge v3: the lane lands itself, the warm landing desk takes the rest (owner rule 2026-12-03, supersedes
+  batch merge trains and the READY_TO_MERGE wait; where older bullets below disagree, this block wins).**
   1. Right after the review APPROVE on the exact head, the lane runs
      `bash <(git show origin/goat2:scripts/lane-merge.sh) <branch> "<what; APPROVE sha>"` from its clean worktree
      (pen-cc VMs through the goat2-relay origin, as before). Nobody waits for a coordinator train.
@@ -110,11 +110,16 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
   3. The gate is lane-merge.sh's diff-scoped gate. No full-workspace batch runs before a push. The coordinator
      runs one full post-push sweep about every 3 hours (lidge + mac-studio); a red sweep is fixed forward by the
      merge that broke it.
-  4. One review round by default. Only P0/P1 block; P2/P3 are fixed only when they matter to the person using the
-     app, otherwise listed in the merge message.
+  4. One review round by default. P0 blocks. P1/P2 are judged by the lane: fix them when they break normal use or
+     are cheap, otherwise list them in the merge message. P3 and below are ignored.
   5. GitHub Actions: formatting, compile, clippy, typecheck, ratchets, Pen and hygiene must stay green. The Rust,
      web, desktop and mobile test steps report without failing the run until they are green on goat2 again.
   6. After the push the lane reports the squash SHA (origin.report or thread.report_result) and ends.
+  7. **Warm landing desk (mac-studio).** One standing thread on mac-studio keeps the warm Cargo target and lands
+     hand-offs one at a time in the same fast mode: squash onto the live tip, diff-scoped gate, push, with parallel
+     prep agents for conflicts and no batch gate. Hand a branch to it (thread.send: branch, approved SHA, one line of
+     what) instead of landing yourself when the branch touches Rust and you are on a 4-core pen-cc VM, when
+     lane-merge.sh failed twice on conflicts or lost rounds, or when your lane has already ended.
 - **Speed rules (owner 2026-11-30 "squash, it is too slow"):**
   1. **Squash only.** Every merge goes through `bash <(git show origin/goat2:scripts/lane-merge.sh) goat2_<lane> "<what>"`
      (always the current script from goat2). No `git merge --no-ff` into goat2 any more; the manual block below is
