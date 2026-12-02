@@ -702,6 +702,14 @@ pub(crate) struct Inner {
     /// subscribers (whose cursor skips anything at or below the last seq they sent) see one
     /// thread's lines in seq order whichever task wrote them (actor, commands, auto-settle).
     publish_order: Mutex<HashMap<ThreadId, Arc<Mutex<()>>>>,
+    /// Per-thread active-run runtime mode ceiling (e.g., clamped Slack turn or child wake turn
+    /// running on a higher-privilege thread or bound bot). Enforced across child delegation and
+    /// scheduled-task gates for the lifetime of that `RunId`.
+    active_run_runtime_ceilings: Mutex<HashMap<ThreadId, (RunId, goat2_contracts::RuntimeMode)>>,
+    /// Runtime mode ceiling inherited by a child/launched thread spawned during a clamped parent
+    /// run, applied back onto the parent's `InputSource::Child` wake turn so child completion
+    /// cannot escape the original turn's ceiling.
+    child_wake_ceilings: Mutex<HashMap<ThreadId, goat2_contracts::RuntimeMode>>,
     /// The keyed-record store (`<dataDir>/mcp-keys/`), opened on first use and shared by the
     /// MCP router and the host's commands.
     keys: Mutex<Option<crate::mcp::keys::KeysHandle>>,
@@ -1050,6 +1058,8 @@ impl Host {
                 workspace_extras: Mutex::new(HashMap::new()),
                 preparations: Mutex::new(HashMap::new()),
                 runtime: Mutex::new(HashMap::new()),
+                active_run_runtime_ceilings: Mutex::new(HashMap::new()),
+                child_wake_ceilings: Mutex::new(HashMap::new()),
                 tokens: Mutex::new(HashMap::new()),
                 screen: crate::screen::supervisor::Supervisor::with_app_engine(
                     {
@@ -1435,7 +1445,6 @@ impl Host {
         self.inner.scheduled_tasks.start_background(self);
         self.spawn_memory_sync_trigger_loop();
         self.spawn_stray_scan_loop();
-        self.maybe_resume_slack_on_start().await;
         let host = self.clone();
         let cleanup = tokio::spawn(async move {
             crate::worktree::wiring::cleanup_orphan_forks(&host).await;
@@ -1641,15 +1650,116 @@ impl Host {
         Self { inner }
     }
 
-    /// Auto-resumes persisted enabled Slack connections at host boot without touching SQLite or
-    /// initializing [`crate::channels::slack::runtime::SlackRuntime`] on unconfigured hosts.
-    async fn maybe_resume_slack_on_start(&self) {
+    /// Spawns a tracked non-blocking boot task that auto-resumes persisted enabled Slack
+    /// connections without touching SQLite or initializing `SlackRuntime` on unconfigured hosts.
+    ///
+    /// Called by `server.rs` right after `host.inner.control_plane.set(...)` so OpenRaft
+    /// leadership is attached before Slack acquires its first lease and `axum::serve` is never
+    /// blocked by Slack startup.
+    pub fn spawn_slack_resume_if_configured(&self) {
         let slack_dir = self.inner.opts.data_dir.join("slack");
         if !slack_dir.join("state.sqlite").exists() && !slack_dir.join("config.json").exists() {
             return;
         }
         let rt = self.slack_runtime();
-        rt.resume_enabled_connections().await;
+        rt.spawn_boot_resume();
+    }
+
+    /// Records the effective clamped runtime mode for an active run on `thread_id`.
+    pub(crate) fn set_active_run_runtime_ceiling(
+        &self,
+        thread_id: &ThreadId,
+        run_id: &RunId,
+        mode: goat2_contracts::RuntimeMode,
+    ) {
+        self.inner
+            .active_run_runtime_ceilings
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(thread_id.clone(), (run_id.clone(), mode));
+    }
+
+    /// Clears the active-run runtime mode ceiling for `thread_id` if it still belongs to `run_id`.
+    pub(crate) fn clear_active_run_runtime_ceiling(&self, thread_id: &ThreadId, run_id: &RunId) {
+        let mut guard = self
+            .inner
+            .active_run_runtime_ceilings
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if guard
+            .get(thread_id)
+            .is_some_and(|(stored_run, _)| stored_run == run_id)
+        {
+            guard.remove(thread_id);
+        }
+    }
+
+    /// Clears any active-run runtime mode ceiling for `thread_id` (used on actor teardown).
+    pub(crate) fn clear_active_run_runtime_ceiling_for_thread(&self, thread_id: &ThreadId) {
+        self.inner
+            .active_run_runtime_ceilings
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(thread_id);
+    }
+
+    /// Returns the caller's effective runtime mode, clamped by any active turn ceiling recorded
+    /// for `(thread_id, run_id)` so child delegation and schedule gates cannot exceed a clamped
+    /// Slack or child-wake turn.
+    pub(crate) fn effective_caller_runtime_mode(
+        &self,
+        thread_id: &ThreadId,
+        run_id: Option<&RunId>,
+        card_mode: &goat2_contracts::RuntimeMode,
+    ) -> goat2_contracts::RuntimeMode {
+        let ceiling = self
+            .inner
+            .active_run_runtime_ceilings
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(thread_id)
+            .and_then(|(stored_run, mode)| {
+                run_id
+                    .is_none_or(|rid| rid == stored_run)
+                    .then(|| mode.clone())
+            });
+        match ceiling {
+            Some(limit) => crate::core::actor::clamp_runtime_mode(card_mode, &limit),
+            None => card_mode.clone(),
+        }
+    }
+
+    /// Records the runtime mode ceiling that MUST clamp the parent's `InputSource::Child` wake
+    /// turn when `child_id` reports progress or finishes.
+    pub(crate) fn record_child_wake_ceiling(
+        &self,
+        child_id: &ThreadId,
+        ceiling: goat2_contracts::RuntimeMode,
+    ) {
+        let mut guard = self
+            .inner
+            .child_wake_ceilings
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        guard
+            .entry(child_id.clone())
+            .and_modify(|existing| {
+                *existing = crate::core::actor::clamp_runtime_mode(existing, &ceiling);
+            })
+            .or_insert(ceiling);
+    }
+
+    /// Looks up any inherited wake-turn runtime mode ceiling recorded for `child_id`.
+    pub(crate) fn get_child_wake_ceiling(
+        &self,
+        child_id: &ThreadId,
+    ) -> Option<goat2_contracts::RuntimeMode> {
+        self.inner
+            .child_wake_ceilings
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(child_id)
+            .cloned()
     }
 
     /// Returns `true` if `SlackRuntime` has been lazily initialized on this host.

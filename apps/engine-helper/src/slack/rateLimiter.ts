@@ -91,12 +91,14 @@ export function parseRetryAfterMs(
 export class SlackSidecarShutdownError extends Error {
   readonly code = "SLACK_SIDECAR_SHUTDOWN";
   readonly reason: string;
+  readonly inFlight: boolean;
 
-  constructor(reason: string) {
+  constructor(reason: string, inFlight = false) {
     const safeReason = redactSlackTokens(reason);
     super(`Slack sidecar shut down: ${safeReason}`);
     this.name = "SlackSidecarShutdownError";
     this.reason = safeReason;
+    this.inFlight = inFlight;
   }
 }
 
@@ -181,6 +183,7 @@ interface QueuedTask<T> {
   readonly resolve: (value: T) => void;
   readonly reject: (error: unknown) => void;
   attempt: number;
+  inFlight: boolean;
 }
 
 interface QueueLane {
@@ -279,6 +282,7 @@ export class SlackRateLimitQueue {
         resolve,
         reject,
         attempt: 0,
+        inFlight: false,
       };
 
       lane.items.push(task as QueuedTask<unknown>);
@@ -307,7 +311,9 @@ export class SlackRateLimitQueue {
     for (const lane of this.lanes.values()) {
       const pending = lane.items.splice(0, lane.items.length);
       for (const item of pending) {
-        item.reject(err);
+        item.reject(
+          item.inFlight ? new SlackSidecarShutdownError(this.shutdownReason, true) : err,
+        );
       }
     }
     this.lanes.clear();
@@ -461,20 +467,30 @@ export class SlackRateLimitQueue {
         this.activeControllers.add(controller);
 
         try {
+          item.inFlight = false;
           await this.waitForSlot(policy, item.channelId, controller.signal);
           item.attempt += 1;
+          item.inFlight = true;
           const result = await item.run({ attempt: item.attempt, signal: controller.signal });
+          item.inFlight = false;
           // Remove from head only once completed (or permanently failed) so retries preserve FIFO.
           if (lane.items[0] === item) {
             lane.items.shift();
           }
           item.resolve(result);
         } catch (error: unknown) {
+          const wasInFlight =
+            item.inFlight || (error instanceof SlackSidecarShutdownError && error.inFlight);
+          item.inFlight = false;
           if (this.shutdownReason !== null) {
             if (lane.items[0] === item) {
               lane.items.shift();
             }
-            item.reject(new SlackSidecarShutdownError(this.shutdownReason));
+            const shutdownErr =
+              error instanceof SlackSidecarShutdownError && error.inFlight === wasInFlight
+                ? error
+                : new SlackSidecarShutdownError(this.shutdownReason, wasInFlight);
+            item.reject(shutdownErr);
             break;
           }
 

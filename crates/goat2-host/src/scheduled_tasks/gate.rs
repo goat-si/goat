@@ -219,6 +219,7 @@ fn check_preconditions(host: &Host, caller: &Caller) -> Result<ThreadCard, Surfa
 fn check_task_scope_and_ceiling(
     host: &Host,
     card: &ThreadCard,
+    effective_caller_mode: &RuntimeMode,
     path: &str,
     target_task_id: Option<&str>,
     mutates_execution: bool,
@@ -245,7 +246,7 @@ fn check_task_scope_and_ceiling(
         ));
     }
     if path == "schedule.update" && mutates_execution {
-        let caller_mode = normalize_runtime_mode(&card.engine.runtime_mode);
+        let caller_mode = normalize_runtime_mode(effective_caller_mode);
         let effective_mode = if let Some(bound_id) = existing.bound_thread_id.as_deref() {
             host.inner
                 .store
@@ -402,9 +403,15 @@ pub(crate) async fn fence_and_authorize_schedule_write(
         }
     }
 
+    let effective_caller_mode = host.effective_caller_runtime_mode(
+        &caller.thread_id,
+        Some(&caller.run_id),
+        &card.engine.runtime_mode,
+    );
+
     // `schedule.run` always requires full-access mode.
     if path == "schedule.run" {
-        if !matches!(card.engine.runtime_mode, RuntimeMode::FullAccess) {
+        if !matches!(effective_caller_mode, RuntimeMode::FullAccess) {
             return Err(SurfaceResult::err(
                 ErrorCode::PermissionDenied,
                 "not_allowed",
@@ -412,15 +419,29 @@ pub(crate) async fn fence_and_authorize_schedule_write(
                 false,
             ));
         }
-        check_task_scope_and_ceiling(host, &card, path, target_task_id, true)?;
+        check_task_scope_and_ceiling(
+            host,
+            &card,
+            &effective_caller_mode,
+            path,
+            target_task_id,
+            true,
+        )?;
         return Ok(fenced);
     }
 
     // Enforce project scope and runtime-mode privilege ceiling BEFORE requesting user approval.
-    check_task_scope_and_ceiling(host, &card, path, target_task_id, mutates_execution)?;
+    check_task_scope_and_ceiling(
+        host,
+        &card,
+        &effective_caller_mode,
+        path,
+        target_task_id,
+        mutates_execution,
+    )?;
 
     // In `ApprovalRequired` (or `Unknown`), require explicit person approval on the needs-you dock.
-    let mode = normalize_runtime_mode(&card.engine.runtime_mode);
+    let mode = normalize_runtime_mode(&effective_caller_mode);
     if !matches!(mode, RuntimeMode::ApprovalRequired) {
         return Ok(fenced);
     }

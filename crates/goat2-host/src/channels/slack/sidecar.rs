@@ -94,6 +94,23 @@ pub struct SlackSidecarInbound {
     pub text: String,
     pub from_me: bool,
     pub is_bot_message: bool,
+    /// True when the user explicitly addressed the bot (DM, `app_mention`, or `@mention`);
+    /// false for passive follow-up messages inside a tracked channel thread.
+    pub was_direct_address: bool,
+}
+
+/// Typed transport error returned by [`SlackSidecarSession::send`].
+///
+/// Distinguishes pre-dispatch failures (the `slack.send` line was never written to the sidecar
+/// process, so an outbox retry is guaranteed duplicate-free) from post-dispatch failures (the
+/// request crossed the process pipe before a timeout or crash, so the outcome is ambiguous and
+/// must NEVER be auto-retried).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SlackSidecarSendError {
+    #[error("pre-dispatch sidecar send error: {0}")]
+    PreDispatch(String),
+    #[error("post-dispatch sidecar send error: {0}")]
+    PostDispatch(String),
 }
 
 /// Normalized interactive action emitted by the sidecar.
@@ -168,7 +185,7 @@ pub trait SlackSidecarSession: Send + Sync {
         lease_seq: u64,
         reply_address: &ReplyAddress,
         text: &str,
-    ) -> Result<SlackDeliveryResult, String>;
+    ) -> Result<SlackDeliveryResult, SlackSidecarSendError>;
     async fn ping(&self, bot_token: Option<&str>) -> Result<SlackSidecarPingResult, String>;
     async fn track_thread(&self, _channel_id: &str, _thread_ts: &str) -> Result<(), String> {
         Ok(())
@@ -332,6 +349,21 @@ impl EngineHelperSidecarProcess {
         extra_secrets: &[&str],
         timeout: Duration,
     ) -> Result<Value, String> {
+        self.call_with_timeout_staged(method, params, extra_secrets, timeout)
+            .await
+            .map_err(|err| match err {
+                SlackSidecarSendError::PreDispatch(msg)
+                | SlackSidecarSendError::PostDispatch(msg) => msg,
+            })
+    }
+
+    async fn call_with_timeout_staged(
+        &self,
+        method: &str,
+        params: Value,
+        extra_secrets: &[&str],
+        timeout: Duration,
+    ) -> Result<Value, SlackSidecarSendError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         self.pending.lock().await.insert(id, tx);
@@ -341,32 +373,43 @@ impl EngineHelperSidecarProcess {
             "method": method,
             "params": params,
         }))
-        .map_err(|err| redact_slack_error(&err.to_string(), extra_secrets))?;
+        .map_err(|err| {
+            SlackSidecarSendError::PreDispatch(redact_slack_error(&err.to_string(), extra_secrets))
+        })?;
         payload.push('\n');
 
         {
             let mut stdin_guard = self.stdin.lock().await;
             let Some(stdin) = stdin_guard.as_mut() else {
                 self.pending.lock().await.remove(&id);
-                return Err("Slack sidecar stdin closed".to_owned());
+                return Err(SlackSidecarSendError::PreDispatch(
+                    "Slack sidecar stdin closed".to_owned(),
+                ));
             };
             if let Err(err) = stdin.write_all(payload.as_bytes()).await {
                 self.pending.lock().await.remove(&id);
-                return Err(redact_slack_error(
+                return Err(SlackSidecarSendError::PreDispatch(redact_slack_error(
                     &format!("failed to write to Slack sidecar: {err}"),
                     extra_secrets,
-                ));
+                )));
             }
             let _ = stdin.flush().await;
         }
 
         match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(Ok(val))) => Ok(val),
-            Ok(Ok(Err(msg))) => Err(redact_slack_error(&msg, extra_secrets)),
-            Ok(Err(_)) => Err("Slack sidecar closed before answering".to_owned()),
+            Ok(Ok(Err(msg))) => Err(SlackSidecarSendError::PostDispatch(redact_slack_error(
+                &msg,
+                extra_secrets,
+            ))),
+            Ok(Err(_)) => Err(SlackSidecarSendError::PostDispatch(
+                "Slack sidecar closed before answering".to_owned(),
+            )),
             Err(_) => {
                 self.pending.lock().await.remove(&id);
-                Err(format!("Slack sidecar RPC {method} timed out"))
+                Err(SlackSidecarSendError::PostDispatch(format!(
+                    "Slack sidecar RPC {method} timed out"
+                )))
             }
         }
     }
@@ -452,9 +495,9 @@ impl SlackSidecarSession for EngineHelperSidecarProcess {
         lease_seq: u64,
         reply_address: &ReplyAddress,
         text: &str,
-    ) -> Result<SlackDeliveryResult, String> {
+    ) -> Result<SlackDeliveryResult, SlackSidecarSendError> {
         let result = self
-            .call_with_timeout(
+            .call_with_timeout_staged(
                 "slack.send",
                 json!({
                     "leaseSeq": lease_seq,
@@ -621,6 +664,15 @@ pub(crate) fn parse_sidecar_event(value: &Value) -> Option<SlackSidecarEvent> {
             let env = value.get("envelope")?;
             let dedup = env.get("dedup")?;
             let reply = env.get("replyAddress");
+            let is_direct_message = env
+                .get("isDirectMessage")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let surface = env.get("surface").and_then(Value::as_str);
+            let was_direct_address = env
+                .get("wasDirectAddress")
+                .and_then(Value::as_bool)
+                .unwrap_or(is_direct_message || matches!(surface, Some("dm" | "mention")));
             Some(SlackSidecarEvent::Inbound(SlackSidecarInbound {
                 connection_id: env.get("connectionId")?.as_str()?.to_owned(),
                 lease_seq: env.get("leaseSeq")?.as_u64()?,
@@ -636,10 +688,7 @@ pub(crate) fn parse_sidecar_event(value: &Value) -> Option<SlackSidecarEvent> {
                     .map(str::to_owned),
                 team_id: dedup.get("teamId")?.as_str()?.to_owned(),
                 channel_id: dedup.get("channelId")?.as_str()?.to_owned(),
-                is_direct_message: env
-                    .get("isDirectMessage")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
+                is_direct_message,
                 user_id: dedup.get("userId")?.as_str()?.to_owned(),
                 thread_ts: dedup
                     .get("threadTs")
@@ -666,6 +715,7 @@ pub(crate) fn parse_sidecar_event(value: &Value) -> Option<SlackSidecarEvent> {
                     .get("isBotMessage")
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
+                was_direct_address,
             }))
         }
         "interactive" => {

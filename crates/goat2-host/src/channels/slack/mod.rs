@@ -661,7 +661,7 @@ impl SlackChannelManager {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .keys()
-            .filter(|(c, _, _)| c == cid)
+            .filter(|(c, _, root)| c == cid && root != "dm")
             .take(limit)
             .map(|(_, ch, root)| format!("{ch}:{root}"))
             .collect();

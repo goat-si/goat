@@ -8,6 +8,10 @@
 //! OpenRaft [`crate::control_plane::ControlPlaneHandle`] when active, and falls back cleanly to
 //! [`InMemoryControlLeaseBackend`] (with persisted SQLite fence-floor continuity via
 //! [`SlackLeaseBackend::seed_min_fence`]) when the control plane is disabled in single-node mode.
+//!
+//! Under opt-in multi-node `GOAT2_CONTROL_PLANE`, the active OpenRaft leader owns the Slack
+//! Socket Mode lease while followers remain in standby recovery until leadership transfers
+//! (preventing split-brain connections without requiring cross-node RPC lease forwarding).
 
 use std::collections::BTreeMap;
 use std::future::Future;

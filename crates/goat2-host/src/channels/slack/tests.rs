@@ -2611,7 +2611,8 @@ mod r1_runtime_tests {
     use crate::channels::slack::runtime::{SlackRuntime, SlackRuntimeOptions, now_ms};
     use crate::channels::slack::sidecar::{
         SlackSidecarEvent, SlackSidecarFactory, SlackSidecarInbound, SlackSidecarPingResult,
-        SlackSidecarSession, SlackSidecarStartParams, SlackSidecarStartResult, parse_sidecar_event,
+        SlackSidecarSendError, SlackSidecarSession, SlackSidecarStartParams,
+        SlackSidecarStartResult, parse_sidecar_event,
     };
     use crate::channels::slack::{
         SlackConfigureRequest, SlackCredentialsUpdate, SlackDeliveryResult, SlackInboundEvent,
@@ -2645,8 +2646,11 @@ mod r1_runtime_tests {
         }
     }
 
-    type SendHandler =
-        Arc<dyn Fn(u64, &ReplyAddress, &str) -> Result<SlackDeliveryResult, String> + Send + Sync>;
+    type SendHandler = Arc<
+        dyn Fn(u64, &ReplyAddress, &str) -> Result<SlackDeliveryResult, SlackSidecarSendError>
+            + Send
+            + Sync,
+    >;
 
     struct MockSidecarSession {
         id: usize,
@@ -2720,7 +2724,7 @@ mod r1_runtime_tests {
             lease_seq: u64,
             reply_address: &ReplyAddress,
             text: &str,
-        ) -> Result<SlackDeliveryResult, String> {
+        ) -> Result<SlackDeliveryResult, SlackSidecarSendError> {
             self.sent_messages
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
@@ -3012,9 +3016,11 @@ mod r1_runtime_tests {
         let dir = TempDir::new().unwrap();
         let fake = Arc::new(FakeEngine::new(FakeScript::default()));
 
-        // Fresh unconfigured host: Host::start MUST stay completely idle (no SlackRuntime init, no SQLite).
+        // Fresh unconfigured host: Host::start + spawn_slack_resume_if_configured MUST stay
+        // completely idle (no SlackRuntime init, no SQLite).
         let host1 = open_test_host(dir.path(), fake.clone());
         host1.start(&[]).await.unwrap();
+        host1.spawn_slack_resume_if_configured();
         assert!(
             !host1.has_slack_runtime(),
             "unconfigured host must not init SlackRuntime"
@@ -3024,15 +3030,21 @@ mod r1_runtime_tests {
             "unconfigured host must not create slack/state.sqlite"
         );
 
-        // Configure an enabled Slack connection and verify dynamic machine_id updates after set_machine (P3-3).
-        let rt1 = host1.slack_runtime();
-        let initial_mid = rt1.machine_id();
-        assert!(initial_mid.starts_with("host-"));
-        host1.set_machine(
+        // Verify dynamic machine_id updates after set_machine before fleet_work initializes machine (P3-3).
+        let mid_dir = TempDir::new().unwrap();
+        let host_mid = open_test_host(mid_dir.path(), fake.clone());
+        let rt_mid = host_mid.slack_runtime();
+        assert!(rt_mid.machine_id().starts_with("host-"));
+        host_mid.set_machine(
             serde_json::from_value(json!({ "nodeId": "mac-dynamic-42", "name": "Dev Mac" }))
                 .unwrap(),
         );
-        assert_eq!(rt1.machine_id(), "mac-dynamic-42");
+        assert_eq!(rt_mid.machine_id(), "mac-dynamic-42");
+        host_mid.shutdown().await;
+        drop(host_mid);
+
+        // Configure an enabled Slack connection on host1.
+        let rt1 = host1.slack_runtime();
 
         let factory1 = MockSidecarFactory::new(true);
         rt1.set_sidecar_factory(Some(factory1.clone()));
@@ -3045,15 +3057,51 @@ mod r1_runtime_tests {
         host1.shutdown().await;
         drop(host1);
 
-        // Restart host against the same data dir: pre-install mock factory and verify Host::start auto-resumes!
+        // Restart host against the same data dir following server.rs boot sequence:
+        // 1. Host::start() does NOT synchronously block on Slack startup
+        // 2. control_plane.set(...) attaches OpenRaft BEFORE Slack acquires its first lease
+        // 3. spawn_slack_resume_if_configured() returns immediately (non-blocking) and resumes!
         let host2 = open_test_host(dir.path(), fake);
-        let factory2 = MockSidecarFactory::new(true);
+        host2.start(&[]).await.unwrap();
+        assert!(
+            !host2.has_slack_runtime(),
+            "Host::start must not synchronously init Slack before control_plane.set"
+        );
+        let cp2 = ControlPlaneHandle::start(ControlPlaneConfig::standalone(
+            dir.path().to_path_buf(),
+            "mac-dynamic-42".into(),
+        ))
+        .await
+        .unwrap();
+        let _ = host2.inner.control_plane.set(cp2);
+
+        let factory2 = MockSidecarFactory::with_start_delay(true, Duration::from_millis(80));
         host2
             .slack_runtime()
             .set_sidecar_factory(Some(factory2.clone()));
-        host2.start(&[]).await.unwrap();
 
-        wait_until(Duration::from_secs(3), || factory2.spawn_count() == 1).await;
+        let resume_call_started = std::time::Instant::now();
+        host2.spawn_slack_resume_if_configured();
+        assert!(
+            resume_call_started.elapsed() < Duration::from_millis(50),
+            "spawn_slack_resume_if_configured must return immediately without blocking server boot"
+        );
+
+        wait_until(Duration::from_secs(3), || {
+            factory2.spawn_count() == 1
+                && host2
+                    .slack_runtime()
+                    .manager()
+                    .get_connection("default", now_ms())
+                    .ok()
+                    .flatten()
+                    .is_some_and(|c| c.status == SlackConnectionStatus::Connected)
+        })
+        .await;
+        assert!(
+            host2.slack_runtime().lease_backend().is_raft_active(),
+            "OpenRaft control plane must be active when Slack resumes"
+        );
         let resumed = host2
             .slack_runtime()
             .manager()
@@ -3148,7 +3196,9 @@ mod r1_runtime_tests {
         let send_calls_clone = Arc::clone(&send_calls);
         factory.set_send_handler(Arc::new(move |_, _, _| {
             send_calls_clone.fetch_add(1, Ordering::SeqCst);
-            Err("Slack sidecar RPC slack.send timed out".into())
+            Err(SlackSidecarSendError::PostDispatch(
+                "Slack sidecar RPC slack.send timed out".into(),
+            ))
         }));
         rt.set_sidecar_factory(Some(factory.clone()));
 
@@ -3367,6 +3417,7 @@ mod r1_runtime_tests {
             text: "admin starts thread".into(),
             from_me: false,
             is_bot_message: false,
+            was_direct_address: true,
         }));
         wait_until(Duration::from_secs(3), || {
             recorder.recorded_modes.lock().unwrap().len() == 1
@@ -3403,6 +3454,7 @@ mod r1_runtime_tests {
             text: "unlinked follow up".into(),
             from_me: false,
             is_bot_message: false,
+            was_direct_address: false,
         }));
         wait_until(Duration::from_secs(3), || {
             recorder.recorded_modes.lock().unwrap().len() == 2
@@ -3435,6 +3487,7 @@ mod r1_runtime_tests {
             text: "run deploy on ops bot".into(),
             from_me: false,
             is_bot_message: false,
+            was_direct_address: true,
         }));
         wait_until(Duration::from_secs(3), || {
             recorder.recorded_modes.lock().unwrap().len() == 3
@@ -3828,6 +3881,7 @@ mod r1_runtime_tests {
             text: "hi".into(),
             from_me: false,
             is_bot_message: false,
+            was_direct_address: true,
         }));
         wait_until(Duration::from_secs(3), || {
             !factory1.sent_messages.lock().unwrap().is_empty()
@@ -3872,6 +3926,7 @@ mod r1_runtime_tests {
             text: "start conversation".into(),
             from_me: false,
             is_bot_message: false,
+            was_direct_address: true,
         }));
         wait_until(Duration::from_secs(3), || {
             !factory1.tracked_threads.lock().unwrap().is_empty()
@@ -3905,6 +3960,7 @@ mod r1_runtime_tests {
             .set_sidecar_factory(Some(factory2.clone()));
         host2.slack_runtime().set_options(fast_options());
         host2.start(&[]).await.unwrap();
+        host2.spawn_slack_resume_if_configured();
 
         wait_until(Duration::from_secs(3), || {
             !factory2.started_params.lock().unwrap().is_empty()
@@ -3947,6 +4003,7 @@ mod r1_runtime_tests {
             text: "follow up after restart".into(),
             from_me: false,
             is_bot_message: false,
+            was_direct_address: false,
         }));
         wait_until(Duration::from_secs(3), || {
             fake2.calls().iter().any(|c| {
@@ -4135,5 +4192,746 @@ mod r1_runtime_tests {
             "expected explicit current-thread error, got {err:?}"
         );
         cp.shutdown().await;
+    }
+
+    // 11. R2-P1-A: Enforce active turn runtime mode ceiling across child delegation (task.create,
+    //     thread.launch, schedule.run) AND child wake turns (InputSource::Child)!
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn slack_r2_p1_a_enforces_active_turn_ceiling_across_child_delegation_and_child_wake() {
+        let dir = TempDir::new().unwrap();
+        let fake = Arc::new(FakeEngine::new(FakeScript {
+            auto_finish: false,
+            ..FakeScript::default()
+        }));
+        let recorder = ModeRecordingEngineFactory::new(fake.clone());
+        let host = open_test_host(dir.path(), recorder.clone());
+        host.start(&[]).await.unwrap();
+
+        let factory = MockSidecarFactory::new(true);
+        let rt = host.slack_runtime();
+        rt.set_sidecar_factory(Some(factory.clone()));
+        rt.set_options(fast_options());
+
+        // Create a FullAccess bound bot thread mapped to C_R2_P1A.
+        let bot_id = BotId::from("bot-r2-p1a");
+        let bot_card = create_thread(
+            &host,
+            None,
+            NewThread {
+                kind: ThreadKind::Bot,
+                title: "FullAccess Ops Bot".into(),
+                bot_id: Some(bot_id.clone()),
+                parent: None,
+                launched_by: None,
+                side_chat_of: None,
+                engine: EngineConfig {
+                    provider_instance_id: ProviderInstanceId("codex".into()),
+                    model_selection: ModelSelection {
+                        instance_id: ProviderInstanceId("codex".into()),
+                        model: "gpt-6-astra".into(),
+                        options: None,
+                    },
+                    runtime_mode: RuntimeMode::FullAccess,
+                    cwd: dir.path().display().to_string(),
+                },
+                project_id: None,
+            },
+        )
+        .unwrap();
+
+        // Workspace mode defaults unlinked_runtime_mode_ceiling = ApprovalRequired.
+        let mut req = ready_save_req("default", SlackAuthMode::Workspace);
+        req.bot_bindings = Some(vec![SlackBotBinding {
+            channel_id: "C_R2_P1A".into(),
+            bot_id,
+        }]);
+        let saved = rt.save_settings(req).await.unwrap();
+        let lease_seq = saved.lease.unwrap().lease_seq;
+
+        let session = factory.session(0).unwrap();
+        // Unlinked Slack user triggers a turn on the FullAccess bound bot -> clamped to ApprovalRequired!
+        session.emit(SlackSidecarEvent::Inbound(SlackSidecarInbound {
+            connection_id: "default".into(),
+            lease_seq,
+            event_id: Some("EvR2P1A1".into()),
+            client_msg_id: None,
+            team_id: "T01MOCK".into(),
+            channel_id: "C_R2_P1A".into(),
+            is_direct_message: false,
+            user_id: "U_UNLINKED_P1A".into(),
+            thread_ts: None,
+            reply_thread_ts: Some("1700010000.000100".into()),
+            message_ts: "1700010000.000100".into(),
+            reply_broadcast: false,
+            text: "delegate a task".into(),
+            from_me: false,
+            is_bot_message: false,
+            was_direct_address: true,
+        }));
+
+        wait_until(Duration::from_secs(3), || {
+            recorder.recorded_modes.lock().unwrap().len() == 1
+                && host
+                    .runtime_of(&bot_card.id)
+                    .is_some_and(|r| r.active_run.is_some())
+        })
+        .await;
+        {
+            let modes = recorder.recorded_modes.lock().unwrap();
+            assert_eq!(modes[0].0, bot_card.id);
+            assert_eq!(
+                modes[0].1,
+                RuntimeMode::ApprovalRequired,
+                "Slack turn on FullAccess bot must run at ApprovalRequired"
+            );
+        }
+
+        let parent_rt = host.runtime_of(&bot_card.id).unwrap();
+        let parent_run_id = parent_rt.active_run.clone().unwrap();
+        let caller = crate::api::Caller {
+            thread_id: bot_card.id.clone(),
+            run_id: parent_run_id,
+            process_generation: parent_rt.process_generation,
+            kind: ThreadKind::Bot,
+        };
+
+        // 1. task.create with runtimeMode: FullAccess MUST be DENIED (`runtime_mode_escalation_denied`)!
+        let escalate_args: crate::api::TaskCreateArgs = serde_json::from_value(json!({
+            "task": "escalate to full access",
+            "runtimeMode": "full-access"
+        }))
+        .unwrap();
+        let escalate_res =
+            crate::mcp::remote_dispatch::task_create(&host, &caller, escalate_args).await;
+        match escalate_res {
+            crate::api::SurfaceResult::Error { error } => {
+                assert_eq!(error.code, crate::api::ErrorCode::PermissionDenied);
+                assert_eq!(error.reason, "runtime_mode_escalation_denied");
+            }
+            other => {
+                panic!("expected runtime_mode_escalation_denied for task.create, got {other:?}")
+            }
+        }
+
+        // 2. thread.launch with runtimeMode: FullAccess MUST also be DENIED!
+        let launch_escalate: crate::api::ThreadLaunchArgs = serde_json::from_value(json!({
+            "title": "Escalate Launch",
+            "runtimeMode": "full-access"
+        }))
+        .unwrap();
+        let launch_res =
+            crate::mcp::remote_dispatch::thread_launch(&host, &caller, launch_escalate).await;
+        match launch_res {
+            crate::api::SurfaceResult::Error { error } => {
+                assert_eq!(error.code, crate::api::ErrorCode::PermissionDenied);
+                assert_eq!(error.reason, "runtime_mode_escalation_denied");
+            }
+            other => {
+                panic!("expected runtime_mode_escalation_denied for thread.launch, got {other:?}")
+            }
+        }
+
+        // 3. schedule.run MUST be DENIED during the clamped ApprovalRequired turn!
+        let sched_res = crate::scheduled_tasks::gate::fence_and_authorize_schedule_write(
+            &host,
+            &caller,
+            "schedule.run",
+            None,
+            true,
+        )
+        .await;
+        match sched_res {
+            Err(crate::api::SurfaceResult::Error { error }) => {
+                assert_eq!(error.code, crate::api::ErrorCode::PermissionDenied);
+                assert_eq!(error.reason, "not_allowed");
+            }
+            other => panic!("expected schedule.run denied during clamped turn, got {other:?}"),
+        }
+
+        // 4. task.create with runtimeMode: None MUST create child at ApprovalRequired (NOT FullAccess)!
+        let default_args: crate::api::TaskCreateArgs = serde_json::from_value(json!({
+            "task": "run bounded helper task",
+            "mode": "async"
+        }))
+        .unwrap();
+        let created = crate::mcp::remote_dispatch::task_create(&host, &caller, default_args).await;
+        let child_id = match created {
+            crate::api::SurfaceResult::Ok { value, .. } => {
+                ThreadId::from(value["started"]["childThreadId"].as_str().unwrap())
+            }
+            other => panic!("expected task.create Ok, got {other:?}"),
+        };
+        let child_card = host.inner.store.card(&child_id).unwrap();
+        assert_eq!(
+            child_card.engine.runtime_mode,
+            RuntimeMode::ApprovalRequired,
+            "child created during clamped Slack turn must inherit ApprovalRequired, not FullAccess"
+        );
+
+        // Wait for child's turn to start and record its mode too.
+        wait_until(Duration::from_secs(3), || {
+            recorder.recorded_modes.lock().unwrap().len() == 2
+        })
+        .await;
+        {
+            let modes = recorder.recorded_modes.lock().unwrap();
+            assert_eq!(modes[1].0, child_id);
+            assert_eq!(modes[1].1, RuntimeMode::ApprovalRequired);
+        }
+
+        // Finish parent's original Slack turn first so parent becomes Idle.
+        let parent_turn_id = fake
+            .calls()
+            .into_iter()
+            .find_map(|c| match c {
+                crate::engine::fake::FakeCall::Turn {
+                    thread_id, turn_id, ..
+                } if thread_id == bot_card.id => Some(turn_id),
+                _ => None,
+            })
+            .unwrap();
+        fake.emit(
+            &bot_card.id,
+            EngineEvent::TurnFinished {
+                turn_id: parent_turn_id,
+                outcome: TurnOutcome::Done,
+            },
+        );
+        wait_until(Duration::from_secs(3), || {
+            host.runtime_of(&bot_card.id)
+                .is_none_or(|r| r.active_run.is_none())
+        })
+        .await;
+
+        // 5. Now finish the child turn -> parent wakes via InputSource::Child -> parent's wake
+        //    turn MUST ALSO run at ApprovalRequired (NEVER escaping to FullAccess)!
+        let child_turn_id = fake
+            .calls()
+            .into_iter()
+            .find_map(|c| match c {
+                crate::engine::fake::FakeCall::Turn {
+                    thread_id, turn_id, ..
+                } if thread_id == child_id => Some(turn_id),
+                _ => None,
+            })
+            .unwrap();
+        fake.emit(
+            &child_id,
+            EngineEvent::TurnFinished {
+                turn_id: child_turn_id,
+                outcome: TurnOutcome::Done,
+            },
+        );
+
+        wait_until(Duration::from_secs(5), || {
+            recorder.recorded_modes.lock().unwrap().len() == 3
+        })
+        .await;
+        {
+            let modes = recorder.recorded_modes.lock().unwrap();
+            assert_eq!(modes[2].0, bot_card.id);
+            assert_eq!(
+                modes[2].1,
+                RuntimeMode::ApprovalRequired,
+                "parent wake turn from child spawned during clamped Slack turn MUST stay ApprovalRequired!"
+            );
+        }
+
+        host.shutdown().await;
+    }
+
+    // 12. R2-P2-C: Consecutive top-level DMs reuse the SAME GOAT thread (including across restarts).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn slack_r2_p2_c_consecutive_top_level_dms_reuse_same_goat_thread() {
+        let dir = TempDir::new().unwrap();
+        let fake1 = Arc::new(FakeEngine::new(FakeScript {
+            turn_ms: 10,
+            ..FakeScript::default()
+        }));
+        let host1 = open_test_host(dir.path(), fake1.clone());
+        host1.start(&[]).await.unwrap();
+
+        let factory1 = MockSidecarFactory::new(true);
+        let rt1 = host1.slack_runtime();
+        rt1.set_sidecar_factory(Some(factory1.clone()));
+        rt1.set_options(fast_options());
+
+        let saved = rt1
+            .save_settings(ready_save_req("default", SlackAuthMode::Workspace))
+            .await
+            .unwrap();
+        let lease_seq = saved.lease.unwrap().lease_seq;
+        let session1 = factory1.session(0).unwrap();
+
+        // First top-level DM (thread_ts = None)
+        session1.emit(SlackSidecarEvent::Inbound(SlackSidecarInbound {
+            connection_id: "default".into(),
+            lease_seq,
+            event_id: Some("EvDmCont1".into()),
+            client_msg_id: None,
+            team_id: "T01MOCK".into(),
+            channel_id: "D01CONT".into(),
+            is_direct_message: true,
+            user_id: "U_DM_USER".into(),
+            thread_ts: None,
+            reply_thread_ts: None,
+            message_ts: "1700020001.000100".into(),
+            reply_broadcast: false,
+            text: "first dm message".into(),
+            from_me: false,
+            is_bot_message: false,
+            was_direct_address: true,
+        }));
+        wait_until(Duration::from_secs(3), || {
+            !factory1.sent_messages.lock().unwrap().is_empty()
+        })
+        .await;
+
+        let first_dm_threads: Vec<ThreadId> = fake1
+            .calls()
+            .into_iter()
+            .filter_map(|c| match c {
+                crate::engine::fake::FakeCall::Turn { thread_id, .. } => Some(thread_id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(first_dm_threads.len(), 1);
+        let dm_thread_id = first_dm_threads[0].clone();
+
+        // Second consecutive top-level DM (different message_ts, still thread_ts = None)
+        session1.emit(SlackSidecarEvent::Inbound(SlackSidecarInbound {
+            connection_id: "default".into(),
+            lease_seq,
+            event_id: Some("EvDmCont2".into()),
+            client_msg_id: None,
+            team_id: "T01MOCK".into(),
+            channel_id: "D01CONT".into(),
+            is_direct_message: true,
+            user_id: "U_DM_USER".into(),
+            thread_ts: None,
+            reply_thread_ts: None,
+            message_ts: "1700020002.000200".into(),
+            reply_broadcast: false,
+            text: "second dm message".into(),
+            from_me: false,
+            is_bot_message: false,
+            was_direct_address: true,
+        }));
+        wait_until(Duration::from_secs(3), || {
+            factory1.sent_messages.lock().unwrap().len() >= 2
+        })
+        .await;
+
+        let all_dm_turns: Vec<ThreadId> = fake1
+            .calls()
+            .into_iter()
+            .filter_map(|c| match c {
+                crate::engine::fake::FakeCall::Turn { thread_id, .. } => Some(thread_id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(all_dm_turns.len(), 2);
+        assert_eq!(
+            all_dm_turns[0], all_dm_turns[1],
+            "consecutive top-level DMs MUST reuse the same GOAT thread"
+        );
+        // Verify persisted under `"dm"` key and NOT leaking into channel tracked_thread_keys!
+        assert_eq!(
+            rt1.manager()
+                .get_conversation_thread("default", "D01CONT", "dm")
+                .unwrap()
+                .as_deref(),
+            Some(dm_thread_id.as_str())
+        );
+        assert!(
+            !rt1.manager()
+                .list_tracked_thread_keys("default", 100)
+                .unwrap()
+                .contains(&"D01CONT:dm".to_owned())
+        );
+
+        host1.shutdown().await;
+    }
+
+    // 13. R2-P2-D: Unlinked user posting passively in a tracked channel thread does NOT get spammed,
+    //     whereas direct @mention / DM DOES get the link instruction reply.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn slack_r2_p2_d_passive_unlinked_tracked_thread_message_does_not_spam_not_linked_reply()
+    {
+        let dir = TempDir::new().unwrap();
+        let fake = Arc::new(FakeEngine::new(FakeScript::default()));
+        let host = open_test_host(dir.path(), fake);
+        host.start(&[]).await.unwrap();
+
+        let factory = MockSidecarFactory::new(true);
+        let rt = host.slack_runtime();
+        rt.set_sidecar_factory(Some(factory.clone()));
+        rt.set_options(fast_options());
+
+        let saved = rt
+            .save_settings(ready_save_req("default", SlackAuthMode::Linked))
+            .await
+            .unwrap();
+        let lease_seq = saved.lease.unwrap().lease_seq;
+        let session = factory.session(0).unwrap();
+
+        // Passive reply by unlinked colleague in a tracked channel thread (was_direct_address = false)
+        session.emit(SlackSidecarEvent::Inbound(SlackSidecarInbound {
+            connection_id: "default".into(),
+            lease_seq,
+            event_id: Some("EvPassiveUnlinked".into()),
+            client_msg_id: None,
+            team_id: "T01MOCK".into(),
+            channel_id: "C01TRACKED".into(),
+            is_direct_message: false,
+            user_id: "U_COLLEAGUE".into(),
+            thread_ts: Some("1700030000.000100".into()),
+            reply_thread_ts: Some("1700030000.000100".into()),
+            message_ts: "1700030001.000200".into(),
+            reply_broadcast: false,
+            text: "just chatting with teammates in thread".into(),
+            from_me: false,
+            is_bot_message: false,
+            was_direct_address: false,
+        }));
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        assert!(
+            factory.sent_messages.lock().unwrap().is_empty(),
+            "passive message from unlinked user in tracked thread MUST NOT spam not-linked reply"
+        );
+
+        // Direct @mention by unlinked user (was_direct_address = true) -> DOES get link instructions!
+        session.emit(SlackSidecarEvent::Inbound(SlackSidecarInbound {
+            connection_id: "default".into(),
+            lease_seq,
+            event_id: Some("EvDirectUnlinked".into()),
+            client_msg_id: None,
+            team_id: "T01MOCK".into(),
+            channel_id: "C01TRACKED".into(),
+            is_direct_message: false,
+            user_id: "U_COLLEAGUE".into(),
+            thread_ts: Some("1700030000.000100".into()),
+            reply_thread_ts: Some("1700030000.000100".into()),
+            message_ts: "1700030002.000300".into(),
+            reply_broadcast: false,
+            text: "hey bot help me".into(),
+            from_me: false,
+            is_bot_message: false,
+            was_direct_address: true,
+        }));
+        wait_until(Duration::from_secs(3), || {
+            factory.sent_messages.lock().unwrap().len() == 1
+        })
+        .await;
+        assert!(
+            factory.sent_messages.lock().unwrap()[0]
+                .2
+                .contains("link <CODE>")
+        );
+
+        host.shutdown().await;
+    }
+
+    // 14. R2-P2-E: Batched/steered Slack inputs from two distinct channels/threads on a shared
+    //     bound bot thread enqueue replies to BOTH distinct reply addresses!
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn slack_r2_p2_e_batched_and_steered_slack_inputs_reply_to_all_distinct_conversations() {
+        let dir = TempDir::new().unwrap();
+        let fake = Arc::new(FakeEngine::new(FakeScript {
+            auto_finish: false,
+            ..FakeScript::default()
+        }));
+        let host = open_test_host(dir.path(), fake.clone());
+        host.start(&[]).await.unwrap();
+
+        let factory = MockSidecarFactory::new(true);
+        let rt = host.slack_runtime();
+        rt.set_sidecar_factory(Some(factory.clone()));
+        rt.set_options(fast_options());
+
+        // Shared bound bot thread in Steer mode serving two distinct channels (C_ALPHA & C_BETA).
+        let bot_id = BotId::from("bot-multi-reply");
+        let bot_card = create_thread(
+            &host,
+            None,
+            NewThread {
+                kind: ThreadKind::Bot,
+                title: "Shared Multi-Channel Bot".into(),
+                bot_id: Some(bot_id.clone()),
+                parent: None,
+                launched_by: None,
+                side_chat_of: None,
+                engine: EngineConfig {
+                    provider_instance_id: ProviderInstanceId("codex".into()),
+                    model_selection: ModelSelection {
+                        instance_id: ProviderInstanceId("codex".into()),
+                        model: "gpt-6-astra".into(),
+                        options: None,
+                    },
+                    runtime_mode: RuntimeMode::ApprovalRequired,
+                    cwd: dir.path().display().to_string(),
+                },
+                project_id: None,
+            },
+        )
+        .unwrap();
+        host.append(
+            &bot_card.id,
+            vec![goat2_contracts::LogEvent::ThreadChanged(Box::new(
+                goat2_contracts::ThreadChanged {
+                    follow_up_mode: Some(FollowUpMode::Steer),
+                    ..Default::default()
+                },
+            ))],
+        )
+        .unwrap();
+
+        let mut req = ready_save_req("default", SlackAuthMode::Workspace);
+        req.bot_bindings = Some(vec![
+            SlackBotBinding {
+                channel_id: "C_ALPHA".into(),
+                bot_id: bot_id.clone(),
+            },
+            SlackBotBinding {
+                channel_id: "C_BETA".into(),
+                bot_id,
+            },
+        ]);
+        let saved = rt.save_settings(req).await.unwrap();
+        let lease_seq = saved.lease.unwrap().lease_seq;
+
+        let session = factory.session(0).unwrap();
+        // First Slack message from C_ALPHA starts the run.
+        session.emit(SlackSidecarEvent::Inbound(SlackSidecarInbound {
+            connection_id: "default".into(),
+            lease_seq,
+            event_id: Some("EvMulti1".into()),
+            client_msg_id: None,
+            team_id: "T01MOCK".into(),
+            channel_id: "C_ALPHA".into(),
+            is_direct_message: false,
+            user_id: "U_A".into(),
+            thread_ts: None,
+            reply_thread_ts: Some("1700040001.000100".into()),
+            message_ts: "1700040001.000100".into(),
+            reply_broadcast: false,
+            text: "question from alpha".into(),
+            from_me: false,
+            is_bot_message: false,
+            was_direct_address: true,
+        }));
+        wait_until(Duration::from_secs(3), || {
+            host.runtime_of(&bot_card.id)
+                .is_some_and(|r| r.active_run.is_some())
+        })
+        .await;
+
+        // Second Slack message from C_BETA steers into the SAME active run!
+        session.emit(SlackSidecarEvent::Inbound(SlackSidecarInbound {
+            connection_id: "default".into(),
+            lease_seq,
+            event_id: Some("EvMulti2".into()),
+            client_msg_id: None,
+            team_id: "T01MOCK".into(),
+            channel_id: "C_BETA".into(),
+            is_direct_message: false,
+            user_id: "U_B".into(),
+            thread_ts: None,
+            reply_thread_ts: Some("1700040002.000200".into()),
+            message_ts: "1700040002.000200".into(),
+            reply_broadcast: false,
+            text: "steered question from beta".into(),
+            from_me: false,
+            is_bot_message: false,
+            was_direct_address: true,
+        }));
+        wait_until(Duration::from_secs(3), || {
+            fake.calls()
+                .iter()
+                .any(|c| matches!(c, crate::engine::fake::FakeCall::Steer { .. }))
+        })
+        .await;
+
+        let turn_id = fake
+            .calls()
+            .into_iter()
+            .find_map(|c| match c {
+                crate::engine::fake::FakeCall::Turn { turn_id, .. } => Some(turn_id),
+                _ => None,
+            })
+            .unwrap();
+        let now = crate::util::now_rfc3339();
+        fake.emit(
+            &bot_card.id,
+            EngineEvent::ItemCompleted {
+                turn_id: turn_id.clone(),
+                item: Box::new(goat2_contracts::TurnItem {
+                    id: goat2_contracts::ItemId::new("item-multi-ans"),
+                    thread_id: bot_card.id.clone(),
+                    run_id: None,
+                    provider_thread_id: None,
+                    provider_turn_id: None,
+                    native_item_ref: None,
+                    parent_item_id: None,
+                    ordinal: 1,
+                    status: goat2_contracts::TurnItemStatus::Completed,
+                    title: None,
+                    started_at: Some(now.clone()),
+                    completed_at: Some(now.clone()),
+                    updated_at: now,
+                    body: goat2_contracts::TurnItemBody::AssistantMessage {
+                        text: "Combined answer for both channels".into(),
+                        phase: Some(goat2_contracts::AssistantMessagePhase::FinalAnswer),
+                        delivery: None,
+                        message_id: goat2_contracts::MessageId::new("msg-multi-ans"),
+                        attachments: None,
+                        streaming: false,
+                    },
+                }),
+                locator: None,
+            },
+        );
+        fake.emit(
+            &bot_card.id,
+            EngineEvent::TurnFinished {
+                turn_id,
+                outcome: TurnOutcome::Done,
+            },
+        );
+
+        wait_until(Duration::from_secs(3), || {
+            factory.sent_messages.lock().unwrap().len() == 2
+        })
+        .await;
+        let sent = factory.sent_messages.lock().unwrap().clone();
+        assert_eq!(sent.len(), 2);
+        let alpha = sent
+            .iter()
+            .find(|(_, addr, _)| addr.channel_id == "C_ALPHA")
+            .expect("reply to C_ALPHA must be delivered");
+        let beta = sent
+            .iter()
+            .find(|(_, addr, _)| addr.channel_id == "C_BETA")
+            .expect("reply to C_BETA must be delivered");
+        assert_eq!(alpha.1.thread_ts.as_deref(), Some("1700040001.000100"));
+        assert_eq!(beta.1.thread_ts.as_deref(), Some("1700040002.000200"));
+        assert_eq!(alpha.2, "Combined answer for both channels");
+        assert_eq!(beta.2, "Combined answer for both channels");
+
+        host.shutdown().await;
+    }
+
+    // 15. Backend P3: PreDispatch send error retries cleanly while PostDispatch becomes Ambiguous
+    //     DeadLetter; shutdown() prevents late save_settings from spawning a supervisor.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn slack_p3_pre_vs_post_dispatch_send_errors_and_shutdown_blocks_late_save_settings() {
+        let dir = TempDir::new().unwrap();
+        let backend = Arc::new(OpenRaftControlLeaseBackend::new(
+            ControlPlaneHandle::disabled(),
+        ));
+        let rt = SlackRuntime::open(dir.path(), "mac-p3", backend);
+        rt.set_options(fast_options());
+
+        let factory = MockSidecarFactory::new(true);
+        let pre_attempts = Arc::new(AtomicUsize::new(0));
+        let post_attempts = Arc::new(AtomicUsize::new(0));
+        let pre_clone = Arc::clone(&pre_attempts);
+        let post_clone = Arc::clone(&post_attempts);
+        factory.set_send_handler(Arc::new(move |_, addr, _| {
+            if addr.channel_id == "C_PRE" {
+                let n = pre_clone.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    return Err(SlackSidecarSendError::PreDispatch(
+                        "Slack sidecar stdin closed".into(),
+                    ));
+                }
+                return Ok(SlackDeliveryResult::Delivered {
+                    slack_message_ts: "1700050000.000100".into(),
+                });
+            }
+            post_clone.fetch_add(1, Ordering::SeqCst);
+            Err(SlackSidecarSendError::PostDispatch(
+                "Slack sidecar RPC slack.send timed out".into(),
+            ))
+        }));
+        rt.set_sidecar_factory(Some(factory.clone()));
+
+        rt.save_settings(ready_save_req("default", SlackAuthMode::Linked))
+            .await
+            .unwrap();
+
+        // PreDispatch failure -> stays retryable -> succeeds on retry!
+        rt.on_turn_completed(
+            &ThreadId::from("thr-pre"),
+            &goat2_contracts::RunId::new("run-pre"),
+            None,
+            "default",
+            ReplyAddress {
+                channel_id: "C_PRE".into(),
+                thread_ts: Some("1700050000.000001".into()),
+                team_id: Some("T01MOCK".into()),
+                reply_broadcast: false,
+            },
+            "Retryable pre-dispatch message",
+        )
+        .await;
+        // PostDispatch failure -> immediately Ambiguous DeadLetter, never retried!
+        rt.on_turn_completed(
+            &ThreadId::from("thr-post"),
+            &goat2_contracts::RunId::new("run-post"),
+            None,
+            "default",
+            ReplyAddress {
+                channel_id: "C_POST".into(),
+                thread_ts: Some("1700050000.000002".into()),
+                team_id: Some("T01MOCK".into()),
+                reply_broadcast: false,
+            },
+            "Ambiguous post-dispatch message",
+        )
+        .await;
+
+        wait_until(Duration::from_secs(3), || {
+            let entries = rt.manager().outbox().list_by_connection("default").unwrap();
+            let pre_done = entries.iter().any(|e| {
+                e.reply_address.channel_id == "C_PRE" && e.status == SlackOutboxStatus::Delivered
+            });
+            let post_dead = entries.iter().any(|e| {
+                e.reply_address.channel_id == "C_POST" && e.status == SlackOutboxStatus::DeadLetter
+            });
+            pre_done && post_dead
+        })
+        .await;
+
+        assert!(
+            pre_attempts.load(Ordering::SeqCst) >= 2,
+            "PreDispatch error must be retried until delivered"
+        );
+        assert_eq!(
+            post_attempts.load(Ordering::SeqCst),
+            1,
+            "PostDispatch error must NEVER be retried"
+        );
+
+        // Shutdown runtime, then verify late save_settings & reconnect are refused with 0 new spawns!
+        rt.shutdown().await;
+        let spawns_before = factory.spawn_count();
+        assert_eq!(rt.active_connection_count(), 0);
+        assert!(
+            rt.save_settings(ready_save_req("default", SlackAuthMode::Linked))
+                .await
+                .is_err(),
+            "save_settings after shutdown must be refused"
+        );
+        assert!(
+            rt.reconnect("default").await.is_err(),
+            "reconnect after shutdown must be refused"
+        );
+        assert_eq!(
+            factory.spawn_count(),
+            spawns_before,
+            "shutdown must prevent any late supervisor/sidecar spawns"
+        );
+        assert_eq!(rt.active_connection_count(), 0);
     }
 }

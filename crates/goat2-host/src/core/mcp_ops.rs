@@ -3458,10 +3458,16 @@ impl McpHost for Host {
             Ok(selection) => selection,
             Err(e) => return *e,
         };
-        // v1 task.create runtimeMode: a child never runs above this thread (an unknown mode on
-        // either side counts as above). v1 resolveRuntimeMode, OrchestratorMcpService.ts:409-440.
+        // v1 task.create runtimeMode: a child never runs above this thread's effective active-turn
+        // runtime mode (clamped by any Slack or child-wake turn ceiling; an unknown mode on either
+        // side counts as above). v1 resolveRuntimeMode, OrchestratorMcpService.ts:409-440.
+        let effective_parent_mode = self.effective_caller_runtime_mode(
+            &caller.thread_id,
+            Some(&caller.run_id),
+            &parent_card.engine.runtime_mode,
+        );
         if let Some(mode) = &args.runtime_mode
-            && crate::bot::routing::exceeds(&parent_card.engine.runtime_mode, mode)
+            && crate::bot::routing::exceeds(&effective_parent_mode, mode)
         {
             return err(
                 ErrorCode::PermissionDenied,
@@ -3469,7 +3475,7 @@ impl McpHost for Host {
                 format!(
                     "Child runtime mode {} is broader than parent mode {}.",
                     mode.as_str(),
-                    parent_card.engine.runtime_mode.as_str()
+                    effective_parent_mode.as_str()
                 ),
             );
         }
@@ -3517,7 +3523,7 @@ impl McpHost for Host {
                     model_selection: selection,
                     runtime_mode: crate::core::commands::start_runtime_mode(
                         args.runtime_mode.clone(),
-                        Some(&parent.engine.runtime_mode),
+                        Some(&effective_parent_mode),
                     ),
                     cwd: args
                         .cwd
@@ -3529,6 +3535,9 @@ impl McpHost for Host {
             Ok(card) => card,
             Err(e) => return internal(e),
         };
+        if effective_parent_mode != parent.engine.runtime_mode {
+            self.record_child_wake_ceiling(&child.id, effective_parent_mode.clone());
+        }
         if args.isolation == Some(goat2_contracts::ThreadStartMcpIsolation::Worktree) {
             let strategy = child_worktree_strategy(Some(&parent));
             if let Err(e) = crate::worktree::wiring::record_workspace(self, &child, strategy) {
@@ -4258,11 +4267,18 @@ impl McpHost for Host {
             .unwrap_or(crate::scheduled_tasks::StoredNotificationPolicy::AllRuns);
 
         let (creator_model_selection, creator_runtime_mode, creator_cwd) = match card.as_ref() {
-            Some(c) => (
-                Some(c.engine.model_selection.clone()),
-                Some(normalize_runtime_mode(&c.engine.runtime_mode)),
-                Some(c.engine.cwd.clone()),
-            ),
+            Some(c) => {
+                let effective_mode = self.effective_caller_runtime_mode(
+                    &caller.thread_id,
+                    Some(&caller.run_id),
+                    &c.engine.runtime_mode,
+                );
+                (
+                    Some(c.engine.model_selection.clone()),
+                    Some(normalize_runtime_mode(&effective_mode)),
+                    Some(c.engine.cwd.clone()),
+                )
+            }
             None => (
                 None,
                 Some(goat2_contracts::RuntimeMode::ApprovalRequired),

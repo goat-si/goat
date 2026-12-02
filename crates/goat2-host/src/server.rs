@@ -1130,6 +1130,7 @@ async fn start_inner(
         }
     };
     let _ = host.inner.control_plane.set(control_plane.clone());
+    host.spawn_slack_resume_if_configured();
     // This host's Pen service goat2 (R-D S14): other machines of its mesh read its cards over Pen.
     let sched_touch = host.inner.sched.clone();
     let _ = host.inner.pen_service.set(crate::pen_service::spawn(

@@ -1375,8 +1375,13 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             false,
         );
     };
+    let effective_caller_mode = host.effective_caller_runtime_mode(
+        &caller.thread_id,
+        Some(&caller.run_id),
+        &caller_card.engine.runtime_mode,
+    );
     if let Some(mode) = &args.runtime_mode
-        && crate::bot::routing::exceeds(&caller_card.engine.runtime_mode, mode)
+        && crate::bot::routing::exceeds(&effective_caller_mode, mode)
     {
         return SurfaceResult::err(
             ErrorCode::PermissionDenied,
@@ -1384,7 +1389,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             format!(
                 "Requested runtime mode {} is broader than caller mode {}.",
                 mode.as_str(),
-                caller_card.engine.runtime_mode.as_str()
+                effective_caller_mode.as_str()
             ),
             false,
         );
@@ -1401,6 +1406,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             host,
             caller,
             &caller_card,
+            &effective_caller_mode,
             &peer_host,
             RemoteWorkKind::Launch,
             title,
@@ -1452,8 +1458,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
     let selection = args
         .model_selection
         .unwrap_or_else(|| caller_card.engine.model_selection.clone());
-    let runtime_mode =
-        start_runtime_mode(args.runtime_mode, Some(&caller_card.engine.runtime_mode));
+    let runtime_mode = start_runtime_mode(args.runtime_mode, Some(&effective_caller_mode));
 
     let correlation_id = new_id("corr");
     let launched_by = ProjectText::parse(caller.thread_id.as_str())
@@ -1497,6 +1502,9 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             );
         }
     };
+    if effective_caller_mode != caller_card.engine.runtime_mode {
+        host.record_child_wake_ceiling(&card.id, effective_caller_mode.clone());
+    }
     if let Some(strategy) = args.workspace_strategy
         && let Err(e) = crate::worktree::wiring::record_workspace(host, &card, strategy)
     {
@@ -1661,8 +1669,13 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
                 false,
             );
         };
+        let effective_caller_mode = host.effective_caller_runtime_mode(
+            &caller.thread_id,
+            Some(&caller.run_id),
+            &caller_card.engine.runtime_mode,
+        );
         if let Some(mode) = &args.runtime_mode
-            && crate::bot::routing::exceeds(&caller_card.engine.runtime_mode, mode)
+            && crate::bot::routing::exceeds(&effective_caller_mode, mode)
         {
             return SurfaceResult::err(
                 ErrorCode::PermissionDenied,
@@ -1670,7 +1683,7 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
                 format!(
                     "Child runtime mode {} is broader than parent mode {}.",
                     mode.as_str(),
-                    caller_card.engine.runtime_mode.as_str()
+                    effective_caller_mode.as_str()
                 ),
                 false,
             );
@@ -1742,6 +1755,7 @@ pub async fn task_create(host: &Host, caller: &Caller, args: TaskCreateArgs) -> 
             host,
             caller,
             &caller_card,
+            &effective_caller_mode,
             &peer_host,
             RemoteWorkKind::Task,
             title,
@@ -1801,6 +1815,7 @@ async fn launch_on_remote_peer(
     host: &Host,
     caller: &Caller,
     caller_card: &ThreadCard,
+    effective_caller_mode: &RuntimeMode,
     peer_host: &str,
     work_kind: RemoteWorkKind,
     title: String,
@@ -1889,9 +1904,11 @@ async fn launch_on_remote_peer(
         (None, None)
     };
     let target_title = title.clone();
+    let effective_target_runtime_mode =
+        start_runtime_mode(runtime_mode, Some(effective_caller_mode));
     let body = PeerRpcBody::LaunchThread {
         caller_thread_id: caller.thread_id.clone(),
-        caller_runtime_mode: caller_card.engine.runtime_mode.clone(),
+        caller_runtime_mode: effective_caller_mode.clone(),
         correlation_id: correlation_id.clone(),
         work_kind,
         title,
@@ -1900,7 +1917,7 @@ async fn launch_on_remote_peer(
         scratch,
         model_selection,
         fallback_model_selection: Some(caller_card.engine.model_selection.clone()),
-        runtime_mode,
+        runtime_mode: Some(effective_target_runtime_mode),
         workspace_strategy,
         message,
         notify_on_completion,
@@ -1972,6 +1989,11 @@ async fn launch_on_remote_peer(
             },
         );
         host.inner.remote_dispatch.persist_locked(&guard.persisted);
+    }
+    if effective_caller_mode != &caller_card.engine.runtime_mode
+        && let Some(target_tid) = remote_thread_id.as_ref()
+    {
+        host.record_child_wake_ceiling(target_tid, effective_caller_mode.clone());
     }
     if work_kind == RemoteWorkKind::Launch
         && !deduplicated

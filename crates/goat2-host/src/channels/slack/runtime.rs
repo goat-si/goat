@@ -6,9 +6,9 @@
 //! When no Slack connection is configured or enabled, [`SlackRuntime`] remains completely idle
 //! (zero background tasks, zero timers, zero spawned sidecars).
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -30,7 +30,7 @@ use super::lease::{LeaseError, OpenRaftControlLeaseBackend, SlackLeaseCoordinato
 use super::outbox::SlackOutboxLedger;
 use super::sidecar::{
     EngineHelperSidecarFactory, SlackSidecarEvent, SlackSidecarFactory, SlackSidecarInbound,
-    SlackSidecarInteractive, SlackSidecarSession, SlackSidecarSlashCommand,
+    SlackSidecarInteractive, SlackSidecarSendError, SlackSidecarSession, SlackSidecarSlashCommand,
     SlackSidecarStartParams,
 };
 use super::{
@@ -153,16 +153,23 @@ pub fn now_ms() -> u64 {
 }
 
 /// Deterministic idempotency key for an outbound Slack reply produced by a GOAT thread turn.
+///
+/// Incorporates `(thread_id, run_id, item_id, channel_id, thread_ts)` so a single turn on a shared
+/// bound bot thread that batches or steers messages from multiple Slack conversations enqueues one
+/// distinct reply per target without colliding.
 pub fn reply_idempotency_key(
     thread_id: &ThreadId,
     run_id: &RunId,
     item_id: Option<&ItemId>,
+    reply_address: &ReplyAddress,
 ) -> String {
     format!(
-        "slack-reply:{}:{}:{}",
+        "slack-reply:{}:{}:{}:{}:{}",
         thread_id.as_str(),
         run_id.as_str(),
-        item_id.map(ItemId::as_str).unwrap_or("final")
+        item_id.map(ItemId::as_str).unwrap_or("final"),
+        reply_address.channel_id,
+        reply_address.thread_ts.as_deref().unwrap_or("top"),
     )
 }
 
@@ -225,6 +232,8 @@ pub struct SlackRuntime {
     host_inner: Mutex<Option<Weak<Inner>>>,
     sidecar_factory: Mutex<Option<Arc<dyn SlackSidecarFactory>>>,
     options: Mutex<SlackRuntimeOptions>,
+    shutting_down: AtomicBool,
+    boot_resume_task: Mutex<Option<tokio::task::AbortHandle>>,
     next_generation: AtomicU64,
     connection_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     active: Mutex<HashMap<String, ActiveConnection>>,
@@ -283,6 +292,8 @@ impl SlackRuntime {
             host_inner: Mutex::new(None),
             sidecar_factory: Mutex::new(factory),
             options: Mutex::new(SlackRuntimeOptions::default()),
+            shutting_down: AtomicBool::new(false),
+            boot_resume_task: Mutex::new(None),
             next_generation: AtomicU64::new(1),
             connection_locks: Mutex::new(HashMap::new()),
             active: Mutex::new(HashMap::new()),
@@ -315,6 +326,8 @@ impl SlackRuntime {
             host_inner: Mutex::new(None),
             sidecar_factory: Mutex::new(None),
             options: Mutex::new(SlackRuntimeOptions::default()),
+            shutting_down: AtomicBool::new(false),
+            boot_resume_task: Mutex::new(None),
             next_generation: AtomicU64::new(1),
             connection_locks: Mutex::new(HashMap::new()),
             active: Mutex::new(HashMap::new()),
@@ -399,8 +412,41 @@ impl SlackRuntime {
         )
     }
 
+    /// Spawns a tracked background boot task that auto-resumes enabled Slack connections without
+    /// blocking host startup (`axum::serve`). Aborted cleanly in [`Self::shutdown`].
+    pub fn spawn_boot_resume(self: &Arc<Self>) {
+        if self.shutting_down.load(Ordering::SeqCst) {
+            return;
+        }
+        let runtime = Arc::clone(self);
+        let handle = tokio::spawn(async move {
+            runtime.resume_enabled_connections().await;
+        })
+        .abort_handle();
+        let prev = self
+            .boot_resume_task
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .replace(handle);
+        if let Some(prev) = prev {
+            prev.abort();
+        }
+        if self.shutting_down.load(Ordering::SeqCst)
+            && let Some(task) = self
+                .boot_resume_task
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take()
+        {
+            task.abort();
+        }
+    }
+
     /// Auto-resumes all persisted enabled Slack connections with stored credentials at host boot.
     pub async fn resume_enabled_connections(self: &Arc<Self>) {
+        if self.shutting_down.load(Ordering::SeqCst) {
+            return;
+        }
         let manager = Arc::clone(&self.manager);
         let ts = now_ms();
         let connections =
@@ -417,9 +463,15 @@ impl SlackRuntime {
             };
 
         for cfg in connections {
+            if self.shutting_down.load(Ordering::SeqCst) {
+                return;
+            }
             if cfg.enabled && cfg.has_app_token && cfg.has_bot_token {
                 let lock = self.connection_lock(&cfg.connection_id);
                 let _guard = lock.lock().await;
+                if self.shutting_down.load(Ordering::SeqCst) {
+                    return;
+                }
                 let _ = self
                     .start_or_restart_connection_locked(&cfg.connection_id, false)
                     .await;
@@ -437,6 +489,11 @@ impl SlackRuntime {
         let connection_id = req.connection_id.trim().to_owned();
         let lock = self.connection_lock(&connection_id);
         let _guard = lock.lock().await;
+        if self.shutting_down.load(Ordering::SeqCst) {
+            return Err(SlackManagerError::Lease(LeaseError::Backend(
+                "Slack runtime is shutting down".to_owned(),
+            )));
+        }
 
         let manager = Arc::clone(&self.manager);
         let ts = now_ms();
@@ -445,6 +502,11 @@ impl SlackRuntime {
             .map_err(|err| SlackManagerError::Lease(LeaseError::Backend(err.to_string())))??;
 
         if cfg.enabled && cfg.has_app_token && cfg.has_bot_token {
+            if self.shutting_down.load(Ordering::SeqCst) {
+                return Err(SlackManagerError::Lease(LeaseError::Backend(
+                    "Slack runtime is shutting down".to_owned(),
+                )));
+            }
             if let Err(err) = self
                 .start_or_restart_connection_locked(&connection_id, false)
                 .await
@@ -472,6 +534,11 @@ impl SlackRuntime {
     ) -> Result<SlackConnectionConfig, SlackManagerError> {
         let lock = self.connection_lock(connection_id);
         let _guard = lock.lock().await;
+        if self.shutting_down.load(Ordering::SeqCst) {
+            return Err(SlackManagerError::Lease(LeaseError::Backend(
+                "Slack runtime is shutting down".to_owned(),
+            )));
+        }
 
         let cfg = self
             .start_or_restart_connection_locked(connection_id, true)
@@ -631,7 +698,7 @@ impl SlackRuntime {
         if text.is_empty() {
             return;
         }
-        let idempotency_key = reply_idempotency_key(thread_id, run_id, item_id);
+        let idempotency_key = reply_idempotency_key(thread_id, run_id, item_id, &reply_address);
         let manager = Arc::clone(&self.manager);
         let cid = connection_id.to_owned();
         let text = text.to_owned();
@@ -664,8 +731,69 @@ impl SlackRuntime {
         }
     }
 
-    /// Gracefully shuts down all active Slack sidecars and releases leases held by this machine.
+    /// Gracefully shuts down all active Slack sidecars, aborts any pending boot-resume task,
+    /// prevents late supervisor spawns, and releases leases held by this machine.
     pub async fn shutdown(&self) {
+        self.shutting_down.store(true, Ordering::SeqCst);
+        if let Some(handle) = self
+            .boot_resume_task
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+        {
+            handle.abort();
+        }
+
+        // Collect every connection id that either has an active supervisor or an in-flight
+        // per-connection lock (`save_settings` / `reconnect` / `resume_enabled_connections`),
+        // then acquire each connection lock while stopping so no in-flight start can race past
+        // shutdown and leave an orphan sidecar.
+        let mut connection_ids = BTreeSet::new();
+        {
+            let locks = self
+                .connection_locks
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            connection_ids.extend(locks.keys().cloned());
+        }
+        {
+            let active = self
+                .active
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            connection_ids.extend(active.keys().cloned());
+        }
+
+        for cid in connection_ids {
+            let lock = self.connection_lock(&cid);
+            let _guard = lock.lock().await;
+            let removed = self
+                .active
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .remove(&cid);
+            if let Some(active) = removed {
+                let _ = active.stop_tx.send(true);
+                if let Some(handle) = active.supervisor_task {
+                    handle.abort();
+                }
+                if let Some(session) = active.session {
+                    stop_session_bounded(&session, "host_shutdown").await;
+                }
+                let manager = Arc::clone(&self.manager);
+                let cid_for_stop = cid.clone();
+                let machine_id = active
+                    .holder_machine_id
+                    .unwrap_or_else(|| self.machine_id());
+                let ts = now_ms();
+                let _ = tokio::task::spawn_blocking(move || {
+                    let _ = manager.stop_connection(&cid_for_stop, &machine_id, ts);
+                })
+                .await;
+            }
+        }
+
+        // Belt-and-suspenders drain in case any entry was added outside known locks.
         let drained: Vec<(String, ActiveConnection)> = {
             let mut guard = self
                 .active
@@ -673,7 +801,6 @@ impl SlackRuntime {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             guard.drain().collect()
         };
-
         for (cid, active) in drained {
             let _ = active.stop_tx.send(true);
             if let Some(handle) = active.supervisor_task {
@@ -699,6 +826,11 @@ impl SlackRuntime {
         connection_id: &str,
         force_reconnect: bool,
     ) -> Result<SlackConnectionConfig, SlackManagerError> {
+        if self.shutting_down.load(Ordering::SeqCst) {
+            return Err(SlackManagerError::Lease(LeaseError::Backend(
+                "Slack runtime is shutting down".to_owned(),
+            )));
+        }
         let stop_reason = if force_reconnect {
             "reconnect"
         } else {
@@ -917,6 +1049,18 @@ impl SlackRuntime {
         team_name: Option<String>,
         initial_attempt: u32,
     ) {
+        if self.shutting_down.load(Ordering::SeqCst) {
+            if let Some(live) = initial {
+                stop_session_bounded(&live.session, "host_shutdown").await;
+                self.release_lease_seq_best_effort(
+                    connection_id,
+                    &live.holder_machine_id,
+                    live.lease_seq,
+                )
+                .await;
+            }
+            return;
+        }
         let generation = self.next_generation.fetch_add(1, Ordering::SeqCst);
         let (stop_tx, stop_rx) = watch::channel(false);
         let outbox_notify = Arc::new(Notify::new());
@@ -1485,6 +1629,7 @@ impl SlackRuntime {
         inbound: SlackSidecarInbound,
         session: &Arc<dyn SlackSidecarSession>,
     ) {
+        let was_direct_address = inbound.was_direct_address;
         let event = SlackInboundEvent {
             connection_id: inbound.connection_id,
             holder_machine_id: holder_machine_id.to_owned(),
@@ -1507,7 +1652,8 @@ impl SlackRuntime {
             from_me: inbound.from_me,
             is_bot_message: inbound.is_bot_message,
         };
-        self.ingest_and_dispatch(event, Some(session)).await;
+        self.ingest_and_dispatch(event, was_direct_address, Some(session))
+            .await;
     }
 
     async fn process_interactive(
@@ -1549,7 +1695,7 @@ impl SlackRuntime {
             from_me: false,
             is_bot_message: false,
         };
-        self.ingest_and_dispatch(event, Some(session)).await;
+        self.ingest_and_dispatch(event, true, Some(session)).await;
     }
 
     async fn process_slash_command(
@@ -1581,12 +1727,13 @@ impl SlackRuntime {
             from_me: false,
             is_bot_message: false,
         };
-        self.ingest_and_dispatch(event, Some(session)).await;
+        self.ingest_and_dispatch(event, true, Some(session)).await;
     }
 
     async fn ingest_and_dispatch(
         &self,
         event: SlackInboundEvent,
+        was_direct_address: bool,
         session: Option<&Arc<dyn SlackSidecarSession>>,
     ) {
         let connection_id = event.connection_id.clone();
@@ -1649,6 +1796,12 @@ impl SlackRuntime {
             SlackIngestOutcome::Denied {
                 reason: SlackAuthDenyReason::AccountNotLinked,
             } => {
+                // Only send the link-instructions reply when the user explicitly addressed the bot
+                // (DM, `@mention`, slash command, or interactive action); silently ignore ambient
+                // replies by unlinked colleagues in tracked channel threads (R2-P2-D).
+                if !was_direct_address {
+                    return;
+                }
                 let mgr = Arc::clone(&self.manager);
                 let cid = connection_id.clone();
                 let reply_address = ReplyAddress {
@@ -1693,7 +1846,7 @@ impl SlackRuntime {
             return;
         };
 
-        let (connection_id, channel_id, root_ts, message_ts, reply_address) =
+        let (connection_id, channel_id, root_ts, conv_key, message_ts, reply_address) =
             match &accepted.input_source {
                 InputSource::Slack {
                     connection_id,
@@ -1703,14 +1856,25 @@ impl SlackRuntime {
                     reply_address,
                     ..
                 } => {
-                    let root = thread_ts
-                        .as_deref()
-                        .unwrap_or(message_ts.as_str())
-                        .to_owned();
+                    // Consecutive top-level DMs share one continuous conversation thread per DM
+                    // channel; threaded DMs and channel threads key on `(channel_id, root_ts)`
+                    // (R2-P2-C).
+                    let is_top_level_dm = thread_ts.is_none() && reply_address.thread_ts.is_none();
+                    let (root, conv_key) = if is_top_level_dm {
+                        ("dm".to_owned(), format!("{connection_id}:dm:{channel_id}"))
+                    } else {
+                        let root = thread_ts
+                            .as_deref()
+                            .unwrap_or(message_ts.as_str())
+                            .to_owned();
+                        let conv_key = format!("{connection_id}:{channel_id}:{root}");
+                        (root, conv_key)
+                    };
                     (
                         connection_id.clone(),
                         channel_id.clone(),
                         root,
+                        conv_key,
                         message_ts.clone(),
                         reply_address.clone(),
                     )
@@ -1718,7 +1882,6 @@ impl SlackRuntime {
                 _ => return,
             };
 
-        let conv_key = format!("{connection_id}:{channel_id}:{root_ts}");
         let thread_id = self
             .resolve_or_create_thread(
                 &host,
@@ -1936,9 +2099,17 @@ impl SlackRuntime {
                 .await
             {
                 Ok(res) => res,
-                // Transport/RPC timeout or helper exit after dispatch: Slack may already have
+                // Pre-dispatch error: request never left the host process pipe, so retrying is
+                // guaranteed duplicate-free.
+                Err(SlackSidecarSendError::PreDispatch(err)) => {
+                    SlackDeliveryResult::RetryableError {
+                        message: err,
+                        retry_after_ms: None,
+                    }
+                }
+                // Post-dispatch transport/RPC timeout or helper exit: Slack may already have
                 // accepted the POST. Never auto-retry to prevent duplicate Slack posts (R1-P1-2).
-                Err(err) => SlackDeliveryResult::Ambiguous {
+                Err(SlackSidecarSendError::PostDispatch(err)) => SlackDeliveryResult::Ambiguous {
                     code: "ambiguous_transport".to_owned(),
                     message: err,
                     delivered_timestamps: Vec::new(),

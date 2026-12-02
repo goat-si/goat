@@ -593,19 +593,45 @@ struct ActiveRun {
     /// records stoppedBy person), written on its run.finished only when it ends interrupted.
     /// The only source of run.finished stoppedBy. Boxed: rare, and Phase stays small.
     interrupted_by: Option<Box<InterruptedBy>>,
-    /// Slack reply destination when this run was triggered (or steered) by `InputSource::Slack`.
-    /// Boxed so `Phase::Running` stays compact for non-Slack threads.
-    slack_reply_target: Option<Box<SlackReplyContext>>,
+    /// Slack reply destinations when this run was triggered (or steered) by one or more
+    /// `InputSource::Slack` inputs (deduplicated in insertion order by
+    /// `(connection_id, channel_id, thread_ts)`). Boxed so `Phase::Running` stays compact for
+    /// non-Slack threads.
+    slack_replies: Option<Box<SlackReplyTargets>>,
     /// Effective runtime mode privilege rank passed in `TurnSettings` for this active turn
     /// (1 byte to keep `Phase::Running` compact; used to prevent lower-privilege inputs from
     /// steering into a higher-privilege running turn).
     effective_runtime_mode_rank: u8,
 }
 
+#[derive(Default)]
+struct SlackReplyTargets(Vec<SlackReplyContext>);
+
 struct SlackReplyContext {
     connection_id: String,
     reply_address: goat2_contracts::ReplyAddress,
     last_answer_item_id: Option<ItemId>,
+}
+
+fn push_slack_reply_target(
+    targets: &mut Option<Box<SlackReplyTargets>>,
+    connection_id: &str,
+    reply_address: &goat2_contracts::ReplyAddress,
+    last_answer_item_id: Option<ItemId>,
+) {
+    let list = &mut targets.get_or_insert_with(Box::default).0;
+    let exists = list.iter().any(|existing| {
+        existing.connection_id == connection_id
+            && existing.reply_address.channel_id == reply_address.channel_id
+            && existing.reply_address.thread_ts == reply_address.thread_ts
+    });
+    if !exists {
+        list.push(SlackReplyContext {
+            connection_id: connection_id.to_owned(),
+            reply_address: reply_address.clone(),
+            last_answer_item_id,
+        });
+    }
 }
 
 /// [ActiveRun::interrupted_by].
@@ -1854,6 +1880,11 @@ impl Actor {
         if let Some(ceiling) = self.input_ceilings.get(&q.input_id) {
             return Some(ceiling.clone());
         }
+        if let InputSource::Child { thread_id } = &q.source
+            && let Some(ceiling) = self.host.get_child_wake_ceiling(thread_id)
+        {
+            return Some(ceiling);
+        }
         // Fail closed for any persisted Slack input reloaded without an in-memory ceiling.
         if matches!(q.source, InputSource::Slack { .. }) {
             return Some(goat2_contracts::RuntimeMode::ApprovalRequired);
@@ -1971,11 +2002,18 @@ impl Actor {
             mode = InputMode::Followup;
         }
         // Never steer a lower-privilege input into a higher-privilege running turn: queue it as
-        // a follow-up so it runs in its own clamped turn (R1-P1-4).
-        let effective_ceiling = runtime_mode_ceiling.clone().or_else(|| {
-            matches!(input.from, InputSource::Slack { .. })
-                .then_some(goat2_contracts::RuntimeMode::ApprovalRequired)
-        });
+        // a follow-up so it runs in its own clamped turn (R1-P1-4, R2-P1-A).
+        let child_ceiling = match &input.from {
+            InputSource::Child { thread_id } => self.host.get_child_wake_ceiling(thread_id),
+            _ => None,
+        };
+        let effective_ceiling = match (runtime_mode_ceiling.clone(), child_ceiling) {
+            (Some(a), Some(b)) => Some(clamp_runtime_mode(&a, &b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => matches!(input.from, InputSource::Slack { .. })
+                .then_some(goat2_contracts::RuntimeMode::ApprovalRequired),
+        };
         if mode == InputMode::Steer
             && let Some(ref ceiling) = effective_ceiling
             && let Phase::Running(ref run) = self.phase
@@ -2250,15 +2288,19 @@ impl Actor {
                         ..
                     } = &q.source
                     {
-                        let prev_item = run
-                            .slack_reply_target
-                            .as_ref()
-                            .and_then(|ctx| ctx.last_answer_item_id.clone());
-                        run.slack_reply_target = Some(Box::new(SlackReplyContext {
-                            connection_id: connection_id.clone(),
-                            reply_address: reply_address.clone(),
-                            last_answer_item_id: prev_item,
-                        }));
+                        let prev_item = run.slack_replies.as_ref().and_then(|targets| {
+                            targets
+                                .0
+                                .iter()
+                                .rev()
+                                .find_map(|ctx| ctx.last_answer_item_id.clone())
+                        });
+                        push_slack_reply_target(
+                            &mut run.slack_replies,
+                            connection_id,
+                            reply_address,
+                            prev_item,
+                        );
                     }
                 }
                 Ok(Some(run_id))
@@ -3944,18 +3986,17 @@ impl Actor {
             .wait_while_restoring(&card.engine.cwd)
             .await;
         let run_id = RunId::new(new_id("run"));
-        let slack_reply_target = batch.iter().rev().find_map(|q| match &q.source {
-            InputSource::Slack {
+        let mut slack_replies: Option<Box<SlackReplyTargets>> = None;
+        for q in &batch {
+            if let InputSource::Slack {
                 connection_id,
                 reply_address,
                 ..
-            } => Some(Box::new(SlackReplyContext {
-                connection_id: connection_id.clone(),
-                reply_address: reply_address.clone(),
-                last_answer_item_id: None,
-            })),
-            _ => None,
-        });
+            } = &q.source
+            {
+                push_slack_reply_target(&mut slack_replies, connection_id, reply_address, None);
+            }
+        }
         let input_ids: Vec<InputId> = batch.iter().map(|q| q.input_id.clone()).collect();
         // The run before this one by the durable log, read before this run's run.started: only its
         // own checkpoint may be this run's start (lane P3-D, final review r5).
@@ -4000,12 +4041,21 @@ impl Actor {
             .before_run_with(&self.id, &card.engine.cwd, &run_id, previous_run)
             .await;
         let mut effective_runtime_mode = card.engine.runtime_mode.clone();
+        let mut has_runtime_ceiling = false;
         for q in &batch {
             if let Some(ceiling) = self.ceiling_for_input(q) {
+                has_runtime_ceiling = true;
                 effective_runtime_mode = clamp_runtime_mode(&effective_runtime_mode, &ceiling);
             }
         }
         let effective_runtime_mode_rank = runtime_mode_rank(&effective_runtime_mode);
+        if has_runtime_ceiling || effective_runtime_mode != card.engine.runtime_mode {
+            self.host.set_active_run_runtime_ceiling(
+                &self.id,
+                &run_id,
+                effective_runtime_mode.clone(),
+            );
+        }
         let settings = TurnSettings {
             run_id: Some(run_id.clone()),
             model_selection: card.engine.model_selection.clone(),
@@ -4291,7 +4341,7 @@ impl Actor {
                     no_cascade: false,
                     interrupted_by: None,
                     steers: RunSteers::default(),
-                    slack_reply_target,
+                    slack_replies,
                     effective_runtime_mode_rank,
                 });
             }
@@ -4424,7 +4474,7 @@ impl Actor {
                     no_cascade: false,
                     interrupted_by: None,
                     steers: RunSteers::default(),
-                    slack_reply_target,
+                    slack_replies,
                     effective_runtime_mode_rank,
                 });
                 self.finish_run(RunOutcome::KnownUnknown, Some(reason))
@@ -4540,9 +4590,11 @@ impl Actor {
                     self.host
                         .runtime_update(&self.id, |rt| rt.last_answer = text);
                     if let Phase::Running(run) = &mut self.phase
-                        && let Some(target) = run.slack_reply_target.as_deref_mut()
+                        && let Some(targets) = run.slack_replies.as_deref_mut()
                     {
-                        target.last_answer_item_id = Some(item_id.clone());
+                        for target in &mut targets.0 {
+                            target.last_answer_item_id = Some(item_id.clone());
+                        }
                     }
                 }
                 // The stream leaves the live set before its item.completed is appended: a
@@ -5168,6 +5220,7 @@ impl Actor {
                 gate.state.send_if_modified(super::refuse);
             }
         });
+        self.host.clear_active_run_runtime_ceiling(&self.id, run_id);
         // Built under the fence: MCP writes for the run in the start window are all in by now.
         let mut combined = Vec::new();
         if let Some(fold) = self.host.inner.store.fold(&self.id) {
@@ -5228,6 +5281,8 @@ impl Actor {
                 gate.state.send_if_modified(super::refuse);
             }
         });
+        self.host
+            .clear_active_run_runtime_ceiling(&self.id, &run.run_id);
         let mut events = Vec::new();
         // A start whose answer was lost (its turn was never accepted): the inputs still queued
         // are held as maybe delivered. Without this, an agent's request in the start window
@@ -5424,7 +5479,7 @@ impl Actor {
             );
         }
         drop(fenced);
-        if let Some(target) = run.slack_reply_target.as_ref() {
+        if let Some(targets) = run.slack_replies.as_deref() {
             let answer_text = self
                 .host
                 .runtime_of(&self.id)
@@ -5448,17 +5503,19 @@ impl Actor {
                 }
             };
             if let Some(text) = reply_text {
-                self.host
-                    .slack_runtime()
-                    .on_turn_completed(
-                        &self.id,
-                        &run.run_id,
-                        target.last_answer_item_id.as_ref(),
-                        &target.connection_id,
-                        target.reply_address.clone(),
-                        &text,
-                    )
-                    .await;
+                let slack = self.host.slack_runtime();
+                for target in &targets.0 {
+                    slack
+                        .on_turn_completed(
+                            &self.id,
+                            &run.run_id,
+                            target.last_answer_item_id.as_ref(),
+                            &target.connection_id,
+                            target.reply_address.clone(),
+                            &text,
+                        )
+                        .await;
+                }
             }
         }
         if run.no_cascade {
@@ -6552,6 +6609,13 @@ impl Actor {
         self.drop_session();
         // Events from the stopped process are ignored from here on.
         self.pgen += 1;
+    }
+}
+
+impl Drop for Actor {
+    fn drop(&mut self) {
+        self.host
+            .clear_active_run_runtime_ceiling_for_thread(&self.id);
     }
 }
 

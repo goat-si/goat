@@ -227,6 +227,7 @@ export interface SlackInboundEnvelope {
   readonly envelopeId: string;
   readonly messageKey: string;
   readonly isDirectMessage: boolean;
+  readonly wasDirectAddress: boolean;
   readonly surface: SlackInboundSurface;
   readonly text: string;
   readonly rawText: string;

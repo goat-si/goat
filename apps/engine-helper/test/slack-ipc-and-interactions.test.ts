@@ -810,8 +810,160 @@ describe("Slack NDJSON IPC server", () => {
         (l.slackEvent as Record<string, unknown>).type === "inbound",
     );
     assert.equal(inboundsAfter.length, 2);
+    // Passive tracked-thread follow-ups must set wasDirectAddress: false (R2-P2-D).
+    const trackedEnvelope = (inboundsAfter[0]?.slackEvent as Record<string, unknown>)
+      ?.envelope as Record<string, unknown>;
+    assert.equal(trackedEnvelope.wasDirectAddress, false);
 
     server.handleLine(JSON.stringify({ id: 3, method: "shutdown" }));
+    await flushMicrotasks();
+  });
+
+  it("treats internal_error, fatal_error, and mid-flight aborted fetch as ambiguous (R2-P2-B)", async () => {
+    const clock = new FakeClock();
+    const socket = new FakeWebSocket();
+    const lines: Array<Record<string, unknown>> = [];
+    let postCall = 0;
+
+    let releaseInFlightFetch: ((err: unknown) => void) | null = null;
+    const fetchImpl: SlackHttpFetch = async (url, init) => {
+      if (url.endsWith("/auth.test")) {
+        return makeHttpResponse(200, {
+          ok: true,
+          team_id: "T01P2B",
+          user_id: "U01BOTP2B",
+          team: "P2B Workspace",
+        });
+      }
+      if (url.endsWith("/apps.connections.open")) {
+        return makeHttpResponse(200, { ok: true, url: "wss://wss-primary.slack.com/link/?ticket=p2b" });
+      }
+      if (url.endsWith("/chat.postMessage")) {
+        postCall += 1;
+        if (postCall === 1) {
+          return makeHttpResponse(200, { ok: false, error: "internal_error" });
+        }
+        if (postCall === 2) {
+          return makeHttpResponse(200, { ok: false, error: "fatal_error" });
+        }
+        if (postCall === 3) {
+          return makeHttpResponse(200, { ok: false, error: "service_unavailable" });
+        }
+        // Call 4: stays in-flight until aborted by sidecar stop/shutdown.
+        return new Promise<SlackHttpResponse>((_resolve, reject) => {
+          releaseInFlightFetch = reject;
+          init.signal?.addEventListener("abort", () => {
+            reject(new DOMException("aborted", "AbortError"));
+          });
+        });
+      }
+      return makeHttpResponse(404, { ok: false, error: "not_found" });
+    };
+
+    const server = createSlackIpcServer({
+      write: (line, done) => {
+        lines.push(JSON.parse(line) as Record<string, unknown>);
+        done?.();
+      },
+      exit: () => {},
+      fetchImpl,
+      webSocketFactory: () => socket,
+      clock,
+    });
+
+    server.handleLine(
+      JSON.stringify({
+        id: 1,
+        method: "slack.start",
+        params: {
+          connectionId: "conn-p2b",
+          appToken: "xapp-1-A123-p2b",
+          botToken: "xoxb-123-p2b",
+          initialLeaseSeq: 1,
+        },
+      }),
+    );
+    await flushMicrotasks();
+    await flushMicrotasks();
+    socket.receiveJson({ type: "hello" });
+    await flushMicrotasks();
+
+    // 1. internal_error -> ambiguous (never retryable)
+    server.handleLine(
+      JSON.stringify({
+        id: 2,
+        method: "slack.send",
+        params: { leaseSeq: 1, replyAddress: { channelId: "C01P2B" }, text: "msg 1" },
+      }),
+    );
+    await flushMicrotasks();
+    await flushMicrotasks();
+    const resInternal = lines.find((l) => l.id === 2)?.result as Record<string, unknown>;
+    assert.equal(resInternal.outcome, "ambiguous");
+    assert.deepEqual(resInternal.deliveredTimestamps, []);
+
+    clock.advance(2_000);
+
+    // 2. fatal_error -> ambiguous (never retryable)
+    server.handleLine(
+      JSON.stringify({
+        id: 3,
+        method: "slack.send",
+        params: { leaseSeq: 1, replyAddress: { channelId: "C01P2B" }, text: "msg 2" },
+      }),
+    );
+    await flushMicrotasks();
+    await flushMicrotasks();
+    const resFatal = lines.find((l) => l.id === 3)?.result as Record<string, unknown>;
+    assert.equal(resFatal.outcome, "ambiguous");
+    assert.deepEqual(resFatal.deliveredTimestamps, []);
+
+    clock.advance(2_000);
+
+    // 3. service_unavailable -> still retryable
+    server.handleLine(
+      JSON.stringify({
+        id: 4,
+        method: "slack.send",
+        params: { leaseSeq: 1, replyAddress: { channelId: "C01P2B" }, text: "msg 3" },
+      }),
+    );
+    await flushMicrotasks();
+    await flushMicrotasks();
+    const resUnavailable = lines.find((l) => l.id === 4)?.result as Record<string, unknown>;
+    assert.equal(resUnavailable.outcome, "retryable");
+    assert.equal(resUnavailable.code, "service_unavailable");
+
+    clock.advance(2_000);
+
+    // 4. Mid-flight fetch aborted by slack.stop -> ambiguous (code: aborted_in_flight), NOT retryable!
+    server.handleLine(
+      JSON.stringify({
+        id: 5,
+        method: "slack.send",
+        params: { leaseSeq: 1, replyAddress: { channelId: "C01P2B" }, text: "msg 4 in-flight" },
+      }),
+    );
+    await flushMicrotasks();
+    await flushMicrotasks();
+    assert.notEqual(releaseInFlightFetch, null, "fetchImpl must be in-flight before slack.stop");
+
+    server.handleLine(
+      JSON.stringify({
+        id: 6,
+        method: "slack.stop",
+        params: { reason: "lease_lost" },
+      }),
+    );
+    await flushMicrotasks();
+    await flushMicrotasks();
+
+    const resAborted = lines.find((l) => l.id === 5)?.result as Record<string, unknown>;
+    assert.equal(resAborted.outcome, "ambiguous");
+    assert.equal(resAborted.code, "aborted_in_flight");
+    assert.deepEqual(resAborted.deliveredTimestamps, []);
+
+    server.handleLine(JSON.stringify({ id: 7, method: "shutdown" }));
     await flushMicrotasks();
   });
 });

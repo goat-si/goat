@@ -65,9 +65,6 @@ const RETRYABLE_SLACK_API_ERRORS: ReadonlySet<string> = new Set([
   "rate_limited",
   "ratelimited",
   "service_unavailable",
-  "internal_error",
-  "fatal_error",
-  "request_timeout",
 ]);
 
 /**
@@ -389,6 +386,14 @@ export function createSlackIpcServer(options: SlackIpcServerOptions): SlackIpcSe
           code: "rate_limited",
           message: sanitize(redactSlackError(error)),
           retryAfterMs: error.retryAfterMs,
+        };
+      }
+      if (error instanceof SlackSidecarShutdownError && error.inFlight) {
+        return {
+          outcome: "ambiguous",
+          code: "aborted_in_flight",
+          message: sanitize(redactSlackError(error)),
+          deliveredTimestamps: [],
         };
       }
       if (error instanceof SlackLeaseFenceError || error instanceof SlackSidecarShutdownError) {

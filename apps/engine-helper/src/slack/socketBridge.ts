@@ -727,6 +727,7 @@ export class SlackSocketSidecar {
           envelopeId: envelopeId ?? "",
           messageKey: decision.routed.messageKey,
           isDirectMessage: decision.routed.isDirectMessage,
+          wasDirectAddress: decision.routed.wasDirectAddress,
           surface: decision.routed.surface,
           text: decision.routed.text,
           rawText: decision.routed.rawText,

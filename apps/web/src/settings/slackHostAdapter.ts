@@ -514,11 +514,14 @@ export function useHostSlackSettings(options: UseHostSlackSettingsOptions): Slac
   const activeMutationsRef = useRef<number>(0);
   const onConnectionUpdatedRef = useRef(onConnectionUpdated);
   onConnectionUpdatedRef.current = onConnectionUpdated;
+  const webTRef = useRef<WebTranslate>(webT);
+  webTRef.current = webT;
 
   const activeAdapter = injectedAdapter ?? createHostSlackSettingsClient(hostClient, webT);
 
   // oxlint-disable-next-line goat/react-effect-budget -- synchronizes Slack settings and polls live connection status from HostClient WS RPC
   useEffect(() => {
+    const translate: WebTranslate = (key, params) => webTRef.current(key, params);
     if (!hasHostBinding || controlledConfig) return;
     if (!injectedAdapter && hostConnection !== "open") {
       if (hostConnection === "connecting") {
@@ -526,7 +529,7 @@ export function useHostSlackSettings(options: UseHostSlackSettingsOptions): Slac
         setLoadError(null);
       } else {
         setLoading(false);
-        setLoadError(defaultWebT("settings.slack.host.disconnected"));
+        setLoadError(translate("settings.slack.host.disconnected"));
       }
       return;
     }
@@ -534,7 +537,7 @@ export function useHostSlackSettings(options: UseHostSlackSettingsOptions): Slac
     let active = true;
     let inFlight = false;
     let pollId: ReturnType<typeof globalThis.setInterval> | null = null;
-    const clientAdapter = injectedAdapter ?? createHostSlackSettingsClient(hostClient);
+    const clientAdapter = injectedAdapter ?? createHostSlackSettingsClient(hostClient, translate);
 
     const stopPolling = () => {
       if (pollId !== null) {
@@ -565,14 +568,14 @@ export function useHostSlackSettings(options: UseHostSlackSettingsOptions): Slac
           } else {
             if (res.kind === "unavailable") stopPolling();
             if (!isBackground) {
-              setLoadError(failureMessage(res, "settings.slack.host.loadFallback", defaultWebT));
+              setLoadError(failureMessage(res, "settings.slack.host.loadFallback", translate));
             }
           }
         })
         .catch((error: unknown) => {
           if (!active) return;
           if (!isBackground) {
-            setLoadError(errorMessageOf(error, defaultWebT("settings.slack.host.loadFallback")));
+            setLoadError(errorMessageOf(error, translate("settings.slack.host.loadFallback")));
           }
         })
         .finally(() => {

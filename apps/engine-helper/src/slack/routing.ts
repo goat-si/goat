@@ -63,6 +63,7 @@ export type SlackRoutingIgnoreReason =
 export interface SlackRoutedMessage {
   readonly messageKey: string;
   readonly isDirectMessage: boolean;
+  readonly wasDirectAddress: boolean;
   readonly surface: SlackInboundSurface;
   readonly text: string;
   readonly rawText: string;
@@ -387,16 +388,20 @@ export function routeSlackEvent(
 
   let surface: SlackInboundSurface;
   let replyThreadTs: string | undefined;
+  let wasDirectAddress: boolean;
 
   if (isDirectMessage) {
     surface = "dm";
     replyThreadTs = threadTs;
+    wasDirectAddress = true;
   } else if (eventType === "app_mention") {
     surface = "mention";
     replyThreadTs = threadTs ?? ts;
+    wasDirectAddress = true;
   } else if (hasThreadTs && trackedThread) {
     surface = "thread";
     replyThreadTs = threadTs;
+    wasDirectAddress = textContainsBotMention;
   } else {
     return ignore("untracked_channel_message");
   }
@@ -437,6 +442,7 @@ export function routeSlackEvent(
     routed: {
       messageKey,
       isDirectMessage,
+      wasDirectAddress,
       surface,
       text,
       rawText,

@@ -199,7 +199,7 @@ impl SlackConfigStore {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut stmt = conn.prepare(
             "SELECT channel_id, root_ts FROM slack_conversation_threads
-             WHERE connection_id = ?1
+             WHERE connection_id = ?1 AND root_ts != 'dm'
              ORDER BY updated_at_ms DESC
              LIMIT ?2",
         )?;

@@ -334,6 +334,9 @@ export async function callSlackChatPostMessage(
   isShutdown: () => boolean,
   shutdownReason: () => string | undefined,
 ): Promise<string> {
+  if (signal.aborted || isShutdown()) {
+    throw new SlackSidecarShutdownError(shutdownReason() ?? "shutdown", false);
+  }
   const endpoint = `${apiBaseUrl}/chat.postMessage`;
   let response: SlackHttpResponse;
   try {
@@ -347,8 +350,8 @@ export async function callSlackChatPostMessage(
       signal,
     });
   } catch (error: unknown) {
-    if (isShutdown()) {
-      throw new SlackSidecarShutdownError(shutdownReason() ?? "shutdown");
+    if (isShutdown() || signal.aborted) {
+      throw new SlackSidecarShutdownError(shutdownReason() ?? "shutdown", true);
     }
     throw new SlackApiError("chat.postMessage", "network_error", redactSlackError(error));
   }
