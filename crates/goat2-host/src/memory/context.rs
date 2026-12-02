@@ -205,15 +205,11 @@ pub fn l1_options_for(
             .flatten()
         })
         .map(|raw| {
-            crate::bot::notes::parse_lines(&raw.replace(
-                "
-", "
-",
-            ))
-            .into_iter()
-            .filter(|line| line.replaced_by.is_some())
-            .map(|line| line.raw.trim().to_owned())
-            .collect()
+            crate::bot::notes::parse_lines(&raw.replace("\r\n", "\n"))
+                .into_iter()
+                .filter(|line| line.replaced_by.is_some())
+                .map(|line| line.raw.trim().to_owned())
+                .collect()
         })
         .unwrap_or_default();
     goat2_memory::context::L1ContextV2Options {

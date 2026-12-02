@@ -1273,10 +1273,30 @@ export const client_frame__mcp_app_request_update_model_context = {
   "type": "mcp_app_request"
 } satisfies ClientFrame;
 
+export const client_frame__memory_cancel_dream = {
+  "clientRequestId": "creq-mem-10",
+  "reqId": "req-mem-10",
+  "type": "memory_cancel_dream"
+} satisfies ClientFrame;
+
 export const client_frame__memory_compact = {
   "clientRequestId": "creq-mem-7",
   "reqId": "req-mem-7",
   "type": "memory_compact"
+} satisfies ClientFrame;
+
+export const client_frame__memory_dream_now = {
+  "clientRequestId": "creq-mem-9",
+  "dryRun": true,
+  "reqId": "req-mem-9",
+  "type": "memory_dream_now"
+} satisfies ClientFrame;
+
+export const client_frame__memory_effective_prompt = {
+  "botId": "ops-bot",
+  "clientRequestId": "creq-mem-14",
+  "reqId": "req-mem-14",
+  "type": "memory_effective_prompt"
 } satisfies ClientFrame;
 
 export const client_frame__memory_forget = {
@@ -1297,6 +1317,14 @@ export const client_frame__memory_list_files = {
   "type": "memory_list_files"
 } satisfies ClientFrame;
 
+export const client_frame__memory_list_history_runs = {
+  "clientRequestId": "creq-mem-11",
+  "kind": "dreaming",
+  "limit": 20,
+  "reqId": "req-mem-11",
+  "type": "memory_list_history_runs"
+} satisfies ClientFrame;
+
 export const client_frame__memory_read_file = {
   "clientRequestId": "creq-mem-2",
   "includeHistory": true,
@@ -1311,6 +1339,22 @@ export const client_frame__memory_rebuild_index = {
   "type": "memory_rebuild_index"
 } satisfies ClientFrame;
 
+export const client_frame__memory_remove_file = {
+  "baseRevision": "sha256:0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0",
+  "clientRequestId": "creq-mem-15",
+  "path": "projects/old.md",
+  "reqId": "req-mem-15",
+  "type": "memory_remove_file"
+} satisfies ClientFrame;
+
+export const client_frame__memory_revert_run = {
+  "clientRequestId": "creq-mem-12",
+  "path": "USER.md",
+  "reqId": "req-mem-12",
+  "runId": "run-01JE9C00000000000000000001",
+  "type": "memory_revert_run"
+} satisfies ClientFrame;
+
 export const client_frame__memory_search = {
   "clientRequestId": "creq-mem-4",
   "limit": 20,
@@ -1320,6 +1364,13 @@ export const client_frame__memory_search = {
   "scope": "project",
   "threadId": "thr-1",
   "type": "memory_search"
+} satisfies ClientFrame;
+
+export const client_frame__memory_semantic_action = {
+  "action": "prewarm",
+  "clientRequestId": "creq-mem-13",
+  "reqId": "req-mem-13",
+  "type": "memory_semantic_action"
 } satisfies ClientFrame;
 
 export const client_frame__memory_sync_now = {
@@ -5521,7 +5572,11 @@ export const host_frame__settings = {
     "goatBotAlerts": "needs_you",
     "keepAwakeWhileAgentsWork": true,
     "mcpServers": {},
+    "memoryDreamEnabled": true,
+    "memoryDreamRequireL1Approval": true,
     "memoryEnabled": true,
+    "memoryEpisodicRetention": "90d",
+    "memorySemanticEnabled": true,
     "memorySyncEnabled": false,
     "newWorktreesStartFromOrigin": true,
     "showAgentCursor": true,
@@ -6020,7 +6075,11 @@ export const host_settings_file__example = {
     "goatBotAlerts": "off",
     "keepAwakeWhileAgentsWork": true,
     "mcpServers": {},
+    "memoryDreamEnabled": true,
+    "memoryDreamRequireL1Approval": true,
     "memoryEnabled": true,
+    "memoryEpisodicRetention": "90d",
+    "memorySemanticEnabled": true,
     "memorySyncEnabled": false,
     "newWorktreesStartFromOrigin": false,
     "showAgentCursor": true,
@@ -6101,7 +6160,11 @@ export const host_settings_file__future_values = {
         "url": "https://mcp.linear.app/sse"
       }
     },
+    "memoryDreamEnabled": true,
+    "memoryDreamRequireL1Approval": true,
     "memoryEnabled": true,
+    "memoryEpisodicRetention": "90d",
+    "memorySemanticEnabled": true,
     "memorySyncEnabled": false,
     "newWorktreesStartFromOrigin": false,
     "showAgentCursor": true,

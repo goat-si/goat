@@ -63,6 +63,10 @@
     "cursorWindowBorder": true,
     "memoryEnabled": true,
     "memorySyncEnabled": false,
+    "memoryEpisodicRetention": "90d",
+    "memoryDreamEnabled": true,
+    "memoryDreamRequireL1Approval": true,
+    "memorySemanticEnabled": true,
     "storageCleanup": {
       "worktreeKeepWhen": "uncommitted-changes",
       "worktreeAfterDays": 7,

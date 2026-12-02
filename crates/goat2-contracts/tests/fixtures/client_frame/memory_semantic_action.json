@@ -1,0 +1,6 @@
+{
+  "type": "memory_semantic_action",
+  "reqId": "req-mem-13",
+  "clientRequestId": "creq-mem-13",
+  "action": "prewarm"
+}
