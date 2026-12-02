@@ -897,7 +897,7 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                             Ok(taken) => { let (tx, host) = (tx.clone(), app.host.clone()); tokio::spawn(async move { send(&tx, crate::forge::ws::serve_read(&*host, taken).await) }); continue; }
                             Err(frame) => frame,
                         };
-                        if is_command(&frame) {
+                        if is_command(&frame) && !matches!(frame, ClientFrame::CloneProject { .. } | ClientFrame::CancelProjectClone { .. }) {
                             let Some(req_id) = req_id else { error(&tx,None,None,"bad_frame","missing reqId"); continue; };
                             let host=app.host.clone(); let tx=tx.clone();
                             // refresh_providers: before the answer, every providers subscription
@@ -1013,6 +1013,20 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
                                     Some(rx) => { let host=app.host.clone(); let tx=tx.for_subscription(); let live=tx.live.clone(); let id=sub_id.clone(); let handle=tokio::spawn(async move { attention(host,rx,tx,id,after_sequence).await }); subs.insert(sub_id,Sub::new(handle,None,live)); }
                                     None => error(&tx,Some(sub_id),None,"not_available","this feed is not available yet"),
                                 }
+                            }
+                            ClientFrame::SubscribeProjectClones { sub_id } => {
+                                subs.remove(&sub_id);
+                                let Some(mut rx)=app.host.watch_project_clones() else { error(&tx,Some(sub_id),None,"not_available","this feed is not available yet"); continue; }; let tx=tx.for_subscription(); let live=tx.live.clone(); let id=sub_id.clone();
+                                let handle=tokio::spawn(async move { loop { let clones=rx.borrow_and_update().clone(); send(&tx.unbounded(), HostFrame::ProjectClones { sub_id:id.clone(), clones }); if rx.changed().await.is_err() { break; } } });
+                                subs.insert(sub_id, Sub::new(handle,None,live));
+                            }
+                            ClientFrame::CloneProject { req_id, client_request_id, remote_url, destination_path, title, protocol } => {
+                                let host=app.host.clone(); let tx=tx.clone();
+                                tokio::spawn(async move { let req=crate::projects::StartProjectCloneRequest { client_request_id, remote_url, destination_path, title, protocol }; let frame=match host.start_project_clone(req) { Ok(started) => HostFrame::command_ok(req_id, goat2_contracts::CommandValue { project_clone_started:Some(started), ..Default::default() }), Err(e) => HostFrame::command_err(req_id, *e) }; send(&tx,frame); });
+                            }
+                            ClientFrame::CancelProjectClone { req_id, client_request_id: _, clone_id } => {
+                                let host=app.host.clone(); let tx=tx.clone();
+                                tokio::spawn(async move { let action=host.cancel_project_clone(&clone_id).await; let frame=if let Some(action)=action { HostFrame::command_ok(req_id, goat2_contracts::CommandValue { project_clone_action:Some(action), ..Default::default() }) } else { HostFrame::command_err(req_id, goat2_contracts::CommandError { code:goat2_contracts::AgentSurfaceErrorCode::Unavailable, reason:"not_available".into(), message:"Project cloning is unavailable.".into(), retryable:false, details:None }) }; send(&tx,frame); });
                             }
                             ClientFrame::SubscribeProjects { sub_id } => {
                                 subs.remove(&sub_id);

@@ -1,0 +1,19 @@
+{
+  "cloneId": "clone-1",
+  "snapshot": {
+    "cloneId": "clone-1",
+    "projectId": null,
+    "remoteUrl": "https://example.com/owner/repo.git",
+    "destinationPath": "/home/me/repo",
+    "phase": "running",
+    "stage": "receiving",
+    "percent": 42,
+    "detail": null,
+    "stalled": false,
+    "error": null,
+    "errorReason": null,
+    "startedAt": "2026-12-02T00:00:00Z",
+    "endedAt": null,
+    "sequence": 1
+  }
+}

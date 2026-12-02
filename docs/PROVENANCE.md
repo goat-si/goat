@@ -1,5 +1,9 @@
 # Provenance
 
+Clone progress contracts in `crates/goat2-contracts/src/project_clone.rs` adapt v1 `packages/contracts/src/projectClone.ts` at `916b5ccc1b2`; the progress parser and failure classifier in `crates/goat2-host/src/projects/clone.rs` port v1 `apps/server/src/project/gitCloneProgress.ts` and `apps/server/src/vcs/gitFailureClassification.ts` at that commit.
+
+`crates/goat2-host/src/projects/clone_tracker.rs` ports progress, stall detection, cancellation and done retention from v1 `apps/server/src/project/ProjectCloneTracker.ts` at `916b5ccc1b2`. GOAT 2 registers projects only after a successful clone and adds destination admission and request idempotency.
+
 | GOAT 2 path | v1 source | Treatment |
 |---|---|---|
 | `apps/mobile/src/features/workspace/LibraryTabScreen.tsx`, `LibraryMachineSheet.tsx` | `apps/mobile/src/components/ui/Chip.tsx:15-54`, `apps/mobile/src/features/goat-bot/MobileBotLibrary.tsx:20-42` @ `064e2b2814d05951c0493410f04582e56ea94243` | Reuse the v1 Chip for the machine control and retain environment-scoped library reads. The Library tab and its machine picker are new in GOAT 2. |

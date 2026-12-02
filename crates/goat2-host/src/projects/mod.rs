@@ -16,6 +16,7 @@
 
 pub mod auto_pull;
 pub mod clone;
+pub mod clone_tracker;
 pub mod commands;
 pub mod frames;
 pub mod goat_file;
@@ -27,6 +28,7 @@ pub mod service;
 pub use auto_pull::{
     AutoPullOutcome, run_auto_pull_for_project, run_auto_pull_for_project_id, sweep_auto_pull,
 };
+pub use clone_tracker::{ProjectCloneTracker, StartProjectCloneRequest};
 pub use commands::{ProjectCommand, ProjectCreate, ProjectKey, ProjectPatch, Rejection};
 pub use goat_file::load_goat_project_file;
 pub use paths::WorkspaceRootError;

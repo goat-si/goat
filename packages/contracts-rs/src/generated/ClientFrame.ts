@@ -62,6 +62,7 @@ import type { SecretPlaintext } from "./SecretPlaintext.ts";
 import type { SecretRequestAnswer } from "./SecretRequestAnswer.ts";
 import type { SecretScope } from "./SecretScope.ts";
 import type { SnoozePresetInput } from "./SnoozePresetInput.ts";
+import type { SourceControlCloneProtocol } from "./SourceControlCloneProtocol.ts";
 import type { StartMode } from "./StartMode.ts";
 import type { StopAgentTarget } from "./StopAgentTarget.ts";
 import type { StorageCleanupSettingsPatch } from "./StorageCleanupSettingsPatch.ts";
@@ -104,7 +105,7 @@ export type ClientFrame = { "type": "open_machine", reqId: string, clientRequest
  * wants the list anyway unsubscribes and subscribes again with a new `subId` and
  * `acceptParts: true`.
  */
-acceptParts?: boolean, } | { "type": "subscribe_attention", subId: string, afterSequence?: number, } | { "type": "subscribe_settings", subId: string, } | { "type": "subscribe_usage", subId: string, } | { "type": "query_usage", reqId: string, refresh?: boolean, } | { "type": "subscribe_projects", subId: string, } | { "type": "create_project", reqId: string, clientRequestId: string, title: string, workspaceRoot?: string, createWorkspaceRootIfMissing?: boolean,
+acceptParts?: boolean, } | { "type": "subscribe_attention", subId: string, afterSequence?: number, } | { "type": "subscribe_settings", subId: string, } | { "type": "subscribe_usage", subId: string, } | { "type": "query_usage", reqId: string, refresh?: boolean, } | { "type": "subscribe_projects", subId: string, } | { "type": "subscribe_project_clones", subId: string, } | { "type": "clone_project", reqId: string, clientRequestId: string, remoteUrl: string, destinationPath: string, title?: string, protocol?: SourceControlCloneProtocol, } | { "type": "cancel_project_clone", reqId: string, clientRequestId: string, cloneId: string, } | { "type": "create_project", reqId: string, clientRequestId: string, title: string, workspaceRoot?: string, createWorkspaceRootIfMissing?: boolean,
 /**
  * Absent or null: no default model.
  */

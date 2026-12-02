@@ -423,6 +423,29 @@ pub trait WsHost: Send + Sync + 'static {
     ) -> Result<tokio::sync::watch::Receiver<Vec<goat2_contracts::Project>>, String> {
         Err("this feed is not available yet".to_owned())
     }
+    fn watch_project_clones(
+        &self,
+    ) -> Option<tokio::sync::watch::Receiver<Vec<goat2_contracts::ProjectCloneSnapshot>>> {
+        None
+    }
+    fn start_project_clone(
+        &self,
+        _req: crate::projects::StartProjectCloneRequest,
+    ) -> Result<goat2_contracts::ProjectCloneStarted, Box<goat2_contracts::CommandError>> {
+        Err(Box::new(goat2_contracts::CommandError {
+            code: goat2_contracts::AgentSurfaceErrorCode::Unavailable,
+            reason: "not_available".into(),
+            message: "Project cloning is unavailable.".into(),
+            retryable: false,
+            details: None,
+        }))
+    }
+    async fn cancel_project_clone(
+        &self,
+        _id: &str,
+    ) -> Option<goat2_contracts::ProjectCloneActionResult> {
+        None
+    }
     /// Host settings, current value and every change; None = this host serves no settings.
     fn watch_settings(
         &self,

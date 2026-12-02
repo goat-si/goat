@@ -1886,6 +1886,26 @@
           "$ref": "#/$defs/Project",
           "description": "`update_project`: the updated project; `delete_project`: the deleted one."
         },
+        "projectCloneAction": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectCloneActionResult"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "projectCloneStarted": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectCloneStarted"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "projectCreated": {
           "$ref": "#/$defs/ProjectCreateResult",
           "description": "`create_project`: the new project (`commitError` when the first commit of a title-only\ncreation failed; the project exists either way)."
@@ -9116,6 +9136,159 @@
         "createdAt",
         "updatedAt",
         "deletedAt"
+      ],
+      "type": "object"
+    },
+    "ProjectCloneActionResult": {
+      "properties": {
+        "applied": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "applied"
+      ],
+      "type": "object"
+    },
+    "ProjectCloneFailureReason": {
+      "enum": [
+        "authentication_failed",
+        "host_key_unverified",
+        "remote_unreachable",
+        "path_already_exists",
+        "invalid_url",
+        "destination_outside_allowed_roots",
+        "destination_not_empty",
+        "destination_not_directory",
+        "clone_in_progress",
+        "project_conflict",
+        "git_unavailable",
+        "timeout",
+        "cancelled",
+        "clone_failed"
+      ],
+      "type": "string"
+    },
+    "ProjectClonePhase": {
+      "enum": [
+        "running",
+        "done",
+        "failed",
+        "cancelled"
+      ],
+      "type": "string"
+    },
+    "ProjectCloneSnapshot": {
+      "properties": {
+        "cloneId": {
+          "type": "string"
+        },
+        "destinationPath": {
+          "type": "string"
+        },
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "endedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "errorReason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectCloneFailureReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "percent": {
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "phase": {
+          "$ref": "#/$defs/ProjectClonePhase"
+        },
+        "projectId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "remoteUrl": {
+          "type": "string"
+        },
+        "sequence": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "stage": {
+          "$ref": "#/$defs/ProjectCloneStage"
+        },
+        "stalled": {
+          "type": "boolean"
+        },
+        "startedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "cloneId",
+        "remoteUrl",
+        "destinationPath",
+        "phase",
+        "stage",
+        "stalled",
+        "startedAt",
+        "sequence"
+      ],
+      "type": "object"
+    },
+    "ProjectCloneStage": {
+      "enum": [
+        "connecting",
+        "counting",
+        "receiving",
+        "resolving",
+        "checkout"
+      ],
+      "type": "string"
+    },
+    "ProjectCloneStarted": {
+      "properties": {
+        "cloneId": {
+          "type": "string"
+        },
+        "snapshot": {
+          "$ref": "#/$defs/ProjectCloneSnapshot"
+        }
+      },
+      "required": [
+        "cloneId",
+        "snapshot"
       ],
       "type": "object"
     },
@@ -19321,6 +19494,29 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "Frames the host sends.\n\nNo frame is larger than [crate::limits::HOST_FRAME_MAX_BYTES] serialized (C5-28): a frame that\nwould be is replaced by an `error` frame with code `payload_too_large` (a subscription) or a\n`command_result` error (a command), never sent cut.",
   "oneOf": [
+    {
+      "properties": {
+        "clones": {
+          "items": {
+            "$ref": "#/$defs/ProjectCloneSnapshot"
+          },
+          "type": "array"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "project_clones",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "clones"
+      ],
+      "type": "object"
+    },
     {
       "additionalProperties": false,
       "description": "Latest cleanup report; omitted when no report has been made.",

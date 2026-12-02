@@ -2703,6 +2703,8 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::CreateAssetUrl { .. }
         | Command::NativeAppIconUrl { .. }
         | Command::CreateProject { .. }
+        | Command::CloneProject { .. }
+        | Command::CancelProjectClone { .. }
         | Command::DeleteProject { .. }
         | Command::GetTurnItem { .. }
         | Command::HandoffWorktree { .. }
@@ -2725,6 +2727,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::SubscribeSettings { .. }
         | Command::SubscribeUsage { .. }
         | Command::QueryUsage { .. }
+        | Command::SubscribeProjectClones { .. }
         | Command::SubscribeProjects { .. }
         | Command::SubscribeHostStatus { .. }
         | Command::SubscribeMemory { .. }
@@ -5134,6 +5137,35 @@ async fn execute_8(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             ask(host, &thread_id, Msg::RetryPreparation).await?;
             Ok(thread_value(&thread_id))
         }
+        Command::CloneProject {
+            client_request_id,
+            remote_url,
+            destination_path,
+            title,
+            protocol,
+            ..
+        } => {
+            let started = host
+                .start_project_clone(crate::projects::StartProjectCloneRequest {
+                    client_request_id,
+                    remote_url,
+                    destination_path,
+                    title,
+                    protocol,
+                })
+                .map_err(Refused::from)?;
+            Ok(CommandValue {
+                project_clone_started: Some(started),
+                ..Default::default()
+            })
+        }
+        Command::CancelProjectClone { clone_id, .. } => {
+            let action = host.cancel_project_clone(&clone_id).await;
+            Ok(CommandValue {
+                project_clone_action: Some(action),
+                ..Default::default()
+            })
+        }
         Command::ChangeThreadWorkspace { .. } | Command::HandoffWorktree { .. } => {
             Err(Refused::passing(
                 Reason::NotAvailable,
@@ -6892,6 +6924,24 @@ impl WsHost for Host {
             Ok(projects) => Ok(projects.subscribe()),
             Err(reason) => Err(reason.clone()),
         }
+    }
+
+    fn watch_project_clones(
+        &self,
+    ) -> Option<tokio::sync::watch::Receiver<Vec<goat2_contracts::ProjectCloneSnapshot>>> {
+        Some(Host::watch_project_clones(self))
+    }
+    fn start_project_clone(
+        &self,
+        req: crate::projects::StartProjectCloneRequest,
+    ) -> Result<goat2_contracts::ProjectCloneStarted, Box<goat2_contracts::CommandError>> {
+        Host::start_project_clone(self, req)
+    }
+    async fn cancel_project_clone(
+        &self,
+        id: &str,
+    ) -> Option<goat2_contracts::ProjectCloneActionResult> {
+        Some(Host::cancel_project_clone(self, id).await)
     }
 
     fn watch_settings(

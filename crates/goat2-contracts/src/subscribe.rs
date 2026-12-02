@@ -651,6 +651,46 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         sub_id: String,
     },
+    #[serde(deserialize_with = "closed_subscribe_project_clones")]
+    #[schemars(extend("additionalProperties" = false))]
+    SubscribeProjectClones {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        sub_id: String,
+    },
+    #[serde(deserialize_with = "closed_clone_project")]
+    #[schemars(extend("additionalProperties" = false))]
+    CloneProject {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        remote_url: crate::ProjectText,
+        destination_path: crate::ProjectText,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "crate::ProjectText")]
+        title: Option<crate::ProjectText>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "crate::SourceControlCloneProtocol")]
+        protocol: Option<crate::SourceControlCloneProtocol>,
+    },
+    #[serde(deserialize_with = "closed_cancel_project_clone")]
+    #[schemars(extend("additionalProperties" = false))]
+    CancelProjectClone {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        clone_id: String,
+    },
     /// Create a project (the UI's add project; C5-15). The fields and rules of
     /// [crate::ProjectCreateInput] (v1 `project.create`, `apps/server/src/mcp/toolkits/project/tools.ts:96-101`,
     /// `ProjectCreatePayload` `packages/contracts/src/project.ts:194-200` @ 916b5ccc1b2) laid flat in the
@@ -3993,6 +4033,12 @@ impl ClientFrame {
             | Self::RemoveGlobalSkill {
                 client_request_id, ..
             }
+            | Self::CloneProject {
+                client_request_id, ..
+            }
+            | Self::CancelProjectClone {
+                client_request_id, ..
+            }
             | Self::CreateProject {
                 client_request_id, ..
             }
@@ -4391,6 +4437,12 @@ pub enum StartMode {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CommandValue {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub project_clone_started: Option<crate::ProjectCloneStarted>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub project_clone_action: Option<crate::ProjectCloneActionResult>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -5029,6 +5081,10 @@ pub struct CommandError {
 )]
 #[allow(clippy::large_enum_variant)] // Keep the established command_result Rust API.
 pub enum HostFrame {
+    ProjectClones {
+        sub_id: String,
+        clones: Vec<crate::ProjectCloneSnapshot>,
+    },
     /// Latest cleanup report; omitted when no report has been made.
     #[serde(deserialize_with = "closed_storage_cleanup_report")]
     #[schemars(extend("additionalProperties" = false))]
@@ -6509,6 +6565,20 @@ closed_frame!(closed_remove_phones, (String, String, Vec<String>), {
 }, |r: Raw| (r.req_id, r.client_request_id, r.phone_ids));
 closed_frame!(closed_subscribe_host_status, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
 closed_frame!(closed_subscribe_projects, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
+closed_frame!(closed_subscribe_project_clones, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
+closed_frame!(closed_cancel_project_clone, (String, String, String), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    #[serde(deserialize_with = "client_frame_id")] clone_id: String
+}, |r: Raw| (r.req_id, r.client_request_id, r.clone_id));
+closed_frame!(closed_clone_project, (String, String, crate::ProjectText, crate::ProjectText, Option<crate::ProjectText>, Option<crate::SourceControlCloneProtocol>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    remote_url: crate::ProjectText,
+    destination_path: crate::ProjectText,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] title: Option<crate::ProjectText>,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] protocol: Option<crate::SourceControlCloneProtocol>
+}, |r: Raw| (r.req_id, r.client_request_id, r.remote_url, r.destination_path, r.title, r.protocol));
 closed_frame!(closed_fork_thread, (String, String, ThreadId, Option<ThreadId>, Option<RunId>, Option<String>, Option<ForkWorktreeOptions>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,

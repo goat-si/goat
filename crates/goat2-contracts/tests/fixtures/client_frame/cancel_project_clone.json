@@ -1,0 +1,6 @@
+{
+  "type": "cancel_project_clone",
+  "reqId": "req",
+  "clientRequestId": "key",
+  "cloneId": "clone-1"
+}

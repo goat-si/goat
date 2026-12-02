@@ -183,6 +183,8 @@ use sched::Scheduler;
 #[derive(Clone)]
 pub struct HostOptions {
     pub data_dir: PathBuf,
+    pub clone_allowed_roots: Option<Vec<PathBuf>>,
+    pub clone_git_bin: Option<PathBuf>,
     pub host_generation: u64,
     pub ui_token: String,
     /// Working folder for bots and threads started without one.
@@ -363,6 +365,8 @@ impl HostOptions {
     ) -> Self {
         Self {
             data_dir,
+            clone_allowed_roots: None,
+            clone_git_bin: None,
             host_generation,
             ui_token,
             default_cwd,
@@ -794,6 +798,7 @@ pub(crate) struct Inner {
     /// Projects in `<dataDir>/projects.json` (lane P5-P), or why the file could not be opened (it is
     /// then never written; the `projects` feed answers with the reason).
     pub projects: Result<Arc<crate::projects::Projects>, String>,
+    pub(crate) project_clones: Arc<crate::projects::ProjectCloneTracker>,
     /// Project lifecycle scripts (`runOnSettle` dedupe + `runAsCheck` observed check ledger, lane P5-P).
     pub project_scripts: Arc<crate::projects::ProjectScripts>,
     /// <dataDir>/settings.json (subscribe_settings / update_settings).
@@ -885,6 +890,12 @@ type EngineGroupsHook = Box<dyn Fn(u64, Vec<i32>) + Send + Sync>;
 struct EngineGroupsNotifier {
     hook: Option<EngineGroupsHook>,
     seq: u64,
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        self.project_clones.shutdown();
+    }
 }
 
 /// The host. Cheap to clone.
@@ -992,6 +1003,26 @@ impl Host {
         )
     }
 
+    pub fn watch_project_clones(
+        &self,
+    ) -> tokio::sync::watch::Receiver<Vec<goat2_contracts::ProjectCloneSnapshot>> {
+        self.inner.project_clones.subscribe()
+    }
+
+    pub fn start_project_clone(
+        &self,
+        req: crate::projects::StartProjectCloneRequest,
+    ) -> Result<goat2_contracts::ProjectCloneStarted, Box<goat2_contracts::CommandError>> {
+        self.inner.project_clones.start(req)
+    }
+
+    pub async fn cancel_project_clone(
+        &self,
+        id: &str,
+    ) -> goat2_contracts::ProjectCloneActionResult {
+        self.inner.project_clones.cancel(id).await
+    }
+
     /// Build the host and settle the previous generation's runs (PRD runtime.md "재시작").
     /// `factories`: driver kind (v1 `ProviderDriverKind` slug) -> its factory; a thread's
     /// engine starts through the factory of its provider instance's driver.
@@ -1012,6 +1043,12 @@ impl Host {
             tracing::warn!(error = %e, "projects.json is not available");
             e.to_string()
         });
+        let project_clones = crate::projects::ProjectCloneTracker::new(
+            projects.clone(),
+            opts.data_dir.clone(),
+            opts.clone_allowed_roots.clone(),
+            opts.clone_git_bin.clone(),
+        );
         let project_scripts = Arc::new(crate::projects::ProjectScripts::open(&opts.data_dir));
         let settings = crate::settings::SettingsStore::open(&opts.data_dir);
         let appearance = Arc::new(crate::appearance::AppearanceStore::open(&opts.data_dir));
@@ -1331,6 +1368,7 @@ impl Host {
                 signin_links: Mutex::new((0, HashMap::new())),
                 providers,
                 projects,
+                project_clones,
                 project_scripts,
                 settings,
                 computer_use_state,
@@ -1977,6 +2015,7 @@ impl Host {
     /// Stop every engine process (app quit).
     pub async fn shutdown(&self) {
         let _shutdown = self.inner.shutdown_lock.lock().await;
+        self.inner.project_clones.shutdown();
         self.inner.memory.shutdown();
         self.inner.usage_ledger.shutdown();
         self.inner.forge.shutdown().await;

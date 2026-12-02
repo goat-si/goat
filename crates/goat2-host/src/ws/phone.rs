@@ -972,6 +972,9 @@ pub fn phone_frame_allowed(frame: &ClientFrame) -> bool {
         | ClientFrame::SshHostPrepare { .. }
         | ClientFrame::FleetUpdateCheck { .. }
         | ClientFrame::FleetUpdateApply { .. }
+        | ClientFrame::SubscribeProjectClones { .. }
+        | ClientFrame::CloneProject { .. }
+        | ClientFrame::CancelProjectClone { .. }
         | ClientFrame::OpencodexSync { .. }
         // Denied: manual thread PR linking/unlinking (desktop/web only for now)
         | ClientFrame::LinkThreadPullRequest { .. }

@@ -880,6 +880,9 @@ export class FakeHost implements Transport {
         this.emit({ type: "fleet", subId: frame.subId, snapshot: this.fleetSnapshot() });
         return;
       }
+      case "subscribe_project_clones":
+        this.emit({ type: "error", subId: frame.subId, code: "not_available", message: "Project cloning is not available yet." });
+        return;
       case "subscribe_projects":
         if (this.world.projectsRefused !== undefined) {
           this.emit({ type: "error", subId: frame.subId, code: "not_available", message: this.world.projectsRefused });
@@ -1241,6 +1244,9 @@ export class FakeHost implements Transport {
   private run(frame: Exclude<FakeCommandFrame, { type: "terminal_open" | "workspace_list_entries" | "workspace_read_file" | "workspace_write_file" | "workspace_asset_url" | "workspace_git_status" }>): Omit<CommandResult, "reqId"> {
     const now = this.opts.now();
     switch (frame.type) {
+      case "clone_project":
+      case "cancel_project_clone":
+        return this.fail("not_available", "Project cloning is not available yet.");
       // Answered before dispatch (fleet updater / SSH prepare RPCs); unreachable here.
       case "fleet_update_check":
       case "fleet_update_apply":
