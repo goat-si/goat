@@ -1145,6 +1145,10 @@ async fn dispatch(
             host.thread_read(caller, decode!(args, e, api::ThreadReadArgs))
                 .await
         }
+        "thread.turn_diff" => {
+            host.thread_turn_diff(caller, decode!(args, e, api::ThreadTurnDiffArgs))
+                .await
+        }
         "thread.list" => {
             host.thread_list(caller, decode!(args, e, api::ThreadListArgs))
                 .await
@@ -1618,6 +1622,9 @@ impl Service {
             }
             "thread.read" => {
                 serde_json::from_value::<api::ThreadReadArgs>(args.clone()).map(|_| ())
+            }
+            "thread.turn_diff" => {
+                serde_json::from_value::<api::ThreadTurnDiffArgs>(args.clone()).map(|_| ())
             }
             "thread.list" => {
                 serde_json::from_value::<api::ThreadListArgs>(args.clone()).map(|_| ())
@@ -3183,8 +3190,19 @@ impl ServerHandler for CircuitGuardedService {
             .and_then(|p| p.extensions.get::<McpGrant>())
             .cloned()
             .ok_or_else(|| ErrorData::internal_error("Missing authenticated grant", None))?;
-        let max_bytes = mcp_result_max_bytes(grant.driver_kind.as_deref());
         let args = Value::Object(req.arguments.unwrap_or_default());
+        let path = entry(req.name.as_ref()).and_then(|e| e["path"].as_str());
+        let is_turn_diff = path == Some("thread.turn_diff")
+            || (path == Some("surface.call")
+                && resolve_call_args(&args).is_ok_and(|(path, _)| {
+                    entry(&path).is_some_and(|e| e["path"] == "thread.turn_diff")
+                }));
+        // The result's value has its own 256 KiB limit; leave room for the surface envelope.
+        let max_bytes = if is_turn_diff {
+            256 * 1024 + 1024
+        } else {
+            mcp_result_max_bytes(grant.driver_kind.as_deref())
+        };
         let (result, is_write) = match entry(req.name.as_ref()).and_then(|e| e["path"].as_str()) {
             Some("screen.run") => (
                 self.inner

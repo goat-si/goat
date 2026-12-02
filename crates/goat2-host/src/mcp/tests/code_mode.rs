@@ -387,6 +387,14 @@ impl McpHost for CodeModeMockHost {
         }))
     }
 
+    async fn thread_turn_diff(
+        &self,
+        _caller: &api::Caller,
+        _args: api::ThreadTurnDiffArgs,
+    ) -> SurfaceResult {
+        SurfaceResult::ok(json!({}))
+    }
+
     async fn thread_read(&self, _caller: &api::Caller, args: api::ThreadReadArgs) -> SurfaceResult {
         self.thread_read_calls.fetch_add(1, Ordering::SeqCst);
         let cur = self.parallel_inflight.fetch_add(1, Ordering::SeqCst) + 1;

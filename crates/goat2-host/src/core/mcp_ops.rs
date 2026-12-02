@@ -4077,6 +4077,84 @@ impl McpHost for Host {
         }
     }
 
+    // v1 `ThreadDiffMcpService.ts:38-56`: authorize before checking the range.
+    async fn thread_turn_diff(
+        &self,
+        caller: &Caller,
+        args: crate::api::ThreadTurnDiffArgs,
+    ) -> SurfaceResult {
+        let card = if args.thread_id == caller.thread_id {
+            match self.inner.store.card(&caller.thread_id) {
+                Some(card) => card,
+                None => {
+                    return err(
+                        ErrorCode::NotFound,
+                        "thread_not_found",
+                        format!("no thread {}", args.thread_id),
+                    );
+                }
+            }
+        } else {
+            match self.own_child_or_launch(caller, &args.thread_id) {
+                Ok(card) => card,
+                Err(e) => return *e,
+            }
+        };
+        if args.from_turn_count > args.to_turn_count {
+            return err(
+                ErrorCode::InvalidRequest,
+                "invalid_request",
+                "fromTurnCount must be at most toTurnCount.",
+            );
+        }
+        if args.from_turn_count == 0 && args.to_turn_count == 0 {
+            return SurfaceResult::ok(json!({"threadId": args.thread_id, "fromTurnCount": 0,
+                "toTurnCount": 0, "diff": "", "truncated": false}));
+        }
+        let (patch, source_truncated) = match self
+            .inner
+            .checkpoints
+            .turn_range_patch(
+                &args.thread_id,
+                &card.engine.cwd,
+                args.from_turn_count,
+                args.to_turn_count,
+                args.ignore_whitespace.unwrap_or(true),
+            )
+            .await
+        {
+            Ok(patch) => patch,
+            Err(e) => {
+                return err(
+                    ErrorCode::Unavailable,
+                    "orchestration_error",
+                    format!("Unable to read the thread's diff: {e}"),
+                );
+            }
+        };
+        // v1 `readBudget.ts:43-56`: cap JSON-escaped bytes, preserving UTF-8 boundaries.
+        let mut value = json!({"threadId": args.thread_id, "fromTurnCount": args.from_turn_count,
+            "toTurnCount": args.to_turn_count, "diff": "", "truncated": false});
+        let budget =
+            (256 * 1024usize).saturating_sub(serde_json::to_vec(&value).expect("JSON value").len());
+        let mut used = 0;
+        let mut end = 0;
+        for (at, ch) in patch.char_indices() {
+            let size = serde_json::to_string(&ch.to_string())
+                .expect("string")
+                .len()
+                - 2;
+            if used + size > budget {
+                break;
+            }
+            used += size;
+            end = at + ch.len_utf8();
+        }
+        value["diff"] = json!(&patch[..end]);
+        value["truncated"] = json!(source_truncated || end < patch.len());
+        SurfaceResult::ok(value)
+    }
+
     async fn thread_read(&self, caller: &Caller, args: ThreadReadArgs) -> SurfaceResult {
         let view = match args.view.as_deref().map(str::trim) {
             None => ThreadReadView::Default,
@@ -10489,6 +10567,10 @@ mod mcp3b_contract_tests {
 
     fn make_host() -> (tempfile::TempDir, Host, ThreadId, Caller) {
         let dir = tempfile::tempdir().unwrap();
+        make_host_in(dir)
+    }
+
+    fn make_host_in(dir: tempfile::TempDir) -> (tempfile::TempDir, Host, ThreadId, Caller) {
         let store: Arc<dyn ThreadStore> = Arc::new(LaneAStore::open(dir.path()).unwrap().0);
         let opts = HostOptions::new(
             dir.path().to_path_buf(),
@@ -10537,6 +10619,99 @@ mod mcp3b_contract_tests {
             kind: ThreadKind::User,
         };
         (dir, host, card.id, caller)
+    }
+
+    #[tokio::test]
+    async fn thread_turn_diff_reads_checkpoints_and_enforces_access_and_budget() {
+        let scratch = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
+            .join(".cache/goat2/scratch/l4/turn-diff");
+        std::fs::create_dir_all(&scratch).unwrap();
+        let (dir, host, id, caller) = make_host_in(tempfile::tempdir_in(&scratch).unwrap());
+        let empty = crate::api::ThreadTurnDiffArgs {
+            thread_id: id.clone(),
+            from_turn_count: 0,
+            to_turn_count: 0,
+            ignore_whitespace: None,
+        };
+        assert!(host.thread_turn_diff(&caller, empty).await.is_ok());
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .current_dir(dir.path())
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.email", "test@example.invalid"]);
+        git(&["config", "user.name", "Test"]);
+        let commit = |turn: u32, content: &str| {
+            std::fs::write(dir.path().join("file.txt"), content).unwrap();
+            git(&["add", "file.txt"]);
+            let message = if turn == 0 {
+                "checkpoint".to_owned()
+            } else {
+                format!("checkpoint\n\nGOAT-Start-Turn: {}", turn - 1)
+            };
+            git(&["commit", "-q", "-m", &message]);
+            let reference = crate::checkpoint::diff::checkpoint_ref(id.as_str(), turn);
+            git(&["update-ref", &reference, "HEAD"]);
+        };
+        commit(0, "before\n");
+        commit(1, "after\n");
+        commit(
+            2,
+            &format!("after\n{}", "quote \" and café\n".repeat(30000)),
+        );
+        let args = |thread: &ThreadId, from: u32, to: u32| crate::api::ThreadTurnDiffArgs {
+            thread_id: thread.clone(),
+            from_turn_count: from,
+            to_turn_count: to,
+            ignore_whitespace: None,
+        };
+        let SurfaceResult::Ok { value, .. } = host.thread_turn_diff(&caller, args(&id, 0, 1)).await
+        else {
+            panic!("diff failed")
+        };
+        assert!(value["diff"].as_str().unwrap().contains("-before\n+after"));
+        assert_eq!(value["truncated"], false);
+        let SurfaceResult::Ok { value, .. } = host.thread_turn_diff(&caller, args(&id, 1, 2)).await
+        else {
+            panic!("large diff failed")
+        };
+        assert_eq!(value["truncated"], true);
+        assert!(serde_json::to_vec(&value).unwrap().len() <= 256 * 1024);
+        assert!(
+            host.thread_turn_diff(&caller, args(&id, 2, 1))
+                .await
+                .is_error()
+        );
+        assert!(
+            host.thread_turn_diff(&caller, args(&id, 0, 3))
+                .await
+                .is_error()
+        );
+        let other = make_top_level(&host, &dir, "other", None);
+        assert!(
+            host.thread_turn_diff(&caller, args(&other, 0, 0))
+                .await
+                .is_error()
+        );
+        assert!(
+            host.thread_turn_diff(&caller, args(&ThreadId::new("remote-only"), 0, 0))
+                .await
+                .is_error()
+        );
+        assert!(
+            serde_json::from_value::<crate::api::ThreadTurnDiffArgs>(json!({
+                "threadId": id, "fromTurnCount": 0, "toTurnCount": 1, "host": "remote"
+            }))
+            .is_err()
+        );
     }
 
     fn make_child(

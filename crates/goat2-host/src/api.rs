@@ -760,6 +760,17 @@ pub struct ThreadSendArgs {
     pub client_request_id: Option<String>,
 }
 
+/// `thread.turn_diff`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ThreadTurnDiffArgs {
+    pub thread_id: ThreadId,
+    pub from_turn_count: u32,
+    pub to_turn_count: u32,
+    #[serde(default)]
+    pub ignore_whitespace: Option<bool>,
+}
+
 /// `thread.read`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1757,6 +1768,7 @@ pub trait McpHost: Send + Sync + 'static {
     ) -> Result<(), SurfaceError>;
     async fn project_update(&self, caller: &Caller, args: ProjectUpdateArgs) -> SurfaceResult;
     async fn thread_read(&self, caller: &Caller, args: ThreadReadArgs) -> SurfaceResult;
+    async fn thread_turn_diff(&self, caller: &Caller, args: ThreadTurnDiffArgs) -> SurfaceResult;
     async fn thread_list(&self, caller: &Caller, args: ThreadListArgs) -> SurfaceResult;
     async fn thread_wait(&self, caller: &Caller, args: ThreadWaitArgs) -> SurfaceResult;
     async fn thread_stop(&self, caller: &Caller, args: ThreadStopArgs) -> SurfaceResult;
