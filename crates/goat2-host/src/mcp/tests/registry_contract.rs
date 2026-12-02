@@ -641,15 +641,14 @@ fn loader_rejects_cross_namespace_collisions_in_both_orders() {
 }
 
 #[test]
-fn generated_call_description_uses_registered_v1_common_paths_within_budget() {
-    let v1 = [
+fn generated_call_description_uses_registered_common_paths_within_budget() {
+    let common_paths = [
         "thread.read",
         "thread.send",
         "thread.status",
         "thread.list",
         "thread.search",
         "thread.wait",
-        "thread.unwatch",
         "thread.launch",
         "thread.interrupt",
         "thread.report_result",
@@ -658,8 +657,6 @@ fn generated_call_description_uses_registered_v1_common_paths_within_budget() {
         "task.cancel",
         "origin.report",
         "pull_request.link",
-        "pull_request.watch",
-        "pull_request.unwatch",
         "pull_request.list",
         "review_findings.record",
         "host.status",
@@ -670,11 +667,8 @@ fn generated_call_description_uses_registered_v1_common_paths_within_budget() {
         "decision.request",
         "handoff.create",
     ];
-    let expected: Vec<_> = v1
-        .iter()
-        .filter_map(|p| registry().iter().find(|e| e["path"] == *p))
-        .map(signature)
-        .collect();
+    assert_eq!(CORE_SIGNATURE_PATHS, common_paths);
+    let expected = core_signatures(registry());
     let tool = listed_tools(registry())
         .into_iter()
         .find(|t| t.name == "goat_call")

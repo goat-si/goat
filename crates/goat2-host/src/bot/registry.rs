@@ -8,8 +8,10 @@
 use std::sync::Arc;
 
 use goat2_contracts::{
-    BotFace, BotId, BotProfile, BotRole, ModelSelection, ProviderInstanceId, ThreadKind,
+    BotFace, BotId, BotProfile, BotRole, ModelSelection, ProviderInstanceId, ThreadCard, ThreadId,
+    ThreadKind,
 };
+use serde::{Deserialize, Serialize};
 
 use crate::api::CardUpdate;
 use crate::core::Host;
@@ -18,6 +20,18 @@ use crate::core::commands::{
 };
 use crate::store::StoreError;
 use crate::util::new_id;
+
+/// Persisted `bots/<botId>.json` record: the contract `BotProfile` flattened alongside
+/// host-private deferred-switch state so mid-turn switches survive host restarts while staying
+/// backward-compatible with plain `BotProfile` files.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BotRecord {
+    #[serde(flatten)]
+    profile: BotProfile,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_deferred_switch: Option<ModelSelection>,
+}
 
 /// The bot folder (`<dataDir>/bots/<botId>/`: notes, session record).
 pub fn bot_dir(data_dir: &std::path::Path, bot_id: &BotId) -> std::path::PathBuf {
@@ -28,8 +42,40 @@ fn bots_dir(host: &Host) -> std::path::PathBuf {
     host.options().data_dir.join("bots")
 }
 
-/// `BotFace.goat` is read but never used (owner decision, PRD Part 6 appearance,
-/// goat2-design 2fd48f1): the main bot shows GOAT 1's face chosen by its role, member bots show
+fn bot_path(host: &Host, bot_id: &BotId) -> std::path::PathBuf {
+    bots_dir(host).join(format!("{bot_id}.json"))
+}
+
+fn read_bot_record(path: &std::path::Path) -> Result<BotRecord, String> {
+    std::fs::read(path)
+        .map_err(|e| e.to_string())
+        .and_then(|bytes| serde_json::from_slice::<BotRecord>(&bytes).map_err(|e| e.to_string()))
+}
+
+fn read_pending_deferred_switch_at(path: &std::path::Path) -> Option<ModelSelection> {
+    read_bot_record(path)
+        .ok()
+        .and_then(|record| record.pending_deferred_switch)
+}
+
+/// Authoritative model selection derived from a thread card's engine state.
+pub(crate) fn thread_selection(card: &ThreadCard) -> ModelSelection {
+    let mut selection = card.engine.model_selection.clone();
+    selection.instance_id = card.engine.provider_instance_id.clone();
+    selection
+}
+
+fn bot_id_for_thread(host: &Host, thread: &ThreadId) -> Option<BotId> {
+    bot_of_thread(host, thread).map(|b| b.bot_id).or_else(|| {
+        host.inner
+            .store
+            .card(thread)
+            .filter(|c| c.kind == ThreadKind::Bot)
+            .and_then(|c| c.bot_id)
+    })
+}
+
+/// `BotFace.goat` is read but never used: the main bot shows its role mark, member bots show
 /// their shape and colour, so the host always stores the flag false (on create, update and load;
 /// old data still loads).
 pub fn face_for(_role: &BotRole, mut face: BotFace) -> BotFace {
@@ -37,14 +83,15 @@ pub fn face_for(_role: &BotRole, mut face: BotFace) -> BotFace {
     face
 }
 
-/// v1 BOT_INSTRUCTIONS_MAX_BYTES: the bot store refuses instructions over 16384 UTF-8 bytes
-/// before writing (contracts check the 16384-character limit; JSON Schema cannot count bytes).
+/// The bot store refuses instructions over 16384 UTF-8 bytes before writing (contracts check
+/// the 16384-character limit; JSON Schema cannot count bytes).
 pub fn instructions_fit(text: Option<&str>) -> bool {
     text.is_none_or(|t| t.len() <= goat2_contracts::limits::BOT_INSTRUCTIONS_MAX_BYTES)
 }
 
 /// One profile change at a time per process (read, change, save and broadcast together), so
-/// update_bot, change_thread and the catalog reconcile never write over each other.
+/// update_bot, change_thread, deferred switch persistence, and startup/catalog reconciliation
+/// never write over each other.
 static WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Validate that a `bot_id` is a single normal path segment so `<dataDir>/bots/<botId>` can
@@ -59,8 +106,8 @@ pub(crate) fn is_safe_bot_id(bot_id: &BotId) -> bool {
         && components.next().is_none()
 }
 
-pub(crate) fn save_bot(host: &Host, profile: &BotProfile) -> Result<(), StoreError> {
-    if !is_safe_bot_id(&profile.bot_id) {
+fn save_bot_record(host: &Host, record: &BotRecord) -> Result<(), StoreError> {
+    if !is_safe_bot_id(&record.profile.bot_id) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "invalid bot identifier",
@@ -69,12 +116,121 @@ pub(crate) fn save_bot(host: &Host, profile: &BotProfile) -> Result<(), StoreErr
     }
     let dir = bots_dir(host);
     std::fs::create_dir_all(&dir)?;
-    let tmp = dir.join(format!("{}.{}.json.tmp", profile.bot_id, new_id("w")));
-    std::fs::write(
-        &tmp,
-        serde_json::to_vec_pretty(profile).map_err(std::io::Error::other)?,
-    )?;
-    std::fs::rename(tmp, dir.join(format!("{}.json", profile.bot_id)))?;
+    let tmp = dir.join(format!(
+        "{}.{}.json.tmp",
+        record.profile.bot_id,
+        new_id("w")
+    ));
+    let bytes = serde_json::to_vec_pretty(record).map_err(std::io::Error::other)?;
+    std::fs::write(&tmp, bytes)
+        .and_then(|()| std::fs::rename(&tmp, dir.join(format!("{}.json", record.profile.bot_id))))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })?;
+    Ok(())
+}
+
+/// Read any persisted pending deferred provider switch for a bot thread from `bots/<botId>.json`.
+/// Safe to call during startup settlement before `load_bots` populates `host.inner.bots`.
+pub(crate) fn persisted_pending_deferred_switch(
+    host: &Host,
+    card: &ThreadCard,
+) -> Option<ModelSelection> {
+    if card.kind != ThreadKind::Bot {
+        return None;
+    }
+    let bot_id = card
+        .bot_id
+        .clone()
+        .or_else(|| bot_of_thread(host, &card.id).map(|b| b.bot_id))?;
+    let _write = WRITES.lock().expect("bot writes");
+    read_pending_deferred_switch_at(&bot_path(host, &bot_id))
+}
+
+/// Persist or clear the pending deferred provider switch in `bots/<botId>.json`.
+pub(crate) fn set_pending_deferred_switch(
+    host: &Host,
+    thread: &ThreadId,
+    pending: Option<ModelSelection>,
+) -> Result<(), StoreError> {
+    let _write = WRITES.lock().expect("bot writes");
+    let Some(bot_id) = bot_id_for_thread(host, thread) else {
+        return Ok(());
+    };
+    let path = bot_path(host, &bot_id);
+    if !path.exists() {
+        return Ok(());
+    }
+    let mut record = match read_bot_record(&path) {
+        Ok(record) => record,
+        Err(err) => {
+            tracing::warn!(
+                bot = %bot_id,
+                %err,
+                "cannot update pending deferred switch on unreadable bot profile"
+            );
+            return Ok(());
+        }
+    };
+    if record.pending_deferred_switch == pending {
+        return Ok(());
+    }
+    record.pending_deferred_switch = pending;
+    save_bot_record(host, &record)
+}
+
+/// Clear any persisted pending deferred switch and align `bots/<botId>.json` (and in-memory
+/// `BotProfile`) with the bot thread's active selection after a deferred switch is applied,
+/// cancelled, or dropped.
+pub(crate) fn sync_bot_after_deferred_switch(
+    host: &Host,
+    thread: &ThreadId,
+    active_selection: ModelSelection,
+) -> Result<(), StoreError> {
+    let _write = WRITES.lock().expect("bot writes");
+    let Some(bot_id) = bot_id_for_thread(host, thread) else {
+        return Ok(());
+    };
+    let path = bot_path(host, &bot_id);
+    if !path.exists() {
+        return Ok(());
+    }
+    let mut record = match read_bot_record(&path) {
+        Ok(record) => record,
+        Err(err) => {
+            tracing::warn!(
+                bot = %bot_id,
+                %err,
+                "cannot reconcile unreadable bot profile after deferred switch"
+            );
+            return Ok(());
+        }
+    };
+    let had_pending = record.pending_deferred_switch.is_some();
+    let profile_changed = record.profile.default_model_selection != active_selection;
+    if !had_pending && !profile_changed {
+        return Ok(());
+    }
+    record.pending_deferred_switch = None;
+    record.profile.default_model_selection = active_selection;
+    save_bot_record(host, &record)?;
+    if profile_changed {
+        let updated_in_memory = {
+            let mut bots = host.inner.bots.lock().expect("bots");
+            if let Some(slot) = bots.iter_mut().find(|b| b.bot_id == bot_id) {
+                *slot = record.profile.clone();
+                true
+            } else {
+                false
+            }
+        };
+        if updated_in_memory {
+            let _ = host
+                .inner
+                .cards_tx
+                .send(CardUpdate::BotChanged(Arc::new(record.profile)));
+        }
+    }
     Ok(())
 }
 
@@ -123,7 +279,13 @@ pub(crate) fn create_bot(
         instructions: None,
         archived_at: None,
     };
-    save_bot(host, &profile)?;
+    save_bot_record(
+        host,
+        &BotRecord {
+            profile: profile.clone(),
+            pending_deferred_switch: None,
+        },
+    )?;
     host.inner.bots.lock().expect("bots").push(profile.clone());
     let _ = host
         .inner
@@ -132,8 +294,7 @@ pub(crate) fn create_bot(
     Ok(profile)
 }
 
-/// Replace a bot's profile (v1 ChannelBotProfiles update: fields not given stay). Saved, then
-/// broadcast as `bot_changed`.
+/// Replace a bot's profile (fields not given stay). Saved, then broadcast as `bot_changed`.
 pub(crate) fn update_bot(
     host: &Host,
     bot_id: &BotId,
@@ -156,11 +317,25 @@ pub(crate) fn update_bot_if(
     let Some(mut profile) = host.bot(bot_id) else {
         return Ok(None);
     };
+    let old_selection = profile.default_model_selection.clone();
     if !change(&mut profile) {
         return Ok(Some(profile));
     }
     profile.face = face_for(&profile.role, profile.face.clone());
-    save_bot(host, &profile)?;
+    let mut pending_deferred_switch = read_pending_deferred_switch_at(&bot_path(host, bot_id));
+    if let Some(pending) = pending_deferred_switch.as_ref()
+        && profile.default_model_selection != old_selection
+        && pending.instance_id == profile.default_model_selection.instance_id
+    {
+        pending_deferred_switch = Some(profile.default_model_selection.clone());
+    }
+    save_bot_record(
+        host,
+        &BotRecord {
+            profile: profile.clone(),
+            pending_deferred_switch,
+        },
+    )?;
     {
         let mut bots = host.inner.bots.lock().expect("bots");
         if let Some(slot) = bots.iter_mut().find(|b| &b.bot_id == bot_id) {
@@ -266,50 +441,107 @@ pub(crate) fn initial_main_bot_selection(host: &Host) -> ModelSelection {
     }
 }
 
-/// Load `bots/*.json`; create the main bot GOAT on first start.
+/// Load `bots/*.json`, reconcile each bot's persisted provider/model and deferred-switch state
+/// against its active thread card, and create the main bot GOAT on first start.
 pub(crate) fn load_bots(host: &Host) -> Result<(), StoreError> {
     let dir = bots_dir(host);
     let mut bots = Vec::new();
     // Profiles that exist but cannot be read or parsed: never replaced (a damaged main bot's
     // profile would otherwise be overwritten by a new main bot, losing its thread).
     let mut unreadable: Vec<std::path::PathBuf> = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(&dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().is_none_or(|e| e != "json") {
-                continue;
-            }
-            let parsed = std::fs::read(&path)
-                .map_err(|e| e.to_string())
-                .and_then(|bytes| {
-                    serde_json::from_slice::<BotProfile>(&bytes).map_err(|e| e.to_string())
-                });
-            let mut profile = match parsed {
-                Ok(profile) => profile,
-                Err(err) => {
-                    tracing::error!(path = %path.display(), %err, "a bot profile cannot be read; it is left as it is");
-                    unreadable.push(path);
+    let has_main = {
+        let _write = WRITES.lock().expect("bot writes");
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().is_none_or(|e| e != "json") {
                     continue;
                 }
-            };
-            {
-                let face = face_for(&profile.role, profile.face.clone());
-                if face != profile.face {
-                    // Older data with the flag set: stored false from now on (owner b794ff3).
-                    profile.face = face;
-                    if let Err(err) = save_bot(host, &profile) {
-                        tracing::warn!(bot = %profile.bot_id, %err, "bot face not rewritten");
+                let mut record = match read_bot_record(&path) {
+                    Ok(record) => record,
+                    Err(err) => {
+                        tracing::error!(path = %path.display(), %err, "a bot profile cannot be read; it is left as it is");
+                        unreadable.push(path);
+                        continue;
+                    }
+                };
+                let mut dirty = false;
+                let face = face_for(&record.profile.role, record.profile.face.clone());
+                if face != record.profile.face {
+                    record.profile.face = face;
+                    dirty = true;
+                }
+                if let Some(card) = host.inner.store.card(&record.profile.session_thread_id) {
+                    let active = thread_selection(&card);
+                    if let Some(pending) = record.pending_deferred_switch.clone() {
+                        let same_provider = card.engine.provider_instance_id == pending.instance_id;
+                        let target_enabled = host
+                            .inner
+                            .providers
+                            .instance(pending.instance_id.as_str())
+                            .is_some_and(|i| i.enabled);
+                        if same_provider {
+                            // Either the deferred switch already landed on the thread or targets
+                            // the thread's current provider: clear pending state and match thread.
+                            record.pending_deferred_switch = None;
+                            if record.profile.default_model_selection != active {
+                                record.profile.default_model_selection = active;
+                            }
+                            dirty = true;
+                        } else if target_enabled {
+                            // Cross-provider deferred switch is still pending for an enabled target
+                            // provider: keep pending state and align profile so startup
+                            // reconciliation / the thread actor applies it cleanly.
+                            if record.profile.default_model_selection != pending {
+                                record.profile.default_model_selection = pending;
+                                dirty = true;
+                            }
+                        } else {
+                            // Target provider was disabled or removed before restart: drop the
+                            // unapplicable deferred switch and reconcile the profile to the active
+                            // thread so profile and thread never stay out of sync.
+                            tracing::warn!(
+                                bot = %record.profile.bot_id,
+                                thread = %record.profile.session_thread_id,
+                                pending_instance = %pending.instance_id,
+                                thread_instance = %active.instance_id,
+                                "dropping pending deferred bot switch for disabled or missing provider; reconciling profile to active thread"
+                            );
+                            record.pending_deferred_switch = None;
+                            if record.profile.default_model_selection != active {
+                                record.profile.default_model_selection = active;
+                            }
+                            dirty = true;
+                        }
+                    } else if record.profile.default_model_selection != active {
+                        // No deferred switch is pending, yet the persisted profile disagrees with
+                        // the active thread card: reconcile the profile to the thread's real state.
+                        tracing::warn!(
+                            bot = %record.profile.bot_id,
+                            thread = %record.profile.session_thread_id,
+                            profile_instance = %record.profile.default_model_selection.instance_id,
+                            profile_model = %record.profile.default_model_selection.model,
+                            thread_instance = %active.instance_id,
+                            thread_model = %active.model,
+                            "reconciling bot profile selection with active thread state"
+                        );
+                        record.profile.default_model_selection = active;
+                        dirty = true;
                     }
                 }
-                bots.push(profile);
+                if dirty && let Err(err) = save_bot_record(host, &record) {
+                    tracing::warn!(bot = %record.profile.bot_id, %err, "reconciled bot profile not rewritten");
+                }
+                bots.push(record.profile);
             }
         }
-    }
-    bots.sort_by(|a, b| {
-        (a.role != BotRole::Main, &a.name).cmp(&(b.role != BotRole::Main, &b.name))
-    });
-    let has_main = bots.iter().any(|b| b.role == BotRole::Main);
-    *host.inner.bots.lock().expect("bots") = bots;
+        bots.sort_by(|a, b| {
+            (a.role != BotRole::Main, &a.name).cmp(&(b.role != BotRole::Main, &b.name))
+        });
+        let has_main = bots.iter().any(|b| b.role == BotRole::Main);
+        *host.inner.bots.lock().expect("bots") = bots;
+        has_main
+    };
     if !has_main && !unreadable.is_empty() {
         // It may be the main bot's own profile: creating a main bot now would overwrite it.
         tracing::error!(
@@ -332,4 +564,420 @@ pub(crate) fn load_bots(host: &Host) -> Result<(), StoreError> {
         )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::time::{Duration, Instant};
+
+    use goat2_contracts::{ClientFrame, ProviderProbeResult, ServerProviderModel};
+
+    use super::*;
+    use crate::api::WsHost;
+    use crate::core::HostOptions;
+    use crate::engine::EngineFactory;
+    use crate::engine::fake::{FakeEngine, FakeScript};
+    use crate::stall::StallRecorder;
+    use crate::store::LaneAStore;
+
+    fn probe_ready(slug: &str) -> ProviderProbeResult {
+        let models: Vec<ServerProviderModel> = serde_json::from_value(serde_json::json!([{
+            "slug": slug,
+            "name": slug.to_uppercase(),
+            "isCustom": false,
+            "isDefault": true,
+            "capabilities": null,
+        }]))
+        .unwrap();
+        serde_json::from_value(serde_json::json!({
+            "installed": true,
+            "version": "1.0",
+            "status": "ready",
+            "auth": { "status": "authenticated" },
+            "models": models,
+            "checkedAt": "2026-12-02T00:00:00Z",
+        }))
+        .unwrap()
+    }
+
+    async fn open_host(dir: &std::path::Path, engines: Vec<(&str, FakeEngine)>) -> Host {
+        let (store, report) = LaneAStore::open(dir).unwrap();
+        let stall = StallRecorder::open(dir).unwrap();
+        let opts = HostOptions {
+            memory_sample: Duration::from_secs(3600),
+            ..HostOptions::new(dir.to_path_buf(), 1, "t".into(), "/tmp".into())
+        };
+        let factories: BTreeMap<String, Arc<dyn EngineFactory>> = engines
+            .into_iter()
+            .map(|(k, e)| (k.to_owned(), Arc::new(e) as Arc<dyn EngineFactory>))
+            .collect();
+        let settled: Vec<ThreadId> = report
+            .settled
+            .iter()
+            .map(|s| ThreadId::new(s.thread_id.clone()))
+            .collect();
+        let host = Host::open_with_factories(opts, Arc::new(store), factories, stall).unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&settled).await.unwrap();
+        host
+    }
+
+    async fn eventually(what: &str, f: impl Fn() -> bool) {
+        let start = Instant::now();
+        while !f() {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "timed out waiting for: {what}"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    #[test]
+    fn bot_record_json_is_backward_compatible_with_plain_bot_profile() {
+        let profile = BotProfile {
+            bot_id: BotId::new("goat"),
+            name: "GOAT".into(),
+            purpose: "Main".into(),
+            face: BotFace {
+                shape: "goat".into(),
+                color: "#0169CC".into(),
+                goat: false,
+            },
+            role: BotRole::Main,
+            session_thread_id: ThreadId::new("t-main"),
+            default_model_selection: ModelSelection {
+                instance_id: ProviderInstanceId::new("codex"),
+                model: "gpt-6.1-terra".into(),
+                options: None,
+            },
+            instructions: Some("Keep replies concise.".into()),
+            archived_at: None,
+        };
+
+        // Plain BotProfile JSON deserializes as BotRecord with no pending switch.
+        let plain_json = serde_json::to_vec(&profile).unwrap();
+        let decoded: BotRecord = serde_json::from_slice(&plain_json).unwrap();
+        assert_eq!(decoded.profile, profile);
+        assert_eq!(decoded.pending_deferred_switch, None);
+
+        // BotRecord without pending_deferred_switch omits the extra key on disk.
+        let record_without_pending = serde_json::to_value(&decoded).unwrap();
+        assert!(
+            record_without_pending
+                .get("pendingDeferredSwitch")
+                .is_none()
+        );
+
+        // BotRecord with pending_deferred_switch round-trips and still parses as BotProfile.
+        let pending = ModelSelection {
+            instance_id: ProviderInstanceId::new("claudeAgent"),
+            model: "claude-sonnet-4-6".into(),
+            options: None,
+        };
+        let with_pending = BotRecord {
+            profile: profile.clone(),
+            pending_deferred_switch: Some(pending.clone()),
+        };
+        let bytes = serde_json::to_vec_pretty(&with_pending).unwrap();
+        let round_tripped: BotRecord = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(round_tripped.profile, profile);
+        assert_eq!(round_tripped.pending_deferred_switch, Some(pending));
+        let as_profile: BotProfile = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(as_profile, profile);
+    }
+
+    #[tokio::test]
+    async fn startup_load_bots_reconciles_mismatched_profile_to_active_thread_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let codex = FakeEngine::new(FakeScript::default());
+        codex.set_probe(Ok(probe_ready("gpt-6.1-terra")));
+        let claude = FakeEngine::new(FakeScript::default());
+        claude.set_probe(Ok(probe_ready("claude-sonnet-4-6")));
+
+        let host1 = open_host(
+            dir.path(),
+            vec![("codex", codex.clone()), ("claudeAgent", claude.clone())],
+        )
+        .await;
+        let main = host1
+            .bots_snapshot()
+            .into_iter()
+            .find(|b| b.role == BotRole::Main)
+            .unwrap();
+        let tid = main.session_thread_id.clone();
+        let expected_active = thread_selection(&host1.store().card(&tid).unwrap());
+        host1.shutdown().await;
+        drop(host1);
+
+        // Corrupt bots/goat.json to point at a mismatched provider/model with no pending switch.
+        let path = dir.path().join("bots/goat.json");
+        let mut stale_profile: BotProfile =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        stale_profile.default_model_selection = ModelSelection {
+            instance_id: ProviderInstanceId::new("claudeAgent"),
+            model: "claude-sonnet-4-6".into(),
+            options: None,
+        };
+        std::fs::write(&path, serde_json::to_vec_pretty(&stale_profile).unwrap()).unwrap();
+
+        // Restart: load_bots reconciles profile back to the active thread's real provider/model.
+        let host2 = open_host(dir.path(), vec![("codex", codex), ("claudeAgent", claude)]).await;
+        let reloaded = host2
+            .bots_snapshot()
+            .into_iter()
+            .find(|b| b.role == BotRole::Main)
+            .unwrap();
+        assert_eq!(reloaded.default_model_selection, expected_active);
+        let persisted = read_bot_record(&path).unwrap();
+        assert_eq!(persisted.profile.default_model_selection, expected_active);
+        assert_eq!(persisted.pending_deferred_switch, None);
+        assert_eq!(
+            thread_selection(&host2.store().card(&tid).unwrap()),
+            expected_active
+        );
+        host2.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn mid_turn_restart_with_pending_deferred_switch_applies_before_queued_followup() {
+        let dir = tempfile::tempdir().unwrap();
+        let codex1 = FakeEngine::new(FakeScript {
+            auto_finish: false,
+            ..FakeScript::default()
+        });
+        codex1.set_probe(Ok(probe_ready("gpt-6.1-terra")));
+        let claude1 = FakeEngine::new(FakeScript::default());
+        claude1.set_probe(Ok(probe_ready("claude-sonnet-4-6")));
+
+        let host1 = open_host(
+            dir.path(),
+            vec![("codex", codex1.clone()), ("claudeAgent", claude1.clone())],
+        )
+        .await;
+        host1
+            .command(ClientFrame::RefreshProviders {
+                req_id: "r".into(),
+                client_request_id: "rp-1".into(),
+                instance_id: None,
+                refresh_models: None,
+            })
+            .await
+            .unwrap();
+        let main = host1
+            .bots_snapshot()
+            .into_iter()
+            .find(|b| b.role == BotRole::Main)
+            .unwrap();
+        let tid = main.session_thread_id.clone();
+
+        // Start a turn on codex and leave it active.
+        host1
+            .command(ClientFrame::SendInput {
+                req_id: "r".into(),
+                client_request_id: "in-1".into(),
+                thread_id: tid.clone(),
+                text: "in-flight codex turn".into(),
+                mode: goat2_contracts::InputMode::Followup,
+                attachments: None,
+                workspace_strategy: None,
+            })
+            .await
+            .unwrap();
+        eventually("codex turn active", || codex1.active_turn(&tid).is_some()).await;
+
+        // Request a cross-provider bot switch while busy -> deferred and persisted on disk.
+        let target = ModelSelection {
+            instance_id: ProviderInstanceId::new("claudeAgent"),
+            model: "claude-sonnet-4-6".into(),
+            options: None,
+        };
+        host1
+            .command(ClientFrame::UpdateBot {
+                req_id: "r".into(),
+                client_request_id: "ub-defer".into(),
+                bot_id: main.bot_id.clone(),
+                name: None,
+                purpose: None,
+                face: None,
+                default_model_selection: Some(target.clone()),
+                instructions: None,
+            })
+            .await
+            .unwrap();
+        let path = dir.path().join("bots/goat.json");
+        let persisted_before = read_bot_record(&path).unwrap();
+        assert_eq!(
+            persisted_before.pending_deferred_switch,
+            Some(target.clone())
+        );
+        assert_eq!(
+            host1
+                .store()
+                .card(&tid)
+                .unwrap()
+                .engine
+                .provider_instance_id
+                .as_str(),
+            "codex"
+        );
+
+        // Queue a follow-up message behind the finishing turn before the restart.
+        host1
+            .command(ClientFrame::SendInput {
+                req_id: "r".into(),
+                client_request_id: "in-2".into(),
+                thread_id: tid.clone(),
+                text: "must run on claude after restart".into(),
+                mode: goat2_contracts::InputMode::Steer,
+                attachments: None,
+                workspace_strategy: None,
+            })
+            .await
+            .unwrap();
+
+        // Simulate abrupt mid-turn host stop/restart (shut down host while turn is active, then
+        // reopen the store and host with fresh engines).
+        host1.shutdown().await;
+        drop(host1);
+
+        let codex2 = FakeEngine::new(FakeScript::default());
+        codex2.set_probe(Ok(probe_ready("gpt-6.1-terra")));
+        let claude2 = FakeEngine::new(FakeScript::default());
+        claude2.set_probe(Ok(probe_ready("claude-sonnet-4-6")));
+        let host2 = open_host(
+            dir.path(),
+            vec![("codex", codex2.clone()), ("claudeAgent", claude2.clone())],
+        )
+        .await;
+
+        // Deferred switch must apply BEFORE the queued follow-up starts, so claude2 handles it and
+        // codex2 never runs a turn.
+        eventually("queued follow-up ran on claude after restart", || {
+            !claude2.turn_texts(&tid).is_empty()
+                && host2.store().card(&tid).unwrap().status == goat2_contracts::ThreadStatus::Idle
+        })
+        .await;
+        assert!(
+            codex2.turn_texts(&tid).is_empty(),
+            "queued follow-up must not start on stale codex provider after restart"
+        );
+        assert_eq!(thread_selection(&host2.store().card(&tid).unwrap()), target);
+        let persisted_after = read_bot_record(&path).unwrap();
+        assert_eq!(persisted_after.profile.default_model_selection, target);
+        assert_eq!(persisted_after.pending_deferred_switch, None);
+        host2.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn mid_turn_restart_drops_pending_deferred_switch_for_disabled_provider_and_reconciles() {
+        let dir = tempfile::tempdir().unwrap();
+        let codex1 = FakeEngine::new(FakeScript {
+            auto_finish: false,
+            ..FakeScript::default()
+        });
+        codex1.set_probe(Ok(probe_ready("gpt-6.1-terra")));
+        let claude1 = FakeEngine::new(FakeScript::default());
+        claude1.set_probe(Ok(probe_ready("claude-sonnet-4-6")));
+
+        let host1 = open_host(
+            dir.path(),
+            vec![("codex", codex1.clone()), ("claudeAgent", claude1.clone())],
+        )
+        .await;
+        host1
+            .command(ClientFrame::RefreshProviders {
+                req_id: "r".into(),
+                client_request_id: "rp-dis".into(),
+                instance_id: None,
+                refresh_models: None,
+            })
+            .await
+            .unwrap();
+        let main = host1
+            .bots_snapshot()
+            .into_iter()
+            .find(|b| b.role == BotRole::Main)
+            .unwrap();
+        let tid = main.session_thread_id.clone();
+
+        host1
+            .command(ClientFrame::SendInput {
+                req_id: "r".into(),
+                client_request_id: "dis-in-1".into(),
+                thread_id: tid.clone(),
+                text: "running on codex".into(),
+                mode: goat2_contracts::InputMode::Followup,
+                attachments: None,
+                workspace_strategy: None,
+            })
+            .await
+            .unwrap();
+        eventually("codex active", || codex1.active_turn(&tid).is_some()).await;
+
+        host1
+            .command(ClientFrame::UpdateBot {
+                req_id: "r".into(),
+                client_request_id: "ub-defer-dis".into(),
+                bot_id: main.bot_id.clone(),
+                name: None,
+                purpose: None,
+                face: None,
+                default_model_selection: Some(ModelSelection {
+                    instance_id: ProviderInstanceId::new("claudeAgent"),
+                    model: "claude-sonnet-4-6".into(),
+                    options: None,
+                }),
+                instructions: None,
+            })
+            .await
+            .unwrap();
+        let path = dir.path().join("bots/goat.json");
+        assert!(
+            read_bot_record(&path)
+                .unwrap()
+                .pending_deferred_switch
+                .is_some()
+        );
+        host1.shutdown().await;
+        drop(host1);
+
+        // Disable claudeAgent before restarting the host.
+        std::fs::write(
+            dir.path().join("provider-instances.json"),
+            serde_json::to_vec_pretty(&serde_json::json!([
+                { "instanceId": "codex", "driver": "codex", "enabled": true },
+                { "instanceId": "claudeAgent", "driver": "claudeAgent", "enabled": false }
+            ]))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let codex2 = FakeEngine::new(FakeScript::default());
+        codex2.set_probe(Ok(probe_ready("gpt-6.1-terra")));
+        let claude2 = FakeEngine::new(FakeScript::default());
+        claude2.set_probe(Ok(probe_ready("claude-sonnet-4-6")));
+        let host2 = open_host(
+            dir.path(),
+            vec![("codex", codex2), ("claudeAgent", claude2)],
+        )
+        .await;
+
+        let card_after = host2.store().card(&tid).unwrap();
+        let expected = thread_selection(&card_after);
+        assert_eq!(expected.instance_id.as_str(), "codex");
+
+        let bot_after = host2
+            .bots_snapshot()
+            .into_iter()
+            .find(|b| b.role == BotRole::Main)
+            .unwrap();
+        assert_eq!(bot_after.default_model_selection, expected);
+
+        let persisted = read_bot_record(&path).unwrap();
+        assert_eq!(persisted.profile.default_model_selection, expected);
+        assert_eq!(persisted.pending_deferred_switch, None);
+        host2.shutdown().await;
+    }
 }

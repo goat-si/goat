@@ -16,7 +16,14 @@
         "purpose": { "type": "string", "minLength": 1 },
         "apps": {
           "type": "array",
+          "minItems": 1,
           "items": { "type": "string", "minLength": 1 }
+        },
+        "foreground": { "type": "boolean" },
+        "minutes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1440
         },
         "timeoutMs": {
           "type": "integer",
@@ -33,11 +40,12 @@
         "args": {
           "purpose": "Verify layout alignment in TextEdit",
           "apps": ["com.apple.TextEdit"],
+          "minutes": 15,
           "clientRequestId": "cua-req-1"
         }
       }
     ],
-    "guide": "Request approval before controlling desktop applications. Returns ok immediately when all requested apps are already approved for this thread and run; otherwise returns needs_human with an approval handoff for the person. Excluded apps (such as password managers, System Settings, or GOAT itself) are refused.",
+    "guide": "Request approval before controlling desktop applications. Pass apps for background app access, or foreground:true with apps omitted for whole-desktop foreground control. Optionally pass minutes (1 to 1440) or timeoutMs to bound the request expiry. Returns ok immediately when already approved for this thread and run; otherwise opens a person-only approval card and returns needs_human. Excluded apps are refused.",
     "annotations": {
       "title": "Request computer use approval",
       "idempotentHint": false,
@@ -58,12 +66,15 @@
     "inputSchema": {
       "type": "object",
       "properties": {
+        "enabled": { "type": "boolean" },
         "apps": {
           "type": "array",
+          "minItems": 1,
           "items": { "type": "string", "minLength": 1 }
         },
         "revokeApps": {
           "type": "array",
+          "minItems": 1,
           "items": { "type": "string", "minLength": 1 }
         },
         "clientRequestId": { "type": "string" }
@@ -80,7 +91,7 @@
         }
       }
     ],
-    "guide": "Pass revokeApps to drop Always allow / active-run permissions for listed apps on this thread, and optionally pass apps to request approval for additional apps.",
+    "guide": "Pass revokeApps to drop Always allow / active-run permissions for listed apps on this thread, and optionally pass apps to request person-only approval for additional apps. apps and revokeApps must be disjoint and at least one must be non-empty. Toggling host-wide computer use with enabled is restricted to human settings and refused for thread callers.",
     "annotations": {
       "title": "Update computer use approvals",
       "idempotentHint": false,

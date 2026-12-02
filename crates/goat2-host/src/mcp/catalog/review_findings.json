@@ -48,7 +48,7 @@
         }
       }
     ],
-    "guide": "Record 1 to 100 decision or outcome entries for a review taskId. Decision entries require kind:'decision', findingId, severity, cites (string or null), summary, decision ('accepted'|'rebutted'), and evidence (object or null). Outcome entries require kind:'outcome', findingId, and link ({kind, ref}). Reuse clientRequestId for idempotent retries and reconcile with review_findings.export.",
+    "guide": "Record 1 to 100 decision or outcome entries for a role='review' taskId. Decision entries require kind:'decision', findingId, severity, cites (string or null), summary, decision ('accepted'|'rebutted'), and evidence (object or null). Rebutting critical or high severity findings requires non-null evidence. Outcome entries require kind:'outcome', findingId, and link ({kind, ref}). Reuse clientRequestId for idempotent retries and reconcile with review_findings.export.",
     "annotations": {
       "title": "Record review findings",
       "idempotentHint": false,
@@ -58,27 +58,31 @@
   {
     "path": "review_findings.export",
     "name": "goat_review_findings_export",
-    "summary": "Export the durable review ledger and materialized findings for a task",
-    "description": "Read the persisted review ledger entries and materialized findings for a given taskId.",
+    "summary": "Export durable review ledger entries and findings as JSONL and structured data",
+    "description": "Read persisted review ledger entries and materialized findings for a taskId or across owned review tasks, optionally filtered to the half-open [from, to) timestamp window.",
     "effect": "read",
     "requires": "thread",
     "inputSchema": {
       "type": "object",
       "properties": {
-        "taskId": { "type": "string", "minLength": 1 }
+        "taskId": { "type": "string", "minLength": 1 },
+        "from": { "type": "string", "minLength": 1 },
+        "to": { "type": "string", "minLength": 1 }
       },
-      "required": ["taskId"],
+      "required": [],
       "additionalProperties": false
     },
     "examples": [
       {
-        "title": "Export review findings for a task",
+        "title": "Export review findings for a task in a date window",
         "args": {
-          "taskId": "task_review_1"
+          "taskId": "task_review_1",
+          "from": "2026-01-01T00:00:00Z",
+          "to": "2026-12-31T23:59:59Z"
         }
       }
     ],
-    "guide": "Export all recorded review ledger entries and current materialized findings for taskId. Also used to reconcile review_findings.record after an uncertain outcome.",
+    "guide": "Export recorded review ledger entries and materialized findings for one taskId or across all owned review tasks. Pass optional RFC 3339 or YYYY-MM-DD bounds in from and to to filter entries to [from, to). Returns jsonl along with reviewLedger and findings. Also used to reconcile review_findings.record after an uncertain outcome.",
     "annotations": {
       "title": "Export review findings",
       "idempotentHint": true,

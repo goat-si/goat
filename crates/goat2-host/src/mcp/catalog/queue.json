@@ -136,10 +136,9 @@
     "path": "queue.reorder",
     "name": "goat_queue_reorder",
     "summary": "Reorder queued inputs on a thread",
-    "description": "Set the delivery order of queued inputs on this thread or an owned child thread by supplying every queuedRunId in the desired order.",
+    "description": "Move a queued input before another queued input (or to the end when beforeRunId is null), or supply the full ordered queuedRunIds list.",
     "effect": "write",
-    "capability": "none",
-    "capabilityReason": "Reorders pending queued inputs on the caller's own or child thread.",
+    "capability": "threads.launch",
     "requires": "thread",
     "idempotency": "key",
     "reconcile": "queue.list",
@@ -147,25 +146,29 @@
       "type": "object",
       "properties": {
         "threadId": { "type": "string" },
+        "queuedRunId": { "type": "string", "minLength": 1 },
+        "beforeRunId": { "type": ["string", "null"], "minLength": 1 },
         "queuedRunIds": {
           "type": "array",
+          "minItems": 1,
           "items": { "type": "string", "minLength": 1 }
         },
         "clientRequestId": { "type": "string" }
       },
-      "required": ["queuedRunIds"],
+      "required": [],
       "additionalProperties": false
     },
     "examples": [
       {
-        "title": "Reorder two queued inputs",
+        "title": "Move one queued input before another",
         "args": {
-          "queuedRunIds": ["inp_2", "inp_1"],
+          "queuedRunId": "inp_2",
+          "beforeRunId": "inp_1",
           "clientRequestId": "queue-reorder-1"
         }
       }
     ],
-    "guide": "Supply every currently queued input id in queuedRunIds in the new execution order. Reconcile with queue.list.",
+    "guide": "Pass queuedRunId with beforeRunId (or beforeRunId: null to move to the end), or supply every currently queued input id in queuedRunIds in the new execution order. Reconcile with queue.list.",
     "annotations": {
       "title": "Reorder queued thread inputs",
       "idempotentHint": true,

@@ -121,7 +121,9 @@ fn visible(host: &Host, caller: &ThreadId) -> Vec<ThreadCard> {
     host.store()
         .cards()
         .into_iter()
-        .filter(|c| &c.id == caller || c.parent.as_ref().is_some_and(|p| &p.thread_id == caller))
+        .filter(|c| {
+            &c.id == caller || super::routing::parent_thread_id(host, c).as_ref() == Some(caller)
+        })
         .collect()
 }
 
@@ -250,7 +252,8 @@ impl<'a> Ctx<'a> {
         read_log: bool,
     ) -> Result<Option<Self>, InboxError> {
         let store = host.store();
-        let parent = card.parent.as_ref().and_then(|p| store.card(&p.thread_id));
+        let parent_id = super::routing::parent_thread_id(host, card);
+        let parent = parent_id.as_ref().and_then(|id| store.card(id));
         let lines = if read_log {
             match store.read_after(&card.id, 0) {
                 Ok(lines) => lines,
@@ -362,7 +365,7 @@ impl<'a> Ctx<'a> {
             from: DecisionFrom {
                 thread_id: Some(card.id.clone()),
                 thread_title: Some(card.title.clone()),
-                parent_thread_id: card.parent.as_ref().map(|p| p.thread_id.clone()),
+                parent_thread_id: super::routing::parent_thread_id(host, card),
                 parent_thread_title: self.parent_title.clone(),
             },
             title: r.summary.clone(),

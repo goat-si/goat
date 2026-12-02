@@ -104,8 +104,30 @@ pub fn exceeds(limit: &RuntimeMode, mode: &RuntimeMode) -> bool {
     }
 }
 
+/// Parent thread that started `card`: direct `parent`, or `launched_by` when the launcher
+/// thread belongs to this host (e.g. `thread.launch` or `task.create`).
+pub(super) fn parent_thread_id(
+    host: &Host,
+    card: &goat2_contracts::ThreadCard,
+) -> Option<ThreadId> {
+    if let Some(parent) = card.parent.as_ref() {
+        return Some(parent.thread_id.clone());
+    }
+    let launched = card.launched_by.as_ref()?;
+    if let Some(env_id) = launched.environment_id.as_ref()
+        && crate::api::WsHost::this_machine(host).is_some_and(|m| m.node_id != env_id.as_str())
+    {
+        return None;
+    }
+    let id = launched.thread_id.as_str().trim();
+    if id.is_empty() || id == card.id.as_str() {
+        return None;
+    }
+    Some(ThreadId::new(id))
+}
+
 /// A worker opened `request`: wake its parent once and route the item to it first. Approvals and
-/// sign-ins go to the person only (v1: parentFirst needs no approval).
+/// sign-ins go to the person only.
 pub(crate) async fn opened(host: Host, child: ThreadId, request: RequestOpened) {
     // Only what a parent may answer wakes it (the same rule decision.answer applies).
     if super::decisions::human_required(&request.kind) || request.kind == RequestKind::Resend {
@@ -115,7 +137,7 @@ pub(crate) async fn opened(host: Host, child: ThreadId, request: RequestOpened) 
     let Some(card) = store.card(&child) else {
         return;
     };
-    let Some(parent) = card.parent.as_ref().map(|p| p.thread_id.clone()) else {
+    let Some(parent) = parent_thread_id(&host, &card) else {
         return;
     };
     let Some(parent_card) = store.card(&parent) else {
@@ -345,7 +367,7 @@ fn unrouted(host: &Host) -> Vec<Unrouted> {
         if card.needs_you.is_none() {
             continue;
         }
-        let Some(parent) = card.parent.as_ref().map(|p| p.thread_id.clone()) else {
+        let Some(parent) = parent_thread_id(host, &card) else {
             continue;
         };
         let Some(fold) = store.fold(&card.id) else {
@@ -378,10 +400,76 @@ fn unrouted(host: &Host) -> Vec<Unrouted> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use goat2_contracts::{
+        EngineConfig, ItemId, LaunchLineage, LaunchLineageKind, LaunchLineageVia, LogEvent,
+        ModelSelection, ParentRef, ProjectText, ProviderInstanceId, RequestId, RequestOrigin,
+        ThreadKind,
+    };
+
     use super::*;
+    use crate::core::HostOptions;
+    use crate::core::commands::{NewThread, create_thread};
+    use crate::engine::fake::{FakeEngine, FakeScript};
+    use crate::stall::StallRecorder;
+    use crate::store::LaneAStore;
+
+    async fn test_host() -> (Host, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let fake = FakeEngine::new(FakeScript {
+            auto_finish: false,
+            ..FakeScript::default()
+        });
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+            Arc::new(store),
+            Arc::new(fake),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        (host, dir)
+    }
+
+    fn test_engine() -> EngineConfig {
+        EngineConfig {
+            provider_instance_id: ProviderInstanceId::new("codex"),
+            model_selection: ModelSelection {
+                instance_id: ProviderInstanceId::new("codex"),
+                model: "gpt-6.1-terra".into(),
+                options: None,
+            },
+            runtime_mode: RuntimeMode::FullAccess,
+            cwd: "/tmp".into(),
+        }
+    }
+
+    fn open_request(id: &str, kind: RequestKind, summary: &str) -> RequestOpened {
+        RequestOpened {
+            computer_use_app: None,
+            code_cell_approval: None,
+            opened_at: None,
+            request_id: RequestId::new(id),
+            run_id: None,
+            item_id: None,
+            kind,
+            summary: summary.into(),
+            context: None,
+            options: None,
+            recommended: None,
+            item: None,
+            origin: Some(RequestOrigin::Agent),
+            expires_at: None,
+            secret: None,
+            handoff: None,
+        }
+    }
 
     #[test]
-    fn v1_ranks() {
+    fn runtime_mode_ranks() {
         assert!(exceeds(&RuntimeMode::Auto, &RuntimeMode::FullAccess));
         assert!(!exceeds(&RuntimeMode::FullAccess, &RuntimeMode::Auto));
         assert!(!exceeds(&RuntimeMode::Auto, &RuntimeMode::Auto));
@@ -389,5 +477,152 @@ mod tests {
             &RuntimeMode::FullAccess,
             &RuntimeMode::Unknown("later".into())
         ));
+    }
+
+    #[tokio::test]
+    async fn opened_and_unrouted_route_launched_by_thread_launch_and_task_create_to_parent_bot() {
+        let (host, _dir) = test_host().await;
+        let bot_thread = host.bots_snapshot()[0].session_thread_id.clone();
+
+        // 1. Worker launched via `thread.launch` (`parent: None`, local `launched_by`).
+        let launched_card = create_thread(
+            &host,
+            None,
+            NewThread {
+                project_id: None,
+                kind: ThreadKind::User,
+                title: "Launched worker".into(),
+                bot_id: None,
+                parent: None,
+                launched_by: Some(LaunchLineage {
+                    kind: LaunchLineageKind::Launch,
+                    thread_id: ProjectText::parse(bot_thread.as_str()).unwrap(),
+                    environment_id: None,
+                    environment_label: None,
+                    thread_title: Some("GOAT".into()),
+                    via: Some(LaunchLineageVia::ThreadLaunch),
+                    work_kind: None,
+                    run_id: None,
+                }),
+                side_chat_of: None,
+                engine: test_engine(),
+            },
+        )
+        .unwrap();
+        let req_launch = open_request("req-launch", RequestKind::Decision, "Deploy now?");
+        host.append(
+            &launched_card.id,
+            vec![LogEvent::RequestOpened(req_launch.clone())],
+        )
+        .unwrap();
+        opened(host.clone(), launched_card.id.clone(), req_launch.clone()).await;
+
+        let launch_item_id = super::super::decisions::item_id(&launched_card.id, &req_launch);
+        let launch_route = route(&host, &launch_item_id).expect("thread.launch item routed");
+        assert_eq!(launch_route.parent, bot_thread);
+        assert!(launch_route.wake.is_some());
+        assert_eq!(
+            routed_to(&host, &launch_item_id, false).0,
+            DecisionRoute::Parent
+        );
+        let wake_key = format!("decision-route:{launch_item_id}");
+        assert!(
+            host.store()
+                .read_after(&bot_thread, 0)
+                .unwrap()
+                .iter()
+                .any(|l| matches!(
+                    &l.event,
+                    LogEvent::InputAccepted(i) if i.client_request_id == wake_key
+                )),
+            "parent bot must receive decision wake from launched_by thread"
+        );
+        let parent_caller = crate::api::Caller {
+            thread_id: bot_thread.clone(),
+            run_id: goat2_contracts::RunId::new("run-parent"),
+            process_generation: 1,
+            kind: ThreadKind::Bot,
+        };
+        let read_res = super::super::decisions::read(
+            &host,
+            &parent_caller,
+            super::super::decisions::DecisionReadArgs {
+                id: launch_item_id.clone(),
+            },
+        )
+        .await;
+        assert!(
+            matches!(read_res, crate::api::SurfaceResult::Ok { .. }),
+            "parent bot must be able to read routed decision from launched_by thread: {read_res:?}"
+        );
+
+        // 2. Worker created via remote `task.create` lineage (`parent: None`, `launched_by` with
+        //    `via: DelegateTask`).
+        let task_card = create_thread(
+            &host,
+            None,
+            NewThread {
+                project_id: None,
+                kind: ThreadKind::Worker,
+                title: "Delegated task worker".into(),
+                bot_id: None,
+                parent: None,
+                launched_by: Some(LaunchLineage {
+                    kind: LaunchLineageKind::Launch,
+                    thread_id: ProjectText::parse(bot_thread.as_str()).unwrap(),
+                    environment_id: Some(ProjectText::parse("peer-origin").unwrap()),
+                    environment_label: Some("origin".into()),
+                    thread_title: Some("GOAT".into()),
+                    via: Some(LaunchLineageVia::DelegateTask),
+                    work_kind: None,
+                    run_id: None,
+                }),
+                side_chat_of: None,
+                engine: test_engine(),
+            },
+        )
+        .unwrap();
+        let req_task = open_request("req-task", RequestKind::Question, "Which target branch?");
+        host.append(
+            &task_card.id,
+            vec![LogEvent::RequestOpened(req_task.clone())],
+        )
+        .unwrap();
+
+        // Startup reconciliation (`unrouted`) must discover unrouted open requests on `launched_by`
+        // workers before `opened()` runs.
+        let pending_unrouted = unrouted(&host);
+        assert!(
+            pending_unrouted
+                .iter()
+                .any(|(tid, r, _)| tid == &task_card.id && r.request_id == req_task.request_id),
+            "unrouted startup scan must include launched_by workers"
+        );
+
+        opened(host.clone(), task_card.id.clone(), req_task.clone()).await;
+        let task_item_id = super::super::decisions::item_id(&task_card.id, &req_task);
+        let task_route = route(&host, &task_item_id).expect("task.create item routed");
+        assert_eq!(task_route.parent, bot_thread);
+        assert!(task_route.wake.is_some());
+        assert_eq!(
+            routed_to(&host, &task_item_id, false).0,
+            DecisionRoute::Parent
+        );
+
+        // 3. Direct `parent` takes precedence over `launched_by`, and self-launch is ignored.
+        let mut with_both = launched_card.clone();
+        let direct_parent = ThreadId::new("t-direct-parent");
+        with_both.parent = Some(ParentRef {
+            thread_id: direct_parent.clone(),
+            by_item_id: ItemId::new("item-1"),
+        });
+        assert_eq!(parent_thread_id(&host, &with_both), Some(direct_parent));
+
+        let mut self_launched = launched_card;
+        self_launched.launched_by.as_mut().unwrap().thread_id =
+            ProjectText::parse(self_launched.id.as_str()).unwrap();
+        assert_eq!(parent_thread_id(&host, &self_launched), None);
+
+        host.shutdown().await;
     }
 }

@@ -2314,4 +2314,177 @@ mod tests {
         assert_eq!(skipped["nul-header"], SkipReason::InvalidConfig);
         assert_eq!(skipped["false-slot"], SkipReason::MissingSecret);
     }
+
+    #[test]
+    fn supported_transports_matrix_matches_every_driver_and_rejects_unknown() {
+        const STDIO_AND_HTTP: &[McpTransportKind] =
+            &[McpTransportKind::Stdio, McpTransportKind::Http];
+        const STDIO_ONLY: &[McpTransportKind] = &[McpTransportKind::Stdio];
+        const NONE: &[McpTransportKind] = &[];
+
+        for driver in [
+            EngineDriver::Codex,
+            EngineDriver::ClaudeAgent,
+            EngineDriver::Cursor,
+            EngineDriver::Opencode,
+            EngineDriver::Muse,
+            EngineDriver::Pi,
+            EngineDriver::Omo,
+        ] {
+            assert_eq!(
+                supported_transports_for_driver(&driver),
+                STDIO_AND_HTTP,
+                "{driver:?}"
+            );
+            assert_eq!(
+                supported_transports_for_driver_kind(driver.driver_kind()),
+                STDIO_AND_HTTP,
+                "{driver:?}"
+            );
+        }
+
+        for driver in [
+            EngineDriver::Grok,
+            EngineDriver::Antigravity,
+            EngineDriver::AcpRegistry {
+                agent_id: "kimi".into(),
+            },
+            EngineDriver::Fx,
+        ] {
+            assert_eq!(
+                supported_transports_for_driver(&driver),
+                STDIO_ONLY,
+                "{driver:?}"
+            );
+            assert_eq!(
+                supported_transports_for_driver_kind(driver.driver_kind()),
+                STDIO_ONLY,
+                "{driver:?}"
+            );
+        }
+
+        for unknown in ["", "futureDriver", "Opencode", "PI", "OMO", "Muse"] {
+            assert_eq!(
+                supported_transports_for_driver_kind(unknown),
+                NONE,
+                "unknown driver kind {unknown:?} must not support any transport"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn sdk_drivers_propagate_stdio_and_http_external_mcp_servers_with_secrets() {
+        let tmp = tempfile::tempdir().unwrap();
+        let settings = SettingsStore::open(tmp.path());
+        let store = McpServerStore::open(tmp.path()).unwrap();
+
+        let stdio_secret = "sk-sdk-stdio-secret-11111";
+        let http_secret = "Bearer sdk-http-secret-22222";
+
+        store
+            .upsert(
+                &settings,
+                "local-fs",
+                McpServerInput::Stdio {
+                    enabled: true,
+                    command: "npx".into(),
+                    args: vec!["-y".into(), "@mcp/fs".into()],
+                    env: BTreeMap::from([(
+                        "API_TOKEN".into(),
+                        McpSecretInput::Value {
+                            value: stdio_secret.into(),
+                        },
+                    )]),
+                },
+            )
+            .unwrap();
+        store
+            .upsert(
+                &settings,
+                "remote-issues",
+                McpServerInput::Http {
+                    enabled: true,
+                    url: "https://mcp.issues.example/mcp".into(),
+                    headers: BTreeMap::from([(
+                        "Authorization".into(),
+                        McpSecretInput::Reference {
+                            reference: SecretReference {
+                                provider: "1password".into(),
+                                reference: "op://Vault/Issues/token".into(),
+                            },
+                        },
+                    )]),
+                },
+            )
+            .unwrap();
+        store
+            .upsert(
+                &settings,
+                "disabled-srv",
+                McpServerInput::Stdio {
+                    enabled: false,
+                    command: "npx".into(),
+                    args: vec![],
+                    env: BTreeMap::new(),
+                },
+            )
+            .unwrap();
+
+        let reader = MockReferenceReader {
+            answers: BTreeMap::from([(
+                ("1password".into(), "op://Vault/Issues/token".into()),
+                Ok(http_secret.into()),
+            )]),
+        };
+        let host_settings = settings.get();
+        let approval_values = Arc::new(ApprovalValues::default());
+
+        for driver in [
+            EngineDriver::Opencode,
+            EngineDriver::Muse,
+            EngineDriver::Pi,
+            EngineDriver::Omo,
+        ] {
+            let bundle = store
+                .resolve_for_session(&driver, &host_settings, Some(&reader), &approval_values)
+                .await;
+            assert_eq!(bundle.servers.len(), 2, "{driver:?}");
+            assert_eq!(
+                bundle.servers[0],
+                ResolvedExternalMcpServer {
+                    name: "local-fs".into(),
+                    provider_name: "local-fs_goat".into(),
+                    transport: ExternalMcpTransport::Stdio {
+                        command: "npx".into(),
+                        args: vec!["-y".into(), "@mcp/fs".into()],
+                        env: BTreeMap::from([("API_TOKEN".into(), stdio_secret.into())]),
+                    },
+                },
+                "{driver:?}"
+            );
+            assert_eq!(
+                bundle.servers[1],
+                ResolvedExternalMcpServer {
+                    name: "remote-issues".into(),
+                    provider_name: "remote-issues_goat".into(),
+                    transport: ExternalMcpTransport::Http {
+                        url: "https://mcp.issues.example/mcp".into(),
+                        headers: BTreeMap::from([("Authorization".into(), http_secret.into())]),
+                    },
+                },
+                "{driver:?}"
+            );
+            assert_eq!(bundle.skipped.len(), 1, "{driver:?}");
+            assert_eq!(bundle.skipped[0].name, "disabled-srv", "{driver:?}");
+            assert_eq!(bundle.skipped[0].reason, SkipReason::Disabled, "{driver:?}");
+            assert_eq!(
+                approval_values.redact(&format!("s={stdio_secret} h={http_secret}")),
+                "s=[REDACTED] h=[REDACTED]",
+                "{driver:?}"
+            );
+            drop(bundle);
+            assert_eq!(approval_values.redact(stdio_secret), stdio_secret);
+            assert_eq!(approval_values.redact(http_secret), http_secret);
+        }
+    }
 }

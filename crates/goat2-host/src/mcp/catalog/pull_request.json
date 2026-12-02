@@ -2,6 +2,7 @@
   {
     "path": "pull_request.link",
     "name": "goat_pull_request_link",
+    "aliases": ["link_pull_request"],
     "summary": "Link a pull request to a GOAT thread",
     "description": "Attach a pull request URL to this thread or a child thread, or auto-detect the open PR for its current Git branch when url is omitted.",
     "effect": "write",
@@ -38,6 +39,7 @@
   {
     "path": "pull_request.list",
     "name": "goat_pull_request_list",
+    "aliases": ["list_thread_pull_requests"],
     "summary": "List pull requests linked to threads owned by this caller",
     "description": "List pull requests linked to this thread and its children or launched threads, optionally filtered by threadId or state.",
     "effect": "read",
@@ -76,6 +78,7 @@
   {
     "path": "pull_request.watch",
     "name": "goat_pull_request_watch",
+    "aliases": ["watch_pull_request"],
     "summary": "Watch a linked or specified pull request for updates",
     "description": "Persist a watch subscription for a thread's linked pull request or an explicit PR URL and warm its forge surface when available.",
     "effect": "write",
@@ -113,6 +116,7 @@
   {
     "path": "pull_request.unwatch",
     "name": "goat_pull_request_unwatch",
+    "aliases": ["unwatch_pull_request"],
     "summary": "Stop watching a pull request on a thread",
     "description": "Remove a persisted pull request watch for this thread or a child thread. Idempotent when the pull request is not currently watched.",
     "effect": "write",

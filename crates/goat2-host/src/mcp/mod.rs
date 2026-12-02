@@ -541,13 +541,25 @@ fn signature(e: &Value) -> String {
     let required = schema["required"].as_array();
     let mut s = format!("({}", e["path"].as_str().unwrap_or(""));
     if let Some(props) = schema["properties"].as_object() {
-        let total_key_bytes: usize = props.keys().map(String::len).sum();
-        let compact = total_key_bytes <= 1500;
+        for k in props.keys() {
+            let needed = required.is_some_and(|r| r.contains(&json!(k)));
+            s.push_str(&format!(" :{k}{}", if needed { "" } else { "?" }));
+        }
+    }
+    s.push(')');
+    s
+}
+
+fn compact_signature(e: &Value, max_optional: usize) -> String {
+    let schema = &e["inputSchema"];
+    let required = schema["required"].as_array();
+    let mut s = format!("({}", e["path"].as_str().unwrap_or(""));
+    if let Some(props) = schema["properties"].as_object() {
         let mut optional_shown = 0usize;
         let mut optional_omitted = false;
         for k in props.keys() {
             let needed = required.is_some_and(|r| r.contains(&json!(k)));
-            if needed || !compact || optional_shown < 3 {
+            if needed || optional_shown < max_optional {
                 s.push_str(&format!(" :{k}{}", if needed { "" } else { "?" }));
                 if !needed {
                     optional_shown += 1;
@@ -2518,7 +2530,6 @@ const CORE_SIGNATURE_PATHS: &[&str] = &[
     "thread.list",
     "thread.search",
     "thread.wait",
-    "thread.unwatch",
     "thread.launch",
     "thread.interrupt",
     "thread.report_result",
@@ -2527,8 +2538,6 @@ const CORE_SIGNATURE_PATHS: &[&str] = &[
     "task.cancel",
     "origin.report",
     "pull_request.link",
-    "pull_request.watch",
-    "pull_request.unwatch",
     "pull_request.list",
     "review_findings.record",
     "host.status",
@@ -2541,10 +2550,20 @@ const CORE_SIGNATURE_PATHS: &[&str] = &[
 ];
 
 fn core_signatures(entries: &[Value]) -> Vec<String> {
-    CORE_SIGNATURE_PATHS
+    let selected: Vec<&Value> = CORE_SIGNATURE_PATHS
         .iter()
         .filter_map(|path| entries.iter().find(|e| e["path"] == *path))
-        .map(signature)
+        .collect();
+    let full: Vec<String> = selected.iter().map(|e| signature(e)).collect();
+    let full_len = "\nCommon paths: ".encode_utf16().count()
+        + full.iter().map(|s| s.encode_utf16().count()).sum::<usize>()
+        + full.len().saturating_sub(1);
+    if full_len <= 1500 {
+        return full;
+    }
+    selected
+        .into_iter()
+        .map(|e| compact_signature(e, 3))
         .collect()
 }
 impl ServerHandler for Service {
@@ -2705,3 +2724,62 @@ impl ServerHandler for Service {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod core_signature_tests {
+    use super::*;
+
+    #[test]
+    fn core_signature_paths_exclude_unavailable_paths_and_fit_budget() {
+        for unavailable in [
+            "thread.unwatch",
+            "pull_request.watch",
+            "pull_request.unwatch",
+        ] {
+            assert!(
+                !CORE_SIGNATURE_PATHS.contains(&unavailable),
+                "{unavailable} must not be listed in CORE_SIGNATURE_PATHS until implemented"
+            );
+        }
+        let sigs = core_signatures(registry());
+        assert_eq!(sigs.len(), CORE_SIGNATURE_PATHS.len());
+        let added = format!("\nCommon paths: {}", sigs.join(" "));
+        assert!(
+            added.encode_utf16().count() <= 1500,
+            "common paths exceeded 1500 UTF-16 budget: {}",
+            added.encode_utf16().count()
+        );
+    }
+
+    #[test]
+    fn signature_shows_all_keys_for_normal_schemas_and_preserves_oversized_keys() {
+        let launch = entry("thread.launch").expect("thread.launch registered");
+        let sig = signature(launch);
+        assert!(
+            !sig.contains("..."),
+            "normal schema signature must not truncate optional keys: {sig}"
+        );
+        assert!(sig.contains(":workspaceStrategy?"), "{sig}");
+        assert!(sig.contains(":reportDelivery?"), "{sig}");
+
+        let mut oversized = launch.clone();
+        oversized["inputSchema"]["properties"]["é".repeat(800)] = json!({"type": "string"});
+        assert!(
+            signature(&oversized).len() > 1500,
+            "oversized key must remain visible so signature budget validation catches it"
+        );
+    }
+
+    #[test]
+    fn pull_request_aliases_resolve_to_canonical_paths() {
+        for (alias, canonical) in [
+            ("link_pull_request", "pull_request.link"),
+            ("list_thread_pull_requests", "pull_request.list"),
+            ("watch_pull_request", "pull_request.watch"),
+            ("unwatch_pull_request", "pull_request.unwatch"),
+        ] {
+            let found = entry(alias).unwrap_or_else(|| panic!("missing alias {alias}"));
+            assert_eq!(found["path"], canonical);
+        }
+    }
+}

@@ -370,6 +370,7 @@ pub const GOAT_READ_ONLY_TARGETS: &[&str] = &[
     "goat_ssh_reports",
     "goat_storage_usage",
     "goat_surface_describe",
+    "goat_task_read",
     "goat_terminal_list",
     "goat_terminal_read",
     "goat_thread_configuration",
@@ -490,6 +491,7 @@ pub const GOAT_READ_ONLY_TARGETS: &[&str] = &[
     "ssh.reports",
     "storage.usage",
     "surface.describe",
+    "task.read",
     "terminal.list",
     "terminal.read",
     "thread.configuration",
@@ -2444,6 +2446,10 @@ mod goat_mcp_read_only_tests {
             "mcp__goat__goat_thread_read",
             &json!({"threadId": "t1"})
         ));
+        assert!(is_read_only_goat_mcp_call(
+            "mcp__goat__goat_task_read",
+            &json!({"taskId": "t1"})
+        ));
 
         // Direct write / screen / unknown / non-GOAT tools require approval.
         for (tool, input) in [
@@ -2464,6 +2470,8 @@ mod goat_mcp_read_only_tests {
         // `goat_call` with unambiguous read-only paths/aliases (including nested `surface.call`).
         for input in [
             json!({"path": "thread.read", "args": {"threadId": "t1"}}),
+            json!({"path": "task.read", "args": {"taskId": "t1"}}),
+            json!({"path": "goat_task_read", "args": {"taskId": "t1"}}),
             json!({"path": "memory.search", "args": {"query": "foo"}}),
             json!({"path": "memory.recall", "args": {"query": "foo"}}),
             json!({"path": "memory_search", "args": {"query": "foo"}}),
@@ -2490,6 +2498,7 @@ mod goat_mcp_read_only_tests {
             json!({"path": "worktree.remove", "args": {"worktreeId": "w1"}}),
             json!({"path": "terminal.write", "args": {"data": "rm -rf /"}}),
             json!({"path": "thread.start", "args": {"task": "hi"}}),
+            json!({"path": "task.cancel", "args": {"taskId": "t1"}}),
             json!({"path": "workspace.write", "args": {"path": "a.txt", "content": "x"}}),
             json!({"path": "project.create", "args": {"name": "p"}}),
             json!({"path": "screen.run", "args": {"code": "screen.tab()"}}),

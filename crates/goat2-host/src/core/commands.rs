@@ -3952,7 +3952,8 @@ async fn execute_5(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             if let Some(selection) = &model_selection
                 && provider_switch(host, &thread_id, selection)?
             {
-                let selection = selection.clone();
+                let selection =
+                    crate::bot::models::sanitize_selection_options(host, selection, true);
                 ask(host, &thread_id, |reply| Msg::SwitchProvider {
                     selection: selection.clone(),
                     defer_if_busy: false,
@@ -3967,15 +3968,22 @@ async fn execute_5(host: &Host, frame: Command, arrived: tokio::time::Instant) -
                 Some(selection) => provider_change(host, &thread_id, selection)?,
                 None => None,
             };
+            let sanitized_selection = model_selection.as_ref().map(|selection| {
+                crate::bot::models::sanitize_selection_options(
+                    host,
+                    selection,
+                    provider_instance_id.is_some(),
+                )
+            });
             let moving = provider_instance_id
                 .is_some()
-                .then(|| model_selection.clone())
+                .then(|| sanitized_selection.clone())
                 .flatten();
             let reply = change(
                 host,
                 &thread_id,
                 ThreadChanged {
-                    model_selection: model_selection.clone(),
+                    model_selection: sanitized_selection.clone(),
                     provider_instance_id,
                     runtime_mode,
                     follow_up_mode,
@@ -3996,7 +4004,7 @@ async fn execute_5(host: &Host, frame: Command, arrived: tokio::time::Instant) -
             // The bot settings model picker changes the bot's own thread (provider wire, lane
             // P2-M): the profile's default model follows it.
             if let (Some(selection), Some(bot)) = (
-                model_selection,
+                sanitized_selection,
                 crate::bot::registry::bot_of_thread(host, &thread_id),
             ) {
                 crate::bot::registry::update_bot(host, &bot.bot_id, |b| {
@@ -7495,5 +7503,322 @@ mod dedupe_tests {
             rerun: false,
         };
         assert!(wildcard.matches(&diff_cmd, &dummy));
+    }
+
+    #[tokio::test]
+    async fn change_thread_sanitizes_provider_options_before_switch_provider() {
+        use std::collections::BTreeMap;
+        use std::time::Duration;
+
+        use goat2_contracts::{
+            ClientFrame, ProviderOptionSelection, ProviderOptionSelectionValue, ProviderProbeResult,
+        };
+
+        use crate::core::HostOptions;
+        use crate::engine::EngineFactory;
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::stall::StallRecorder;
+        use crate::store::LaneAStore;
+
+        let codex_probe: ProviderProbeResult = serde_json::from_value(serde_json::json!({
+            "installed": true,
+            "version": "1.0",
+            "status": "ready",
+            "auth": { "status": "authenticated" },
+            "models": [{
+                "slug": "gpt-6.1-terra",
+                "name": "GPT 6.1 Terra",
+                "isCustom": false,
+                "isDefault": true,
+                "capabilities": {
+                    "optionDescriptors": [
+                        {
+                            "type": "select",
+                            "id": "reasoningEffort",
+                            "label": "Reasoning",
+                            "role": "reasoning",
+                            "options": [
+                                {"id": "low", "label": "Low"},
+                                {"id": "high", "label": "High"},
+                                {"id": "xhigh", "label": "Extra High"}
+                            ]
+                        },
+                        {
+                            "type": "select",
+                            "id": "serviceTier",
+                            "label": "Tier",
+                            "options": [
+                                {"id": "standard", "label": "Standard"},
+                                {"id": "priority", "label": "Priority"}
+                            ]
+                        }
+                    ]
+                }
+            }],
+            "checkedAt": "2026-12-02T00:00:00Z"
+        }))
+        .unwrap();
+
+        let target_probe: ProviderProbeResult = serde_json::from_value(serde_json::json!({
+            "installed": true,
+            "version": "1.0",
+            "status": "ready",
+            "auth": { "status": "authenticated" },
+            "models": [
+                {
+                    "slug": "model-effort",
+                    "name": "Model Effort",
+                    "isCustom": false,
+                    "isDefault": true,
+                    "capabilities": {
+                        "optionDescriptors": [{
+                            "type": "select",
+                            "id": "effort",
+                            "label": "Effort",
+                            "role": "reasoning",
+                            "options": [
+                                {"id": "low", "label": "Low"},
+                                {"id": "medium", "label": "Medium"},
+                                {"id": "high", "label": "High"}
+                            ]
+                        }]
+                    }
+                },
+                {
+                    "slug": "model-plain",
+                    "name": "Model Plain",
+                    "isCustom": false,
+                    "isDefault": false,
+                    "capabilities": null
+                }
+            ],
+            "checkedAt": "2026-12-02T00:00:00Z"
+        }))
+        .unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let codex = FakeEngine::new(FakeScript::default());
+        codex.set_probe(Ok(codex_probe));
+        let other = FakeEngine::new(FakeScript::default());
+        other.set_probe(Ok(target_probe));
+        let factories: BTreeMap<String, Arc<dyn EngineFactory>> = [
+            (
+                "codex".to_owned(),
+                Arc::new(codex) as Arc<dyn EngineFactory>,
+            ),
+            (
+                "claudeAgent".to_owned(),
+                Arc::new(other) as Arc<dyn EngineFactory>,
+            ),
+        ]
+        .into_iter()
+        .collect();
+        let opts = HostOptions {
+            memory_sample: Duration::from_secs(3600),
+            ..HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into())
+        };
+        let host = Host::open_with_factories(
+            opts,
+            Arc::new(store),
+            factories,
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        host.command(ClientFrame::RefreshProviders {
+            req_id: "r".into(),
+            client_request_id: "rp-sanitize".into(),
+            instance_id: None,
+            refresh_models: None,
+        })
+        .await
+        .unwrap();
+
+        let source_options = vec![
+            ProviderOptionSelection {
+                id: "reasoningEffort".into(),
+                value: ProviderOptionSelectionValue::Text("high".into()),
+            },
+            ProviderOptionSelection {
+                id: "serviceTier".into(),
+                value: ProviderOptionSelectionValue::Text("priority".into()),
+            },
+        ];
+
+        // 1. Started thread switching providers via Msg::SwitchProvider remaps compatible
+        //    reasoning effort and drops source-only options.
+        let started_id = host
+            .command(ClientFrame::StartThread {
+                attachments: None,
+                machine: None,
+                req_id: "r".into(),
+                client_request_id: "start-san-1".into(),
+                kind: ThreadKind::User,
+                title: Some("sanitize started".into()),
+                bot_id: None,
+                parent: None,
+                side_chat_of: None,
+                model_selection: Some(ModelSelection {
+                    instance_id: ProviderInstanceId::new("codex"),
+                    model: "gpt-6.1-terra".into(),
+                    options: Some(source_options.clone()),
+                }),
+                runtime_mode: None,
+                cwd: Some("/tmp".into()),
+                text: Some("first turn".into()),
+                mode: None,
+                workspace_strategy: None,
+                project_id: None,
+            })
+            .await
+            .unwrap()
+            .thread_id
+            .unwrap();
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while host
+                .store()
+                .fold(&started_id)
+                .is_none_or(|f| f.counters.runs == 0 || f.active_run_id.is_some())
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("initial turn completed");
+
+        host.command(ClientFrame::ChangeThread {
+            req_id: "r".into(),
+            client_request_id: "switch-to-effort".into(),
+            thread_id: started_id.clone(),
+            model_selection: Some(ModelSelection {
+                instance_id: ProviderInstanceId::new("claudeAgent"),
+                model: "model-effort".into(),
+                options: Some(source_options.clone()),
+            }),
+            runtime_mode: None,
+            follow_up_mode: None,
+        })
+        .await
+        .unwrap();
+
+        let card = host.store().card(&started_id).unwrap();
+        assert_eq!(card.engine.provider_instance_id.as_str(), "claudeAgent");
+        assert_eq!(card.engine.model_selection.model, "model-effort");
+        assert_eq!(
+            card.engine.model_selection.options,
+            Some(vec![ProviderOptionSelection {
+                id: "effort".into(),
+                value: ProviderOptionSelectionValue::Text("high".into()),
+            }])
+        );
+        assert!(
+            host.store()
+                .read_after(&started_id, 0)
+                .unwrap()
+                .iter()
+                .any(|l| matches!(
+                    &l.event,
+                    LogEvent::ProviderSwitched(s)
+                        if s.provider_instance_id.as_str() == "claudeAgent"
+                            && s.model_selection.options
+                                == Some(vec![ProviderOptionSelection {
+                                    id: "effort".into(),
+                                    value: ProviderOptionSelectionValue::Text("high".into()),
+                                }])
+                )),
+            "ProviderSwitched event must record sanitized options"
+        );
+
+        // 2. Switching to a target model with no optionDescriptors strips incompatible source
+        //    options completely instead of leaking `reasoningEffort`.
+        host.command(ClientFrame::ChangeThread {
+            req_id: "r".into(),
+            client_request_id: "switch-back-codex".into(),
+            thread_id: started_id.clone(),
+            model_selection: Some(ModelSelection {
+                instance_id: ProviderInstanceId::new("codex"),
+                model: "gpt-6.1-terra".into(),
+                options: None,
+            }),
+            runtime_mode: None,
+            follow_up_mode: None,
+        })
+        .await
+        .unwrap();
+        host.command(ClientFrame::ChangeThread {
+            req_id: "r".into(),
+            client_request_id: "switch-to-plain".into(),
+            thread_id: started_id.clone(),
+            model_selection: Some(ModelSelection {
+                instance_id: ProviderInstanceId::new("claudeAgent"),
+                model: "model-plain".into(),
+                options: Some(vec![ProviderOptionSelection {
+                    id: "reasoningEffort".into(),
+                    value: ProviderOptionSelectionValue::Text("xhigh".into()),
+                }]),
+            }),
+            runtime_mode: None,
+            follow_up_mode: None,
+        })
+        .await
+        .unwrap();
+        let card = host.store().card(&started_id).unwrap();
+        assert_eq!(card.engine.provider_instance_id.as_str(), "claudeAgent");
+        assert_eq!(card.engine.model_selection.model, "model-plain");
+        assert_eq!(card.engine.model_selection.options, None);
+
+        // 3. Unstarted thread cross-provider move also sanitizes incompatible options.
+        let unstarted_id = host
+            .command(ClientFrame::StartThread {
+                attachments: None,
+                machine: None,
+                req_id: "r".into(),
+                client_request_id: "start-san-unstarted".into(),
+                kind: ThreadKind::User,
+                title: Some("sanitize unstarted".into()),
+                bot_id: None,
+                parent: None,
+                side_chat_of: None,
+                model_selection: Some(ModelSelection {
+                    instance_id: ProviderInstanceId::new("codex"),
+                    model: "gpt-6.1-terra".into(),
+                    options: Some(source_options.clone()),
+                }),
+                runtime_mode: None,
+                cwd: Some("/tmp".into()),
+                text: None,
+                mode: None,
+                workspace_strategy: None,
+                project_id: None,
+            })
+            .await
+            .unwrap()
+            .thread_id
+            .unwrap();
+        host.command(ClientFrame::ChangeThread {
+            req_id: "r".into(),
+            client_request_id: "move-unstarted-plain".into(),
+            thread_id: unstarted_id.clone(),
+            model_selection: Some(ModelSelection {
+                instance_id: ProviderInstanceId::new("claudeAgent"),
+                model: "model-plain".into(),
+                options: Some(source_options),
+            }),
+            runtime_mode: None,
+            follow_up_mode: None,
+        })
+        .await
+        .unwrap();
+        let unstarted_card = host.store().card(&unstarted_id).unwrap();
+        assert_eq!(
+            unstarted_card.engine.provider_instance_id.as_str(),
+            "claudeAgent"
+        );
+        assert_eq!(unstarted_card.engine.model_selection.options, None);
+
+        host.shutdown().await;
     }
 }

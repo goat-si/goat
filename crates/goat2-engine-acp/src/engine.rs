@@ -779,13 +779,10 @@ impl Shared {
                 // and drop all non-metadata updates during `session/load` / startup / before the
                 // first live `session/prompt` turn starts so historical replay chunks can NEVER
                 // leak into live turns, `call_records`, `unread_tool_calls`, or `subagents`.
-                if session_update_is_replay(&params) {
-                    return;
-                }
                 let pre_turn = self.loading_session.load(Ordering::SeqCst)
                     || self.session_id.get().is_none()
                     || !self.any_turn_started.load(Ordering::SeqCst);
-                if pre_turn && !is_startup_metadata_update(&params) {
+                if should_drop_session_update(&params, pre_turn) {
                     return;
                 }
                 // Record what the agent sent before the flavor can relabel it (P2-B).
@@ -1147,6 +1144,12 @@ impl Shared {
                             );
                             self.advertised.send_modify(|n| *n += 1);
                             // The turn still shows the commands (v1 projects them too).
+                            if let Some(turn) = turn.as_mut() {
+                                turn.projector.apply(update, &mut out);
+                            }
+                        }
+                        "usage_update" | "session_info_update" => {
+                            counts_as_activity = false;
                             if let Some(turn) = turn.as_mut() {
                                 turn.projector.apply(update, &mut out);
                             }
@@ -3856,16 +3859,29 @@ fn session_update_is_replay(params: &Value) -> bool {
 }
 
 /// Startup metadata updates that legitimately arrive before the first `session/prompt` turn
-/// (v1 `AcpSessionRuntime.ts` `isStartupMetadataUpdate`). Everything else before the first turn
-/// or while `session/load` is in flight is historical replay and must be dropped.
+/// or while `session/load` is in flight. Everything else before the first turn or while
+/// `session/load` is in flight is historical replay and must be dropped.
 fn is_startup_metadata_update(params: &Value) -> bool {
     matches!(
         params
             .get("update")
             .and_then(|u| u.get("sessionUpdate"))
             .and_then(Value::as_str),
-        Some("current_mode_update" | "config_option_update" | "available_commands_update")
+        Some(
+            "current_mode_update"
+                | "config_option_update"
+                | "available_commands_update"
+                | "usage_update"
+                | "session_info_update"
+        )
     )
+}
+
+/// True when a `session/update` notification must be suppressed: always for explicit replay
+/// frames, and for non-metadata updates while `session/load` is in flight or before the first
+/// live turn starts.
+fn should_drop_session_update(params: &Value, pre_turn: bool) -> bool {
+    session_update_is_replay(params) || (pre_turn && !is_startup_metadata_update(params))
 }
 
 struct LoadingSessionGuard<'a> {
@@ -5559,5 +5575,101 @@ mod protocol_v2_tests {
             (Some("Custom rules".into()), None)
         );
         assert_eq!(with_acp_tool_fallback(None, None, true, true), (None, None));
+    }
+
+    #[test]
+    fn startup_metadata_updates_allow_usage_and_session_info_during_session_load() {
+        let allowed = [
+            "current_mode_update",
+            "config_option_update",
+            "available_commands_update",
+            "usage_update",
+            "session_info_update",
+        ];
+        for kind in allowed {
+            let params = json!({
+                "sessionId": "s-1",
+                "update": { "sessionUpdate": kind },
+            });
+            assert!(
+                is_startup_metadata_update(&params),
+                "{kind} must be classified as a startup metadata update"
+            );
+            assert!(
+                !should_drop_session_update(&params, true),
+                "{kind} must pass through during session/load (pre_turn = true)"
+            );
+            assert!(
+                !should_drop_session_update(&params, false),
+                "{kind} must pass through during active turns"
+            );
+        }
+
+        // Explicit replay flags still suppress updates even for metadata kinds.
+        for replay in [
+            json!({
+                "sessionId": "s-1",
+                "_meta": { "isReplay": true },
+                "update": { "sessionUpdate": "usage_update" },
+            }),
+            json!({
+                "sessionId": "s-1",
+                "update": { "sessionUpdate": "session_info_update", "isReplay": true },
+            }),
+            json!({
+                "sessionId": "s-1",
+                "update": { "sessionUpdate": "usage_update", "_meta": { "isReplay": true } },
+            }),
+        ] {
+            assert!(
+                should_drop_session_update(&replay, true),
+                "explicit replay metadata frame must be dropped during session/load: {replay}"
+            );
+            assert!(
+                should_drop_session_update(&replay, false),
+                "explicit replay metadata frame must be dropped mid-turn: {replay}"
+            );
+        }
+
+        // Non-metadata replay frames remain dropped during session/load and allowed during active turns.
+        let non_metadata = [
+            "agent_message_chunk",
+            "agent_message",
+            "agent_thought_chunk",
+            "user_message_chunk",
+            "tool_call",
+            "tool_call_update",
+            "plan",
+            "notice",
+        ];
+        for kind in non_metadata {
+            let params = json!({
+                "sessionId": "s-1",
+                "update": { "sessionUpdate": kind },
+            });
+            assert!(
+                !is_startup_metadata_update(&params),
+                "{kind} must not be classified as startup metadata"
+            );
+            assert!(
+                should_drop_session_update(&params, true),
+                "{kind} must be dropped during session/load (pre_turn = true)"
+            );
+            assert!(
+                !should_drop_session_update(&params, false),
+                "{kind} must be allowed once a live turn starts"
+            );
+        }
+
+        // Malformed frames without update/sessionUpdate are not startup metadata.
+        for malformed in [
+            json!({}),
+            json!({ "sessionId": "s-1" }),
+            json!({ "sessionId": "s-1", "update": {} }),
+            json!({ "sessionId": "s-1", "update": { "sessionUpdate": 123 } }),
+        ] {
+            assert!(!is_startup_metadata_update(&malformed));
+            assert!(should_drop_session_update(&malformed, true));
+        }
     }
 }

@@ -730,7 +730,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
     let (tx, mut rx) = mpsc::unbounded_channel();
     let parent = card.parent.as_ref().map(|p| p.thread_id.clone());
     host.runtime_update(&card.id, |rt| {
-        rt.kind = Some(card.kind);
+        rt.kind = Some(card.kind.clone());
         rt.parent = parent.clone();
     });
     let tracker = host.clone();
@@ -749,6 +749,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
     } else {
         false
     };
+    let deferred_bot_switch = crate::bot::registry::persisted_pending_deferred_switch(&host, &card);
     let mut actor = Actor {
         host,
         id: card.id.clone(),
@@ -790,12 +791,15 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         continuations: Vec::new(),
         tx: tx.clone(),
         brief_due: None,
-        deferred_bot_switch: None,
+        deferred_bot_switch,
     };
     let task = tokio::spawn(async move {
         actor.settle_interrupted_preparation();
         actor.close_stale_session_signins();
         actor.close_stale_session_work().await;
+        if actor.deferred_bot_switch.is_some() && matches!(actor.phase, Phase::Idle) {
+            actor.apply_deferred_bot_switch().await;
+        }
         while let Some(msg) = rx.recv().await {
             let started = Instant::now();
             let label = format!("{msg:?}");
@@ -2800,6 +2804,31 @@ impl Actor {
         self.append(events);
     }
 
+    fn persist_deferred_bot_switch(
+        &self,
+        pending: Option<goat2_contracts::ModelSelection>,
+    ) -> Result<(), Refusal> {
+        crate::bot::registry::set_pending_deferred_switch(&self.host, &self.id, pending)
+            .map_err(|err| Refusal::new(Reason::Internal, err.to_string()))
+    }
+
+    fn sync_bot_profile_after_deferred_switch(
+        &self,
+        active_selection: goat2_contracts::ModelSelection,
+    ) {
+        if let Err(err) = crate::bot::registry::sync_bot_after_deferred_switch(
+            &self.host,
+            &self.id,
+            active_selection,
+        ) {
+            tracing::warn!(
+                thread = %self.id,
+                %err,
+                "bot profile not reconciled after deferred switch"
+            );
+        }
+    }
+
     /// G16 [Msg::SwitchProvider]: moves a started thread to another provider instance through a
     /// context handoff. Consecutive switches before a turn runs (A -> B -> C or A -> B -> A)
     /// supersede the pending handoff. For regular threads a switch during an active run cleanly
@@ -2823,26 +2852,28 @@ impl Actor {
                 .fold(&self.id)
                 .ok_or_else(|| Refusal::new(Reason::ThreadNotFound, "thread not found"))?;
             if card.engine.provider_instance_id == selection.instance_id {
-                self.deferred_bot_switch = None;
                 if card.engine.model_selection != selection {
                     self.write_durable(vec![LogEvent::ThreadChanged(Box::new(
                         goat2_contracts::ThreadChanged {
-                            model_selection: Some(selection),
+                            model_selection: Some(selection.clone()),
                             ..Default::default()
                         },
                     ))])?;
                 }
+                self.deferred_bot_switch = None;
+                self.sync_bot_profile_after_deferred_switch(selection);
                 return Ok(());
             }
             if fold.counters.inputs == 0 && fold.counters.runs == 0 && card.engine_ref.is_none() {
-                self.deferred_bot_switch = None;
                 self.write_durable(vec![LogEvent::ThreadChanged(Box::new(
                     goat2_contracts::ThreadChanged {
                         model_selection: Some(selection.clone()),
-                        provider_instance_id: Some(selection.instance_id),
+                        provider_instance_id: Some(selection.instance_id.clone()),
                         ..Default::default()
                     },
                 ))])?;
+                self.deferred_bot_switch = None;
+                self.sync_bot_profile_after_deferred_switch(selection);
                 return Ok(());
             }
             let busy = !matches!(self.phase, Phase::Idle)
@@ -2850,16 +2881,24 @@ impl Actor {
                 || switch_blocker(&fold, false).is_some()
                 || (self.session.is_none() && switch_blocker(&fold, true).is_some());
             if busy {
+                self.persist_deferred_bot_switch(Some(selection.clone()))?;
                 self.deferred_bot_switch = Some(selection);
                 return Ok(());
             }
-            self.deferred_bot_switch = None;
-            return self.write_switch(selection, None, None).await;
+            let applied = selection.clone();
+            let result = self.write_switch(selection, None, None).await;
+            if result.is_ok() {
+                self.deferred_bot_switch = None;
+                self.sync_bot_profile_after_deferred_switch(applied);
+            }
+            return result;
         }
         if card.engine.provider_instance_id == selection.instance_id {
-            if runtime_mode.is_some() || follow_up_mode.is_some() {
+            let model_selection = (card.engine.model_selection != selection).then_some(selection);
+            if model_selection.is_some() || runtime_mode.is_some() || follow_up_mode.is_some() {
                 self.write_durable(vec![LogEvent::ThreadChanged(Box::new(
                     goat2_contracts::ThreadChanged {
+                        model_selection,
                         runtime_mode,
                         follow_up_mode,
                         ..Default::default()
@@ -2966,16 +3005,19 @@ impl Actor {
             || !self.fork_holds.is_empty()
             || self.deleted
             || self.is_fenced()
+            || self.host.is_shutting_down()
         {
             return false;
         }
         let store = self.host.inner.store.clone();
         let Some(card) = store.card(&self.id) else {
             self.deferred_bot_switch = None;
+            let _ = self.persist_deferred_bot_switch(None);
             return false;
         };
         let Some(fold) = store.fold(&self.id) else {
             self.deferred_bot_switch = None;
+            let _ = self.persist_deferred_bot_switch(None);
             return false;
         };
         if card.engine.provider_instance_id == selection.instance_id {
@@ -2983,11 +3025,12 @@ impl Actor {
             if card.engine.model_selection != selection {
                 let _ = self.write_durable(vec![LogEvent::ThreadChanged(Box::new(
                     goat2_contracts::ThreadChanged {
-                        model_selection: Some(selection),
+                        model_selection: Some(selection.clone()),
                         ..Default::default()
                     },
                 ))]);
             }
+            self.sync_bot_profile_after_deferred_switch(selection);
             return true;
         }
         if (card.kind != ThreadKind::Bot && fold.pending_handoff.is_some())
@@ -3000,10 +3043,11 @@ impl Actor {
             let _ = self.write_durable(vec![LogEvent::ThreadChanged(Box::new(
                 goat2_contracts::ThreadChanged {
                     model_selection: Some(selection.clone()),
-                    provider_instance_id: Some(selection.instance_id),
+                    provider_instance_id: Some(selection.instance_id.clone()),
                     ..Default::default()
                 },
             ))]);
+            self.sync_bot_profile_after_deferred_switch(selection);
             return true;
         }
         if !self
@@ -3019,11 +3063,15 @@ impl Actor {
                 "deferred bot provider switch dropped: target provider is no longer enabled"
             );
             self.deferred_bot_switch = None;
+            self.sync_bot_profile_after_deferred_switch(crate::bot::registry::thread_selection(
+                &card,
+            ));
             return false;
         }
         match self.write_switch(selection.clone(), None, None).await {
             Ok(()) => {
                 self.deferred_bot_switch = None;
+                self.sync_bot_profile_after_deferred_switch(selection);
                 true
             }
             Err(refusal) => {
@@ -3053,9 +3101,11 @@ impl Actor {
             .card(&self.id)
             .ok_or_else(|| Refusal::new(Reason::ThreadNotFound, "thread not found"))?;
         if card.engine.provider_instance_id == selection.instance_id {
-            if runtime_mode.is_some() || follow_up_mode.is_some() {
+            let model_selection = (card.engine.model_selection != selection).then_some(selection);
+            if model_selection.is_some() || runtime_mode.is_some() || follow_up_mode.is_some() {
                 self.write_durable(vec![LogEvent::ThreadChanged(Box::new(
                     goat2_contracts::ThreadChanged {
+                        model_selection,
                         runtime_mode,
                         follow_up_mode,
                         ..Default::default()
@@ -7281,5 +7331,328 @@ mod switch_blocker_tests {
             .open_requests
             .push(request(RequestKind::Question, None, true));
         assert_eq!(switch_blocker(&others, true), None);
+    }
+
+    #[tokio::test]
+    async fn rapid_same_instance_switch_race_preserves_latest_model_selection() {
+        use std::time::Duration;
+
+        use goat2_contracts::{
+            ClientFrame, ModelSelection, ProviderInstanceId, ProviderOptionSelection,
+            ProviderOptionSelectionValue, RuntimeMode,
+        };
+
+        use crate::api::WsHost;
+        use crate::core::HostOptions;
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::stall::StallRecorder;
+        use crate::store::LaneAStore;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let fake = FakeEngine::new(FakeScript::default());
+        let opts = HostOptions {
+            memory_sample: Duration::from_secs(3600),
+            ..HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into())
+        };
+        let host = Host::open(
+            opts,
+            Arc::new(store),
+            Arc::new(fake.clone()),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+
+        host.command(ClientFrame::SetProviderInstance {
+            req_id: "r".into(),
+            client_request_id: "add-codex-2".into(),
+            instance_id: "codex-2".into(),
+            driver: "codex".into(),
+            acp_agent_id: None,
+            enabled: true,
+            display_name: Some("Account 2".into()),
+            config: Default::default(),
+            environment: Vec::new(),
+        })
+        .await
+        .unwrap();
+
+        let thread_id = host
+            .command(ClientFrame::StartThread {
+                attachments: None,
+                machine: None,
+                req_id: "r".into(),
+                client_request_id: "start-race".into(),
+                kind: ThreadKind::User,
+                title: Some("switch race".into()),
+                bot_id: None,
+                parent: None,
+                side_chat_of: None,
+                model_selection: Some(ModelSelection {
+                    instance_id: ProviderInstanceId::new("codex"),
+                    model: "gpt-6.1-terra".into(),
+                    options: None,
+                }),
+                runtime_mode: Some(RuntimeMode::FullAccess),
+                cwd: Some("/tmp".into()),
+                text: Some("hello".into()),
+                mode: None,
+                workspace_strategy: None,
+                project_id: None,
+            })
+            .await
+            .unwrap()
+            .thread_id
+            .unwrap();
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while host
+                .store()
+                .fold(&thread_id)
+                .is_none_or(|f| f.counters.runs == 0 || f.active_run_id.is_some())
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("initial turn finished");
+
+        let actor = host.actor(&thread_id).unwrap();
+        let first_selection = ModelSelection {
+            instance_id: ProviderInstanceId::new("codex-2"),
+            model: "gpt-6.1-alpha".into(),
+            options: None,
+        };
+        let second_selection = ModelSelection {
+            instance_id: ProviderInstanceId::new("codex-2"),
+            model: "gpt-6.1-beta".into(),
+            options: Some(vec![ProviderOptionSelection {
+                id: "reasoningEffort".into(),
+                value: ProviderOptionSelectionValue::Text("high".into()),
+            }]),
+        };
+
+        // Enqueue both switches back-to-back onto the same actor mailbox: the first moves the
+        // thread to `codex-2`, so the second observes `card.engine.provider_instance_id == codex-2`
+        // and must preserve `second_selection` instead of dropping it.
+        let (tx1, rx1) = oneshot::channel();
+        let (tx2, rx2) = oneshot::channel();
+        actor
+            .send(Msg::SwitchProvider {
+                selection: first_selection,
+                defer_if_busy: false,
+                runtime_mode: None,
+                follow_up_mode: None,
+                reply: tx1,
+            })
+            .unwrap();
+        actor
+            .send(Msg::SwitchProvider {
+                selection: second_selection.clone(),
+                defer_if_busy: false,
+                runtime_mode: Some(RuntimeMode::Auto),
+                follow_up_mode: None,
+                reply: tx2,
+            })
+            .unwrap();
+
+        rx1.await.unwrap().expect("first switch succeeds");
+        rx2.await.unwrap().expect("second racing switch succeeds");
+
+        let card = host.store().card(&thread_id).unwrap();
+        assert_eq!(card.engine.provider_instance_id.as_str(), "codex-2");
+        assert_eq!(card.engine.model_selection, second_selection);
+        assert_eq!(card.engine.runtime_mode, RuntimeMode::Auto);
+
+        // Even with no accompanying runtime/follow-up mode changes, a same-instance SwitchProvider
+        // preserves the new model_selection.
+        let third_selection = ModelSelection {
+            instance_id: ProviderInstanceId::new("codex-2"),
+            model: "gpt-6.1-gamma".into(),
+            options: None,
+        };
+        let (tx3, rx3) = oneshot::channel();
+        actor
+            .send(Msg::SwitchProvider {
+                selection: third_selection.clone(),
+                defer_if_busy: false,
+                runtime_mode: None,
+                follow_up_mode: None,
+                reply: tx3,
+            })
+            .unwrap();
+        rx3.await.unwrap().expect("third switch succeeds");
+        let card = host.store().card(&thread_id).unwrap();
+        assert_eq!(card.engine.model_selection, third_selection);
+
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn deferred_bot_switch_dropped_for_disabled_provider_reconciles_profile_to_thread() {
+        use std::collections::BTreeMap;
+        use std::time::Duration;
+
+        use goat2_contracts::{
+            BotRole, ClientFrame, ModelSelection, ProviderInstanceId, ProviderProbeResult,
+            ServerProviderModel, ThreadStatus,
+        };
+
+        use crate::api::WsHost;
+        use crate::core::HostOptions;
+        use crate::engine::EngineFactory;
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::stall::StallRecorder;
+        use crate::store::LaneAStore;
+
+        fn probe(slug: &str) -> ProviderProbeResult {
+            let models: Vec<ServerProviderModel> = serde_json::from_value(serde_json::json!([{
+                "slug": slug,
+                "name": slug.to_uppercase(),
+                "isCustom": false,
+                "isDefault": true,
+                "capabilities": null,
+            }]))
+            .unwrap();
+            serde_json::from_value(serde_json::json!({
+                "installed": true,
+                "version": "1.0",
+                "status": "ready",
+                "auth": { "status": "authenticated" },
+                "models": models,
+                "checkedAt": "2026-12-02T00:00:00Z",
+            }))
+            .unwrap()
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let codex = FakeEngine::new(FakeScript {
+            auto_finish: false,
+            ..FakeScript::default()
+        });
+        codex.set_probe(Ok(probe("gpt-6.1-terra")));
+        let claude = FakeEngine::new(FakeScript::default());
+        claude.set_probe(Ok(probe("claude-sonnet-4-6")));
+        let factories: BTreeMap<String, Arc<dyn EngineFactory>> = [
+            (
+                "codex".to_owned(),
+                Arc::new(codex.clone()) as Arc<dyn EngineFactory>,
+            ),
+            (
+                "claudeAgent".to_owned(),
+                Arc::new(claude) as Arc<dyn EngineFactory>,
+            ),
+        ]
+        .into_iter()
+        .collect();
+        let opts = HostOptions {
+            memory_sample: Duration::from_secs(3600),
+            ..HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into())
+        };
+        let host = Host::open_with_factories(
+            opts,
+            Arc::new(store),
+            factories,
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        host.command(ClientFrame::RefreshProviders {
+            req_id: "r".into(),
+            client_request_id: "rp-drop".into(),
+            instance_id: None,
+            refresh_models: None,
+        })
+        .await
+        .unwrap();
+
+        let main = host
+            .bots_snapshot()
+            .into_iter()
+            .find(|b| b.role == BotRole::Main)
+            .unwrap();
+        let tid = main.session_thread_id.clone();
+
+        host.command(ClientFrame::SendInput {
+            req_id: "r".into(),
+            client_request_id: "drop-in-1".into(),
+            thread_id: tid.clone(),
+            text: "busy on codex".into(),
+            mode: InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+        })
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while codex.active_turn(&tid).is_none() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("codex turn active");
+
+        // Defer a switch to claudeAgent while codex is running.
+        host.command(ClientFrame::UpdateBot {
+            req_id: "r".into(),
+            client_request_id: "drop-ub-1".into(),
+            bot_id: main.bot_id.clone(),
+            name: None,
+            purpose: None,
+            face: None,
+            default_model_selection: Some(ModelSelection {
+                instance_id: ProviderInstanceId::new("claudeAgent"),
+                model: "claude-sonnet-4-6".into(),
+                options: None,
+            }),
+            instructions: None,
+        })
+        .await
+        .unwrap();
+
+        // Disable claudeAgent before the active turn finishes.
+        host.command(ClientFrame::SetProviderInstance {
+            req_id: "r".into(),
+            client_request_id: "drop-disable-claude".into(),
+            instance_id: "claudeAgent".into(),
+            driver: "claudeAgent".into(),
+            acp_agent_id: None,
+            enabled: false,
+            display_name: None,
+            config: Default::default(),
+            environment: Vec::new(),
+        })
+        .await
+        .unwrap();
+
+        // Finish the turn: deferred switch is dropped and bot profile reconciles back to codex.
+        assert!(codex.finish_turn(&tid, "done on codex"));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while host.store().card(&tid).unwrap().status != ThreadStatus::Idle
+                || host
+                    .bot(&main.bot_id)
+                    .unwrap()
+                    .default_model_selection
+                    .instance_id
+                    .as_str()
+                    != "codex"
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("bot profile reconciled back to codex after dropped deferred switch");
+
+        let card = host.store().card(&tid).unwrap();
+        assert_eq!(card.engine.provider_instance_id.as_str(), "codex");
+        assert_eq!(
+            crate::bot::registry::persisted_pending_deferred_switch(&host, &card),
+            None
+        );
+        host.shutdown().await;
     }
 }

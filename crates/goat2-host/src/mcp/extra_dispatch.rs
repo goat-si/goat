@@ -8,21 +8,30 @@ use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
+use goat2_contracts::limits::{NEEDS_YOU_SUMMARY_MAX_CHARS, REQUEST_CONTEXT_MAX_CHARS};
+use goat2_contracts::text::clamp_chars;
 use goat2_contracts::{
-    InputId, PullRequestState, PullRequestSummary, ReviewDecision, ReviewEntryInput, ReviewFinding,
-    ReviewFindingsRecordMcpInput, ReviewFindingsRecordMcpResult, ReviewId, ReviewOutcome,
-    ReviewRecordedDecision, ReviewRecordedEntry, ReviewRecordedOutcome, ThreadCard, ThreadId,
+    ComputerUseApp, InputId, ItemCompleted, ItemId, LogEvent, PullRequestState, PullRequestSummary,
+    RequestId, RequestKind, RequestOpened, RequestOrigin, RequestOutcome, RequestResolved,
+    ReviewDecision, ReviewEntryInput, ReviewFinding, ReviewFindingsRecordMcpInput,
+    ReviewFindingsRecordMcpResult, ReviewId, ReviewOutcome, ReviewRecordedDecision,
+    ReviewRecordedEntry, ReviewRecordedOutcome, ReviewSeverity, RunId, ThreadCard, ThreadId,
+    TurnItem, TurnItemBody, TurnItemStatus,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::api::{
-    self, AskKind, Caller, Command, ErrorCode, MachineStatusArgs, McpHost, RequestAskArgs,
-    SurfaceError, SurfaceResult, ThreadLaunchArgs, WsHost,
+    self, Caller, Command, ErrorCode, Handoff, MachineStatusArgs, McpHost, SurfaceError,
+    SurfaceResult, ThreadLaunchArgs, WsHost,
 };
 use crate::core::Host;
 use crate::cua::approvals::{AppAnswer, is_excluded};
+use crate::cua::desk::{
+    always_allowed_apps_in, answer_of, person_started_in, request_id as cua_app_request_id,
+    revoke_request_base as cua_revoke_request_base,
+};
 use crate::cua::engine::ApprovalDesk;
 use crate::cua::manifest::app_key;
 use crate::forge::host::ForgeHostError;
@@ -30,6 +39,9 @@ use crate::forge::host::ForgeHostError;
 const PR_LINKS_FILE: &str = "pr-links.json";
 const REVIEW_FINDINGS_DIR: &str = "review-findings";
 const MAX_CUA_TIMEOUT_MS: u64 = 24 * 60 * 60 * 1_000;
+const MAX_CUA_MINUTES: u64 = 24 * 60;
+const PR_LIST_PAGE_SIZE: usize = 50;
+const REVIEW_ROLE_PROMPT_PREFIX: &str = "Act as the review sub-agent for this task.";
 
 // ------------------------------------------------------------------ Typed Input Structs
 
@@ -124,10 +136,15 @@ pub struct PullRequestActivityArgs {
 }
 
 /// `review_findings.export` arguments.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReviewFindingsExportArgs {
-    pub task_id: String,
+    #[serde(default)]
+    pub task_id: Option<String>,
+    #[serde(default)]
+    pub from: Option<String>,
+    #[serde(default)]
+    pub to: Option<String>,
 }
 
 /// `computer_use.request` arguments.
@@ -138,6 +155,10 @@ pub struct ComputerUseRequestArgs {
     #[serde(default)]
     pub apps: Option<Vec<String>>,
     #[serde(default)]
+    pub foreground: Option<bool>,
+    #[serde(default)]
+    pub minutes: Option<u64>,
+    #[serde(default)]
     pub timeout_ms: Option<u64>,
     #[serde(default)]
     pub client_request_id: Option<String>,
@@ -147,6 +168,8 @@ pub struct ComputerUseRequestArgs {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ComputerUseUpdateArgs {
+    #[serde(default)]
+    pub enabled: Option<bool>,
     #[serde(default)]
     pub apps: Option<Vec<String>>,
     #[serde(default)]
@@ -196,12 +219,17 @@ pub struct QueueCancelArgs {
 }
 
 /// `queue.reorder` arguments.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct QueueReorderArgs {
     #[serde(default)]
     pub thread_id: Option<ThreadId>,
-    pub queued_run_ids: Vec<InputId>,
+    #[serde(default)]
+    pub queued_run_id: Option<InputId>,
+    #[serde(default)]
+    pub before_run_id: Option<InputId>,
+    #[serde(default)]
+    pub queued_run_ids: Option<Vec<InputId>>,
     #[serde(default)]
     pub client_request_id: Option<String>,
 }
@@ -526,54 +554,38 @@ fn mcp_command_key(caller: &Caller, path: &str, id: &str) -> String {
 }
 
 /// Resolve and authorize `opt_tid` (or the caller's own thread if omitted).
-/// Allows the caller's own thread, a direct child (`parent.thread_id == caller.thread_id`),
-/// or a thread locally launched by the caller (`remote_dispatch().is_local_launch_of(...)`).
+/// Allows the caller's own thread, a direct child, or a thread launched by the caller
+/// (including persisted `card.launched_by` lineage across host restarts).
 fn resolve_thread_target(
     host: &Host,
     caller: &Caller,
     opt_tid: Option<&ThreadId>,
 ) -> Result<ThreadCard, Box<SurfaceError>> {
     let tid = opt_tid.unwrap_or(&caller.thread_id);
-    let Some(card) = host.store().card(tid) else {
-        return Err(Box::new(SurfaceError::new(
-            ErrorCode::NotFound,
-            "thread_not_found",
-            format!("Thread '{tid}' was not found."),
-            false,
-        )));
-    };
-    let is_self = tid == &caller.thread_id;
-    let is_child = card
-        .parent
-        .as_ref()
-        .is_some_and(|parent| parent.thread_id == caller.thread_id);
-    let is_launched = host
-        .remote_dispatch()
-        .is_local_launch_of(&caller.thread_id, tid);
-    if !is_self && !is_child && !is_launched {
-        return Err(Box::new(SurfaceError::new(
-            ErrorCode::PermissionDenied,
-            "not_your_child",
-            "A thread may only act on itself, its children, or threads it launched.",
-            false,
-        )));
+    if tid == &caller.thread_id {
+        return host.store().card(tid).ok_or_else(|| {
+            Box::new(SurfaceError::new(
+                ErrorCode::NotFound,
+                "thread_not_found",
+                format!("Thread '{tid}' was not found."),
+                false,
+            ))
+        });
     }
-    Ok(card)
+    host.own_child_or_launch(caller, tid)
+        .map_err(|result| match *result {
+            SurfaceResult::Error { error } => Box::new(error),
+            _ => unreachable!("ownership checks only return errors"),
+        })
 }
 
 fn owned_thread_ids(host: &Host, caller: &Caller) -> Vec<ThreadId> {
     let mut ids = vec![caller.thread_id.clone()];
-    let remote = host.remote_dispatch();
     for card in host.store().cards() {
         if card.id == caller.thread_id {
             continue;
         }
-        let is_child = card
-            .parent
-            .as_ref()
-            .is_some_and(|parent| parent.thread_id == caller.thread_id);
-        let is_launched = remote.is_local_launch_of(&caller.thread_id, &card.id);
-        if is_child || is_launched {
+        if host.is_owned_child_or_launch(&caller.thread_id, &card) {
             ids.push(card.id);
         }
     }
@@ -735,11 +747,35 @@ struct PersistedPrLink {
     linked_at: String,
 }
 
-fn load_pr_links(data_dir: &Path) -> std::io::Result<BTreeMap<String, PersistedPrLink>> {
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+enum PersistedPrLinksEntry {
+    Many(Vec<PersistedPrLink>),
+    One(Box<PersistedPrLink>),
+}
+
+fn pr_identity_key(summary: &PullRequestSummary) -> (String, String, u32) {
+    (
+        summary.host.to_ascii_lowercase(),
+        summary.repository.to_ascii_lowercase(),
+        summary.number.get(),
+    )
+}
+
+fn load_pr_links(data_dir: &Path) -> std::io::Result<BTreeMap<String, Vec<PersistedPrLink>>> {
     let path = data_dir.join(PR_LINKS_FILE);
     match std::fs::read_to_string(&path) {
-        Ok(text) => serde_json::from_str(&text)
-            .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err)),
+        Ok(text) => {
+            let raw: BTreeMap<String, PersistedPrLinksEntry> = serde_json::from_str(&text)
+                .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
+            Ok(raw
+                .into_iter()
+                .map(|(tid, entry)| match entry {
+                    PersistedPrLinksEntry::Many(list) => (tid, list),
+                    PersistedPrLinksEntry::One(one) => (tid, vec![*one]),
+                })
+                .collect())
+        }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
         Err(err) => Err(err),
     }
@@ -748,7 +784,16 @@ fn load_pr_links(data_dir: &Path) -> std::io::Result<BTreeMap<String, PersistedP
 fn save_pr_link(data_dir: &Path, entry: PersistedPrLink) -> std::io::Result<()> {
     let _guard = file_lock().lock().unwrap_or_else(|e| e.into_inner());
     let mut map = load_pr_links(data_dir)?;
-    map.insert(entry.thread_id.to_string(), entry);
+    let key = pr_identity_key(&entry.summary);
+    let list = map.entry(entry.thread_id.to_string()).or_default();
+    if let Some(existing) = list
+        .iter_mut()
+        .find(|item| pr_identity_key(&item.summary) == key)
+    {
+        *existing = entry;
+    } else {
+        list.push(entry);
+    }
     atomic_write_json(&data_dir.join(PR_LINKS_FILE), &map)
 }
 
@@ -776,6 +821,13 @@ fn fallback_pr_summary(parsed: &ParsedPrUrl) -> PullRequestSummary {
     }
 }
 
+fn primary_persisted_pr(list: &[PersistedPrLink]) -> Option<&PersistedPrLink> {
+    list.iter()
+        .rev()
+        .find(|entry| entry.summary.state == PullRequestState::Open)
+        .or_else(|| list.last())
+}
+
 async fn lookup_linked_pr(
     host: &Host,
     thread_id: &ThreadId,
@@ -790,6 +842,7 @@ async fn lookup_linked_pr(
         let links = load_pr_links(&data_dir)?;
         Ok(links
             .get(tid.as_str())
+            .and_then(|list| primary_persisted_pr(list))
             .map(|entry| (entry.cwd.clone(), entry.summary.clone())))
     })
     .await
@@ -893,6 +946,13 @@ async fn handle_pr_list(host: &Host, caller: &Caller, args: Value) -> SurfaceRes
         Ok(v) => v,
         Err(err) => return invalid_params(err.to_string()),
     };
+    let offset = match args.cursor.as_deref() {
+        Some(raw) => match raw.trim().parse::<usize>() {
+            Ok(n) => n,
+            Err(_) => return invalid_params("Invalid cursor."),
+        },
+        None => 0,
+    };
     let target_threads = if let Some(ref tid) = args.thread_id {
         match resolve_thread_target(host, caller, Some(tid)) {
             Ok(card) => vec![card.id],
@@ -931,50 +991,71 @@ async fn handle_pr_list(host: &Host, caller: &Caller, args: Value) -> SurfaceRes
 
     let mut rows: Vec<(String, String, Value)> = Vec::new();
     for tid in target_threads {
-        let summary = host
-            .forge()
-            .linked_thread_pr(&tid)
-            .map(|l| l.summary)
-            .or_else(|| persisted_links.get(tid.as_str()).map(|p| p.summary.clone()));
-        let Some(summary) = summary else {
-            continue;
-        };
-        let state_str = serde_json::to_value(&summary.state)
-            .ok()
-            .and_then(|v| v.as_str().map(str::to_ascii_lowercase))
-            .unwrap_or_default();
-        if let Some(ref allowed) = state_filter
-            && !allowed.is_empty()
-            && !allowed.contains(&state_str)
-        {
-            continue;
+        let mut summaries: Vec<PullRequestSummary> = Vec::new();
+        let mut seen_keys: HashSet<(String, String, u32)> = HashSet::new();
+
+        for linked in host.forge().linked_thread_prs(&tid) {
+            if seen_keys.insert(pr_identity_key(&linked.summary)) {
+                summaries.push(linked.summary);
+            }
         }
-        let url = summary.url.clone();
-        rows.push((
-            tid.to_string(),
-            url.clone(),
-            json!({
-                "threadId": tid,
-                "url": url,
-                "host": summary.host,
-                "repository": summary.repository,
-                "number": summary.number,
-                "state": summary.state,
-                "title": summary.title,
-                "watching": false,
-                "pullRequest": summary,
-            }),
-        ));
+        if let Some(persisted) = persisted_links.get(tid.as_str()) {
+            for entry in persisted {
+                if seen_keys.insert(pr_identity_key(&entry.summary)) {
+                    summaries.push(entry.summary.clone());
+                }
+            }
+        }
+
+        for summary in summaries {
+            let state_str = serde_json::to_value(&summary.state)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_ascii_lowercase))
+                .unwrap_or_default();
+            if let Some(ref allowed) = state_filter
+                && !allowed.is_empty()
+                && !allowed.contains(&state_str)
+            {
+                continue;
+            }
+            let url = summary.url.clone();
+            rows.push((
+                tid.to_string(),
+                url.clone(),
+                json!({
+                    "threadId": &tid,
+                    "url": &url,
+                    "host": &summary.host,
+                    "repository": &summary.repository,
+                    "number": summary.number,
+                    "state": &summary.state,
+                    "title": &summary.title,
+                    "watching": false,
+                    "pullRequest": &summary,
+                }),
+            ));
+        }
     }
     rows.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-    let items: Vec<Value> = rows.into_iter().map(|(_, _, v)| v).collect();
-    let total = items.len();
+    let total = rows.len();
+    let page_items: Vec<Value> = rows
+        .into_iter()
+        .skip(offset)
+        .take(PR_LIST_PAGE_SIZE)
+        .map(|(_, _, v)| v)
+        .collect();
+    let next_offset = offset.saturating_add(page_items.len());
+    let next_cursor = if next_offset < total {
+        json!(next_offset.to_string())
+    } else {
+        Value::Null
+    };
 
     SurfaceResult::ok(json!({
-        "pullRequests": items,
-        "items": items,
+        "pullRequests": page_items,
+        "items": page_items,
         "total": total,
-        "nextCursor": Value::Null,
+        "nextCursor": next_cursor,
     }))
 }
 
@@ -1170,12 +1251,9 @@ struct PersistedReviewLedger {
     applied_requests: BTreeMap<String, Vec<ReviewEntryInput>>,
 }
 
-/// Validate `task_id` has no path traversal or unsafe characters and map `(owner, task_id)` to a
-/// collision-free, case-safe JSON filename.
-pub(crate) fn safe_review_task_filename(
-    owner_thread_id: &str,
-    task_id: &str,
-) -> Result<String, Box<SurfaceError>> {
+/// Validate `task_id` has no path traversal or unsafe characters and map `task_id` to a
+/// collision-free, case-safe JSON filename shared across authorized readers and the UI.
+pub(crate) fn safe_review_task_filename(task_id: &str) -> Result<String, Box<SurfaceError>> {
     let trimmed = task_id.trim();
     if trimmed.is_empty()
         || trimmed.len() > 256
@@ -1198,8 +1276,66 @@ pub(crate) fn safe_review_task_filename(
     }
     Ok(format!(
         "{}.json",
-        crate::util::stable_id(&[owner_thread_id, trimmed])
+        crate::util::stable_id(&["review_findings", trimmed])
     ))
+}
+
+fn is_review_task_thread(host: &Host, task_id: &ThreadId) -> Result<bool, String> {
+    let lines = host
+        .store()
+        .read_after(task_id, 0)
+        .map_err(|err| err.to_string())?;
+    Ok(lines.iter().any(|line| {
+        matches!(
+            &line.event,
+            LogEvent::InputAccepted(input)
+                if input.text.trim_start().starts_with(REVIEW_ROLE_PROMPT_PREFIX)
+        )
+    }))
+}
+
+fn parse_review_bound(raw: &str) -> Result<chrono::DateTime<chrono::Utc>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Timestamp bound must not be empty.".to_owned());
+    }
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(trimmed) {
+        return Ok(dt.with_timezone(&chrono::Utc));
+    }
+    if trimmed.len() == 10
+        && let Ok(date) = chrono::NaiveDate::parse_from_str(trimmed, "%Y-%m-%d")
+        && let Some(naive_dt) = date.and_hms_opt(0, 0, 0)
+    {
+        return Ok(chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(
+            naive_dt,
+            chrono::Utc,
+        ));
+    }
+    Err(format!(
+        "Timestamp bound '{raw}' must be an RFC 3339 timestamp or YYYY-MM-DD date."
+    ))
+}
+
+fn recorded_at_in_window(
+    recorded_at: &str,
+    from: Option<chrono::DateTime<chrono::Utc>>,
+    to: Option<chrono::DateTime<chrono::Utc>>,
+) -> bool {
+    if from.is_none() && to.is_none() {
+        return true;
+    }
+    let Ok(dt) = chrono::DateTime::parse_from_rfc3339(recorded_at) else {
+        return false;
+    };
+    let utc = dt.with_timezone(&chrono::Utc);
+    from.is_none_or(|start| utc >= start) && to.is_none_or(|end| utc < end)
+}
+
+fn entry_recorded_at(entry: &ReviewRecordedEntry) -> &str {
+    match entry {
+        ReviewRecordedEntry::Decision(d) => &d.recorded_at,
+        ReviewRecordedEntry::Outcome(o) => &o.recorded_at,
+    }
 }
 
 fn materialize_review_findings(entries: &[ReviewRecordedEntry]) -> Vec<ReviewFinding> {
@@ -1258,8 +1394,52 @@ async fn handle_review_findings_record(host: &Host, caller: &Caller, args: Value
         Ok(c) => c,
         Err(err) => return (*err).into(),
     };
-    let filename = match safe_review_task_filename(caller.thread_id.as_str(), task_card.id.as_str())
+    let host_for_role = host.clone();
+    let tid_for_role = task_card.id.clone();
+    let is_review = match tokio::task::spawn_blocking(move || {
+        is_review_task_thread(&host_for_role, &tid_for_role)
+    })
+    .await
     {
+        Ok(Ok(flag)) => flag,
+        Ok(Err(err)) => {
+            return SurfaceResult::err(
+                ErrorCode::Internal,
+                "storage_failed",
+                format!("Failed to inspect task thread role: {err}"),
+                true,
+            );
+        }
+        Err(err) => {
+            return SurfaceResult::err(
+                ErrorCode::Internal,
+                "internal",
+                format!("Review role check failed: {err}"),
+                true,
+            );
+        }
+    };
+    if !is_review {
+        return SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "not_a_review_task",
+            "review_findings.record only accepts role='review' tasks.",
+            false,
+        );
+    }
+    for entry in &input.entries {
+        if let ReviewEntryInput::Decision(d) = entry
+            && d.decision == ReviewDecision::Rebutted
+            && matches!(d.severity, ReviewSeverity::Critical | ReviewSeverity::High)
+            && d.evidence.is_none()
+        {
+            return invalid_params(format!(
+                "Rebutting critical or high severity finding '{}' requires non-null evidence.",
+                d.finding_id.0
+            ));
+        }
+    }
+    let filename = match safe_review_task_filename(task_card.id.as_str()) {
         Ok(name) => name,
         Err(err) => return (*err).into(),
     };
@@ -1276,7 +1456,7 @@ async fn handle_review_findings_record(host: &Host, caller: &Caller, args: Value
     let run_id = caller.run_id.to_string();
 
     let result = tokio::task::spawn_blocking(
-        move || -> Result<ReviewFindingsRecordMcpResult, Box<SurfaceResult>> {
+        move || -> Result<(ReviewFindingsRecordMcpResult, Vec<ReviewRecordedEntry>), Box<SurfaceResult>> {
             let _guard = file_lock().lock().unwrap_or_else(|e| e.into_inner());
             let mut ledger = load_review_ledger(&ledger_path, &task_id_str).map_err(|err| {
                 Box::new(SurfaceResult::err(
@@ -1287,106 +1467,178 @@ async fn handle_review_findings_record(host: &Host, caller: &Caller, args: Value
                 ))
             })?;
 
-        if let Some(ref req_id) = input.client_request_id
-            && let Some(previous) = ledger.applied_requests.get(&req_id.0)
-        {
-            if previous == &input.entries {
-                let findings = materialize_review_findings(&ledger.entries);
-                return Ok(ReviewFindingsRecordMcpResult {
+            if let Some(ref req_id) = input.client_request_id
+                && let Some(previous) = ledger.applied_requests.get(&req_id.0)
+            {
+                if previous == &input.entries {
+                    let findings = materialize_review_findings(&ledger.entries);
+                    return Ok((
+                        ReviewFindingsRecordMcpResult {
+                            task_id: input.task_id,
+                            review_ledger: ledger.entries,
+                            findings,
+                        },
+                        Vec::new(),
+                    ));
+                }
+                return Err(Box::new(SurfaceResult::err(
+                    ErrorCode::Conflict,
+                    "idempotency_mismatch",
+                    "clientRequestId was already used with different review finding entries.",
+                    false,
+                )));
+            }
+
+            // Track known decisions so outcomes can resolve LaterConfirmed vs Unneeded.
+            let mut decisions_by_finding: HashMap<String, ReviewDecision> = HashMap::new();
+            for existing in &ledger.entries {
+                if let ReviewRecordedEntry::Decision(d) = existing {
+                    decisions_by_finding.insert(d.finding_id.0.clone(), d.decision);
+                }
+            }
+
+            let now = crate::util::now_rfc3339();
+            let recorded_by_run = Some(ReviewId(run_id));
+            let mut appended = Vec::with_capacity(input.entries.len());
+
+            for item in &input.entries {
+                let entry_id = ReviewId(crate::util::new_id("rev"));
+                match item {
+                    ReviewEntryInput::Decision(d) => {
+                        decisions_by_finding.insert(d.finding_id.0.clone(), d.decision);
+                        appended.push(ReviewRecordedEntry::Decision(ReviewRecordedDecision {
+                            kind: d.kind,
+                            finding_id: d.finding_id.clone(),
+                            severity: d.severity,
+                            cites: d.cites.clone(),
+                            summary: d.summary.clone(),
+                            decision: d.decision,
+                            evidence: d.evidence.clone(),
+                            entry_id,
+                            recorded_at: now.clone(),
+                            recorded_by_run_id: recorded_by_run.clone(),
+                        }));
+                    }
+                    ReviewEntryInput::Outcome(o) => {
+                        let Some(prior_decision) =
+                            decisions_by_finding.get(&o.finding_id.0).copied()
+                        else {
+                            return Err(Box::new(invalid_params(format!(
+                                "Outcome references unknown findingId '{}'; record a decision first.",
+                                o.finding_id.0
+                            ))));
+                        };
+                        let outcome = match prior_decision {
+                            ReviewDecision::Rebutted => ReviewOutcome::LaterConfirmed,
+                            ReviewDecision::Accepted => ReviewOutcome::Unneeded,
+                        };
+                        appended.push(ReviewRecordedEntry::Outcome(ReviewRecordedOutcome {
+                            kind: o.kind,
+                            finding_id: o.finding_id.clone(),
+                            link: o.link.clone(),
+                            entry_id,
+                            recorded_at: now.clone(),
+                            recorded_by_run_id: recorded_by_run.clone(),
+                            outcome,
+                        }));
+                    }
+                }
+            }
+
+            ledger.entries.extend(appended.clone());
+            if let Some(ref req_id) = input.client_request_id {
+                ledger
+                    .applied_requests
+                    .insert(req_id.0.clone(), input.entries);
+            }
+            atomic_write_json(&ledger_path, &ledger).map_err(|err| {
+                Box::new(SurfaceResult::err(
+                    ErrorCode::Internal,
+                    "storage_failed",
+                    format!("Failed to persist review findings: {err}"),
+                    true,
+                ))
+            })?;
+
+            let findings = materialize_review_findings(&ledger.entries);
+            Ok((
+                ReviewFindingsRecordMcpResult {
                     task_id: input.task_id,
                     review_ledger: ledger.entries,
                     findings,
-                });
-            }
-            return Err(Box::new(SurfaceResult::err(
-                ErrorCode::Conflict,
-                "idempotency_mismatch",
-                "clientRequestId was already used with different review finding entries.",
-                false,
-            )));
-        }
-
-        // Track known decisions so outcomes can resolve LaterConfirmed vs Unneeded.
-        let mut decisions_by_finding: HashMap<String, ReviewDecision> = HashMap::new();
-        for existing in &ledger.entries {
-            if let ReviewRecordedEntry::Decision(d) = existing {
-                decisions_by_finding.insert(d.finding_id.0.clone(), d.decision);
-            }
-        }
-
-        let now = crate::util::now_rfc3339();
-        let recorded_by_run = Some(ReviewId(run_id));
-        let mut appended = Vec::with_capacity(input.entries.len());
-
-        for item in &input.entries {
-            let entry_id = ReviewId(crate::util::new_id("rev"));
-            match item {
-                ReviewEntryInput::Decision(d) => {
-                    decisions_by_finding.insert(d.finding_id.0.clone(), d.decision);
-                    appended.push(ReviewRecordedEntry::Decision(ReviewRecordedDecision {
-                        kind: d.kind,
-                        finding_id: d.finding_id.clone(),
-                        severity: d.severity,
-                        cites: d.cites.clone(),
-                        summary: d.summary.clone(),
-                        decision: d.decision,
-                        evidence: d.evidence.clone(),
-                        entry_id,
-                        recorded_at: now.clone(),
-                        recorded_by_run_id: recorded_by_run.clone(),
-                    }));
-                }
-                ReviewEntryInput::Outcome(o) => {
-                    let Some(prior_decision) = decisions_by_finding.get(&o.finding_id.0).copied() else {
-                        return Err(Box::new(invalid_params(format!(
-                            "Outcome references unknown findingId '{}'; record a decision first.",
-                            o.finding_id.0
-                        ))));
-                    };
-                    let outcome = match prior_decision {
-                        ReviewDecision::Rebutted => ReviewOutcome::LaterConfirmed,
-                        ReviewDecision::Accepted => ReviewOutcome::Unneeded,
-                    };
-                    appended.push(ReviewRecordedEntry::Outcome(ReviewRecordedOutcome {
-                        kind: o.kind,
-                        finding_id: o.finding_id.clone(),
-                        link: o.link.clone(),
-                        entry_id,
-                        recorded_at: now.clone(),
-                        recorded_by_run_id: recorded_by_run.clone(),
-                        outcome,
-                    }));
-                }
-            }
-        }
-
-        ledger.entries.extend(appended);
-        if let Some(ref req_id) = input.client_request_id {
-            ledger
-                .applied_requests
-                .insert(req_id.0.clone(), input.entries);
-        }
-        atomic_write_json(&ledger_path, &ledger).map_err(|err| {
-            Box::new(SurfaceResult::err(
-                ErrorCode::Internal,
-                "storage_failed",
-                format!("Failed to persist review findings: {err}"),
-                true,
+                },
+                appended,
             ))
-        })?;
-
-        let findings = materialize_review_findings(&ledger.entries);
-        Ok(ReviewFindingsRecordMcpResult {
-            task_id: input.task_id,
-            review_ledger: ledger.entries,
-            findings,
-        })
-    },
+        },
     )
     .await;
 
     match result {
-        Ok(Ok(payload)) => SurfaceResult::ok(payload),
+        Ok(Ok((payload, newly_appended))) => {
+            if !newly_appended.is_empty() {
+                let now = crate::util::now_rfc3339();
+                let item_run_id = task_card
+                    .active_run_id
+                    .clone()
+                    .unwrap_or_else(|| caller.run_id.clone());
+                let summary_text = format!(
+                    "Recorded {} review finding {} ({} total findings)",
+                    newly_appended.len(),
+                    if newly_appended.len() == 1 {
+                        "entry"
+                    } else {
+                        "entries"
+                    },
+                    payload.findings.len()
+                );
+                let item = TurnItem {
+                    id: ItemId::new(crate::util::new_id("rev_item")),
+                    thread_id: task_card.id.clone(),
+                    run_id: Some(item_run_id.clone()),
+                    provider_thread_id: None,
+                    provider_turn_id: None,
+                    native_item_ref: None,
+                    parent_item_id: None,
+                    ordinal: 0,
+                    status: TurnItemStatus::Completed,
+                    title: Some("Review findings".to_owned()),
+                    started_at: Some(now.clone()),
+                    completed_at: Some(now.clone()),
+                    updated_at: now,
+                    body: TurnItemBody::DynamicTool {
+                        tool_name: Some("goat_review_findings_record".to_owned()),
+                        input: json!({
+                            "taskId": &task_card.id,
+                            "recordedCount": newly_appended.len(),
+                        }),
+                        output: Some(json!({
+                            "taskId": &task_card.id,
+                            "entries": &newly_appended,
+                            "findings": &payload.findings,
+                        })),
+                        output_omitted: None,
+                        tool_summary: Some(summary_text),
+                        output_meta: None,
+                    },
+                };
+                if let Err(err) = host.append(
+                    &task_card.id,
+                    vec![LogEvent::ItemCompleted(Box::new(ItemCompleted {
+                        run_id: item_run_id,
+                        item,
+                        engine_locator: None,
+                        blob: None,
+                    }))],
+                ) {
+                    tracing::warn!(
+                        target: "goat2_host::mcp::extra_dispatch",
+                        task_id = %task_card.id,
+                        "failed to append UI-visible review findings item: {err}"
+                    );
+                }
+            }
+            SurfaceResult::ok(payload)
+        }
         Ok(Err(err_res)) => *err_res,
         Err(join_err) => SurfaceResult::err(
             ErrorCode::Internal,
@@ -1402,30 +1654,73 @@ async fn handle_review_findings_export(host: &Host, caller: &Caller, args: Value
         Ok(v) => v,
         Err(err) => return invalid_params(err.to_string()),
     };
-    let task_tid = ThreadId::new(args.task_id.trim());
-    let task_card = match resolve_thread_target(host, caller, Some(&task_tid)) {
-        Ok(c) => c,
-        Err(err) => return (*err).into(),
+    let from_bound = match args.from.as_deref() {
+        Some(raw) => match parse_review_bound(raw) {
+            Ok(dt) => Some(dt),
+            Err(msg) => return invalid_params(msg),
+        },
+        None => None,
     };
-    let filename = match safe_review_task_filename(caller.thread_id.as_str(), task_card.id.as_str())
+    let to_bound = match args.to.as_deref() {
+        Some(raw) => match parse_review_bound(raw) {
+            Ok(dt) => Some(dt),
+            Err(msg) => return invalid_params(msg),
+        },
+        None => None,
+    };
+    if let (Some(f), Some(t)) = (from_bound, to_bound)
+        && f >= t
     {
-        Ok(name) => name,
-        Err(err) => return (*err).into(),
-    };
-    let task_id = task_card.id.to_string();
-    let ledger_path = host
-        .options()
-        .data_dir
-        .join(REVIEW_FINDINGS_DIR)
-        .join(filename);
+        return invalid_params("from must be strictly before to.");
+    }
 
-    let ledger = match tokio::task::spawn_blocking(move || {
-        let _guard = file_lock().lock().unwrap_or_else(|e| e.into_inner());
-        load_review_ledger(&ledger_path, &task_id)
-    })
+    let targets: Vec<ThreadCard> = if let Some(ref raw_tid) = args.task_id {
+        let trimmed = raw_tid.trim();
+        if trimmed.is_empty() {
+            return invalid_params("taskId must not be empty.");
+        }
+        let task_tid = ThreadId::new(trimmed);
+        match resolve_thread_target(host, caller, Some(&task_tid)) {
+            Ok(card) => vec![card],
+            Err(err) => return (*err).into(),
+        }
+    } else {
+        owned_thread_ids(host, caller)
+            .into_iter()
+            .filter_map(|tid| host.store().card(&tid))
+            .collect()
+    };
+
+    let data_dir = host.options().data_dir.clone();
+    let mut specs: Vec<(ThreadCard, PathBuf)> = Vec::with_capacity(targets.len());
+    for card in targets {
+        let filename = match safe_review_task_filename(card.id.as_str()) {
+            Ok(name) => name,
+            Err(err) => return (*err).into(),
+        };
+        let path = data_dir.join(REVIEW_FINDINGS_DIR).join(filename);
+        specs.push((card, path));
+    }
+
+    let single_task_requested = args.task_id.is_some();
+    let loaded = tokio::task::spawn_blocking(
+        move || -> std::io::Result<Vec<(ThreadCard, PersistedReviewLedger)>> {
+            let _guard = file_lock().lock().unwrap_or_else(|e| e.into_inner());
+            let mut out = Vec::new();
+            for (card, path) in specs {
+                if !single_task_requested && !path.exists() {
+                    continue;
+                }
+                let ledger = load_review_ledger(&path, card.id.as_str())?;
+                out.push((card, ledger));
+            }
+            Ok(out)
+        },
+    )
     .await
-    .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())))
-    {
+    .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())));
+
+    let ledgers = match loaded {
         Ok(l) => l,
         Err(err) => {
             return SurfaceResult::err(
@@ -1437,51 +1732,590 @@ async fn handle_review_findings_export(host: &Host, caller: &Caller, args: Value
         }
     };
 
-    let findings = materialize_review_findings(&ledger.entries);
-    let count = findings.len();
+    let mut all_entries: Vec<ReviewRecordedEntry> = Vec::new();
+    let mut all_findings: Vec<ReviewFinding> = Vec::new();
+    let mut jsonl_lines: Vec<String> = Vec::new();
+
+    for (card, ledger) in ledgers {
+        let parent_tid = card.parent.as_ref().map(|p| p.thread_id.clone());
+        let parent_model = parent_tid
+            .as_ref()
+            .and_then(|pid| host.store().card(pid))
+            .map(|p| p.engine.model_selection);
+        let materialized = materialize_review_findings(&ledger.entries);
+        let outcomes_by_finding: HashMap<&str, &ReviewRecordedOutcome> = materialized
+            .iter()
+            .filter_map(|f| {
+                f.latest_outcome
+                    .as_ref()
+                    .map(|o| (f.decision.finding_id.0.as_str(), o))
+            })
+            .collect();
+
+        for entry in &ledger.entries {
+            if !recorded_at_in_window(entry_recorded_at(entry), from_bound, to_bound) {
+                continue;
+            }
+            let latest_outcome = match entry {
+                ReviewRecordedEntry::Decision(d) => {
+                    outcomes_by_finding.get(d.finding_id.0.as_str()).copied()
+                }
+                ReviewRecordedEntry::Outcome(_) => None,
+            };
+            let line = json!({
+                "taskId": &ledger.task_id,
+                "parentThreadId": &parent_tid,
+                "role": "review",
+                "reviewerModel": &card.engine.model_selection,
+                "authorModel": &parent_model,
+                "entry": entry,
+                "latestOutcome": latest_outcome,
+            });
+            if let Ok(serialized) = serde_json::to_string(&line) {
+                jsonl_lines.push(serialized);
+            }
+            all_entries.push(entry.clone());
+        }
+
+        for finding in materialized {
+            let decision_in =
+                recorded_at_in_window(&finding.decision.recorded_at, from_bound, to_bound);
+            let outcome_in = finding
+                .latest_outcome
+                .as_ref()
+                .is_some_and(|o| recorded_at_in_window(&o.recorded_at, from_bound, to_bound));
+            if decision_in || outcome_in {
+                all_findings.push(finding);
+            }
+        }
+    }
+
+    let count = all_findings.len();
+    let jsonl = jsonl_lines.join("\n");
     SurfaceResult::ok(json!({
-        "taskId": ledger.task_id,
-        "reviewLedger": ledger.entries,
-        "findings": findings,
+        "taskId": args.task_id,
+        "from": args.from,
+        "to": args.to,
+        "reviewLedger": all_entries,
+        "findings": all_findings,
+        "jsonl": jsonl,
         "count": count,
     }))
 }
 
 // ------------------------------------------------------------------ Computer Use
 
-fn clean_cua_apps(apps: Option<Vec<String>>) -> Result<Vec<String>, Box<SurfaceResult>> {
+fn valid_cua_wire_app(raw: &str, field: &str) -> Result<ComputerUseApp, Box<SurfaceResult>> {
+    let trimmed = raw.trim().to_owned();
+    if trimmed.is_empty() {
+        return Err(Box::new(invalid_params(format!(
+            "Application names in {field} must not be empty."
+        ))));
+    }
+    let candidate = ComputerUseApp { app: trimmed };
+    if serde_json::to_value(&candidate).is_err() {
+        return Err(Box::new(invalid_params(format!(
+            "Application name '{}' in {field} is not valid.",
+            raw.trim()
+        ))));
+    }
+    Ok(candidate)
+}
+
+fn clean_cua_apps(apps: Option<Vec<String>>) -> Result<Vec<ComputerUseApp>, Box<SurfaceResult>> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     for raw in apps.unwrap_or_default() {
-        let trimmed = raw.trim().to_owned();
-        if trimmed.is_empty() {
-            return Err(Box::new(invalid_params(
-                "Application names in apps must not be empty.",
-            )));
-        }
-        if is_excluded(&trimmed) {
+        let candidate = valid_cua_wire_app(&raw, "apps")?;
+        if is_excluded(&candidate.app) {
             return Err(Box::new(SurfaceResult::err(
                 ErrorCode::PermissionDenied,
                 "app_excluded",
-                format!("Application '{trimmed}' cannot be controlled by computer use."),
+                format!(
+                    "Application '{}' cannot be controlled by computer use.",
+                    candidate.app
+                ),
                 false,
             )));
         }
-        if seen.insert(app_key(&trimmed)) {
-            out.push(trimmed);
+        if seen.insert(app_key(&candidate.app)) {
+            out.push(candidate);
         }
     }
     Ok(out)
 }
 
-async fn current_always_allowed(host: &Host, thread_id: &ThreadId) -> Vec<String> {
-    let Some(desk) = host.cua_desk().cloned() else {
-        return Vec::new();
-    };
+fn clean_cua_revoke_apps(
+    apps: Option<Vec<String>>,
+) -> Result<Vec<ComputerUseApp>, Box<SurfaceResult>> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for raw in apps.unwrap_or_default() {
+        let candidate = valid_cua_wire_app(&raw, "revokeApps")?;
+        if seen.insert(app_key(&candidate.app)) {
+            out.push(candidate);
+        }
+    }
+    Ok(out)
+}
+
+fn cua_foreground_request_id(thread: &ThreadId, run: &RunId) -> RequestId {
+    RequestId::new(format!(
+        "cua_{}",
+        crate::util::stable_id(&[thread.as_str(), "cua.foreground", run.as_str()])
+    ))
+}
+
+fn cua_attempt_id(base: &RequestId, attempt: u32) -> RequestId {
+    if attempt == 0 {
+        base.clone()
+    } else {
+        RequestId::new(format!("{base}_{attempt}"))
+    }
+}
+
+fn cua_attempt_number(id: &RequestId, base: &RequestId) -> Option<u32> {
+    let rest = id.as_str().strip_prefix(base.as_str())?;
+    if rest.is_empty() {
+        Some(0)
+    } else {
+        rest.strip_prefix('_')?.parse().ok()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CuaRequestState {
+    None,
+    Open(RequestId),
+    Decided(AppAnswer),
+    ClosedAt(u32),
+}
+
+fn cua_request_state_in<'a>(
+    events: impl IntoIterator<Item = &'a LogEvent>,
+    base: &RequestId,
+    revoke_base: Option<&RequestId>,
+) -> CuaRequestState {
+    let mut latest: Option<(u32, CuaRequestState)> = None;
+    let mut open_revokes = HashSet::new();
+    for event in events {
+        match event {
+            LogEvent::RequestOpened(o)
+                if o.origin == Some(RequestOrigin::Engine) && o.kind == RequestKind::Approval =>
+            {
+                if let Some(n) = cua_attempt_number(&o.request_id, base)
+                    && latest.as_ref().is_none_or(|(m, _)| n >= *m)
+                {
+                    latest = Some((n, CuaRequestState::Open(o.request_id.clone())));
+                } else if let Some(revoke) = revoke_base
+                    && o.run_id.is_none()
+                    && o.computer_use_app.is_some()
+                    && cua_attempt_number(&o.request_id, revoke).is_some()
+                {
+                    open_revokes.insert(o.request_id.clone());
+                }
+            }
+            LogEvent::RequestResolved(r) => {
+                if let Some(n) = cua_attempt_number(&r.request_id, base)
+                    && latest
+                        .as_ref()
+                        .is_some_and(|(m, st)| *m == n && matches!(st, CuaRequestState::Open(_)))
+                {
+                    let next_state = match answer_of(&r.outcome) {
+                        Some(answer) => CuaRequestState::Decided(answer),
+                        None => CuaRequestState::ClosedAt(n),
+                    };
+                    latest = Some((n, next_state));
+                } else if open_revokes.remove(&r.request_id)
+                    && r.outcome == RequestOutcome::Withdrawn
+                    && let Some((
+                        n,
+                        CuaRequestState::Decided(AppAnswer::AllowOnce | AppAnswer::AlwaysAllow),
+                    )) = &latest
+                {
+                    let n = *n;
+                    latest = Some((n, CuaRequestState::ClosedAt(n)));
+                }
+            }
+            _ => {}
+        }
+    }
+    latest.map_or(CuaRequestState::None, |(_, state)| state)
+}
+
+async fn read_thread_log_events(
+    host: &Host,
+    thread_id: &ThreadId,
+) -> Result<Vec<LogEvent>, String> {
+    let store = host.store().clone();
     let tid = thread_id.clone();
-    tokio::task::spawn_blocking(move || desk.always_allowed_apps(&tid).unwrap_or_default())
+    tokio::task::spawn_blocking(move || {
+        store
+            .read_after(&tid, 0)
+            .map(|lines| lines.into_iter().map(|l| l.event).collect())
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+async fn current_always_allowed(host: &Host, thread_id: &ThreadId) -> Vec<String> {
+    if let Some(desk) = host.cua_desk().cloned() {
+        let tid = thread_id.clone();
+        return tokio::task::spawn_blocking(move || {
+            desk.always_allowed_apps(&tid).unwrap_or_default()
+        })
         .await
-        .unwrap_or_default()
+        .unwrap_or_default();
+    }
+    match read_thread_log_events(host, thread_id).await {
+        Ok(events) => always_allowed_apps_in(events.iter(), thread_id),
+        Err(_) => Vec::new(),
+    }
+}
+
+async fn caller_person_started(host: &Host, caller: &Caller) -> bool {
+    if let Some(desk) = host.cua_desk() {
+        return desk.person_started(&caller.thread_id, &caller.run_id).await;
+    }
+    let Some(card) = host.store().card(&caller.thread_id) else {
+        return false;
+    };
+    match read_thread_log_events(host, &caller.thread_id).await {
+        Ok(events) => person_started_in(&card, events.iter(), &caller.run_id),
+        Err(_) => false,
+    }
+}
+
+async fn current_app_answer(host: &Host, caller: &Caller, app: &str) -> Option<AppAnswer> {
+    if let Some(desk) = host.cua_desk() {
+        return desk.answer(&caller.thread_id, &caller.run_id, app).await;
+    }
+    let events = read_thread_log_events(host, &caller.thread_id).await.ok()?;
+    let base = cua_app_request_id(&caller.thread_id, &caller.run_id, app);
+    let revoke_base = cua_revoke_request_base(&caller.thread_id, app);
+    match cua_request_state_in(events.iter(), &base, Some(&revoke_base)) {
+        CuaRequestState::Decided(answer) => Some(answer),
+        _ => None,
+    }
+}
+
+fn revoke_app_without_desk(
+    host: &Host,
+    thread_id: &ThreadId,
+    run_id: &RunId,
+    app: &ComputerUseApp,
+) -> Result<(), String> {
+    let lines = host
+        .store()
+        .read_after(thread_id, 0)
+        .map_err(|e| e.to_string())?;
+    let events = || lines.iter().map(|l| &l.event);
+    let key = app_key(&app.app);
+    let base = cua_app_request_id(thread_id, run_id, &app.app);
+    let revoke_base = cua_revoke_request_base(thread_id, &app.app);
+    let is_always = always_allowed_apps_in(events(), thread_id)
+        .iter()
+        .any(|a| app_key(a) == key);
+    let is_run_allowed = matches!(
+        cua_request_state_in(events(), &base, Some(&revoke_base)),
+        CuaRequestState::Decided(AppAnswer::AllowOnce | AppAnswer::AlwaysAllow)
+    );
+    if !is_always && !is_run_allowed {
+        return Ok(());
+    }
+    let next_attempt = events()
+        .filter_map(|e| match e {
+            LogEvent::RequestOpened(o) => cua_attempt_number(&o.request_id, &revoke_base),
+            _ => None,
+        })
+        .max()
+        .map_or(0, |n| n.saturating_add(1));
+    let id = cua_attempt_id(&revoke_base, next_attempt);
+    let opened = RequestOpened {
+        code_cell_approval: None,
+        computer_use_app: Some(app.clone()),
+        opened_at: None,
+        request_id: id.clone(),
+        run_id: None,
+        item_id: None,
+        kind: RequestKind::Approval,
+        summary: clamp_chars(
+            &format!("Always allow revoked: {}", app.app),
+            NEEDS_YOU_SUMMARY_MAX_CHARS,
+        ),
+        context: Some(format!(
+            "Revoked computer use access for {} in this conversation.",
+            app.app
+        )),
+        options: None,
+        recommended: None,
+        item: None,
+        origin: Some(RequestOrigin::Engine),
+        expires_at: None,
+        secret: None,
+        handoff: None,
+    };
+    let resolved = RequestResolved {
+        request_id: id,
+        outcome: RequestOutcome::Withdrawn,
+        option_id: None,
+        text: Some(format!("Computer use access revoked for {}.", app.app)),
+        answers: None,
+    };
+    host.append(
+        thread_id,
+        vec![
+            LogEvent::RequestOpened(opened),
+            LogEvent::RequestResolved(resolved),
+        ],
+    )
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+
+enum CuaApprovalProgress {
+    AllApproved,
+    Pending {
+        first_request_id: RequestId,
+        title: String,
+    },
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn open_cua_app_approvals(
+    host: &Host,
+    caller: &Caller,
+    apps: &[ComputerUseApp],
+    purpose: Option<&str>,
+    minutes: Option<u64>,
+    expires_at: Option<String>,
+) -> Result<CuaApprovalProgress, SurfaceResult> {
+    let _fenced = match host.fence(caller).await {
+        Ok(guard) => guard,
+        Err(e) => return Err(*e),
+    };
+    let events = read_thread_log_events(host, &caller.thread_id)
+        .await
+        .map_err(|err| {
+            SurfaceResult::err(
+                ErrorCode::Internal,
+                "storage_failed",
+                format!("Failed to read thread log for computer use approval: {err}"),
+                true,
+            )
+        })?;
+
+    let mut to_append: Vec<LogEvent> = Vec::new();
+    let mut pending_ids: Vec<(RequestId, String)> = Vec::new();
+
+    for app in apps {
+        let base = cua_app_request_id(&caller.thread_id, &caller.run_id, &app.app);
+        let revoke_base = cua_revoke_request_base(&caller.thread_id, &app.app);
+        match cua_request_state_in(events.iter(), &base, Some(&revoke_base)) {
+            CuaRequestState::Decided(AppAnswer::Deny) => {
+                return Err(SurfaceResult::err(
+                    ErrorCode::PermissionDenied,
+                    "app_denied",
+                    format!("Computer use for '{}' was declined in this run.", app.app),
+                    false,
+                ));
+            }
+            CuaRequestState::Decided(AppAnswer::AllowOnce | AppAnswer::AlwaysAllow) => continue,
+            CuaRequestState::Open(existing_id) => {
+                pending_ids.push((existing_id, format!("Allow GOAT to use {}?", app.app)));
+            }
+            CuaRequestState::None => {
+                let id = cua_attempt_id(&base, 0);
+                let summary = clamp_chars(
+                    &format!("Allow GOAT to use {}?", app.app),
+                    NEEDS_YOU_SUMMARY_MAX_CHARS,
+                );
+                let mut context = format!(
+                    "GOAT's computer use wants to read and control {} for this conversation.",
+                    app.app
+                );
+                if let Some(p) = purpose {
+                    context.push_str(&format!("\nPurpose: {p}"));
+                }
+                if let Some(m) = minutes {
+                    context.push_str(&format!("\nRequested duration: {m} minute(s)."));
+                }
+                context.push_str(
+                    "\nApprove: this run only. Always allow this session: this conversation from now on, until revoked. Decline: not in this run.",
+                );
+                to_append.push(LogEvent::RequestOpened(RequestOpened {
+                    code_cell_approval: None,
+                    computer_use_app: Some(app.clone()),
+                    opened_at: None,
+                    request_id: id.clone(),
+                    run_id: Some(caller.run_id.clone()),
+                    item_id: None,
+                    kind: RequestKind::Approval,
+                    summary: summary.clone(),
+                    context: Some(clamp_chars(&context, REQUEST_CONTEXT_MAX_CHARS)),
+                    options: None,
+                    recommended: None,
+                    item: None,
+                    origin: Some(RequestOrigin::Engine),
+                    expires_at: expires_at.clone(),
+                    secret: None,
+                    handoff: None,
+                }));
+                pending_ids.push((id, summary));
+            }
+            CuaRequestState::ClosedAt(n) => {
+                let id = cua_attempt_id(&base, n.saturating_add(1));
+                let summary = clamp_chars(
+                    &format!("Allow GOAT to use {}?", app.app),
+                    NEEDS_YOU_SUMMARY_MAX_CHARS,
+                );
+                let mut context = format!(
+                    "GOAT's computer use wants to read and control {} for this conversation.",
+                    app.app
+                );
+                if let Some(p) = purpose {
+                    context.push_str(&format!("\nPurpose: {p}"));
+                }
+                if let Some(m) = minutes {
+                    context.push_str(&format!("\nRequested duration: {m} minute(s)."));
+                }
+                context.push_str(
+                    "\nApprove: this run only. Always allow this session: this conversation from now on, until revoked. Decline: not in this run.",
+                );
+                to_append.push(LogEvent::RequestOpened(RequestOpened {
+                    code_cell_approval: None,
+                    computer_use_app: Some(app.clone()),
+                    opened_at: None,
+                    request_id: id.clone(),
+                    run_id: Some(caller.run_id.clone()),
+                    item_id: None,
+                    kind: RequestKind::Approval,
+                    summary: summary.clone(),
+                    context: Some(clamp_chars(&context, REQUEST_CONTEXT_MAX_CHARS)),
+                    options: None,
+                    recommended: None,
+                    item: None,
+                    origin: Some(RequestOrigin::Engine),
+                    expires_at: expires_at.clone(),
+                    secret: None,
+                    handoff: None,
+                }));
+                pending_ids.push((id, summary));
+            }
+        }
+    }
+
+    if !to_append.is_empty()
+        && let Err(err) = host.append(&caller.thread_id, to_append)
+    {
+        return Err(SurfaceResult::err(
+            ErrorCode::Internal,
+            "storage_failed",
+            format!("Failed to open computer use approval request: {err}"),
+            true,
+        ));
+    }
+
+    match pending_ids.into_iter().next() {
+        Some((first_request_id, title)) => Ok(CuaApprovalProgress::Pending {
+            first_request_id,
+            title,
+        }),
+        None => Ok(CuaApprovalProgress::AllApproved),
+    }
+}
+
+async fn open_cua_foreground_approval(
+    host: &Host,
+    caller: &Caller,
+    purpose: &str,
+    minutes: Option<u64>,
+    expires_at: Option<String>,
+) -> Result<CuaApprovalProgress, SurfaceResult> {
+    let _fenced = match host.fence(caller).await {
+        Ok(guard) => guard,
+        Err(e) => return Err(*e),
+    };
+    let events = read_thread_log_events(host, &caller.thread_id)
+        .await
+        .map_err(|err| {
+            SurfaceResult::err(
+                ErrorCode::Internal,
+                "storage_failed",
+                format!("Failed to read thread log for foreground approval: {err}"),
+                true,
+            )
+        })?;
+    let base = cua_foreground_request_id(&caller.thread_id, &caller.run_id);
+    let summary = clamp_chars(
+        &format!("Allow foreground computer use: {purpose}"),
+        NEEDS_YOU_SUMMARY_MAX_CHARS,
+    );
+    match cua_request_state_in(events.iter(), &base, None) {
+        CuaRequestState::Decided(AppAnswer::Deny) => Err(SurfaceResult::err(
+            ErrorCode::PermissionDenied,
+            "foreground_denied",
+            "Foreground computer use was declined in this run.",
+            false,
+        )),
+        CuaRequestState::Decided(AppAnswer::AllowOnce | AppAnswer::AlwaysAllow) => {
+            Ok(CuaApprovalProgress::AllApproved)
+        }
+        CuaRequestState::Open(existing_id) => Ok(CuaApprovalProgress::Pending {
+            first_request_id: existing_id,
+            title: summary,
+        }),
+        CuaRequestState::None | CuaRequestState::ClosedAt(_) => {
+            let next_attempt = match cua_request_state_in(events.iter(), &base, None) {
+                CuaRequestState::ClosedAt(n) => n.saturating_add(1),
+                _ => 0,
+            };
+            let id = cua_attempt_id(&base, next_attempt);
+            let mut context = format!(
+                "GOAT's computer use requests foreground desktop control for this run.\nPurpose: {purpose}"
+            );
+            if let Some(m) = minutes {
+                context.push_str(&format!("\nRequested duration: {m} minute(s)."));
+            }
+            context.push_str(
+                "\nForeground control can briefly take keyboard and pointer focus. Approve for this run or Decline.",
+            );
+            host.append(
+                &caller.thread_id,
+                vec![LogEvent::RequestOpened(RequestOpened {
+                    code_cell_approval: None,
+                    computer_use_app: None,
+                    opened_at: None,
+                    request_id: id.clone(),
+                    run_id: Some(caller.run_id.clone()),
+                    item_id: None,
+                    kind: RequestKind::Approval,
+                    summary: summary.clone(),
+                    context: Some(clamp_chars(&context, REQUEST_CONTEXT_MAX_CHARS)),
+                    options: None,
+                    recommended: None,
+                    item: None,
+                    origin: Some(RequestOrigin::Engine),
+                    expires_at,
+                    secret: None,
+                    handoff: None,
+                })],
+            )
+            .map_err(|err| {
+                SurfaceResult::err(
+                    ErrorCode::Internal,
+                    "storage_failed",
+                    format!("Failed to open foreground computer use approval: {err}"),
+                    true,
+                )
+            })?;
+            Ok(CuaApprovalProgress::Pending {
+                first_request_id: id,
+                title: summary,
+            })
+        }
+    }
 }
 
 async fn handle_computer_use_request(host: &Host, caller: &Caller, args: Value) -> SurfaceResult {
@@ -1493,11 +2327,19 @@ async fn handle_computer_use_request(host: &Host, caller: &Caller, args: Value) 
     if purpose.is_empty() {
         return invalid_params("purpose must not be empty.");
     }
-    let requested_apps = match clean_cua_apps(args.apps) {
-        Ok(apps) => apps,
-        Err(err_res) => return *err_res,
-    };
-    let expires_at = if let Some(ms) = args.timeout_ms {
+    if args.minutes.is_some() && args.timeout_ms.is_some() {
+        return invalid_params("Pass either minutes or timeoutMs, not both.");
+    }
+    let expires_at = if let Some(mins) = args.minutes {
+        if !(1..=MAX_CUA_MINUTES).contains(&mins) {
+            return invalid_params("minutes must be between 1 and 1440.");
+        }
+        let duration_ms = (mins * 60_000) as i64;
+        Some(
+            (chrono::Utc::now() + chrono::Duration::milliseconds(duration_ms))
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        )
+    } else if let Some(ms) = args.timeout_ms {
         if ms == 0 {
             return invalid_params("timeoutMs must be at least 1.");
         }
@@ -1510,88 +2352,134 @@ async fn handle_computer_use_request(host: &Host, caller: &Caller, args: Value) 
         None
     };
 
+    let foreground = args.foreground.unwrap_or(false);
     let serves_cua = WsHost::serves_computer_use_apps(host);
     let always_allowed = current_always_allowed(host, &caller.thread_id).await;
-    let always_keys: HashSet<String> = always_allowed.iter().map(|a| app_key(a)).collect();
 
-    let mut unapproved = Vec::new();
-    if let Some(desk) = host.cua_desk() {
-        let person_started = desk.person_started(&caller.thread_id, &caller.run_id).await;
-        for app in &requested_apps {
-            match desk.answer(&caller.thread_id, &caller.run_id, app).await {
-                Some(AppAnswer::Deny) => {
-                    return SurfaceResult::err(
-                        ErrorCode::PermissionDenied,
-                        "app_denied",
-                        format!("Computer use for '{app}' was declined in this run."),
-                        false,
-                    );
-                }
-                Some(AppAnswer::AllowOnce | AppAnswer::AlwaysAllow) => {}
-                None if person_started && always_keys.contains(&app_key(app)) => {}
-                None => unapproved.push(app.clone()),
-            }
+    if foreground {
+        if args.apps.is_some() {
+            return invalid_params("apps must be omitted when foreground is true.");
         }
-        if !requested_apps.is_empty() && unapproved.is_empty() {
-            return SurfaceResult::ok(json!({
+        return match open_cua_foreground_approval(
+            host,
+            caller,
+            &purpose,
+            args.minutes,
+            expires_at.clone(),
+        )
+        .await
+        {
+            Ok(CuaApprovalProgress::AllApproved) => SurfaceResult::ok(json!({
                 "granted": true,
                 "purpose": purpose,
-                "apps": requested_apps,
+                "apps": [],
+                "foreground": true,
+                "minutes": args.minutes,
                 "alwaysAllowedApps": always_allowed,
                 "servesComputerUseApps": serves_cua,
-            }));
-        }
-    } else {
-        unapproved = requested_apps.clone();
+            })),
+            Ok(CuaApprovalProgress::Pending {
+                first_request_id,
+                title,
+            }) => SurfaceResult::NeedsHuman {
+                handoff: Handoff {
+                    handoff_id: first_request_id.to_string(),
+                    kind: "approval".to_owned(),
+                    title,
+                    state: "open".to_owned(),
+                    expires_at,
+                    target_path: "computer_use.request".to_owned(),
+                },
+                next: None,
+                cell_abort: None,
+            },
+            Err(err_res) => err_res,
+        };
     }
 
-    let summary = if unapproved.is_empty() {
-        format!("Allow computer use: {purpose}")
-    } else {
-        format!(
-            "Allow computer use for {}: {purpose}",
-            unapproved.join(", ")
-        )
+    let requested_apps = match clean_cua_apps(args.apps) {
+        Ok(apps) => apps,
+        Err(err_res) => return *err_res,
     };
-    let detail = if unapproved.is_empty() {
-        format!("Requested computer use for this thread.\nPurpose: {purpose}")
-    } else {
-        format!(
-            "Requested computer use for apps: {}.\nPurpose: {purpose}",
-            unapproved.join(", ")
-        )
-    };
+    if requested_apps.is_empty() {
+        return invalid_params(
+            "apps must name at least one application (or set foreground: true with apps omitted).",
+        );
+    }
 
-    let ask_result = McpHost::request_ask(
+    let always_keys: HashSet<String> = always_allowed.iter().map(|a| app_key(a)).collect();
+    let person_started = caller_person_started(host, caller).await;
+    let mut unapproved = Vec::new();
+
+    for app in &requested_apps {
+        match current_app_answer(host, caller, &app.app).await {
+            Some(AppAnswer::Deny) => {
+                return SurfaceResult::err(
+                    ErrorCode::PermissionDenied,
+                    "app_denied",
+                    format!("Computer use for '{}' was declined in this run.", app.app),
+                    false,
+                );
+            }
+            Some(AppAnswer::AllowOnce | AppAnswer::AlwaysAllow) => {}
+            None if person_started && always_keys.contains(&app_key(&app.app)) => {}
+            None => unapproved.push(app.clone()),
+        }
+    }
+
+    let app_names: Vec<String> = requested_apps.iter().map(|a| a.app.clone()).collect();
+    if unapproved.is_empty() {
+        // Fence early grant so an ended/stale run can never be granted computer use.
+        let _fenced = match host.fence(caller).await {
+            Ok(guard) => guard,
+            Err(e) => return *e,
+        };
+        return SurfaceResult::ok(json!({
+            "granted": true,
+            "purpose": purpose,
+            "apps": app_names,
+            "foreground": false,
+            "minutes": args.minutes,
+            "alwaysAllowedApps": always_allowed,
+            "servesComputerUseApps": serves_cua,
+        }));
+    }
+
+    match open_cua_app_approvals(
         host,
         caller,
-        RequestAskArgs {
-            kind: AskKind::Approval,
-            summary,
-            detail: Some(detail),
-            options: Vec::new(),
-            recommended: None,
-            questions: Vec::new(),
-            expires_at,
-            client_request_id: args.client_request_id,
-        },
+        &unapproved,
+        Some(&purpose),
+        args.minutes,
+        expires_at.clone(),
     )
-    .await;
-
-    match ask_result {
-        SurfaceResult::NeedsHuman {
-            mut handoff,
-            next,
-            cell_abort,
-        } => {
-            handoff.target_path = "computer_use.request".to_owned();
-            SurfaceResult::NeedsHuman {
-                handoff,
-                next,
-                cell_abort,
-            }
-        }
-        other => other,
+    .await
+    {
+        Ok(CuaApprovalProgress::AllApproved) => SurfaceResult::ok(json!({
+            "granted": true,
+            "purpose": purpose,
+            "apps": app_names,
+            "foreground": false,
+            "minutes": args.minutes,
+            "alwaysAllowedApps": always_allowed,
+            "servesComputerUseApps": serves_cua,
+        })),
+        Ok(CuaApprovalProgress::Pending {
+            first_request_id,
+            title,
+        }) => SurfaceResult::NeedsHuman {
+            handoff: Handoff {
+                handoff_id: first_request_id.to_string(),
+                kind: "approval".to_owned(),
+                title,
+                state: "open".to_owned(),
+                expires_at,
+                target_path: "computer_use.request".to_owned(),
+            },
+            next: None,
+            cell_abort: None,
+        },
+        Err(err_res) => err_res,
     }
 }
 
@@ -1600,22 +2488,54 @@ async fn handle_computer_use_update(host: &Host, caller: &Caller, args: Value) -
         Ok(v) => v,
         Err(err) => return invalid_params(err.to_string()),
     };
+    if args.enabled.is_some() {
+        return SurfaceResult::err(
+            ErrorCode::PermissionDenied,
+            "not_allowed",
+            "Thread callers cannot enable or disable host-wide computer use; ask a person in Settings.",
+            false,
+        );
+    }
     let requested_apps = match clean_cua_apps(args.apps) {
         Ok(apps) => apps,
         Err(err_res) => return *err_res,
     };
-    let revoke_apps: Vec<String> = args
-        .revoke_apps
-        .unwrap_or_default()
-        .into_iter()
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .collect();
+    let revoke_apps = match clean_cua_revoke_apps(args.revoke_apps) {
+        Ok(apps) => apps,
+        Err(err_res) => return *err_res,
+    };
+    if requested_apps.is_empty() && revoke_apps.is_empty() {
+        return invalid_params("Provide at least one application in apps or revokeApps.");
+    }
+    let revoke_keys: HashSet<String> = revoke_apps.iter().map(|a| app_key(&a.app)).collect();
+    if let Some(overlap) = requested_apps
+        .iter()
+        .find(|a| revoke_keys.contains(&app_key(&a.app)))
+    {
+        return invalid_params(format!(
+            "Application '{}' cannot appear in both apps and revokeApps.",
+            overlap.app
+        ));
+    }
+
+    // Check for prior denial on requested apps before mutating any revocations.
+    for app in &requested_apps {
+        if matches!(
+            current_app_answer(host, caller, &app.app).await,
+            Some(AppAnswer::Deny)
+        ) {
+            return SurfaceResult::err(
+                ErrorCode::PermissionDenied,
+                "app_denied",
+                format!("Computer use for '{}' was declined in this run.", app.app),
+                false,
+            );
+        }
+    }
 
     let mut revoked = Vec::new();
     {
-        // Hold the run fence across revocations, then release before `McpHost::request_ask`
-        // (which acquires the same fence lock).
+        // Hold the run fence across revocations (and verify active run on every update).
         let _fenced = match host.fence(caller).await {
             Ok(guard) => guard,
             Err(e) => return *e,
@@ -1624,15 +2544,45 @@ async fn handle_computer_use_update(host: &Host, caller: &Caller, args: Value) -
             for app in &revoke_apps {
                 let desk_clone = desk.clone();
                 let tid = caller.thread_id.clone();
-                let app_clone = app.clone();
-                match tokio::task::spawn_blocking(move || desk_clone.revoke(&tid, &app_clone)).await
+                let app_name = app.app.clone();
+                match tokio::task::spawn_blocking(move || desk_clone.revoke(&tid, &app_name)).await
                 {
-                    Ok(Ok(_)) => revoked.push(app.clone()),
+                    Ok(Ok(_)) => revoked.push(app.app.clone()),
                     Ok(Err(err)) => {
                         return SurfaceResult::err(
                             ErrorCode::Unavailable,
                             "cua_revoke_failed",
-                            format!("Failed to revoke computer use for '{app}': {err:?}"),
+                            format!("Failed to revoke computer use for '{}': {err:?}", app.app),
+                            true,
+                        );
+                    }
+                    Err(join_err) => {
+                        return SurfaceResult::err(
+                            ErrorCode::Internal,
+                            "internal",
+                            format!("Computer use revoke task failed: {join_err}"),
+                            true,
+                        );
+                    }
+                }
+            }
+        } else {
+            for app in &revoke_apps {
+                let host_clone = host.clone();
+                let tid = caller.thread_id.clone();
+                let run_id = caller.run_id.clone();
+                let app_clone = app.clone();
+                match tokio::task::spawn_blocking(move || {
+                    revoke_app_without_desk(&host_clone, &tid, &run_id, &app_clone)
+                })
+                .await
+                {
+                    Ok(Ok(())) => revoked.push(app.app.clone()),
+                    Ok(Err(err)) => {
+                        return SurfaceResult::err(
+                            ErrorCode::Unavailable,
+                            "cua_revoke_failed",
+                            format!("Failed to revoke computer use for '{}': {err}", app.app),
                             true,
                         );
                     }
@@ -1651,62 +2601,49 @@ async fn handle_computer_use_update(host: &Host, caller: &Caller, args: Value) -
 
     let always_allowed = current_always_allowed(host, &caller.thread_id).await;
     let always_keys: HashSet<String> = always_allowed.iter().map(|a| app_key(a)).collect();
+    let person_started = caller_person_started(host, caller).await;
 
     let mut needs_approval = Vec::new();
-    if let Some(desk) = host.cua_desk() {
-        let person_started = desk.person_started(&caller.thread_id, &caller.run_id).await;
-        for app in &requested_apps {
-            match desk.answer(&caller.thread_id, &caller.run_id, app).await {
-                Some(AppAnswer::Deny) => {
-                    return SurfaceResult::err(
-                        ErrorCode::PermissionDenied,
-                        "app_denied",
-                        format!("Computer use for '{app}' was declined in this run."),
-                        false,
-                    );
-                }
-                Some(AppAnswer::AllowOnce | AppAnswer::AlwaysAllow) => {}
-                None if person_started && always_keys.contains(&app_key(app)) => {}
-                None => needs_approval.push(app.clone()),
+    for app in &requested_apps {
+        match current_app_answer(host, caller, &app.app).await {
+            Some(AppAnswer::Deny) => {
+                return SurfaceResult::err(
+                    ErrorCode::PermissionDenied,
+                    "app_denied",
+                    format!("Computer use for '{}' was declined in this run.", app.app),
+                    false,
+                );
             }
+            Some(AppAnswer::AllowOnce | AppAnswer::AlwaysAllow) => {}
+            None if person_started && always_keys.contains(&app_key(&app.app)) => {}
+            None => needs_approval.push(app.clone()),
         }
-    } else {
-        needs_approval = requested_apps;
     }
 
     if !needs_approval.is_empty() {
-        let ask_result = McpHost::request_ask(
-            host,
-            caller,
-            RequestAskArgs {
-                kind: AskKind::Approval,
-                summary: format!("Allow computer use for {}", needs_approval.join(", ")),
-                detail: Some(format!(
-                    "Requested additional computer use access for apps: {}.",
-                    needs_approval.join(", ")
-                )),
-                options: Vec::new(),
-                recommended: None,
-                questions: Vec::new(),
-                expires_at: None,
-                client_request_id: args.client_request_id,
+        return match open_cua_app_approvals(host, caller, &needs_approval, None, None, None).await {
+            Ok(CuaApprovalProgress::AllApproved) => SurfaceResult::ok(json!({
+                "updated": true,
+                "revokedApps": revoked,
+                "allowedApps": always_allowed,
+                "servesComputerUseApps": WsHost::serves_computer_use_apps(host),
+            })),
+            Ok(CuaApprovalProgress::Pending {
+                first_request_id,
+                title,
+            }) => SurfaceResult::NeedsHuman {
+                handoff: Handoff {
+                    handoff_id: first_request_id.to_string(),
+                    kind: "approval".to_owned(),
+                    title,
+                    state: "open".to_owned(),
+                    expires_at: None,
+                    target_path: "computer_use.update".to_owned(),
+                },
+                next: None,
+                cell_abort: None,
             },
-        )
-        .await;
-        return match ask_result {
-            SurfaceResult::NeedsHuman {
-                mut handoff,
-                next,
-                cell_abort,
-            } => {
-                handoff.target_path = "computer_use.update".to_owned();
-                SurfaceResult::NeedsHuman {
-                    handoff,
-                    next,
-                    cell_abort,
-                }
-            }
-            other => other,
+            Err(err_res) => err_res,
         };
     }
 
@@ -1861,9 +2798,59 @@ async fn handle_queue_reorder(host: &Host, caller: &Caller, args: Value) -> Surf
         Ok(v) => v,
         Err(err) => return invalid_params(err.to_string()),
     };
+    if args.queued_run_id.is_some() == args.queued_run_ids.is_some() {
+        return invalid_params(
+            "Provide either queuedRunId (with optional beforeRunId) or queuedRunIds.",
+        );
+    }
+    if args.before_run_id.is_some() && args.queued_run_id.is_none() {
+        return invalid_params("beforeRunId can only be used with queuedRunId.");
+    }
     let card = match resolve_thread_target(host, caller, args.thread_id.as_ref()) {
         Ok(c) => c,
         Err(err) => return (*err).into(),
+    };
+    let input_ids = if let Some(moving_id) = args.queued_run_id {
+        if args.before_run_id.as_ref() == Some(&moving_id) {
+            return invalid_params("beforeRunId cannot be the same as queuedRunId.");
+        }
+        let fold = host.store().fold(&card.id).unwrap_or_default();
+        let mut order: Vec<InputId> = fold.queued_inputs.into_iter().map(|q| q.input_id).collect();
+        let Some(pos) = order.iter().position(|id| id == &moving_id) else {
+            return SurfaceResult::err(
+                ErrorCode::Conflict,
+                "not_queued",
+                format!("Run '{moving_id}' is not queued."),
+                false,
+            );
+        };
+        order.remove(pos);
+        if let Some(ref target_id) = args.before_run_id {
+            let Some(target_pos) = order.iter().position(|id| id == target_id) else {
+                return SurfaceResult::err(
+                    ErrorCode::Conflict,
+                    "not_queued",
+                    format!("Queue target '{target_id}' is not queued."),
+                    false,
+                );
+            };
+            order.insert(target_pos, moving_id);
+        } else {
+            order.push(moving_id);
+        }
+        order
+    } else {
+        let ids = args.queued_run_ids.unwrap_or_default();
+        if ids.is_empty() {
+            return invalid_params("queuedRunIds must not be empty.");
+        }
+        let mut seen = HashSet::with_capacity(ids.len());
+        for id in &ids {
+            if !seen.insert(id.clone()) {
+                return invalid_params(format!("Duplicate queuedRunId '{id}' in queuedRunIds."));
+            }
+        }
+        ids
     };
     let _fenced = match fence_for_target_actor(host, caller, &card.id).await {
         Ok(guard) => guard,
@@ -1880,7 +2867,7 @@ async fn handle_queue_reorder(host: &Host, caller: &Caller, args: Value) -> Surf
             req_id: crate::util::new_id("mcp"),
             client_request_id,
             thread_id: card.id,
-            input_ids: args.queued_run_ids,
+            input_ids,
         },
     )
     .await;
@@ -1995,6 +2982,53 @@ async fn handle_ssh_host_list(host: &Host, caller: &Caller, args: Value) -> Surf
     }
 }
 
+fn select_ssh_host_match(
+    target: &str,
+    machines: &[Value],
+) -> Result<Option<Value>, Box<SurfaceResult>> {
+    let exact_id: Vec<Value> = machines
+        .iter()
+        .filter(|m| {
+            m.pointer("/status/machine/nodeId")
+                .and_then(Value::as_str)
+                .is_some_and(|id| id == target)
+        })
+        .cloned()
+        .collect();
+    if exact_id.len() == 1 {
+        return Ok(exact_id.into_iter().next());
+    }
+    if exact_id.len() > 1 {
+        return Err(Box::new(SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "ambiguous_host",
+            format!("More than one machine matches host id '{target}'."),
+            false,
+        )));
+    }
+    let name_matches: Vec<Value> = machines
+        .iter()
+        .filter(|m| {
+            m.pointer("/status/machine/name")
+                .and_then(Value::as_str)
+                .is_some_and(|n| n.eq_ignore_ascii_case(target))
+        })
+        .cloned()
+        .collect();
+    match name_matches.len() {
+        0 => Ok(None),
+        1 => Ok(name_matches.into_iter().next()),
+        _ => Err(Box::new(SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "ambiguous_host",
+            format!(
+                "More than one machine matches host name '{target}'; pass the exact device/node id."
+            ),
+            false,
+        ))),
+    }
+}
+
 async fn handle_ssh_host_status(host: &Host, caller: &Caller, args: Value) -> SurfaceResult {
     let args: SshHostStatusArgs = match serde_json::from_value(args) {
         Ok(v) => v,
@@ -2019,31 +3053,24 @@ async fn handle_ssh_host_status(host: &Host, caller: &Caller, args: Value) -> Su
         }));
     }
 
-    // Fall back to name lookup across fleet machines if target was given by display name.
+    // Fall back to display-name lookup across fleet machines, failing closed with `ambiguous_host`
+    // if multiple machines share the same display name.
     if let SurfaceResult::Ok { value, .. } =
         McpHost::machine_status(host, caller, MachineStatusArgs { node_id: None }).await
         && let Some(machines) = value.get("machines").and_then(Value::as_array)
     {
-        let matched: Vec<Value> = machines
-            .iter()
-            .filter(|m| {
-                m.pointer("/status/machine/name")
-                    .and_then(Value::as_str)
-                    .is_some_and(|n| n.eq_ignore_ascii_case(&target))
-                    || m.pointer("/status/machine/nodeId")
-                        .and_then(Value::as_str)
-                        .is_some_and(|id| id == target)
-            })
-            .cloned()
-            .collect();
-        if !matched.is_empty() {
-            return SurfaceResult::ok(json!({
-                "host": target,
-                "status": {
-                    "thisMachine": value.get("thisMachine").cloned().unwrap_or(Value::Null),
-                    "machines": matched,
-                },
-            }));
+        match select_ssh_host_match(&target, machines) {
+            Ok(Some(matched)) => {
+                return SurfaceResult::ok(json!({
+                    "host": target,
+                    "status": {
+                        "thisMachine": value.get("thisMachine").cloned().unwrap_or(Value::Null),
+                        "machines": [matched],
+                    },
+                }));
+            }
+            Ok(None) => {}
+            Err(ambiguous) => return *ambiguous,
         }
     }
 
@@ -2243,13 +3270,16 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use goat2_contracts::{
-        ClientFrame, InputMode, MachineRef, ModelSelection, ProviderProbeResult, RuntimeMode,
+        ClientFrame, EngineConfig, InputMode, LaunchLineage, LaunchLineageKind, LaunchLineageVia,
+        MachineRef, ModelSelection, ProjectText, ProviderProbeResult, RuntimeMode,
         ServerProviderAuth, ServerProviderAuthStatus, ServerProviderModel, ServerProviderState,
         ThreadKind,
     };
 
     use super::*;
     use crate::core::HostOptions;
+    use crate::core::commands::{NewThread, create_thread};
+    use crate::cua::desk::HostDesk;
     use crate::engine::fake::{FakeCall, FakeEngine, FakeScript};
     use crate::stall::StallRecorder;
     use crate::store::LaneAStore;
@@ -2292,12 +3322,15 @@ mod tests {
         }
     }
 
-    async fn make_host() -> (Host, FakeEngine, tempfile::TempDir) {
+    async fn make_host_with_desk(
+        cua_desk: Option<Arc<HostDesk>>,
+    ) -> (Host, FakeEngine, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().to_path_buf();
         let opts = HostOptions {
             memory_sample: Duration::from_secs(3600),
             grant_wait: Duration::ZERO,
+            cua_desk,
             ..HostOptions::new(
                 path.clone(),
                 1,
@@ -2335,11 +3368,17 @@ mod tests {
         (host, codex, dir)
     }
 
-    async fn start_thread(
+    async fn make_host() -> (Host, FakeEngine, tempfile::TempDir) {
+        make_host_with_desk(None).await
+    }
+
+    async fn start_thread_with_text(
         host: &Host,
         codex: &FakeEngine,
         key: &str,
         cwd: &str,
+        parent: Option<ThreadId>,
+        text: &str,
     ) -> (ThreadId, Caller) {
         let id = host
             .command(ClientFrame::StartThread {
@@ -2347,10 +3386,14 @@ mod tests {
                 machine: None,
                 req_id: "r".into(),
                 client_request_id: key.into(),
-                kind: ThreadKind::User,
+                kind: if parent.is_some() {
+                    ThreadKind::Worker
+                } else {
+                    ThreadKind::User
+                },
                 title: Some(key.into()),
                 bot_id: None,
-                parent: None,
+                parent,
                 side_chat_of: None,
                 model_selection: Some(ModelSelection {
                     instance_id: "codex".into(),
@@ -2359,7 +3402,7 @@ mod tests {
                 }),
                 runtime_mode: Some(RuntimeMode::FullAccess),
                 cwd: Some(cwd.into()),
-                text: Some("hello".into()),
+                text: Some(text.into()),
                 mode: None,
                 workspace_strategy: None,
                 project_id: None,
@@ -2397,6 +3440,15 @@ mod tests {
         (id, caller)
     }
 
+    async fn start_thread(
+        host: &Host,
+        codex: &FakeEngine,
+        key: &str,
+        cwd: &str,
+    ) -> (ThreadId, Caller) {
+        start_thread_with_text(host, codex, key, cwd, None, "hello").await
+    }
+
     #[test]
     fn parse_pr_url_handles_github_gitlab_and_rejects_malformed() {
         let gh = parse_pr_url("https://github.com/acme/goat/pull/42/files").unwrap();
@@ -2418,24 +3470,33 @@ mod tests {
     }
 
     #[test]
-    fn safe_review_task_filename_rejects_path_traversal_and_isolates_owners() {
-        let a = safe_review_task_filename("thr_a", "task_review-1").unwrap();
-        let b = safe_review_task_filename("thr_b", "task_review-1").unwrap();
-        let upper = safe_review_task_filename("thr_a", "TASK_REVIEW-1").unwrap();
+    fn safe_review_task_filename_rejects_path_traversal_and_is_case_safe() {
+        let a = safe_review_task_filename("task_review-1").unwrap();
+        let b = safe_review_task_filename("task_review-2").unwrap();
+        let upper = safe_review_task_filename("TASK_REVIEW-1").unwrap();
         assert!(a.ends_with(".json"));
         assert_ne!(a, b);
         assert_ne!(a, upper);
-        assert!(safe_review_task_filename("thr_a", "../escape").is_err());
-        assert!(safe_review_task_filename("thr_a", "a/b").is_err());
-        assert!(safe_review_task_filename("thr_a", "a\\b").is_err());
-        assert!(safe_review_task_filename("thr_a", "").is_err());
+        assert!(safe_review_task_filename("../escape").is_err());
+        assert!(safe_review_task_filename("a/b").is_err());
+        assert!(safe_review_task_filename("a\\b").is_err());
+        assert!(safe_review_task_filename("").is_err());
     }
 
     #[tokio::test]
     async fn review_findings_record_replay_ownership_and_export() {
         let (host, codex, dir) = make_host().await;
         let cwd = dir.path().display().to_string();
-        let (tid, caller) = start_thread(&host, &codex, "rev-thread", &cwd).await;
+        let (parent_tid, caller) = start_thread(&host, &codex, "rev-parent", &cwd).await;
+        let (review_tid, _review_caller) = start_thread_with_text(
+            &host,
+            &codex,
+            "rev-child",
+            &cwd,
+            Some(parent_tid.clone()),
+            "Act as the review sub-agent for this task. Review changes.",
+        )
+        .await;
         let (foreign_tid, _) = start_thread(&host, &codex, "foreign-rev-thread", &cwd).await;
 
         let make_entry = |task_id: &str, req_id: &str| {
@@ -2455,6 +3516,49 @@ mod tests {
                 "clientRequestId": req_id
             })
         };
+
+        // Refuses non-review thread with not_a_review_task.
+        let non_review = handle_host(
+            &host,
+            &caller,
+            "review_findings.record",
+            make_entry(parent_tid.as_str(), "req-non-review"),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            non_review,
+            SurfaceResult::Error { ref error } if error.reason == "not_a_review_task"
+        ));
+
+        // Refuses rebutting a high/critical finding without non-null evidence.
+        let missing_evidence = handle_host(
+            &host,
+            &caller,
+            "review_findings.record",
+            json!({
+                "taskId": review_tid,
+                "entries": [
+                    {
+                        "kind": "decision",
+                        "findingId": "f-missing-ev",
+                        "severity": "critical",
+                        "cites": "src/lib.rs:12",
+                        "summary": "Critical bug.",
+                        "decision": "rebutted",
+                        "evidence": null
+                    }
+                ],
+                "clientRequestId": "req-no-ev"
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            missing_evidence,
+            SurfaceResult::Error { ref error }
+                if error.code == ErrorCode::InvalidRequest && error.reason == "invalid_params"
+        ));
 
         // Refuses foreign thread taskId on both record and export.
         let denied_rec = handle_host(
@@ -2489,7 +3593,7 @@ mod tests {
             &host,
             &stale_caller,
             "review_findings.record",
-            make_entry(tid.as_str(), "req-stale"),
+            make_entry(review_tid.as_str(), "req-stale"),
         )
         .await
         .unwrap();
@@ -2498,7 +3602,7 @@ mod tests {
             SurfaceResult::Error { ref error } if error.reason == "no_active_run"
         ));
 
-        let input = make_entry(tid.as_str(), "req-1");
+        let input = make_entry(review_tid.as_str(), "req-1");
         let first = handle_host(&host, &caller, "review_findings.record", input.clone())
             .await
             .unwrap();
@@ -2508,6 +3612,21 @@ mod tests {
         };
         assert_eq!(v1["findings"].as_array().unwrap().len(), 1);
         assert_eq!(v1["reviewLedger"].as_array().unwrap().len(), 1);
+
+        // Persisted item is visible on the task thread's UI timeline log.
+        let task_lines = host.store().read_after(&review_tid, 0).unwrap();
+        assert!(
+            task_lines.iter().any(|l| matches!(
+                &l.event,
+                LogEvent::ItemCompleted(ic)
+                    if matches!(
+                        &ic.item.body,
+                        TurnItemBody::DynamicTool { tool_name: Some(name), .. }
+                            if name == "goat_review_findings_record"
+                    )
+            )),
+            "review_findings.record must append a UI-visible ItemCompleted event to the task log"
+        );
 
         // Idempotent replay with same clientRequestId must not duplicate entries.
         let replay = handle_host(&host, &caller, "review_findings.record", input)
@@ -2524,7 +3643,7 @@ mod tests {
             &caller,
             "review_findings.record",
             json!({
-                "taskId": tid,
+                "taskId": review_tid,
                 "entries": [
                     {
                         "kind": "outcome",
@@ -2546,12 +3665,12 @@ mod tests {
             json!("later_confirmed")
         );
 
-        // Export matches persisted state.
+        // Export matches persisted state and includes JSONL output with model metadata.
         let exported = handle_host(
             &host,
             &caller,
             "review_findings.export",
-            json!({ "taskId": tid }),
+            json!({ "taskId": review_tid }),
         )
         .await
         .unwrap();
@@ -2560,9 +3679,62 @@ mod tests {
         };
         assert_eq!(ve["count"], json!(1));
         assert_eq!(ve["reviewLedger"].as_array().unwrap().len(), 2);
+        let jsonl = ve["jsonl"].as_str().expect("jsonl string");
+        let lines: Vec<Value> = jsonl
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0]["taskId"], json!(review_tid));
+        assert_eq!(lines[0]["parentThreadId"], json!(parent_tid));
+        assert_eq!(lines[0]["role"], json!("review"));
+        assert!(lines[0]["reviewerModel"].is_object());
+        assert!(lines[0]["authorModel"].is_object());
+
+        // Cross-task export with `{ from, to }` omits out-of-window entries and rejects from >= to.
+        let cross = handle_host(
+            &host,
+            &caller,
+            "review_findings.export",
+            json!({ "from": "2020-01-01", "to": "2099-01-01" }),
+        )
+        .await
+        .unwrap();
+        let SurfaceResult::Ok { value: vc, .. } = cross else {
+            panic!("expected ok cross-task export: {cross:?}");
+        };
+        assert_eq!(vc["count"], json!(1));
+
+        let empty_window = handle_host(
+            &host,
+            &caller,
+            "review_findings.export",
+            json!({ "from": "2000-01-01", "to": "2001-01-01" }),
+        )
+        .await
+        .unwrap();
+        let SurfaceResult::Ok { value: vempty, .. } = empty_window else {
+            panic!("expected ok empty window export: {empty_window:?}");
+        };
+        assert_eq!(vempty["count"], json!(0));
+        assert_eq!(vempty["jsonl"], json!(""));
+
+        let inverted = handle_host(
+            &host,
+            &caller,
+            "review_findings.export",
+            json!({ "from": "2026-06-01", "to": "2026-06-01" }),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            inverted,
+            SurfaceResult::Error { ref error }
+                if error.code == ErrorCode::InvalidRequest && error.reason == "invalid_params"
+        ));
 
         // Corrupt ledger file must surface storage_failed rather than silently overwriting.
-        let fname = safe_review_task_filename(caller.thread_id.as_str(), tid.as_str()).unwrap();
+        let fname = safe_review_task_filename(review_tid.as_str()).unwrap();
         let ledger_path = host
             .options()
             .data_dir
@@ -2573,7 +3745,7 @@ mod tests {
             &host,
             &caller,
             "review_findings.export",
-            json!({ "taskId": tid }),
+            json!({ "taskId": review_tid }),
         )
         .await
         .unwrap();
@@ -2623,7 +3795,7 @@ mod tests {
             SurfaceResult::Error { ref error } if error.reason == "no_active_run"
         ));
 
-        // Link PR on caller's thread.
+        // Link two stacked PRs on caller's thread — neither may clobber the other.
         let linked = handle_host(
             &host,
             &caller,
@@ -2639,7 +3811,21 @@ mod tests {
         assert_eq!(lv["threadId"], json!(tid));
         assert_eq!(lv["url"], json!("https://github.com/acme/repo/pull/7"));
 
-        // List PRs shows linked PR with watching: false.
+        let linked_second = handle_host(
+            &host,
+            &caller,
+            "pull_request.link",
+            json!({ "url": "https://github.com/acme/repo/pull/8" }),
+        )
+        .await
+        .unwrap();
+        assert!(linked_second.is_ok(), "{linked_second:?}");
+
+        // Persisted pr-links.json retains both PRs for the same thread.
+        let persisted = load_pr_links(&host.options().data_dir).unwrap();
+        assert_eq!(persisted.get(tid.as_str()).unwrap().len(), 2);
+
+        // List PRs shows both linked PRs with watching: false.
         let listed = handle_host(
             &host,
             &caller,
@@ -2651,8 +3837,47 @@ mod tests {
         let SurfaceResult::Ok { value: list_v, .. } = listed else {
             panic!("expected ok list: {listed:?}");
         };
-        assert_eq!(list_v["total"], json!(1));
-        assert_eq!(list_v["pullRequests"][0]["watching"], json!(false));
+        assert_eq!(list_v["total"], json!(2));
+        let prs = list_v["pullRequests"].as_array().unwrap();
+        assert_eq!(prs.len(), 2);
+        assert_eq!(prs[0]["watching"], json!(false));
+        assert_eq!(prs[1]["watching"], json!(false));
+
+        // Cursor pagination honors valid numeric offsets and rejects invalid cursors.
+        let paged = handle_host(
+            &host,
+            &caller,
+            "pull_request.list",
+            json!({ "cursor": "1" }),
+        )
+        .await
+        .unwrap();
+        let SurfaceResult::Ok { value: page_v, .. } = paged else {
+            panic!("expected ok cursor list: {paged:?}");
+        };
+        assert_eq!(page_v["total"], json!(2));
+        assert_eq!(page_v["pullRequests"].as_array().unwrap().len(), 1);
+        let bad_cursor = handle_host(
+            &host,
+            &caller,
+            "pull_request.list",
+            json!({ "cursor": "not-a-number" }),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            bad_cursor,
+            SurfaceResult::Error { ref error }
+                if error.code == ErrorCode::InvalidRequest && error.reason == "invalid_params"
+        ));
+
+        // Legacy single-entry pr-links.json format remains readable without data loss.
+        let legacy_single = persisted.get(tid.as_str()).unwrap()[0].clone();
+        let mut legacy_map = BTreeMap::new();
+        legacy_map.insert(tid.to_string(), legacy_single);
+        atomic_write_json(&host.options().data_dir.join(PR_LINKS_FILE), &legacy_map).unwrap();
+        let loaded_legacy = load_pr_links(&host.options().data_dir).unwrap();
+        assert_eq!(loaded_legacy.get(tid.as_str()).unwrap().len(), 1);
 
         // Watch / unwatch honestly return Unavailable/not_supported instead of pretending to watch.
         for path in ["pull_request.watch", "pull_request.unwatch"] {
@@ -2727,7 +3952,7 @@ mod tests {
         .unwrap();
         assert!(edited.is_ok(), "{edited:?}");
 
-        // queue.reorder
+        // queue.reorder with explicit queuedRunIds
         let reordered = handle_host(
             &host,
             &caller,
@@ -2737,6 +3962,83 @@ mod tests {
         .await
         .unwrap();
         assert!(reordered.is_ok(), "{reordered:?}");
+
+        // queue.reorder with `{ queuedRunId, beforeRunId }` moves id1 back before id2.
+        let moved_front = handle_host(
+            &host,
+            &caller,
+            "queue.reorder",
+            json!({ "queuedRunId": id1.clone(), "beforeRunId": id2.clone(), "clientRequestId": "ro2" }),
+        )
+        .await
+        .unwrap();
+        assert!(moved_front.is_ok(), "{moved_front:?}");
+        let listed_after_front = handle_host(&host, &caller, "queue.list", json!({}))
+            .await
+            .unwrap();
+        let SurfaceResult::Ok { value: lfv, .. } = listed_after_front else {
+            panic!("expected ok queue.list: {listed_after_front:?}");
+        };
+        assert_eq!(lfv["queuedRuns"][0]["inputId"], json!(id1));
+        assert_eq!(lfv["queuedRuns"][1]["inputId"], json!(id2));
+
+        // queue.reorder with `{ queuedRunId }` (beforeRunId omitted) moves id1 to the end.
+        let moved_end = handle_host(
+            &host,
+            &caller,
+            "queue.reorder",
+            json!({ "queuedRunId": id1.clone(), "clientRequestId": "ro3" }),
+        )
+        .await
+        .unwrap();
+        assert!(moved_end.is_ok(), "{moved_end:?}");
+        let listed_after_end = handle_host(&host, &caller, "queue.list", json!({}))
+            .await
+            .unwrap();
+        let SurfaceResult::Ok { value: lev, .. } = listed_after_end else {
+            panic!("expected ok queue.list: {listed_after_end:?}");
+        };
+        assert_eq!(lev["queuedRuns"][0]["inputId"], json!(id2));
+        assert_eq!(lev["queuedRuns"][1]["inputId"], json!(id1));
+
+        // queue.reorder validation: self-move, ambiguous both-fields, and non-queued target.
+        let self_move = handle_host(
+            &host,
+            &caller,
+            "queue.reorder",
+            json!({ "queuedRunId": id1.clone(), "beforeRunId": id1.clone() }),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            self_move,
+            SurfaceResult::Error { ref error } if error.reason == "invalid_params"
+        ));
+        let both_modes = handle_host(
+            &host,
+            &caller,
+            "queue.reorder",
+            json!({ "queuedRunId": id1.clone(), "queuedRunIds": [id1.clone(), id2.clone()] }),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            both_modes,
+            SurfaceResult::Error { ref error } if error.reason == "invalid_params"
+        ));
+        let not_queued = handle_host(
+            &host,
+            &caller,
+            "queue.reorder",
+            json!({ "queuedRunId": "inp_nonexistent" }),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            not_queued,
+            SurfaceResult::Error { ref error }
+                if error.code == ErrorCode::Conflict && error.reason == "not_queued"
+        ));
 
         // queue.cancel
         let cancelled = handle_host(
@@ -2848,10 +4150,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn computer_use_request_opens_approval_handoff_and_refuses_excluded_app() {
-        let (host, codex, dir) = make_host().await;
+    async fn computer_use_request_and_update_use_real_cua_desk_admission_and_enforce_scope() {
+        let desk = Arc::new(HostDesk::default());
+        let (host, codex, dir) = make_host_with_desk(Some(desk.clone())).await;
         let cwd = dir.path().display().to_string();
-        let (_, caller) = start_thread(&host, &codex, "cua-thread", &cwd).await;
+        let (tid, caller) = start_thread(&host, &codex, "cua-desk-thread", &cwd).await;
 
         // Excluded app refused immediately.
         let excluded = handle_host(
@@ -2870,7 +4173,29 @@ mod tests {
             SurfaceResult::Error { ref error } if error.reason == "app_excluded"
         ));
 
-        // Normal app opens person-only approval handoff.
+        // Invalid minutes / conflicting timeoutMs / foreground+apps rejected cleanly.
+        for bad_args in [
+            json!({ "purpose": "Check", "apps": ["com.apple.TextEdit"], "minutes": 0 }),
+            json!({ "purpose": "Check", "apps": ["com.apple.TextEdit"], "minutes": 1441 }),
+            json!({ "purpose": "Check", "apps": ["com.apple.TextEdit"], "minutes": 5, "timeoutMs": 5000 }),
+            json!({ "purpose": "Check", "foreground": true, "apps": ["com.apple.TextEdit"] }),
+            json!({ "purpose": "Check" }),
+        ] {
+            let bad = handle_host(&host, &caller, "computer_use.request", bad_args)
+                .await
+                .unwrap();
+            assert!(
+                matches!(
+                    bad,
+                    SurfaceResult::Error { ref error }
+                        if error.code == ErrorCode::InvalidRequest && error.reason == "invalid_params"
+                ),
+                "expected invalid_params, got {bad:?}"
+            );
+        }
+
+        // Requesting TextEdit opens a real CUA desk approval with origin: Engine,
+        // computer_use_app: Some(...), and deterministic cua_app_request_id.
         let req = handle_host(
             &host,
             &caller,
@@ -2878,16 +4203,455 @@ mod tests {
             json!({
                 "purpose": "Check document layout",
                 "apps": ["com.apple.TextEdit"],
+                "minutes": 15,
                 "clientRequestId": "cua-1"
             }),
         )
         .await
         .unwrap();
+        let expected_req_id = cua_app_request_id(&tid, &caller.run_id, "com.apple.TextEdit");
+        let SurfaceResult::NeedsHuman { ref handoff, .. } = req else {
+            panic!("expected NeedsHuman handoff, got {req:?}");
+        };
+        assert_eq!(handoff.target_path, "computer_use.request");
+        assert_eq!(handoff.handoff_id, expected_req_id.as_str());
+        assert!(handoff.expires_at.is_some());
+
+        let opened = host
+            .store()
+            .read_after(&tid, 0)
+            .unwrap()
+            .into_iter()
+            .find_map(|l| match l.event {
+                LogEvent::RequestOpened(o) if o.request_id == expected_req_id => Some(o),
+                _ => None,
+            })
+            .expect("CUA RequestOpened must be appended to log");
+        assert_eq!(opened.origin, Some(RequestOrigin::Engine));
+        assert_eq!(
+            opened.computer_use_app,
+            Some(ComputerUseApp {
+                app: "com.apple.TextEdit".to_owned(),
+            })
+        );
+        assert!(opened.expires_at.is_some());
+
+        // Resolve via UI ResolveRequest -> HostDesk immediately recognizes admission.
+        host.command(ClientFrame::ResolveRequest {
+            req_id: "res-cua-1".into(),
+            client_request_id: "res-cua-key-1".into(),
+            thread_id: tid.clone(),
+            request_id: expected_req_id.clone(),
+            outcome: RequestOutcome::AcceptForSession,
+            text: None,
+            answers: None,
+            option_id: None,
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            desk.answer(&tid, &caller.run_id, "com.apple.TextEdit")
+                .await,
+            Some(AppAnswer::AlwaysAllow)
+        );
+        assert!(
+            desk.always_allowed_apps(&tid)
+                .unwrap()
+                .iter()
+                .any(|a| a == "com.apple.TextEdit")
+        );
+
+        // Re-requesting TextEdit now grants cleanly instead of looping!
+        let granted = handle_host(
+            &host,
+            &caller,
+            "computer_use.request",
+            json!({
+                "purpose": "Check document layout",
+                "apps": ["com.apple.TextEdit"],
+                "minutes": 15
+            }),
+        )
+        .await
+        .unwrap();
+        let SurfaceResult::Ok { value: gv, .. } = granted else {
+            panic!("expected granted Ok after approval, got {granted:?}");
+        };
+        assert_eq!(gv["granted"], json!(true));
+        assert_eq!(gv["minutes"], json!(15));
+        assert_eq!(gv["foreground"], json!(false));
+
+        // Early grant MUST still call host.fence(caller) so stale/ended runs fail with no_active_run.
+        let mut stale = caller.clone();
+        stale.run_id = RunId::new("run_ended");
+        let fenced_early = handle_host(
+            &host,
+            &stale,
+            "computer_use.request",
+            json!({
+                "purpose": "Check document layout",
+                "apps": ["com.apple.TextEdit"]
+            }),
+        )
+        .await
+        .unwrap();
         assert!(matches!(
-            req,
-            SurfaceResult::NeedsHuman { ref handoff, .. }
-                if handoff.target_path == "computer_use.request"
+            fenced_early,
+            SurfaceResult::Error { ref error } if error.reason == "no_active_run"
         ));
+
+        // Foreground mode opens a foreground approval and grants after resolution.
+        let fg_req = handle_host(
+            &host,
+            &caller,
+            "computer_use.request",
+            json!({
+                "purpose": "Focus dialog window",
+                "foreground": true,
+                "minutes": 5
+            }),
+        )
+        .await
+        .unwrap();
+        let SurfaceResult::NeedsHuman {
+            handoff: fg_handoff,
+            ..
+        } = fg_req
+        else {
+            panic!("expected foreground NeedsHuman, got {fg_req:?}");
+        };
+        host.command(ClientFrame::ResolveRequest {
+            req_id: "res-fg-1".into(),
+            client_request_id: "res-fg-key-1".into(),
+            thread_id: tid.clone(),
+            request_id: RequestId::new(fg_handoff.handoff_id),
+            outcome: RequestOutcome::Accept,
+            text: None,
+            answers: None,
+            option_id: None,
+        })
+        .await
+        .unwrap();
+        let fg_granted = handle_host(
+            &host,
+            &caller,
+            "computer_use.request",
+            json!({
+                "purpose": "Focus dialog window",
+                "foreground": true,
+                "minutes": 5
+            }),
+        )
+        .await
+        .unwrap();
+        let SurfaceResult::Ok { value: fgv, .. } = fg_granted else {
+            panic!("expected foreground grant after approval, got {fg_granted:?}");
+        };
+        assert_eq!(fgv["granted"], json!(true));
+        assert_eq!(fgv["foreground"], json!(true));
+
+        // computer_use.update scope & validation:
+        // 1) Refuses host-wide `enabled` toggle from thread callers.
+        let toggle = handle_host(
+            &host,
+            &caller,
+            "computer_use.update",
+            json!({ "enabled": false }),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            toggle,
+            SurfaceResult::Error { ref error }
+                if error.code == ErrorCode::PermissionDenied && error.reason == "not_allowed"
+        ));
+
+        // 2) Refuses empty update, blank revokeApps, and overlap between apps & revokeApps.
+        for bad_update in [
+            json!({}),
+            json!({ "revokeApps": ["   "] }),
+            json!({ "apps": ["com.apple.TextEdit"], "revokeApps": ["com.apple.textedit"] }),
+        ] {
+            let res = handle_host(&host, &caller, "computer_use.update", bad_update)
+                .await
+                .unwrap();
+            assert!(
+                matches!(
+                    res,
+                    SurfaceResult::Error { ref error }
+                        if error.code == ErrorCode::InvalidRequest && error.reason == "invalid_params"
+                ),
+                "expected invalid_params, got {res:?}"
+            );
+        }
+
+        // 3) Denied app in update refuses with app_denied BEFORE mutating revocations.
+        let notes_req = handle_host(
+            &host,
+            &caller,
+            "computer_use.request",
+            json!({ "purpose": "Read notes", "apps": ["com.apple.Notes"] }),
+        )
+        .await
+        .unwrap();
+        let SurfaceResult::NeedsHuman {
+            handoff: notes_h, ..
+        } = notes_req
+        else {
+            panic!("expected NeedsHuman for Notes, got {notes_req:?}");
+        };
+        host.command(ClientFrame::ResolveRequest {
+            req_id: "res-notes-deny".into(),
+            client_request_id: "res-notes-deny-key".into(),
+            thread_id: tid.clone(),
+            request_id: RequestId::new(notes_h.handoff_id),
+            outcome: RequestOutcome::Decline,
+            text: None,
+            answers: None,
+            option_id: None,
+        })
+        .await
+        .unwrap();
+        let denied_update = handle_host(
+            &host,
+            &caller,
+            "computer_use.update",
+            json!({
+                "apps": ["com.apple.Notes"],
+                "revokeApps": ["com.apple.TextEdit"]
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            denied_update,
+            SurfaceResult::Error { ref error }
+                if error.code == ErrorCode::PermissionDenied && error.reason == "app_denied"
+        ));
+        assert!(
+            desk.always_allowed_apps(&tid)
+                .unwrap()
+                .iter()
+                .any(|a| a == "com.apple.TextEdit"),
+            "failed update must not have revoked TextEdit"
+        );
+
+        // 4) Revoking TextEdit via computer_use.update removes it from HostDesk.
+        let revoked = handle_host(
+            &host,
+            &caller,
+            "computer_use.update",
+            json!({ "revokeApps": ["com.apple.TextEdit"] }),
+        )
+        .await
+        .unwrap();
+        let SurfaceResult::Ok { value: rv, .. } = revoked else {
+            panic!("expected ok revoke, got {revoked:?}");
+        };
+        assert_eq!(rv["updated"], json!(true));
+        assert_eq!(rv["revokedApps"], json!(["com.apple.TextEdit"]));
+        assert!(
+            !desk
+                .always_allowed_apps(&tid)
+                .unwrap()
+                .iter()
+                .any(|a| a == "com.apple.TextEdit")
+        );
+
+        // 5) Requesting a new app via computer_use.update routes into real CUA desk approval.
+        let add_app = handle_host(
+            &host,
+            &caller,
+            "computer_use.update",
+            json!({ "apps": ["com.apple.Safari"] }),
+        )
+        .await
+        .unwrap();
+        let expected_safari_id = cua_app_request_id(&tid, &caller.run_id, "com.apple.Safari");
+        let SurfaceResult::NeedsHuman {
+            handoff: safari_h, ..
+        } = add_app
+        else {
+            panic!("expected NeedsHuman for Safari update, got {add_app:?}");
+        };
+        assert_eq!(safari_h.target_path, "computer_use.update");
+        assert_eq!(safari_h.handoff_id, expected_safari_id.as_str());
+        host.command(ClientFrame::ResolveRequest {
+            req_id: "res-safari-1".into(),
+            client_request_id: "res-safari-key-1".into(),
+            thread_id: tid.clone(),
+            request_id: expected_safari_id,
+            outcome: RequestOutcome::Accept,
+            text: None,
+            answers: None,
+            option_id: None,
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            desk.answer(&tid, &caller.run_id, "com.apple.Safari").await,
+            Some(AppAnswer::AllowOnce)
+        );
+    }
+
+    #[tokio::test]
+    async fn launched_by_lineage_authorizes_extra_dispatch_after_restart() {
+        let (host, codex, dir) = make_host().await;
+        let cwd = dir.path().display().to_string();
+        let (launcher_tid, caller) = start_thread(&host, &codex, "launcher-thread", &cwd).await;
+
+        let make_engine = || EngineConfig {
+            provider_instance_id: "codex".into(),
+            model_selection: ModelSelection {
+                instance_id: "codex".into(),
+                model: "gpt-6.1-terra".into(),
+                options: None,
+            },
+            runtime_mode: RuntimeMode::FullAccess,
+            cwd: cwd.clone(),
+        };
+
+        // Persisted local launch (card.launched_by with environment_id: None) WITHOUT any
+        // live entry in host.remote_dispatch(), simulating authorization after host restart.
+        let launched = create_thread(
+            &host,
+            None,
+            NewThread {
+                project_id: None,
+                kind: ThreadKind::User,
+                title: "Launched by launcher".into(),
+                bot_id: None,
+                parent: None,
+                launched_by: Some(LaunchLineage {
+                    kind: LaunchLineageKind::Launch,
+                    thread_id: ProjectText::parse(launcher_tid.as_str()).unwrap(),
+                    environment_id: None,
+                    environment_label: None,
+                    thread_title: Some("Launcher".into()),
+                    via: Some(LaunchLineageVia::ThreadLaunch),
+                    work_kind: None,
+                    run_id: None,
+                }),
+                side_chat_of: None,
+                engine: make_engine(),
+            },
+        )
+        .unwrap();
+
+        // Remote-origin thread with matching thread_id but non-null environment_id must NOT be authorized.
+        let remote_origin = create_thread(
+            &host,
+            None,
+            NewThread {
+                project_id: None,
+                kind: ThreadKind::User,
+                title: "Remote origin launch".into(),
+                bot_id: None,
+                parent: None,
+                launched_by: Some(LaunchLineage {
+                    kind: LaunchLineageKind::Launch,
+                    thread_id: ProjectText::parse(launcher_tid.as_str()).unwrap(),
+                    environment_id: Some(ProjectText::parse("peer-remote").unwrap()),
+                    environment_label: Some("Peer Remote".into()),
+                    thread_title: Some("Launcher".into()),
+                    via: Some(LaunchLineageVia::SshThreadLaunch),
+                    work_kind: None,
+                    run_id: None,
+                }),
+                side_chat_of: None,
+                engine: make_engine(),
+            },
+        )
+        .unwrap();
+
+        // pull_request.link + pull_request.list + queue.list + review_findings.export all authorize `launched`.
+        let linked = handle_host(
+            &host,
+            &caller,
+            "pull_request.link",
+            json!({
+                "threadId": launched.id,
+                "url": "https://github.com/acme/repo/pull/55"
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(linked.is_ok(), "launched_by PR link failed: {linked:?}");
+
+        let pr_list = handle_host(&host, &caller, "pull_request.list", json!({}))
+            .await
+            .unwrap();
+        let SurfaceResult::Ok { value: prv, .. } = pr_list else {
+            panic!("expected ok pull_request.list: {pr_list:?}");
+        };
+        assert_eq!(prv["total"], json!(1));
+        assert_eq!(prv["pullRequests"][0]["threadId"], json!(launched.id));
+
+        let q_list = handle_host(
+            &host,
+            &caller,
+            "queue.list",
+            json!({ "threadId": launched.id }),
+        )
+        .await
+        .unwrap();
+        assert!(q_list.is_ok(), "launched_by queue.list failed: {q_list:?}");
+
+        let rev_exp = handle_host(
+            &host,
+            &caller,
+            "review_findings.export",
+            json!({ "taskId": launched.id }),
+        )
+        .await
+        .unwrap();
+        assert!(
+            rev_exp.is_ok(),
+            "launched_by review_findings.export failed: {rev_exp:?}"
+        );
+
+        // Remote-origin lineage is refused with not_your_child.
+        let denied = handle_host(
+            &host,
+            &caller,
+            "queue.list",
+            json!({ "threadId": remote_origin.id }),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            denied,
+            SurfaceResult::Error { ref error } if error.reason == "not_your_child"
+        ));
+    }
+
+    #[test]
+    fn ssh_host_status_rejects_ambiguous_display_name_collision() {
+        let machines = vec![
+            json!({ "status": { "machine": { "nodeId": "node-a", "name": "Build Box" } } }),
+            json!({ "status": { "machine": { "nodeId": "node-b", "name": "build box" } } }),
+            json!({ "status": { "machine": { "nodeId": "node-c", "name": "Unique Host" } } }),
+        ];
+
+        // Colliding display name fails closed with ambiguous_host.
+        let err = *select_ssh_host_match("Build Box", &machines).unwrap_err();
+        assert!(matches!(
+            err,
+            SurfaceResult::Error { ref error }
+                if error.code == ErrorCode::InvalidRequest && error.reason == "ambiguous_host"
+        ));
+
+        // Unique display name resolves cleanly (case-insensitively).
+        let unique = select_ssh_host_match("unique host", &machines)
+            .unwrap()
+            .expect("unique host match");
+        assert_eq!(unique["status"]["machine"]["nodeId"], json!("node-c"));
+
+        // Exact nodeId disambiguates colliding display names.
+        let exact = select_ssh_host_match("node-b", &machines)
+            .unwrap()
+            .expect("exact nodeId match");
+        assert_eq!(exact["status"]["machine"]["nodeId"], json!("node-b"));
     }
 
     #[tokio::test]

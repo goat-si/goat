@@ -3,10 +3,9 @@
     "path": "decision.request",
     "name": "goat_decision_request",
     "summary": "Request a durable decision with options",
-    "description": "Ask the person or parent thread to choose among concrete options on this thread. Retry with the same clientRequestId to reuse the handoff. Silence never approves.",
+    "description": "Create a durable decision request with concrete options and return its decision id and item. Retry with the same clientRequestId to reuse the result. Silence never approves.",
     "effect": "write",
-    "capability": "none",
-    "capabilityReason": "Asks the person or parent for a decision on this thread.",
+    "capability": "threads.launch",
     "requires": "thread",
     "idempotency": "key",
     "reconcile": "decision.list",
@@ -31,7 +30,10 @@
           }
         },
         "recommended": { "type": "string" },
-        "requiredProfile": { "type": "string" },
+        "requiredProfile": {
+          "type": "string",
+          "enum": ["observer", "worker", "manager", "merge-manager", "owner"]
+        },
         "expiresAt": { "type": "string" },
         "clientRequestId": { "type": "string" }
       },
@@ -57,11 +59,12 @@
             }
           ],
           "recommended": "wait",
+          "requiredProfile": "owner",
           "clientRequestId": "merge-decision-1"
         }
       }
     ],
-    "guide": "Open a durable decision request on this thread with 1 to 20 options and distinct non-empty option ids. Returns needs_human with a handoff id; end your turn and wait for the answer. Reuse clientRequestId for idempotent retries.",
+    "guide": "Open a durable decision request on this thread with 1 to 20 options and distinct non-empty option ids. Optional requiredProfile must name a valid permission profile (observer, worker, manager, merge-manager, owner). Returns ok with the durable decision id and item; end your turn and wait for the answer. Reuse clientRequestId for idempotent retries.",
     "annotations": {
       "title": "Request a decision",
       "idempotentHint": false,
