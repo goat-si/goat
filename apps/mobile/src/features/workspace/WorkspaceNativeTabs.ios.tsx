@@ -174,11 +174,11 @@ export function WorkspaceNativeTabs(props: {
   const [shownController, setShownController] = useState(selectedController);
   // A native slot can be reused by a different destination when a tab is enabled or disabled.
   const retainedController = slots.find(({ identity }) => identity === shownController?.identity);
-  // When the floating iPhone tab bar drives selection (systemTabBar === false), its UIKit pill
+  // When the compact floating iPhone tab bar drives selection (`compactTabs`), its UIKit pill
   // moves immediately on touch; switch Tabs.Host in the same commit that mounts the incoming tab
   // instead of holding an extra animation frame behind readySlots.
   const visibleController =
-    selectedController && (!systemTabBar || readySlots.has(selectedController.identity))
+    selectedController && (compactTabs || readySlots.has(selectedController.identity))
       ? selectedController
       : (retainedController ?? selectedController);
   if (visibleController?.identity !== shownController?.identity) {

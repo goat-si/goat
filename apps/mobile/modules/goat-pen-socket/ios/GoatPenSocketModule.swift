@@ -139,7 +139,7 @@ private final class GoatPenSocketConnections {
     parameters.defaultProtocolStack.applicationProtocols.insert(wsOptions, at: 0)
 
     let connection = NWConnection(to: .url(url), using: parameters)
-    let entryQueue = DispatchQueue(label: "si.goat.mobile.pen-socket.\(id)", qos: .utility)
+    let entryQueue = DispatchQueue(label: "si.goat.mobile.pen-socket.\(id)", qos: .userInitiated)
     let entry = PenConnectionEntry(id: id, queue: entryQueue, connection: connection, emitter: emitter)
 
     entriesLock.lock()

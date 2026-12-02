@@ -7,8 +7,9 @@ import { Platform, Text as NativeText } from "react-native";
 import { useVisibleSecondClock } from "./use-visible-second-clock";
 
 /**
- * Whether the list pane is shown, for the iPad sidebar: it stays on screen while its route loses
- * focus to an open thread, and stays mounted when hidden. Undefined elsewhere, where focus decides.
+ * Whether the list pane is shown: on iPad sidebar it stays on screen while its route loses focus
+ * to an open thread, and on iPhone it tracks workspace tab visibility so hidden tabs pause clocks.
+ * Undefined when a caller lets navigation focus decide.
  */
 export const ThreadListPaneVisibleContext = createContext<boolean | undefined>(undefined);
 

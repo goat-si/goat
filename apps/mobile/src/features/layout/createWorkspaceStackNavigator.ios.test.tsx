@@ -20,6 +20,7 @@ const harness = vi.hoisted(() => {
   return {
     passthrough: ({ children }: { readonly children?: ReactNode }) => children,
     disabled: [] as NavigationTab[],
+    compactTabs: false,
     systemTabBar: true,
     tabsHost: null as TabsHostProps | null,
     dismissInspector: vi.fn(),
@@ -136,7 +137,7 @@ vi.mock("../../components/ui/useControlTheme", () => ({
 }));
 vi.mock("../workspace/WorkspaceSidebarTabs", () => ({ WorkspaceSidebarTabs: () => null }));
 vi.mock("../workspace/useSystemWorkspaceTabBar", () => ({
-  useCompactWorkspaceTabs: () => !harness.systemTabBar,
+  useCompactWorkspaceTabs: () => harness.compactTabs,
   useSystemWorkspaceTabBar: () => harness.systemTabBar,
 }));
 vi.mock("../workspace/navigation-tabs", () => ({
@@ -160,6 +161,7 @@ import { createWorkspaceStackNavigator } from "./createWorkspaceStackNavigator.i
 function setup() {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   harness.disabled = [];
+  harness.compactTabs = false;
   harness.systemTabBar = true;
   harness.dismissInspector.mockClear();
   harness.selectTab.mockClear();
@@ -331,14 +333,23 @@ it("ignores stale native acknowledgements after a newer tab is selected", () => 
   expect(harness.selectTab.mock.calls).toEqual([["usage"]]);
 });
 
-it("switches Tabs.Host immediately in the same commit when the floating tab bar drives selection", () => {
+it("switches Tabs.Host immediately in the same commit only when compactTabs drives selection", () => {
   using screen = setup();
+  harness.compactTabs = true;
   harness.systemTabBar = false;
   screen.render();
   expect(screen.request?.selectedScreenKey).toBe("first");
 
-  // Switching to an unready tab with systemTabBar=false must not wait for requestAnimationFrame.
+  // Compact iPhone floating tab bar switches immediately without waiting for requestAnimationFrame.
   screen.tapUnreadyTab("third");
   expect(screen.request?.selectedScreenKey).toBe("third");
   expect(harness.selectTab.mock.calls).toEqual([["usage"]]);
+
+  // iPad / non-compact layouts with systemTabBar=false still keep the one-frame hold.
+  harness.compactTabs = false;
+  harness.systemTabBar = false;
+  screen.tapUnreadyTab("second");
+  expect(screen.request?.selectedScreenKey).toBe("third");
+  screen.commitNativeFrame();
+  expect(screen.request?.selectedScreenKey).toBe("second");
 });

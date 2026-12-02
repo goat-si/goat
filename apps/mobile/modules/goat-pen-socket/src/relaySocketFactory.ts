@@ -237,9 +237,8 @@ class NativePenRelaySocket implements PenRelaySocketLike {
     const entries = this.listeners.get(type);
     if (entries === undefined || entries.size === 0) return;
     if (entries.size === 1) {
-      for (const listener of entries) {
-        listener(event);
-      }
+      const only = entries.values().next().value;
+      only?.(event);
       return;
     }
     for (const listener of Array.from(entries)) {
