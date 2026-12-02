@@ -33,6 +33,7 @@ function createClipboardEvent(opts: {
   plain?: string;
   html?: string;
   files?: File[];
+  items?: Array<{ kind: string; getAsFile: () => File; webkitGetAsEntry: () => { isDirectory: boolean } }>;
 }): ClipboardEvent {
   const event = new Event("paste", { bubbles: true, cancelable: true }) as ClipboardEvent;
   const clipboardData = {
@@ -42,7 +43,7 @@ function createClipboardEvent(opts: {
       return "";
     },
     files: opts.files ?? [],
-    items: [],
+    items: opts.items ?? [],
     types: [
       ...(opts.plain !== undefined ? ["text/plain"] : []),
       ...(opts.html !== undefined ? ["text/html"] : []),
@@ -85,6 +86,29 @@ afterEach(() => {
 });
 
 describe("ComposerPromptEditor + V1ThreadComposer (TipTap rich composer integration)", () => {
+  it("routes pasted folders and mixed files even when Finder supplies a folder name as text", () => {
+    const folders = vi.fn();
+    const files = vi.fn();
+    act(() => root.render(createElement(ComposerPromptEditor, {
+      value: "", placeholder: "Message", onChange: () => {}, onSubmit: () => {},
+      onPasteFolders: folders, onPasteFiles: files,
+    })));
+    const editor = host.querySelector('[contenteditable="true"]')!;
+    const folder = new File([], "folder");
+    const file = new File(["x"], "file.txt");
+    const folderItem = { kind: "file", getAsFile: () => folder, webkitGetAsEntry: () => ({ isDirectory: true }) };
+    const fileItem = { kind: "file", getAsFile: () => file, webkitGetAsEntry: () => ({ isDirectory: false }) };
+    const folderEvent = createClipboardEvent({ plain: "folder", files: [folder], items: [folderItem] });
+    act(() => editor.dispatchEvent(folderEvent));
+    expect(folderEvent.defaultPrevented).toBe(true);
+    expect(folders).toHaveBeenCalledWith([folder]);
+    expect(files).not.toHaveBeenCalled();
+    const mixedEvent = createClipboardEvent({ plain: "folder", files: [folder, file], items: [folderItem, fileItem] });
+    act(() => editor.dispatchEvent(mixedEvent));
+    expect(mixedEvent.defaultPrevented).toBe(true);
+    expect(files).toHaveBeenCalledWith([file]);
+    expect(folders).toHaveBeenCalledTimes(2);
+  });
   it("renders accessible TipTap textbox with placeholder, Enter submit, Shift+Enter newline, and IME guard", () => {
     const submitted: string[] = [];
     const changes: string[] = [];

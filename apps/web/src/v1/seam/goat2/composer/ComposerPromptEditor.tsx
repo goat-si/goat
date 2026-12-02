@@ -34,6 +34,7 @@ import {
 } from "./largePaste.ts";
 import { isPromptStashShortcut } from "./promptStashStore.ts";
 import { LargePasteStrip } from "./LargePasteStrip.tsx";
+import { splitTransferredFiles } from "../../../components/chat/workspaceFileDrop.ts";
 
 // One frame, like GOAT 1's select lock (ChatComposer.tsx:1838-1842): it only stops one Enter from both picking a menu
 // item and sending. A deliberate second Enter right after a pick sends (a 500 ms guard made it need a third press).
@@ -88,6 +89,7 @@ export interface ComposerPromptEditorProps {
   readonly onExpandLargePaste?: (id: string) => void;
   /** File/image paste hook to keep S24 attachment paste intact. */
   readonly onPasteFiles?: (files: ReadonlyArray<File>) => void;
+  readonly onPasteFolders?: ((folders: ReadonlyArray<File>) => void) | undefined;
   /** W5-S2 trigger lifecycle hook (edit opens/updates, caret only closes, external sync resets). */
   readonly onTriggerEvent?: (event: ComposerTriggerEditorEvent) => void;
   /** W5-S2 pre-keydown hook (runs after IME check, BEFORE Enter-to-send & ArrowUp/Down history). */
@@ -181,6 +183,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
       onRemoveLargePaste,
       onExpandLargePaste,
       onPasteFiles,
+      onPasteFolders,
       onTriggerEvent,
       onEditorKeyDown,
     } = props;
@@ -221,6 +224,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
       onStash,
       onLargePaste,
       onPasteFiles,
+      onPasteFolders,
       onTriggerEvent,
       onEditorKeyDown,
     });
@@ -238,6 +242,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
       onStash,
       onLargePaste,
       onPasteFiles,
+      onPasteFolders,
       onTriggerEvent,
       onEditorKeyDown,
     };
@@ -379,8 +384,18 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
 
             const plainText = clipboardData.getData("text/plain");
             const html = clipboardData.getData("text/html");
-            const files = Array.from(clipboardData.files ?? []);
+            const split = splitTransferredFiles(clipboardData);
+            const folders = split.folders;
+            const files = split.files.length > 0 || folders.length > 0 ? split.files : Array.from(clipboardData.files ?? []);
             const pasteAsPlainText = pasteAsTextArmRef.current.consume();
+
+            if (folders.length > 0 && cb.onPasteFolders) {
+              event.preventDefault();
+              event.stopPropagation();
+              cb.onPasteFolders(folders);
+              if (files.length > 0) cb.onPasteFiles?.(files);
+              return true;
+            }
 
             // Match v1 shouldHandleComposerAttachmentPaste & imagesToAttachBesidePastedText
             // (composerAttachmentFiles.ts:204-262, ChatComposer.tsx:2751-2757):
