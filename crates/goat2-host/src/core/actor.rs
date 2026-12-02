@@ -173,6 +173,22 @@ pub(super) fn redact_approval_item(host: &Host, item: &mut goat2_contracts::Turn
                                 sr.targets = None;
                             }
                         }
+                        if let Some(calls) = sr.calls.as_mut() {
+                            for call in calls {
+                                if call.subject.as_ref().is_some_and(|subject| {
+                                    scrub_live_and_pattern(&subject.label) != subject.label
+                                }) {
+                                    call.subject = None;
+                                }
+                                if call
+                                    .error_code
+                                    .as_ref()
+                                    .is_some_and(|code| scrub_live_and_pattern(code) != *code)
+                                {
+                                    call.error_code = None;
+                                }
+                            }
+                        }
                         meta.screen_run = goat2_contracts::sanitize_screen_run_meta(sr);
                         *tool_summary = meta
                             .screen_run
@@ -233,6 +249,22 @@ pub(super) fn redact_approval_item(host: &Host, item: &mut goat2_contracts::Turn
                             });
                             if targets.is_empty() {
                                 sr.targets = None;
+                            }
+                        }
+                        if let Some(calls) = sr.calls.as_mut() {
+                            for call in calls {
+                                if call.subject.as_ref().is_some_and(|subject| {
+                                    scrub_live_and_pattern(&subject.label) != subject.label
+                                }) {
+                                    call.subject = None;
+                                }
+                                if call
+                                    .error_code
+                                    .as_ref()
+                                    .is_some_and(|code| scrub_live_and_pattern(code) != *code)
+                                {
+                                    call.error_code = None;
+                                }
                             }
                         }
                         meta.screen_run = goat2_contracts::sanitize_screen_run_meta(sr);

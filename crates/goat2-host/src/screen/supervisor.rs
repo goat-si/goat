@@ -1090,6 +1090,7 @@ pub struct CellActions {
     pub action_count: u32,
     pub steps: Vec<String>,
     pub targets: Vec<goat2_contracts::ScreenTargetLabel>,
+    pub calls: Vec<goat2_contracts::ScreenCallMeta>,
 }
 
 const MAX_CELL_STEPS: usize = 16;
@@ -1255,17 +1256,15 @@ impl CellActions {
                     if parts.len() < 2 {
                         "web page".to_owned()
                     } else {
-                        const TWO_PART_SUFFIXES: &[&str] = &[
-                            "co.uk", "org.uk", "ac.uk", "gov.uk", "com.au", "net.au", "org.au",
-                            "co.jp", "ne.jp", "or.jp", "co.kr", "or.kr", "com.br", "com.cn",
-                            "com.tw", "com.hk", "co.nz", "co.in",
+                        const TLDS: &[&str] = &[
+                            "com", "org", "net", "io", "dev", "app", "ai", "co", "me", "xyz",
+                            "info", "edu", "gov", "de", "fr", "nl", "ch", "se", "no", "fi", "dk",
+                            "it", "es", "pl", "cz", "ca", "us", "eu",
                         ];
-                        let tail2 =
-                            format!("{}.{}", parts[parts.len() - 2], parts[parts.len() - 1]);
-                        if parts.len() >= 3 && TWO_PART_SUFFIXES.contains(&tail2.as_str()) {
-                            format!("{}.{tail2}", parts[parts.len() - 3])
+                        if TLDS.contains(&parts[parts.len() - 1]) {
+                            format!("{}.{}", parts[parts.len() - 2], parts[parts.len() - 1])
                         } else {
-                            tail2
+                            "web page".to_owned()
                         }
                     }
                 }

@@ -1574,7 +1574,7 @@ impl Host {
         let thumbnails =
             keep_screen_thumbnails(&self.inner.assets, &caller.thread_id, &cell_id, &images);
         let completed_at = crate::util::now_rfc3339();
-        let (action_kind, action_count, steps, raw_targets) = {
+        let (action_kind, action_count, steps, raw_targets, calls) = {
             let actions = cell_actions.lock().unwrap();
             let kind = match actions.kind() {
                 goat2_contracts::ScreenCellActionKind::Observe if !possibly_landed.is_empty() => {
@@ -1587,6 +1587,7 @@ impl Host {
                 actions.action_count,
                 actions.steps.clone(),
                 actions.targets.clone(),
+                actions.calls.clone(),
             )
         };
         let duration_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
@@ -1628,6 +1629,24 @@ impl Host {
                         .is_none_or(|b| McpHost::redact_text(self, b) == b)
             })
             .collect();
+        let calls: Vec<_> = calls
+            .into_iter()
+            .map(|mut call| {
+                if call.subject.as_ref().is_some_and(|subject| {
+                    McpHost::redact_text(self, &subject.label) != subject.label
+                }) {
+                    call.subject = None;
+                }
+                if call
+                    .error_code
+                    .as_ref()
+                    .is_some_and(|code| McpHost::redact_text(self, code) != *code)
+                {
+                    call.error_code = None;
+                }
+                call
+            })
+            .collect();
         let screen_run_meta =
             goat2_contracts::sanitize_screen_run_meta(&goat2_contracts::ScreenRunMeta {
                 cell_id: Some(cell_id.clone()),
@@ -1637,6 +1656,7 @@ impl Host {
                 action_count: (action_count > 0).then(|| serde_json::Number::from(action_count)),
                 duration_ms: Some(serde_json::Number::from(duration_ms)),
                 steps: (!steps.is_empty()).then_some(steps),
+                calls: (!calls.is_empty()).then_some(calls),
                 targets: (!scrubbed_targets.is_empty()).then_some(scrubbed_targets),
                 error_code: error_code.clone(),
                 extra: std::collections::BTreeMap::new(),

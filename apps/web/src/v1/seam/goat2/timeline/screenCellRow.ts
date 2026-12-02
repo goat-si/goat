@@ -237,7 +237,7 @@ export function screenCellTitle(facts: ScreenCellFacts): string | undefined {
           ? VERBS[receipt.method]
           : null;
     if (verb === "observe") observed = true;
-    else if (verb !== null) counts.set(verb, (counts.get(verb) ?? 0) + 1);
+    else if (verb != null) counts.set(verb, (counts.get(verb) ?? 0) + 1);
   }
   const verbs = [...counts].slice(0, 3).map(([verb, n]) => (n > 1 ? `${verb} ×${n}` : verb));
   const actions = verbs.length > 0 ? verbs.join(", ") : observed ? "observe" : undefined;
@@ -276,4 +276,29 @@ export function screenCellSummary(facts: ScreenCellFacts): string {
     if (n > 0) parts.push(`${n} ${label}`);
   }
   return [...parts, duration(facts.durationMs)].join(" · ");
+}
+
+/** Project trusted host receipts to the v1 title and an honest compact status. */
+export function screenRunPresentation(meta: import("@goat2/contracts-rs").ScreenRunMeta): { title: string; outcome: string; duration: string } {
+  const calls = meta.calls ?? [];
+  const end: ScreenCellEnd = meta.status === "resource_exhausted" ? "limit" :
+    meta.status === "completed" || meta.status === "failed" || meta.status === "stopped" || meta.status === "deadline" ? meta.status : "unknown";
+  const subjects = [...new Set(calls.flatMap((call) => call.subject ? [call.subject.label] : []))];
+  if (subjects.length === 0) subjects.push(...(meta.targets ?? []).map((target) => target.label));
+  const facts: ScreenCellFacts = {
+    receipts: calls.map((call, callId) => ({ callId, method: call.method, category:
+      call.outcome === "confirmed" || call.outcome === "unverifiable" || call.outcome === "suspected_noop" || call.outcome === "refused" ? call.outcome : "unknown_outcome" })),
+    keys: new Map(calls.flatMap((call, index) => call.shortcut ? [[index, call.shortcut] as const] : [])),
+    subjects, subjectCount: subjects.length, end, wallMs: meta.durationMs ?? 0, durationMs: meta.durationMs ?? 0,
+  };
+  const fallback = meta.steps?.join(", ") || meta.title || "Screen tool";
+  const title = calls.length ? (screenCellTitle(facts) ?? fallback) : fallback;
+  const outcome = meta.errorCode ?? (meta.status && meta.status !== "completed" ? meta.status :
+    calls.some((c) => c.outcome === "refused") ? "refused" :
+    calls.some((c) => c.outcome === "failed") ? "failed" :
+    calls.some((c) => c.outcome === "unknown") ? "unknown" :
+    calls.some((c) => c.outcome === "suspected_noop") ? "suspected no-op" :
+    calls.some((c) => c.outcome === "unverifiable") ? "unverifiable" :
+    calls.length ? "confirmed" : meta.status ?? "unknown");
+  return { title, outcome, duration: meta.durationMs === undefined ? "" : duration(meta.durationMs) };
 }

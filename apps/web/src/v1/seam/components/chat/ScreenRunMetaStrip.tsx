@@ -17,10 +17,19 @@ function formatDuration(ms: number): string {
   return rem === 0 ? `${mins}m` : `${mins}m ${rem}s`;
 }
 
-export function ScreenRunMetaStrip({ itemId }: { readonly itemId: string | undefined }) {
+export function ScreenRunMetaStrip({ itemId, expanded = false }: { readonly itemId: string | undefined; readonly expanded?: boolean }) {
   const screenRun = use(ToolRowDecorationsContext).get(itemId ?? "")?.screenRun;
   if (screenRun === undefined) return null;
 
+  if (screenRun.calls?.length) {
+    if (!expanded) return null;
+    return <div className="ms-7 mt-1 text-xs text-muted-foreground" data-screen-run-calls="">
+      {screenRun.calls.map((call, index) => <div key={index}>
+        {call.method} · {call.outcome} · {formatDuration(call.durationMs)}
+        {call.errorCode ? ` · ${call.errorCode} · ${call.errorCode === "screen_paused" ? "Resume computer use before retrying." : "Inspect the error before retrying."}` : ""}
+      </div>)}
+    </div>;
+  }
   const rawTitle = screenRun.title?.trim();
   const title =
     rawTitle && !GENERIC_SCREEN_TITLES.has(rawTitle.toLowerCase()) ? rawTitle : undefined;

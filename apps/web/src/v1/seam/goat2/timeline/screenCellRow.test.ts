@@ -221,3 +221,16 @@ it("names tab operation receipts without exposing their arguments", () => {
       ),
     ).toBe(`site.test · ${verb}`);
 });
+
+describe("screenRunPresentation", () => {
+  it("names the observed action and does not call unverifiable input done", async () => {
+    const { screenRunPresentation } = await import("./screenCellRow.ts");
+    expect(screenRunPresentation({ status: "completed", durationMs: 120, calls: [
+      { method: "click", verb: "click", outcome: "unverifiable", durationMs: 12, subject: { kind: "tab", label: "example.com" } },
+    ] })).toEqual({ title: "example.com · click", outcome: "unverifiable", duration: "120 ms" });
+    expect(screenRunPresentation({ status: "completed", calls: [
+      { method: "click", verb: "click", outcome: "refused", errorCode: "screen_paused", durationMs: 1 },
+    ] }).outcome).toBe("refused");
+    expect(screenRunPresentation({ status: "deadline", errorCode: "deadline" }).outcome).toBe("deadline");
+  });
+});
