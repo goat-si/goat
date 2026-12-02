@@ -580,6 +580,7 @@ fn redact_goat_credentials(text: &str) -> String {
             "T3CODE_MCP_BEARER_TOKEN",
             "T3CODE_CUA_LEASE_AUTHORIZATION",
             "GOAT2_HOST_TOKEN",
+            "GOAT2_PASSKEY_BRIDGE_TOKEN",
         ]
         .join("|");
         re(&format!(
@@ -902,6 +903,14 @@ mod shared_ruleset_tests {
                 "invalid bearer *** and BEARER ***",
             ),
             ("Bearer\nabcdefghijklmnop1234 ok", "Bearer *** ok"),
+            (
+                "GOAT2_PASSKEY_BRIDGE_TOKEN=passkey_secret_987654 ok",
+                "GOAT2_PASSKEY_BRIDGE_TOKEN=[redacted] ok",
+            ),
+            (
+                "\"GOAT2_PASSKEY_BRIDGE_TOKEN\":\"Bearer passkey_secret_987654\"",
+                "\"GOAT2_PASSKEY_BRIDGE_TOKEN\":\"***\"",
+            ),
         ];
         for (input, expected) in cases {
             let once = redact_log_text(input);

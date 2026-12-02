@@ -33,9 +33,18 @@ const SUB_CAPACITY: usize = 1024;
 const PAGE_MAX: u32 = 512;
 const HINT_EVERY: u64 = 64;
 const MAX_RECOVERY_LINE_BYTES: usize = 16 * 1024 * 1024;
-/// Upper bound on total decompressed bytes read from a single `.jsonl.zst` segment (2x the
-/// default 64 MiB `compact_bytes` threshold) so crafted/zstd-bomb segments fail closed.
+/// Upper bound on total decompressed bytes read from the boundary `.jsonl.zst` segment during
+/// bounded `recovery_range` scans (2x the default 64 MiB `compact_bytes` threshold) so
+/// crafted/zstd-bomb segments fail closed.
 const MAX_SEGMENT_DECOMPRESSED_BYTES: usize = 128 * 1024 * 1024;
+
+/// Per-segment total decompressed byte cap for normal history reads, scaled by the segment's
+/// declared record count (`last - first + 1`) so legitimate large compacted segments are never
+/// falsely rejected while crafted segments cannot decompress unbounded bytes per declared record.
+fn segment_read_decompressed_cap(first: u64, last: u64) -> Option<usize> {
+    let max_records = last.saturating_sub(first).saturating_add(1);
+    usize::try_from(max_records.saturating_mul(MAX_RECOVERY_LINE_BYTES as u64)).ok()
+}
 
 /// Store settings.
 #[derive(Debug, Clone)]
@@ -2332,11 +2341,14 @@ impl Store {
             // Segments starting after `lower_seq` retain every line in `out`, so their total
             // decompressed bytes cannot exceed the remaining retained byte budget. The single
             // boundary segment containing `lower_seq` may skip older prefix lines up to
-            // `MAX_SEGMENT_DECOMPRESSED_BYTES`.
+            // `min(MAX_SEGMENT_DECOMPRESSED_BYTES, seg_declared_max)`.
             let max_total_bytes = if seg.first > lower_seq {
                 MAX_BYTES.saturating_sub(retained_bytes)
             } else {
-                MAX_SEGMENT_DECOMPRESSED_BYTES
+                segment_read_decompressed_cap(seg.first, seg.last)
+                    .map_or(MAX_SEGMENT_DECOMPRESSED_BYTES, |cap| {
+                        MAX_SEGMENT_DECOMPRESSED_BYTES.min(cap)
+                    })
             };
             let mut expected = seg.first;
             segment::for_each_line_bounded(
@@ -3667,6 +3679,9 @@ impl Store {
                 // Segment lines are contiguous from seg.first: a line's seq is its position, so only
                 // the lines that end up on the page are decoded.
                 let mut seq = seg.first;
+                let max_records = seg.last.saturating_sub(seg.first).saturating_add(1);
+                let seg_total_cap = segment_read_decompressed_cap(seg.first, seg.last);
+                let mut seen_lines = 0u64;
                 let segment_error = |detail: String| StoreError::CorruptLog {
                     thread: id_text.clone(),
                     detail: format!("segment {}-{}: {detail}", seg.first, seg.last),
@@ -3674,9 +3689,15 @@ impl Store {
                 segment::for_each_line_bounded(
                     seg,
                     Some(MAX_RECOVERY_LINE_BYTES),
-                    Some(MAX_SEGMENT_DECOMPRESSED_BYTES),
+                    seg_total_cap,
                     segment_error,
                     |raw| -> Result<bool> {
+                        seen_lines += 1;
+                        if seen_lines > max_records {
+                            return Err(segment_error(
+                                "segment has more lines than declared range".into(),
+                            ));
+                        }
                         if seq >= before {
                             return Ok(false);
                         }
@@ -3795,25 +3816,28 @@ impl Store {
         let (hot_first, _, _) = self.hot_lines(&slot.dir, &slot.id, None)?;
         if hot_first > 1 {
             for seg in self.segments_for_read(&slot, hot_first)? {
-                let count = seg.last - seg.first + 1;
-                if index + count <= after {
-                    index += count;
+                let max_records = seg.last.saturating_sub(seg.first).saturating_add(1);
+                if index + max_records <= after {
+                    index += max_records;
                     continue;
                 }
+                let seg_total_cap = segment_read_decompressed_cap(seg.first, seg.last);
                 let corrupt = |detail: String| StoreError::CorruptLog {
                     thread: slot.id.to_string(),
                     detail: format!("segment {}-{}: {detail}", seg.first, seg.last),
                 };
-                let mut seen = 0u64;
+                let mut seen_lines = 0u64;
                 segment::for_each_line_bounded(
                     &seg,
                     Some(MAX_RECOVERY_LINE_BYTES),
-                    Some(MAX_SEGMENT_DECOMPRESSED_BYTES),
+                    seg_total_cap,
                     corrupt,
                     |raw| -> Result<bool> {
-                        seen += 1;
-                        if seen > count {
-                            return Err(corrupt(format!("more than {count} lines")));
+                        seen_lines += 1;
+                        if seen_lines > max_records {
+                            return Err(corrupt(
+                                "segment has more lines than declared range".into(),
+                            ));
                         }
                         index += 1;
                         if index > after {
@@ -3825,8 +3849,10 @@ impl Store {
                 if out.len() >= limit as usize {
                     return Ok(out);
                 }
-                if seen != count {
-                    return Err(corrupt(format!("{seen} lines instead of {count}")));
+                if seen_lines != max_records {
+                    return Err(corrupt(format!(
+                        "{seen_lines} lines instead of {max_records}"
+                    )));
                 }
             }
         }
@@ -4097,4 +4123,33 @@ fn needs_startup_check(fold: &Fold, card: &ThreadCard) -> bool {
     fold.active_run_id.is_some()
         || !fold.starting_input_ids.is_empty()
         || card.title_regeneration.is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn segment_read_decompressed_cap_scales_with_declared_record_count() {
+        assert_eq!(
+            segment_read_decompressed_cap(1, 1),
+            Some(MAX_RECOVERY_LINE_BYTES)
+        );
+        assert_eq!(
+            segment_read_decompressed_cap(42, 42),
+            Some(MAX_RECOVERY_LINE_BYTES)
+        );
+        assert_eq!(
+            segment_read_decompressed_cap(1, 10),
+            Some(10 * MAX_RECOVERY_LINE_BYTES)
+        );
+        assert!(
+            segment_read_decompressed_cap(1, 10).unwrap() > MAX_SEGMENT_DECOMPRESSED_BYTES,
+            "10-line segment cap must exceed the 128 MiB recovery boundary cap"
+        );
+        assert_eq!(
+            segment_read_decompressed_cap(101, 200),
+            Some(100 * MAX_RECOVERY_LINE_BYTES)
+        );
+    }
 }

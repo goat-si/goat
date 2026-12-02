@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
+import { useWebLocale, useWebT, type WebLocale, type WebTranslationKey } from "../i18n/index.ts";
 import { FAINT, INK, MUTED, text } from "../providers/ui.tsx";
 import {
   CARD_STYLE,
@@ -160,6 +160,124 @@ function phaseGuidanceKey(phase: PasskeyPromptPhase): WebTranslationKey {
   }
 }
 
+function matchCanonicalPasskeyReasonKey(raw: string): WebTranslationKey | null {
+  const normalized = raw.trim().toLowerCase().replace(/\.+$/, "");
+  if (normalized.length === 0) return null;
+
+  if (
+    normalized.includes("helper is not installed") ||
+    normalized.includes("helper not installed")
+  ) {
+    return "passkeys.reason.helperNotInstalled";
+  }
+  if (
+    normalized.includes("bridge socket is not running") ||
+    normalized.includes("waiting for macos passkey bridge socket")
+  ) {
+    return "passkeys.reason.bridgeSocketNotRunning";
+  }
+  if (normalized.includes("bridge is not configured")) {
+    return "passkeys.reason.bridgeNotConfigured";
+  }
+  if (normalized.includes("bridge is not ready")) {
+    return "passkeys.reason.bridgeNotReady";
+  }
+  if (normalized.includes("disabled on this host")) {
+    return "passkeys.reason.disabledOnHost";
+  }
+  if (
+    normalized.includes("not supported on windows") ||
+    normalized.includes("not configured on windows")
+  ) {
+    return "passkeys.reason.unsupportedWindows";
+  }
+  if (
+    normalized.includes("not supported on linux") ||
+    normalized.includes("not available on linux")
+  ) {
+    return "passkeys.reason.unsupportedLinux";
+  }
+  if (normalized.includes("not supported on")) {
+    return "passkeys.reason.unsupportedPlatform";
+  }
+  if (normalized.includes("client disconnected")) {
+    return "passkeys.reason.clientDisconnected";
+  }
+  if (normalized.includes("cancelled") || normalized.includes("canceled")) {
+    return "passkeys.reason.userCancelled";
+  }
+  if (normalized.includes("timed out")) {
+    return "passkeys.reason.timedOut";
+  }
+  if (normalized.includes("blocked for automation") || normalized.includes("blocked origin")) {
+    return "passkeys.reason.blockedOrigin";
+  }
+  if (normalized.includes("already awaiting user presence")) {
+    return "passkeys.reason.busyPresence";
+  }
+  if (
+    normalized.includes("failed to start macos passkey helper") ||
+    normalized.includes("failed to execute macos passkey helper") ||
+    normalized.includes("helper output exceeded size limit") ||
+    normalized.includes("passkey ceremony failed") ||
+    normalized.includes("native executor returned an invalid response")
+  ) {
+    return "passkeys.reason.bridgeFailed";
+  }
+  return null;
+}
+
+function fallbackDetailKeyForPhase(phase: PasskeyPromptPhase): WebTranslationKey {
+  switch (phase) {
+    case "blocked_origin":
+      return "passkeys.reason.blockedOrigin";
+    case "cancelled":
+      return "passkeys.reason.userCancelled";
+    case "timed_out":
+      return "passkeys.reason.timedOut";
+    default:
+      return "passkeys.reason.bridgeFailed";
+  }
+}
+
+function resolveLocalizedUnavailableReason(
+  rawReason: string | null,
+  platform: PasskeyPlatform,
+  locale: WebLocale,
+  webT: (key: WebTranslationKey) => string,
+): string {
+  const trimmed = rawReason?.trim() ?? "";
+  if (trimmed.length === 0) {
+    return webT(unavailableFallbackKey(platform));
+  }
+  const canonicalKey = matchCanonicalPasskeyReasonKey(trimmed);
+  if (canonicalKey !== null) {
+    return webT(canonicalKey);
+  }
+  if (locale === "ko") {
+    return webT(unavailableFallbackKey(platform));
+  }
+  return trimmed;
+}
+
+function resolveLocalizedPromptDetail(
+  rawDetail: string | null,
+  phase: PasskeyPromptPhase,
+  locale: WebLocale,
+  webT: (key: WebTranslationKey) => string,
+): string | null {
+  const trimmed = rawDetail?.trim() ?? "";
+  if (trimmed.length === 0) return null;
+  const canonicalKey = matchCanonicalPasskeyReasonKey(trimmed);
+  if (canonicalKey !== null) {
+    return webT(canonicalKey);
+  }
+  if (locale === "ko") {
+    return webT(fallbackDetailKeyForPhase(phase));
+  }
+  return trimmed;
+}
+
 export interface PasskeysStatusRowProps {
   readonly status?: PasskeyBackendStatus;
   readonly bridge?: DesktopPasskeysBridge | null;
@@ -170,6 +288,7 @@ export interface PasskeysStatusRowProps {
  * Never renders edit controls or raw WebAuthn credential material.
  */
 export function PasskeysStatusRow({ status, bridge }: PasskeysStatusRowProps = {}) {
+  const locale = useWebLocale();
   const webT = useWebT();
   const desktopBridge = bridge !== undefined ? bridge : (readWindowDesktopBridge()?.passkeys ?? null);
   const initialPlatform = mapPlatformString(readWindowDesktopBridge()?.platform);
@@ -204,7 +323,12 @@ export function PasskeysStatusRow({ status, bridge }: PasskeysStatusRowProps = {
 
   const activeStatus = status ?? loadedStatus;
   const unavailableText = !activeStatus.available
-    ? (activeStatus.unavailableReason?.trim() || webT(unavailableFallbackKey(activeStatus.platform)))
+    ? resolveLocalizedUnavailableReason(
+        activeStatus.unavailableReason,
+        activeStatus.platform,
+        locale,
+        webT,
+      )
     : null;
 
   return (
@@ -303,6 +427,7 @@ export function PasskeyRuntimeDockCard({
   onCancel,
   cancelling = false,
 }: PasskeyRuntimeDockCardProps) {
+  const locale = useWebLocale();
   const webT = useWebT();
   const operationLabel =
     prompt.operation === "register"
@@ -310,6 +435,10 @@ export function PasskeyRuntimeDockCard({
       : webT("passkeys.operation.assert");
   const isActive = prompt.phase === "pending_presence";
   const isDanger = prompt.phase === "blocked_origin";
+  const localizedDetail =
+    prompt.phase !== "pending_presence" && prompt.phase !== "completed"
+      ? resolveLocalizedPromptDetail(prompt.detail, prompt.phase, locale, webT)
+      : null;
 
   return (
     <section
@@ -385,8 +514,8 @@ export function PasskeyRuntimeDockCard({
         }}
       >
         <p style={{ ...text(12, MUTED), margin: 0 }}>{webT(phaseGuidanceKey(prompt.phase))}</p>
-        {prompt.detail && prompt.phase !== "pending_presence" && prompt.phase !== "completed" ? (
-          <p style={{ ...text(11, FAINT), margin: 0 }}>{prompt.detail}</p>
+        {localizedDetail ? (
+          <p style={{ ...text(11, FAINT), margin: 0 }}>{localizedDetail}</p>
         ) : null}
       </div>
     </section>

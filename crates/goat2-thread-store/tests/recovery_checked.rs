@@ -658,3 +658,90 @@ fn recovery_scan_rejects_oversized_decompressed_zst_segment_and_extra_lines() {
         "expected CorruptLog for extra trailing line in .jsonl.zst segment, got {err:?}"
     );
 }
+
+#[test]
+fn read_page_and_read_raw_handle_compacted_segment_and_reject_extra_or_oversized_lines() {
+    use goat2_thread_store::{Store, StoreError, StoreOptions};
+    use std::io::Write;
+
+    enum Tamper {
+        ExtraLine,
+        OversizedLine,
+    }
+
+    for tamper in [Tamper::ExtraLine, Tamper::OversizedLine] {
+        for use_read_page in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let opts = StoreOptions {
+                compact_bytes: 1,
+                ..Default::default()
+            };
+            let (store, _) = Store::open(dir.path(), opts).unwrap();
+            let id = tid("t");
+            store
+                .create_thread(Some(id.clone()), created("init", "/w"))
+                .unwrap();
+            store
+                .append(&id, full_run("r1", "i1", "compacted-body"))
+                .unwrap();
+            let head_seq = store.card(&id).unwrap().unwrap().applied_seq;
+
+            // Normal compacted segment reads succeed cleanly via both read_page and read_raw.
+            let page = store.read_page(&id, head_seq + 1, 64).unwrap();
+            assert!(!page.lines.is_empty());
+            let raw = store.read_raw(&id, 0, 64).unwrap();
+            assert_eq!(raw.len(), head_seq as usize);
+
+            let seg_path = std::fs::read_dir(dir.path().join("threads/t"))
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .map(|e| e.path())
+                .find(|p| p.to_str().is_some_and(|s| s.ends_with(".jsonl.zst")))
+                .expect("expected compacted .jsonl.zst segment");
+
+            let orig_lines: Vec<String> = {
+                let f = std::fs::File::open(&seg_path).unwrap();
+                let dec = zstd::stream::read::Decoder::new(f).unwrap();
+                std::io::BufRead::lines(std::io::BufReader::new(dec))
+                    .map(|l| l.unwrap())
+                    .collect()
+            };
+            assert!(!orig_lines.is_empty());
+
+            {
+                let file = std::fs::File::create(&seg_path).unwrap();
+                let mut enc = zstd::stream::write::Encoder::new(file, 3).unwrap();
+                enc.include_checksum(true).unwrap();
+                match tamper {
+                    Tamper::ExtraLine => {
+                        for orig in &orig_lines {
+                            enc.write_all(orig.as_bytes()).unwrap();
+                            enc.write_all(b"\n").unwrap();
+                        }
+                        enc.write_all(orig_lines.last().unwrap().as_bytes())
+                            .unwrap();
+                        enc.write_all(b"\n").unwrap();
+                    }
+                    Tamper::OversizedLine => {
+                        let chunk = vec![b'x'; 64 * 1024];
+                        for _ in 0..257 {
+                            enc.write_all(&chunk).unwrap();
+                        }
+                        enc.write_all(b"\n").unwrap();
+                    }
+                }
+                enc.finish().unwrap();
+            }
+
+            let err = if use_read_page {
+                store.read_page(&id, head_seq + 1, 64).unwrap_err()
+            } else {
+                store.read_raw(&id, 0, 64).unwrap_err()
+            };
+            assert!(
+                matches!(err, StoreError::CorruptLog { .. }),
+                "expected CorruptLog (use_read_page={use_read_page}), got {err:?}"
+            );
+        }
+    }
+}

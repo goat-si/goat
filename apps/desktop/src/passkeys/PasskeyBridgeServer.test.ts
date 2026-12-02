@@ -1,10 +1,9 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { createConnection } from "node:net";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, describe, it } from "node:test";
-import { PasskeyBridgeServer } from "./PasskeyBridgeServer.ts";
+import { MAX_UNIX_SOCKET_PATH_BYTES, PasskeyBridgeServer } from "./PasskeyBridgeServer.ts";
 import {
   MAC_PASSKEY_BRIDGE_VERSION,
   PasskeyBridgeError,
@@ -19,7 +18,7 @@ import {
 const tempDirs: string[] = [];
 
 function makeTempDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), "g2pk-"));
+  const dir = mkdtempSync("/tmp/g2pk-");
   tempDirs.push(dir);
   return dir;
 }
@@ -325,5 +324,195 @@ describe("PasskeyBridgeServer", () => {
     assert.equal(serialized.includes(conn.authToken), false);
 
     await server.dispose();
+  });
+
+  it("independently enforces blocked hosts, parent-domain RP IDs, public suffixes, origin/rpId match, and canonical origins", async () => {
+    const dir = makeTempDir();
+    let executorCalls = 0;
+    const server = new PasskeyBridgeServer({
+      executor: makeReadyExecutor(async () => {
+        executorCalls += 1;
+        throw new Error("executor must never run for rejected requests");
+      }),
+      runtimeDir: join(dir, "rt"),
+    });
+    const conn = await server.start();
+    assert.ok(conn !== null);
+
+    const sendAssert = async (requestId: string, rpId: string, origin: string) => {
+      const req: MacPasskeyBridgeWireRequest = {
+        version: MAC_PASSKEY_BRIDGE_VERSION,
+        requestId,
+        authToken: conn.authToken,
+        payload: {
+          operation: "assert",
+          version: MAC_PASSKEY_BRIDGE_VERSION,
+          request: {
+            rpId,
+            origin,
+            challengeB64url: SAMPLE_CHALLENGE,
+            timeoutMs: 30_000,
+          },
+        },
+      };
+      return await sendLine(conn.socketPath, `${JSON.stringify(req)}\n`);
+    };
+
+    const blockedCases: ReadonlyArray<readonly [string, string]> = [
+      ["accounts.google.com", "https://accounts.google.com"],
+      ["google.com", "https://www.google.com"],
+      ["stripe.com", "https://checkout.stripe.com"],
+      ["checkout.stripe.com", "https://checkout.stripe.com"],
+      ["github.com", "https://github.com"],
+    ];
+    for (const [idx, [rpId, origin]] of blockedCases.entries()) {
+      const res = await sendAssert(`req-blocked-${idx}`, rpId, origin);
+      assert.equal(res.status, "error", `expected error for ${rpId} / ${origin}`);
+      if (res.status === "error") {
+        assert.equal(res.error.code, "blocked_origin", `expected blocked_origin for ${rpId} / ${origin}`);
+      }
+      assert.equal(server.getState().activePrompt?.phase, "blocked_origin");
+      assert.equal(server.getState().activePrompt?.rpId, rpId);
+    }
+
+    const mismatchRes = await sendAssert("req-mismatch", "example.com", "https://evil-example.com");
+    assert.equal(mismatchRes.status, "error");
+    if (mismatchRes.status === "error") {
+      assert.equal(mismatchRes.error.code, "origin_rp_id_mismatch");
+    }
+
+    const invalidCases: ReadonlyArray<readonly [string, string]> = [
+      ["co.uk", "https://co.uk"],
+      ["github.io", "https://github.io"],
+      ["example.com", "https://example.com/path"],
+      ["example.com", "https://user:pass@example.com"],
+      ["example.com", "https://example.com?foo=bar"],
+      ["example.com", "https://example.com#frag"],
+      ["127.0.0.1", "https://127.0.0.1"],
+      ["Example.com", "https://example.com"],
+    ];
+    for (const [idx, [rpId, origin]] of invalidCases.entries()) {
+      const res = await sendAssert(`req-invalid-${idx}`, rpId, origin);
+      assert.equal(res.status, "error", `expected error for ${rpId} / ${origin}`);
+      if (res.status === "error") {
+        assert.equal(res.error.code, "invalid_request", `expected invalid_request for ${rpId} / ${origin}`);
+      }
+    }
+
+    assert.equal(executorCalls, 0);
+    await server.dispose();
+  });
+
+  it("cancels an active ceremony when the client disconnects mid-flight and allows subsequent requests", async () => {
+    const dir = makeTempDir();
+    let firstStartedResolve: (() => void) | null = null;
+    const firstStarted = new Promise<void>((resolve) => {
+      firstStartedResolve = resolve;
+    });
+    let firstAborted = false;
+    let callCount = 0;
+
+    const executor = makeReadyExecutor(async (_request, signal) => {
+      callCount += 1;
+      if (callCount === 1) {
+        firstStartedResolve?.();
+        return await new Promise<MacPasskeyBridgeResponse>((_resolve, reject) => {
+          signal.addEventListener(
+            "abort",
+            () => {
+              firstAborted = true;
+              reject(
+                signal.reason instanceof PasskeyBridgeError
+                  ? signal.reason
+                  : new PasskeyBridgeError("user_cancelled", "Cancelled"),
+              );
+            },
+            { once: true },
+          );
+        });
+      }
+      return {
+        operation: "assertion",
+        version: MAC_PASSKEY_BRIDGE_VERSION,
+        response: {
+          credentialIdB64url: SAMPLE_CRED_ID,
+          clientDataJsonB64url: SAMPLE_CLIENT_DATA,
+          authenticatorDataB64url: SAMPLE_AUTH_DATA,
+          signatureB64url: SAMPLE_SIGNATURE,
+          userHandleB64url: null,
+        },
+      };
+    });
+
+    const server = new PasskeyBridgeServer({
+      executor,
+      runtimeDir: join(dir, "rt"),
+    });
+    const conn = await server.start();
+    assert.ok(conn !== null);
+
+    let settledResolve: ((snapshot: DesktopPasskeyStateSnapshot) => void) | null = null;
+    const settledPromise = new Promise<DesktopPasskeyStateSnapshot>((resolve) => {
+      settledResolve = resolve;
+    });
+    const unsubscribe = server.subscribe((snap) => {
+      if (snap.activePrompt?.requestId === "req-drop" && snap.activePrompt.settledAt !== null) {
+        settledResolve?.(snap);
+      }
+    });
+
+    const client = createConnection(conn.socketPath, () => {
+      client.write(`${JSON.stringify(sampleAssertWireRequest("req-drop", conn.authToken))}\n`);
+    });
+    await firstStarted;
+    client.destroy();
+
+    const settledSnap = await settledPromise;
+    unsubscribe();
+    assert.equal(firstAborted, true);
+    assert.equal(settledSnap.activePrompt?.phase, "cancelled");
+
+    // Subsequent ceremony must succeed and not be blocked by human_presence_required.
+    const nextRes = await sendLine(
+      conn.socketPath,
+      `${JSON.stringify(sampleAssertWireRequest("req-after-drop", conn.authToken))}\n`,
+    );
+    assert.equal(nextRes.status, "ok");
+
+    await server.dispose();
+  });
+
+  it("derives a short owner-only /tmp socket path when runtimeDir exceeds SUN_LEN bounds and rejects long explicit socketPath", async () => {
+    const dir = makeTempDir();
+    const longRuntimeDir = join(dir, "a".repeat(50), "b".repeat(50));
+    const server = new PasskeyBridgeServer({
+      executor: makeReadyExecutor(async () => {
+        throw new Error("not used");
+      }),
+      runtimeDir: longRuntimeDir,
+    });
+    const conn = await server.start();
+    assert.ok(conn !== null);
+    assert.ok(
+      Buffer.byteLength(conn.socketPath, "utf8") <= MAX_UNIX_SOCKET_PATH_BYTES,
+      `socket path too long: ${conn.socketPath}`,
+    );
+    const fallbackDir = dirname(conn.socketPath);
+    tempDirs.push(fallbackDir);
+    assert.equal(statSync(fallbackDir).mode & 0o777, 0o700);
+    assert.equal(statSync(conn.socketPath).mode & 0o777, 0o600);
+    await server.dispose();
+
+    const tooLongSocket = `/tmp/${"x".repeat(MAX_UNIX_SOCKET_PATH_BYTES)}.sock`;
+    assert.throws(
+      () =>
+        new PasskeyBridgeServer({
+          executor: makeReadyExecutor(async () => {
+            throw new Error("not used");
+          }),
+          socketPath: tooLongSocket,
+        }),
+      /exceeds 96 bytes/,
+    );
   });
 });

@@ -284,6 +284,9 @@ fn is_host_identity(name: &str) -> bool {
         || matches!(
             upper.as_str(),
             "GOAT2_HOST_TOKEN"
+                | "GOAT2_PASSKEY_BRIDGE_TOKEN"
+                | "GOAT2_PASSKEY_BRIDGE_SOCKET"
+                | "GOAT2_PASSKEY_HELPER"
                 | "CODEX_THREAD_ID"
                 | "CODEX_SESSION_ID"
                 | "CODEX_TOOL_CALL_ID"
@@ -779,6 +782,9 @@ mod tests {
             "goat_thread_id",
             "T3_ACP_MCP_ENDPOINT",
             "GOAT2_HOST_TOKEN",
+            "GOAT2_PASSKEY_BRIDGE_TOKEN",
+            "GOAT2_PASSKEY_BRIDGE_SOCKET",
+            "GOAT2_PASSKEY_HELPER",
             "T3CODE_THREAD_ID",
         ] {
             assert!(is_host_identity(name), "{name}");

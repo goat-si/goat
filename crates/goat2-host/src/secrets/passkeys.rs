@@ -10,6 +10,8 @@ use std::net::IpAddr;
 #[cfg(unix)]
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+#[cfg(unix)]
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -32,6 +34,57 @@ pub const PASSKEY_BRIDGE_SOCKET_ENV: &str = "GOAT2_PASSKEY_BRIDGE_SOCKET";
 
 /// Environment variable carrying the per-session bearer token for the Desktop macOS passkey bridge.
 pub const PASSKEY_BRIDGE_TOKEN_ENV: &str = "GOAT2_PASSKEY_BRIDGE_TOKEN";
+
+/// Environment variable naming an optional unpackaged native macOS passkey helper override.
+pub const PASSKEY_HELPER_ENV: &str = "GOAT2_PASSKEY_HELPER";
+
+#[cfg(unix)]
+#[derive(Clone)]
+struct CapturedPasskeyBridgeEnv {
+    socket_path: Option<PathBuf>,
+    auth_token: Option<String>,
+}
+
+#[cfg(unix)]
+static CAPTURED_PASSKEY_BRIDGE_ENV: OnceLock<CapturedPasskeyBridgeEnv> = OnceLock::new();
+
+#[cfg(unix)]
+fn parse_passkey_bridge_env<F>(lookup: F) -> CapturedPasskeyBridgeEnv
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let socket_path = lookup(PASSKEY_BRIDGE_SOCKET_ENV)
+        .map(|raw| raw.trim().to_owned())
+        .filter(|raw| !raw.is_empty())
+        .map(PathBuf::from);
+    let auth_token = lookup(PASSKEY_BRIDGE_TOKEN_ENV)
+        .map(|raw| raw.trim().to_owned())
+        .filter(|raw| !raw.is_empty());
+    CapturedPasskeyBridgeEnv {
+        socket_path,
+        auth_token,
+    }
+}
+
+/// Capture `GOAT2_PASSKEY_BRIDGE_SOCKET` and `GOAT2_PASSKEY_BRIDGE_TOKEN` into process-local
+/// memory once and immediately scrub them (plus `GOAT2_PASSKEY_HELPER`) from the process
+/// environment so spawned agent or terminal child processes can never inherit them.
+///
+/// Must be called once during single-threaded host startup before creating the Tokio runtime or
+/// spawning any worker/child threads.
+pub fn capture_and_scrub_passkey_bridge_env() {
+    #[cfg(unix)]
+    let _ = CAPTURED_PASSKEY_BRIDGE_ENV
+        .get_or_init(|| parse_passkey_bridge_env(|name| std::env::var(name).ok()));
+
+    // SAFETY: called once during single-threaded host startup in `main()` before spawning the
+    // Tokio runtime, worker threads, or child processes.
+    unsafe {
+        std::env::remove_var(PASSKEY_BRIDGE_SOCKET_ENV);
+        std::env::remove_var(PASSKEY_BRIDGE_TOKEN_ENV);
+        std::env::remove_var(PASSKEY_HELPER_ENV);
+    }
+}
 
 /// Maximum accepted response frame size from the local passkey bridge (64 KiB).
 pub const MAX_PASSKEY_BRIDGE_MESSAGE_BYTES: usize = 64 * 1024;
@@ -597,9 +650,17 @@ impl UnixSocketMacPasskeyBridge {
         }
     }
 
-    /// Read socket path and optional bearer token from `GOAT2_PASSKEY_BRIDGE_SOCKET` and
-    /// `GOAT2_PASSKEY_BRIDGE_TOKEN`.
+    /// Read socket path and optional bearer token from the startup-captured environment (if
+    /// [`capture_and_scrub_passkey_bridge_env`] ran), falling back to `GOAT2_PASSKEY_BRIDGE_SOCKET`
+    /// and `GOAT2_PASSKEY_BRIDGE_TOKEN` for standalone library callers and tests.
     pub fn from_env() -> Self {
+        if let Some(captured) = CAPTURED_PASSKEY_BRIDGE_ENV.get() {
+            return Self {
+                socket_path: captured.socket_path.clone(),
+                auth_token: captured.auth_token.clone(),
+                max_response_bytes: MAX_PASSKEY_BRIDGE_MESSAGE_BYTES,
+            };
+        }
         Self::from_env_lookup(|name| std::env::var(name).ok())
     }
 
@@ -608,16 +669,10 @@ impl UnixSocketMacPasskeyBridge {
     where
         F: Fn(&str) -> Option<String>,
     {
-        let socket_path = lookup(PASSKEY_BRIDGE_SOCKET_ENV)
-            .map(|raw| raw.trim().to_owned())
-            .filter(|raw| !raw.is_empty())
-            .map(PathBuf::from);
-        let auth_token = lookup(PASSKEY_BRIDGE_TOKEN_ENV)
-            .map(|raw| raw.trim().to_owned())
-            .filter(|raw| !raw.is_empty());
+        let captured = parse_passkey_bridge_env(lookup);
         Self {
-            socket_path,
-            auth_token,
+            socket_path: captured.socket_path,
+            auth_token: captured.auth_token,
             max_response_bytes: MAX_PASSKEY_BRIDGE_MESSAGE_BYTES,
         }
     }
@@ -721,6 +776,14 @@ impl MacPasskeyBridge for UnixSocketMacPasskeyBridge {
         let stream = UnixStream::connect(path)
             .await
             .map_err(|err| map_connect_io_error(&err))?;
+        let peer_cred = stream
+            .peer_cred()
+            .map_err(|_| PasskeyError::BridgeUnavailable {
+                detail: "could not verify macOS passkey bridge peer credentials".to_owned(),
+            })?;
+        // SAFETY: geteuid has no arguments and no side effects.
+        let current_uid = unsafe { libc::geteuid() };
+        verify_peer_uid(peer_cred.uid(), current_uid)?;
         let (reader_half, mut writer_half) = stream.into_split();
 
         writer_half
@@ -813,6 +876,17 @@ impl MacPasskeyBridge for UnixSocketMacPasskeyBridge {
             }
         }
     }
+}
+
+#[cfg(unix)]
+#[allow(clippy::result_large_err)]
+fn verify_peer_uid(peer_uid: u32, current_uid: u32) -> Result<(), PasskeyError> {
+    if peer_uid != current_uid {
+        return Err(PasskeyError::BridgeUnavailable {
+            detail: "macOS passkey bridge peer is not owned by the current user".to_owned(),
+        });
+    }
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -1855,6 +1929,13 @@ mod tests {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
         use tokio::net::UnixListener;
 
+        fn short_tempdir() -> tempfile::TempDir {
+            tempfile::Builder::new()
+                .prefix("g2pk-")
+                .tempdir_in("/tmp")
+                .expect("short tempdir in /tmp")
+        }
+
         fn set_owner_only_permissions(path: &Path) {
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
                 .expect("chmod 0600 on socket");
@@ -1895,7 +1976,7 @@ mod tests {
 
         #[tokio::test]
         async fn unix_socket_bridge_assertion_and_registration_round_trip() {
-            let dir = tempfile::tempdir().expect("tempdir");
+            let dir = short_tempdir();
             let sock = dir.path().join("pk.sock");
             let expected_token = "session-token-abc123";
 
@@ -2010,7 +2091,7 @@ mod tests {
             ];
 
             for (idx, (code, predicate)) in cases.iter().enumerate() {
-                let dir = tempfile::tempdir().expect("tempdir");
+                let dir = short_tempdir();
                 let sock = dir.path().join(format!("err-{idx}.sock"));
                 let error_code = (*code).to_owned();
                 let server = spawn_bridge_server(sock.clone(), move |wire_req| {
@@ -2050,7 +2131,7 @@ mod tests {
         #[tokio::test]
         async fn unix_socket_bridge_rejects_malformed_oversized_and_mismatched_responses() {
             // 1. Malformed JSON response
-            let dir = tempfile::tempdir().expect("tempdir");
+            let dir = short_tempdir();
             let sock_json = dir.path().join("bad-json.sock");
             let s1 = spawn_bridge_server(sock_json.clone(), |_| async {
                 Some("{not valid json\n".to_owned())
@@ -2161,7 +2242,7 @@ mod tests {
 
         #[tokio::test]
         async fn unix_socket_bridge_fails_closed_for_missing_stale_and_unsafe_sockets() {
-            let dir = tempfile::tempdir().expect("tempdir");
+            let dir = short_tempdir();
 
             // Missing socket
             let missing_bridge =
@@ -2307,6 +2388,33 @@ mod tests {
                     );
                 }
             }
+        }
+
+        #[test]
+        fn verify_peer_uid_fails_closed_on_mismatched_owner() {
+            assert!(verify_peer_uid(501, 501).is_ok());
+            let err = verify_peer_uid(502, 501).expect_err("mismatched UID must fail closed");
+            assert!(matches!(err, PasskeyError::BridgeUnavailable { .. }));
+        }
+
+        #[test]
+        fn capture_and_scrub_retains_bridge_env_in_memory_and_clears_process_env() {
+            let test_sock = "/tmp/g2pk-nonexistent-scrub-test.sock";
+            let test_token = "scrubbed-session-token-canary";
+            // SAFETY: test-only env mutation for passkey bridge startup scrub verification.
+            unsafe {
+                std::env::set_var(PASSKEY_BRIDGE_SOCKET_ENV, test_sock);
+                std::env::set_var(PASSKEY_BRIDGE_TOKEN_ENV, test_token);
+                std::env::set_var(PASSKEY_HELPER_ENV, "/tmp/fake-helper");
+            }
+            capture_and_scrub_passkey_bridge_env();
+            assert!(std::env::var_os(PASSKEY_BRIDGE_SOCKET_ENV).is_none());
+            assert!(std::env::var_os(PASSKEY_BRIDGE_TOKEN_ENV).is_none());
+            assert!(std::env::var_os(PASSKEY_HELPER_ENV).is_none());
+
+            let bridge = UnixSocketMacPasskeyBridge::from_env();
+            assert_eq!(bridge.socket_path(), Some(Path::new(test_sock)));
+            assert_eq!(bridge.auth_token.as_deref(), Some(test_token));
         }
     }
 }

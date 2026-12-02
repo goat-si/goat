@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
@@ -15,6 +15,7 @@ import {
 } from "./types.ts";
 
 const tempDirs: string[] = [];
+const spawnedPids: number[] = [];
 
 function makeTempDir(): string {
   const dir = mkdtempSync(join(tmpdir(), "g2pk-exec-"));
@@ -23,6 +24,13 @@ function makeTempDir(): string {
 }
 
 afterEach(() => {
+  for (const pid of spawnedPids.splice(0)) {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {
+      // Already exited.
+    }
+  }
   for (const dir of tempDirs.splice(0)) {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -180,6 +188,116 @@ describe("MacPasskeyExecutor & env helpers", () => {
     assert.equal(env[PASSKEY_BRIDGE_SOCKET_ENV], undefined);
     assert.equal(env[PASSKEY_BRIDGE_TOKEN_ENV], undefined);
     assert.equal(env.PATH, "/usr/bin");
+  });
+
+  it("escalates to SIGKILL when a helper ignores SIGTERM and holds settlement until the child exits", async () => {
+    const dir = makeTempDir();
+    const helperPath = join(dir, "stubborn-helper.mjs");
+    const pidFile = join(dir, "ready.pid");
+
+    writeFileSync(
+      helperPath,
+      [
+        `#!${process.execPath}`,
+        `import { writeFileSync } from "node:fs";`,
+        `process.on("SIGTERM", () => { /* intentionally ignore SIGTERM */ });`,
+        `process.stdin.resume();`,
+        `writeFileSync(${JSON.stringify(pidFile)}, String(process.pid), "utf8");`,
+        `setInterval(() => {}, 10_000);`,
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    chmodSync(helperPath, 0o755);
+
+    const executor = new MacPasskeyExecutor({
+      platform: "darwin",
+      packaged: false,
+      killGraceMs: 150,
+      env: {
+        PATH: process.env.PATH ?? "",
+        GOAT2_PASSKEY_HELPER: helperPath,
+      },
+    });
+
+    const controller = new AbortController();
+    const execution = executor.execute(SAMPLE_REQUEST, controller.signal);
+
+    // Wait bounded for the child to prove it started and installed its SIGTERM trap before aborting.
+    const deadline = Date.now() + 10_000;
+    let helperPid = 0;
+    while (Date.now() < deadline) {
+      if (existsSync(pidFile)) {
+        const parsed = Number.parseInt(readFileSync(pidFile, "utf8").trim(), 10);
+        if (Number.isInteger(parsed) && parsed > 0) {
+          helperPid = parsed;
+          break;
+        }
+      }
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.ok(helperPid > 0, "helper did not write ready pid file within 10s");
+    spawnedPids.push(helperPid);
+
+    controller.abort(new PasskeyBridgeError("user_cancelled", "Cancelled stubborn helper"));
+
+    await assert.rejects(
+      () => execution,
+      (err: unknown) => err instanceof PasskeyBridgeError && err.code === "user_cancelled",
+    );
+
+    // At the exact moment execution settles, SIGKILL must already have terminated the child.
+    assert.throws(
+      () => process.kill(helperPid, 0),
+      (err: unknown) =>
+        typeof err === "object" &&
+        err !== null &&
+        "code" in err &&
+        (err as { readonly code?: unknown }).code === "ESRCH",
+    );
+  });
+
+  it("strips control characters and bounds helper error detail strings to 256 characters", async () => {
+    const dir = makeTempDir();
+    const helperPath = join(dir, "noisy-detail-helper.mjs");
+    const noisyDetail = `\u0000\u001b[31mError:\r\n${"A".repeat(400)}`;
+
+    writeFileSync(
+      helperPath,
+      [
+        `#!${process.execPath}`,
+        `process.stdin.resume();`,
+        `process.stdin.on("end", () => {`,
+        `  process.stdout.write(JSON.stringify({`,
+        `    status: "error",`,
+        `    version: 1,`,
+        `    error: { code: "bridge_unavailable", detail: ${JSON.stringify(noisyDetail)} },`,
+        `  }) + "\\n");`,
+        `});`,
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    chmodSync(helperPath, 0o755);
+
+    const executor = new MacPasskeyExecutor({
+      platform: "darwin",
+      packaged: false,
+      env: {
+        PATH: process.env.PATH ?? "",
+        GOAT2_PASSKEY_HELPER: helperPath,
+      },
+    });
+
+    await assert.rejects(
+      () => executor.execute(SAMPLE_REQUEST, new AbortController().signal),
+      (err: unknown) => {
+        if (!(err instanceof PasskeyBridgeError)) return false;
+        assert.equal(err.code, "bridge_unavailable");
+        assert.equal(err.detail.length, 256);
+        assert.equal(/[\u0000-\u001f\u007f-\u009f]/.test(err.detail), false);
+        assert.ok(err.detail.startsWith("[31mError:AAA"));
+        return true;
+      },
+    );
   });
 });
 

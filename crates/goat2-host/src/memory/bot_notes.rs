@@ -8,11 +8,11 @@
 //! revision drifts.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use goat2_contracts::{
@@ -652,7 +652,15 @@ fn remove_sqlite_files(db_path: &Path) {
     }
 }
 
-fn configure_auto_vacuum(conn: &Connection) -> Result<(), rusqlite::Error> {
+static LEGACY_AUTO_VACUUM_ATTEMPTED: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+
+fn mark_legacy_auto_vacuum_attempted(db_path: &Path) -> bool {
+    let set = LEGACY_AUTO_VACUUM_ATTEMPTED.get_or_init(|| Mutex::new(HashSet::new()));
+    let mut guard = set.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard.insert(db_path.to_path_buf())
+}
+
+fn configure_auto_vacuum(conn: &Connection, db_path: &Path) -> Result<(), rusqlite::Error> {
     let page_count: i64 = conn.pragma_query_value(None, "page_count", |r| r.get(0))?;
     let current: i64 = conn.pragma_query_value(None, "auto_vacuum", |r| r.get(0))?;
     if current == 2 {
@@ -662,11 +670,24 @@ fn configure_auto_vacuum(conn: &Connection) -> Result<(), rusqlite::Error> {
         conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
         return Ok(());
     }
+    if !mark_legacy_auto_vacuum_attempted(db_path) {
+        return Ok(());
+    }
     let page_size: i64 = conn.pragma_query_value(None, "page_size", |r| r.get(0))?;
     let db_bytes = page_count.saturating_mul(page_size);
     if db_bytes <= AUTO_VACUUM_MIGRATION_MAX_BYTES {
-        conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
-        let _ = conn.execute_batch("VACUUM;");
+        let _ = conn.busy_timeout(Duration::ZERO);
+        let migrate_res = conn
+            .pragma_update(None, "auto_vacuum", "INCREMENTAL")
+            .and_then(|()| conn.execute_batch("VACUUM;"));
+        conn.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS))?;
+        if let Err(err) = migrate_res {
+            tracing::warn!(
+                path = %db_path.display(),
+                error = %err,
+                "bot_notes legacy auto_vacuum VACUUM skipped; will retry on next restart"
+            );
+        }
     }
     Ok(())
 }
@@ -704,7 +725,7 @@ fn open_and_init_db(db_path: &Path) -> Result<Connection, BotNotesError> {
     let conn = Connection::open(db_path)?;
     conn.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS))?;
     // Must be configured before journal_mode=WAL or table creation on a brand-new DB.
-    configure_auto_vacuum(&conn)?;
+    configure_auto_vacuum(&conn, db_path)?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "wal_autocheckpoint", SQLITE_WAL_AUTOCHECKPOINT_PAGES)?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
@@ -1275,5 +1296,147 @@ mod tests {
             })
             .expect("legacy row preserved");
         assert_eq!(preserved, "preserved");
+    }
+
+    #[test]
+    fn bot_notes_legacy_auto_vacuum_skips_fast_on_lock_and_does_not_retry_in_process() {
+        use std::time::Instant;
+
+        // 1) WAL-mode legacy DB with an active write lock: opening and reading UnifiedBotNotesStore
+        //    must skip VACUUM immediately (0ms busy_timeout) instead of stalling 5s, and must not
+        //    retry VACUUM on subsequent operations in the same process.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let index_dir = dir.path().join(INDEX_REL_DIR);
+        fs::create_dir_all(&index_dir).expect("create index dir");
+        let db_path = dir.path().join(INDEX_REL_PATH);
+        {
+            let legacy = Connection::open(&db_path).expect("open legacy");
+            legacy
+                .pragma_update(None, "journal_mode", "WAL")
+                .expect("wal");
+            legacy
+                .execute_batch(
+                    "CREATE TABLE bot_note_meta (
+                        bot_id TEXT PRIMARY KEY,
+                        scope TEXT NOT NULL,
+                        revision TEXT,
+                        total_notes INTEGER NOT NULL,
+                        active_notes INTEGER NOT NULL,
+                        updated_at TEXT NOT NULL
+                     );
+                     CREATE TABLE bot_note_rows (
+                        bot_id TEXT NOT NULL,
+                        scope TEXT NOT NULL,
+                        note_index INTEGER NOT NULL,
+                        date TEXT,
+                        text TEXT NOT NULL,
+                        tokens TEXT NOT NULL,
+                        PRIMARY KEY (bot_id, note_index)
+                     );
+                     CREATE VIRTUAL TABLE bot_note_fts USING fts5(
+                        bot_id UNINDEXED,
+                        scope UNINDEXED,
+                        note_index UNINDEXED,
+                        text,
+                        tokens,
+                        tokenize = 'trigram'
+                     );
+                     INSERT INTO bot_note_meta (bot_id, scope, revision, total_notes, active_notes, updated_at)
+                     VALUES ('locked-bot', 'bot:locked-bot', NULL, 0, 0, '2026-12-01T00:00:00Z');",
+                )
+                .expect("legacy schema");
+            let mode: i64 = legacy
+                .pragma_query_value(None, "auto_vacuum", |r| r.get(0))
+                .expect("query legacy mode");
+            assert_eq!(mode, 0);
+        }
+
+        let blocker = Connection::open(&db_path).expect("open blocker");
+        blocker
+            .execute_batch("BEGIN IMMEDIATE;")
+            .expect("begin write lock");
+
+        let started = Instant::now();
+        let store = UnifiedBotNotesStore::open(dir.path().to_path_buf()).expect("open store");
+        let listed = store.list_bot_notes("locked-bot").expect("list notes");
+        let elapsed = started.elapsed();
+        assert!(listed.notes.is_empty());
+        assert!(
+            elapsed < Duration::from_millis(500),
+            "opening/reading legacy DB under lock must not block for 5s (took {elapsed:?})"
+        );
+
+        blocker.execute_batch("ROLLBACK;").expect("end write lock");
+        drop(blocker);
+
+        // Subsequent operations in the same store/process must not retry VACUUM.
+        let started_after = Instant::now();
+        let listed_again = store.list_bot_notes("locked-bot").expect("list again");
+        assert!(listed_again.notes.is_empty());
+        assert!(started_after.elapsed() < Duration::from_millis(500));
+
+        let raw = Connection::open(&db_path).expect("reopen raw");
+        let mode: i64 = raw
+            .pragma_query_value(None, "auto_vacuum", |r| r.get(0))
+            .expect("query auto_vacuum after operations");
+        assert_eq!(
+            mode, 0,
+            "failed legacy auto_vacuum migration should not be retried within the same process"
+        );
+
+        // 2) Rollback-journal legacy DB with a concurrent reader holding a read transaction:
+        //    configure_auto_vacuum skips VACUUM immediately, restores busy_timeout, and does not
+        //    retry after the reader commits.
+        let reader_dir = tempfile::tempdir().expect("reader tempdir");
+        let reader_db = reader_dir.path().join("legacy_reader.sqlite");
+        {
+            let legacy = Connection::open(&reader_db).expect("open legacy rollback db");
+            legacy
+                .execute_batch(
+                    "CREATE TABLE marker (id INTEGER PRIMARY KEY);
+                     INSERT INTO marker (id) VALUES (1);",
+                )
+                .expect("create marker");
+            let mode: i64 = legacy
+                .pragma_query_value(None, "auto_vacuum", |r| r.get(0))
+                .expect("query mode");
+            assert_eq!(mode, 0);
+        }
+
+        let reader = Connection::open(&reader_db).expect("open reader");
+        reader
+            .execute_batch("BEGIN DEFERRED;")
+            .expect("begin read tx");
+        let count: i64 = reader
+            .query_row("SELECT COUNT(*) FROM marker", [], |r| r.get(0))
+            .expect("read under tx");
+        assert_eq!(count, 1);
+
+        let conn = Connection::open(&reader_db).expect("open conn");
+        conn.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS))
+            .expect("set busy timeout");
+        let started_reader = Instant::now();
+        configure_auto_vacuum(&conn, &reader_db).expect("configure under reader");
+        let elapsed_reader = started_reader.elapsed();
+        assert!(
+            elapsed_reader < Duration::from_millis(500),
+            "configure_auto_vacuum under concurrent reader must not block for 5s (took {elapsed_reader:?})"
+        );
+        let restored_timeout: i64 = conn
+            .pragma_query_value(None, "busy_timeout", |r| r.get(0))
+            .expect("query busy_timeout");
+        assert_eq!(restored_timeout, SQLITE_BUSY_TIMEOUT_MS as i64);
+
+        reader.execute_batch("COMMIT;").expect("commit read tx");
+        drop(reader);
+
+        configure_auto_vacuum(&conn, &reader_db).expect("second configure skips retry");
+        let reader_mode: i64 = conn
+            .pragma_query_value(None, "auto_vacuum", |r| r.get(0))
+            .expect("query reader db auto_vacuum");
+        assert_eq!(
+            reader_mode, 0,
+            "failed legacy auto_vacuum migration under concurrent reader must not retry in process"
+        );
     }
 }

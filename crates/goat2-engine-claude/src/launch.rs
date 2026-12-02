@@ -243,14 +243,17 @@ pub(crate) const REMOVED_ENV: [&str; 15] = [
 
 /// GOAT's own agent identity must not leak into the Claude child (same rule as the Codex driver).
 pub(crate) const REMOVED_ENV_PREFIXES: [&str; 2] = ["GOAT_", "T3CODE_"];
-pub(crate) const REMOVED_HOST_IDENTITY: [&str; 5] = [
+pub(crate) const REMOVED_HOST_IDENTITY: [&str; 8] = [
     "CODEX_THREAD_ID",
     "CODEX_SESSION_ID",
     "CODEX_TOOL_CALL_ID",
     "CODEX_INTERNAL_ORIGINATOR_OVERRIDE",
-    // The GOAT 2 host's UI bearer token: agent commands must never see it (as in the Codex
-    // driver's process.rs).
+    // The GOAT 2 host's UI bearer token and passkey bridge credentials: agent commands must never
+    // see them (as in the Codex driver's process.rs).
     "GOAT2_HOST_TOKEN",
+    "GOAT2_PASSKEY_BRIDGE_TOKEN",
+    "GOAT2_PASSKEY_BRIDGE_SOCKET",
+    "GOAT2_PASSKEY_HELPER",
 ];
 
 /// Strictly read-only GOAT MCP tools pre-approved via `--allowedTools` on launch.
@@ -820,4 +823,24 @@ fn grouped_integer(text: &str) -> Option<String> {
             .iter()
             .all(|g| g.len() == 3 && g.chars().all(|c| c.is_ascii_digit()));
     valid.then(|| format!("{sign}{}", groups.concat()))
+}
+
+#[cfg(test)]
+mod host_identity_tests {
+    use super::*;
+
+    #[test]
+    fn removed_host_identity_includes_passkey_bridge_env() {
+        for name in [
+            "GOAT2_HOST_TOKEN",
+            "GOAT2_PASSKEY_BRIDGE_TOKEN",
+            "GOAT2_PASSKEY_BRIDGE_SOCKET",
+            "GOAT2_PASSKEY_HELPER",
+        ] {
+            assert!(
+                REMOVED_HOST_IDENTITY.contains(&name),
+                "expected {name} in REMOVED_HOST_IDENTITY"
+            );
+        }
+    }
 }

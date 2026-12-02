@@ -115,7 +115,7 @@ describe("PasskeysStatusRow", () => {
     expect(macUnavailable.textContent).toContain("Unavailable");
     expect(macUnavailable.textContent).toContain("macOS");
     expect(macUnavailable.textContent).toContain(
-      "macOS AuthenticationServices helper is not installed in this build",
+      "macOS AuthenticationServices passkey helper is not installed in this build.",
     );
 
     const linuxUnavailable = await render(
@@ -126,13 +126,13 @@ describe("PasskeysStatusRow", () => {
           supportsAssertion: false,
           supportsRegistration: false,
           requiresUserPresence: true,
-          unavailableReason: null,
+          unavailableReason: "Native OS passkey backend is not supported on Linux",
         }}
       />,
     );
     expect(linuxUnavailable.textContent).toContain("Linux");
     expect(linuxUnavailable.textContent).toContain(
-      "Native OS passkey bridge is not available on Linux.",
+      "Native OS passkey backend is not available on Linux.",
     );
 
     const winUnavailable = await render(
@@ -143,14 +143,49 @@ describe("PasskeysStatusRow", () => {
           supportsAssertion: false,
           supportsRegistration: false,
           requiresUserPresence: true,
-          unavailableReason: null,
+          unavailableReason: "Native OS passkey backend is not supported on Windows",
         }}
       />,
     );
     expect(winUnavailable.textContent).toContain("Windows");
     expect(winUnavailable.textContent).toContain(
-      "Native OS passkey bridge is not configured on Windows yet.",
+      "Native OS passkey backend is not supported on Windows yet.",
     );
+
+    const rawEnglishUnknown = await render(
+      <PasskeysStatusRow
+        status={{
+          available: false,
+          platform: "mac_os",
+          supportsAssertion: false,
+          supportsRegistration: false,
+          requiresUserPresence: true,
+          unavailableReason: "Unexpected native daemon failure xyz",
+        }}
+      />,
+    );
+    expect(rawEnglishUnknown.textContent).toContain("Unexpected native daemon failure xyz");
+
+    await act(async () => {
+      setWebLocaleForTest("ko");
+    });
+    expect(macUnavailable.textContent).toContain(
+      "이 빌드에는 macOS AuthenticationServices 패스키 도우미가 설치되어 있지 않아요.",
+    );
+    expect(macUnavailable.textContent).not.toContain("not installed in this build");
+    expect(linuxUnavailable.textContent).toContain(
+      "Linux에서는 네이티브 OS 패스키 백엔드를 사용할 수 없어요.",
+    );
+    expect(linuxUnavailable.textContent).not.toContain("not supported on Linux");
+    expect(winUnavailable.textContent).toContain(
+      "Windows에서는 아직 네이티브 OS 패스키 백엔드를 지원하지 않아요.",
+    );
+    expect(winUnavailable.textContent).not.toContain("not supported on Windows");
+    // Unrecognized raw English reason falls back to localized Korean copy without leaking English.
+    expect(rawEnglishUnknown.textContent).toContain(
+      "이 호스트에 macOS AuthenticationServices 패스키 브리지가 연결되지 않았어요.",
+    );
+    expect(rawEnglishUnknown.textContent).not.toContain("Unexpected native daemon failure xyz");
   });
 
   it("loads live status from the desktop preload bridge and reacts to state updates", async () => {
@@ -179,7 +214,7 @@ describe("PasskeysStatusRow", () => {
     const container = await render(<PasskeysStatusRow bridge={bridge} />);
     await flush();
 
-    expect(container.textContent).toContain("Waiting for macOS passkey bridge socket");
+    expect(container.textContent).toContain("macOS passkey bridge socket is not running.");
 
     await act(async () => {
       listener?.({
@@ -293,7 +328,20 @@ describe("PasskeyRuntimeDockCard", () => {
       />,
     );
     expect(unavailable.textContent).toContain("Bridge unavailable");
-    expect(unavailable.textContent).toContain("macOS helper not installed");
+    expect(unavailable.textContent).toContain(
+      "macOS AuthenticationServices passkey helper is not installed in this build.",
+    );
+
+    const unrecognizedDetail = await render(
+      <PasskeyRuntimeDockCard
+        prompt={makePrompt({
+          phase: "unavailable",
+          settledAt: "2026-12-02T00:00:02.000Z",
+          detail: "Raw internal English bridge error 500",
+        })}
+      />,
+    );
+    expect(unrecognizedDetail.textContent).toContain("Raw internal English bridge error 500");
 
     const completed = await render(
       <PasskeyRuntimeDockCard
@@ -312,5 +360,13 @@ describe("PasskeyRuntimeDockCard", () => {
     expect(blocked.textContent).toContain("패스키 등록");
     expect(blocked.textContent).toContain("차단된 출처");
     expect(completed.textContent).toContain("완료됨");
+    expect(unavailable.textContent).toContain(
+      "이 빌드에는 macOS AuthenticationServices 패스키 도우미가 설치되어 있지 않아요.",
+    );
+    expect(unavailable.textContent).not.toContain("macOS helper not installed");
+    expect(unrecognizedDetail.textContent).toContain(
+      "네이티브 패스키 브리지가 요청을 완료하지 못했어요.",
+    );
+    expect(unrecognizedDetail.textContent).not.toContain("Raw internal English bridge error 500");
   });
 });

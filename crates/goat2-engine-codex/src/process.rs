@@ -107,8 +107,12 @@ impl Launch {
                 "CODEX_SESSION_ID",
                 "CODEX_TOOL_CALL_ID",
                 "CODEX_INTERNAL_ORIGINATOR_OVERRIDE",
-                // The GOAT 2 host's UI bearer token: agent commands must never see it.
+                // The GOAT 2 host's UI bearer token and passkey bridge credentials: agent commands
+                // must never see them.
                 "GOAT2_HOST_TOKEN",
+                "GOAT2_PASSKEY_BRIDGE_TOKEN",
+                "GOAT2_PASSKEY_BRIDGE_SOCKET",
+                "GOAT2_PASSKEY_HELPER",
             ]
             .map(OsString::from),
         );

@@ -18,6 +18,9 @@ const PREFIX: &str = "goat.";
 const SUFFIX: &str = ".jsonl.zst";
 const PARTIAL: &str = ".partial";
 const LEVEL: i32 = 3;
+/// Cap zstd decoder window allocation at 2^23 (8 MiB) instead of zstd's 128 MiB default.
+/// Segments written at `LEVEL = 3` use at most windowLog 20..22 (<= 4 MiB).
+const MAX_DECODER_WINDOW_LOG: u32 = 23;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Segment {
@@ -174,7 +177,10 @@ pub fn for_each_line_bounded<E: From<io::Error>>(
         }
     };
     let file = File::open(&seg.path)?;
-    let decoder = zstd::stream::read::Decoder::new(file).map_err(classify)?;
+    let mut decoder = zstd::stream::read::Decoder::new(file).map_err(classify)?;
+    decoder
+        .window_log_max(MAX_DECODER_WINDOW_LOG)
+        .map_err(classify)?;
     let mut reader = BufReader::new(decoder);
     let mut buf = Vec::new();
     let mut total_read: usize = 0;
@@ -372,5 +378,66 @@ mod tests {
         })
         .unwrap();
         assert_eq!(seen, vec![b"line1".to_vec(), b"line2".to_vec()]);
+    }
+
+    #[test]
+    fn bounded_line_reader_enforces_decoder_window_log_limit() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // Legitimate segments compressed by `segment::write` decode cleanly under MAX_DECODER_WINDOW_LOG.
+        let src_path = dir.path().join("src.jsonl");
+        let payload = b"first-line\nsecond-line\nthird-line\n";
+        fs::write(&src_path, payload).unwrap();
+        let src_file = File::open(&src_path).unwrap();
+        let normal_seg =
+            write(dir.path(), 1, 3, &src_file, 0, payload.len() as u64, false).unwrap();
+        let mut lines = Vec::new();
+        for_each_line_bounded(
+            &normal_seg,
+            Some(1024),
+            Some(4096),
+            io::Error::other,
+            |raw| {
+                lines.push(raw.to_vec());
+                Ok(true)
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            lines,
+            vec![
+                b"first-line".to_vec(),
+                b"second-line".to_vec(),
+                b"third-line".to_vec(),
+            ]
+        );
+
+        // Crafted zstd frame advertising a window larger than MAX_DECODER_WINDOW_LOG is rejected.
+        let crafted_path = dir.path().join(file_name(4, 4));
+        {
+            let file = File::create(&crafted_path).unwrap();
+            let mut enc = zstd::stream::write::Encoder::new(file, LEVEL).unwrap();
+            enc.window_log(MAX_DECODER_WINDOW_LOG + 2).unwrap();
+            enc.include_checksum(true).unwrap();
+            enc.write_all(b"crafted-large-window-line\n").unwrap();
+            enc.finish().unwrap();
+        }
+        let crafted_seg = Segment {
+            first: 4,
+            last: 4,
+            path: crafted_path,
+        };
+        let err = for_each_line_bounded(
+            &crafted_seg,
+            Some(1024),
+            Some(4096),
+            io::Error::other,
+            |_| Ok(true),
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("does not decompress"),
+            "expected corrupt decompression error for oversized windowLog, got: {err}"
+        );
     }
 }

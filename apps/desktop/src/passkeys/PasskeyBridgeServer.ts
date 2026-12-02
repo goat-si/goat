@@ -1,7 +1,8 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { chmodSync, mkdirSync, unlinkSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, unlinkSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { dirname, join } from "node:path";
+import { validatePasskeyOriginAndPolicy, validatePasskeyRpId } from "./policy.ts";
 import {
   isValidAssertionResponse,
   isValidRegistrationResponse,
@@ -20,9 +21,43 @@ import {
   type PasskeyBackendStatus,
   type PasskeyBridgeConnection,
   type PasskeyBridgeErrorCode,
+  type PasskeyOperationKind,
   type PasskeyPromptPhase,
   type PasskeyRuntimePromptState,
 } from "./types.ts";
+
+/** Safe Unix domain socket path byte limit below macOS `SUN_LEN` (104 bytes). */
+export const MAX_UNIX_SOCKET_PATH_BYTES = 96;
+
+/**
+ * Resolves a Unix domain socket path that always satisfies macOS `SUN_LEN` bounds.
+ * When `runtimeDir` would produce a path exceeding `MAX_UNIX_SOCKET_PATH_BYTES`, derives a
+ * deterministic owner-only directory in `/tmp` (`/tmp/g2pk-<uid>-<8hex>/pk.sock`).
+ */
+export function resolvePasskeySocketPath(options: {
+  readonly socketPath?: string;
+  readonly runtimeDir?: string;
+}): string | null {
+  if (options.socketPath !== undefined) {
+    const byteLength = Buffer.byteLength(options.socketPath, "utf8");
+    if (byteLength > MAX_UNIX_SOCKET_PATH_BYTES) {
+      throw new Error(
+        `Passkey bridge socket path exceeds ${MAX_UNIX_SOCKET_PATH_BYTES} bytes (${byteLength} bytes)`,
+      );
+    }
+    return options.socketPath;
+  }
+  if (options.runtimeDir === undefined) {
+    return null;
+  }
+  const candidate = join(options.runtimeDir, "pk.sock");
+  if (Buffer.byteLength(candidate, "utf8") <= MAX_UNIX_SOCKET_PATH_BYTES) {
+    return candidate;
+  }
+  const uid = typeof process.getuid === "function" ? process.getuid() : 0;
+  const hash = createHash("sha256").update(options.runtimeDir, "utf8").digest("hex").slice(0, 8);
+  return join("/tmp", `g2pk-${uid}-${hash}`, "pk.sock");
+}
 
 export interface PasskeyBridgeServerOptions {
   readonly executor: MacNativePasskeyExecutor;
@@ -72,6 +107,22 @@ function mapErrorCodeToPromptPhase(code: PasskeyBridgeErrorCode): PasskeyPromptP
   return "unavailable";
 }
 
+function extractPromptTarget(payload: unknown): {
+  readonly operation: PasskeyOperationKind;
+  readonly rpId: string;
+  readonly origin: string;
+} | null {
+  if (typeof payload !== "object" || payload === null || Array.isArray(payload)) return null;
+  const p = payload as Record<string, unknown>;
+  const operation = p["operation"];
+  if (operation !== "assert" && operation !== "register") return null;
+  const req = p["request"];
+  if (typeof req !== "object" || req === null || Array.isArray(req)) return null;
+  const r = req as Record<string, unknown>;
+  if (typeof r["rpId"] !== "string" || typeof r["origin"] !== "string") return null;
+  return { operation, rpId: r["rpId"], origin: r["origin"] };
+}
+
 function validateWirePayload(payload: unknown): MacPasskeyBridgeRequest {
   if (typeof payload !== "object" || payload === null || Array.isArray(payload)) {
     throw new PasskeyBridgeError("invalid_request", "Missing bridge payload");
@@ -81,21 +132,18 @@ function validateWirePayload(payload: unknown): MacPasskeyBridgeRequest {
     throw new PasskeyBridgeError("protocol_mismatch", "Unsupported passkey payload version");
   }
   const operation = p["operation"];
+  if (operation !== "assert" && operation !== "register") {
+    throw new PasskeyBridgeError("invalid_request", "Unknown passkey bridge operation");
+  }
   const req = p["request"];
   if (typeof req !== "object" || req === null || Array.isArray(req)) {
     throw new PasskeyBridgeError("invalid_request", "Missing passkey ceremony request");
   }
   const r = req as Record<string, unknown>;
-  const rpId = r["rpId"];
-  const origin = r["origin"];
+  const rpId = validatePasskeyRpId(r["rpId"]);
+  const origin = validatePasskeyOriginAndPolicy(r["origin"], rpId);
   const challengeB64url = r["challengeB64url"];
   const timeoutMs = r["timeoutMs"];
-  if (typeof rpId !== "string" || rpId.trim().length === 0 || rpId.length > 253) {
-    throw new PasskeyBridgeError("invalid_request", "Invalid rpId");
-  }
-  if (typeof origin !== "string" || !origin.startsWith("https://")) {
-    throw new PasskeyBridgeError("invalid_request", "Invalid origin");
-  }
   if (!isValidUnpaddedBase64Url(challengeB64url, 16, 1024)) {
     throw new PasskeyBridgeError("invalid_request", "Invalid challenge");
   }
@@ -129,48 +177,47 @@ function validateWirePayload(payload: unknown): MacPasskeyBridgeRequest {
     };
   }
 
-  if (operation === "register") {
-    const rpName = r["rpName"];
-    const userIdB64url = r["userIdB64url"];
-    const userName = r["userName"];
-    const userDisplayName = r["userDisplayName"];
-    if (
-      typeof rpName !== "string" ||
-      rpName.trim().length === 0 ||
-      typeof userName !== "string" ||
-      userName.trim().length === 0 ||
-      typeof userDisplayName !== "string" ||
-      userDisplayName.trim().length === 0 ||
-      !isValidUnpaddedBase64Url(userIdB64url, 1, 64)
-    ) {
-      throw new PasskeyBridgeError("invalid_request", "Invalid registration fields");
-    }
-    return {
-      operation: "register",
-      version: MAC_PASSKEY_BRIDGE_VERSION,
-      request: {
-        rpId,
-        rpName,
-        origin,
-        challengeB64url,
-        userIdB64url,
-        userName,
-        userDisplayName,
-        ...(typeof r["residentKey"] === "string"
-          ? { residentKey: r["residentKey"] as "required" | "preferred" | "discouraged" }
-          : {}),
-        ...(typeof r["userVerification"] === "string"
-          ? { userVerification: r["userVerification"] as "required" | "preferred" | "discouraged" }
-          : {}),
-        ...(typeof r["attestation"] === "string"
-          ? { attestation: r["attestation"] as "none" | "indirect" | "direct" }
-          : {}),
-        timeoutMs,
-      },
-    };
+  const rpName = r["rpName"];
+  const userIdB64url = r["userIdB64url"];
+  const userName = r["userName"];
+  const userDisplayName = r["userDisplayName"];
+  if (
+    typeof rpName !== "string" ||
+    rpName.trim().length === 0 ||
+    rpName.length > 256 ||
+    typeof userName !== "string" ||
+    userName.trim().length === 0 ||
+    userName.length > 256 ||
+    typeof userDisplayName !== "string" ||
+    userDisplayName.trim().length === 0 ||
+    userDisplayName.length > 256 ||
+    !isValidUnpaddedBase64Url(userIdB64url, 1, 64)
+  ) {
+    throw new PasskeyBridgeError("invalid_request", "Invalid registration fields");
   }
-
-  throw new PasskeyBridgeError("invalid_request", "Unknown passkey bridge operation");
+  return {
+    operation: "register",
+    version: MAC_PASSKEY_BRIDGE_VERSION,
+    request: {
+      rpId,
+      rpName,
+      origin,
+      challengeB64url,
+      userIdB64url,
+      userName,
+      userDisplayName,
+      ...(typeof r["residentKey"] === "string"
+        ? { residentKey: r["residentKey"] as "required" | "preferred" | "discouraged" }
+        : {}),
+      ...(typeof r["userVerification"] === "string"
+        ? { userVerification: r["userVerification"] as "required" | "preferred" | "discouraged" }
+        : {}),
+      ...(typeof r["attestation"] === "string"
+        ? { attestation: r["attestation"] as "none" | "indirect" | "direct" }
+        : {}),
+      timeoutMs,
+    },
+  };
 }
 
 /**
@@ -195,9 +242,10 @@ export class PasskeyBridgeServer {
 
   constructor(options: PasskeyBridgeServerOptions) {
     this.#executor = options.executor;
-    this.#socketPath =
-      options.socketPath ??
-      (options.runtimeDir !== undefined ? join(options.runtimeDir, "pk.sock") : null);
+    this.#socketPath = resolvePasskeySocketPath({
+      ...(options.socketPath !== undefined ? { socketPath: options.socketPath } : {}),
+      ...(options.runtimeDir !== undefined ? { runtimeDir: options.runtimeDir } : {}),
+    });
     this.#authToken = options.authToken ?? randomBytes(32).toString("base64url");
     this.#maxMessageBytes = options.maxMessageBytes ?? MAX_PASSKEY_BRIDGE_MESSAGE_BYTES;
     this.#now = options.now ?? (() => new Date());
@@ -247,6 +295,13 @@ export class PasskeyBridgeServer {
 
     const dir = dirname(socketPath);
     mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const dirStat = lstatSync(dir);
+    if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) {
+      throw new Error("Passkey bridge socket directory must be a real directory");
+    }
+    if (typeof process.getuid === "function" && dirStat.uid !== process.getuid()) {
+      throw new Error("Passkey bridge socket directory is not owned by the current user");
+    }
     chmodSync(dir, 0o700);
     safeUnlink(socketPath);
 
@@ -324,8 +379,20 @@ export class PasskeyBridgeServer {
 
   #handleSocket(socket: Socket): void {
     this.#sockets.add(socket);
+    let responded = false;
+    let activeRequestId: string | null = null;
+
     socket.once("close", () => {
       this.#sockets.delete(socket);
+      if (
+        !responded &&
+        activeRequestId !== null &&
+        this.#activeCeremony?.requestId === activeRequestId
+      ) {
+        this.#activeCeremony.controller.abort(
+          new PasskeyBridgeError("user_cancelled", "Passkey client disconnected"),
+        );
+      }
     });
     socket.on("error", () => {
       socket.destroy();
@@ -336,6 +403,7 @@ export class PasskeyBridgeServer {
     let handled = false;
 
     const sendAndClose = (response: MacPasskeyBridgeWireResponse) => {
+      responded = true;
       if (socket.destroyed) return;
       socket.end(`${JSON.stringify(response)}\n`);
     };
@@ -350,6 +418,10 @@ export class PasskeyBridgeServer {
         ...(requestId !== undefined ? { requestId } : {}),
         error,
       });
+    };
+
+    const bindActiveCeremony = (requestId: string) => {
+      activeRequestId = requestId;
     };
 
     socket.on("data", (chunk: Buffer) => {
@@ -371,7 +443,7 @@ export class PasskeyBridgeServer {
       const fullBuffer = Buffer.concat(chunks);
       const lineEnd = fullBuffer.indexOf(0x0a);
       const line = fullBuffer.subarray(0, lineEnd).toString("utf8");
-      void this.#processRequestLine(line, sendAndClose, failRequest);
+      void this.#processRequestLine(socket, line, bindActiveCeremony, sendAndClose, failRequest);
     });
 
     socket.on("end", () => {
@@ -379,20 +451,24 @@ export class PasskeyBridgeServer {
       handled = true;
       // 0-byte clean EOF is used by Rust's UnixSocketMacPasskeyBridge::is_ready() liveness probe.
       if (totalBytes === 0) {
+        responded = true;
         socket.end();
         return;
       }
       const line = Buffer.concat(chunks).toString("utf8").trim();
       if (line.length === 0) {
+        responded = true;
         socket.end();
         return;
       }
-      void this.#processRequestLine(line, sendAndClose, failRequest);
+      void this.#processRequestLine(socket, line, bindActiveCeremony, sendAndClose, failRequest);
     });
   }
 
   async #processRequestLine(
+    socket: Socket,
     line: string,
+    bindActiveCeremony: (requestId: string) => void,
     sendAndClose: (response: MacPasskeyBridgeWireResponse) => void,
     failRequest: (error: MacPasskeyBridgeWireError, requestId?: string) => void,
   ): Promise<void> {
@@ -443,6 +519,24 @@ export class PasskeyBridgeServer {
         error instanceof PasskeyBridgeError
           ? error
           : new PasskeyBridgeError("invalid_request", "Invalid passkey bridge request");
+      if (bridgeErr.code === "blocked_origin") {
+        const target = extractPromptTarget(envelope["payload"]);
+        if (target !== null) {
+          const timestamp = this.#now().toISOString();
+          this.#promptState = {
+            requestId,
+            operation: target.operation,
+            rpId: target.rpId,
+            origin: target.origin,
+            phase: "blocked_origin",
+            requiresUserPresence: true,
+            startedAt: timestamp,
+            settledAt: timestamp,
+            detail: bridgeErr.detail,
+          };
+          this.#emitState();
+        }
+      }
       failRequest({ code: bridgeErr.code, detail: bridgeErr.detail }, requestId);
       return;
     }
@@ -475,6 +569,7 @@ export class PasskeyBridgeServer {
       origin: payload.request.origin,
     };
     this.#activeCeremony = ceremony;
+    bindActiveCeremony(requestId);
     this.#promptState = {
       requestId,
       operation: payload.operation,
@@ -487,6 +582,10 @@ export class PasskeyBridgeServer {
       detail: null,
     };
     this.#emitState();
+
+    if (socket.destroyed) {
+      controller.abort(new PasskeyBridgeError("user_cancelled", "Passkey client disconnected"));
+    }
 
     try {
       const responsePayload = await this.#executor.execute(payload, controller.signal);

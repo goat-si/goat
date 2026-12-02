@@ -29,11 +29,15 @@ export interface MacPasskeyExecutorOptions {
     args: readonly string[],
     options: { readonly env: NodeJS.ProcessEnv },
   ) => ChildProcess;
+  /** Grace window in ms between SIGTERM and SIGKILL when aborting a helper (defaults to 1500ms). */
+  readonly killGraceMs?: number;
   readonly log?: (line: string) => void;
 }
 
 const HELPER_BINARY_NAME = "goat2-passkey-helper";
 const ABORT_KILL_GRACE_MS = 1_500;
+const POST_SIGKILL_SAFETY_MS = 2_000;
+const MAX_HELPER_DETAIL_CHARS = 256;
 
 function defaultIsExecutable(filePath: string): boolean {
   try {
@@ -123,6 +127,7 @@ export class MacPasskeyExecutor implements MacNativePasskeyExecutor {
     args: readonly string[],
     options: { readonly env: NodeJS.ProcessEnv },
   ) => ChildProcess;
+  readonly #killGraceMs: number;
   readonly #log: ((line: string) => void) | undefined;
 
   constructor(options: MacPasskeyExecutorOptions = {}) {
@@ -133,6 +138,7 @@ export class MacPasskeyExecutor implements MacNativePasskeyExecutor {
     this.#env = options.env ?? process.env;
     this.#isExecutable = options.isExecutable ?? defaultIsExecutable;
     this.#spawnHelper = options.spawnHelper ?? defaultSpawnHelper;
+    this.#killGraceMs = Math.max(10, Math.floor(options.killGraceMs ?? ABORT_KILL_GRACE_MS));
     this.#log = options.log;
   }
 
@@ -207,18 +213,34 @@ export class MacPasskeyExecutor implements MacNativePasskeyExecutor {
 
     return await new Promise<MacPasskeyBridgeResponse>((resolve, reject) => {
       let settled = false;
+      let terminating = false;
+      let childExited = false;
+      let pendingError: PasskeyBridgeError | null = null;
       let killTimer: ReturnType<typeof setTimeout> | null = null;
+      let postKillTimer: ReturnType<typeof setTimeout> | null = null;
       const chunks: Buffer[] = [];
       let totalBytes = 0;
 
-      const finish = (outcome: { readonly ok: true; readonly value: MacPasskeyBridgeResponse } | { readonly ok: false; readonly error: PasskeyBridgeError }) => {
-        if (settled) return;
-        settled = true;
-        signal.removeEventListener("abort", onAbort);
+      const clearKillTimers = () => {
         if (killTimer !== null) {
           clearTimeout(killTimer);
           killTimer = null;
         }
+        if (postKillTimer !== null) {
+          clearTimeout(postKillTimer);
+          postKillTimer = null;
+        }
+      };
+
+      const finish = (
+        outcome:
+          | { readonly ok: true; readonly value: MacPasskeyBridgeResponse }
+          | { readonly ok: false; readonly error: PasskeyBridgeError },
+      ) => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener("abort", onAbort);
+        clearKillTimers();
         if (outcome.ok) resolve(outcome.value);
         else reject(outcome.error);
       };
@@ -236,24 +258,43 @@ export class MacPasskeyExecutor implements MacNativePasskeyExecutor {
         return;
       }
 
-      const terminateChild = () => {
+      // Send SIGTERM, escalate to SIGKILL after killGraceMs, and hold settlement until the child's
+      // "close" event fires so SIGKILL is never cancelled prematurely and PasskeyBridgeServer's
+      // single-flight slot stays held until the old native helper process has actually exited.
+      const beginTermination = (error: PasskeyBridgeError) => {
+        if (pendingError === null) {
+          pendingError = error;
+        }
+        if (childExited) {
+          finish({ ok: false, error: pendingError });
+          return;
+        }
+        if (terminating) return;
+        terminating = true;
         try {
           child.kill("SIGTERM");
         } catch {
           // Child already exited.
         }
         killTimer = setTimeout(() => {
+          killTimer = null;
+          if (childExited || settled) return;
           try {
             child.kill("SIGKILL");
           } catch {
             // Child already exited.
           }
-        }, ABORT_KILL_GRACE_MS);
+          postKillTimer = setTimeout(() => {
+            postKillTimer = null;
+            if (!settled) {
+              finish({ ok: false, error: pendingError ?? error });
+            }
+          }, POST_SIGKILL_SAFETY_MS);
+        }, this.#killGraceMs);
       };
 
       const onAbort = () => {
-        terminateChild();
-        finish({ ok: false, error: mapAbortReason(signal.reason) });
+        beginTermination(mapAbortReason(signal.reason));
       };
 
       signal.addEventListener("abort", onAbort, { once: true });
@@ -264,29 +305,37 @@ export class MacPasskeyExecutor implements MacNativePasskeyExecutor {
       });
 
       child.stdout?.on("data", (chunk: Buffer) => {
-        if (settled) return;
+        if (settled || terminating) return;
         totalBytes += chunk.length;
         if (totalBytes > MAX_PASSKEY_BRIDGE_MESSAGE_BYTES) {
-          terminateChild();
-          finish({
-            ok: false,
-            error: new PasskeyBridgeError("bridge_error", "macOS passkey helper output exceeded size limit"),
-          });
+          beginTermination(
+            new PasskeyBridgeError("bridge_error", "macOS passkey helper output exceeded size limit"),
+          );
           return;
         }
         chunks.push(chunk);
       });
 
       child.once("error", () => {
+        childExited = true;
+        clearKillTimers();
         this.#log?.("passkey helper failed to launch");
         finish({
           ok: false,
-          error: new PasskeyBridgeError("bridge_unavailable", "Failed to execute macOS passkey helper"),
+          error:
+            pendingError ??
+            new PasskeyBridgeError("bridge_unavailable", "Failed to execute macOS passkey helper"),
         });
       });
 
       child.once("close", (code, exitSignal) => {
+        childExited = true;
+        clearKillTimers();
         if (settled) return;
+        if (pendingError !== null) {
+          finish({ ok: false, error: pendingError });
+          return;
+        }
         const rawStdout = Buffer.concat(chunks).toString("utf8").trim();
         if (rawStdout.length === 0) {
           finish({
@@ -329,6 +378,21 @@ function mapAbortReason(reason: unknown): PasskeyBridgeError {
   return new PasskeyBridgeError("user_cancelled", "Passkey ceremony was cancelled");
 }
 
+function sanitizeHelperDetail(raw: unknown, fallback: string): string {
+  if (typeof raw !== "string") return fallback;
+  let cleaned = "";
+  for (const ch of raw) {
+    const code = ch.codePointAt(0) ?? 0;
+    if ((code >= 0x00 && code <= 0x1f) || (code >= 0x7f && code <= 0x9f)) {
+      continue;
+    }
+    cleaned += ch;
+  }
+  const trimmed = cleaned.trim();
+  if (trimmed.length === 0) return fallback;
+  return Array.from(trimmed).slice(0, MAX_HELPER_DETAIL_CHARS).join("");
+}
+
 function parseHelperOutput(
   line: string,
   expectedOperation: MacPasskeyBridgeRequest["operation"],
@@ -348,7 +412,7 @@ function parseHelperOutput(
     if (typeof errObj === "object" && errObj !== null && !Array.isArray(errObj)) {
       const e = errObj as Record<string, unknown>;
       const code = isPasskeyBridgeErrorCode(e["code"]) ? e["code"] : "bridge_error";
-      const detail = typeof e["detail"] === "string" && e["detail"].trim().length > 0 ? e["detail"].trim() : code;
+      const detail = sanitizeHelperDetail(e["detail"], code);
       throw new PasskeyBridgeError(code, detail);
     }
     throw new PasskeyBridgeError("bridge_error", "macOS passkey helper returned an unspecified error");

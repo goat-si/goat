@@ -101,9 +101,12 @@ impl Launch {
                 "CODEX_SESSION_ID",
                 "CODEX_TOOL_CALL_ID",
                 "CODEX_INTERNAL_ORIGINATOR_OVERRIDE",
-                // The GOAT 2 host's UI bearer token: agent commands must never see it (lane B,
-                // goat2-engine-codex/src/process.rs:65; v1 has no such token).
+                // The GOAT 2 host's UI bearer token and passkey bridge credentials: agent commands
+                // must never see them (lane B, goat2-engine-codex/src/process.rs:65; v1 has no such token).
                 "GOAT2_HOST_TOKEN",
+                "GOAT2_PASSKEY_BRIDGE_TOKEN",
+                "GOAT2_PASSKEY_BRIDGE_SOCKET",
+                "GOAT2_PASSKEY_HELPER",
             ]
             .map(OsString::from),
         );
@@ -1076,11 +1079,14 @@ mod tests {
         // SAFETY: test-only environment mutation before spawning; no other test reads these.
         unsafe {
             std::env::set_var("GOAT2_HOST_TOKEN", "ui-secret");
+            std::env::set_var("GOAT2_PASSKEY_BRIDGE_TOKEN", "passkey-secret");
+            std::env::set_var("GOAT2_PASSKEY_BRIDGE_SOCKET", "/tmp/passkey.sock");
+            std::env::set_var("GOAT2_PASSKEY_HELPER", "/tmp/passkey-helper");
             std::env::set_var("GOAT2_ACP_PROCESS_TEST_SETTING", "/tmp/parity");
         }
         let launch = Launch::new("/bin/sh")
             .arg("-c")
-            .arg("echo \"[$GOAT2_HOST_TOKEN][$GOAT2_ACP_PROCESS_TEST_SETTING]\"")
+            .arg("echo \"[$GOAT2_HOST_TOKEN][$GOAT2_PASSKEY_BRIDGE_TOKEN][$GOAT2_PASSKEY_BRIDGE_SOCKET][$GOAT2_PASSKEY_HELPER][$GOAT2_ACP_PROCESS_TEST_SETTING]\"")
             .without_host_identity();
         let mut child = ChildProcess::spawn(&launch).unwrap();
         let stdout = child.take_stdout().unwrap();
@@ -1089,7 +1095,7 @@ mod tests {
             .read_line(&mut line)
             .await
             .unwrap();
-        assert_eq!(line.trim_end(), "[][/tmp/parity]");
+        assert_eq!(line.trim_end(), "[][][][][/tmp/parity]");
         child.shutdown().await;
     }
 
