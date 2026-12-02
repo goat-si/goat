@@ -1,3 +1,4 @@
+import { useGT } from "gt-react";
 import type { EnvironmentId, MessageId, ThreadId } from "@goat/contracts";
 import { ArrowUpRightIcon, MessagesSquareIcon } from "~/components/solar";
 
@@ -23,12 +24,6 @@ export type SentBySender =
   /** Delivered without a sender, such as a send from another machine. */
   | { readonly kind: "unrecorded" };
 
-const UNAVAILABLE_REASON: Record<Exclude<SentBySender["kind"], "open" | "remote">, string> = {
-  deleted: "This thread was deleted",
-  unknown: "That thread isn't available in this app",
-  unrecorded: "The sending thread wasn't recorded",
-};
-
 /**
  * Names the thread that sent a message into this one. The name opens that thread at the call
  * that sent it; a thread that cannot be opened stays plain and says why on hover.
@@ -40,6 +35,7 @@ export function TimelineSentByLabel(props: {
   readonly sentAt: string;
   readonly onOpenThread: (threadId: ThreadId, options?: OpenThreadOptions) => void;
 }) {
+  const gt = useGT();
   const { sender } = props;
   const name =
     sender.kind === "open" || sender.kind === "deleted" || sender.kind === "remote"
@@ -54,7 +50,11 @@ export function TimelineSentByLabel(props: {
         ? `Connect ${props.machine ?? "that machine"} to open this thread`
         : sender.kind === "open"
           ? ""
-          : UNAVAILABLE_REASON[sender.kind];
+          : sender.kind === "deleted"
+            ? gt("This thread was deleted")
+            : sender.kind === "unknown"
+              ? gt("That thread isn't available in this app")
+              : gt("The sending thread wasn't recorded");
   const nameNode =
     target !== null ? (
       <TooltipTrigger
@@ -84,7 +84,7 @@ export function TimelineSentByLabel(props: {
           />
         }
       >
-        {name === null ? "Sent from another thread" : name}
+        {name === null ? gt("Sent from another thread") : name}
       </TooltipTrigger>
     );
   return (

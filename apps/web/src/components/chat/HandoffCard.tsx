@@ -1,3 +1,4 @@
+import { useGT } from "gt-react";
 import {
   codexRouteErrorMessage,
   handoffExpiryLabel,
@@ -100,6 +101,7 @@ export function HandoffCard(props: HandoffCardProps) {
 }
 
 function HandoffCardContent(props: HandoffCardProps) {
+  const gt = useGT();
   const { handoff } = props;
   const isSsh = handoff.target.path.startsWith("ssh.");
   const isComputerUse = handoff.target.path === COMPUTER_USE_GRANT_HANDOFF_PATH;
@@ -304,17 +306,21 @@ function HandoffCardContent(props: HandoffCardProps) {
           </p>
         )
       ) : props.inherited ? (
-        <p className="text-sm text-muted-foreground">Review this request in its original thread.</p>
+        <p className="text-sm text-muted-foreground">
+          {gt("Review this request in its original thread.")}
+        </p>
       ) : (
         <>
-          {offline ? <p className="text-sm text-muted-foreground">Reconnect to answer.</p> : null}
+          {offline ? (
+            <p className="text-sm text-muted-foreground">{gt("Reconnect to answer.")}</p>
+          ) : null}
           {human === null ? (
             <div>
               <Button
                 disabled={busy || offline || !canOpen || ((isSsh || isProvider) && !canTarget)}
                 onClick={() => void act("opened")}
               >
-                Review request
+                {gt("Review request")}
               </Button>
             </div>
           ) : (
@@ -325,7 +331,7 @@ function HandoffCardContent(props: HandoffCardProps) {
                     disabled={busy || !canTarget || !canRespond}
                     onClick={() => setIsSetupOpen(true)}
                   >
-                    Open setup
+                    {gt("Open setup")}
                   </Button>
                 </div>
               ) : null}
