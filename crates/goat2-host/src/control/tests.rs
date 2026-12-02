@@ -2915,69 +2915,12 @@ async fn provider_diagnosis_and_addable_list_project_real_snapshots() {
         missing["diagnoses"][0]["checks"][0]["reason"],
         "instance_missing"
     );
-    for args in [
-        ProviderDiagnoseArgs {
-            host: Some("remote".into()),
-            ..Default::default()
-        },
-        ProviderDiagnoseArgs {
-            cwd: Some("/work".into()),
-            ..Default::default()
-        },
+    // v1's host and cwd selectors are not offered: the args refuse them at decode.
+    for extra in [
+        serde_json::json!({"host": "remote"}),
+        serde_json::json!({"cwd": "/work"}),
     ] {
-        assert_eq!(err_parts(diagnose(&host, args).await).1, "not_available");
+        assert!(serde_json::from_value::<ProviderDiagnoseArgs>(extra).is_err());
     }
-    host.shutdown().await;
-}
-
-#[tokio::test]
-#[ignore = "live local Codex probe; run explicitly on the requested host"]
-async fn provider_diagnosis_live_codex() {
-    use crate::api::ProviderDiagnoseArgs;
-    let dir = std::path::PathBuf::from("/home/lidgeai/.cache/goat2/scratch/l4/provdiag");
-    std::fs::create_dir_all(&dir).unwrap();
-    let data = dir.join("host");
-    std::fs::create_dir_all(&data).unwrap();
-    let opts = HostOptions::new(
-        data.clone(),
-        1,
-        "test-token".into(),
-        data.display().to_string(),
-    );
-    let (store, _) = LaneAStore::open(&data).unwrap();
-    let stall = StallRecorder::open(&data).unwrap();
-    let factory =
-        crate::engine::codex::codex_factory(&data, Some(std::path::Path::new("/usr/bin/codex")));
-    let factories: std::collections::BTreeMap<String, Arc<dyn crate::engine::EngineFactory>> = [(
-        "codex".into(),
-        Arc::new(factory) as Arc<dyn crate::engine::EngineFactory>,
-    )]
-    .into();
-    let host = Host::open_with_factories(opts, Arc::new(store), factories, stall).unwrap();
-    host.start(&[]).await.unwrap();
-    let value = ok_val(
-        crate::control::provider_diagnosis::diagnose(
-            &host,
-            ProviderDiagnoseArgs {
-                instance_id: Some("codex".into()),
-                ..Default::default()
-            },
-        )
-        .await,
-    );
-    assert_eq!(value["checkedBy"], "server");
-    assert_eq!(value["diagnoses"][0]["instanceId"], "codex");
-    assert!(
-        value["diagnoses"][0]["checks"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|c| c["id"] == "executable" && c["status"] == "pass")
-    );
-    std::fs::write(
-        dir.join("diagnosis.json"),
-        serde_json::to_vec_pretty(&value).unwrap(),
-    )
-    .unwrap();
     host.shutdown().await;
 }

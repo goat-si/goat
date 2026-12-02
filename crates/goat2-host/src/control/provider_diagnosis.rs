@@ -65,14 +65,6 @@ fn diagnosis(host: &Host, entry: &ServerProviderEntry) -> Value {
 }
 
 pub(crate) async fn diagnose(host: &Host, args: ProviderDiagnoseArgs) -> SurfaceResult {
-    if args.host.is_some() || args.cwd.is_some() {
-        return SurfaceResult::err(
-            ErrorCode::Unavailable,
-            "not_available",
-            "Remote host and project-specific provider diagnosis are not available on this host.",
-            false,
-        );
-    }
     if args
         .instance_id
         .as_deref()

@@ -82,14 +82,13 @@ pub struct ProviderListArgs {
     pub search: Option<String>,
 }
 
-/// v1 providerDiagnosis.ts:105-132: local diagnosis selectors.
+/// v1 providerDiagnosis.ts:105-132: local diagnosis selectors (v1's cwd and host checks are not
+/// ported: GOAT 2 has no cloud-provider remote checks or remote diagnosis route yet).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProviderDiagnoseArgs {
     pub instance_id: Option<String>,
     pub driver: Option<String>,
-    pub cwd: Option<String>,
-    pub host: Option<String>,
 }
 
 /// Arguments for a fork of the caller's thread or direct child.
