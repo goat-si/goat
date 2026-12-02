@@ -12,9 +12,11 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 const { Children } = vi.hoisted(() => ({
   Children: ({ children }: { children?: ReactNode }) => <>{children}</>,
 }));
+const accessibility = vi.hoisted(() => ({ listener: null as ((enabled: boolean) => void) | null }));
 
 vi.mock("react-native", () => ({
-  View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  AccessibilityInfo: { isScreenReaderEnabled: () => Promise.resolve(false), addEventListener: (_: string, listener: (enabled: boolean) => void) => { accessibility.listener = listener; return { remove: () => { accessibility.listener = null; } }; } },
+  View: ({ children, onTouchStart, onTouchEnd }: { children?: ReactNode; onTouchStart?: () => void; onTouchEnd?: () => void }) => <div onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>{children}</div>,
   Modal: ({ visible, children }: { visible?: boolean; children?: ReactNode }) =>
     visible ? <div data-modal="true">{children}</div> : null,
   Pressable: ({
@@ -447,6 +449,86 @@ describe("MemoryV2Screen helpers", () => {
 });
 
 describe("MemoryV2Screen 3-tab rendering and copy guardrails", () => {
+  it("does not claim mobile History can restore a removed file", async () => {
+    const el = await mountScreen({ environmentId: TEST_ENV, snapshot: SAMPLE_SNAPSHOT, actions: { onRemoveFile: vi.fn() } });
+    await act(async () => { findButtonExact(el, "Remove")?.click(); });
+    expect(el.textContent).not.toContain("You can restore it from History.");
+  });
+  it("waits for confirmation, offers undo with the cached content, and expires after 10 seconds", async () => {
+    vi.useFakeTimers();
+    try {
+      let confirm!: (value: { content: string }) => void;
+      const onRemoveFile = vi.fn(() => new Promise<{ content: string }>((resolve) => { confirm = resolve; }));
+      const onUndoRemove = vi.fn().mockResolvedValue("restored");
+      const el = await mountScreen({ environmentId: TEST_ENV, snapshot: SAMPLE_SNAPSHOT, actions: { onRemoveFile, onUndoRemove } });
+      await act(async () => { findButtonExact(el, "Remove")?.click(); });
+      await act(async () => { findButtonExact(el, "Confirm remove")?.click(); });
+      expect(el.textContent).toContain("Removing…");
+      expect(el.textContent).not.toContain("Removed USER.md");
+      await act(async () => { confirm({ content: "cached content" }); });
+      expect(el.textContent).toContain("Removed USER.md");
+      expect(el.textContent).toContain("To restore it later, open GOAT on Home Mac.");
+      await act(async () => { findButtonExact(el, "Undo")?.click(); });
+      expect(onUndoRemove).toHaveBeenCalledWith("USER.md", "cached content");
+      expect(el.textContent).not.toContain("Removed USER.md");
+      await act(async () => { findButtonExact(el, "Remove")?.click(); });
+      await act(async () => { findButtonExact(el, "Confirm remove")?.click(); });
+      await act(async () => { confirm({ content: "second" }); });
+      await act(async () => { vi.advanceTimersByTime(9999); });
+      expect(el.textContent).toContain("Removed USER.md");
+      await act(async () => { vi.advanceTimersByTime(1); });
+      expect(el.textContent).not.toContain("Removed USER.md");
+    } finally { vi.useRealTimers(); }
+  });
+  it("keeps retry after an undo error and drops undo on conflict", async () => {
+    const onUndoRemove = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce("conflict");
+    const el = await mountScreen({ environmentId: TEST_ENV, snapshot: SAMPLE_SNAPSHOT, actions: {
+      onRemoveFile: async () => ({ content: "cached" }), onUndoRemove,
+    } });
+    await act(async () => { findButtonExact(el, "Remove")?.click(); });
+    await act(async () => { findButtonExact(el, "Confirm remove")?.click(); });
+    await act(async () => { findButtonExact(el, "Undo")?.click(); });
+    expect(findButtonExact(el, "Try again")).toBeDefined();
+    await act(async () => { findButtonExact(el, "Try again")?.click(); });
+    expect(onUndoRemove).toHaveBeenLastCalledWith("USER.md", "cached");
+    expect(el.textContent).toContain("A file with that name exists again; nothing was overwritten.");
+    expect(findButtonExact(el, "Undo")).toBeUndefined();
+  });
+  it("pauses expiry while offline, touched, or a screen reader is active", async () => {
+    vi.useFakeTimers();
+    try {
+      const actions = { onRemoveFile: async () => ({ content: "cached" }), onUndoRemove: async () => "restored" as const };
+      const props = { environmentId: TEST_ENV, snapshot: SAMPLE_SNAPSHOT, actions };
+      const el = await mountScreen(props);
+      await act(async () => { findButtonExact(el, "Remove")?.click(); });
+      await act(async () => { findButtonExact(el, "Confirm remove")?.click(); });
+      await act(async () => { vi.advanceTimersByTime(2000); root?.render(<MemoryV2Screen {...props} online={false} />); });
+      await act(async () => { vi.advanceTimersByTime(20000); });
+      expect(el.textContent).toContain("Removed USER.md");
+      expect(el.textContent).toContain("Reconnect this environment to manage its memory.");
+      await act(async () => { root?.render(<MemoryV2Screen {...props} online />); });
+      const toast = findButtonExact(el, "Undo")!.parentElement!.parentElement!;
+      await act(async () => { toast.dispatchEvent(new Event("touchstart", { bubbles: true })); });
+      await act(async () => { vi.advanceTimersByTime(20000); });
+      expect(el.textContent).toContain("Removed USER.md");
+      await act(async () => { accessibility.listener?.(true); toast.dispatchEvent(new Event("touchend", { bubbles: true })); });
+      await act(async () => { vi.advanceTimersByTime(20000); });
+      expect(el.textContent).toContain("Removed USER.md");
+      await act(async () => { accessibility.listener?.(false); });
+      await act(async () => { vi.advanceTimersByTime(8000); });
+      expect(el.textContent).not.toContain("Removed USER.md");
+    } finally { vi.useRealTimers(); }
+  });
+  it("shows a retryable error when removal fails", async () => {
+    const el = await mountScreen({ environmentId: TEST_ENV, snapshot: SAMPLE_SNAPSHOT, actions: {
+      onRemoveFile: async () => { throw new Error("read failed"); }, onUndoRemove: async () => "restored",
+    } });
+    await act(async () => { findButtonExact(el, "Remove")?.click(); });
+    await act(async () => { findButtonExact(el, "Confirm remove")?.click(); });
+    expect(el.textContent).toContain("Could not remove this file. Please try again.");
+    expect(findButtonExact(el, "Confirm remove")).toBeDefined();
+    expect(findButtonExact(el, "Undo")).toBeUndefined();
+  });
   it("searches note bodies through the real host memory method", async () => {
     const command = vi.fn((frame: { type: string; query?: string }) => Effect.succeed({
       memorySearch: {

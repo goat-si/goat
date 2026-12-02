@@ -8,9 +8,9 @@ import {
 } from "@goat/client-runtime/goat2/memory";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
-import { loadGoat2MemorySnapshot, watchGoat2MemorySnapshots, withGoat2MemoryHistory } from "./Goat2Memory";
+import { loadGoat2MemorySnapshot, removeGoat2MemoryWithUndo, undoGoat2MemoryRemove, watchGoat2MemorySnapshots, withGoat2MemoryHistory } from "./Goat2Memory";
 
 const status: MemoryStatusSnapshot = {
   enabled: true,
@@ -65,6 +65,40 @@ function client(overrides: Partial<Goat2MemoryClient> = {}): Goat2MemoryClient {
 }
 
 describe("GOAT 2 mobile Memory adapter", () => {
+  it("reads before removing the same revision and writes a create-only undo", async () => {
+    const calls: unknown[] = [];
+    const base = client();
+    const instrumented = client({
+      [GOAT2_MEMORY_METHODS.readFile]: (input) => { calls.push(["read", input]); return base[GOAT2_MEMORY_METHODS.readFile](input); },
+      [GOAT2_MEMORY_METHODS.removeFile]: ((input: unknown) => { calls.push(["remove", input]); return Effect.succeed({}); }) as never,
+      [GOAT2_MEMORY_METHODS.writeFile]: ((input: unknown) => { calls.push(["write", input]); return Effect.succeed({}); }) as never,
+    });
+    const cached = await removeGoat2MemoryWithUndo(instrumented, "USER.md");
+    expect(cached).toEqual({ content: "Likes tea" });
+    expect(await undoGoat2MemoryRemove(instrumented, "USER.md", cached.content)).toBe("restored");
+    expect(calls).toEqual([
+      ["read", { path: "USER.md" }],
+      ["remove", { path: "USER.md", baseRevision: "r1" }],
+      ["write", { path: "USER.md", content: "Likes tea", baseRevision: "" }],
+    ]);
+  });
+  it("does not send remove if the read fails", async () => {
+    const remove = vi.fn();
+    const failing = client({
+      [GOAT2_MEMORY_METHODS.readFile]: (() => Effect.fail(new Error("offline"))) as never,
+      [GOAT2_MEMORY_METHODS.removeFile]: remove as never,
+    });
+    await expect(removeGoat2MemoryWithUndo(failing, "USER.md")).rejects.toThrow("offline");
+    expect(remove).not.toHaveBeenCalled();
+  });
+  it("distinguishes revision conflicts from other undo failures", async () => {
+    const write = vi.fn()
+      .mockReturnValueOnce(Effect.fail({ _tag: "Goat2CommandError", reason: "memory_conflict" }))
+      .mockReturnValueOnce(Effect.fail({ _tag: "Goat2CommandError", reason: "permission_denied", message: "Denied" }));
+    const instrumented = client({ [GOAT2_MEMORY_METHODS.writeFile]: write as never });
+    expect(await undoGoat2MemoryRemove(instrumented, "USER.md", "cached")).toBe("conflict");
+    await expect(undoGoat2MemoryRemove(instrumented, "USER.md", "cached")).rejects.toThrow("Denied");
+  });
   it("maps live wire data without fabricating configuration or enabling phone History writes", async () => {
     const base = client();
     const readInputs: unknown[] = [];
@@ -77,6 +111,7 @@ describe("GOAT 2 mobile Memory adapter", () => {
     const snapshot = await Effect.runPromise(loadGoat2MemorySnapshot(instrumented, "Phone host", status));
     expect(readInputs).toEqual([]);
     expect(snapshot.deviceLabel).toBe("Phone host");
+    expect(snapshot.deviceId).toBe("device-1");
     expect(snapshot.dreamEnabled).toBe(false);
     expect(snapshot.dreamRequireL1Approval).toBe(false);
     expect(snapshot.files[0]).toMatchObject({ path: "USER.md", currentFacts: [], historyVersionCount: 0, historyEntries: [], contentLoaded: false });

@@ -4,7 +4,7 @@ import type { MemoryStatusSnapshot } from "@goat2/contracts-rs";
 import {
   GOAT2_MEMORY_METHODS, decodeGoat2MemoryStatus, forgetGoat2Memory,
   getGoat2MemoryEffectivePrompt, listGoat2MemoryFiles, listGoat2MemoryHistoryRuns,
-  readGoat2MemoryFile, removeGoat2MemoryFile, searchGoat2Memory, subscribeGoat2Memory,
+  readGoat2MemoryFile, removeGoat2MemoryFile, searchGoat2Memory, subscribeGoat2Memory, writeGoat2MemoryFile,
 } from "./memoryMethods.ts";
 import { goat2Methods } from "./session.ts";
 import { makeHostDouble } from "./testing/hostDouble.ts";
@@ -15,6 +15,7 @@ describe("phone Memory wire", () => {
     const payloads = {
       memory_list_files: { memoryFiles: [{ path: "USER.md" }] },
       memory_read_file: { memoryFile: { path: "USER.md", content: "hello" } },
+      memory_write_file: { memoryEdit: { path: "USER.md", revision: "r1" } },
       memory_search: { memorySearch: { query: "hello", hits: [] } },
       memory_list_history_runs: { memoryHistoryRuns: [{ runId: "r1" }] },
       memory_effective_prompt: { memoryEffectivePrompt: { rendered: "hello", slots: [] } },
@@ -30,6 +31,7 @@ describe("phone Memory wire", () => {
       return yield* Effect.all([
         listGoat2MemoryFiles(wire, { prefix: "bots/", includeConflicts: false }),
         readGoat2MemoryFile(wire, { path: "USER.md", includeHistory: true }),
+        writeGoat2MemoryFile(wire, { path: "USER.md", content: "hello", baseRevision: "" }),
         searchGoat2Memory(wire, { query: "hello", scope: "project", projectKey: "p", threadId: "t", limit: 3 }),
         listGoat2MemoryHistoryRuns(wire, { limit: 5, kind: "edit" }),
         getGoat2MemoryEffectivePrompt(wire, { botId: "bot" }),
@@ -45,6 +47,7 @@ describe("phone Memory wire", () => {
     })).toEqual([
       { type: "memory_list_files", prefix: "bots/", includeConflicts: false },
       { type: "memory_read_file", path: "USER.md", includeHistory: true },
+      { type: "memory_write_file", path: "USER.md", content: "hello", baseRevision: "" },
       { type: "memory_search", query: "hello", scope: "project", projectKey: "p", threadId: "t", limit: 3 },
       { type: "memory_list_history_runs", limit: 5, kind: "edit" },
       { type: "memory_effective_prompt", botId: "bot" },
