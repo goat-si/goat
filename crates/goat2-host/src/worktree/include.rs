@@ -387,9 +387,22 @@ pub async fn copy_worktree_include(
     source_root: &Path,
     worktree: &Path,
 ) -> Result<Option<IncludeReport>, GitCommandError> {
+    let build_outputs = super::symlinks::load_effective_build_outputs(source_root, worktree);
+    copy_worktree_include_with_build_outputs(git, source_root, worktree, &build_outputs.paths).await
+}
+
+/// Copies the files `.worktreeinclude` lists while also excluding any configured `buildOutputs`
+/// paths from `goat.json`.
+pub async fn copy_worktree_include_with_build_outputs(
+    git: &Git,
+    source_root: &Path,
+    worktree: &Path,
+    extra_build_outputs: &[String],
+) -> Result<Option<IncludeReport>, GitCommandError> {
     let Some((patterns, extra)) = read_patterns(source_root) else {
         return Ok(None);
     };
+    let configured_outputs = super::symlinks::resolve_build_outputs(extra_build_outputs).paths;
     let mut report = IncludeReport::default();
     if extra > 0 {
         report.skipped.push((
@@ -461,6 +474,15 @@ pub async fn copy_worktree_include(
             report.skipped.push((
                 relative,
                 format!("{folder}/ is build output; the setup script recreates it"),
+            ));
+            continue;
+        }
+        if let Some(output) =
+            super::symlinks::matches_configured_build_output(&relative, &configured_outputs)
+        {
+            report.skipped.push((
+                relative,
+                format!("{output} is configured in buildOutputs; the setup script recreates it"),
             ));
             continue;
         }

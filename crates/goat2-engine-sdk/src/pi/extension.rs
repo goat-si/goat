@@ -170,3 +170,55 @@ impl Drop for ExternalMcpConfigFile {
         let _ = fs::remove_file(&self.0);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse_goat_call_read_targets() -> Vec<String> {
+        let prefix = "const GOAT_CALL_READ_TARGETS = new Set(";
+        let line = PI_GOAT_MCP_EXTENSION_SOURCE
+            .lines()
+            .find(|line| line.starts_with(prefix))
+            .expect("GOAT_CALL_READ_TARGETS declaration present");
+        let array_json = line
+            .strip_prefix(prefix)
+            .and_then(|rest| rest.strip_suffix(");"))
+            .expect("GOAT_CALL_READ_TARGETS ends with ');'");
+        serde_json::from_str(array_json).expect("GOAT_CALL_READ_TARGETS array is valid JSON")
+    }
+
+    #[test]
+    fn read_target_allowances_are_sorted_unique_and_include_required_targets() {
+        let targets = parse_goat_call_read_targets();
+        assert!(!targets.is_empty());
+
+        for pair in targets.windows(2) {
+            assert!(
+                pair[0] < pair[1],
+                "GOAT_CALL_READ_TARGETS must be strictly sorted and deduplicated: {:?} vs {:?}",
+                pair[0],
+                pair[1]
+            );
+        }
+
+        let required = [
+            "bot.notes_read",
+            "goat_bot_notes_read",
+            "goat_machine_status",
+            "goat_memory_source",
+            "goat_memory_status",
+            "machine.status",
+            "memory.source",
+            "memory.status",
+            "memory_source",
+            "memory_status",
+        ];
+        for target in required {
+            assert!(
+                targets.iter().any(|entry| entry == target),
+                "missing required read-only target allowance: {target}"
+            );
+        }
+    }
+}

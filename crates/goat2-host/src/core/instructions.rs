@@ -764,6 +764,8 @@ mod tests {
             "environment.settings_update",
             "html.render",
             "decision.request",
+            "docs.search",
+            "docs.read",
         ] {
             assert!(
                 real.contains(expected),
@@ -774,8 +776,6 @@ mod tests {
             "memory.recall",
             "pull_request",
             "worktree.handoff",
-            "docs.search",
-            "docs.read",
             "html.preview",
         ] {
             assert!(
@@ -966,12 +966,13 @@ mod tests {
         assert!(minimal.contains("origin.report"));
         assert!(minimal.contains("environment.settings_read"));
         assert!(minimal.contains("environment.settings_update"));
-        // Never claims unlisted v1 tools or unimplemented worktree isolation options.
+        assert!(minimal.contains("docs.search"));
+        assert!(minimal.contains("docs.read"));
+        // Never claims unlisted tools or unimplemented worktree isolation options.
         assert!(!minimal.contains("memory.recall"));
         assert!(!minimal.contains("pull_request"));
         assert!(!minimal.contains("worktree.handoff"));
         assert!(!minimal.contains("isolation:\"worktree\""));
-        assert!(!minimal.contains("docs.search"));
         assert!(!minimal.contains("html.preview"));
         // MCP-3b serves decision.request, so its lane rule is listed.
         assert!(minimal.contains("decision.request"));

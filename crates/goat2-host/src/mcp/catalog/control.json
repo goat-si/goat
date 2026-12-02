@@ -1,5 +1,39 @@
 [
   {
+    "path": "environment.read",
+    "name": "goat_environment_read",
+    "summary": "Read host OS, runtime metadata, and allowlisted toolchain versions.",
+    "description": "Read a redacted summary of this machine's OS, CPU count, host version, workspace status, and bounded --version probes for allowlisted developer toolchains. Never returns secrets or raw environment variables.",
+    "guide": "Inspect read-only host OS, runtime metadata, and allowlisted developer toolchains (git, rustc, cargo, node, pnpm, python3). Pass includeToolchains=false to skip toolchain version probes. Never inspects or exposes environment variables or credentials.",
+    "effect": "read",
+    "requires": "either",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "includeToolchains": {
+          "type": "boolean",
+          "description": "Whether to probe allowlisted developer toolchains with --version (default true)."
+        }
+      },
+      "required": []
+    },
+    "examples": [
+      {
+        "title": "Read host environment and installed toolchains",
+        "args": {
+          "includeToolchains": true
+        }
+      }
+    ],
+    "annotations": {
+      "title": "Read host environment",
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
     "path": "environment.settings_read",
     "name": "goat_environment_settings_read",
     "summary": "Read allowlisted host environment settings.",

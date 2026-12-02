@@ -1,0 +1,1331 @@
+//! Multi-machine federated thread search fan-out over Pen 2.
+//!
+//! Queries the local [`SearchIndex`] and all connected, identity-verified peer hosts concurrently
+//! with bounded concurrency and a strict per-peer timeout. A slow, disconnected, or failing peer
+//! never fails the overall search: it is logged as a warning, marks `index_complete = false`, and
+//! preserves all results from the local index and healthy peers.
+//!
+//! Anti-loop invariant: peer hosts serving [`crate::ws::peer::PEER_SEARCH_PATH`] always execute
+//! [`crate::search::run_search`] against their local index only and never re-fan-out to other
+//! peers.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use futures_util::SinkExt;
+use futures_util::stream::{FuturesUnordered, StreamExt};
+use goat2_contracts::{
+    MachineRef, ProjectId, THREAD_SEARCH_PROJECT_IDS_MAX, THREAD_SEARCH_QUERY_MAX_CHARS, ThreadId,
+    ThreadSearchSource, ThreadStatus,
+};
+use serde::{Deserialize, Serialize};
+use tokio::sync::Semaphore;
+use tokio_tungstenite::tungstenite::Message;
+
+use super::rules::MATCH_SCAN_LIMIT;
+use super::{
+    Progress, SearchIndex, SearchMatch, SearchRequest, SearchResult, SearchResults, parse_us,
+    run_search,
+};
+use crate::remote_links::{HelloCheck, HelloError, read_hello, ws_config};
+use crate::ws::peer::{MESH_CAP_SEARCH_THREADS, PEER_SEARCH_PATH};
+
+/// Default per-peer search timeout so slow or unreachable machines never stall callers.
+pub const DEFAULT_PEER_SEARCH_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Maximum number of peer hosts queried concurrently during a single federated search.
+pub const MAX_CONCURRENT_PEER_SEARCHES: usize = 8;
+
+/// Minimum candidate window requested from each host during federated fan-out so global ranking,
+/// deduplication, and total counts remain accurate across machines.
+const FEDERATED_MIN_FETCH: usize = 200;
+
+/// Maximum `exclude` entries accepted on a peer search wire request.
+pub const PEER_SEARCH_MAX_EXCLUDE: usize = 500;
+
+/// Wire request sent over `/mesh/search` after `mesh_hello`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerSearchRequest {
+    pub query: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_ids: Option<Vec<ProjectId>>,
+    #[serde(default)]
+    pub include_archived: bool,
+    #[serde(default)]
+    pub titles_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub statuses: Option<Vec<ThreadStatus>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_after: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_before: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclude: Vec<ThreadId>,
+    pub limit: usize,
+}
+
+impl PeerSearchRequest {
+    /// Builds a bounded wire request from an internal [`SearchRequest`].
+    pub fn from_search_request(req: &SearchRequest, fetch_limit: usize) -> Self {
+        Self {
+            query: req
+                .query
+                .chars()
+                .take(THREAD_SEARCH_QUERY_MAX_CHARS)
+                .collect(),
+            project_ids: req.project_ids.as_ref().map(|ids| {
+                ids.iter()
+                    .take(THREAD_SEARCH_PROJECT_IDS_MAX)
+                    .cloned()
+                    .collect()
+            }),
+            include_archived: req.include_archived,
+            titles_only: req.titles_only,
+            statuses: req.statuses.clone(),
+            updated_after: req.updated_after.clone(),
+            updated_before: req.updated_before.clone(),
+            exclude: req
+                .exclude
+                .iter()
+                .take(PEER_SEARCH_MAX_EXCLUDE)
+                .cloned()
+                .collect(),
+            limit: fetch_limit.clamp(1, MATCH_SCAN_LIMIT),
+        }
+    }
+
+    /// Validates incoming wire bounds and converts into a local-only [`SearchRequest`] with
+    /// `offset = 0`.
+    pub fn into_local_request(self) -> Result<SearchRequest, &'static str> {
+        let trimmed = self.query.trim();
+        let chars = trimmed.chars().count();
+        if !(2..=THREAD_SEARCH_QUERY_MAX_CHARS).contains(&chars) {
+            return Err("query length out of bounds");
+        }
+        if let Some(ids) = &self.project_ids
+            && ids.len() > THREAD_SEARCH_PROJECT_IDS_MAX
+        {
+            return Err("too many projectIds");
+        }
+        if self.exclude.len() > PEER_SEARCH_MAX_EXCLUDE {
+            return Err("too many exclude entries");
+        }
+        if self.limit == 0 {
+            return Err("limit must be at least 1");
+        }
+        Ok(SearchRequest {
+            query: trimmed.to_owned(),
+            project_ids: self.project_ids,
+            include_archived: self.include_archived,
+            titles_only: self.titles_only,
+            statuses: self.statuses,
+            updated_after: self.updated_after,
+            updated_before: self.updated_before,
+            exclude: self.exclude,
+            limit: self.limit.min(MATCH_SCAN_LIMIT),
+            offset: 0,
+        })
+    }
+}
+
+/// One serialized search hit returned by a peer over `/mesh/search`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerSearchHit {
+    pub thread_id: ThreadId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<ProjectId>,
+    pub title: String,
+    pub status: ThreadStatus,
+    pub updated_at: String,
+    pub archived: bool,
+    pub source: ThreadSearchSource,
+    pub snippet: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_created_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+}
+
+impl From<SearchMatch> for PeerSearchHit {
+    fn from(m: SearchMatch) -> Self {
+        Self {
+            thread_id: m.thread_id,
+            project_id: m.project_id,
+            title: m.title,
+            status: m.status,
+            updated_at: m.updated_at,
+            archived: m.archived,
+            source: m.source,
+            snippet: m.snippet,
+            message_id: m.message_id,
+            message_created_at: m.message_created_at,
+            run_id: m.run_id,
+        }
+    }
+}
+
+impl From<PeerSearchHit> for SearchMatch {
+    fn from(h: PeerSearchHit) -> Self {
+        Self {
+            thread_id: h.thread_id,
+            project_id: h.project_id,
+            title: h.title,
+            status: h.status,
+            updated_at: h.updated_at,
+            archived: h.archived,
+            source: h.source,
+            snippet: h.snippet,
+            message_id: h.message_id,
+            message_created_at: h.message_created_at,
+            run_id: h.run_id,
+        }
+    }
+}
+
+/// Wire progress payload for peer search responses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerSearchProgress {
+    pub indexed: usize,
+    pub total: usize,
+}
+
+/// Local search results returned inside [`PeerSearchResponse`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerSearchResultsPayload {
+    pub matches: Vec<PeerSearchHit>,
+    pub total: usize,
+    pub truncated: bool,
+    pub index_complete: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<PeerSearchProgress>,
+}
+
+impl From<SearchResults> for PeerSearchResultsPayload {
+    fn from(res: SearchResults) -> Self {
+        Self {
+            matches: res.matches.into_iter().map(PeerSearchHit::from).collect(),
+            total: res.total,
+            truncated: res.truncated,
+            index_complete: res.index_complete,
+            progress: res.progress.map(|p| PeerSearchProgress {
+                indexed: p.indexed,
+                total: p.total,
+            }),
+        }
+    }
+}
+
+impl From<PeerSearchResultsPayload> for SearchResults {
+    fn from(payload: PeerSearchResultsPayload) -> Self {
+        Self {
+            matches: payload.matches.into_iter().map(SearchMatch::from).collect(),
+            total: payload.total,
+            truncated: payload.truncated,
+            next_offset: None,
+            index_complete: payload.index_complete,
+            progress: payload.progress.map(|p| Progress {
+                indexed: p.indexed,
+                total: p.total,
+            }),
+        }
+    }
+}
+
+/// Wire response returned by a peer on `/mesh/search`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerSearchResponse {
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<MachineRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub results: Option<PeerSearchResultsPayload>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+impl PeerSearchResponse {
+    pub fn ok(machine: MachineRef, results: SearchResults) -> Self {
+        Self {
+            ok: true,
+            machine: Some(machine),
+            results: Some(PeerSearchResultsPayload::from(results)),
+            error: None,
+        }
+    }
+
+    pub fn err(machine: Option<MachineRef>, message: impl Into<String>) -> Self {
+        Self {
+            ok: false,
+            machine,
+            results: None,
+            error: Some(message.into()),
+        }
+    }
+}
+
+/// Identity of a connected peer machine eligible for federated thread search.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeerDescriptor {
+    pub peer_id: String,
+    pub device_id: String,
+    pub name: String,
+}
+
+/// Successful search output from one peer machine.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PeerSearchOutput {
+    pub peer_id: String,
+    pub device_id: String,
+    pub results: SearchResults,
+}
+
+/// Why a single peer search failed (degrades gracefully without failing local results).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PeerSearchError {
+    #[error("peer search timed out")]
+    Timeout,
+    #[error("peer does not advertise thread search capability")]
+    Unsupported,
+    #[error("peer identity mismatch")]
+    IdentityMismatch,
+    #[error("peer search unavailable: {0}")]
+    Unavailable(String),
+}
+
+/// Non-fatal warning recorded when a peer fails or times out during federated search.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeerSearchWarning {
+    pub peer_id: String,
+    pub device_id: String,
+    pub reason: String,
+}
+
+/// Tunables for federated search fan-out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FederatedSearchOptions {
+    pub peer_timeout: Duration,
+    pub max_concurrency: usize,
+}
+
+impl Default for FederatedSearchOptions {
+    fn default() -> Self {
+        Self {
+            peer_timeout: DEFAULT_PEER_SEARCH_TIMEOUT,
+            max_concurrency: MAX_CONCURRENT_PEER_SEARCHES,
+        }
+    }
+}
+
+/// Detailed federated search output including non-fatal peer degradation warnings.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FederatedSearchOutcome {
+    pub results: SearchResults,
+    pub warnings: Vec<PeerSearchWarning>,
+}
+
+/// Abstraction over remote peer search transport so tests can inject deterministic mock, slow,
+/// failing, or duplicate-returning peers without real sockets.
+#[async_trait]
+pub trait PeerSearchClient: Send + Sync + 'static {
+    /// Connected, identity-verified peer hosts eligible for fan-out right now.
+    fn connected_peers(&self) -> Vec<PeerDescriptor>;
+
+    /// Executes a local-only search on `peer`.
+    async fn search_peer(
+        &self,
+        peer: &PeerDescriptor,
+        req: SearchRequest,
+    ) -> Result<PeerSearchOutput, PeerSearchError>;
+}
+
+/// Production [`PeerSearchClient`] backed by the host's live [`crate::pen_links::PenLinks`] mesh.
+pub struct PenPeerSearchClient {
+    pen_links: Arc<Mutex<Option<Arc<crate::pen_links::PenLinks>>>>,
+}
+
+impl PenPeerSearchClient {
+    pub fn new(pen_links: Arc<Mutex<Option<Arc<crate::pen_links::PenLinks>>>>) -> Self {
+        Self { pen_links }
+    }
+}
+
+#[async_trait]
+impl PeerSearchClient for PenPeerSearchClient {
+    fn connected_peers(&self) -> Vec<PeerDescriptor> {
+        let Some(links) = self
+            .pen_links
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+        else {
+            return Vec::new();
+        };
+        links
+            .bound_members()
+            .into_iter()
+            .filter(|(pen_node_id, _, _)| links.resolve_peer(pen_node_id).is_some())
+            .map(|(peer_id, device_id, name)| PeerDescriptor {
+                peer_id,
+                device_id,
+                name,
+            })
+            .collect()
+    }
+
+    async fn search_peer(
+        &self,
+        peer: &PeerDescriptor,
+        req: SearchRequest,
+    ) -> Result<PeerSearchOutput, PeerSearchError> {
+        let resolved = {
+            let guard = self.pen_links.lock().unwrap_or_else(|p| p.into_inner());
+            guard
+                .as_ref()
+                .and_then(|links| links.resolve_peer(&peer.peer_id))
+                .ok_or_else(|| PeerSearchError::Unavailable("peer is no longer connected".into()))?
+        };
+
+        let stream = resolved
+            .transport
+            .open(resolved.target.clone())
+            .await
+            .map_err(|err| PeerSearchError::Unavailable(err.to_string()))?;
+
+        let uri = format!("ws://peer{PEER_SEARCH_PATH}");
+        let (mut socket, _) =
+            tokio_tungstenite::client_async_with_config(uri, stream, Some(ws_config()))
+                .await
+                .map_err(|err| PeerSearchError::Unavailable(err.to_string()))?;
+
+        let check = HelloCheck {
+            expect_device: resolved.expect_device.clone(),
+        };
+        let hello = match read_hello(&mut socket, &check).await {
+            Ok(hello) => hello,
+            Err(HelloError::Identity) => {
+                let _ = socket.close(None).await;
+                return Err(PeerSearchError::IdentityMismatch);
+            }
+            Err(err) => {
+                let _ = socket.close(None).await;
+                return Err(PeerSearchError::Unavailable(err.to_string()));
+            }
+        };
+
+        if !hello
+            .hello
+            .capabilities
+            .iter()
+            .any(|cap| cap == MESH_CAP_SEARCH_THREADS)
+        {
+            let _ = socket.close(None).await;
+            return Err(PeerSearchError::Unsupported);
+        }
+
+        let wire_req = PeerSearchRequest::from_search_request(&req, req.limit);
+        let req_text = serde_json::to_string(&wire_req)
+            .map_err(|err| PeerSearchError::Unavailable(err.to_string()))?;
+        socket
+            .send(Message::Text(req_text.into()))
+            .await
+            .map_err(|err| PeerSearchError::Unavailable(err.to_string()))?;
+
+        let response_text = loop {
+            match socket.next().await {
+                Some(Ok(Message::Text(text))) => break text,
+                Some(Ok(Message::Ping(payload))) => {
+                    let _ = socket.send(Message::Pong(payload)).await;
+                }
+                Some(Ok(Message::Pong(_))) => continue,
+                Some(Ok(Message::Close(_))) | None => {
+                    return Err(PeerSearchError::Unavailable(
+                        "peer closed stream before returning search results".into(),
+                    ));
+                }
+                Some(Ok(_)) => continue,
+                Some(Err(err)) => {
+                    return Err(PeerSearchError::Unavailable(err.to_string()));
+                }
+            }
+        };
+        let _ = socket.close(None).await;
+
+        let response: PeerSearchResponse = serde_json::from_str(&response_text).map_err(|_| {
+            PeerSearchError::Unavailable("peer returned unreadable search payload".into())
+        })?;
+
+        if let (Some(expected), Some(machine)) = (&resolved.expect_device, &response.machine)
+            && machine.node_id != *expected
+        {
+            return Err(PeerSearchError::IdentityMismatch);
+        }
+
+        if !response.ok {
+            return Err(PeerSearchError::Unavailable(
+                response
+                    .error
+                    .unwrap_or_else(|| "peer search returned an error".into()),
+            ));
+        }
+
+        let payload = response.results.ok_or_else(|| {
+            PeerSearchError::Unavailable("peer search response omitted results".into())
+        })?;
+
+        Ok(PeerSearchOutput {
+            peer_id: peer.peer_id.clone(),
+            device_id: peer.device_id.clone(),
+            results: SearchResults::from(payload),
+        })
+    }
+}
+
+/// Runs thread search against `index` and any connected peers using default options.
+///
+/// When no peers are connected, this runs the exact single-machine local search path with zero
+/// overhead or behavior changes.
+pub async fn search_with_peers(
+    index: Arc<SearchIndex>,
+    peer_client: Option<Arc<dyn PeerSearchClient>>,
+    req: SearchRequest,
+) -> SearchResult<SearchResults> {
+    let outcome =
+        search_with_peers_options(index, peer_client, req, FederatedSearchOptions::default())
+            .await?;
+    for warning in &outcome.warnings {
+        tracing::warn!(
+            peer_id = %warning.peer_id,
+            device_id = %warning.device_id,
+            reason = %warning.reason,
+            "federated thread search peer degraded"
+        );
+    }
+    Ok(outcome.results)
+}
+
+/// Runs federated thread search and returns both merged [`SearchResults`] and per-peer warnings.
+pub async fn search_with_peers_options(
+    index: Arc<SearchIndex>,
+    peer_client: Option<Arc<dyn PeerSearchClient>>,
+    req: SearchRequest,
+    options: FederatedSearchOptions,
+) -> SearchResult<FederatedSearchOutcome> {
+    let peers = peer_client
+        .as_ref()
+        .map(|client| client.connected_peers())
+        .unwrap_or_default();
+
+    // Fast path: preserve exact single-machine behavior when no peer hosts are connected.
+    if peers.is_empty() {
+        let local = run_search(index, req).await?;
+        return Ok(FederatedSearchOutcome {
+            results: local,
+            warnings: Vec::new(),
+        });
+    }
+
+    let client = peer_client.expect("peers non-empty implies client is Some");
+    let page_limit = req.limit.max(1);
+    let fetch_limit = req
+        .offset
+        .saturating_add(page_limit)
+        .clamp(FEDERATED_MIN_FETCH, MATCH_SCAN_LIMIT);
+
+    let mut fanout_req = req.clone();
+    fanout_req.offset = 0;
+    fanout_req.limit = fetch_limit;
+
+    let local_fut = run_search(index, fanout_req.clone());
+
+    let max_concurrency = options.max_concurrency.max(1);
+    let semaphore = Arc::new(Semaphore::new(max_concurrency));
+    let mut peer_tasks = FuturesUnordered::new();
+    for peer in peers {
+        let client = client.clone();
+        let sem = semaphore.clone();
+        let peer_req = fanout_req.clone();
+        let timeout = options.peer_timeout;
+        peer_tasks.push(async move {
+            let Ok(_permit) = sem.acquire_owned().await else {
+                return (
+                    peer,
+                    Err(PeerSearchError::Unavailable(
+                        "peer search gate closed".into(),
+                    )),
+                );
+            };
+            let res = match tokio::time::timeout(timeout, client.search_peer(&peer, peer_req)).await
+            {
+                Ok(inner) => inner,
+                Err(_) => Err(PeerSearchError::Timeout),
+            };
+            (peer, res)
+        });
+    }
+
+    let peers_fut = async move {
+        let mut collected = Vec::new();
+        while let Some(item) = peer_tasks.next().await {
+            collected.push(item);
+        }
+        collected
+    };
+
+    let (local_res, peer_results) = tokio::join!(local_fut, peers_fut);
+    let local = local_res?;
+
+    Ok(merge_federated_results(&req, local, peer_results))
+}
+
+#[derive(Debug, Clone)]
+struct Candidate {
+    hit: SearchMatch,
+    is_local: bool,
+    source_id: String,
+    relevance: u8,
+    source_subtier: u8,
+    updated_us: i64,
+}
+
+fn relevance_tier(query: &str, m: &SearchMatch) -> u8 {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return 0;
+    }
+    let title = m.title.trim().to_ascii_lowercase();
+    if title == q {
+        3
+    } else if title.starts_with(&q) {
+        2
+    } else if title.contains(&q) || m.source == ThreadSearchSource::Title {
+        1
+    } else {
+        0
+    }
+}
+
+fn source_subtier(source: &ThreadSearchSource) -> u8 {
+    match source {
+        ThreadSearchSource::Title => 2,
+        ThreadSearchSource::User => 1,
+        ThreadSearchSource::Assistant | ThreadSearchSource::Unknown(_) => 0,
+    }
+}
+
+fn make_candidate(query: &str, hit: SearchMatch, is_local: bool, source_id: String) -> Candidate {
+    let relevance = relevance_tier(query, &hit);
+    let subtier = source_subtier(&hit.source);
+    let updated_us = parse_us(&hit.updated_at).unwrap_or(i64::MIN);
+    Candidate {
+        hit,
+        is_local,
+        source_id,
+        relevance,
+        source_subtier: subtier,
+        updated_us,
+    }
+}
+
+/// Chooses the better candidate when two hosts report the same `thread_id`:
+/// freshest `updated_at` wins, then higher relevance tier, then higher source subtier, then local
+/// over remote, then lexicographically smaller `source_id` for total determinism.
+fn dedup_better(a: &Candidate, b: &Candidate) -> bool {
+    let key_a = (
+        a.updated_us,
+        a.hit.updated_at.as_str(),
+        a.relevance,
+        a.source_subtier,
+        a.is_local,
+        std::cmp::Reverse(a.source_id.as_str()),
+    );
+    let key_b = (
+        b.updated_us,
+        b.hit.updated_at.as_str(),
+        b.relevance,
+        b.source_subtier,
+        b.is_local,
+        std::cmp::Reverse(b.source_id.as_str()),
+    );
+    key_a > key_b
+}
+
+/// Deterministic ranking across distinct threads:
+/// exact title match / relevance boost descending, newest `updated_at` descending, source subtier
+/// descending, and stable `thread_id` ascending tie-breaker.
+fn compare_ranked(a: &Candidate, b: &Candidate) -> std::cmp::Ordering {
+    b.relevance
+        .cmp(&a.relevance)
+        .then_with(|| b.updated_us.cmp(&a.updated_us))
+        .then_with(|| b.hit.updated_at.cmp(&a.hit.updated_at))
+        .then_with(|| b.source_subtier.cmp(&a.source_subtier))
+        .then_with(|| a.hit.thread_id.as_str().cmp(b.hit.thread_id.as_str()))
+}
+
+fn merge_federated_results(
+    req: &SearchRequest,
+    local: SearchResults,
+    peer_results: Vec<(PeerDescriptor, Result<PeerSearchOutput, PeerSearchError>)>,
+) -> FederatedSearchOutcome {
+    let mut warnings = Vec::new();
+    let mut truncated = local.truncated || local.total > local.matches.len();
+    let mut index_complete = local.index_complete;
+    let mut progress_indexed = 0usize;
+    let mut progress_total = 0usize;
+    let mut has_progress = false;
+
+    if let Some(p) = local.progress {
+        has_progress = true;
+        progress_indexed = progress_indexed.saturating_add(p.indexed);
+        progress_total = progress_total.saturating_add(p.total);
+    }
+
+    let mut dedup: HashMap<String, Candidate> = HashMap::new();
+    for hit in local.matches {
+        let key = hit.thread_id.as_str().to_owned();
+        let cand = make_candidate(&req.query, hit, true, String::new());
+        match dedup.get(&key) {
+            Some(existing) if !dedup_better(&cand, existing) => {}
+            _ => {
+                dedup.insert(key, cand);
+            }
+        }
+    }
+
+    for (peer, result) in peer_results {
+        match result {
+            Ok(output) => {
+                if output.results.truncated || output.results.total > output.results.matches.len() {
+                    truncated = true;
+                }
+                if !output.results.index_complete {
+                    index_complete = false;
+                }
+                if let Some(p) = output.results.progress {
+                    has_progress = true;
+                    progress_indexed = progress_indexed.saturating_add(p.indexed);
+                    progress_total = progress_total.saturating_add(p.total);
+                }
+                for hit in output.results.matches {
+                    let key = hit.thread_id.as_str().to_owned();
+                    let cand = make_candidate(&req.query, hit, false, output.device_id.clone());
+                    match dedup.get(&key) {
+                        Some(existing) if !dedup_better(&cand, existing) => {}
+                        _ => {
+                            dedup.insert(key, cand);
+                        }
+                    }
+                }
+            }
+            Err(err) => {
+                index_complete = false;
+                warnings.push(PeerSearchWarning {
+                    peer_id: peer.peer_id,
+                    device_id: peer.device_id,
+                    reason: err.to_string(),
+                });
+            }
+        }
+    }
+
+    // Keep warnings deterministically ordered by device_id then peer_id.
+    warnings.sort_by(|a, b| {
+        a.device_id
+            .cmp(&b.device_id)
+            .then_with(|| a.peer_id.cmp(&b.peer_id))
+    });
+
+    let mut ranked: Vec<Candidate> = dedup.into_values().collect();
+    ranked.sort_by(compare_ranked);
+
+    if ranked.len() > MATCH_SCAN_LIMIT {
+        truncated = true;
+        ranked.truncate(MATCH_SCAN_LIMIT);
+    }
+
+    let total = ranked.len();
+    let limit = req.limit.max(1);
+    let matches: Vec<SearchMatch> = ranked
+        .into_iter()
+        .skip(req.offset)
+        .take(limit)
+        .map(|c| c.hit)
+        .collect();
+    let next_offset = (req.offset.saturating_add(limit) < total).then_some(req.offset + limit);
+    let progress = (!index_complete && has_progress).then_some(Progress {
+        indexed: progress_indexed,
+        total: progress_total,
+    });
+
+    FederatedSearchOutcome {
+        results: SearchResults {
+            matches,
+            total,
+            truncated,
+            next_offset,
+            index_complete,
+            progress,
+        },
+        warnings,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::search::SearchingStore;
+    use crate::store::{LaneAStore, ThreadStore};
+    use goat2_contracts::{
+        EngineConfig, FollowUpMode, ModelSelection, ProjectId, RuntimeMode, ThreadCreated,
+        ThreadId, ThreadKind, ThreadStatus,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn make_hit(
+        thread_id: &str,
+        title: &str,
+        updated_at: &str,
+        source: ThreadSearchSource,
+        snippet: &str,
+    ) -> SearchMatch {
+        let is_message = source != ThreadSearchSource::Title;
+        SearchMatch {
+            thread_id: ThreadId::from(thread_id),
+            project_id: Some(ProjectId::new("proj-1")),
+            title: title.to_owned(),
+            status: ThreadStatus::Idle,
+            updated_at: updated_at.to_owned(),
+            archived: false,
+            source,
+            snippet: snippet.to_owned(),
+            message_id: is_message.then(|| "m1".to_owned()),
+            message_created_at: is_message.then(|| updated_at.to_owned()),
+            run_id: None,
+        }
+    }
+
+    fn seed_local_index(entries: &[(&str, &str, &str)]) -> (tempfile::TempDir, Arc<SearchIndex>) {
+        let dir = tempfile::tempdir().unwrap();
+        let (lane, _) = LaneAStore::open(dir.path()).unwrap();
+        let index = SearchIndex::open(dir.path()).unwrap();
+        let store = SearchingStore::new(Arc::new(lane), index.clone());
+        index.catch_up(store.inner().as_ref()).unwrap();
+        for (id, title, at) in entries {
+            let tid = ThreadId::from(*id);
+            store
+                .create(
+                    &tid,
+                    ThreadCreated {
+                        kind: ThreadKind::User,
+                        title: (*title).to_owned(),
+                        project_id: Some(ProjectId::new("proj-1")),
+                        bot_id: None,
+                        parent: None,
+                        launched_by: None,
+                        side_chat_of: None,
+                        forked_from: None,
+                        engine_ref: None,
+                        workspace: None,
+                        client_request_id: None,
+                        request_hash: None,
+                        engine: EngineConfig {
+                            provider_instance_id: "codex".into(),
+                            model_selection: ModelSelection {
+                                instance_id: "codex".into(),
+                                model: "m".into(),
+                                options: None,
+                            },
+                            runtime_mode: RuntimeMode::FullAccess,
+                            cwd: "/tmp".into(),
+                        },
+                        follow_up_mode: FollowUpMode::Steer,
+                    },
+                )
+                .unwrap();
+            // Pin deterministic timestamp in the local index row for reproducible ordering tests.
+            let ms = crate::search::parse_ms(at).unwrap_or(0);
+            let us = crate::search::parse_us(at).unwrap_or(0);
+            let conn = crate::search::lock(&index.write);
+            conn.execute(
+                "UPDATE threads SET updated_at = ?1, updated_ms = ?2, updated_us = ?3 WHERE thread_id = ?4",
+                rusqlite::params![*at, ms, us, *id],
+            )
+            .unwrap();
+        }
+        assert!(index.is_complete());
+        (dir, index)
+    }
+
+    enum MockBehavior {
+        Ok {
+            delay: Duration,
+            results: SearchResults,
+        },
+        Err {
+            delay: Duration,
+            error: PeerSearchError,
+        },
+    }
+
+    struct MockPeerClient {
+        peers: Vec<PeerDescriptor>,
+        behaviors: HashMap<String, MockBehavior>,
+        active: Arc<AtomicUsize>,
+        peak_active: Arc<AtomicUsize>,
+    }
+
+    impl MockPeerClient {
+        fn new(entries: Vec<(PeerDescriptor, MockBehavior)>) -> Self {
+            let mut peers = Vec::new();
+            let mut behaviors = HashMap::new();
+            for (desc, behavior) in entries {
+                behaviors.insert(desc.peer_id.clone(), behavior);
+                peers.push(desc);
+            }
+            Self {
+                peers,
+                behaviors,
+                active: Arc::new(AtomicUsize::new(0)),
+                peak_active: Arc::new(AtomicUsize::new(0)),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl PeerSearchClient for MockPeerClient {
+        fn connected_peers(&self) -> Vec<PeerDescriptor> {
+            self.peers.clone()
+        }
+
+        async fn search_peer(
+            &self,
+            peer: &PeerDescriptor,
+            _req: SearchRequest,
+        ) -> Result<PeerSearchOutput, PeerSearchError> {
+            let cur = self.active.fetch_add(1, Ordering::SeqCst) + 1;
+            self.peak_active.fetch_max(cur, Ordering::SeqCst);
+            let result = match self.behaviors.get(&peer.peer_id) {
+                Some(MockBehavior::Ok { delay, results }) => {
+                    if !delay.is_zero() {
+                        tokio::time::sleep(*delay).await;
+                    }
+                    Ok(PeerSearchOutput {
+                        peer_id: peer.peer_id.clone(),
+                        device_id: peer.device_id.clone(),
+                        results: results.clone(),
+                    })
+                }
+                Some(MockBehavior::Err { delay, error }) => {
+                    if !delay.is_zero() {
+                        tokio::time::sleep(*delay).await;
+                    }
+                    Err(error.clone())
+                }
+                None => Err(PeerSearchError::Unavailable("missing mock".into())),
+            };
+            self.active.fetch_sub(1, Ordering::SeqCst);
+            result
+        }
+    }
+
+    #[tokio::test]
+    async fn multi_peer_fanout_ranks_deterministically_and_paginates() {
+        let (_dir, index) = seed_local_index(&[
+            ("local-msg", "Deploy notes", "2026-12-01T10:00:00Z"),
+            ("local-exact", "deploy", "2026-12-01T08:00:00Z"),
+        ]);
+
+        let peer_a = PeerDescriptor {
+            peer_id: "peer-a".into(),
+            device_id: "dev-a".into(),
+            name: "Mac Studio".into(),
+        };
+        let peer_b = PeerDescriptor {
+            peer_id: "peer-b".into(),
+            device_id: "dev-b".into(),
+            name: "Linux Box".into(),
+        };
+
+        let client = Arc::new(MockPeerClient::new(vec![
+            (
+                peer_a,
+                MockBehavior::Ok {
+                    delay: Duration::from_millis(40),
+                    results: SearchResults {
+                        matches: vec![
+                            make_hit(
+                                "peer-a-prefix",
+                                "deploy pipeline",
+                                "2026-12-01T12:00:00Z",
+                                ThreadSearchSource::Title,
+                                "deploy pipeline",
+                            ),
+                            make_hit(
+                                "peer-a-tie-b",
+                                "deploy",
+                                "2026-12-01T11:00:00Z",
+                                ThreadSearchSource::Title,
+                                "deploy",
+                            ),
+                        ],
+                        total: 2,
+                        truncated: false,
+                        next_offset: None,
+                        index_complete: true,
+                        progress: None,
+                    },
+                },
+            ),
+            (
+                peer_b,
+                MockBehavior::Ok {
+                    delay: Duration::from_millis(40),
+                    results: SearchResults {
+                        matches: vec![
+                            make_hit(
+                                "peer-b-tie-a",
+                                "deploy",
+                                "2026-12-01T11:00:00Z",
+                                ThreadSearchSource::Title,
+                                "deploy",
+                            ),
+                            make_hit(
+                                "peer-b-msg",
+                                "Weekly sync",
+                                "2026-12-01T15:00:00Z",
+                                ThreadSearchSource::User,
+                                "let us deploy soon",
+                            ),
+                        ],
+                        total: 2,
+                        truncated: false,
+                        next_offset: None,
+                        index_complete: true,
+                        progress: None,
+                    },
+                },
+            ),
+        ]));
+
+        // Page 1: limit=3, offset=0.
+        let req = SearchRequest {
+            query: "deploy".into(),
+            limit: 3,
+            offset: 0,
+            ..Default::default()
+        };
+        let page1 = search_with_peers_options(
+            index.clone(),
+            Some(client.clone()),
+            req.clone(),
+            FederatedSearchOptions::default(),
+        )
+        .await
+        .unwrap();
+
+        assert!(page1.warnings.is_empty());
+        assert!(page1.results.index_complete);
+        assert!(!page1.results.truncated);
+        assert_eq!(page1.results.total, 6);
+        assert_eq!(page1.results.next_offset, Some(3));
+        // Exact title matches ("deploy") come first, newest first, with stable thread_id ASC tie-break:
+        // 1. peer-a-tie-b (exact, 11:00) vs peer-b-tie-a (exact, 11:00) -> "peer-a-tie-b" < "peer-b-tie-a"
+        // 3. local-exact (exact, 08:00)
+        let page1_ids: Vec<&str> = page1
+            .results
+            .matches
+            .iter()
+            .map(|m| m.thread_id.as_str())
+            .collect();
+        assert_eq!(
+            page1_ids,
+            vec!["peer-a-tie-b", "peer-b-tie-a", "local-exact"]
+        );
+        assert!(
+            client.peak_active.load(Ordering::SeqCst) >= 2,
+            "peers should be queried concurrently"
+        );
+
+        // Page 2: limit=3, offset=3.
+        let page2 = search_with_peers_options(
+            index,
+            Some(client),
+            SearchRequest { offset: 3, ..req },
+            FederatedSearchOptions::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(page2.results.total, 6);
+        assert_eq!(page2.results.next_offset, None);
+        let page2_ids: Vec<&str> = page2
+            .results
+            .matches
+            .iter()
+            .map(|m| m.thread_id.as_str())
+            .collect();
+        // 4. peer-a-prefix ("deploy pipeline", prefix tier 2, 12:00)
+        // 5. local-msg ("Deploy notes", prefix tier 2, 10:00)
+        // 6. peer-b-msg (message match, tier 0, 15:00)
+        assert_eq!(page2_ids, vec!["peer-a-prefix", "local-msg", "peer-b-msg"]);
+    }
+
+    #[tokio::test]
+    async fn deduplicates_duplicate_thread_ids_keeping_freshest_match() {
+        let (_dir, index) =
+            seed_local_index(&[("shared-thread", "release notes", "2026-12-01T10:00:00Z")]);
+
+        let peer_stale = PeerDescriptor {
+            peer_id: "peer-stale".into(),
+            device_id: "dev-1".into(),
+            name: "Stale".into(),
+        };
+        let peer_fresh = PeerDescriptor {
+            peer_id: "peer-fresh".into(),
+            device_id: "dev-2".into(),
+            name: "Fresh".into(),
+        };
+
+        let client = Arc::new(MockPeerClient::new(vec![
+            (
+                peer_stale,
+                MockBehavior::Ok {
+                    delay: Duration::ZERO,
+                    results: SearchResults {
+                        matches: vec![make_hit(
+                            "shared-thread",
+                            "release notes old",
+                            "2026-12-01T09:00:00Z",
+                            ThreadSearchSource::Title,
+                            "old snippet",
+                        )],
+                        total: 1,
+                        truncated: false,
+                        next_offset: None,
+                        index_complete: true,
+                        progress: None,
+                    },
+                },
+            ),
+            (
+                peer_fresh,
+                MockBehavior::Ok {
+                    delay: Duration::ZERO,
+                    results: SearchResults {
+                        matches: vec![make_hit(
+                            "shared-thread",
+                            "release notes newest",
+                            "2026-12-01T14:00:00Z",
+                            ThreadSearchSource::Title,
+                            "newest snippet",
+                        )],
+                        total: 1,
+                        truncated: false,
+                        next_offset: None,
+                        index_complete: true,
+                        progress: None,
+                    },
+                },
+            ),
+        ]));
+
+        let outcome = search_with_peers_options(
+            index,
+            Some(client),
+            SearchRequest {
+                query: "release".into(),
+                limit: 10,
+                ..Default::default()
+            },
+            FederatedSearchOptions::default(),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(outcome.results.total, 1);
+        assert_eq!(outcome.results.matches.len(), 1);
+        assert_eq!(
+            outcome.results.matches[0].thread_id.as_str(),
+            "shared-thread"
+        );
+        assert_eq!(outcome.results.matches[0].title, "release notes newest");
+        assert_eq!(
+            outcome.results.matches[0].updated_at,
+            "2026-12-01T14:00:00Z"
+        );
+    }
+
+    #[tokio::test]
+    async fn slow_peer_times_out_cleanly_while_local_and_fast_peer_succeed() {
+        let (_dir, index) =
+            seed_local_index(&[("local-1", "incident triage", "2026-12-01T10:00:00Z")]);
+
+        let fast_peer = PeerDescriptor {
+            peer_id: "fast".into(),
+            device_id: "dev-fast".into(),
+            name: "Fast".into(),
+        };
+        let slow_peer = PeerDescriptor {
+            peer_id: "slow".into(),
+            device_id: "dev-slow".into(),
+            name: "Slow".into(),
+        };
+
+        let client = Arc::new(MockPeerClient::new(vec![
+            (
+                fast_peer,
+                MockBehavior::Ok {
+                    delay: Duration::from_millis(10),
+                    results: SearchResults {
+                        matches: vec![make_hit(
+                            "fast-1",
+                            "incident response",
+                            "2026-12-01T12:00:00Z",
+                            ThreadSearchSource::Title,
+                            "incident response",
+                        )],
+                        total: 1,
+                        truncated: false,
+                        next_offset: None,
+                        index_complete: true,
+                        progress: None,
+                    },
+                },
+            ),
+            (
+                slow_peer,
+                MockBehavior::Ok {
+                    delay: Duration::from_secs(10),
+                    results: SearchResults {
+                        matches: vec![make_hit(
+                            "slow-1",
+                            "incident slow",
+                            "2026-12-01T13:00:00Z",
+                            ThreadSearchSource::Title,
+                            "incident slow",
+                        )],
+                        total: 1,
+                        truncated: false,
+                        next_offset: None,
+                        index_complete: true,
+                        progress: None,
+                    },
+                },
+            ),
+        ]));
+
+        let started = std::time::Instant::now();
+        let outcome = search_with_peers_options(
+            index,
+            Some(client),
+            SearchRequest {
+                query: "incident".into(),
+                limit: 10,
+                ..Default::default()
+            },
+            FederatedSearchOptions {
+                peer_timeout: Duration::from_millis(120),
+                max_concurrency: 4,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "bounded peer timeout must prevent stalling"
+        );
+        let ids: Vec<&str> = outcome
+            .results
+            .matches
+            .iter()
+            .map(|m| m.thread_id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["fast-1", "local-1"]);
+        assert_eq!(outcome.results.total, 2);
+        assert!(!outcome.results.index_complete);
+        assert_eq!(outcome.warnings.len(), 1);
+        assert_eq!(outcome.warnings[0].peer_id, "slow");
+        assert!(outcome.warnings[0].reason.contains("timed out"));
+    }
+
+    #[tokio::test]
+    async fn failing_peer_degrades_gracefully_preserving_local_and_healthy_peer_results() {
+        let (_dir, index) =
+            seed_local_index(&[("local-ok", "benchmark report", "2026-12-01T10:00:00Z")]);
+
+        let healthy = PeerDescriptor {
+            peer_id: "healthy".into(),
+            device_id: "dev-ok".into(),
+            name: "Healthy".into(),
+        };
+        let failing = PeerDescriptor {
+            peer_id: "failing".into(),
+            device_id: "dev-err".into(),
+            name: "Broken".into(),
+        };
+
+        let client = Arc::new(MockPeerClient::new(vec![
+            (
+                healthy,
+                MockBehavior::Ok {
+                    delay: Duration::ZERO,
+                    results: SearchResults {
+                        matches: vec![make_hit(
+                            "peer-ok",
+                            "benchmark suite",
+                            "2026-12-01T11:00:00Z",
+                            ThreadSearchSource::Title,
+                            "benchmark suite",
+                        )],
+                        total: 1,
+                        truncated: false,
+                        next_offset: None,
+                        index_complete: true,
+                        progress: None,
+                    },
+                },
+            ),
+            (
+                failing,
+                MockBehavior::Err {
+                    delay: Duration::ZERO,
+                    error: PeerSearchError::Unavailable("connection reset".into()),
+                },
+            ),
+        ]));
+
+        let outcome = search_with_peers_options(
+            index,
+            Some(client),
+            SearchRequest {
+                query: "benchmark".into(),
+                limit: 10,
+                ..Default::default()
+            },
+            FederatedSearchOptions::default(),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(outcome.results.total, 2);
+        assert!(!outcome.results.index_complete);
+        let ids: Vec<&str> = outcome
+            .results
+            .matches
+            .iter()
+            .map(|m| m.thread_id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["peer-ok", "local-ok"]);
+        assert_eq!(outcome.warnings.len(), 1);
+        assert_eq!(outcome.warnings[0].peer_id, "failing");
+        assert!(outcome.warnings[0].reason.contains("connection reset"));
+    }
+}

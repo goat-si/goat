@@ -1021,6 +1021,9 @@ impl McpHost for Fake {
             "ssh.thread_launch" => "ssh.thread_launch",
             "ssh.host_list" => "ssh.host_list",
             "ssh.host_status" => "ssh.host_status",
+            "docs.search" => "docs.search",
+            "docs.read" => "docs.read",
+            "environment.read" => "environment.read",
             "remote_update.status" => "remote_update.status",
             "remote_update.pre_stage" => "remote_update.pre_stage",
             "remote_update.apply_staged_restart" => "remote_update.apply_staged_restart",
@@ -1890,6 +1893,11 @@ fn registry_examples_decode() {
                     serde_json::from_value::<extra_dispatch::RemoteUpdateRollbackArgs>(a)
                         .map(|_| ())
                 }
+                "docs.search" => serde_json::from_value::<docs::DocsSearchArgs>(a).map(|_| ()),
+                "docs.read" => serde_json::from_value::<docs::DocsReadArgs>(a).map(|_| ()),
+                "environment.read" => {
+                    serde_json::from_value::<environment::EnvironmentReadArgs>(a).map(|_| ())
+                }
                 // These meta tools use JSON values directly instead of dedicated serde types.
                 "surface.describe" | "surface.call" => {
                     let validator = jsonschema::validator_for(&e["inputSchema"]).unwrap();
@@ -2221,6 +2229,18 @@ fn registry_schema_fields_match_structs() {
             "ssh.thread_launch" => fields::<extra_dispatch::SshThreadLaunchArgs>(e),
             "ssh.host_list" => fields::<extra_dispatch::SshHostListArgs>(e),
             "ssh.host_status" => fields::<extra_dispatch::SshHostStatusArgs>(e),
+            "docs.search" => fields::<docs::DocsSearchArgs>(e),
+            "docs.read" => {
+                let mut full = e.clone();
+                full["examples"][0]["args"] = json!({
+                    "path": "bundled/worktrees.md",
+                    "startLine": 1,
+                    "maxLines": 100,
+                    "maxBytes": 4096
+                });
+                fields::<docs::DocsReadArgs>(&full);
+            }
+            "environment.read" => fields::<environment::EnvironmentReadArgs>(e),
             "appearance.theme_read" => fields::<api::AppearanceThemeReadArgs>(e),
             // Optional fields are skipped when serialized, so these compare with the contract's generated schema.
             "appearance.theme_set" => contract_fields(
@@ -4022,6 +4042,7 @@ async fn control_plane_paths_are_discoverable_via_describe() {
         (
             "environment",
             vec![
+                "environment.read",
                 "environment.settings_read",
                 "environment.settings_update",
                 "environment.usage",
@@ -4743,6 +4764,67 @@ async fn outbound_caps_lift_grok_fx_acp_preserve_write_receipts_handoffs_and_rea
     assert_eq!(paged_read["paging"]["total"], 120);
     assert_eq!(paged_read["paging"]["returned"], 20);
     assert_eq!(paged_read["paging"]["hasMore"], true);
+}
+
+#[tokio::test]
+async fn docs_and_environment_read_validate_and_dispatch_over_http() {
+    let (url, _host) = serve().await;
+
+    // Describe finds docs.search, docs.read, and environment.read.
+    let described = call(
+        &url,
+        "good",
+        "goat_describe",
+        json!({ "paths": ["docs.search", "docs.read", "environment.read"] }),
+    )
+    .await;
+    assert_eq!(described["status"], "ok", "{described}");
+    assert_eq!(described["value"]["entries"].as_array().unwrap().len(), 3);
+
+    // Valid calls pass schema validation and route through dispatch_extra.
+    for (path, args) in [
+        (
+            "docs.search",
+            json!({ "query": "worktrees", "limit": 5, "scope": "bundled" }),
+        ),
+        (
+            "docs.read",
+            json!({ "path": "bundled/worktrees.md", "startLine": 1, "maxLines": 50 }),
+        ),
+        ("environment.read", json!({ "includeToolchains": false })),
+    ] {
+        let res = call(
+            &url,
+            "good",
+            "goat_call",
+            json!({ "path": path, "args": args }),
+        )
+        .await;
+        assert_eq!(res["status"], "ok", "{path}: {res}");
+    }
+
+    // Unknown fields are rejected before reaching the host.
+    for (path, args) in [
+        (
+            "docs.search",
+            json!({ "query": "worktrees", "bogus": true }),
+        ),
+        (
+            "docs.read",
+            json!({ "path": "bundled/worktrees.md", "extra": 1 }),
+        ),
+        ("environment.read", json!({ "dumpEnv": true })),
+    ] {
+        let res = call(
+            &url,
+            "good",
+            "goat_call",
+            json!({ "path": path, "args": args }),
+        )
+        .await;
+        assert_eq!(res["status"], "error", "{path}: {res}");
+        assert_eq!(res["error"]["reason"], "invalid_params", "{path}: {res}");
+    }
 }
 
 #[tokio::test]

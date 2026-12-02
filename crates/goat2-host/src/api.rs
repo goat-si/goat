@@ -402,6 +402,11 @@ pub trait WsHost: Send + Sync + 'static {
     fn search_index(&self) -> Option<Arc<crate::search::SearchIndex>> {
         None
     }
+    /// Optional peer search client for multi-machine fan-out in `search_threads`.
+    fn peer_search_client(&self) -> Option<Arc<dyn crate::search::federated::PeerSearchClient>> {
+        self.search_index()
+            .and_then(|index| index.peer_search_client())
+    }
     /// The `projects` list (live projects, stored order): the current value and every change, or why
     /// this host serves no projects.
     fn watch_projects(

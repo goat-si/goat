@@ -68,6 +68,37 @@ fn format_json(outcome: &CliOutcome) -> CliOutput {
             }
             Value::Object(map)
         }
+        CliOutcome::Exited { payload, .. } => {
+            let mut redacted = payload.clone();
+            crate::control::redact_value(&mut redacted, &[]);
+            let timed_out = redacted
+                .get("timedOut")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let code = if timed_out {
+                "slot_timeout"
+            } else {
+                "command_failed"
+            };
+            match redacted {
+                Value::Object(entries) => {
+                    let mut map = Map::with_capacity(entries.len() + 2);
+                    map.insert("status".to_owned(), Value::String("error".to_owned()));
+                    map.insert("code".to_owned(), Value::String(code.to_owned()));
+                    for (k, v) in entries {
+                        if k != "status" && k != "code" {
+                            map.insert(k, v);
+                        }
+                    }
+                    Value::Object(map)
+                }
+                other => json!({
+                    "status": "error",
+                    "code": code,
+                    "value": other,
+                }),
+            }
+        }
         CliOutcome::Error { code, message } => json!({
             "status": "error",
             "code": crate::secrets::redact::redact_text(code),
@@ -113,6 +144,16 @@ fn format_human(outcome: &CliOutcome, command: Option<&CliCommand>) -> CliOutput
                 stdout: crate::secrets::redact::redact_text(&text),
                 stderr: String::new(),
                 exit_code: EXIT_NEEDS_APPROVAL,
+            }
+        }
+        CliOutcome::Exited { exit_code, payload } => {
+            let mut redacted = payload.clone();
+            crate::control::redact_value(&mut redacted, &[]);
+            let (stdout, stderr) = render_slot_human(&redacted);
+            CliOutput {
+                stdout: crate::secrets::redact::redact_text(&stdout),
+                stderr: crate::secrets::redact::redact_text(&stderr),
+                exit_code: *exit_code,
             }
         }
         CliOutcome::Error { code, message } => {
@@ -293,6 +334,16 @@ fn render_applied_human(value: &Value, command: Option<&CliCommand>) -> String {
             if let Some(rendered) = render_connect_human(value, connect_cmd) {
                 return rendered;
             }
+        }
+        Some(CliCommand::SlotRun(_)) => {
+            let (stdout, stderr) = render_slot_human(value);
+            if stderr.is_empty() {
+                return stdout;
+            }
+            if stdout.is_empty() {
+                return stderr;
+            }
+            return format!("{stdout}\n{stderr}");
         }
         Some(CliCommand::Help) | None => {}
     }
@@ -569,6 +620,48 @@ fn render_usage_human(value: &Value) -> Option<String> {
     }
 
     Some(lines.join("\n"))
+}
+
+fn render_slot_human(value: &Value) -> (String, String) {
+    let slot_id = value.get("slotId").and_then(Value::as_str).unwrap_or("-");
+    let duration_ms = value.get("durationMs").and_then(Value::as_u64).unwrap_or(0);
+    let timed_out = value
+        .get("timedOut")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let exit_code = value.get("exitCode").and_then(Value::as_i64);
+    let out = value
+        .get("stdout")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim_end_matches('\n');
+    let err = value
+        .get("stderr")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim_end_matches('\n');
+
+    let header = if timed_out {
+        format!("slot {slot_id} timed out after {duration_ms}ms")
+    } else if let Some(code) = exit_code {
+        format!("slot {slot_id} exited with code {code} in {duration_ms}ms")
+    } else {
+        format!("slot {slot_id} terminated in {duration_ms}ms")
+    };
+
+    if timed_out || exit_code != Some(0) {
+        let mut stderr_lines = vec![header];
+        if !err.is_empty() {
+            stderr_lines.push(err.to_owned());
+        }
+        (out.to_owned(), stderr_lines.join("\n"))
+    } else {
+        let mut stdout_lines = vec![header];
+        if !out.is_empty() {
+            stdout_lines.push(out.to_owned());
+        }
+        (stdout_lines.join("\n"), err.to_owned())
+    }
 }
 
 fn format_scalar_or_json(value: &Value) -> String {

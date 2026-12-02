@@ -4,7 +4,7 @@ import type { EngineHost, EngineSession } from "../../engine.ts";
 import { assistantMessage, item, reasoning, errorItem } from "../../items.ts";
 import { failureCategory, safeFailure } from "../../failures.ts";
 import { HelperError, type EngineInput, type InitializeParams, type RequestAnswer, type TurnSettings, type TurnOutcome } from "../../protocol.ts";
-import { externalOpenCodeMcpConfig, goatRemoteMcpConfig } from "./goatMcpConfig.ts";
+import { externalOpenCodeMcpConfig, goatRemoteMcpConfig, isReservedOpenCodeMcpName } from "./goatMcpConfig.ts";
 import { childPermissionRules, ownsSubagentDeny, parentPermissionBases, permissionRules, permissionUpdateNeeded, questionId, resumePermissionRules } from "./permissions.ts";
 import { projectTool } from "./project.ts";
 import { safeHost } from "./redact.ts";
@@ -81,12 +81,12 @@ export class OpenCodeSession implements EngineSession {
       const hostSafe = safeHost(host, params, secrets);
       const isExternalServer = Boolean(server.external || externalServerUrl(params));
       if (isExternalServer) {
-        if ((params.externalMcpServers ?? []).some((ext) => ext.providerName.toLowerCase() !== "goat")) {
+        if ((params.externalMcpServers ?? []).some((ext) => !isReservedOpenCodeMcpName(ext.providerName))) {
           hostSafe.log("warn", "Skipping external MCP servers on external OpenCode server");
         }
       } else {
         for (const ext of params.externalMcpServers ?? []) {
-          if (ext.providerName.toLowerCase() === "goat") continue;
+          if (isReservedOpenCodeMcpName(ext.providerName)) continue;
           try {
             const added = await api.mcp.add(
               { name: ext.providerName, config: externalOpenCodeMcpConfig(ext) },

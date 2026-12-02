@@ -36,6 +36,7 @@ use super::names::{
     available_worktree_path, generated_worktree_name, is_same_worktree_path, refuse_option_like_ref,
 };
 use super::space::{DiskSpace, SpaceLevel};
+use super::symlinks::{SymlinkDirectoriesReport, apply_project_symlink_directories};
 
 const OP: &str = "worktree.create";
 
@@ -119,6 +120,8 @@ pub struct CreatedWorktree {
     pub scratch: Option<PathBuf>,
     /// What `.worktreeinclude` copied.
     pub include: Option<IncludeReport>,
+    /// What `symlinkDirectories` in `goat.json` linked or skipped.
+    pub symlinks: Option<SymlinkDirectoriesReport>,
     /// Free space is low (v1 elevated level); the worktree was still made.
     pub disk_warning: Option<String>,
     pub carry_snapshot_oid: Option<String>,
@@ -1048,6 +1051,7 @@ pub async fn create_worktree(
         note: outside_managed_root.then(|| outside_managed_note(&input.default_dir)),
         scratch: None,
         include: None,
+        symlinks: None,
         disk_warning,
         carry_snapshot_oid: None,
     };
@@ -1279,6 +1283,18 @@ pub async fn create_worktree(
     }
 
     if existing != Some(ExistingBranch::Reused) {
+        if let Some(report) = apply_project_symlink_directories(cwd, &path) {
+            if !report.linked.is_empty() {
+                log(&format!(
+                    "Symlinked {} configured directories from project root.",
+                    report.linked.len()
+                ));
+            }
+            for (what, why) in &report.skipped {
+                log(&format!("symlinkDirectories: skipped {what}: {why}."));
+            }
+            created.symlinks = Some(report);
+        }
         match copy_worktree_include(git, cwd, &path).await {
             Ok(Some(report)) => {
                 if !report.copied.is_empty() {

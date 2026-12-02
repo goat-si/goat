@@ -28,6 +28,10 @@ pub const GOAT_PROJECT_FILE_PATH_MAX_UTF16: usize = 512;
 pub const GOAT_PROJECT_FILE_MAX_SCRIPTS: usize = 50;
 /// v1 worktreeSparseExclude isMaxLength(32) (goatProjectFile.ts:128).
 pub const GOAT_PROJECT_FILE_MAX_SPARSE_EXCLUDE: usize = 32;
+/// Maximum number of `symlinkDirectories` entries allowed in `goat.json`.
+pub const GOAT_PROJECT_FILE_MAX_SYMLINK_DIRECTORIES: usize = 32;
+/// Maximum number of `buildOutputs` entries allowed in `goat.json`.
+pub const GOAT_PROJECT_FILE_MAX_BUILD_OUTPUTS: usize = 32;
 /// [ProjectsFile::version] this build writes. A reader refuses a newer version (no-downgrade rule).
 pub const PROJECTS_FILE_VERSION: u32 = 1;
 
@@ -1079,6 +1083,24 @@ pub struct GoatProjectFile {
     #[ts(optional)]
     #[schemars(with = "Vec<GoatProjectFilePath>", length(max = 32))]
     pub worktree_sparse_exclude: Option<Vec<GoatProjectFilePath>>,
+    /// Repository-relative directories symlinked from the project checkout into new worktrees.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "bounded_vec::<_, _, GOAT_PROJECT_FILE_MAX_SYMLINK_DIRECTORIES>"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Vec<GoatProjectFilePath>", length(max = 32))]
+    pub symlink_directories: Option<Vec<GoatProjectFilePath>>,
+    /// Repository-relative build output paths recognized as regenerable artifacts.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "bounded_vec::<_, _, GOAT_PROJECT_FILE_MAX_BUILD_OUTPUTS>"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Vec<GoatProjectFilePath>", length(max = 32))]
+    pub build_outputs: Option<Vec<GoatProjectFilePath>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -1087,4 +1109,93 @@ pub struct GoatProjectFile {
     #[ts(optional)]
     #[schemars(with = "Vec<GoatProjectFileScript>", length(max = 50))]
     pub scripts: Option<Vec<GoatProjectFileScript>>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn goat_project_file_parses_symlink_directories_and_build_outputs() {
+        let raw = json!({
+            "symlinkDirectories": [" .cache/assets ", "vendor/bundle"],
+            "buildOutputs": ["out", "packages/app/.next"]
+        });
+        let parsed: GoatProjectFile = serde_json::from_value(raw).expect("valid goat.json");
+        let symlinks: Vec<&str> = parsed
+            .symlink_directories
+            .as_ref()
+            .expect("symlinkDirectories")
+            .iter()
+            .map(GoatProjectFilePath::as_str)
+            .collect();
+        let outputs: Vec<&str> = parsed
+            .build_outputs
+            .as_ref()
+            .expect("buildOutputs")
+            .iter()
+            .map(GoatProjectFilePath::as_str)
+            .collect();
+        assert_eq!(symlinks, vec![".cache/assets", "vendor/bundle"]);
+        assert_eq!(outputs, vec!["out", "packages/app/.next"]);
+
+        let roundtripped = serde_json::to_value(&parsed).expect("serialize");
+        assert_eq!(
+            roundtripped,
+            json!({
+                "symlinkDirectories": [".cache/assets", "vendor/bundle"],
+                "buildOutputs": ["out", "packages/app/.next"]
+            })
+        );
+    }
+
+    #[test]
+    fn goat_project_file_rejects_invalid_and_over_cap_symlink_directories_and_build_outputs() {
+        // Null is refused (absent-only fields).
+        assert!(
+            serde_json::from_value::<GoatProjectFile>(json!({ "symlinkDirectories": null }))
+                .is_err()
+        );
+        assert!(
+            serde_json::from_value::<GoatProjectFile>(json!({ "buildOutputs": null })).is_err()
+        );
+
+        // Blank path entry is refused.
+        assert!(
+            serde_json::from_value::<GoatProjectFile>(json!({ "symlinkDirectories": ["   "] }))
+                .is_err()
+        );
+        assert!(
+            serde_json::from_value::<GoatProjectFile>(json!({ "buildOutputs": [""] })).is_err()
+        );
+
+        // Over-cap (> 32 entries) is refused.
+        let too_many_symlinks: Vec<String> = (0..=GOAT_PROJECT_FILE_MAX_SYMLINK_DIRECTORIES)
+            .map(|i| format!("dir-{i}"))
+            .collect();
+        assert!(
+            serde_json::from_value::<GoatProjectFile>(json!({
+                "symlinkDirectories": too_many_symlinks
+            }))
+            .is_err()
+        );
+
+        let too_many_outputs: Vec<String> = (0..=GOAT_PROJECT_FILE_MAX_BUILD_OUTPUTS)
+            .map(|i| format!("out-{i}"))
+            .collect();
+        assert!(
+            serde_json::from_value::<GoatProjectFile>(json!({
+                "buildOutputs": too_many_outputs
+            }))
+            .is_err()
+        );
+
+        // Over-long path (> 512 UTF-16 units) is refused.
+        let too_long = "a".repeat(GOAT_PROJECT_FILE_PATH_MAX_UTF16 + 1);
+        assert!(
+            serde_json::from_value::<GoatProjectFile>(json!({ "symlinkDirectories": [too_long] }))
+                .is_err()
+        );
+    }
 }

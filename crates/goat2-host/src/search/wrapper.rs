@@ -293,6 +293,11 @@ pub async fn run_search(
 impl crate::core::Host {
     /// Serve searches from `index`. Set once, at start.
     pub fn set_search(&self, index: Arc<SearchIndex>) {
+        if index.peer_search_client().is_none() {
+            index.set_peer_search(Arc::new(super::federated::PenPeerSearchClient::new(
+                self.inner.pen_links.clone(),
+            )));
+        }
         let _ = self.inner.search.set(index);
     }
 
@@ -300,9 +305,11 @@ impl crate::core::Host {
         self.inner.search.get()
     }
 
-    /// Run a search off the async runtime; None when search is off.
+    /// Run a thread search across this host's index and connected peers; None when search is off.
     pub async fn search_threads(&self, req: SearchRequest) -> Option<SearchResult<SearchResults>> {
-        Some(run_search(self.search_index()?.clone(), req).await)
+        let index = self.search_index()?.clone();
+        let peers = index.peer_search_client();
+        Some(super::federated::search_with_peers(index, peers, req).await)
     }
 
     /// Rebuild the index from the thread folders (maintenance, on demand); None when search is

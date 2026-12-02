@@ -525,6 +525,7 @@ pub async fn execute(data_dir: &Path, command: &CliCommand) -> CliOutcome {
         CliCommand::MachinesForget { node_id } => execute_machines_forget(data_dir, node_id).await,
         CliCommand::ComputerUse { enabled } => execute_computer_use(data_dir, *enabled).await,
         CliCommand::Usage { window, refresh } => execute_usage(data_dir, *window, *refresh).await,
+        CliCommand::SlotRun(slot_args) => super::slot::execute(data_dir, slot_args).await,
         CliCommand::Connect(connect_cmd) => execute_connect(data_dir, connect_cmd).await,
     }
 }

@@ -8,6 +8,7 @@
 pub mod args;
 pub mod client;
 pub mod output;
+pub mod slot;
 
 #[cfg(test)]
 mod tests;
@@ -30,16 +31,23 @@ pub enum CliOutcome {
         message: String,
         details: Option<serde_json::Value>,
     },
+    /// Command ran a local subprocess that exited non-zero or timed out, carrying its structured
+    /// payload and propagated process exit code.
+    Exited {
+        exit_code: i32,
+        payload: serde_json::Value,
+    },
     /// Command was refused or failed.
     Error { code: String, message: String },
 }
 
 impl CliOutcome {
-    /// Maps this outcome to the CLI process exit code (`0`, `1`, or `2`).
+    /// Maps this outcome to the CLI process exit code (`0`, `1`, `2`, or a child exit code).
     pub fn exit_code(&self) -> i32 {
         match self {
             Self::Applied(_) => EXIT_OK,
             Self::NeedsApproval { .. } => EXIT_NEEDS_APPROVAL,
+            Self::Exited { exit_code, .. } => *exit_code,
             Self::Error { .. } => EXIT_ERROR,
         }
     }
@@ -93,6 +101,9 @@ pub async fn run_args(argv: Vec<String>) -> CliOutput {
         }
     };
 
-    let outcome = client::execute(&data_dir, &parsed.command).await;
+    let outcome = match &parsed.command {
+        args::CliCommand::SlotRun(slot_args) => slot::execute(&data_dir, slot_args).await,
+        _ => client::execute(&data_dir, &parsed.command).await,
+    };
     output::format_outcome(&outcome, Some(&parsed.command), parsed.json)
 }

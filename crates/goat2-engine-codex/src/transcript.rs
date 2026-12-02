@@ -142,6 +142,8 @@ impl MatchRules {
             "/params/config/mcp_servers.goat/disabled_tools".to_string(),
             "/params/config/mcp_servers.goat/tool_timeout_sec".to_string(),
             "/params/config/mcp_servers.goat-direct".to_string(),
+            "/params/config/shell_environment_policy.set.GOAT_THREAD_ID".to_string(),
+            "/params/config/tools.mcp__goat__".to_string(),
         ];
         wildcards.extend(transcript.wildcards());
         Self {

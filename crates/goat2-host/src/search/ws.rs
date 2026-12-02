@@ -13,7 +13,8 @@ use goat2_contracts::{
 };
 use serde_json::Value;
 
-use super::{SearchIndex, SearchMatch, SearchRequest, SearchResults, run_search};
+use super::federated::{PeerSearchClient, search_with_peers};
+use super::{SearchIndex, SearchMatch, SearchRequest, SearchResults};
 use crate::api::{Reason, WsHost, command_error};
 
 /// v1 `buildSearchSnippet` length (SearchSnippet), in UTF-16 units.
@@ -89,12 +90,29 @@ pub async fn serve(host: &dyn WsHost, taken: Taken) -> HostFrame {
     if let Err(error) = host.reserve_read(&taken.key, taken.args).await {
         return HostFrame::command_err(taken.req_id, error);
     }
-    reply(host.search_index(), taken.req_id, taken.request).await
+    reply_with_peers(
+        host.search_index(),
+        host.peer_search_client(),
+        taken.req_id,
+        taken.request,
+    )
+    .await
 }
 
 /// Search `index` (None: this host serves no search) and answer.
 pub async fn reply(
     index: Option<Arc<SearchIndex>>,
+    req_id: String,
+    request: SearchRequest,
+) -> HostFrame {
+    let peers = index.as_ref().and_then(|idx| idx.peer_search_client());
+    reply_with_peers(index, peers, req_id, request).await
+}
+
+/// Search `index` plus optional connected peers and answer.
+pub async fn reply_with_peers(
+    index: Option<Arc<SearchIndex>>,
+    peers: Option<Arc<dyn PeerSearchClient>>,
     req_id: String,
     request: SearchRequest,
 ) -> HostFrame {
@@ -104,7 +122,7 @@ pub async fn reply(
             command_error(Reason::NotAvailable, "thread search is off on this host"),
         );
     };
-    match run_search(index, request).await {
+    match search_with_peers(index, peers, request).await {
         Err(error) => {
             // The detail (SQLite or store text) stays in the host log, never on the wire.
             tracing::warn!(%error, "search_threads failed");

@@ -19,4 +19,12 @@ iconPath?: string, defaultThreadEnvMode?: ThreadEnvMode, worktreeSubmodules?: Wo
 /**
  * Repository-relative directories new worktrees leave out (sparse checkout).
  */
-worktreeSparseExclude?: Array<string>, scripts?: Array<GoatProjectFileScript>, };
+worktreeSparseExclude?: Array<string>,
+/**
+ * Repository-relative directories symlinked from the project checkout into new worktrees.
+ */
+symlinkDirectories?: Array<string>,
+/**
+ * Repository-relative build output paths recognized as regenerable artifacts.
+ */
+buildOutputs?: Array<string>, scripts?: Array<GoatProjectFileScript>, };

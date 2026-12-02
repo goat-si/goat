@@ -1004,3 +1004,424 @@ async fn run_args_connect_delete_account_requires_confirm_flag_and_login_require
         assert!(!login_out.stdout.contains("accounts.goat.sh"));
     }
 }
+
+#[test]
+fn parses_slot_run_and_validates_flags_without_echoing_env_values() {
+    use super::args::SlotRunArgs;
+    use super::slot::{DEFAULT_MAX_SLOTS, DEFAULT_TIMEOUT_SECS, DEFAULT_WAIT_SECS};
+
+    let basic = parse_slice(&["slot", "run", "--", "echo", "hello"]).unwrap();
+    assert!(!basic.json);
+    assert_eq!(
+        basic.command,
+        CliCommand::SlotRun(SlotRunArgs {
+            slot: None,
+            dir: None,
+            max_slots: DEFAULT_MAX_SLOTS,
+            timeout_secs: DEFAULT_TIMEOUT_SECS,
+            wait_secs: DEFAULT_WAIT_SECS,
+            env: Vec::new(),
+            command: vec!["echo".into(), "hello".into()],
+        })
+    );
+
+    // Flags after `--` belong to the child command, not to `goat2` or `slot run`.
+    let full = parse_slice(&[
+        "--json",
+        "slot",
+        "run",
+        "--slot",
+        "worker_1.a-b",
+        "--dir=/tmp/work",
+        "--max-slots",
+        "8",
+        "--timeout-secs=60",
+        "--wait-secs",
+        "10",
+        "--env",
+        "FOO=bar=baz",
+        "--env=SECOND=2",
+        "--",
+        "echo",
+        "--slot",
+        "ignored",
+        "-h",
+        "--json",
+    ])
+    .unwrap();
+    assert!(full.json);
+    assert_eq!(
+        full.command,
+        CliCommand::SlotRun(SlotRunArgs {
+            slot: Some("worker_1.a-b".into()),
+            dir: Some(PathBuf::from("/tmp/work")),
+            max_slots: 8,
+            timeout_secs: 60,
+            wait_secs: 10,
+            env: vec![
+                ("FOO".into(), "bar=baz".into()),
+                ("SECOND".into(), "2".into()),
+            ],
+            command: vec![
+                "echo".into(),
+                "--slot".into(),
+                "ignored".into(),
+                "-h".into(),
+                "--json".into(),
+            ],
+        })
+    );
+
+    // Path traversal and unsafe characters in --slot are rejected.
+    for bad_slot in [
+        "../escape",
+        "a/b",
+        "a\\b",
+        ".hidden",
+        "bad..name",
+        "",
+        "a\0b",
+        &"x".repeat(65),
+    ] {
+        let err = parse_slice(&["slot", "run", "--slot", bad_slot, "--", "true"]).unwrap_err();
+        assert_eq!(err.code, "invalid_slot_name", "slot={bad_slot:?}");
+    }
+
+    // Missing command and invalid numeric bounds are rejected.
+    assert_eq!(
+        parse_slice(&["slot", "run"]).unwrap_err().code,
+        "invalid_arguments"
+    );
+    assert_eq!(
+        parse_slice(&["slot", "run", "--"]).unwrap_err().code,
+        "invalid_arguments"
+    );
+    assert_eq!(
+        parse_slice(&["slot", "run", "--max-slots", "0", "--", "true"])
+            .unwrap_err()
+            .code,
+        "invalid_arguments"
+    );
+    assert_eq!(
+        parse_slice(&["slot", "run", "--max-slots", "65", "--", "true"])
+            .unwrap_err()
+            .code,
+        "invalid_arguments"
+    );
+    assert_eq!(
+        parse_slice(&["slot", "run", "--timeout-secs", "0", "--", "true"])
+            .unwrap_err()
+            .code,
+        "invalid_arguments"
+    );
+    assert_eq!(
+        parse_slice(&["slot", "run", "--timeout-secs", "86401", "--", "true"])
+            .unwrap_err()
+            .code,
+        "invalid_arguments"
+    );
+    assert_eq!(
+        parse_slice(&["slot", "run", "--wait-secs", "3601", "--", "true"])
+            .unwrap_err()
+            .code,
+        "invalid_arguments"
+    );
+
+    // Malformed --env errors MUST never echo secret values.
+    let no_eq = parse_slice(&[
+        "slot",
+        "run",
+        "--env",
+        "SUPER_SECRET_CANARY_NO_EQUALS",
+        "--",
+        "true",
+    ])
+    .unwrap_err();
+    assert_eq!(no_eq.code, "invalid_arguments");
+    assert!(!no_eq.message.contains("SUPER_SECRET_CANARY_NO_EQUALS"));
+
+    let bad_key = parse_slice(&[
+        "slot",
+        "run",
+        "--env=1BAD=secret-token-canary-998877",
+        "--",
+        "true",
+    ])
+    .unwrap_err();
+    assert_eq!(bad_key.code, "invalid_arguments");
+    assert!(!bad_key.message.contains("secret-token-canary-998877"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn slot_run_executes_injects_slot_env_and_scrubs_secrets() {
+    let data = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let secret = "slot-secret-canary-424242";
+
+    let out = super::run_args(vec![
+        "--json".into(),
+        "--data-dir".into(),
+        data.path().display().to_string(),
+        "slot".into(),
+        "run".into(),
+        "--slot".into(),
+        "build-1".into(),
+        "--dir".into(),
+        work.path().display().to_string(),
+        "--env".into(),
+        format!("MY_SECRET={secret}"),
+        "--".into(),
+        "/bin/sh".into(),
+        "-c".into(),
+        "printf 'id=%s dir=%s pwd=%s sec=%s' \"$GOAT_SLOT_ID\" \"$GOAT_SLOT_DIR\" \"$(pwd -P)\" \"$MY_SECRET\"".into(),
+    ])
+    .await;
+
+    assert_eq!(out.exit_code, EXIT_OK, "stderr={}", out.stderr);
+    assert!(out.stderr.is_empty());
+    let decoded: Value = serde_json::from_str(&out.stdout).unwrap();
+    assert_eq!(decoded["status"], "ok");
+    assert_eq!(decoded["slotId"], "build-1");
+    assert_eq!(decoded["exitCode"], 0);
+    assert_eq!(decoded["timedOut"], false);
+
+    let expected_slot_dir = data.path().join("slots").join("work").join("build-1");
+    assert_eq!(
+        decoded["slotDir"].as_str().unwrap(),
+        expected_slot_dir.display().to_string()
+    );
+    assert!(expected_slot_dir.is_dir());
+
+    let stdout = decoded["stdout"].as_str().unwrap();
+    assert!(stdout.contains("id=build-1"), "stdout={stdout}");
+    assert!(
+        stdout.contains(&format!("dir={}", expected_slot_dir.display())),
+        "stdout={stdout}"
+    );
+    let canonical_work = std::fs::canonicalize(work.path()).unwrap();
+    assert!(
+        stdout.contains(&format!("pwd={}", canonical_work.display())),
+        "stdout={stdout}"
+    );
+    assert!(!stdout.contains(secret), "secret leaked in stdout");
+    assert!(!out.stdout.contains(secret), "secret leaked in json output");
+    // Lockfile is released after completion.
+    assert!(!data.path().join("slots").join("build-1.lock").exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn slot_run_propagates_nonzero_exit_code_and_rejects_bad_dir() {
+    let data = tempfile::tempdir().unwrap();
+
+    let out = super::run_args(vec![
+        "--json".into(),
+        "--data-dir".into(),
+        data.path().display().to_string(),
+        "slot".into(),
+        "run".into(),
+        "--".into(),
+        "/bin/sh".into(),
+        "-c".into(),
+        "echo fail-msg >&2; exit 42".into(),
+    ])
+    .await;
+
+    assert_eq!(out.exit_code, 42);
+    let decoded: Value = serde_json::from_str(&out.stdout).unwrap();
+    assert_eq!(decoded["status"], "error");
+    assert_eq!(decoded["code"], "command_failed");
+    assert_eq!(decoded["exitCode"], 42);
+    assert_eq!(decoded["timedOut"], false);
+    assert!(decoded["stderr"].as_str().unwrap().contains("fail-msg"));
+
+    // Non-existent --dir returns invalid_dir.
+    let bad_dir = data.path().join("does-not-exist");
+    let bad_out = super::run_args(vec![
+        "--json".into(),
+        "--data-dir".into(),
+        data.path().display().to_string(),
+        "slot".into(),
+        "run".into(),
+        "--dir".into(),
+        bad_dir.display().to_string(),
+        "--".into(),
+        "true".into(),
+    ])
+    .await;
+    assert_eq!(bad_out.exit_code, EXIT_ERROR);
+    let bad_json: Value = serde_json::from_str(&bad_out.stdout).unwrap();
+    assert_eq!(bad_json["code"], "invalid_dir");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn slot_run_enforces_max_slots_concurrency_cap_and_wait_recovery() {
+    use std::time::Duration;
+
+    let data = tempfile::tempdir().unwrap();
+    // Hold the single slot in a 1-slot pool.
+    let lease = super::slot::acquire_slot(data.path(), None, 1, Duration::ZERO)
+        .await
+        .expect("acquire slot-0");
+    assert_eq!(lease.slot_id(), "slot-0");
+
+    // Immediate run with --max-slots 1 and --wait-secs 0 must fail with slot_busy.
+    let busy_out = super::run_args(vec![
+        "--json".into(),
+        "--data-dir".into(),
+        data.path().display().to_string(),
+        "slot".into(),
+        "run".into(),
+        "--max-slots".into(),
+        "1".into(),
+        "--wait-secs".into(),
+        "0".into(),
+        "--".into(),
+        "true".into(),
+    ])
+    .await;
+    assert_eq!(busy_out.exit_code, EXIT_ERROR);
+    let busy_json: Value = serde_json::from_str(&busy_out.stdout).unwrap();
+    assert_eq!(busy_json["code"], "slot_busy");
+
+    // With --max-slots 2, a second run acquires slot-1 cleanly while slot-0 is still held.
+    let second_out = super::run_args(vec![
+        "--json".into(),
+        "--data-dir".into(),
+        data.path().display().to_string(),
+        "slot".into(),
+        "run".into(),
+        "--max-slots".into(),
+        "2".into(),
+        "--".into(),
+        "/bin/sh".into(),
+        "-c".into(),
+        "printf '%s' \"$GOAT_SLOT_ID\"".into(),
+    ])
+    .await;
+    assert_eq!(second_out.exit_code, EXIT_OK);
+    let second_json: Value = serde_json::from_str(&second_out.stdout).unwrap();
+    assert_eq!(second_json["slotId"], "slot-1");
+
+    // Releasing slot-0 lets a waiting runner acquire slot-0.
+    let data_path = data.path().to_path_buf();
+    let release_task = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        drop(lease);
+    });
+    let waited = super::slot::acquire_slot(&data_path, None, 1, Duration::from_secs(5))
+        .await
+        .expect("waited slot acquisition should succeed after release");
+    assert_eq!(waited.slot_id(), "slot-0");
+    release_task.await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn slot_run_timeout_kills_and_reaps_child_after_startup_signal() {
+    use super::args::SlotRunArgs;
+    use std::time::Duration;
+
+    let data = tempfile::tempdir().unwrap();
+    let ready_file = data.path().join("child.ready");
+    let pid_file = data.path().join("child.pid");
+
+    // Child proves startup by writing its PID and creating the ready marker BEFORE the short
+    // timeout deadline is armed, then sleeps indefinitely until killed.
+    let script = format!(
+        "echo $$ > '{}'; touch '{}'; exec sleep 60",
+        pid_file.display(),
+        ready_file.display()
+    );
+    let args = SlotRunArgs {
+        slot: Some("timeout-slot".into()),
+        dir: Some(data.path().to_path_buf()),
+        max_slots: 1,
+        timeout_secs: 1,
+        wait_secs: 0,
+        env: Vec::new(),
+        command: vec!["/bin/sh".into(), "-c".into(), script],
+    };
+
+    let outcome = super::slot::execute_with_options(
+        data.path(),
+        &args,
+        Duration::from_millis(150),
+        Duration::ZERO,
+        Some(&ready_file),
+    )
+    .await;
+
+    match outcome {
+        CliOutcome::Exited { exit_code, payload } => {
+            assert_eq!(exit_code, EXIT_ERROR);
+            assert_eq!(payload["slotId"], "timeout-slot");
+            assert_eq!(payload["timedOut"], true);
+            assert!(payload["exitCode"].is_null());
+        }
+        other => panic!("expected Exited on timeout, got {other:?}"),
+    }
+
+    // Slot lockfile must be released after timeout.
+    assert!(!data.path().join("slots").join("timeout-slot.lock").exists());
+
+    // Child process must be dead and reaped.
+    let pid_text = std::fs::read_to_string(&pid_file).expect("child wrote pid before timeout");
+    let child_pid: u32 = pid_text.trim().parse().expect("valid child pid");
+    // Brief bounded poll for kernel process table update after SIGKILL + waitpid.
+    let mut alive = true;
+    for _ in 0..20 {
+        if !super::slot::is_pid_alive(child_pid) {
+            alive = false;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(!alive, "timed-out child process {child_pid} still alive");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn slot_run_recovers_stale_or_unheld_lockfiles() {
+    let data = tempfile::tempdir().unwrap();
+    let slots_dir = data.path().join("slots");
+    std::fs::create_dir_all(&slots_dir).unwrap();
+
+    // Write a stale lockfile referencing a dead PID (and holding no flock).
+    let stale_lock = slots_dir.join("slot-0.lock");
+    std::fs::write(
+        &stale_lock,
+        r#"{"pid":4194300,"acquiredAt":"2020-01-01T00:00:00Z","slot":"slot-0"}"#,
+    )
+    .unwrap();
+
+    let out = super::run_args(vec![
+        "--json".into(),
+        "--data-dir".into(),
+        data.path().display().to_string(),
+        "slot".into(),
+        "run".into(),
+        "--max-slots".into(),
+        "1".into(),
+        "--".into(),
+        "/bin/sh".into(),
+        "-c".into(),
+        "printf 'recovered:%s' \"$GOAT_SLOT_ID\"".into(),
+    ])
+    .await;
+
+    assert_eq!(
+        out.exit_code, EXIT_OK,
+        "stdout={} stderr={}",
+        out.stdout, out.stderr
+    );
+    let decoded: Value = serde_json::from_str(&out.stdout).unwrap();
+    assert_eq!(decoded["slotId"], "slot-0");
+    assert_eq!(decoded["stdout"], "recovered:slot-0");
+    assert!(
+        !stale_lock.exists(),
+        "lockfile cleaned up after recovery run"
+    );
+}

@@ -705,3 +705,20 @@ fn loader_rejects_generated_and_alias_collisions() {
         assert!(catalog::load(&[b(), a()]).is_err());
     }
 }
+
+#[test]
+fn docs_and_environment_read_entries_are_registered_as_read_tools() {
+    for (path, tool_name) in [
+        ("docs.search", "goat_docs_search"),
+        ("docs.read", "goat_docs_read"),
+        ("environment.read", "goat_environment_read"),
+    ] {
+        let e = entry(path).unwrap_or_else(|| panic!("missing registry entry {path}"));
+        assert_eq!(e["path"], path);
+        assert_eq!(e["name"], tool_name);
+        assert_eq!(e["effect"], "read");
+        assert_eq!(e["requires"], "either");
+        assert_eq!(e["inputSchema"]["additionalProperties"], false);
+        assert_eq!(entry(tool_name).unwrap()["path"], path);
+    }
+}

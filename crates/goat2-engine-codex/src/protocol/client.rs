@@ -342,10 +342,16 @@ pub const GOAT_MCP_TOOL_TIMEOUT_SEC: u64 = 65 * 60;
 /// MCP servers are injected (GOAT v1 `CodexThreadRuntimeParams.ts:19` @ `916b5ccc1b2`).
 pub const MCP_OPTIONAL_STARTUP_GRACE_MS: u64 = 10_000;
 
+/// Dotted config override key exposing the active GOAT thread id to Codex shell commands.
+pub const SHELL_ENV_GOAT_THREAD_ID_KEY: &str = "shell_environment_policy.set.GOAT_THREAD_ID";
+
+/// Dotted config override key configuring GOAT MCP tool enablement and approval policy.
+pub const GOAT_MCP_TOOLS_CONFIG_KEY: &str = "tools.mcp__goat__";
+
 /// Build the dotted config overrides that give Codex the GOAT MCP server, twice: `goat` with
 /// [GOAT_DIRECT_TOOLS] disabled (serving non-core listed tools such as `goat_screen_run`), and
-/// `goat-direct` with only [GOAT_DIRECT_TOOLS], outside code mode and deferred loading (adapted
-/// from GOAT v1 `CodexThreadRuntimeParams.ts:85-101` @ 916b5ccc1b2).
+/// `goat-direct` with only [GOAT_DIRECT_TOOLS], outside code mode and deferred loading, plus
+/// `tools.mcp__goat__` enablement/approval policy.
 pub fn goat_mcp_config(url: &str, token: &str) -> Map<String, Value> {
     let mut headers = BTreeMap::new();
     headers.insert("Authorization".to_string(), format!("Bearer {token}"));
@@ -367,6 +373,13 @@ pub fn goat_mcp_config(url: &str, token: &str) -> Map<String, Value> {
             "enabled_tools": GOAT_DIRECT_TOOLS,
             "omit_tools_from": ["code_mode", "deferred"],
             "tool_timeout_sec": GOAT_MCP_TOOL_TIMEOUT_SEC,
+        }),
+    );
+    config.insert(
+        GOAT_MCP_TOOLS_CONFIG_KEY.to_string(),
+        serde_json::json!({
+            "enabled": true,
+            "approval_mode": "auto",
         }),
     );
     config
@@ -447,7 +460,14 @@ impl ThreadOptions {
             )
             .config,
         );
-        // Insert built-in "goat" and "goat-direct" LAST so they always win.
+        // Expose the active GOAT thread id to Codex shell commands without legacy env names.
+        if let Some(thread_id) = self.thread_id.as_deref().filter(|id| !id.trim().is_empty()) {
+            config.insert(
+                SHELL_ENV_GOAT_THREAD_ID_KEY.to_string(),
+                Value::String(thread_id.to_string()),
+            );
+        }
+        // Insert built-in "goat", "goat-direct", and "tools.mcp__goat__" LAST so they always win.
         if let Some((url, token)) = &self.goat_mcp {
             for (k, v) in goat_mcp_config(url, token) {
                 config.insert(k, v);
@@ -520,5 +540,100 @@ pub fn turn_steer_params(
         input,
         expected_turn_id: expected_turn_id.into(),
         client_user_message_id: client_message_id.map(str::to_string),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn start_and_resume_inject_shell_env_thread_id_and_goat_mcp_tools() {
+        let opts = ThreadOptions {
+            cwd: "/workspace".into(),
+            thread_id: Some("thr-launch-42".into()),
+            goat_mcp: Some(("http://127.0.0.1:4242/mcp".into(), "tok-123".into())),
+            ..Default::default()
+        };
+
+        let start = opts.start_params();
+        let start_cfg = start.config.expect("start config present");
+        assert_eq!(
+            start_cfg.get(SHELL_ENV_GOAT_THREAD_ID_KEY),
+            Some(&json!("thr-launch-42"))
+        );
+        assert_eq!(
+            start_cfg.get(GOAT_MCP_TOOLS_CONFIG_KEY),
+            Some(&json!({
+                "enabled": true,
+                "approval_mode": "auto",
+            }))
+        );
+        // Only GOAT_THREAD_ID is injected under shell_environment_policy.set.*.
+        let shell_env_keys: Vec<&str> = start_cfg
+            .keys()
+            .filter(|k| k.starts_with("shell_environment_policy."))
+            .map(String::as_str)
+            .collect();
+        assert_eq!(shell_env_keys, vec![SHELL_ENV_GOAT_THREAD_ID_KEY]);
+
+        let resume = opts.resume_params("codex-native-1");
+        assert_eq!(resume.config, Some(start_cfg));
+    }
+
+    #[test]
+    fn omits_shell_env_and_goat_mcp_tools_when_unset_or_blank() {
+        let empty = ThreadOptions {
+            cwd: "/workspace".into(),
+            thread_id: None,
+            goat_mcp: None,
+            ..Default::default()
+        };
+        assert_eq!(empty.start_params().config, None);
+        assert_eq!(empty.resume_params("codex-native-1").config, None);
+
+        let blank_thread = ThreadOptions {
+            cwd: "/workspace".into(),
+            thread_id: Some("   ".into()),
+            goat_mcp: None,
+            ..Default::default()
+        };
+        assert_eq!(blank_thread.start_params().config, None);
+        assert_eq!(blank_thread.resume_params("codex-native-1").config, None);
+
+        // Only thread_id set -> shell env present, tools.mcp__goat__ absent.
+        let thread_only = ThreadOptions {
+            cwd: "/workspace".into(),
+            thread_id: Some("thr-only-1".into()),
+            goat_mcp: None,
+            ..Default::default()
+        };
+        let cfg = thread_only.start_params().config.expect("config present");
+        assert_eq!(
+            cfg.get(SHELL_ENV_GOAT_THREAD_ID_KEY),
+            Some(&json!("thr-only-1"))
+        );
+        assert!(!cfg.contains_key(GOAT_MCP_TOOLS_CONFIG_KEY));
+
+        // Only goat_mcp set -> tools.mcp__goat__ present, shell env absent.
+        let mcp_only = ThreadOptions {
+            cwd: "/workspace".into(),
+            thread_id: None,
+            goat_mcp: Some(("http://127.0.0.1:4242/mcp".into(), "tok-123".into())),
+            ..Default::default()
+        };
+        let cfg = mcp_only
+            .resume_params("codex-native-2")
+            .config
+            .expect("config present");
+        assert!(!cfg.contains_key(SHELL_ENV_GOAT_THREAD_ID_KEY));
+        assert_eq!(
+            cfg.get(GOAT_MCP_TOOLS_CONFIG_KEY),
+            Some(&json!({
+                "enabled": true,
+                "approval_mode": "auto",
+            }))
+        );
     }
 }

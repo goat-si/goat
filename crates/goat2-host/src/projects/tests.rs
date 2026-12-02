@@ -2221,3 +2221,47 @@ async fn stop_on_settle_terminates_marked_processes_and_respects_worktree_sharin
 
     host.shutdown().await;
 }
+
+#[test]
+fn goat_json_loads_symlink_directories_and_build_outputs() {
+    let env = env();
+    let root = env.repo("symlink-build-outputs");
+    std::fs::write(
+        root.join("goat.json"),
+        r#"{
+          // Shared local directories and build outputs
+          "symlinkDirectories": ["vendor/cache", "assets/models",],
+          "buildOutputs": ["out", "apps/web/.turbo",],
+        }"#,
+    )
+    .unwrap();
+
+    let file = load_goat_project_file(&root).expect("valid goat.json");
+    let symlinks: Vec<&str> = file
+        .symlink_directories
+        .as_ref()
+        .expect("symlinkDirectories")
+        .iter()
+        .map(goat2_contracts::GoatProjectFilePath::as_str)
+        .collect();
+    let outputs: Vec<&str> = file
+        .build_outputs
+        .as_ref()
+        .expect("buildOutputs")
+        .iter()
+        .map(goat2_contracts::GoatProjectFilePath::as_str)
+        .collect();
+    assert_eq!(symlinks, vec!["vendor/cache", "assets/models"]);
+    assert_eq!(outputs, vec!["out", "apps/web/.turbo"]);
+
+    // Over-cap symlinkDirectories makes goat.json invalid and returns None cleanly.
+    let over_cap: Vec<String> = (0..=goat2_contracts::GOAT_PROJECT_FILE_MAX_SYMLINK_DIRECTORIES)
+        .map(|i| format!("dir-{i}"))
+        .collect();
+    std::fs::write(
+        root.join("goat.json"),
+        json!({ "symlinkDirectories": over_cap }).to_string(),
+    )
+    .unwrap();
+    assert!(load_goat_project_file(&root).is_none());
+}

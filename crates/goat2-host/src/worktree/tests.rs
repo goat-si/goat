@@ -6298,3 +6298,267 @@ mod worktree_safety_tests {
         );
     }
 }
+
+mod symlink_directories_and_build_outputs {
+    use super::*;
+    use crate::worktree::create::{CreateWorktreeInput, create_worktree};
+    use crate::worktree::include::{
+        copy_worktree_include, copy_worktree_include_with_build_outputs,
+    };
+    use crate::worktree::symlinks::{
+        apply_symlink_directories, inspect_build_outputs, matches_any_build_output,
+        matches_configured_build_output, resolve_build_outputs,
+    };
+
+    #[test]
+    fn apply_symlink_directories_links_valid_dirs_and_rejects_unsafe_or_existing_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let project_root = dir.path().join("project");
+        let worktree = dir.path().join("worktree");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(project_root.join(".git")).unwrap();
+        std::fs::create_dir_all(project_root.join("shared/cache")).unwrap();
+        std::fs::write(project_root.join("shared/cache/data.txt"), "cached").unwrap();
+        std::fs::create_dir_all(project_root.join("models")).unwrap();
+        std::fs::write(project_root.join("plain-file.txt"), "not a dir").unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::create_dir_all(&worktree).unwrap();
+        // Existing tracked dir in worktree must never be overwritten.
+        std::fs::create_dir_all(worktree.join("models")).unwrap();
+        std::fs::write(worktree.join("models/tracked.txt"), "keep").unwrap();
+        // Symlinked source escaping project_root.
+        std::os::unix::fs::symlink(&outside, project_root.join("escape_link")).unwrap();
+        // Symlinked parent inside worktree.
+        std::os::unix::fs::symlink(&outside, worktree.join("linked_parent")).unwrap();
+        std::fs::create_dir_all(project_root.join("linked_parent/child")).unwrap();
+
+        let configured: Vec<String> = vec![
+            "shared/cache".into(),
+            "missing/dir".into(),
+            "models".into(),
+            "plain-file.txt".into(),
+            "../outside".into(),
+            "/etc".into(),
+            "C:\\temp".into(),
+            ".git/hooks".into(),
+            "escape_link".into(),
+            "linked_parent/child".into(),
+            "shared/cache".into(), // duplicate
+        ];
+
+        let report = apply_symlink_directories(&project_root, &worktree, &configured);
+        assert_eq!(report.linked, vec!["shared/cache"]);
+
+        let linked_target = worktree.join("shared/cache");
+        let meta = std::fs::symlink_metadata(&linked_target).unwrap();
+        assert!(meta.file_type().is_symlink());
+        assert_eq!(
+            std::fs::read_to_string(linked_target.join("data.txt")).unwrap(),
+            "cached"
+        );
+        // Existing tracked directory in worktree was untouched.
+        assert!(
+            !std::fs::symlink_metadata(worktree.join("models"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(
+            std::fs::read_to_string(worktree.join("models/tracked.txt")).unwrap(),
+            "keep"
+        );
+        // Outside directory was never written through linked_parent.
+        assert!(!outside.join("child").exists());
+
+        let skipped_paths: Vec<&str> = report.skipped.iter().map(|(p, _)| p.as_str()).collect();
+        for expected in [
+            "missing/dir",
+            "models",
+            "plain-file.txt",
+            "../outside",
+            "/etc",
+            "C:\\temp",
+            ".git/hooks",
+            "escape_link",
+            "linked_parent/child",
+        ] {
+            assert!(
+                skipped_paths.contains(&expected),
+                "expected {expected} to be skipped, got {:?}",
+                report.skipped
+            );
+        }
+    }
+
+    #[test]
+    fn build_outputs_validation_matching_and_accounting() {
+        let resolved = resolve_build_outputs(&[
+            " out/ ".into(),
+            "packages/app/generated".into(),
+            "OUT".into(), // case-insensitive duplicate
+            "../escape".into(),
+            "/abs/out".into(),
+            ".git/objects".into(),
+        ]);
+        assert_eq!(resolved.paths, vec!["out", "packages/app/generated"]);
+        assert_eq!(resolved.invalid.len(), 3);
+
+        assert_eq!(
+            matches_configured_build_output("out/bundle.js", &resolved.paths).as_deref(),
+            Some("out")
+        );
+        assert_eq!(
+            matches_configured_build_output("PACKAGES/APP/GENERATED/index.d.ts", &resolved.paths)
+                .as_deref(),
+            Some("packages/app/generated")
+        );
+        assert!(matches_configured_build_output("src/main.rs", &resolved.paths).is_none());
+        assert_eq!(
+            matches_any_build_output("target/debug/app", &[]).as_deref(),
+            Some("target")
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let wt = dir.path().join("wt");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(wt.join("out/sub")).unwrap();
+        std::fs::write(wt.join("out/sub/a.bin"), vec![1u8; 100]).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("huge.bin"), vec![2u8; 500]).unwrap();
+        // Symlink inside out/ must not be followed during accounting.
+        std::os::unix::fs::symlink(&outside, wt.join("out/outside_link")).unwrap();
+
+        let accounting =
+            inspect_build_outputs(&wt, &["out".into(), "missing_out".into(), "../bad".into()]);
+        assert_eq!(accounting.total_bytes, 100);
+        assert_eq!(accounting.invalid.len(), 1);
+        assert_eq!(accounting.entries.len(), 2);
+        assert!(accounting.entries[0].exists);
+        assert_eq!(accounting.entries[0].bytes, 100);
+        assert!(!accounting.entries[1].exists);
+    }
+
+    #[tokio::test]
+    async fn worktree_create_applies_symlink_directories_and_worktreeinclude_skips_build_outputs() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        let data = dir.path().join("data");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        sh(&root, &["init", "-b", "main"]);
+        sh(&root, &["config", "user.email", "test@example.com"]);
+        sh(&root, &["config", "user.name", "Test"]);
+
+        std::fs::write(
+            root.join(".gitignore"),
+            ".env.local\nshared-cache/\ncustom-out/\n",
+        )
+        .unwrap();
+        std::fs::write(root.join(".worktreeinclude"), ".env.local\ncustom-out/**\n").unwrap();
+        std::fs::write(
+            root.join("goat.json"),
+            serde_json::json!({
+                "symlinkDirectories": ["shared-cache", "../outside-escape"],
+                "buildOutputs": ["custom-out"]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        sh(
+            &root,
+            &["add", ".gitignore", ".worktreeinclude", "goat.json"],
+        );
+        sh(&root, &["commit", "-m", "initial"]);
+
+        // Ignored local files in project checkout.
+        std::fs::write(root.join(".env.local"), "APP_MODE=dev\n").unwrap();
+        std::fs::create_dir_all(root.join("shared-cache")).unwrap();
+        std::fs::write(root.join("shared-cache/index.bin"), "shared-data").unwrap();
+        std::fs::create_dir_all(root.join("custom-out")).unwrap();
+        std::fs::write(root.join("custom-out/artifact.js"), "compiled").unwrap();
+
+        let git = Git::new("git");
+        let logs = std::sync::Mutex::new(Vec::<String>::new());
+        let created = create_worktree(
+            &git,
+            &CreateWorktreeInput {
+                cwd: root.clone(),
+                ref_name: "main".into(),
+                new_branch: Some("feat/symlinks".into()),
+                base_ref_name: Some("main".into()),
+                path: None,
+                worktrees_directory: String::new(),
+                default_dir: data.join("worktrees"),
+                home: None,
+                submodules: None,
+                skip_setup_hook: true,
+                reuse_existing_branch: false,
+                adopt_existing_checkout: false,
+                carry_snapshot: None,
+                carry_snapshot_oid: None,
+            },
+            &|line| logs.lock().unwrap().push(line.to_owned()),
+        )
+        .await
+        .expect("create worktree");
+
+        // symlinkDirectories created valid symlink and skipped traversal.
+        let symlinks = created.symlinks.as_ref().expect("symlinks report");
+        assert_eq!(symlinks.linked, vec!["shared-cache"]);
+        assert!(
+            symlinks
+                .skipped
+                .iter()
+                .any(|(p, _)| p == "../outside-escape")
+        );
+        assert!(
+            std::fs::symlink_metadata(created.path.join("shared-cache"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(
+            std::fs::read_to_string(created.path.join("shared-cache/index.bin")).unwrap(),
+            "shared-data"
+        );
+
+        // .worktreeinclude copied .env.local and skipped configured buildOutputs (custom-out).
+        let include = created.include.as_ref().expect("include report");
+        assert_eq!(include.copied, vec![".env.local"]);
+        assert!(
+            include
+                .skipped
+                .iter()
+                .any(|(p, why)| p == "custom-out/artifact.js" && why.contains("buildOutputs")),
+            "expected custom-out/artifact.js to be skipped as buildOutputs, got {:?}",
+            include.skipped
+        );
+        assert!(!created.path.join("custom-out/artifact.js").exists());
+
+        // Preparation log mentions both symlinkDirectories and skipped buildOutputs.
+        let all_logs = logs.lock().unwrap().join("\n");
+        assert!(all_logs.contains("Symlinked 1 configured directories"));
+        assert!(all_logs.contains("symlinkDirectories: skipped ../outside-escape"));
+
+        // Direct helper copy_worktree_include_with_build_outputs also respects extra buildOutputs.
+        let wt2 = dir.path().join("manual-wt");
+        std::fs::create_dir_all(&wt2).unwrap();
+        let report2 =
+            copy_worktree_include_with_build_outputs(&git, &root, &wt2, &["custom-out".into()])
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!(report2.copied, vec![".env.local"]);
+        assert!(!wt2.join("custom-out/artifact.js").exists());
+
+        // copy_worktree_include loads goat.json buildOutputs automatically too.
+        let wt3 = dir.path().join("manual-wt-auto");
+        std::fs::create_dir_all(&wt3).unwrap();
+        let report3 = copy_worktree_include(&git, &root, &wt3)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(report3.copied, vec![".env.local"]);
+        assert!(!wt3.join("custom-out/artifact.js").exists());
+    }
+}

@@ -106,6 +106,17 @@
       "description": "Usually [GOAT_PROJECT_FILE_SCHEMA_URL].",
       "type": "string"
     },
+    "buildOutputs": {
+      "description": "Repository-relative build output paths recognized as regenerable artifacts.",
+      "items": {
+        "maxLength": 512,
+        "minLength": 1,
+        "pattern": "\\S",
+        "type": "string"
+      },
+      "maxItems": 32,
+      "type": "array"
+    },
     "defaultThreadEnvMode": {
       "$ref": "#/$defs/ThreadEnvMode"
     },
@@ -121,6 +132,17 @@
         "$ref": "#/$defs/GoatProjectFileScript"
       },
       "maxItems": 50,
+      "type": "array"
+    },
+    "symlinkDirectories": {
+      "description": "Repository-relative directories symlinked from the project checkout into new worktrees.",
+      "items": {
+        "maxLength": 512,
+        "minLength": 1,
+        "pattern": "\\S",
+        "type": "string"
+      },
+      "maxItems": 32,
       "type": "array"
     },
     "worktreeSparseExclude": {

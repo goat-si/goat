@@ -39,7 +39,9 @@ pub const MESH_CAP_MEMORY_SYNC: &str = goat2_mesh::memory_sync::MESH_CAP_MEMORY_
 /// Capability advertised only when a live remote-update transport executor is configured.
 pub const MESH_CAP_REMOTE_UPDATE: &str = "remote_update/1";
 pub const MESH_CAP_MUX: &str = "mux/1";
-pub const MESH_CAPABILITIES: [&str; 7] = [
+/// Peer serves local-only thread search queries on [PEER_SEARCH_PATH].
+pub const MESH_CAP_SEARCH_THREADS: &str = "search_threads/1";
+pub const MESH_CAPABILITIES: [&str; 8] = [
     "cards",
     "host_status",
     "usage",
@@ -47,6 +49,7 @@ pub const MESH_CAPABILITIES: [&str; 7] = [
     MESH_CAP_REMOTE_DISPATCH_LINEAGE,
     MESH_CAP_MEMORY_SYNC,
     MESH_CAP_MUX,
+    MESH_CAP_SEARCH_THREADS,
 ];
 
 /// This host's default `mesh_hello` (does not advertise `remote_update/1` unless a live
@@ -373,6 +376,9 @@ pub const PEER_MEMORY_PATH: &str = "/mesh/memory";
 /// The peer router's authenticated Pen 2 remote-update dispatch path (never on UI listener).
 pub const PEER_REMOTE_UPDATE_PATH: &str = "/mesh/remote_update";
 
+/// The peer router's authenticated Pen 2 local-only thread search path (never on UI listener).
+pub const PEER_SEARCH_PATH: &str = "/mesh/search";
+
 /// A caller Pen proved: its node id and name (the host maps the node id to its device id, never replacing it).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Peer {
@@ -388,6 +394,7 @@ pub enum PeerCapability {
     ReadUsage,
     RemoteDispatch,
     MemorySync,
+    SearchThreads,
     ControlRaft,
     RemoteUpdate,
 }
@@ -662,7 +669,8 @@ impl PeerAccess {
                 PeerRole::Voter,
                 PeerCapability::ReadUsage
                 | PeerCapability::RemoteDispatch
-                | PeerCapability::MemorySync,
+                | PeerCapability::MemorySync
+                | PeerCapability::SearchThreads,
             ) => false,
             (PeerRole::Worker, PeerCapability::ReadCards | PeerCapability::ReadHostStatus) => true,
             (PeerRole::Worker, PeerCapability::RemoteDispatch) => accepting_placements,
@@ -670,6 +678,7 @@ impl PeerAccess {
                 PeerRole::Worker,
                 PeerCapability::ReadUsage
                 | PeerCapability::MemorySync
+                | PeerCapability::SearchThreads
                 | PeerCapability::ControlRaft,
             ) => false,
             (
@@ -678,6 +687,7 @@ impl PeerAccess {
                 | PeerCapability::ReadHostStatus
                 | PeerCapability::ReadUsage
                 | PeerCapability::MemorySync
+                | PeerCapability::SearchThreads
                 | PeerCapability::ControlRaft,
             ) => true,
             (PeerRole::Peer, PeerCapability::RemoteDispatch) => accepting_placements,
@@ -843,6 +853,7 @@ pub fn peer_router(host: Arc<dyn WsHost>, access: Arc<PeerAccess>, options: WsOp
         .route(PEER_MUX_PATH, axum::routing::get(upgrade_mux))
         .route(PEER_RPC_PATH, axum::routing::get(upgrade_rpc))
         .route(PEER_MEMORY_PATH, axum::routing::get(upgrade_memory))
+        .route(PEER_SEARCH_PATH, axum::routing::get(upgrade_search))
         .route(
             PEER_REMOTE_UPDATE_PATH,
             axum::routing::get(upgrade_remote_update),
@@ -1734,4 +1745,143 @@ async fn mux_connection(
         h.abort();
     }
     writer.abort();
+}
+
+/// Maximum time a `/mesh/search` peer stream may remain open waiting for one request/reply cycle.
+const PEER_SEARCH_SERVER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+async fn upgrade_search(
+    State(app): State<PeerApp>,
+    ConnectInfo(PeerAddr(peer)): ConnectInfo<PeerAddr>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    if !app
+        .access
+        .peer_may(&peer.node_id, PeerCapability::SearchThreads)
+    {
+        return axum::http::StatusCode::FORBIDDEN.into_response();
+    }
+    let Some(machine) = app.host.this_machine() else {
+        tracing::warn!(
+            node = %peer.node_id,
+            "peer search refused: this host's machine id is not known yet"
+        );
+        return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let Some(index) = app.host.search_index() else {
+        return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    ws.max_message_size(goat2_contracts::limits::WS_MAX_CLIENT_MESSAGE_BYTES)
+        .max_frame_size(goat2_contracts::limits::WS_MAX_CLIENT_MESSAGE_BYTES)
+        .on_upgrade(move |socket| search_connection(socket, app, peer, machine, index))
+}
+
+async fn wait_search_revoked(
+    access: &PeerAccess,
+    node_id: &str,
+    members: &mut watch::Receiver<BTreeSet<String>>,
+) {
+    loop {
+        if !access.peer_may(node_id, PeerCapability::SearchThreads) {
+            return;
+        }
+        if members.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+async fn search_connection(
+    mut socket: WebSocket,
+    app: PeerApp,
+    peer: Arc<Peer>,
+    machine: goat2_contracts::MachineRef,
+    index: Arc<crate::search::SearchIndex>,
+) {
+    use crate::search::federated::{PeerSearchRequest, PeerSearchResponse};
+
+    let mut members = app.access.members.subscribe();
+    if !app
+        .access
+        .peer_may(&peer.node_id, PeerCapability::SearchThreads)
+    {
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(1), socket.close()).await;
+        return;
+    }
+
+    let deadline = tokio::time::Instant::now() + PEER_SEARCH_SERVER_TIMEOUT;
+    let hello = HostFrame::MeshHello {
+        hello: this_hello(),
+        machine: machine.clone(),
+    };
+    let Ok(hello_text) = serde_json::to_string(&hello) else {
+        let _ = socket.close().await;
+        return;
+    };
+
+    let exchange = async {
+        socket.send(Message::Text(hello_text.into())).await?;
+
+        let req_text = loop {
+            match socket.recv().await {
+                Some(Ok(Message::Text(text))) => break text,
+                Some(Ok(Message::Ping(payload))) => {
+                    let _ = socket.send(Message::Pong(payload)).await;
+                }
+                Some(Ok(Message::Pong(_))) => continue,
+                Some(Ok(Message::Close(_))) | None => return Ok::<(), axum::Error>(()),
+                Some(Ok(_)) => continue,
+                Some(Err(err)) => return Err(err),
+            }
+        };
+
+        let response = match serde_json::from_str::<PeerSearchRequest>(&req_text) {
+            Ok(wire_req) => match wire_req.into_local_request() {
+                Ok(local_req) => {
+                    // Anti-loop invariant: peer search ALWAYS queries the local index only,
+                    // never fanning out to other peers.
+                    match crate::search::run_search(index, local_req).await {
+                        Ok(results) => PeerSearchResponse::ok(machine.clone(), results),
+                        Err(err) => {
+                            tracing::warn!(node = %peer.node_id, %err, "peer local search failed");
+                            PeerSearchResponse::err(
+                                Some(machine.clone()),
+                                "local thread search failed",
+                            )
+                        }
+                    }
+                }
+                Err(reason) => PeerSearchResponse::err(Some(machine.clone()), reason),
+            },
+            Err(_) => PeerSearchResponse::err(Some(machine.clone()), "invalid search request"),
+        };
+
+        let payload_text = match serde_json::to_string(&response) {
+            Ok(text) if text.len() <= goat2_contracts::limits::HOST_FRAME_MAX_BYTES => text,
+            Ok(_) => {
+                tracing::warn!(
+                    node = %peer.node_id,
+                    "peer search payload exceeded host frame cap"
+                );
+                serde_json::to_string(&PeerSearchResponse::err(
+                    Some(machine),
+                    "search response exceeded maximum frame size",
+                ))
+                .unwrap_or_default()
+            }
+            Err(_) => return Ok(()),
+        };
+
+        socket.send(Message::Text(payload_text.into())).await?;
+        let _ = socket.close().await;
+        Ok(())
+    };
+
+    tokio::select! {
+        _ = tokio::time::timeout_at(deadline, exchange) => {}
+        () = wait_search_revoked(&app.access, &peer.node_id, &mut members) => {
+            tracing::info!(node = %peer.node_id, "peer lost search_threads access mid-query: closing stream");
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(1), socket.close()).await;
+        }
+    }
 }

@@ -326,6 +326,12 @@ pub(super) fn validate(path: &str, args: &Value) -> Option<Result<(), serde_json
         "ssh.thread_launch" => Some(check_decode::<SshThreadLaunchArgs>(args)),
         "ssh.host_list" => Some(check_decode::<SshHostListArgs>(args)),
         "ssh.host_status" => Some(check_decode::<SshHostStatusArgs>(args)),
+        // Docs and environment inspection
+        "docs.search" => Some(check_decode::<super::docs::DocsSearchArgs>(args)),
+        "docs.read" => Some(check_decode::<super::docs::DocsReadArgs>(args)),
+        "environment.read" => Some(check_decode::<super::environment::EnvironmentReadArgs>(
+            args,
+        )),
         // Remote update orchestration
         "remote_update.status" => Some(check_decode::<RemoteUpdateStatusArgs>(args)),
         "remote_update.pre_stage" => Some(check_decode::<RemoteUpdatePreStageArgs>(args)),
@@ -402,6 +408,9 @@ pub(super) async fn dispatch(
         | "ssh.thread_launch"
         | "ssh.host_list"
         | "ssh.host_status"
+        | "docs.search"
+        | "docs.read"
+        | "environment.read"
         | "remote_update.status"
         | "remote_update.pre_stage"
         | "remote_update.apply_staged_restart"
@@ -456,6 +465,9 @@ pub(crate) async fn handle_host(
         "ssh.thread_launch" => Some(handle_ssh_thread_launch(host, caller, args).await),
         "ssh.host_list" => Some(handle_ssh_host_list(host, caller, args).await),
         "ssh.host_status" => Some(handle_ssh_host_status(host, caller, args).await),
+        "docs.search" => Some(super::docs::handle_search(host, caller, args).await),
+        "docs.read" => Some(super::docs::handle_read(host, caller, args).await),
+        "environment.read" => Some(super::environment::handle_read(host, caller, args).await),
         "remote_update.status" => Some(handle_remote_update_status(host, caller, args).await),
         "remote_update.pre_stage" => Some(handle_remote_update_pre_stage(host, caller, args).await),
         "remote_update.apply_staged_restart" => {
@@ -2907,6 +2919,164 @@ mod tests {
         .await
         .unwrap();
         assert!(matches!(launched, SurfaceResult::Error { .. }));
+    }
+
+    #[tokio::test]
+    async fn docs_search_and_docs_read_work_through_host_and_block_traversal() {
+        let (host, codex, _host_dir) = make_host().await;
+        // Keep the workspace outside host's private data_dir so PrivateData allows workspace docs.
+        let ws_container = tempfile::tempdir().unwrap();
+        let workspace = ws_container.path().join("ws");
+        let docs_dir = workspace.join("docs");
+        std::fs::create_dir_all(&docs_dir).unwrap();
+        std::fs::write(
+            docs_dir.join("architecture.md"),
+            "# Architecture Overview\nGOAT uses isolated worktrees.\nLine three details.\n",
+        )
+        .unwrap();
+        let outside = ws_container.path().join("outside.txt");
+        std::fs::write(&outside, "SECRET_OUTSIDE_CONTENT").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, docs_dir.join("leak.md")).unwrap();
+
+        let cwd = workspace.display().to_string();
+        let (_, caller) = start_thread(&host, &codex, "docs-thread", &cwd).await;
+
+        // Bundled + workspace search via handle_host.
+        let search = handle_host(
+            &host,
+            &caller,
+            "docs.search",
+            json!({ "query": "Architecture Overview", "scope": "all", "limit": 5 }),
+        )
+        .await
+        .unwrap();
+        let SurfaceResult::Ok { value: sv, .. } = search else {
+            panic!("expected ok docs.search: {search:?}");
+        };
+        let matches = sv["matches"].as_array().unwrap();
+        assert!(!matches.is_empty());
+        assert_eq!(matches[0]["path"], "docs/architecture.md");
+        assert_eq!(matches[0]["source"], "workspace");
+
+        // Bundled read via handle_host.
+        let bundled = handle_host(
+            &host,
+            &caller,
+            "docs.read",
+            json!({ "path": "bundled/worktrees.md", "startLine": 1, "maxLines": 10 }),
+        )
+        .await
+        .unwrap();
+        let SurfaceResult::Ok { value: bv, .. } = bundled else {
+            panic!("expected ok bundled docs.read: {bundled:?}");
+        };
+        assert_eq!(bv["source"], "bundled");
+        assert!(bv["content"].as_str().unwrap().contains("goat.json"));
+
+        // Workspace read bounded by startLine / maxLines.
+        let ws_read = handle_host(
+            &host,
+            &caller,
+            "docs.read",
+            json!({ "path": "docs/architecture.md", "startLine": 2, "maxLines": 1 }),
+        )
+        .await
+        .unwrap();
+        let SurfaceResult::Ok { value: wv, .. } = ws_read else {
+            panic!("expected ok workspace docs.read: {ws_read:?}");
+        };
+        assert_eq!(wv["source"], "workspace");
+        assert_eq!(wv["content"], "GOAT uses isolated worktrees.");
+        assert_eq!(wv["truncated"], true);
+
+        // Path traversal and symlink escape are rejected without leaking host paths.
+        for bad in ["../outside.txt", "/etc/passwd", "docs/leak.md"] {
+            let res = handle_host(&host, &caller, "docs.read", json!({ "path": bad }))
+                .await
+                .unwrap();
+            let SurfaceResult::Error { error } = res else {
+                panic!("expected rejection for {bad}, got {res:?}");
+            };
+            assert!(matches!(
+                error.code,
+                ErrorCode::InvalidRequest | ErrorCode::PermissionDenied
+            ));
+            assert!(!error.message.contains("SECRET_OUTSIDE_CONTENT"));
+            assert!(
+                !error
+                    .message
+                    .contains(&ws_container.path().display().to_string())
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn environment_read_reports_host_runtime_toolchains_without_secrets() {
+        let (host, codex, dir) = make_host().await;
+        let cwd = dir.path().display().to_string();
+        let (_, caller) = start_thread(&host, &codex, "env-thread", &cwd).await;
+
+        // Deterministic prober verifies schema, OS, runtime, workspace, and toolchains.
+        let probed = super::super::environment::execute_with_prober(
+            &host,
+            &caller,
+            super::super::environment::EnvironmentReadArgs {
+                include_toolchains: Some(true),
+            },
+            |name| async move {
+                super::super::environment::ToolchainInfo {
+                    name: name.to_owned(),
+                    available: name == "git" || name == "rustc",
+                    version: match name {
+                        "git" => Some("git version 2.45.0".to_owned()),
+                        "rustc" => Some("rustc 1.95.0".to_owned()),
+                        _ => None,
+                    },
+                }
+            },
+        )
+        .await;
+        let SurfaceResult::Ok { value: pv, .. } = probed else {
+            panic!("expected ok environment.read: {probed:?}");
+        };
+        assert_eq!(pv["os"]["name"], std::env::consts::OS);
+        assert_eq!(pv["os"]["arch"], std::env::consts::ARCH);
+        assert_eq!(pv["runtime"]["hostVersion"], env!("CARGO_PKG_VERSION"));
+        assert!(pv["runtime"]["cpuCount"].as_u64().unwrap() >= 1);
+        assert_eq!(pv["runtime"]["dataDirConfigured"], true);
+        assert_eq!(pv["runtime"]["workspace"]["hasWorkspace"], true);
+
+        let toolchains = pv["toolchains"].as_array().unwrap();
+        assert_eq!(
+            toolchains.len(),
+            super::super::environment::ALLOWED_TOOLCHAINS.len()
+        );
+        assert_eq!(toolchains[0]["name"], "git");
+        assert_eq!(toolchains[0]["available"], true);
+        assert_eq!(toolchains[0]["version"], "git version 2.45.0");
+
+        // Zero secrets or private host paths leaked anywhere in JSON output.
+        let rendered = serde_json::to_string(&pv).unwrap();
+        assert!(!rendered.contains(&host.options().data_dir.display().to_string()));
+        assert!(!rendered.contains("TOKEN"));
+        assert!(!rendered.contains("SECRET"));
+        assert!(!rendered.contains("PASSWORD"));
+
+        // includeToolchains: false via handle_host omits toolchains cleanly and skips probing.
+        let minimal = handle_host(
+            &host,
+            &caller,
+            "environment.read",
+            json!({ "includeToolchains": false }),
+        )
+        .await
+        .unwrap();
+        let SurfaceResult::Ok { value: mv, .. } = minimal else {
+            panic!("expected ok minimal environment.read: {minimal:?}");
+        };
+        assert!(mv.get("toolchains").is_none());
+        assert_eq!(mv["os"]["name"], std::env::consts::OS);
     }
 
     #[tokio::test]

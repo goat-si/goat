@@ -250,9 +250,15 @@ async fn local_changes(git: &Git, path: &Path, keep_when: &WorktreeKeepWhen) -> 
         return Some("its local files could not be read".into());
     };
     let build = super::include::REFUSED_FOLDERS;
+    let configured_outputs = super::symlinks::load_project_build_outputs(path).paths;
     let local = ignored.split('\0').filter(|e| !e.is_empty()).any(|e| {
-        let first = e.trim_end_matches('/').split('/').next().unwrap_or("");
-        !build.iter().any(|b| b.eq_ignore_ascii_case(first))
+        let trimmed = e.trim_end_matches('/');
+        let first = trimmed.split('/').next().unwrap_or("");
+        let is_builtin = build.iter().any(|b| b.eq_ignore_ascii_case(first));
+        let is_configured =
+            super::symlinks::matches_configured_build_output(trimmed, &configured_outputs)
+                .is_some();
+        !is_builtin && !is_configured
     });
     local.then(|| "has local files git ignores".to_string())
 }

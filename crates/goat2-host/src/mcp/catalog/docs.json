@@ -1,0 +1,106 @@
+[
+  {
+    "path": "docs.search",
+    "name": "goat_docs_search",
+    "summary": "Search bundled GOAT documentation and workspace docs.",
+    "description": "Search built-in GOAT documentation topics and safe workspace docs/ markdown or text files. Returns ranked matches with path, title, source, snippet, and line number.",
+    "guide": "Search GOAT's built-in documentation and safe workspace docs/ files under the caller's workspace root. Pass query (required), optional limit (1..=50, default 10), and optional scope ('all', 'bundled', or 'workspace'). Then call docs.read on a matched path to read the full section.",
+    "effect": "read",
+    "requires": "either",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "query": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Search query terms to match against documentation titles, paths, and text."
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50,
+          "description": "Maximum number of matches to return (1..=50, default 10)."
+        },
+        "scope": {
+          "type": "string",
+          "enum": ["all", "bundled", "workspace"],
+          "description": "Where to search: bundled GOAT docs, workspace docs/, or both (default 'all')."
+        }
+      },
+      "required": ["query"]
+    },
+    "examples": [
+      {
+        "title": "Search documentation for worktree configuration",
+        "args": {
+          "query": "symlinkDirectories buildOutputs",
+          "limit": 5,
+          "scope": "all"
+        }
+      }
+    ],
+    "annotations": {
+      "title": "Search GOAT documentation",
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "docs.read",
+    "name": "goat_docs_read",
+    "summary": "Read a bundled GOAT guide or workspace docs file.",
+    "description": "Read a bounded slice of a built-in GOAT guide or a safe relative file inside workspace docs/. Rejects path traversal, symlinks escaping docs/, and non-regular files.",
+    "guide": "Read a built-in GOAT documentation topic (such as 'bundled/worktrees.md') or a relative file inside the caller's workspace docs/ folder. Control output size with startLine (1-based), maxLines (1..=500, default 200), and maxBytes (1..=65536, default 32768).",
+    "effect": "read",
+    "requires": "either",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "description": "Bundled doc path (e.g. 'bundled/worktrees.md') or relative path inside workspace docs/."
+        },
+        "startLine": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "1-based starting line number (default 1)."
+        },
+        "maxLines": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 500,
+          "description": "Maximum number of lines to return (1..=500, default 200)."
+        },
+        "maxBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65536,
+          "description": "Maximum UTF-8 byte budget for returned content (1..=65536, default 32768)."
+        }
+      },
+      "required": ["path"]
+    },
+    "examples": [
+      {
+        "title": "Read the bundled worktrees guide",
+        "args": {
+          "path": "bundled/worktrees.md",
+          "startLine": 1,
+          "maxLines": 100
+        }
+      }
+    ],
+    "annotations": {
+      "title": "Read GOAT documentation",
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  }
+]

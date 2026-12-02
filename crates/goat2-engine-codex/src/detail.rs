@@ -175,14 +175,21 @@ fn hunks_of(diff: &str) -> Option<String> {
 }
 
 /// A Codex fileChange item's changes as one git-style patch (every file its own diff --git
-/// section; paths inside `root` repo-relative). None when an update's diff has no hunk.
+/// section; paths inside `root` repo-relative). Invalid or unhunked individual entries are
+/// skipped; returns `None` when no valid sections are produced.
 pub fn file_change_patch(changes: &[Value], root: Option<&str>) -> Option<String> {
     let mut sections = Vec::new();
     for change in changes {
-        let path = change.get("path")?.as_str()?;
-        let diff = change.get("diff")?.as_str()?;
-        let kind = change.get("kind")?;
-        if let Some(section) = file_change_section(path, diff, kind, root)? {
+        let Some(path) = change.get("path").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(diff) = change.get("diff").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(kind) = change.get("kind") else {
+            continue;
+        };
+        if let Some(section) = file_change_section(path, diff, kind, root) {
             sections.push(section);
         }
     }
@@ -196,23 +203,20 @@ pub fn file_change_patch_from_updates(
 ) -> Option<String> {
     let mut sections = Vec::new();
     for change in changes {
-        let diff = change.diff.as_deref()?;
-        if let Some(section) = file_change_section(&change.path, diff, &change.kind, root)? {
+        let Some(diff) = change.diff.as_deref() else {
+            continue;
+        };
+        if let Some(section) = file_change_section(&change.path, diff, &change.kind, root) {
             sections.push(section);
         }
     }
     (!sections.is_empty()).then(|| format!("{}\n", sections.join("\n")))
 }
 
-fn file_change_section(
-    path: &str,
-    diff: &str,
-    kind: &Value,
-    root: Option<&str>,
-) -> Option<Option<String>> {
+fn file_change_section(path: &str, diff: &str, kind: &Value, root: Option<&str>) -> Option<String> {
     match kind.get("type")?.as_str()? {
-        "add" => Some(Some(whole_file_section(path, diff, true, root))),
-        "delete" => Some(Some(whole_file_section(path, diff, false, root))),
+        "add" => Some(whole_file_section(path, diff, true, root)),
+        "delete" => Some(whole_file_section(path, diff, false, root)),
         "update" => {
             let moved = kind
                 .get("move_path")
@@ -224,14 +228,9 @@ fn file_change_section(
                 hunks_of(diff)?
             };
             if hunks.is_empty() && moved.is_none() {
-                return Some(None);
+                return None;
             }
-            Some(Some(update_section(
-                moved.unwrap_or(path),
-                &hunks,
-                path,
-                root,
-            )))
+            Some(update_section(moved.unwrap_or(path), &hunks, path, root))
         }
         _ => None,
     }
@@ -550,6 +549,127 @@ mod tests {
             ]
             .join("\n")
         );
+    }
+
+    #[test]
+    fn multi_file_patch_skips_invalid_or_unhunked_entries_at_any_position() {
+        let valid_a = json!({"path": "/repo/a.ts", "kind": {"type": "update"}, "diff": "@@ -1 +1 @@\n-old\n+new\n"});
+        let valid_b = json!({"path": "/repo/b.ts", "kind": {"type": "add"}, "diff": "hello\n"});
+        let expected = file_change_patch(&[valid_a.clone(), valid_b.clone()], Some("/repo"))
+            .expect("valid two-file patch");
+
+        let bad_entries = [
+            json!({"path": "/repo/bin.png", "kind": {"type": "update"}, "diff": "Binary files differ"}),
+            json!({"path": "/repo/missing_diff.ts", "kind": {"type": "update"}}),
+            json!({"kind": {"type": "update"}, "diff": "@@ -1 +1 @@\n-a\n+b\n"}),
+            json!({"path": "/repo/missing_kind.ts", "diff": "@@ -1 +1 @@\n-a\n+b\n"}),
+            json!({"path": "/repo/unknown_kind.ts", "kind": {"type": "chmod"}, "diff": "mode 755"}),
+        ];
+
+        for bad in bad_entries {
+            // Beginning
+            assert_eq!(
+                file_change_patch(
+                    &[bad.clone(), valid_a.clone(), valid_b.clone()],
+                    Some("/repo")
+                ),
+                Some(expected.clone()),
+                "bad entry at beginning: {bad}"
+            );
+            // Middle
+            assert_eq!(
+                file_change_patch(
+                    &[valid_a.clone(), bad.clone(), valid_b.clone()],
+                    Some("/repo")
+                ),
+                Some(expected.clone()),
+                "bad entry in middle: {bad}"
+            );
+            // End
+            assert_eq!(
+                file_change_patch(
+                    &[valid_a.clone(), valid_b.clone(), bad.clone()],
+                    Some("/repo")
+                ),
+                Some(expected.clone()),
+                "bad entry at end: {bad}"
+            );
+            // Single invalid/unhunked entry still yields None
+            assert_eq!(
+                file_change_patch(std::slice::from_ref(&bad), Some("/repo")),
+                None,
+                "single bad entry: {bad}"
+            );
+        }
+        assert_eq!(file_change_patch(&[], Some("/repo")), None);
+    }
+
+    #[test]
+    fn multi_file_patch_from_updates_skips_invalid_or_unhunked_entries() {
+        use crate::protocol::server::FileUpdateChange;
+
+        let valid_a = FileUpdateChange {
+            path: "/repo/a.ts".into(),
+            kind: json!({"type": "update"}),
+            diff: Some("@@ -1 +1 @@\n-old\n+new\n".into()),
+        };
+        let valid_b = FileUpdateChange {
+            path: "/repo/b.ts".into(),
+            kind: json!({"type": "delete"}),
+            diff: Some("gone\n".into()),
+        };
+        let expected =
+            file_change_patch_from_updates(&[valid_a.clone(), valid_b.clone()], Some("/repo"))
+                .expect("valid typed patch");
+
+        let bad_entries = [
+            FileUpdateChange {
+                path: "/repo/no_diff.ts".into(),
+                kind: json!({"type": "update"}),
+                diff: None,
+            },
+            FileUpdateChange {
+                path: "/repo/binary.dat".into(),
+                kind: json!({"type": "update"}),
+                diff: Some("binary payload".into()),
+            },
+            FileUpdateChange {
+                path: "/repo/unknown.ts".into(),
+                kind: json!({"type": "symlink"}),
+                diff: Some("target".into()),
+            },
+            FileUpdateChange {
+                path: "/repo/empty_update.ts".into(),
+                kind: json!({"type": "update"}),
+                diff: Some("   ".into()),
+            },
+        ];
+
+        for bad in bad_entries {
+            assert_eq!(
+                file_change_patch_from_updates(
+                    &[bad.clone(), valid_a.clone(), valid_b.clone()],
+                    Some("/repo")
+                ),
+                Some(expected.clone())
+            );
+            assert_eq!(
+                file_change_patch_from_updates(
+                    &[valid_a.clone(), bad.clone(), valid_b.clone()],
+                    Some("/repo")
+                ),
+                Some(expected.clone())
+            );
+            assert_eq!(
+                file_change_patch_from_updates(
+                    &[valid_a.clone(), valid_b.clone(), bad.clone()],
+                    Some("/repo")
+                ),
+                Some(expected.clone())
+            );
+            assert_eq!(file_change_patch_from_updates(&[bad], Some("/repo")), None);
+        }
+        assert_eq!(file_change_patch_from_updates(&[], Some("/repo")), None);
     }
 
     #[test]

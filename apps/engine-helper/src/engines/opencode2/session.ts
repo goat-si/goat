@@ -6,14 +6,14 @@ import type { EngineHost, EngineSession } from "../../engine.ts";
 import { errorItem, item } from "../../items.ts";
 import { failureCategory, safeFailure } from "../../failures.ts";
 import { HelperError, type EngineInput, type InitializeParams, type RequestAnswer, type TurnOutcome, type TurnSettings } from "../../protocol.ts";
-import { externalOpenCodeMcpConfig, goatRemoteMcpConfig } from "../opencode/goatMcpConfig.ts";
+import { externalOpenCodeMcpConfig, goatRemoteMcpConfig, isReservedOpenCodeMcpName } from "../opencode/goatMcpConfig.ts";
 import { safeHost } from "../opencode/redact.ts";
 import { externalServerUrl } from "../opencode/runtime.ts";
 import { buildOpenCode2Prompt } from "./attachments.ts";
 import { OpenCode2Projection } from "./events.ts";
 import { formQuestions, formReply } from "./forms.ts";
 import { modelRef, sameModel } from "./modelRef.ts";
-import { goatMcpServerName, permissionKind, permissionReply, sessionRules, type Rule } from "./permissions.ts";
+import { cuaMcpServerName, goatMcpServerName, permissionKind, permissionReply, sessionRules, type Rule } from "./permissions.ts";
 import { projectToolCompletion } from "./project.ts";
 import { startOpenCode2Runtime, type OpenCode2Runtime } from "./runtime.ts";
 
@@ -705,14 +705,11 @@ export class OpenCode2Session implements EngineSession {
     if (this.mcpAdded) return;
     const goatName = goatMcpServerName(this.params.threadId);
     const goatNameLower = goatName.toLowerCase();
+    const cuaNameLower = cuaMcpServerName(this.params.threadId).toLowerCase();
     const isReservedExternalMcpName = (name: string) => {
+      if (isReservedOpenCodeMcpName(name)) return true;
       const lower = name.toLowerCase();
-      return (
-        lower === goatNameLower ||
-        /^goat([-_]|$)/.test(lower) ||
-        /^cua-driver(-|$)/.test(lower) ||
-        /^t3-code(-|$)/.test(lower)
-      );
+      return lower === goatNameLower || lower === cuaNameLower;
     };
     const isExternalServer = Boolean(externalServerUrl(this.params));
     let addedAny = false;

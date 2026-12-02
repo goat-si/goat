@@ -24,6 +24,7 @@
 //!   catch-up, backfill), which v1's newest-first limits rely on.
 
 pub mod backfill;
+pub mod federated;
 mod query;
 pub mod rules;
 mod wrapper;
@@ -212,6 +213,8 @@ pub struct SearchIndex {
     /// index to its end: one consumer at a time, so a rebuild never ends while the background
     /// worker still holds a thread it took.
     pass: Mutex<()>,
+    /// Optional peer search client for multi-machine fan-out (set once by Host::set_search or tests).
+    peer_search: std::sync::OnceLock<Arc<dyn federated::PeerSearchClient>>,
     /// Counts mutating index operations between best-effort incremental vacuum + WAL checkpoints.
     writes_since_maintenance: AtomicU64,
     /// True when a pre-existing DB opened with `auto_vacuum != INCREMENTAL` and has not yet had
@@ -281,7 +284,7 @@ fn parse_ms(rfc3339: &str) -> Option<i64> {
         .map(|t| t.timestamp_millis())
 }
 
-fn parse_us(rfc3339: &str) -> Option<i64> {
+pub(super) fn parse_us(rfc3339: &str) -> Option<i64> {
     chrono::DateTime::parse_from_rfc3339(rfc3339)
         .ok()
         .map(|t| t.timestamp_micros())
@@ -461,7 +464,18 @@ impl SearchIndex {
             pass: Mutex::new(()),
             writes_since_maintenance: AtomicU64::new(0),
             needs_auto_vacuum_migration: AtomicBool::new(needs_auto_vacuum_migration),
+            peer_search: std::sync::OnceLock::new(),
         })
+    }
+
+    /// Attaches a peer search client for multi-machine fan-out (set once).
+    pub fn set_peer_search(&self, client: Arc<dyn federated::PeerSearchClient>) {
+        let _ = self.peer_search.set(client);
+    }
+
+    /// Returns the attached peer search client, if any.
+    pub fn peer_search_client(&self) -> Option<Arc<dyn federated::PeerSearchClient>> {
+        self.peer_search.get().cloned()
     }
 
     /// True if a pre-existing DB needs a one-time background migration to `auto_vacuum = INCREMENTAL`.

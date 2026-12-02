@@ -30,6 +30,8 @@ pub mod circuit_breaker;
 pub mod code_mode;
 pub(crate) mod code_run;
 mod describe;
+pub(crate) mod docs;
+pub(crate) mod environment;
 pub(crate) mod extra_dispatch;
 pub(crate) mod host_status;
 mod outbound;
