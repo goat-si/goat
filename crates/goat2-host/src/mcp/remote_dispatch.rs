@@ -2687,15 +2687,45 @@ async fn handle_remote_launch(
     // enforced AFTER keyed receipt & in-flight lookups (GOAT 1 parity: retries of already-seen or
     // in-flight keys replay cleanly even after the host is cordoned/draining, while brand-new keys
     // fail closed without leaving stale in-flight entries).
-    let local_cordon_refusal = WsHost::this_machine(host).and_then(|local_machine| {
-        check_target_placement_admission(
-            host,
-            &local_machine.node_id,
-            &peer.node_id,
-            &correlation_id,
-        )
-        .err()
-    });
+    // If `this_machine()` has not finished its async startup label probe yet, fall back to the
+    // persisted `<data_dir>/environment-id` (or control-plane machine id), and still fail closed if
+    // the drain registry is corrupt or no local identity can be resolved while drain entries exist.
+    let mut local_node_id = WsHost::this_machine(host)
+        .map(|local_machine| local_machine.node_id)
+        .or_else(|| {
+            std::fs::read_to_string(
+                host.inner
+                    .opts
+                    .data_dir
+                    .join(goat2_fleet::identity::DEVICE_ID_FILE),
+            )
+            .ok()
+            .and_then(|raw| {
+                let trimmed = raw.trim_matches(goat2_contracts::is_ecmascript_whitespace);
+                (!trimmed.is_empty()).then(|| trimmed.to_owned())
+            })
+        });
+    if local_node_id.is_none() {
+        local_node_id = host.control_plane().health_snapshot().await.machine_id;
+    }
+    let local_cordon_refusal = match local_node_id {
+        Some(node_id) => {
+            check_target_placement_admission(host, &node_id, &peer.node_id, &correlation_id).err()
+        }
+        None => {
+            let registry = crate::control::machine::drain_registry_for_host(host);
+            if registry.is_corrupt() || !registry.snapshot().is_empty() {
+                Some(SurfaceResult::err(
+                    ErrorCode::FailedPrecondition,
+                    "placement_cordoned",
+                    "Local host identity is not ready and persisted drain state is non-empty or corrupt (fail-closed).",
+                    false,
+                ))
+            } else {
+                None
+            }
+        }
+    };
 
     // Check completed receipts and coalesce concurrent in-flight launches for the same key (P1-5).
     // Keyed execution runs in a detached task so a caller disconnect / RPC task abort can never

@@ -23,6 +23,7 @@ import {
   formatRelayBytes,
   machineMatchesQuery,
   machineMatchesStatusFilter,
+  pruneReconciledOverrides,
   reconcileHostControls,
   type FleetHostControlState,
   type FleetStatusFilter,
@@ -137,10 +138,21 @@ export function FleetAnalysis(props: FleetAnalysisProps) {
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<FleetStatusFilter>("all");
   const [pendingOverrides, setPendingOverrides] = useState<PendingHostControlOverrides>({});
+  const [lastViewRef, setLastViewRef] = useState<unknown>(view);
   const [localNotice, setLocalNotice] = useState<string | null>(null);
   const [localNoticeIsError, setLocalNoticeIsError] = useState(false);
 
-  const hydratedLocalControls = reconcileHostControls(view.drainStates, pendingOverrides, view);
+  let activeOverrides = pendingOverrides;
+  if (lastViewRef !== view) {
+    setLastViewRef(view);
+    const pruned = pruneReconciledOverrides(view.drainStates, pendingOverrides, view);
+    if (pruned !== pendingOverrides) {
+      setPendingOverrides(pruned);
+      activeOverrides = pruned;
+    }
+  }
+
+  const hydratedLocalControls = reconcileHostControls(view.drainStates, activeOverrides, view);
   const hostControls = props.hostControls ?? hydratedLocalControls;
   const statusNotice = props.statusNotice !== undefined ? props.statusNotice : localNotice;
   const statusNoticeIsError =

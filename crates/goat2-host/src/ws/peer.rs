@@ -471,12 +471,10 @@ impl PeerAccess {
     /// Bind this peer gate to the host's authoritative
     /// [crate::control::machine::MachineDrainRegistry] for `local_device_id`.
     ///
-    /// Once bound, [Self::drain_state] and [Self::peer_may] read local cordon/drain status directly
-    /// from `registry` (failing closed to [DrainState::Cordoned] if the registry store is corrupt),
-    /// and any state change in `registry` wakes all open peer streams immediately.
-    ///
-    /// Note: `pen_service.rs` and `core/commands.rs` wire `bind_drain_registry` and surface command
-    /// dispatch in their owning lanes (forbidden to edit in this lane).
+    /// Once bound, [Self::drain_state] and `/mesh/host_status` read local cordon/drain status
+    /// directly from `registry` (failing closed to [DrainState::Cordoned] if the registry store is
+    /// corrupt), and any state change in `registry` wakes status watchers immediately while keeping
+    /// open `/mesh/rpc` streams alive for running work (new placements are gated per-launch).
     pub fn bind_drain_registry(
         &self,
         registry: Arc<crate::control::machine::MachineDrainRegistry>,

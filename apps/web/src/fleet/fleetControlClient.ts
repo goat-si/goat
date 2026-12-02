@@ -236,7 +236,9 @@ export function useFleetControlSync(
   const [controlPlane, setControlPlane] = useState<HostControlPlaneMetadata | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
 
-  // oxlint-disable-next-line goat/react-effect-budget -- syncs live host /api/fleet/drain-state and /health control-plane status when FleetMode connects or snapshot refreshes
+  const machineIdsKey = snapshot?.machines.map((m) => m.status.machine.nodeId).join("\0") ?? "";
+
+  // oxlint-disable-next-line goat/react-effect-budget -- syncs live host /api/fleet/drain-state and /health control-plane status when FleetMode connects, machine membership changes, or user refreshes
   useEffect(() => {
     if (baseUrl === null || !live) return;
     let cancelled = false;
@@ -257,7 +259,7 @@ export function useFleetControlSync(
     return () => {
       cancelled = true;
     };
-  }, [baseUrl, token, live, snapshot, refreshTick]);
+  }, [baseUrl, token, live, machineIdsKey, refreshTick]);
 
   if (httpConfig === null) {
     return {

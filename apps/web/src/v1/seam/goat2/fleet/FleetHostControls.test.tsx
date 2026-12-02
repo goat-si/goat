@@ -130,6 +130,11 @@ describe("FleetScreen optimistic reconciliation and async rollback (F8)", () => 
     // Once host confirms a transition away from the baseline (e.g. draining), reconciles immediately.
     renderWith(makeSnapshot("draining"));
     expect(container.querySelector('[data-fleet-machine-row="dev-1"] [data-fleet-control-tag="draining"]')).not.toBeNull();
+
+    // If the host later reverts externally back to the original "cordoned" state, the pruned
+    // override must NOT reappear and hide the real host state (R2-F1).
+    renderWith(makeSnapshot("cordoned"));
+    expect(container.querySelector('[data-fleet-machine-row="dev-1"] [data-fleet-control-tag="cordoned"]')).not.toBeNull();
   });
 
   it("rolls back optimistic cordon/drain state and shows an accessible error alert when the async mutation rejects", async () => {

@@ -1225,7 +1225,7 @@ impl ControlPlaneHandle {
     }
 
     /// Resolves all remote Raft voter node ids to their Pen 2 node ids (using `PeerDirectory` and
-    /// `bindings`) so `PeerAccess` can assign `PeerRole::Voter` dynamically.
+    /// `bindings`) for membership inspection and voter-path telemetry.
     pub fn voter_pen_node_ids(&self, bindings: Option<&Bindings>) -> BTreeSet<String> {
         let self_node_id = self.node().map(|n| n.id());
         let voters = self.voter_node_ids();

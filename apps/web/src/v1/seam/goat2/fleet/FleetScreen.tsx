@@ -14,6 +14,7 @@ import { FleetAnalysis } from "./FleetAnalysis";
 import { FleetGraphCard } from "./FleetGraphCard";
 import {
   countHostControlModes,
+  pruneReconciledOverrides,
   reconcileHostControls,
   type PendingHostControlOverrides,
 } from "./fleetHelpers";
@@ -234,10 +235,21 @@ export function FleetScreen(props: FleetScreenProps) {
   const live = props.live && props.unavailable === null;
   const view = useGoat2FleetView(props.snapshot, props.live, props.unavailable !== null);
   const [pendingOverrides, setPendingOverrides] = useState<PendingHostControlOverrides>({});
+  const [lastSnapshotRef, setLastSnapshotRef] = useState<unknown>(props.snapshot);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [statusNoticeIsError, setStatusNoticeIsError] = useState(false);
 
-  const hostControls = reconcileHostControls(view?.drainStates, pendingOverrides, props.snapshot);
+  let activeOverrides = pendingOverrides;
+  if (lastSnapshotRef !== props.snapshot) {
+    setLastSnapshotRef(props.snapshot);
+    const pruned = pruneReconciledOverrides(view?.drainStates, pendingOverrides, props.snapshot);
+    if (pruned !== pendingOverrides) {
+      setPendingOverrides(pruned);
+      activeOverrides = pruned;
+    }
+  }
+
+  const hostControls = reconcileHostControls(view?.drainStates, activeOverrides, props.snapshot);
   const effectiveControlPlane = props.controlPlane !== undefined ? props.controlPlane : (view?.controlPlane ?? null);
 
   const toggle = (id: string) => props.onSelectMachine(props.selectedMachineId === id ? null : id);
