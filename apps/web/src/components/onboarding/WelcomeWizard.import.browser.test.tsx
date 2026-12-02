@@ -9,7 +9,7 @@ import {
   type AuthSessionState,
 } from "@goat/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
-import { GTProvider } from "gt-react";
+
 import { expect, it, vi } from "vite-plus/test";
 
 import "~/index.css";
@@ -496,4 +496,28 @@ it("translates skipped-thread reasons from the server", async () => {
   await click("Show details");
   await vi.waitFor(() => expect(pageText()).toContain("가져오는 동안 대화 기록이 변경되었습니다."));
   expect(pageText()).toContain("그 외 6개");
+});
+
+import { GTProvider, getTranslationsSnapshot } from "gt-react";
+
+import { initializeI18n } from "../../i18n/initializeI18n";
+
+it("updates the computer pairing action with the onboarding language", async () => {
+  initializeI18n(() => {});
+  using fixture = setup();
+  const content = (
+    <RegistryContext.Provider value={appAtomRegistry}>
+      <WelcomeWizard localAvailable onDone={state.onDone} />
+    </RegistryContext.Provider>
+  );
+  await using screen = await render(content);
+  for (const [locale, expected] of [["zh", "添加计算机"]] as const) {
+    const translations = await getTranslationsSnapshot(locale);
+    await screen.rerender(
+      <GTProvider locale={locale} translations={translations}>
+        {content}
+      </GTProvider>,
+    );
+    await expect.element(screen.getByText(expected, { exact: true }).first()).toBeVisible();
+  }
 });
