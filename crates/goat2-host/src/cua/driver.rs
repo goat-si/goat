@@ -1677,6 +1677,10 @@ fn write_private(dir: &Path, name: &str, text: &str) -> std::io::Result<PathBuf>
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn call_timeout_default_is_sixty_seconds() {
+        assert_eq!(super::CALL_TIMEOUT, std::time::Duration::from_secs(60));
+    }
 
     #[test]
     fn a_bundled_driver_wins_over_the_environment() {
