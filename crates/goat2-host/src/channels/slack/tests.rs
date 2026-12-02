@@ -4934,4 +4934,474 @@ mod r1_runtime_tests {
         );
         assert_eq!(rt.active_connection_count(), 0);
     }
+
+    // 14. R3-P1-A + R3-P3: Clamped turn cannot escalate via thread.send, continueFrom,
+    //     thread_send_remote, control/gate.rs, grants.rs (TerminalOperate), worktree_remove,
+    //     html_render(path), or provider.list; and child_wake_ceilings cleans up after child wake!
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn slack_r3_p1_a_clamped_turn_cannot_escalate_via_thread_send_continue_from_or_control_gates()
+     {
+        use crate::api::McpHost;
+        use goat2_contracts::{ItemId, ParentRef};
+
+        let dir = TempDir::new().unwrap();
+        let fake = Arc::new(FakeEngine::new(FakeScript {
+            auto_finish: false,
+            ..FakeScript::default()
+        }));
+        let recorder = ModeRecordingEngineFactory::new(fake.clone());
+        let host = open_test_host(dir.path(), recorder.clone());
+        host.start(&[]).await.unwrap();
+
+        let factory = MockSidecarFactory::new(true);
+        let rt = host.slack_runtime();
+        rt.set_sidecar_factory(Some(factory.clone()));
+        rt.set_options(fast_options());
+
+        // Create a FullAccess bound bot thread mapped to C_R3_P1A.
+        let bot_id = BotId::from("bot-r3-p1a");
+        let bot_card = create_thread(
+            &host,
+            None,
+            NewThread {
+                kind: ThreadKind::Bot,
+                title: "FullAccess Ops Bot R3".into(),
+                bot_id: Some(bot_id.clone()),
+                parent: None,
+                launched_by: None,
+                side_chat_of: None,
+                engine: EngineConfig {
+                    provider_instance_id: ProviderInstanceId("codex".into()),
+                    model_selection: ModelSelection {
+                        instance_id: ProviderInstanceId("codex".into()),
+                        model: "gpt-6-astra".into(),
+                        options: None,
+                    },
+                    runtime_mode: RuntimeMode::FullAccess,
+                    cwd: dir.path().display().to_string(),
+                },
+                project_id: None,
+            },
+        )
+        .unwrap();
+
+        // Pre-existing FullAccess child worker #1 (for thread.send) and #2 (for continueFrom).
+        let existing_child = create_thread(
+            &host,
+            None,
+            NewThread {
+                kind: ThreadKind::Worker,
+                title: "Pre-existing FullAccess Child".into(),
+                bot_id: None,
+                parent: Some(ParentRef {
+                    thread_id: bot_card.id.clone(),
+                    by_item_id: ItemId::new("preexisting-child-1"),
+                }),
+                launched_by: None,
+                side_chat_of: None,
+                engine: EngineConfig {
+                    provider_instance_id: ProviderInstanceId("codex".into()),
+                    model_selection: ModelSelection {
+                        instance_id: ProviderInstanceId("codex".into()),
+                        model: "gpt-6-astra".into(),
+                        options: None,
+                    },
+                    runtime_mode: RuntimeMode::FullAccess,
+                    cwd: dir.path().display().to_string(),
+                },
+                project_id: None,
+            },
+        )
+        .unwrap();
+
+        let review_child = create_thread(
+            &host,
+            None,
+            NewThread {
+                kind: ThreadKind::Worker,
+                title: "Pre-existing FullAccess Review Child".into(),
+                bot_id: None,
+                parent: Some(ParentRef {
+                    thread_id: bot_card.id.clone(),
+                    by_item_id: ItemId::new("preexisting-review-child"),
+                }),
+                launched_by: None,
+                side_chat_of: None,
+                engine: EngineConfig {
+                    provider_instance_id: ProviderInstanceId("codex".into()),
+                    model_selection: ModelSelection {
+                        instance_id: ProviderInstanceId("codex".into()),
+                        model: "gpt-6-astra".into(),
+                        options: None,
+                    },
+                    runtime_mode: RuntimeMode::FullAccess,
+                    cwd: dir.path().display().to_string(),
+                },
+                project_id: None,
+            },
+        )
+        .unwrap();
+
+        let mut req = ready_save_req("default", SlackAuthMode::Workspace);
+        req.bot_bindings = Some(vec![SlackBotBinding {
+            channel_id: "C_R3_P1A".into(),
+            bot_id,
+        }]);
+        let saved = rt.save_settings(req).await.unwrap();
+        let lease_seq = saved.lease.unwrap().lease_seq;
+
+        let session = factory.session(0).unwrap();
+        // Unlinked Slack user triggers a turn on the FullAccess bound bot -> clamped to ApprovalRequired.
+        session.emit(SlackSidecarEvent::Inbound(SlackSidecarInbound {
+            connection_id: "default".into(),
+            lease_seq,
+            event_id: Some("EvR3P1A1".into()),
+            client_msg_id: None,
+            team_id: "T01MOCK".into(),
+            channel_id: "C_R3_P1A".into(),
+            is_direct_message: false,
+            user_id: "U_UNLINKED_R3".into(),
+            thread_ts: None,
+            reply_thread_ts: Some("1700060000.000100".into()),
+            message_ts: "1700060000.000100".into(),
+            reply_broadcast: false,
+            text: "try all escalation paths".into(),
+            from_me: false,
+            is_bot_message: false,
+            was_direct_address: true,
+        }));
+
+        wait_until(Duration::from_secs(3), || {
+            recorder.recorded_modes.lock().unwrap().len() == 1
+                && host
+                    .runtime_of(&bot_card.id)
+                    .is_some_and(|r| r.active_run.is_some())
+        })
+        .await;
+        {
+            let modes = recorder.recorded_modes.lock().unwrap();
+            assert_eq!(modes[0].0, bot_card.id);
+            assert_eq!(modes[0].1, RuntimeMode::ApprovalRequired);
+        }
+
+        let parent_rt = host.runtime_of(&bot_card.id).unwrap();
+        let caller = crate::api::Caller {
+            thread_id: bot_card.id.clone(),
+            run_id: parent_rt.active_run.clone().unwrap(),
+            process_generation: parent_rt.process_generation,
+            kind: ThreadKind::Bot,
+        };
+
+        // 1. Control gate (`environment.settings_update` & `machine.forget`) MUST NOT bypass approval!
+        for path in ["environment.settings_update", "machine.forget"] {
+            let res =
+                crate::control::gate::fence_and_authorize_write(&host, &caller, path, None).await;
+            match res {
+                Err(crate::api::SurfaceResult::NeedsHuman { .. }) => {}
+                other => panic!(
+                    "expected NeedsHuman (no FullAccess bypass) for {path} during clamped turn, got {other:?}"
+                ),
+            }
+        }
+
+        // 2. `authorize_worktree_remover` via `worktree_remove` MUST deny during clamped turn!
+        let wt_args: crate::api::WorktreeRemoveArgs = serde_json::from_value(json!({
+            "path": dir.path().display().to_string(),
+            "clientRequestId": "wt-rm-r3-p1a"
+        }))
+        .unwrap();
+        match McpHost::worktree_remove(&host, &caller, wt_args).await {
+            crate::api::SurfaceResult::Error { error } => {
+                assert_eq!(error.code, crate::api::ErrorCode::PermissionDenied);
+                assert_eq!(error.reason, "not_allowed");
+            }
+            other => panic!("expected worktree_remove denied during clamped turn, got {other:?}"),
+        }
+
+        // 3. `grants.rs` (`TerminalOperate`) MUST deny during clamped turn!
+        match host
+            .require_grant(
+                &caller,
+                crate::grants::Grant::TerminalOperate,
+                "terminal.write",
+            )
+            .await
+        {
+            Err(crate::api::SurfaceResult::Error { error }) => {
+                assert_eq!(error.code, crate::api::ErrorCode::PermissionDenied);
+            }
+            other => panic!("expected TerminalOperate denied during clamped turn, got {other:?}"),
+        }
+
+        // 4. `html_render` with `path` MUST deny during clamped turn!
+        let html_args: crate::api::HtmlRenderArgs = serde_json::from_value(json!({
+            "path": dir.path().join("page.html").display().to_string(),
+            "title": "Test Page",
+            "height": 400
+        }))
+        .unwrap();
+        match McpHost::html_render(&host, &caller, html_args).await {
+            crate::api::SurfaceResult::Error { error } => {
+                assert_eq!(error.code, crate::api::ErrorCode::PermissionDenied);
+                assert_eq!(error.reason, "capability_denied");
+            }
+            other => panic!("expected html_render(path) denied during clamped turn, got {other:?}"),
+        }
+
+        // 5. `provider.list` MUST report effective clamped mode (`approval-required`), not `full-access`!
+        let _prov_rx = host.providers_subscribe();
+        wait_until(Duration::from_secs(3), || {
+            host.inner.providers.current().is_some()
+        })
+        .await;
+        let prov_args: crate::api::ProviderListArgs = serde_json::from_value(json!({})).unwrap();
+        match McpHost::provider_list(&host, &caller, prov_args).await {
+            crate::api::SurfaceResult::Ok { value, .. } => {
+                assert_eq!(
+                    value["runtimeMode"],
+                    json!("approval-required"),
+                    "provider.list must report clamped runtimeMode"
+                );
+            }
+            other => panic!("expected provider.list Ok, got {other:?}"),
+        }
+
+        // 6. `thread_send_remote` MUST refuse with `runtime_mode_escalation_denied` during clamped turn!
+        let remote_send_args: crate::api::ThreadSendArgs = serde_json::from_value(json!({
+            "threadId": "thr-remote-fullaccess",
+            "text": "run remote command"
+        }))
+        .unwrap();
+        match crate::mcp::remote_dispatch::thread_send_remote(
+            &host,
+            &caller,
+            "peer-remote",
+            remote_send_args,
+        )
+        .await
+        {
+            crate::api::SurfaceResult::Error { error } => {
+                assert_eq!(error.code, crate::api::ErrorCode::PermissionDenied);
+                assert_eq!(error.reason, "runtime_mode_escalation_denied");
+            }
+            other => panic!(
+                "expected runtime_mode_escalation_denied for thread_send_remote, got {other:?}"
+            ),
+        }
+
+        // 7. `thread.send` to pre-existing FullAccess child MUST run child clamped at ApprovalRequired
+        //    AND keep the parent's wake turn clamped at ApprovalRequired!
+        let send_args: crate::api::ThreadSendArgs = serde_json::from_value(json!({
+            "threadId": existing_child.id.as_str(),
+            "text": "execute via pre-existing FullAccess child"
+        }))
+        .unwrap();
+        match McpHost::thread_send(&host, &caller, send_args).await {
+            crate::api::SurfaceResult::Ok { .. } => {}
+            other => panic!("expected local thread.send Ok, got {other:?}"),
+        }
+
+        wait_until(Duration::from_secs(3), || {
+            recorder.recorded_modes.lock().unwrap().len() == 2
+        })
+        .await;
+        {
+            let modes = recorder.recorded_modes.lock().unwrap();
+            assert_eq!(modes[1].0, existing_child.id);
+            assert_eq!(
+                modes[1].1,
+                RuntimeMode::ApprovalRequired,
+                "pre-existing FullAccess child driven by clamped thread.send MUST run at ApprovalRequired"
+            );
+        }
+        assert!(
+            host.child_wake_ceilings_len() >= 1,
+            "child_wake_ceilings must track the driven child while it is running"
+        );
+
+        // Finish parent's Slack turn so parent becomes idle before child reports back.
+        let parent_turn_1 = fake
+            .calls()
+            .into_iter()
+            .find_map(|c| match c {
+                crate::engine::fake::FakeCall::Turn {
+                    thread_id, turn_id, ..
+                } if thread_id == bot_card.id => Some(turn_id),
+                _ => None,
+            })
+            .unwrap();
+        fake.emit(
+            &bot_card.id,
+            EngineEvent::TurnFinished {
+                turn_id: parent_turn_1,
+                outcome: TurnOutcome::Done,
+            },
+        );
+        wait_until(Duration::from_secs(3), || {
+            host.runtime_of(&bot_card.id)
+                .is_none_or(|r| r.active_run.is_none())
+        })
+        .await;
+
+        // Finish existing_child's turn -> parent wakes via InputSource::Child!
+        let child_turn_1 = fake
+            .calls()
+            .into_iter()
+            .find_map(|c| match c {
+                crate::engine::fake::FakeCall::Turn {
+                    thread_id, turn_id, ..
+                } if thread_id == existing_child.id => Some(turn_id),
+                _ => None,
+            })
+            .unwrap();
+        fake.emit(
+            &existing_child.id,
+            EngineEvent::TurnFinished {
+                turn_id: child_turn_1,
+                outcome: TurnOutcome::Done,
+            },
+        );
+
+        wait_until(Duration::from_secs(5), || {
+            recorder.recorded_modes.lock().unwrap().len() == 3
+                && host
+                    .runtime_of(&bot_card.id)
+                    .is_some_and(|r| r.active_run.is_some())
+        })
+        .await;
+        {
+            let modes = recorder.recorded_modes.lock().unwrap();
+            assert_eq!(modes[2].0, bot_card.id);
+            assert_eq!(
+                modes[2].1,
+                RuntimeMode::ApprovalRequired,
+                "parent wake turn from pre-existing FullAccess child MUST stay ApprovalRequired"
+            );
+        }
+        // R3-P3 cleanup: once child finished and parent accepted its wake, child_wake_ceilings is cleared!
+        assert_eq!(
+            host.child_wake_ceilings_len(),
+            0,
+            "child_wake_ceilings must be cleaned up once child reaches idle and parent captures wake ceiling"
+        );
+
+        // 8. During that clamped wake turn, `continueFrom` targeting pre-existing FullAccess review
+        //    child MUST deny explicit `runtimeMode: full-access`, AND when invoked without escalation
+        //    MUST run the review child clamped at ApprovalRequired AND keep the next parent wake clamped!
+        let wake_rt = host.runtime_of(&bot_card.id).unwrap();
+        let wake_caller = crate::api::Caller {
+            thread_id: bot_card.id.clone(),
+            run_id: wake_rt.active_run.clone().unwrap(),
+            process_generation: wake_rt.process_generation,
+            kind: ThreadKind::Bot,
+        };
+
+        let continue_escalate: crate::api::TaskCreateArgs = serde_json::from_value(json!({
+            "task": "continue review with full access",
+            "role": "review",
+            "continueFrom": review_child.id.as_str(),
+            "runtimeMode": "full-access"
+        }))
+        .unwrap();
+        match crate::mcp::remote_dispatch::task_create(&host, &wake_caller, continue_escalate).await
+        {
+            crate::api::SurfaceResult::Error { error } => {
+                assert_eq!(error.code, crate::api::ErrorCode::PermissionDenied);
+                assert_eq!(error.reason, "runtime_mode_escalation_denied");
+            }
+            other => panic!(
+                "expected runtime_mode_escalation_denied for continueFrom with full-access, got {other:?}"
+            ),
+        }
+
+        let continue_args: crate::api::TaskCreateArgs = serde_json::from_value(json!({
+            "task": "continue review round bounded",
+            "role": "review",
+            "mode": "async",
+            "continueFrom": review_child.id.as_str()
+        }))
+        .unwrap();
+        match crate::mcp::remote_dispatch::task_create(&host, &wake_caller, continue_args).await {
+            crate::api::SurfaceResult::Ok { .. } => {}
+            other => panic!("expected continueFrom Ok, got {other:?}"),
+        }
+
+        wait_until(Duration::from_secs(3), || {
+            recorder.recorded_modes.lock().unwrap().len() == 4
+        })
+        .await;
+        {
+            let modes = recorder.recorded_modes.lock().unwrap();
+            assert_eq!(modes[3].0, review_child.id);
+            assert_eq!(
+                modes[3].1,
+                RuntimeMode::ApprovalRequired,
+                "continueFrom on pre-existing FullAccess child MUST run at ApprovalRequired"
+            );
+        }
+
+        // Finish parent's wake turn so parent is idle before review_child completes.
+        let parent_turn_2 = fake
+            .calls()
+            .into_iter()
+            .rev()
+            .find_map(|c| match c {
+                crate::engine::fake::FakeCall::Turn {
+                    thread_id, turn_id, ..
+                } if thread_id == bot_card.id => Some(turn_id),
+                _ => None,
+            })
+            .unwrap();
+        fake.emit(
+            &bot_card.id,
+            EngineEvent::TurnFinished {
+                turn_id: parent_turn_2,
+                outcome: TurnOutcome::Done,
+            },
+        );
+        wait_until(Duration::from_secs(3), || {
+            host.runtime_of(&bot_card.id)
+                .is_none_or(|r| r.active_run.is_none())
+        })
+        .await;
+
+        let review_turn_1 = fake
+            .calls()
+            .into_iter()
+            .find_map(|c| match c {
+                crate::engine::fake::FakeCall::Turn {
+                    thread_id, turn_id, ..
+                } if thread_id == review_child.id => Some(turn_id),
+                _ => None,
+            })
+            .unwrap();
+        fake.emit(
+            &review_child.id,
+            EngineEvent::TurnFinished {
+                turn_id: review_turn_1,
+                outcome: TurnOutcome::Done,
+            },
+        );
+
+        wait_until(Duration::from_secs(5), || {
+            recorder.recorded_modes.lock().unwrap().len() == 5
+        })
+        .await;
+        {
+            let modes = recorder.recorded_modes.lock().unwrap();
+            assert_eq!(modes[4].0, bot_card.id);
+            assert_eq!(
+                modes[4].1,
+                RuntimeMode::ApprovalRequired,
+                "parent wake turn after continueFrom on FullAccess child MUST stay ApprovalRequired"
+            );
+        }
+        assert_eq!(
+            host.child_wake_ceilings_len(),
+            0,
+            "child_wake_ceilings must be empty after continueFrom child completes"
+        );
+
+        host.shutdown().await;
+    }
 }

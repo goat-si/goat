@@ -2003,10 +2003,13 @@ impl Actor {
         }
         // Never steer a lower-privilege input into a higher-privilege running turn: queue it as
         // a follow-up so it runs in its own clamped turn (R1-P1-4, R2-P1-A).
-        let child_ceiling = match &input.from {
-            InputSource::Child { thread_id } => self.host.get_child_wake_ceiling(thread_id),
+        let child_ceiling_entry = match &input.from {
+            InputSource::Child { thread_id } => {
+                self.host.get_child_wake_ceiling_versioned(thread_id)
+            }
             _ => None,
         };
+        let child_ceiling = child_ceiling_entry.as_ref().map(|(mode, _)| mode.clone());
         let effective_ceiling = match (runtime_mode_ceiling.clone(), child_ceiling) {
             (Some(a), Some(b)) => Some(clamp_runtime_mode(&a, &b)),
             (Some(a), None) => Some(a),
@@ -2172,6 +2175,12 @@ impl Actor {
         self.starts_admitted |= starts_run;
         if let Some(ceiling) = effective_ceiling {
             self.input_ceilings.insert(input_id.clone(), ceiling);
+        }
+        if let InputSource::Child { thread_id } = &input.from
+            && let Some((_, version)) = child_ceiling_entry
+        {
+            self.host
+                .clear_child_wake_ceiling_if_idle_and_version(thread_id, version);
         }
         crate::bot::input_accepted(&self.host, &card, &input_id, &input.from);
         self.host.runtime_update(&self.id, |rt| rt.busy = true);
@@ -5719,6 +5728,15 @@ impl Actor {
                 .is_some()
                 && self.host.deliver_to_waiters(&outcome)
             {
+                if let Some((_, version)) = self
+                    .host
+                    .get_child_wake_ceiling_versioned(&outcome.child_thread_id)
+                {
+                    self.host.clear_child_wake_ceiling_if_idle_and_version(
+                        &outcome.child_thread_id,
+                        version,
+                    );
+                }
                 return;
             }
             // The waiter went away in between: fall through to a normal wake.

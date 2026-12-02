@@ -1995,7 +1995,7 @@ impl SlackRuntime {
                 .store
                 .cards()
                 .into_iter()
-                .find(|c| c.bot_id.as_ref() == Some(bot_id))
+                .find(|c| c.bot_id.as_ref() == Some(bot_id) && c.kind == ThreadKind::Bot)
                 .map(|c| c.id);
             if let Some(tid) = bot_thread {
                 self.persist_conversation_mapping(

@@ -354,7 +354,13 @@ impl Host {
             // v1 AgentWorkspaceTerminalAccess.ts:99-103.
             return Err(denied("The calling thread is archived.".to_owned()));
         }
-        if grant == Grant::TerminalOperate && card.engine.runtime_mode != RuntimeMode::FullAccess {
+        if grant == Grant::TerminalOperate
+            && self.effective_caller_runtime_mode(
+                &caller.thread_id,
+                Some(&caller.run_id),
+                &card.engine.runtime_mode,
+            ) != RuntimeMode::FullAccess
+        {
             // v1 AgentWorkspaceTerminalAccess.ts:127-136.
             return Err(denied(
                 "Terminal operations require full access mode.".to_owned(),

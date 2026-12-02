@@ -2035,6 +2035,31 @@ pub async fn thread_send_remote(
     if let Err(e) = verify_caller_active(host, caller).await {
         return e;
     }
+    let Some(caller_card) = host.inner.store.card(&caller.thread_id) else {
+        return SurfaceResult::err(
+            ErrorCode::NotFound,
+            "thread_not_found",
+            "calling thread not found",
+            false,
+        );
+    };
+    let effective_caller_mode = host.effective_caller_runtime_mode(
+        &caller.thread_id,
+        Some(&caller.run_id),
+        &caller_card.engine.runtime_mode,
+    );
+    if effective_caller_mode != caller_card.engine.runtime_mode {
+        return SurfaceResult::err(
+            ErrorCode::PermissionDenied,
+            "runtime_mode_escalation_denied",
+            format!(
+                "Cannot send to a remote thread while this turn is clamped to {} (below thread mode {}): remote thread.send cannot enforce a per-input runtime ceiling.",
+                effective_caller_mode.as_str(),
+                caller_card.engine.runtime_mode.as_str(),
+            ),
+            false,
+        );
+    }
     let body = PeerRpcBody::SendThread {
         caller_thread_id: caller.thread_id.clone(),
         thread_id: args.thread_id,
@@ -3368,6 +3393,7 @@ async fn handle_deliver_origin_report(
         &summary,
         source,
     );
+    let wake_child_id = remote_thread_id.clone();
     let wake = NewInput {
         caller_run: None,
         from: InputSource::Child {
@@ -3386,11 +3412,19 @@ async fn handle_deliver_origin_report(
         client_request_id: req_key,
     };
     match ask(host, &dispatched.origin_thread_id, |tx| Msg::Wake(wake, tx)).await {
-        Ok(InputAck { input_id, .. }) => SurfaceResult::ok(json!({
-            "delivered": true,
-            "inputId": input_id,
-            "originThreadId": dispatched.origin_thread_id,
-        })),
+        Ok(InputAck { input_id, .. }) => {
+            if matches!(
+                status,
+                OriginReportStatus::Completed | OriginReportStatus::Failed
+            ) {
+                host.clear_child_wake_ceiling(&wake_child_id);
+            }
+            SurfaceResult::ok(json!({
+                "delivered": true,
+                "inputId": input_id,
+                "originThreadId": dispatched.origin_thread_id,
+            }))
+        }
         Err(r) => SurfaceResult::err(ErrorCode::Internal, "internal", r.message, true),
     }
 }

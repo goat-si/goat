@@ -299,7 +299,11 @@ fn check_preconditions(host: &Host, caller: &Caller) -> Result<RuntimeMode, Surf
             false,
         ));
     }
-    Ok(card.engine.runtime_mode)
+    Ok(host.effective_caller_runtime_mode(
+        &caller.thread_id,
+        Some(&caller.run_id),
+        &card.engine.runtime_mode,
+    ))
 }
 
 fn standing_or_open(

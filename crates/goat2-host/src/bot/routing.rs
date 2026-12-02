@@ -121,9 +121,11 @@ pub(crate) async fn opened(host: Host, child: ThreadId, request: RequestOpened) 
     let Some(parent_card) = store.card(&parent) else {
         return;
     };
+    let parent_mode =
+        host.effective_caller_runtime_mode(&parent, None, &parent_card.engine.runtime_mode);
     if parent_card.archived_at.is_some()
         || super::registry::bot_of_thread(&host, &parent).is_some_and(|b| b.archived_at.is_some())
-        || exceeds(&parent_card.engine.runtime_mode, &card.engine.runtime_mode)
+        || exceeds(&parent_mode, &card.engine.runtime_mode)
     {
         return;
     }
@@ -159,27 +161,32 @@ pub(crate) async fn opened(host: Host, child: ThreadId, request: RequestOpened) 
         "An unanswered decision never counts as approval. When this turn ends without an answer, it goes to the person. If you already answered or escalated it, end the turn.".to_owned(),
     ]
     .join("\n");
-    let wake = crate::core::commands::ask(&host, &parent, |tx| {
-        Msg::Input(
-            NewInput {
-                caller_run: None,
-                from: InputSource::System,
-                created_by: None,
-                sender_thread_id: None,
-                creation_source: None,
-                text,
-                attachments: Vec::new(),
-                mode: None,
-                client_request_id: format!("decision-route:{id}"),
-                kind: None,
-                source: None,
-                request_hash: None,
-                target_boundary: None,
-            },
-            tx,
-        )
-    })
-    .await;
+    let wake_input = NewInput {
+        caller_run: None,
+        from: InputSource::System,
+        created_by: None,
+        sender_thread_id: None,
+        creation_source: None,
+        text,
+        attachments: Vec::new(),
+        mode: None,
+        client_request_id: format!("decision-route:{id}"),
+        kind: None,
+        source: None,
+        request_hash: None,
+        target_boundary: None,
+    };
+    let child_wake_ceiling = host.get_child_wake_ceiling(&child);
+    let wake = if let Some(ceiling) = child_wake_ceiling {
+        crate::core::commands::ask(&host, &parent, |tx| Msg::InputWithCeiling {
+            input: wake_input,
+            runtime_mode_ceiling: ceiling,
+            reply: tx,
+        })
+        .await
+    } else {
+        crate::core::commands::ask(&host, &parent, |tx| Msg::Input(wake_input, tx)).await
+    };
     match wake {
         Ok(ack) => {
             with(&host, |routes| {
@@ -226,10 +233,12 @@ pub fn routed_to(
     let child = super::decisions::parse_id(item_id).and_then(|(child, _)| store.card(&child));
     let parent_ok = match (store.card(&r.parent), child) {
         (Some(parent), Some(child)) => {
+            let parent_mode =
+                host.effective_caller_runtime_mode(&r.parent, None, &parent.engine.runtime_mode);
             parent.archived_at.is_none()
                 && super::registry::bot_of_thread(host, &r.parent)
                     .is_none_or(|b| b.archived_at.is_none())
-                && !exceeds(&parent.engine.runtime_mode, &child.engine.runtime_mode)
+                && !exceeds(&parent_mode, &child.engine.runtime_mode)
         }
         _ => false,
     };

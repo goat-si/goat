@@ -127,9 +127,13 @@ fn visible(host: &Host, caller: &ThreadId) -> Vec<ThreadCard> {
 
 /// The calling agent's runtime mode (its dispatch-mode limit).
 fn caller_limit(host: &Host, caller: &Caller) -> Option<RuntimeMode> {
-    host.store()
-        .card(&caller.thread_id)
-        .map(|c| c.engine.runtime_mode.clone())
+    host.store().card(&caller.thread_id).map(|c| {
+        host.effective_caller_runtime_mode(
+            &caller.thread_id,
+            Some(&caller.run_id),
+            &c.engine.runtime_mode,
+        )
+    })
 }
 
 pub(crate) fn human_required(kind: &RequestKind) -> bool {

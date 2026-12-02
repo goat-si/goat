@@ -372,10 +372,12 @@ impl Host {
                 false,
             ))
         })?;
-        if !matches!(
-            card.engine.runtime_mode,
-            goat2_contracts::RuntimeMode::FullAccess
-        ) {
+        let effective_mode = self.effective_caller_runtime_mode(
+            &caller.thread_id,
+            Some(&caller.run_id),
+            &card.engine.runtime_mode,
+        );
+        if !matches!(effective_mode, goat2_contracts::RuntimeMode::FullAccess) {
             return Err(Box::new(SurfaceError::new(
                 ErrorCode::PermissionDenied,
                 "not_allowed",
@@ -807,8 +809,13 @@ impl Host {
                 "calling thread not found",
             ))
         })?;
+        let effective_mode = self.effective_caller_runtime_mode(
+            &caller.thread_id,
+            Some(&caller.run_id),
+            &card.engine.runtime_mode,
+        );
         if !matches!(
-            card.engine.runtime_mode,
+            effective_mode,
             goat2_contracts::RuntimeMode::AutoAcceptEdits
                 | goat2_contracts::RuntimeMode::Auto
                 | goat2_contracts::RuntimeMode::FullAccess
@@ -952,6 +959,27 @@ impl Host {
                 ErrorCode::InvalidRequest,
                 "invalid_params",
                 "continueFrom cannot change the child's isolation",
+            );
+        }
+        let Some(parent_card) = self.inner.store.card(&caller.thread_id) else {
+            return internal("caller thread missing");
+        };
+        let effective_caller_mode = self.effective_caller_runtime_mode(
+            &caller.thread_id,
+            Some(&caller.run_id),
+            &parent_card.engine.runtime_mode,
+        );
+        if let Some(mode) = &args.runtime_mode
+            && crate::bot::routing::exceeds(&effective_caller_mode, mode)
+        {
+            return err(
+                ErrorCode::PermissionDenied,
+                "runtime_mode_escalation_denied",
+                format!(
+                    "Child runtime mode {} is broader than parent mode {}.",
+                    mode.as_str(),
+                    effective_caller_mode.as_str()
+                ),
             );
         }
         if let Some(mode) = &args.runtime_mode
@@ -1105,7 +1133,22 @@ impl Host {
                 "this bot is archived; restore it before sending messages",
             );
         }
-        if let Err(r) = ask(self, &child.id, |tx| Msg::Input(input, tx)).await {
+        let needs_ceiling = effective_caller_mode != parent_card.engine.runtime_mode
+            || crate::bot::routing::exceeds(&effective_caller_mode, &child.engine.runtime_mode);
+        if needs_ceiling {
+            self.record_child_wake_ceiling(&child.id, effective_caller_mode.clone());
+        }
+        let sent = if needs_ceiling {
+            ask(self, &child.id, |tx| Msg::InputWithCeiling {
+                input,
+                runtime_mode_ceiling: effective_caller_mode,
+                reply: tx,
+            })
+            .await
+        } else {
+            ask(self, &child.id, |tx| Msg::Input(input, tx)).await
+        };
+        if let Err(r) = sent {
             return internal(r.message);
         }
         drop(reservation);
@@ -1860,12 +1903,17 @@ impl McpHost for Host {
             if omitted > 0 { row["omittedModels"] = json!(omitted); }
             row
         }).collect();
+        let effective_runtime_mode = self.effective_caller_runtime_mode(
+            &caller.thread_id,
+            Some(&caller.run_id),
+            &card.engine.runtime_mode,
+        );
         let mut answer = json!({
             "parentThreadId": card.id,
             "inheritedProviderInstanceId": safe(inherited.instance_id.as_str()).then_some(&inherited.instance_id),
             "inheritedModel": safe(&inherited.model).then_some(&inherited.model),
             "inheritedOptions": inherited_options,
-            "runtimeMode": card.engine.runtime_mode,
+            "runtimeMode": effective_runtime_mode,
             "interactionMode": "default",
             "providers": rows,
             "features": {"appOwnedSubagents": true, "asyncPolling": true, "cancellation": false,
@@ -3721,6 +3769,17 @@ impl McpHost for Host {
                 .scheduled_tasks
                 .mark_scheduled_descendant(child.id.clone());
         }
+        let Some(caller_card) = self.inner.store.card(&caller.thread_id) else {
+            return internal("caller thread missing");
+        };
+        let effective_caller_mode = self.effective_caller_runtime_mode(
+            &caller.thread_id,
+            Some(&caller.run_id),
+            &caller_card.engine.runtime_mode,
+        );
+        let caller_clamped = effective_caller_mode != caller_card.engine.runtime_mode;
+        let needs_ceiling = caller_clamped
+            || crate::bot::routing::exceeds(&effective_caller_mode, &child.engine.runtime_mode);
         let input = NewInput {
             caller_run: None,
             from: InputSource::System,
@@ -3737,7 +3796,20 @@ impl McpHost for Host {
             client_request_id: key
                 .unwrap_or_else(|| format!("mcp:{}:send:{}", caller.thread_id, new_id("call"))),
         };
-        match ask(self, &child.id, |tx| Msg::Input(input, tx)).await {
+        if caller_clamped {
+            self.record_child_wake_ceiling(&child.id, effective_caller_mode.clone());
+        }
+        let sent = if needs_ceiling {
+            ask(self, &child.id, |tx| Msg::InputWithCeiling {
+                input,
+                runtime_mode_ceiling: effective_caller_mode,
+                reply: tx,
+            })
+            .await
+        } else {
+            ask(self, &child.id, |tx| Msg::Input(input, tx)).await
+        };
+        match sent {
             Ok(InputAck { input_id, run_id }) => SurfaceResult::ok(json!({
                 "threadId": child.id,
                 "inputId": input_id,
@@ -4392,7 +4464,11 @@ impl McpHost for Host {
             .as_ref()
             .map(|p| p.as_str().to_owned())
             .unwrap_or_else(|| "default".to_owned());
-        let caller_mode = normalize_runtime_mode(&card.engine.runtime_mode);
+        let caller_mode = normalize_runtime_mode(&self.effective_caller_runtime_mode(
+            &caller.thread_id,
+            Some(&caller.run_id),
+            &card.engine.runtime_mode,
+        ));
 
         // Enforce privilege ceiling before modifying prompt, schedule, binding, or enabling:
         // a restricted thread must never escalate by editing a higher-privilege task.
@@ -4612,10 +4688,12 @@ impl McpHost for Host {
                 "calling thread not found",
             );
         };
-        if !matches!(
-            card.engine.runtime_mode,
-            goat2_contracts::RuntimeMode::FullAccess
-        ) {
+        let effective_mode = self.effective_caller_runtime_mode(
+            &caller.thread_id,
+            Some(&caller.run_id),
+            &card.engine.runtime_mode,
+        );
+        if !matches!(effective_mode, goat2_contracts::RuntimeMode::FullAccess) {
             return err(
                 ErrorCode::PermissionDenied,
                 "not_allowed",
@@ -4967,7 +5045,11 @@ impl McpHost for Host {
                     .store
                     .card(&caller.thread_id)
                     .is_some_and(|card| {
-                        card.engine.runtime_mode == goat2_contracts::RuntimeMode::FullAccess
+                        self.effective_caller_runtime_mode(
+                            &caller.thread_id,
+                            Some(&caller.run_id),
+                            &card.engine.runtime_mode,
+                        ) == goat2_contracts::RuntimeMode::FullAccess
                     });
                 if !full_access {
                     return err(

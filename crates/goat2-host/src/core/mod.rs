@@ -706,13 +706,20 @@ pub(crate) struct Inner {
     /// running on a higher-privilege thread or bound bot). Enforced across child delegation and
     /// scheduled-task gates for the lifetime of that `RunId`.
     active_run_runtime_ceilings: Mutex<HashMap<ThreadId, (RunId, goat2_contracts::RuntimeMode)>>,
-    /// Runtime mode ceiling inherited by a child/launched thread spawned during a clamped parent
-    /// run, applied back onto the parent's `InputSource::Child` wake turn so child completion
-    /// cannot escape the original turn's ceiling.
-    child_wake_ceilings: Mutex<HashMap<ThreadId, goat2_contracts::RuntimeMode>>,
+    /// Runtime mode ceiling inherited by a child/launched thread spawned or driven during a clamped
+    /// parent run, applied back onto the parent's `InputSource::Child` wake turn so child
+    /// completion cannot escape the original turn's ceiling. Stored with a monotonic generation
+    /// sequence so terminal cleanup never races with a newer clamped send.
+    child_wake_ceilings: Mutex<ChildWakeCeilings>,
     /// The keyed-record store (`<dataDir>/mcp-keys/`), opened on first use and shared by the
     /// MCP router and the host's commands.
     keys: Mutex<Option<crate::mcp::keys::KeysHandle>>,
+}
+
+#[derive(Default)]
+struct ChildWakeCeilings {
+    next_seq: u64,
+    entries: HashMap<ThreadId, (goat2_contracts::RuntimeMode, u64)>,
 }
 
 impl Inner {
@@ -1059,7 +1066,7 @@ impl Host {
                 preparations: Mutex::new(HashMap::new()),
                 runtime: Mutex::new(HashMap::new()),
                 active_run_runtime_ceilings: Mutex::new(HashMap::new()),
-                child_wake_ceilings: Mutex::new(HashMap::new()),
+                child_wake_ceilings: Mutex::new(ChildWakeCeilings::default()),
                 tokens: Mutex::new(HashMap::new()),
                 screen: crate::screen::supervisor::Supervisor::with_app_engine(
                     {
@@ -1736,17 +1743,79 @@ impl Host {
         child_id: &ThreadId,
         ceiling: goat2_contracts::RuntimeMode,
     ) {
-        let mut guard = self
-            .inner
-            .child_wake_ceilings
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        guard
-            .entry(child_id.clone())
-            .and_modify(|existing| {
-                *existing = crate::core::actor::clamp_runtime_mode(existing, &ceiling);
-            })
-            .or_insert(ceiling);
+        const PRUNE_THRESHOLD: usize = 512;
+        const MAX_ENTRIES: usize = 4096;
+
+        let snapshot_for_prune = {
+            let mut guard = self
+                .inner
+                .child_wake_ceilings
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            guard.next_seq = guard.next_seq.wrapping_add(1);
+            let next_seq = guard.next_seq;
+            guard
+                .entries
+                .entry(child_id.clone())
+                .and_modify(|(existing, ver)| {
+                    *existing = crate::core::actor::clamp_runtime_mode(existing, &ceiling);
+                    *ver = next_seq;
+                })
+                .or_insert((ceiling, next_seq));
+            if guard.entries.len() >= PRUNE_THRESHOLD {
+                Some(
+                    guard
+                        .entries
+                        .iter()
+                        .filter(|(tid, _)| *tid != child_id)
+                        .map(|(tid, (_, ver))| (tid.clone(), *ver))
+                        .collect::<Vec<_>>(),
+                )
+            } else {
+                None
+            }
+        };
+
+        if let Some(candidates) = snapshot_for_prune {
+            let stale: Vec<(ThreadId, u64)> = candidates
+                .into_iter()
+                .filter(|(tid, _)| {
+                    self.inner.store.card(tid).is_some_and(|card| {
+                        card.archived_at.is_some()
+                            || self.inner.store.fold(tid).is_some_and(|fold| {
+                                fold.active_run_id.is_none() && fold.queued_inputs.is_empty()
+                            })
+                    })
+                })
+                .collect();
+            let mut guard = self
+                .inner
+                .child_wake_ceilings
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            for (tid, ver) in stale {
+                if guard
+                    .entries
+                    .get(&tid)
+                    .is_some_and(|(_, current)| *current == ver)
+                {
+                    guard.entries.remove(&tid);
+                }
+            }
+            if guard.entries.len() > MAX_ENTRIES {
+                let excess = guard.entries.len() - MAX_ENTRIES;
+                let mut oldest: Vec<(u64, ThreadId)> = guard
+                    .entries
+                    .iter()
+                    .filter(|(tid, _)| *tid != child_id)
+                    .map(|(tid, (_, ver))| (*ver, tid.clone()))
+                    .collect();
+                oldest.sort_by_key(|(ver, _)| *ver);
+                for (_, tid) in oldest.into_iter().take(excess) {
+                    guard.entries.remove(&tid);
+                }
+            }
+        }
     }
 
     /// Looks up any inherited wake-turn runtime mode ceiling recorded for `child_id`.
@@ -1754,12 +1823,73 @@ impl Host {
         &self,
         child_id: &ThreadId,
     ) -> Option<goat2_contracts::RuntimeMode> {
+        self.get_child_wake_ceiling_versioned(child_id)
+            .map(|(mode, _)| mode)
+    }
+
+    /// Looks up any inherited wake-turn runtime mode ceiling and its version for `child_id`.
+    pub(crate) fn get_child_wake_ceiling_versioned(
+        &self,
+        child_id: &ThreadId,
+    ) -> Option<(goat2_contracts::RuntimeMode, u64)> {
         self.inner
             .child_wake_ceilings
             .lock()
             .unwrap_or_else(|p| p.into_inner())
+            .entries
             .get(child_id)
             .cloned()
+    }
+
+    /// Unconditionally removes `child_id` from `child_wake_ceilings`.
+    pub(crate) fn clear_child_wake_ceiling(&self, child_id: &ThreadId) {
+        self.inner
+            .child_wake_ceilings
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .entries
+            .remove(child_id);
+    }
+
+    /// Removes `child_id` from `child_wake_ceilings` once its wake has been captured into the
+    /// parent's per-input ceiling map (or delivered to a waiter), provided the local child has
+    /// no active run or queued inputs and no newer clamped send updated its version.
+    pub(crate) fn clear_child_wake_ceiling_if_idle_and_version(
+        &self,
+        child_id: &ThreadId,
+        expected_version: u64,
+    ) {
+        let is_idle_local = self
+            .inner
+            .store
+            .fold(child_id)
+            .is_some_and(|fold| fold.active_run_id.is_none() && fold.queued_inputs.is_empty());
+        if !is_idle_local {
+            return;
+        }
+        let mut guard = self
+            .inner
+            .child_wake_ceilings
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if guard
+            .entries
+            .get(child_id)
+            .is_some_and(|(_, ver)| *ver == expected_version)
+        {
+            guard.entries.remove(child_id);
+        }
+    }
+
+    /// Number of tracked `child_wake_ceilings` entries (test helper for R3-P3 cleanup proofs).
+    #[cfg(test)]
+    pub(crate) fn child_wake_ceilings_len(&self) -> usize {
+        self.inner
+            .child_wake_ceilings
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .entries
+            .len()
     }
 
     /// Returns `true` if `SlackRuntime` has been lazily initialized on this host.
@@ -2242,6 +2372,8 @@ impl Host {
             .expect("publish order")
             .remove(id);
         self.revoke_tokens(id);
+        self.clear_active_run_runtime_ceiling_for_thread(id);
+        self.clear_child_wake_ceiling(id);
         self.inner.project_scripts.forget_thread(id);
         self.inner.forge.forget_thread_prs(id);
         self.notify_secret_request(id);
