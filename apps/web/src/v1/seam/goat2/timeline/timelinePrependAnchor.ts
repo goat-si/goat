@@ -96,16 +96,32 @@ export function restorePrependScrollPosition(
   return { adjusted: true, delta: remainingDelta };
 }
 
+export const PREPEND_ANCHOR_TIMEOUT_MS = 5_000;
+
 export function useTimelinePrependAnchor(input: {
   readonly threadKey: string;
   readonly firstVisibleSeq: number | null;
   readonly visibleLineCount: number;
+  readonly loading?: boolean;
+  readonly error?: string | null;
   readonly listRef: RefObject<LegendListRef | null>;
   readonly viewportRef: RefObject<TimelineViewport | null>;
+  readonly timeoutMs?: number;
 }) {
-  const { threadKey, firstVisibleSeq, visibleLineCount, listRef, viewportRef } = input;
+  const {
+    threadKey,
+    firstVisibleSeq,
+    visibleLineCount,
+    loading = false,
+    error = null,
+    listRef,
+    viewportRef,
+    timeoutMs = PREPEND_ANCHOR_TIMEOUT_MS,
+  } = input;
   const pendingRef = useRef<{ readonly threadKey: string; readonly anchor: PrependScrollAnchor } | null>(null);
   const frameRef = useRef<number | null>(null);
+  const expiryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const prevLoadingRef = useRef(loading);
 
   const cancelFrame = () => {
     if (frameRef.current !== null && typeof cancelAnimationFrame === "function") {
@@ -114,34 +130,59 @@ export function useTimelinePrependAnchor(input: {
     }
   };
 
-  const captureBeforeLoadEarlier = () => {
-    cancelFrame();
-    const scrollNode = viewportRef.current?.scrollNode ?? listRef.current?.getScrollableNode() ?? null;
-    const anchor = capturePrependScrollAnchor(scrollNode, firstVisibleSeq, visibleLineCount);
-    pendingRef.current = anchor ? { threadKey, anchor } : null;
+  const clearExpiryTimer = () => {
+    if (expiryTimerRef.current !== null) {
+      clearTimeout(expiryTimerRef.current);
+      expiryTimerRef.current = null;
+    }
   };
 
   const clearPendingAnchor = () => {
     cancelFrame();
+    clearExpiryTimer();
     pendingRef.current = null;
+  };
+
+  const captureBeforeLoadEarlier = () => {
+    cancelFrame();
+    clearExpiryTimer();
+    const scrollNode = viewportRef.current?.scrollNode ?? listRef.current?.getScrollableNode() ?? null;
+    const anchor = capturePrependScrollAnchor(scrollNode, firstVisibleSeq, visibleLineCount);
+    pendingRef.current = anchor ? { threadKey, anchor } : null;
+    if (pendingRef.current && timeoutMs > 0) {
+      expiryTimerRef.current = setTimeout(() => {
+        expiryTimerRef.current = null;
+        pendingRef.current = null;
+      }, timeoutMs);
+    }
   };
 
   // oxlint-disable-next-line goat/react-effect-budget -- synchronously restores reading scroll position when older turns prepend to the DOM
   useLayoutEffect(() => {
+    const wasLoading = prevLoadingRef.current;
+    prevLoadingRef.current = loading;
+
     const pending = pendingRef.current;
     if (!pending) return;
     if (pending.threadKey !== threadKey) {
-      pendingRef.current = null;
-      cancelFrame();
+      clearPendingAnchor();
       return;
     }
 
+    // Only treat an actual decrease in firstVisibleSeq as a prepend; appended live lines grow
+    // visibleLineCount without lowering firstVisibleSeq and must never snap the reader back.
     const prepended =
       firstVisibleSeq !== null &&
-      ((pending.anchor.prevFirstSeq !== null && firstVisibleSeq < pending.anchor.prevFirstSeq) ||
-        visibleLineCount > pending.anchor.prevLineCount);
-    if (!prepended) return;
+      pending.anchor.prevFirstSeq !== null &&
+      firstVisibleSeq < pending.anchor.prevFirstSeq;
+    if (!prepended) {
+      if (error || (wasLoading && !loading)) {
+        clearPendingAnchor();
+      }
+      return;
+    }
 
+    clearExpiryTimer();
     const scrollNode = viewportRef.current?.scrollNode ?? listRef.current?.getScrollableNode() ?? null;
     if (!scrollNode) {
       pendingRef.current = null;
@@ -168,7 +209,7 @@ export function useTimelinePrependAnchor(input: {
 
     releaseHold?.();
     return undefined;
-  }, [firstVisibleSeq, listRef, threadKey, viewportRef, visibleLineCount]);
+  }, [error, firstVisibleSeq, listRef, loading, threadKey, viewportRef]);
 
   return {
     captureBeforeLoadEarlier,

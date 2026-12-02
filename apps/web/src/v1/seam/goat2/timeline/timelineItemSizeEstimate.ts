@@ -83,11 +83,10 @@ function estimateMarkdownHeightPx(
   return clamp(Math.round(raw), MIN_TIMELINE_ROW_ESTIMATE_PX, maxPx);
 }
 
-/**
- * Pure per-row height estimate in pixels, capped safely at `MAX_TIMELINE_ROW_ESTIMATE_PX`
- * so extreme outliers never skew virtualizer geometry.
- */
-export function estimateTimelineRowHeight(row: MessagesTimelineRow): number {
+const rowHeightCache = new WeakMap<MessagesTimelineRow, number>();
+const rowBucketCache = new WeakMap<MessagesTimelineRow, string>();
+
+function computeTimelineRowHeightUncached(row: MessagesTimelineRow): number {
   switch (row.kind) {
     case "turn-fold":
     case "working":
@@ -166,6 +165,18 @@ export function estimateTimelineRowHeight(row: MessagesTimelineRow): number {
   }
 }
 
+/**
+ * Pure per-row height estimate in pixels (WeakMap-cached per row object), capped safely at
+ * `MAX_TIMELINE_ROW_ESTIMATE_PX` so extreme outliers never skew virtualizer geometry.
+ */
+export function estimateTimelineRowHeight(row: MessagesTimelineRow): number {
+  const cached = rowHeightCache.get(row);
+  if (cached !== undefined) return cached;
+  const computed = computeTimelineRowHeightUncached(row);
+  rowHeightCache.set(row, computed);
+  return computed;
+}
+
 export function sizeBucketForHeight(heightPx: number): TimelineRowSizeBucket {
   if (heightPx <= 56) return "xs";
   if (heightPx <= 112) return "sm";
@@ -181,18 +192,24 @@ export function sizeBucketForHeight(heightPx: number): TimelineRowSizeBucket {
  * inflating unmeasured short/medium rows in the same list.
  */
 export function getTimelineRowSizeBucket(row: MessagesTimelineRow): string {
+  const cached = rowBucketCache.get(row);
+  if (cached !== undefined) return cached;
+  let result: string;
   switch (row.kind) {
     case "message": {
       const bucket = sizeBucketForHeight(estimateTimelineRowHeight(row));
-      return `message:${row.message.role}:${bucket}`;
+      result = `message:${row.message.role}:${bucket}`;
+      break;
     }
     case "work": {
       const bucket = sizeBucketForHeight(estimateTimelineRowHeight(row));
-      return `work:${row.isExpandedToolGroup ? "expanded" : "compact"}:${bucket}`;
+      result = `work:${row.isExpandedToolGroup ? "expanded" : "compact"}:${bucket}`;
+      break;
     }
     case "work-live": {
       const bucket = sizeBucketForHeight(estimateTimelineRowHeight(row));
-      return `work-live:${row.expanded ? "expanded" : "compact"}:${bucket}`;
+      result = `work-live:${row.expanded ? "expanded" : "compact"}:${bucket}`;
+      break;
     }
     case "proposed-plan":
     case "sent-message":
@@ -200,11 +217,15 @@ export function getTimelineRowSizeBucket(row: MessagesTimelineRow): string {
     case "event":
     case "thread-cards": {
       const bucket = sizeBucketForHeight(estimateTimelineRowHeight(row));
-      return `${row.kind}:${bucket}`;
+      result = `${row.kind}:${bucket}`;
+      break;
     }
     default:
-      return row.kind;
+      result = row.kind;
+      break;
   }
+  rowBucketCache.set(row, result);
+  return result;
 }
 
 /**

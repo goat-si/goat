@@ -529,20 +529,26 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     handleIsAtEndChange,
     handleToolOutputCollapsedAtEnd,
     releaseFollow,
-    scrollToEnd: handleScrollToEnd,
+    scrollToEnd: rawScrollToEnd,
   } = useTimelineFollow({
     threadKey,
     listRef,
     pending,
-    isStreaming: isWorking || Object.keys(streaming).length > 0,
   });
 
-  const { captureBeforeLoadEarlier } = useTimelinePrependAnchor({
+  const { captureBeforeLoadEarlier, clearPendingAnchor } = useTimelinePrependAnchor({
     threadKey,
     firstVisibleSeq,
     visibleLineCount: visibleLines.length,
+    loading: hasLocalOlder ? false : Boolean(history?.loading),
+    error: hasLocalOlder ? null : (history?.error ?? null),
     listRef,
     viewportRef,
+  });
+
+  const handleScrollToEnd = useStableCallback(() => {
+    clearPendingAnchor();
+    rawScrollToEnd();
   });
 
   const handleLoadEarlier = useStableCallback((throughEntryId?: string) => {
@@ -797,8 +803,8 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
   const undecodable = projected.undecodable.length;
 
   const mergedConversationSubagents = useMemo(
-    () => extractConversationSubagents(visibleLines, running, conversationSubagents),
-    [visibleLines, running, conversationSubagents],
+    () => extractConversationSubagents(lines, running, conversationSubagents),
+    [lines, running, conversationSubagents],
   );
   const conversationLinkContext = useMemo<TimelineConversationLinkContextValue>(
     () => ({

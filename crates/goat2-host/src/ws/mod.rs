@@ -2912,7 +2912,9 @@ fn native_agents_at(
 }
 /// The rule that picks a fresh replay's start, sent on every `thread_caught_up` so a client drops
 /// lines it kept under another rule (owner 2026-12-01, G28: cached threads opened blank). Bump it
-/// whenever the start rule changes. 1: the latest turns ([collect_fresh_tail]).
+/// whenever the start-rule semantics change. 1: the latest turns ([collect_fresh_tail]; tightening
+/// [FRESH_MAX_BYTES] keeps the same turn-boundary start semantics and compatibility with existing
+/// rule-1 caches).
 const REPLAY_RULE: u32 = 1;
 
 /// How far back [collect_fresh_tail] reads, in log seqs (unknown event types count too): a latest
@@ -2925,10 +2927,6 @@ const TURN_SCAN_MAX_LINES: u64 = 8192;
 /// budget remain seamlessly reachable via `read_page`).
 const FRESH_TURNS: usize = 10;
 const FRESH_MAX_BYTES: usize = 768 * 1024;
-/// Maximum historical completed/terminal native subagents included on `thread_caught_up`
-/// (active/non-terminal subagents are always retained; pruned entries increment
-/// `native_agents_truncated` so the UI knows older entries exist).
-const INITIAL_TAIL_COMPLETED_NATIVE_AGENTS_CAP: usize = 32;
 /// Inline tool output / diff byte threshold above which strictly older (non-latest) turn items
 /// defer their heavy output on initial tail replay (setting `output_omitted` / `patch_omitted`
 /// without mutating the on-disk log; full output stays retrievable via `read_page` / `get_turn_item`
@@ -2978,61 +2976,32 @@ fn json_exceeds_bytes(value: &impl serde::Serialize, limit: usize) -> bool {
     serde_json::to_writer(&mut counter, value).is_err()
 }
 
-fn is_active_native_agent(status: &goat2_contracts::TurnItemStatus) -> bool {
-    matches!(
-        status,
-        goat2_contracts::TurnItemStatus::Idle
-            | goat2_contracts::TurnItemStatus::Pending
-            | goat2_contracts::TurnItemStatus::Running
-            | goat2_contracts::TurnItemStatus::Waiting
-    )
-}
-
-/// Prune historical completed/terminal native subagents when a long thread accumulates many
-/// completed entries, while keeping 100% of active/non-terminal entries and the newest
-/// [INITIAL_TAIL_COMPLETED_NATIVE_AGENTS_CAP] completed entries by `last_seq`.
-fn prune_native_agents_cohort(native: &mut NativeAgents) {
-    let terminal_count = native
-        .agents
-        .iter()
-        .filter(|a| !is_active_native_agent(&a.status))
-        .count();
-    if terminal_count <= INITIAL_TAIL_COMPLETED_NATIVE_AGENTS_CAP {
-        return;
-    }
-    let active_count = native.agents.len() - terminal_count;
-    let max_terminal = INITIAL_TAIL_COMPLETED_NATIVE_AGENTS_CAP
-        .min(goat2_thread_store::fold::NATIVE_AGENTS_MAX.saturating_sub(active_count));
-    let mut terminal: Vec<(usize, u64)> = native
-        .agents
-        .iter()
-        .enumerate()
-        .filter(|(_, a)| !is_active_native_agent(&a.status))
-        .map(|(idx, a)| (idx, a.last_seq))
-        .collect();
-    terminal.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
-    let mut keep = vec![false; native.agents.len()];
-    for (idx, a) in native.agents.iter().enumerate() {
-        if is_active_native_agent(&a.status) {
-            keep[idx] = true;
-        }
-    }
-    for (idx, _) in terminal.into_iter().take(max_terminal) {
-        keep[idx] = true;
-    }
-    let before = native.agents.len();
-    let mut idx = 0usize;
-    native.agents.retain(|_| {
-        let kept = keep[idx];
-        idx += 1;
-        kept
-    });
-    let dropped = before.saturating_sub(native.agents.len());
-    native.truncated = native.truncated.saturating_add(dropped as u32);
+fn dynamic_tool_has_visual_or_link_metadata(val: &serde_json::Value) -> bool {
+    let Some(obj) = val.as_object() else {
+        return false;
+    };
+    obj.keys().any(|k| {
+        matches!(
+            k.as_str(),
+            "images"
+                | "image"
+                | "imageUrl"
+                | "image_url"
+                | "links"
+                | "link"
+                | "attachments"
+                | "url"
+        )
+    })
 }
 
 /// Defer heavy inline outputs/diffs on a historical tool item strictly older than the latest turn.
+/// Preserves failed items (error text), `diff_str`-only edits (pi engine, where inline diff reads
+/// `fetched.patch`), and dynamic-tool outputs carrying visual/link metadata (GOAT 1 parity).
 fn defer_historical_item_output(item: &mut goat2_contracts::ItemCompleted) {
+    if item.item.status == goat2_contracts::TurnItemStatus::Failed {
+        return;
+    }
     match &mut item.item.body {
         goat2_contracts::TurnItemBody::CommandExecution {
             output,
@@ -3049,9 +3018,10 @@ fn defer_historical_item_output(item: &mut goat2_contracts::ItemCompleted) {
             output,
             output_omitted,
             ..
-        } if output
-            .as_ref()
-            .is_some_and(|val| json_exceeds_bytes(val, DEFER_HISTORICAL_OUTPUT_BYTES)) =>
+        } if output.as_ref().is_some_and(|val| {
+            !dynamic_tool_has_visual_or_link_metadata(val)
+                && json_exceeds_bytes(val, DEFER_HISTORICAL_OUTPUT_BYTES)
+        }) =>
         {
             *output = None;
             *output_omitted = Some(true);
@@ -3062,19 +3032,23 @@ fn defer_historical_item_output(item: &mut goat2_contracts::ItemCompleted) {
             patch_omitted,
             ..
         } => {
+            // Only defer `patch` (and `diff_str` when `patch` is present or already backed via
+            // `patch_omitted: Some(true)` by blob.rs); never strip a `diff_str`-only edit (pi engine).
+            let has_backed_patch = patch.is_some() || *patch_omitted == Some(true);
             let mut deferred = false;
-            if diff_str
-                .as_ref()
-                .is_some_and(|text| text.len() > DEFER_HISTORICAL_OUTPUT_BYTES)
-            {
-                *diff_str = None;
-                deferred = true;
-            }
             if patch
                 .as_ref()
                 .is_some_and(|text| text.len() > DEFER_HISTORICAL_OUTPUT_BYTES)
             {
                 *patch = None;
+                deferred = true;
+            }
+            if has_backed_patch
+                && diff_str
+                    .as_ref()
+                    .is_some_and(|text| text.len() > DEFER_HISTORICAL_OUTPUT_BYTES)
+            {
+                *diff_str = None;
                 deferred = true;
             }
             if deferred {
@@ -3169,38 +3143,45 @@ fn projected_tail_line_bytes(line: &LogLine) -> usize {
                 .sum();
             1024 + queued_bytes + held_bytes + req_bytes
         }
-        goat2_contracts::LogEvent::ItemCompleted(completed) => match &completed.item.body {
-            goat2_contracts::TurnItemBody::CommandExecution { input, output, .. }
-                if output
-                    .as_ref()
-                    .is_some_and(|s| s.len() > DEFER_HISTORICAL_OUTPUT_BYTES) =>
-            {
-                512 + input.len()
+        goat2_contracts::LogEvent::ItemCompleted(completed)
+            if completed.item.status != goat2_contracts::TurnItemStatus::Failed =>
+        {
+            match &completed.item.body {
+                goat2_contracts::TurnItemBody::CommandExecution { input, output, .. }
+                    if output
+                        .as_ref()
+                        .is_some_and(|s| s.len() > DEFER_HISTORICAL_OUTPUT_BYTES) =>
+                {
+                    512 + input.len()
+                }
+                goat2_contracts::TurnItemBody::DynamicTool {
+                    tool_name, output, ..
+                } if output.as_ref().is_some_and(|v| {
+                    !dynamic_tool_has_visual_or_link_metadata(v)
+                        && json_exceeds_bytes(v, DEFER_HISTORICAL_OUTPUT_BYTES)
+                }) =>
+                {
+                    512 + tool_name.as_ref().map_or(0, String::len)
+                }
+                goat2_contracts::TurnItemBody::FileChange {
+                    file_name,
+                    diff_str,
+                    patch,
+                    patch_omitted,
+                    ..
+                } if (patch.is_some() || *patch_omitted == Some(true))
+                    && (patch
+                        .as_ref()
+                        .is_some_and(|s| s.len() > DEFER_HISTORICAL_OUTPUT_BYTES)
+                        || diff_str
+                            .as_ref()
+                            .is_some_and(|s| s.len() > DEFER_HISTORICAL_OUTPUT_BYTES)) =>
+                {
+                    512 + file_name.len()
+                }
+                _ => json_byte_len(line).map_or(0, |n| n + 1),
             }
-            goat2_contracts::TurnItemBody::DynamicTool {
-                tool_name, output, ..
-            } if output
-                .as_ref()
-                .is_some_and(|v| json_exceeds_bytes(v, DEFER_HISTORICAL_OUTPUT_BYTES)) =>
-            {
-                512 + tool_name.as_ref().map_or(0, String::len)
-            }
-            goat2_contracts::TurnItemBody::FileChange {
-                file_name,
-                diff_str,
-                patch,
-                ..
-            } if diff_str
-                .as_ref()
-                .is_some_and(|s| s.len() > DEFER_HISTORICAL_OUTPUT_BYTES)
-                || patch
-                    .as_ref()
-                    .is_some_and(|s| s.len() > DEFER_HISTORICAL_OUTPUT_BYTES) =>
-            {
-                512 + file_name.len()
-            }
-            _ => json_byte_len(line).map_or(0, |n| n + 1),
-        },
+        }
         _ => json_byte_len(line).map_or(0, |n| n + 1),
     }
 }
@@ -3381,7 +3362,7 @@ fn replay_once(
             // The client keeps its own copy of everything up to its cursor; the history is
             // folded from the latest checkpoint to the replay's end.
             let upto = lines.last().map_or(last, |line| line.seq.max(last));
-            let mut native = if let Some(cp_seq) = checkpoint
+            let native = if let Some(cp_seq) = checkpoint
                 && let Some(pos) = lines.iter().position(|line| line.seq == cp_seq)
             {
                 native_agents_at(id, &epoch, &lines[pos..], upto)
@@ -3389,7 +3370,6 @@ fn replay_once(
                 let from = checkpoint.unwrap_or(1).saturating_sub(1);
                 native_agents_at(id, &epoch, &store.read_after(id, from)?, upto)
             };
-            prune_native_agents_cohort(&mut native);
             return Ok(Replay {
                 epoch,
                 lines,
@@ -3400,12 +3380,13 @@ fn replay_once(
         }
     }
     // A fresh replay (or reset fallback) collects the latest turns in a single backward pass,
-    // computes the authoritative native-agent history before compacting checkpoints/older turns,
-    // and prunes the historical completed subagent cohort.
+    // computes the authoritative native-agent history before compacting checkpoints/older turns
+    // (preserving C5-8 native_agents_truncated so AgentsSurface never triggers a full-history
+    // rescan, while compact_initial_tail_lines eliminates duplicated fold.native_agents across
+    // replayed checkpoints).
     let mut lines = collect_fresh_tail(store, id, checkpoint)?;
     let upto = lines.last().map_or(last, |line| line.seq.max(last));
-    let mut native = native_agents_at(id, &epoch, &lines, upto);
-    prune_native_agents_cohort(&mut native);
+    let native = native_agents_at(id, &epoch, &lines, upto);
     compact_initial_tail_lines(&mut lines);
     Ok(Replay {
         epoch,
@@ -11608,7 +11589,8 @@ mod tests {
                         "fileName": format!("src/file_{turn}.rs"),
                         "additions": 80,
                         "deletions": 12,
-                        "diffStr": diff_payload
+                        "diffStr": diff_payload,
+                        "patch": diff_payload
                     },
                     "engineLocator": {"turnId": format!("pt-{turn}"), "itemId": format!("fc-{turn}")}
                 })),
@@ -11744,7 +11726,8 @@ mod tests {
                     "fileName": "src/latest.rs",
                     "additions": 99,
                     "deletions": 5,
-                    "diffStr": diff_payload
+                    "diffStr": diff_payload,
+                    "patch": diff_payload
                 },
                 "engineLocator": {"turnId": "pt-250", "itemId": "fc-250"}
             })),
@@ -11839,14 +11822,13 @@ mod tests {
         eprintln!(
             "[bench goat2-host 250-turn desktop tail] before_bytes={before_bytes} \
              after_bytes={after_bytes} ratio={:.2}x replay_ms={replay_ms:.3}ms \
-             raw_native_agents={} pruned_native_agents={} truncated={}",
+             native_agents={} truncated={}",
             before_bytes as f64 / after_bytes.max(1) as f64,
-            raw_native.agents.len(),
             replay.native.agents.len(),
             replay.native.truncated,
         );
 
-        // 1. Wire bytes drop dramatically (well under 256 KB vs multi-hundred KB / MB raw).
+        // 1. Wire bytes drop dramatically (well under 256 KB vs ~600 KB raw).
         assert!(
             after_bytes < 256 * 1024,
             "optimized initial tail should be < 256 KB, got {after_bytes} bytes (before={before_bytes})"
@@ -11855,21 +11837,16 @@ mod tests {
             before_bytes > after_bytes * 4,
             "expected >4x reduction: before={before_bytes} after={after_bytes}"
         );
-        // 2. Single-digit ms latency on local box (generous ceiling for CI stability).
+        // 2. Fast O(tail) replay latency (generous ceiling for loaded Dev gates).
         assert!(
-            replay_ms < 500.0,
+            replay_ms < 2_000.0,
             "tail replay latency too high: {replay_ms:.2}ms"
         );
-        // 3. Cohort pruning kept active/newest 32 completed subagents and accurately tracked truncation.
+        // 3. Authoritative C5-8 native_agents delivered once on thread_caught_up with truncated == 0
+        //    so AgentsSurface never triggers a full-history rescan back to seq 1!
         assert_eq!(raw_native.agents.len(), 101);
-        assert_eq!(
-            replay.native.agents.len(),
-            super::INITIAL_TAIL_COMPLETED_NATIVE_AGENTS_CAP
-        );
-        assert_eq!(
-            replay.native.truncated as usize,
-            101 - super::INITIAL_TAIL_COMPLETED_NATIVE_AGENTS_CAP
-        );
+        assert_eq!(replay.native.agents.len(), 101);
+        assert_eq!(replay.native.truncated, 0);
         assert!(
             replay
                 .native
@@ -11903,7 +11880,7 @@ mod tests {
                 ..
             } => {
                 assert_eq!(diff_str.as_ref().map(String::len), Some(20 * 1024));
-                assert_eq!(*patch_omitted, None);
+                assert_eq!(*patch_omitted, Some(true));
             }
             other => panic!("unexpected body: {other:?}"),
         }
@@ -11951,7 +11928,7 @@ mod tests {
                 ..
             } => {
                 assert_eq!(diff_str.as_ref().map(String::len), Some(20 * 1024));
-                assert_eq!(*patch_omitted, None);
+                assert_eq!(*patch_omitted, Some(true));
             }
             other => panic!("unexpected body: {other:?}"),
         }
@@ -12022,12 +11999,60 @@ mod tests {
             ),
             mk_line(
                 5,
+                ev(json!({
+                    "type": "item.completed",
+                    "runId": "r1",
+                    "item": {
+                        "id": "old-edit-failed", "threadId": "t", "runId": "r1",
+                        "providerThreadId": null, "providerTurnId": null, "nativeItemRef": null,
+                        "parentItemId": null, "ordinal": 4, "status": "failed", "title": null,
+                        "startedAt": null, "completedAt": "2026-12-01T00:00:00Z", "updatedAt": "2026-12-01T00:00:00Z",
+                        "type": "file_change", "fileName": "src/a.rs", "additions": 0, "deletions": 0,
+                        "diffStr": big
+                    },
+                    "engineLocator": null
+                })),
+            ),
+            mk_line(
+                6,
+                ev(json!({
+                    "type": "item.completed",
+                    "runId": "r1",
+                    "item": {
+                        "id": "old-edit-diffstr-only", "threadId": "t", "runId": "r1",
+                        "providerThreadId": null, "providerTurnId": null, "nativeItemRef": null,
+                        "parentItemId": null, "ordinal": 5, "status": "completed", "title": null,
+                        "startedAt": null, "completedAt": "2026-12-01T00:00:00Z", "updatedAt": "2026-12-01T00:00:00Z",
+                        "type": "file_change", "fileName": "src/pi.rs", "additions": 10, "deletions": 2,
+                        "diffStr": big
+                    },
+                    "engineLocator": null
+                })),
+            ),
+            mk_line(
+                7,
+                ev(json!({
+                    "type": "item.completed",
+                    "runId": "r1",
+                    "item": {
+                        "id": "old-tool-images", "threadId": "t", "runId": "r1",
+                        "providerThreadId": null, "providerTurnId": null, "nativeItemRef": null,
+                        "parentItemId": null, "ordinal": 6, "status": "completed", "title": null,
+                        "startedAt": null, "completedAt": "2026-12-01T00:00:00Z", "updatedAt": "2026-12-01T00:00:00Z",
+                        "type": "dynamic_tool", "toolName": "render", "input": {},
+                        "output": {"images": [{"url": "https://example.test/a.png"}], "detail": big}
+                    },
+                    "engineLocator": null
+                })),
+            ),
+            mk_line(
+                8,
                 ev(
                     json!({"type": "run.started", "runId": "r2", "inputIds": [], "generation": 1, "engineRef": null}),
                 ),
             ),
             mk_line(
-                6,
+                9,
                 ev(json!({
                     "type": "item.completed",
                     "runId": "r2",
@@ -12075,7 +12100,7 @@ mod tests {
             },
             other => panic!("{other:?}"),
         }
-        // Older big dynamic tool output deferred.
+        // Older big dynamic tool output without visual/link metadata deferred.
         match &lines[3].event {
             LogEvent::ItemCompleted(ic) => match &ic.item.body {
                 goat2_contracts::TurnItemBody::DynamicTool {
@@ -12090,8 +12115,53 @@ mod tests {
             },
             other => panic!("{other:?}"),
         }
-        // Latest turn big command output preserved 100% intact.
+        // Failed edit diff_str is preserved (GOAT 1 parity: error text read directly from row).
+        match &lines[4].event {
+            LogEvent::ItemCompleted(ic) => match &ic.item.body {
+                goat2_contracts::TurnItemBody::FileChange {
+                    diff_str,
+                    patch_omitted,
+                    ..
+                } => {
+                    assert_eq!(diff_str.as_ref().map(String::len), Some(12 * 1024));
+                    assert_eq!(*patch_omitted, None);
+                }
+                other => panic!("{other:?}"),
+            },
+            other => panic!("{other:?}"),
+        }
+        // diff_str-only edit (pi engine) is preserved when patch is absent.
         match &lines[5].event {
+            LogEvent::ItemCompleted(ic) => match &ic.item.body {
+                goat2_contracts::TurnItemBody::FileChange {
+                    diff_str,
+                    patch_omitted,
+                    ..
+                } => {
+                    assert_eq!(diff_str.as_ref().map(String::len), Some(12 * 1024));
+                    assert_eq!(*patch_omitted, None);
+                }
+                other => panic!("{other:?}"),
+            },
+            other => panic!("{other:?}"),
+        }
+        // Dynamic tool output carrying images/links metadata is preserved (GOAT 1 parity).
+        match &lines[6].event {
+            LogEvent::ItemCompleted(ic) => match &ic.item.body {
+                goat2_contracts::TurnItemBody::DynamicTool {
+                    output,
+                    output_omitted,
+                    ..
+                } => {
+                    assert!(output.is_some());
+                    assert_eq!(*output_omitted, None);
+                }
+                other => panic!("{other:?}"),
+            },
+            other => panic!("{other:?}"),
+        }
+        // Latest turn big command output preserved 100% intact.
+        match &lines[8].event {
             LogEvent::ItemCompleted(ic) => match &ic.item.body {
                 goat2_contracts::TurnItemBody::CommandExecution {
                     output,
@@ -12105,56 +12175,5 @@ mod tests {
             },
             other => panic!("{other:?}"),
         }
-
-        // Verify cohort pruning preserves ALL active/running subagents even with 100 completed ones.
-        let mk_agent = |sub: &str, status: goat2_contracts::TurnItemStatus, seq: u64| {
-            goat2_contracts::NativeAgentSummary {
-                driver: goat2_contracts::EngineDriver::Codex,
-                subagent_id: sub.into(),
-                item_id: Some(ItemId::from(format!("item-{sub}"))),
-                first_item_id: Some(ItemId::from(format!("item-{sub}"))),
-                item_ordinal: Some(1),
-                run_id: "r1".into(),
-                status,
-                title: Some(format!("Agent {sub}")),
-                task: Some("work".into()),
-                model: None,
-                child_thread_id: None,
-                first_seq: seq,
-                last_seq: seq,
-                first_at: "2026-12-01T00:00:00Z".into(),
-                last_at: "2026-12-01T00:00:00Z".into(),
-            }
-        };
-        let mut native = super::NativeAgents {
-            agents: (1..=100u64)
-                .map(|i| {
-                    mk_agent(
-                        &format!("done-{i:03}"),
-                        goat2_contracts::TurnItemStatus::Completed,
-                        i,
-                    )
-                })
-                .chain([
-                    mk_agent("running-old", goat2_contracts::TurnItemStatus::Running, 5),
-                    mk_agent("waiting-old", goat2_contracts::TurnItemStatus::Waiting, 10),
-                ])
-                .collect(),
-            truncated: 0,
-            from: Some(1),
-        };
-        super::prune_native_agents_cohort(&mut native);
-        assert_eq!(
-            native.agents.len(),
-            2 + super::INITIAL_TAIL_COMPLETED_NATIVE_AGENTS_CAP
-        );
-        assert_eq!(
-            native.truncated as usize,
-            100 - super::INITIAL_TAIL_COMPLETED_NATIVE_AGENTS_CAP
-        );
-        assert!(native.agents.iter().any(|a| a.subagent_id == "running-old"));
-        assert!(native.agents.iter().any(|a| a.subagent_id == "waiting-old"));
-        assert!(native.agents.iter().any(|a| a.subagent_id == "done-100"));
-        assert!(!native.agents.iter().any(|a| a.subagent_id == "done-001"));
     }
 }

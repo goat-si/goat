@@ -1,10 +1,15 @@
 // Unanswered-request watchdog for WebSocketTransport.
 // Arms a single silence deadline when any outbound request or subscribe frame expects a response,
 // cancels on any inbound host frame, close, or suspend, and triggers a clean socket recycle on timeout.
+import { PING_INTERVAL_SECS } from "@goat2/contracts-rs";
 import type { ClientFrame } from "./wire.ts";
 
-/** Default silence timeout while at least one outbound request/subscribe is unanswered. */
-export const DEFAULT_UNANSWERED_REQUEST_TIMEOUT_MS = 15_000;
+/**
+ * Default silence timeout while at least one outbound request/subscribe is unanswered.
+ * Matches the host ping interval plus 3s resume grace (same bound as transport.ts wake probe)
+ * so slow healthy commands (native fork, MCP, VCS) never recycle a live socket before a host ping.
+ */
+export const DEFAULT_UNANSWERED_REQUEST_TIMEOUT_MS = PING_INTERVAL_SECS * 1000 + 3_000;
 
 /**
  * True for outbound client frames that expect a host reply (requests with reqId,

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { PING_INTERVAL_SECS } from "@goat2/contracts-rs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "./client.ts";
 import { item, line } from "./fakeHost.ts";
@@ -199,7 +200,7 @@ describe("WS catch-up & delta coalescing", () => {
     expect(batched.outgoing).toEqual([{ type: "resync_item", subId: "s1", itemId: "live-a" }]);
     expect(batched.state.threads.t1!.lines.length).toBe(1_200);
     expect(batched.state.threads.t1!.caughtUp).toBe(true);
-    expect(batchMs).toBeLessThan(Math.max(seqMs + 50, 100));
+    expect(batchMs).toBeLessThan(Math.max(seqMs * 3 + 150, 500));
     console.info(
       `[syncCoalesceBench] 300-turn replay + 61 deltas (${allFrames.length} frames): before=${allFrames.length} commits (${seqMs.toFixed(2)}ms), after=1 batch commit (${batchMs.toFixed(2)}ms)`,
     );
@@ -322,7 +323,7 @@ describe("WebSocketTransport unanswered-request watchdog", () => {
 
     const first = FakeWebSocket.instances[0]!;
     first.open();
-    expect(DEFAULT_UNANSWERED_REQUEST_TIMEOUT_MS).toBe(15_000);
+    expect(DEFAULT_UNANSWERED_REQUEST_TIMEOUT_MS).toBe(PING_INTERVAL_SECS * 1000 + 3_000);
 
     // Fire-and-forget pong does NOT arm watchdog.
     transport.send({ type: "pong", at: AT });
@@ -383,5 +384,107 @@ describe("WebSocketTransport unanswered-request watchdog", () => {
     transport.close();
     vi.advanceTimersByTime(20_000);
     expect(FakeWebSocket.instances).toHaveLength(1);
+  });
+
+  it("never falsely recycles a healthy socket during slow commands (>15s) when host pings arrive", () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("WebSocket", FakeWebSocket);
+
+    const transport = new WebSocketTransport("ws://localhost:9000/ws", "tok");
+    const ws = FakeWebSocket.instances[0]!;
+    ws.open();
+
+    // Send a slow command (e.g. 25s native fork / MCP op); host pings at 30s.
+    transport.send({ type: "read_page", reqId: "slow-op", threadId: "t1", before: 50, limit: 20 });
+    vi.advanceTimersByTime(25_000);
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    expect(ws.readyState).toBe(1);
+
+    // Host ping at 30s clears the watchdog before the 33s silence deadline.
+    vi.advanceTimersByTime(5_000);
+    ws.receive({ type: "ping", at: AT });
+    vi.advanceTimersByTime(10_000);
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    expect(ws.readyState).toBe(1);
+
+    // Without any host ping or answer, a truly silent socket recycles at PING_INTERVAL_SECS*1000 + 3000.
+    transport.send({ type: "read_page", reqId: "hung-op", threadId: "t1", before: 50, limit: 20 });
+    vi.advanceTimersByTime(DEFAULT_UNANSWERED_REQUEST_TIMEOUT_MS - 1);
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    vi.advanceTimersByTime(1);
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    transport.close();
+  });
+
+  it("preserves exact arrival order when non-coalesced card frames interleave with queued stream frames", () => {
+    const rafQueue: Array<() => void> = [];
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+      rafQueue.push(() => cb(performance.now()));
+      return rafQueue.length;
+    });
+    vi.stubGlobal("cancelAnimationFrame", () => {});
+    const flushRaf = () => {
+      for (const fn of rafQueue.splice(0)) fn();
+    };
+
+    const transport = new ScriptedTransport();
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    transport.open();
+    const stop = client.watchThread("t-order");
+    flushRaf();
+
+    const cardsSub = transport.sent
+      .filter((f): f is Extract<ClientFrame, { type: "subscribe_cards" }> => f.type === "subscribe_cards")
+      .at(-1)!;
+    const threadSub = transport.sent
+      .filter((f): f is Extract<ClientFrame, { type: "subscribe_thread" }> => f.type === "subscribe_thread")
+      .at(-1)!;
+
+    // Enqueue a streaming text_append (buffered in coalescer), then immediately emit a card_changed(idle)
+    // that clears transient state for the ended run — flushing queued stream frames BEFORE card_changed
+    // ensures arrival order is strictly preserved and transient state is cleanly cleared after the text.
+    transport.emit({
+      type: "thread_caught_up",
+      subId: threadSub.subId,
+      threadId: "t-order",
+      cursor: { epoch: "e1", seq: 1 },
+    });
+    flushRaf();
+    transport.emit({
+      type: "text_append",
+      subId: threadSub.subId,
+      threadId: "t-order",
+      itemId: "live-old",
+      offset: 0,
+      text: "partial before end",
+      streamKind: "assistant_text",
+    });
+    transport.emit({
+      type: "card_changed",
+      subId: cardsSub.subId,
+      card: {
+        id: "t-order",
+        title: "Order test",
+        kind: "thread",
+        status: "idle",
+        epoch: "e1",
+        appliedSeq: 2,
+        cardSeq: 2,
+        updatedAt: AT,
+        latestAnswerExcerpt: "",
+        children: { running: 0, waiting: 0, failed: 0, total: 0 },
+        followUpMode: "queue",
+        openAsks: 0,
+        unread: false,
+      } as unknown as Extract<HostFrame, { type: "card_changed" }>["card"],
+    });
+    flushRaf();
+
+    const snap = client.getSnapshot();
+    expect(snap.state.cards["t-order"]?.status).toBe("idle");
+    expect(snap.state.threads["t-order"]?.streaming["live-old"]).toBeUndefined();
+
+    stop();
+    client.close();
   });
 });

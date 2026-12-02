@@ -28,8 +28,6 @@ export interface UseTimelineFollowInput {
   readonly listRef: RefObject<LegendListRef | null>;
   /** Pending/optimistic user messages sent from the composer (outbox / starting). */
   readonly pending?: ReadonlyArray<{ readonly id: string }> | undefined;
-  /** True while the active turn is streaming or working (guards against tall streaming height jumps). */
-  readonly isStreaming?: boolean | undefined;
 }
 
 export interface UseTimelineFollowResult {

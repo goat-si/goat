@@ -23,18 +23,47 @@ export interface TurnBoundary {
 /**
  * Finds clean turn-start boundaries across `lines`.
  * Each boundary includes the `input.accepted` lines referenced by that turn's `run.started`,
- * so slicing at any boundary keeps every rendered turn's prompt and response whole.
+ * and snaps back to the last checkpoint at or before that input (or the enclosing run's start
+ * when a queued follow-up arrived mid-run with no intermediate checkpoint), preserving G28's
+ * "turns whole" invariant so an earlier run is never sliced mid-turn.
  */
 export function findTurnBoundaries(lines: ReadonlyArray<LogLine>): TurnBoundary[] {
   const inputIndexById = new Map<string, number>();
+  const checkpointIndices: number[] = [];
+  const runSpans: Array<{ readonly startIndex: number; readonly runStartIndex: number; endIndex: number }> = [];
+  const openRunById = new Map<string, number>();
   const boundaries: TurnBoundary[] = [];
+
+  const lastCheckpointAtOrBefore = (idx: number): number | null => {
+    let lo = 0;
+    let hi = checkpointIndices.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      const cpIdx = checkpointIndices[mid]!;
+      if (cpIdx <= idx) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo > 0 ? checkpointIndices[lo - 1]! : null;
+  };
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     if (!line) continue;
+    if (line.type === "checkpoint") {
+      checkpointIndices.push(i);
+      continue;
+    }
     if (line.type === "input.accepted") {
       if (!inputIndexById.has(line.inputId)) {
         inputIndexById.set(line.inputId, i);
+      }
+      continue;
+    }
+    if (line.type === "run.finished") {
+      const spanIdx = openRunById.get(line.runId);
+      if (spanIdx !== undefined) {
+        runSpans[spanIdx]!.endIndex = i;
+        openRunById.delete(line.runId);
       }
       continue;
     }
@@ -46,12 +75,38 @@ export function findTurnBoundaries(lines: ReadonlyArray<LogLine>): TurnBoundary[
           startIndex = acceptedIdx;
         }
       }
+      // Snap to the last checkpoint at or before the turn's earliest input (matching G28 /
+      // collect_fresh_tail) when one exists, and never cut inside an enclosing earlier run whose
+      // follow-up input was queued mid-run.
+      const cpIdx = lastCheckpointAtOrBefore(startIndex);
+      if (cpIdx !== null) {
+        startIndex = cpIdx;
+      }
+      let expanded = true;
+      while (expanded) {
+        expanded = false;
+        for (let s = runSpans.length - 1; s >= 0; s--) {
+          const span = runSpans[s]!;
+          if (span.endIndex < startIndex) break;
+          if (span.runStartIndex < startIndex && startIndex <= span.endIndex) {
+            const enclosingStart = Math.min(span.startIndex, startIndex);
+            const enclosingCp = lastCheckpointAtOrBefore(enclosingStart);
+            const nextStart = enclosingCp !== null ? Math.min(enclosingCp, enclosingStart) : enclosingStart;
+            if (nextStart < startIndex) {
+              startIndex = nextStart;
+              expanded = true;
+            }
+          }
+        }
+      }
       const prev = boundaries.at(-1);
       if (prev && startIndex < prev.startIndex) {
         startIndex = prev.startIndex;
       }
+      runSpans.push({ startIndex, runStartIndex: i, endIndex: lines.length - 1 });
+      openRunById.set(line.runId, runSpans.length - 1);
       const startLine = lines[startIndex];
-      if (startLine) {
+      if (startLine && (!prev || prev.startIndex !== startIndex)) {
         boundaries.push({ startIndex, runStartIndex: i, startSeq: startLine.seq });
       }
     }

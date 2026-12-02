@@ -722,6 +722,7 @@ export class HostClient {
       }
     }
     if ((frame.type === "card_changed" || frame.type === "card_removed") && frame.subId === this.snapshot.state.cardsSubId) {
+      if (this.streamCoalescer.hasPending) this.flushStreamFrames();
       const full = this.fullSync !== null && this.fullSync.subId === frame.subId ? this.fullSync : null;
       if (frame.type === "card_removed") { this.writeCard(frame.threadId, null); return; }
       const prev = (this.cardDraft?.cards ?? this.snapshot.state.cards)[frame.card.id];
@@ -736,14 +737,19 @@ export class HostClient {
     // Every other frame sees the cards before it, except a thread's own stream (its lines, live text, token usage): those
     // never read unrelated cards, and publishing for them would undo the hidden cadence while a thread streams (review P1
     // on c35b7fb). If THIS thread has a pending ended-run clear in cardDraft (an earlier card_changed(idle/queued/failed)
-    // before a new run's run.started / text_append), apply that thread's transient clear now without flushing cardDraft
-    // so the delayed card publish cannot retroactively wipe the new run's live streaming text.
+    // before a new run's run.started / text_append), flush any queued stream frames first and apply that thread's transient
+    // clear now without flushing cardDraft so arrival order holds and the delayed card publish cannot retroactively wipe
+    // the new run's live streaming text.
     const pendingEnd = this.cardDraft !== null && (frame.type === "thread_event" || frame.type === "text_append") ? this.cardDraft.clearEnded.get(frame.threadId) : undefined;
     if (pendingEnd !== undefined && (frame.type === "thread_event" || frame.type === "text_append")) {
+      if (this.streamCoalescer.hasPending) this.flushStreamFrames();
       this.cardDraft!.clearEnded.delete(frame.threadId);
       this.clearThreadTransientNow(frame.threadId, pendingEnd);
     }
-    if (this.cardDraft && !THREAD_STREAM_FRAMES.has(frame.type)) this.publishCards();
+    if (this.cardDraft && !THREAD_STREAM_FRAMES.has(frame.type)) {
+      if (this.streamCoalescer.hasPending) this.flushStreamFrames();
+      this.publishCards();
+    }
     if (this.streamCoalescer.canCoalesce() && isCoalescableStreamFrame(this.snapshot.state, frame)) {
       this.streamCoalescer.enqueue(frame);
       return;
