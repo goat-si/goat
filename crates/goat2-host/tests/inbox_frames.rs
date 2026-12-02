@@ -945,6 +945,8 @@ async fn inbox_frames_answer_or_refuse_and_never_echo_a_secret() {
     assert!(status["disk"]["totalBytes"].as_u64().is_some(), "{status}");
     assert!(status["admission"]["maxRuns"].is_null(), "{status}");
     assert_eq!(status["admission"]["running"], 0, "{status}");
+    // this host serves subscribe_phones (above), so host_status says so: the desktop's pairing controls key on it
+    assert_eq!(status["phones"]["max"], 8, "{status}");
     if goat2_host::keep_awake::supports_keep_awake(std::env::consts::OS) {
         assert_eq!(status["keepAwakeWhileAgentsWork"], true, "{status}");
     } else {
