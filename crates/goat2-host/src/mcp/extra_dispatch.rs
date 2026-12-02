@@ -4015,7 +4015,7 @@ mod tests {
         make_host_with_desk(None).await
     }
 
-    async fn start_thread_with_mode(
+    async fn start_thread_with_parent_and_mode(
         host: &Host,
         codex: &FakeEngine,
         key: &str,
@@ -4092,7 +4092,16 @@ mod tests {
         parent: Option<ThreadId>,
         text: &str,
     ) -> (ThreadId, Caller) {
-        start_thread_with_mode(host, codex, key, cwd, parent, text, RuntimeMode::FullAccess).await
+        start_thread_with_parent_and_mode(
+            host,
+            codex,
+            key,
+            cwd,
+            parent,
+            text,
+            RuntimeMode::FullAccess,
+        )
+        .await
     }
 
     async fn resolve_approval(
@@ -4908,7 +4917,7 @@ mod tests {
 
     #[tokio::test]
     async fn computer_use_request_opens_approval_handoff_and_refuses_excluded_app() {
-        let (host, codex, dir) = make_host().await;
+        let (host, codex, dir) = make_host_with_desk(Some(Arc::new(HostDesk::default()))).await;
         let cwd = dir.path().display().to_string();
         for (idx, mode) in [RuntimeMode::ApprovalRequired, RuntimeMode::Auto]
             .into_iter()
@@ -4959,7 +4968,7 @@ mod tests {
     #[tokio::test]
     async fn computer_use_request_and_update_auto_admit_in_full_access_with_zero_approval_prompts()
     {
-        let (host, codex, dir) = make_host().await;
+        let (host, codex, dir) = make_host_with_desk(Some(Arc::new(HostDesk::default()))).await;
         let cwd = dir.path().display().to_string();
         let (thread_id, caller) = start_thread_with_mode(
             &host,
@@ -6035,7 +6044,7 @@ mod tests {
         };
 
         // 1) Pre-approval validation refuses bad args / foreign threads without opening any card.
-        let (val_tid, val_caller) = start_thread_with_mode(
+        let (val_tid, val_caller) = start_thread_with_parent_and_mode(
             &host,
             &codex,
             "appr-validate",
@@ -6127,7 +6136,7 @@ mod tests {
         );
 
         // 2) Decline path: pull_request.link (pr.open), queue.edit (threads.launch), review_findings.record.
-        let (dec_tid, dec_caller) = start_thread_with_mode(
+        let (dec_tid, dec_caller) = start_thread_with_parent_and_mode(
             &host,
             &codex,
             "appr-decline",
@@ -6137,7 +6146,7 @@ mod tests {
             RuntimeMode::ApprovalRequired,
         )
         .await;
-        let (dec_review_tid, _) = start_thread_with_mode(
+        let (dec_review_tid, _) = start_thread_with_parent_and_mode(
             &host,
             &codex,
             "appr-decline-rev",
@@ -6280,7 +6289,7 @@ mod tests {
         ));
 
         // 3) Accept path: verify all 7 paths gate first, then execute cleanly after Accept.
-        let (acc_tid, acc_caller) = start_thread_with_mode(
+        let (acc_tid, acc_caller) = start_thread_with_parent_and_mode(
             &host,
             &codex,
             "appr-accept",
@@ -6290,7 +6299,7 @@ mod tests {
             RuntimeMode::ApprovalRequired,
         )
         .await;
-        let (acc_review_tid, _) = start_thread_with_mode(
+        let (acc_review_tid, _) = start_thread_with_parent_and_mode(
             &host,
             &codex,
             "appr-accept-rev",
@@ -6511,7 +6520,7 @@ mod tests {
      {
         let (host, codex, dir) = make_host().await;
         let cwd = dir.path().display().to_string();
-        let (tid, caller) = start_thread_with_mode(
+        let (tid, caller) = start_thread_with_parent_and_mode(
             &host,
             &codex,
             "appr-codecell",
@@ -6611,7 +6620,14 @@ mod tests {
         {
             let (host, codex, dir) = make_host().await;
             let cwd = dir.path().display().to_string();
-            let (_, caller) = start_thread(&host, &codex, "cua-no-desk", &cwd).await;
+            let (_, caller) = start_thread_with_mode(
+                &host,
+                &codex,
+                "cua-no-desk",
+                &cwd,
+                RuntimeMode::ApprovalRequired,
+            )
+            .await;
             assert!(!WsHost::serves_computer_use_apps(&host));
 
             let req = handle_host(
@@ -6650,7 +6666,14 @@ mod tests {
             let desk = Arc::new(HostDesk::default());
             let (host, codex, dir) = make_host_with_desk(Some(desk)).await;
             let cwd = dir.path().display().to_string();
-            let (tid, caller) = start_thread(&host, &codex, "cua-guard-host", &cwd).await;
+            let (tid, caller) = start_thread_with_mode(
+                &host,
+                &codex,
+                "cua-guard-host",
+                &cwd,
+                RuntimeMode::ApprovalRequired,
+            )
+            .await;
 
             // Pre-approve TextEdit so we also verify already-approved apps are blocked when disabled/stopped.
             let SurfaceResult::NeedsHuman { handoff, .. } = handle_host(
@@ -6754,7 +6777,14 @@ mod tests {
             )
             .await;
             let cwd = dir.path().display().to_string();
-            let (_, caller) = start_thread(&host, &codex, "cua-guard-engine", &cwd).await;
+            let (_, caller) = start_thread_with_mode(
+                &host,
+                &codex,
+                "cua-guard-engine",
+                &cwd,
+                RuntimeMode::ApprovalRequired,
+            )
+            .await;
 
             let _ = engine.emergency_stop_all("engine stop").await;
             assert!(engine.control_state().emergency_stopped);
@@ -6802,7 +6832,14 @@ mod tests {
         let desk = Arc::new(HostDesk::default());
         let (host, codex, dir) = make_host_with_desk(Some(desk)).await;
         let cwd = dir.path().display().to_string();
-        let (tid, caller) = start_thread(&host, &codex, "cua-codecell", &cwd).await;
+        let (tid, caller) = start_thread_with_mode(
+            &host,
+            &codex,
+            "cua-codecell",
+            &cwd,
+            RuntimeMode::ApprovalRequired,
+        )
+        .await;
 
         let find_opened = |req_id: &str| -> RequestOpened {
             host.store()
