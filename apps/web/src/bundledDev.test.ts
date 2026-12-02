@@ -30,6 +30,8 @@ it("initializes React refresh before a shared UI chunk runs in bundled dev", asy
       "index.html",
       "src/bootstrap.ts",
       "src/lib/bootError.ts",
+      "src/lib/bootRecoveryLabels.ts",
+      "src/clientSettingsStorageKey.ts",
       "src/lib/chunkReloadGuard.ts",
     ]) {
       await NodeFSP.copyFile(new URL(`../${file}`, import.meta.url), NodePath.join(root, file));
@@ -51,6 +53,9 @@ export const startup = Promise.resolve().then(() => globalThis.onStarted(Shared(
       logLevel: "silent",
       resolve: {
         alias: {
+          "@goat/client-runtime/locales": NodeURL.fileURLToPath(
+            import.meta.resolve("@goat/client-runtime/locales"),
+          ),
           react: NodePath.dirname(NodeURL.fileURLToPath(import.meta.resolve("react"))),
           "@goat/client-runtime/storage-migration": NodeURL.fileURLToPath(
             import.meta.resolve("@goat/client-runtime/storage-migration"),
