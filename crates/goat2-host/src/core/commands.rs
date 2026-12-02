@@ -1134,10 +1134,14 @@ pub(crate) async fn handle_for_connection(
     conn_alive: Option<Arc<std::sync::atomic::AtomicBool>>,
     frame: Command,
 ) -> CommandReply {
-    if is_managed_secret_command(&frame) {
-        return box_managed_secret_command(host, frame).await;
-    }
-    box_handle_merge_back_inner(host, frame, None, conn_id, conn_alive).await
+    // One boxed future and one await: each await of a CommandReply costs this poll frame copies of
+    // it in a debug build.
+    let command = if is_managed_secret_command(&frame) {
+        box_managed_secret_command(host, frame)
+    } else {
+        box_handle_merge_back_inner(host, frame, None, conn_id, conn_alive)
+    };
+    command.await
 }
 
 pub(crate) async fn handle_merge_back_for(
@@ -1148,10 +1152,12 @@ pub(crate) async fn handle_merge_back_for(
     // The command future is large (every command's state machine plus CommandValue); boxing it keeps
     // it off the caller's stack, so a caller's own future stays small (C5-36: merge_back tests had
     // reached the 2 MiB test-thread stack on Linux debug builds).
-    if is_managed_secret_command(&frame) {
-        return box_managed_secret_command(host, frame).await;
-    }
-    box_handle_merge_back_inner(host, frame, caller_run, 0, None).await
+    let command = if is_managed_secret_command(&frame) {
+        box_managed_secret_command(host, frame)
+    } else {
+        box_handle_merge_back_inner(host, frame, caller_run, 0, None)
+    };
+    command.await
 }
 
 async fn handle_read_command(host: &Host, key: String, frame: Command) -> CommandReply {
@@ -1233,13 +1239,62 @@ fn reserve_remote_start(host: &Host, key: &str, args: &serde_json::Value) {
 
 async fn handle_merge_back_inner(
     host: &Host,
-    mut frame: Command,
+    frame: Command,
     caller_run: Option<CallerRun>,
     conn_id: u64,
     conn_alive: Option<Arc<std::sync::atomic::AtomicBool>>,
 ) -> CommandReply {
     // refresh_providers answers within REFRESH_ANSWER_WITHIN of its arrival.
     let arrived = tokio::time::Instant::now();
+    let reply = match box_route_command(host, frame, caller_run, arrived).await {
+        Routed::Reply(reply) => reply,
+        Routed::Locked(locked) => {
+            let (key, frame, caller_run) = *locked;
+            box_locked_command(LockedCommand {
+                host,
+                key,
+                frame,
+                caller_run,
+                arrived,
+                conn_id,
+                conn_alive,
+            })
+            .await
+        }
+    };
+    *reply
+}
+
+/// A reply on its way out of a part of [handle_merge_back_inner]: boxed, so a part's poll frame
+/// that is still on the stack while a command runs holds 8 bytes of it, not a whole CommandValue.
+type BoxedReply = Box<CommandReply>;
+
+/// What [route_command] made of a frame: the reply of an early path, or a keyed command (its
+/// key, frame and caller) for the command lock.
+enum Routed {
+    Reply(BoxedReply),
+    Locked(Box<(String, Command, Option<CallerRun>)>),
+}
+
+#[inline(never)]
+fn box_route_command<'a>(
+    host: &'a Host,
+    frame: Command,
+    caller_run: Option<CallerRun>,
+    arrived: tokio::time::Instant,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Routed> + Send + 'a>> {
+    Box::pin(route_command(host, frame, caller_run, arrived))
+}
+
+/// The paths of a frame that answer before the command lock: secret answers, frames without a
+/// usable key, reserved and forge reads, merge-back and refresh_providers.
+async fn route_command(
+    host: &Host,
+    mut frame: Command,
+    caller_run: Option<CallerRun>,
+    arrived: tokio::time::Instant,
+) -> Routed {
+    let reply = |reply: CommandReply| Routed::Reply(Box::new(reply));
     if matches!(
         frame,
         Command::StartThread {
@@ -1261,220 +1316,473 @@ async fn handle_merge_back_inner(
     } = frame
     {
         if client_request_id.is_empty() {
-            return Err(command_error(
+            return reply(Err(command_error(
                 Reason::InvalidRequest,
                 "clientRequestId is empty",
-            ));
+            )));
         }
-        return answer_secret_request(host, thread_id, request_id, answer).await;
+        return reply(Box::pin(answer_secret_request(host, thread_id, request_id, answer)).await);
     }
     let Some(key) = frame.client_request_id().map(str::to_owned) else {
-        return Err(command_error(Reason::InvalidRequest, "not a command frame"));
+        return reply(Err(command_error(
+            Reason::InvalidRequest,
+            "not a command frame",
+        )));
     };
     if key.is_empty() {
-        return Err(command_error(
+        return reply(Err(command_error(
             Reason::InvalidRequest,
             "clientRequestId is empty",
-        ));
+        )));
     }
     if is_reserved_read_command(&frame) {
-        return box_handle_read_command(host, key, frame).await;
+        return reply(box_handle_read_command(host, key, frame).await);
     }
     // P3-G forge & Git status reads: key reserved with arguments, every identical repeat reads afresh.
     let frame = match crate::forge::ws::take_read_frame(frame) {
-        Ok(taken) => {
-            crate::api::WsHost::reserve_read(host, &key, taken.args()).await?;
-            return crate::forge::ws::execute_read(host, &host.inner.forge, taken.request).await;
-        }
+        Ok(taken) => return reply(box_forge_read(host, key, taken).await),
         Err(frame) => frame,
     };
     if matches!(frame, Command::MergeBack { .. }) {
-        let guard = host.inner.command_lock.lock().await;
-        let (mut receiver, deduped) = {
-            // Lock order: sessions (the shutdown fence) -> REFRESH_ADMISSION -> dedupe ->
-            // in_flight. These are synchronous locks and none is held across an await.
-            let _sessions = host.inner.sessions.lock().expect("sessions");
-            if host.is_shutting_down() {
-                return Err(command_error(Reason::NotAvailable, "host is shutting down"));
-            }
-            let args = dedupe_args(&frame);
-            let admission = fork_admission(host, &key, &args, true);
-            match admission {
-                RefreshAdmission::Reply(reply) => return *reply,
-                RefreshAdmission::Wait(receiver) => (receiver, true),
-                RefreshAdmission::Run(answered) => {
-                    let receiver = answered.subscribe();
-                    let owned_host = host.clone();
-                    let task = tokio::spawn(async move {
-                        let mut finish = FinishInFlight {
-                            host: &owned_host,
-                            key: &key,
-                            answered: Some(answered),
-                            unknown_on_drop: true,
-                        };
-                        #[cfg(test)]
-                        if !pause_test_merge(&owned_host, &key).await {
-                            return;
-                        }
-                        let executed = merge_back(&owned_host, frame, caller_run).await;
-                        let _guard = owned_host.inner.command_lock.lock().await;
-                        // The durable receipt, including its expiry and uncertain states, is the
-                        // authority for every completed retry. Keep only the key for conflicts.
-                        let preserve = owned_host
-                            .inner
-                            .dedupe
-                            .lock()
-                            .expect("dedupe")
-                            .contains_key(&key)
-                            && executed.as_ref().err().is_some_and(|e| {
-                                matches!(
-                                    e.error.reason.as_str(),
-                                    "idempotency_conflict" | "unknown_outcome"
-                                )
-                            });
-                        let reply = if preserve {
-                            executed.map_err(|e| e.error)
-                        } else {
-                            remember(&owned_host, key.clone(), args, executed, false, true)
-                        };
-                        finish.answer(reply);
-                    });
-                    let mut tasks = host.inner.merge_tasks.lock().expect("merge tasks");
-                    tasks.retain(|task| !task.is_finished());
-                    tasks.push(task);
-                    (receiver, false)
-                }
-            }
-        };
-        drop(guard);
-        let reply = match receiver.wait_for(Option::is_some).await {
-            Ok(reply) => reply.clone().expect("checked"),
-            Err(_) => Err(command_error(
-                Reason::UnknownOutcome,
-                "merge-back command stopped",
-            )),
-        };
-        return reply.map(|mut value| {
-            if deduped {
-                value.deduped = Some(true);
-            }
-            value
-        });
+        return reply(box_merge_back_command(host, key, frame, caller_run).await);
     }
     // refresh_providers has its own path: never the command lock (see refresh_command).
     if matches!(frame, Command::RefreshProviders { .. }) {
-        return refresh_command(host, frame, key, arrived).await;
+        return reply(box_refresh_command(host, frame, key, arrived).await);
     }
-    let mut guard = host.inner.command_lock.lock().await;
-    let args = dedupe_args(&frame);
-    let durable = super::command_receipts::is_durable_receipt_command(&frame);
+    Routed::Locked(Box::new((key, frame, caller_run)))
+}
+
+/// The parts of [handle_merge_back_inner], each an async fn of its own whose future a
+/// non-async box_* helper builds and boxes. A debug build keeps every temporary of a function
+/// in its poll frame (one by-value CommandValue is ~11.7 KB), so the single function these parts
+/// were had a ~615 KB frame on every command's path; now a command pays only for its own part.
+#[inline(never)]
+fn box_forge_read<'a>(
+    host: &'a Host,
+    key: String,
+    taken: crate::forge::ws::TakenRead,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = CommandReply> + Send + 'a>> {
+    Box::pin(async move {
+        crate::api::WsHost::reserve_read(host, &key, taken.args()).await?;
+        crate::forge::ws::execute_read(host, &host.inner.forge, taken.request).await
+    })
+}
+
+#[inline(never)]
+fn box_merge_back_command<'a>(
+    host: &'a Host,
+    key: String,
+    frame: Command,
+    caller_run: Option<CallerRun>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = CommandReply> + Send + 'a>> {
+    Box::pin(merge_back_command(host, key, frame, caller_run))
+}
+
+#[inline(never)]
+fn box_refresh_command<'a>(
+    host: &'a Host,
+    frame: Command,
+    key: String,
+    arrived: tokio::time::Instant,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = CommandReply> + Send + 'a>> {
+    Box::pin(refresh_command(host, frame, key, arrived))
+}
+
+/// A keyed command past [handle_merge_back_inner]'s early paths (secret answers, reads,
+/// merge-back, refresh_providers): it runs under or beside the command lock.
+struct LockedCommand<'a> {
+    host: &'a Host,
+    key: String,
+    frame: Command,
+    caller_run: Option<CallerRun>,
+    arrived: tokio::time::Instant,
+    conn_id: u64,
+    conn_alive: Option<Arc<std::sync::atomic::AtomicBool>>,
+}
+
+#[inline(never)]
+fn box_locked_command(
+    cmd: LockedCommand<'_>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = BoxedReply> + Send + '_>> {
+    Box::pin(locked_command(cmd))
+}
+
+#[inline(never)]
+fn box_fork_command<'a>(
+    cmd: LockedCommand<'a>,
+    args: Value,
+    guard: tokio::sync::MutexGuard<'a, ()>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = BoxedReply> + Send + 'a>> {
+    Box::pin(async move { Box::new(fork_command(cmd, args, guard).await) })
+}
+
+#[inline(never)]
+fn box_unforked_command<'a>(
+    cmd: LockedCommand<'a>,
+    args: Value,
+    guard: tokio::sync::MutexGuard<'a, ()>,
+    durable: bool,
+    receipt_best_effort: bool,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = BoxedReply> + Send + 'a>> {
+    Box::pin(unforked_command(
+        cmd,
+        args,
+        guard,
+        durable,
+        receipt_best_effort,
+    ))
+}
+
+#[inline(never)]
+fn box_admit_command<'a>(
+    cmd: LockedCommand<'a>,
+    args: Value,
+    guard: tokio::sync::MutexGuard<'a, ()>,
+    durable: bool,
+    receipt_best_effort: bool,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Admitted<'a>> + Send + 'a>> {
+    Box::pin(admit_command(
+        cmd,
+        args,
+        guard,
+        durable,
+        receipt_best_effort,
+    ))
+}
+
+#[inline(never)]
+fn box_run_command(
+    run: RunCommand<'_>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = BoxedReply> + Send + '_>> {
+    Box::pin(run_command(run))
+}
+
+/// The future of the command run_command runs, built here so that neither its construction nor
+/// the other two kinds of run land in run_command's poll frame. Remote control of another machine
+/// (no MCP caller), MCP thread.send_attachments (the person's send_input arm, with the calling
+/// run checked by the thread's actor when it admits the input, see [send_with_attachments]), or
+/// [execute].
+#[inline(never)]
+fn box_execute_command<'a>(
+    host: &'a Host,
+    frame: Command,
+    caller_run: Option<CallerRun>,
+    remote_control: bool,
+    arrived: tokio::time::Instant,
+    conn_id: u64,
+    conn_alive: Option<&'a Arc<std::sync::atomic::AtomicBool>>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Box<Executed>> + Send + 'a>> {
+    if remote_control && caller_run.is_none() {
+        let machine = match &frame {
+            Command::SendInput {
+                machine: Some(machine),
+                ..
+            }
+            | Command::StopThread {
+                machine: Some(machine),
+                ..
+            }
+            | Command::ResolveRequest {
+                machine: Some(machine),
+                ..
+            } => machine.clone(),
+            _ => unreachable!(),
+        };
+        return Box::pin(async move {
+            Box::new(
+                crate::mcp::remote_dispatch::ui_thread_control(host, &machine, frame)
+                    .await
+                    .map_err(Refused::passing_error),
+            )
+        });
+    }
+    match caller_run {
+        Some(caller) if matches!(frame, Command::SendInput { .. }) => {
+            Box::pin(async move { Box::new(execute_send_for(host, frame, caller).await) })
+        }
+        _ => Box::pin(
+            async move { Box::new(execute(host, frame, arrived, conn_id, conn_alive).await) },
+        ),
+    }
+}
+
+#[inline(never)]
+fn box_settle_command<'a>(
+    settle: SettleCommand<'a>,
+    finish: &'a mut FinishInFlight<'_>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = BoxedReply> + Send + 'a>> {
+    Box::pin(settle_command(settle, finish))
+}
+
+#[inline(never)]
+fn box_create_phone_invite<'a>(
+    host: &'a Host,
+    key: String,
+    args: Value,
+    guard: tokio::sync::MutexGuard<'a, ()>,
+    phones: Arc<crate::phones::Phones>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = CommandReply> + Send + 'a>> {
+    Box::pin(create_phone_invite(host, key, args, guard, phones))
+}
+
+async fn merge_back_command(
+    host: &Host,
+    key: String,
+    frame: Command,
+    caller_run: Option<CallerRun>,
+) -> CommandReply {
+    let guard = host.inner.command_lock.lock().await;
+    let (mut receiver, deduped) = {
+        // Lock order: sessions (the shutdown fence) -> REFRESH_ADMISSION -> dedupe ->
+        // in_flight. These are synchronous locks and none is held across an await.
+        let _sessions = host.inner.sessions.lock().expect("sessions");
+        if host.is_shutting_down() {
+            return Err(command_error(Reason::NotAvailable, "host is shutting down"));
+        }
+        let args = dedupe_args(&frame);
+        let admission = fork_admission(host, &key, &args, true);
+        match admission {
+            RefreshAdmission::Reply(reply) => return *reply,
+            RefreshAdmission::Wait(receiver) => (receiver, true),
+            RefreshAdmission::Run(answered) => {
+                let receiver = answered.subscribe();
+                let owned_host = host.clone();
+                let task = tokio::spawn(async move {
+                    let mut finish = FinishInFlight {
+                        host: &owned_host,
+                        key: &key,
+                        answered: Some(answered),
+                        unknown_on_drop: true,
+                    };
+                    #[cfg(test)]
+                    if !pause_test_merge(&owned_host, &key).await {
+                        return;
+                    }
+                    let executed = merge_back(&owned_host, frame, caller_run).await;
+                    let _guard = owned_host.inner.command_lock.lock().await;
+                    // The durable receipt, including its expiry and uncertain states, is the
+                    // authority for every completed retry. Keep only the key for conflicts.
+                    let preserve = owned_host
+                        .inner
+                        .dedupe
+                        .lock()
+                        .expect("dedupe")
+                        .contains_key(&key)
+                        && executed.as_ref().err().is_some_and(|e| {
+                            matches!(
+                                e.error.reason.as_str(),
+                                "idempotency_conflict" | "unknown_outcome"
+                            )
+                        });
+                    let reply = if preserve {
+                        executed.map_err(|e| e.error)
+                    } else {
+                        remember(&owned_host, key.clone(), args, executed, false, true)
+                    };
+                    finish.answer(reply);
+                });
+                let mut tasks = host.inner.merge_tasks.lock().expect("merge tasks");
+                tasks.retain(|task| !task.is_finished());
+                tasks.push(task);
+                (receiver, false)
+            }
+        }
+    };
+    drop(guard);
+    let reply = match receiver.wait_for(Option::is_some).await {
+        Ok(reply) => reply.clone().expect("checked"),
+        Err(_) => Err(command_error(
+            Reason::UnknownOutcome,
+            "merge-back command stopped",
+        )),
+    };
+    reply.map(|mut value| {
+        if deduped {
+            value.deduped = Some(true);
+        }
+        value
+    })
+}
+
+async fn locked_command(cmd: LockedCommand<'_>) -> BoxedReply {
+    let host = cmd.host;
+    let frame = &cmd.frame;
+    let guard = host.inner.command_lock.lock().await;
+    let args = dedupe_args(frame);
+    let durable = super::command_receipts::is_durable_receipt_command(frame);
     // Stop must remain usable even if the durable key store is unavailable (fall back to memory
     // DedupeCache instead of disabling the Stop button).
     let receipt_best_effort = matches!(frame, Command::StopThread { .. });
-    let fork_worktree = match &frame {
+    let fork_worktree = match frame {
         Command::ForkThread { worktree, .. } => Some(worktree.is_some()),
         _ => None,
     };
     if durable
         && let Some(reply) =
-            box_find_command_receipt(host, &key, &args, receipt_best_effort, fork_worktree).await
-    {
-        return *reply;
-    }
-    if matches!(frame, Command::ForkThread { .. }) {
-        loop {
-            let claim = host
-                .inner
-                .fork_cleanup_claims
-                .lock()
-                .expect("fork cleanup claims")
-                .get(&key)
-                .cloned();
-            let Some(mut claim) = claim else { break };
-            #[cfg(test)]
-            if let Some(ready) = crate::worktree::wiring::test_hooks::CLAIM_WAIT_READY
-                .lock()
-                .unwrap()
-                .remove(&host.inner.opts.data_dir)
-            {
-                ready.notify_one();
-            }
-            drop(guard);
-            claim.wait_for(|done| *done).await.map_err(|_| {
-                command_error(Reason::Internal, "fork cleanup stopped before it finished")
-            })?;
-            guard = host.inner.command_lock.lock().await;
-        }
-        // Lock order: command_lock, REFRESH_ADMISSION, then dedupe/in_flight. Refresh never
-        // takes command_lock; the synchronous admission drops its mutex before any await.
-        let admission = fork_admission(host, &key, &args, false);
-        drop(guard);
-        let answered = match admission {
-            RefreshAdmission::Reply(reply) => return *reply,
-            RefreshAdmission::Wait(mut reply) => {
-                let reply = match reply.wait_for(Option::is_some).await {
-                    Ok(reply) => reply.clone().expect("checked"),
-                    Err(_) => Err(command_error(
-                        Reason::Internal,
-                        "the command did not answer",
-                    )),
-                };
-                return reply.map(|mut value| {
-                    value.deduped = Some(true);
-                    value
-                });
-            }
-            RefreshAdmission::Run(answered) => answered,
-        };
-        let mut finish = FinishInFlight {
-            host,
-            key: &key,
-            answered: Some(answered),
-            unknown_on_drop: false,
-        };
-        let executed = execute(host, frame, arrived, conn_id, conn_alive.as_ref()).await;
-        let rerun = passing_refusal(&executed)
-            || matches!(&executed, Err(refused) if refused.reconcile_fork);
-        let mut reply = executed.map_err(|refused| refused.error);
-        let _guard = host.inner.command_lock.lock().await;
-        if !rerun
-            && box_record_command_receipt(host, &key, &args, reply.as_ref(), false)
+            box_find_command_receipt(host, &cmd.key, &args, receipt_best_effort, fork_worktree)
                 .await
-                .is_err()
-        {
-            reply = Err(command_error(
-                Reason::UnknownOutcome,
-                "command completed but its receipt could not be stored",
-            ));
-        }
-        {
-            let mut dedupe = host.inner.dedupe.lock().expect("dedupe");
-            dedupe.insert(
-                key.clone(),
-                DedupeEntry {
-                    args: Some(args),
-                    rebuilt: None,
-                    reply: reply.clone(),
-                    rerun,
-                },
-            );
-        }
-        finish.answer(reply.clone());
+    {
         return reply;
     }
-    let cached = host.inner.dedupe.lock().expect("dedupe").get(&key);
+    if matches!(frame, Command::ForkThread { .. }) {
+        return box_fork_command(cmd, args, guard).await;
+    }
+    box_unforked_command(cmd, args, guard, durable, receipt_best_effort).await
+}
+
+async fn fork_command(
+    cmd: LockedCommand<'_>,
+    args: Value,
+    mut guard: tokio::sync::MutexGuard<'_, ()>,
+) -> CommandReply {
+    let LockedCommand {
+        host,
+        key,
+        frame,
+        arrived,
+        conn_id,
+        conn_alive,
+        ..
+    } = cmd;
+    loop {
+        let claim = host
+            .inner
+            .fork_cleanup_claims
+            .lock()
+            .expect("fork cleanup claims")
+            .get(&key)
+            .cloned();
+        let Some(mut claim) = claim else { break };
+        #[cfg(test)]
+        if let Some(ready) = crate::worktree::wiring::test_hooks::CLAIM_WAIT_READY
+            .lock()
+            .unwrap()
+            .remove(&host.inner.opts.data_dir)
+        {
+            ready.notify_one();
+        }
+        drop(guard);
+        claim.wait_for(|done| *done).await.map_err(|_| {
+            command_error(Reason::Internal, "fork cleanup stopped before it finished")
+        })?;
+        guard = host.inner.command_lock.lock().await;
+    }
+    // Lock order: command_lock, REFRESH_ADMISSION, then dedupe/in_flight. Refresh never
+    // takes command_lock; the synchronous admission drops its mutex before any await.
+    let admission = fork_admission(host, &key, &args, false);
+    drop(guard);
+    let answered = match admission {
+        RefreshAdmission::Reply(reply) => return *reply,
+        RefreshAdmission::Wait(mut reply) => {
+            let reply = match reply.wait_for(Option::is_some).await {
+                Ok(reply) => reply.clone().expect("checked"),
+                Err(_) => Err(command_error(
+                    Reason::Internal,
+                    "the command did not answer",
+                )),
+            };
+            return reply.map(|mut value| {
+                value.deduped = Some(true);
+                value
+            });
+        }
+        RefreshAdmission::Run(answered) => answered,
+    };
+    let mut finish = FinishInFlight {
+        host,
+        key: &key,
+        answered: Some(answered),
+        unknown_on_drop: false,
+    };
+    let executed = execute(host, frame, arrived, conn_id, conn_alive.as_ref()).await;
+    let rerun =
+        passing_refusal(&executed) || matches!(&executed, Err(refused) if refused.reconcile_fork);
+    let mut reply = executed.map_err(|refused| refused.error);
+    let _guard = host.inner.command_lock.lock().await;
+    if !rerun
+        && box_record_command_receipt(host, &key, &args, reply.as_ref(), false)
+            .await
+            .is_err()
+    {
+        reply = Err(command_error(
+            Reason::UnknownOutcome,
+            "command completed but its receipt could not be stored",
+        ));
+    }
+    {
+        let mut dedupe = host.inner.dedupe.lock().expect("dedupe");
+        dedupe.insert(
+            key.clone(),
+            DedupeEntry {
+                args: Some(args),
+                rebuilt: None,
+                reply: reply.clone(),
+                rerun,
+            },
+        );
+    }
+    finish.answer(reply.clone());
+    reply
+}
+
+async fn unforked_command(
+    cmd: LockedCommand<'_>,
+    args: Value,
+    guard: tokio::sync::MutexGuard<'_, ()>,
+    durable: bool,
+    receipt_best_effort: bool,
+) -> BoxedReply {
+    match box_admit_command(cmd, args, guard, durable, receipt_best_effort).await {
+        Admitted::Reply(reply) => reply,
+        Admitted::Run(run) => box_run_command(*run).await,
+    }
+}
+
+/// What [admit_command] decided: a reply without running (a replay, a conflict, a wait for the
+/// same key, an invite or a take over), or the command to run.
+enum Admitted<'a> {
+    Reply(BoxedReply),
+    Run(Box<RunCommand<'a>>),
+}
+
+/// A command admitted to run, with the lock it keeps (None when it runs unlocked or alongside)
+/// and its in-flight entry's sender.
+struct RunCommand<'a> {
+    cmd: LockedCommand<'a>,
+    args: Value,
+    guard: Option<tokio::sync::MutexGuard<'a, ()>>,
+    answered: Option<tokio::sync::watch::Sender<Option<CommandReply>>>,
+    remote_control: bool,
+    durable: bool,
+    receipt_best_effort: bool,
+}
+
+async fn admit_command<'a>(
+    cmd: LockedCommand<'a>,
+    args: Value,
+    guard: tokio::sync::MutexGuard<'a, ()>,
+    durable: bool,
+    receipt_best_effort: bool,
+) -> Admitted<'a> {
+    let host = cmd.host;
+    let key = &cmd.key;
+    let frame = &cmd.frame;
+    let cached = host.inner.dedupe.lock().expect("dedupe").get(key);
     if let Some(entry) = cached {
-        if !entry.matches(&frame, &args) {
-            return Err(command_error(
+        if !entry.matches(frame, &args) {
+            return Admitted::Reply(Box::new(Err(command_error(
                 Reason::IdempotencyConflict,
                 "clientRequestId was already used with different arguments",
-            ));
+            ))));
         }
         if !entry.rerun {
-            return with_saved_path(entry.reply, &frame).map(|mut v| {
-                v.deduped = Some(true);
-                v
-            });
+            return Admitted::Reply(Box::new(with_saved_path(entry.reply, frame).map(
+                |mut v| {
+                    v.deduped = Some(true);
+                    v
+                },
+            )));
         }
     }
     // The same key still running without the lock: its reply, once it has one (it is recorded
@@ -1484,17 +1792,17 @@ async fn handle_merge_back_inner(
         .in_flight
         .lock()
         .expect("in flight")
-        .get(&key)
+        .get(key)
         .map(|f| (f.args.clone(), f.reply.clone()));
     // stop_agents never shares a reply (C5-12): an identical repeat while the first still runs
     // runs too and re-reads; the first keeps the key's reservation until its dedupe entry does.
     let mut alongside = false;
     if let Some((running_args, mut reply)) = running {
         if running_args != args {
-            return Err(command_error(
+            return Admitted::Reply(Box::new(Err(command_error(
                 Reason::IdempotencyConflict,
                 "clientRequestId was already used with different arguments",
-            ));
+            ))));
         }
         if matches!(frame, Command::StopAgents { .. }) {
             alongside = true;
@@ -1507,10 +1815,10 @@ async fn handle_merge_back_inner(
                     "the command did not answer",
                 )),
             };
-            return reply.map(|mut v| {
+            return Admitted::Reply(Box::new(reply.map(|mut v| {
                 v.deduped = Some(true);
                 v
-            });
+            })));
         }
     }
     // A take over is state-free and repeatable (lane P3-V stage 0): the key is reserved with its
@@ -1521,56 +1829,24 @@ async fn handle_merge_back_inner(
     // and never the QR; only this first call answers the QR. A refusal from making the invite replaces the
     // reservation (passing ones rerun).
     if let (Command::CreatePhoneInvite { .. }, Some(phones)) =
-        (&frame, host.inner.phones.get().cloned())
+        (frame, host.inner.phones.get().cloned())
     {
-        host.inner.dedupe.lock().expect("dedupe").insert(
-            key.clone(),
-            DedupeEntry {
-                args: Some(args.clone()),
-                rebuilt: None,
-                reply: Err(command_error(
-                    Reason::InviteAlreadyCreated,
-                    "an invite was already made for this request",
-                )),
-                rerun: false,
-            },
-        );
-        drop(guard);
-        let refused = match phones.create_invite().await {
-            Ok(invite) => {
-                tracing::info!(invite = %invite.invite_id, "phone invite made for the local UI");
-                return Ok(CommandValue {
-                    phone_invite: Some(invite),
-                    ..CommandValue::default()
-                });
-            }
-            Err(e) => invite_refusal(e),
-        };
-        let _guard = host.inner.command_lock.lock().await;
-        let reply: CommandReply = Err(refused.error.clone());
-        host.inner.dedupe.lock().expect("dedupe").insert(
-            key,
-            DedupeEntry {
-                args: Some(args),
-                rebuilt: None,
-                reply: reply.clone(),
-                rerun: refused.passing,
-            },
-        );
-        return reply;
+        return Admitted::Reply(Box::new(
+            box_create_phone_invite(host, key.clone(), args, guard, phones).await,
+        ));
     }
     if let Command::HandoffTakeOver {
         thread_id,
         request_id,
         ..
-    } = &frame
+    } = frame
     {
         let reply = handoff_take_over(host, thread_id, request_id);
         let mut dedupe = host.inner.dedupe.lock().expect("dedupe");
         // Only a new reservation may evict: an identical repeat never changes eviction order
         // beyond the LRU touch above.
         dedupe.insert_if_absent(
-            key,
+            key.clone(),
             DedupeEntry {
                 args: Some(args),
                 rebuilt: None,
@@ -1580,10 +1856,10 @@ async fn handle_merge_back_inner(
         );
         drop(dedupe);
         drop(guard);
-        return reply;
+        return Admitted::Reply(Box::new(reply));
     }
     // External work runs outside the lock so other commands can proceed.
-    let remote_control = match &frame {
+    let remote_control = match frame {
         Command::SendInput {
             machine: Some(machine),
             ..
@@ -1638,7 +1914,7 @@ async fn handle_merge_back_inner(
                 ..
             }
         ) {
-            reserve_remote_start(host, &key, &args);
+            reserve_remote_start(host, key, &args);
         }
         let (answered, reply) = tokio::sync::watch::channel(None);
         host.inner.in_flight.lock().expect("in flight").insert(
@@ -1653,6 +1929,36 @@ async fn handle_merge_back_inner(
     } else {
         (Some(guard), None)
     };
+    Admitted::Run(Box::new(RunCommand {
+        cmd,
+        args,
+        guard,
+        answered,
+        remote_control,
+        durable,
+        receipt_best_effort,
+    }))
+}
+
+async fn run_command(run: RunCommand<'_>) -> BoxedReply {
+    let RunCommand {
+        cmd:
+            LockedCommand {
+                host,
+                key,
+                frame,
+                caller_run,
+                arrived,
+                conn_id,
+                conn_alive,
+            },
+        args,
+        guard,
+        answered,
+        remote_control,
+        durable,
+        receipt_best_effort,
+    } = run;
     // Answered even when this caller goes away mid-run, so a waiting repeat never hangs.
     let mut finish = FinishInFlight {
         host,
@@ -1689,35 +1995,59 @@ async fn handle_merge_back_inner(
             | Command::SearchAcpRegistry { .. }
             | Command::ComputerUsePermissions { .. }
     );
-    // MCP thread.send_attachments: the person's send_input arm, with the calling run checked by the
-    // thread's actor when it admits the input (see [send_with_attachments]).
-    let executed = if remote_control && caller_run.is_none() {
-        let machine = match &frame {
-            Command::SendInput {
-                machine: Some(machine),
-                ..
-            }
-            | Command::StopThread {
-                machine: Some(machine),
-                ..
-            }
-            | Command::ResolveRequest {
-                machine: Some(machine),
-                ..
-            } => machine.clone(),
-            _ => unreachable!(),
-        };
-        crate::mcp::remote_dispatch::ui_thread_control(host, &machine, frame)
-            .await
-            .map_err(Refused::passing_error)
-    } else {
-        match caller_run {
-            Some(caller) if matches!(frame, Command::SendInput { .. }) => {
-                Box::pin(execute_send_for(host, frame, caller)).await
-            }
-            _ => execute(host, frame, arrived, conn_id, conn_alive.as_ref()).await,
-        }
-    };
+    let executed = box_execute_command(
+        host,
+        frame,
+        caller_run,
+        remote_control,
+        arrived,
+        conn_id,
+        conn_alive.as_ref(),
+    )
+    .await;
+    box_settle_command(
+        SettleCommand {
+            host,
+            key: &key,
+            args,
+            executed,
+            guard,
+            durable,
+            receipt_best_effort,
+            pathless_cache,
+            read_only,
+        },
+        &mut finish,
+    )
+    .await
+}
+
+/// A run command's result on its way to its receipt and the dedupe.
+struct SettleCommand<'a> {
+    host: &'a Host,
+    key: &'a str,
+    args: Value,
+    executed: Box<Executed>,
+    guard: Option<tokio::sync::MutexGuard<'a, ()>>,
+    durable: bool,
+    receipt_best_effort: bool,
+    pathless_cache: bool,
+    read_only: bool,
+}
+
+async fn settle_command(settle: SettleCommand<'_>, finish: &mut FinishInFlight<'_>) -> BoxedReply {
+    let SettleCommand {
+        host,
+        key,
+        args,
+        executed,
+        guard,
+        durable,
+        receipt_best_effort,
+        pathless_cache,
+        read_only,
+    } = settle;
+    let executed = *executed;
     let _guard = match guard {
         Some(guard) => guard,
         None => host.inner.command_lock.lock().await,
@@ -1727,7 +2057,7 @@ async fn handle_merge_back_inner(
             Ok(v) => Ok(v),
             Err(r) => Err(&r.error),
         };
-        if box_record_command_receipt(host, &key, &args, reply_ref, receipt_best_effort)
+        if box_record_command_receipt(host, key, &args, reply_ref, receipt_best_effort)
             .await
             .is_err()
         {
@@ -1742,8 +2072,59 @@ async fn handle_merge_back_inner(
     } else {
         executed
     };
-    let reply = remember(host, key.clone(), args, executed, pathless_cache, read_only);
+    let reply = remember(
+        host,
+        key.to_owned(),
+        args,
+        executed,
+        pathless_cache,
+        read_only,
+    );
     finish.answer(reply.clone());
+    Box::new(reply)
+}
+
+async fn create_phone_invite(
+    host: &Host,
+    key: String,
+    args: Value,
+    guard: tokio::sync::MutexGuard<'_, ()>,
+    phones: Arc<crate::phones::Phones>,
+) -> CommandReply {
+    host.inner.dedupe.lock().expect("dedupe").insert(
+        key.clone(),
+        DedupeEntry {
+            args: Some(args.clone()),
+            rebuilt: None,
+            reply: Err(command_error(
+                Reason::InviteAlreadyCreated,
+                "an invite was already made for this request",
+            )),
+            rerun: false,
+        },
+    );
+    drop(guard);
+    let refused = match phones.create_invite().await {
+        Ok(invite) => {
+            tracing::info!(invite = %invite.invite_id, "phone invite made for the local UI");
+            return Ok(CommandValue {
+                phone_invite: Some(invite),
+                ..CommandValue::default()
+            });
+        }
+        Err(e) => invite_refusal(e),
+    };
+    let _guard = host.inner.command_lock.lock().await;
+    let reply: CommandReply = Err(refused.error.clone());
+    host.inner.dedupe.lock().expect("dedupe").insert(
+        key,
+        DedupeEntry {
+            args: Some(args),
+            rebuilt: None,
+            reply: reply.clone(),
+            rerun: refused.passing,
+        },
+    );
     reply
 }
 
