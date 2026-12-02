@@ -7549,6 +7549,7 @@ async fn recovered_question_answer_is_single_use_and_starts_a_new_run() {
     assert_eq!(wire["responseMode"], "message");
     assert_eq!(wire["resumedAfterRestart"], true);
     let answer = |client: &str| ClientFrame::ResolveRequest {
+        machine: None,
         req_id: client.into(),
         client_request_id: client.into(),
         thread_id: id.clone(),
