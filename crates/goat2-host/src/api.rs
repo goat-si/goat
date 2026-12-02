@@ -2348,6 +2348,16 @@ pub trait McpHost: Send + Sync + 'static {
         let _ = (caller, path, args);
         None
     }
+    /// Pre-key authorization and precondition check for Part 5 modular MCP paths.
+    async fn authorize_part5(
+        &self,
+        caller: &Caller,
+        path: &str,
+        args: &serde_json::Value,
+    ) -> Result<(), SurfaceError> {
+        let _ = (caller, path, args);
+        Ok(())
+    }
     /// Dispatch Part 5 modular MCP paths (`worktree.status`, `worktree.handoff`,
     /// `project.clone`, `project.delete`, `thread.diff`, `queue.promote_to_steer`).
     async fn dispatch_part5(

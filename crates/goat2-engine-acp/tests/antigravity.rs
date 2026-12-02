@@ -3135,3 +3135,161 @@ async fn normal_finalize_emits_transcript_token_usage_once_and_keeps_session_ali
     assert_eq!(usage_events[0].1.output_tokens, Some(30));
     handle.session.shutdown().await;
 }
+
+/// Regression (R1 P2-4): when a turn invokes a native `schedule` tool, fast-`DONE` transcript
+/// settlement must NEVER cut short the turn at `settle_delay` or `ceiling` — even if
+/// `transcript.jsonl` writes a `PLANNER_RESPONSE` with `status: "DONE"` and `tool_calls: []` —
+/// so the turn remains open for the schedule window and delivers any schedule-fired continuation.
+#[tokio::test]
+async fn transcript_fast_done_does_not_cut_short_native_schedule_turn() {
+    const SESSION_ID: &str = "7bd56ad6-8454-440f-8cd8-e7a90e0bc654";
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().join("w");
+    let profile_dir = dir.path().join("profile");
+    std::fs::create_dir_all(&cwd).unwrap();
+    std::fs::create_dir_all(&profile_dir).unwrap();
+    let log = dir.path().join("log.jsonl");
+    let release_prompt = dir.path().join("release_prompt");
+
+    let script = write_script(
+        dir.path(),
+        &[
+            json!({"update": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "sched-fast-done-1",
+                "title": "Run schedule",
+                "kind": "other",
+                "status": "in_progress",
+                "rawInput": {"DurationSeconds": 60, "Prompt": "check later"}
+            }}),
+            json!({"update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "Timer set."}
+            }}),
+            json!({"waitFor": release_prompt.to_str().unwrap()}),
+            json!({"update": {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "sched-fast-done-1",
+                "status": "completed"
+            }}),
+            json!({"update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": " Schedule fired!"}
+            }}),
+        ],
+    );
+    let factory = AcpEngineFactory::new(Arc::new(antigravity_with_profile(&profile_dir)))
+        .with_mcp_bridge(goat2_engine_acp::McpBridgeCommand::new(
+            TEST_BRIDGE,
+            Vec::<String>::new(),
+        ))
+        .with_idle_turn_settlement(Some(goat2_engine_acp::IdleTurnSettlement {
+            after_schedule: Duration::from_secs(60),
+            after_silence: Duration::from_secs(60),
+        }))
+        .with_transcript_settlement(Some(goat2_engine_acp::TranscriptSettlementPolicy {
+            settle_delay: Duration::from_millis(20),
+            poll_interval: Duration::from_millis(20),
+            ceiling: Duration::from_millis(80),
+        }));
+    let mut handle = factory
+        .start(spec(
+            &cwd,
+            &log,
+            RuntimeMode::FullAccess,
+            &low(),
+            &[
+                ("GOAT_ACP_ANTIGRAVITY", "1"),
+                ("GOAT_ACP_SESSION_ID", SESSION_ID),
+                ("GOAT_ACP_SCRIPT", script.to_str().unwrap()),
+            ],
+            None,
+        ))
+        .await
+        .expect("start");
+
+    let TurnStartResult::Accepted { .. } = handle
+        .session
+        .start_turn(
+            input("set a timer"),
+            &TurnSettings {
+                run_id: None,
+                model_selection: low(),
+                runtime_mode: RuntimeMode::FullAccess,
+            },
+        )
+        .await
+    else {
+        panic!("expected accepted turn");
+    };
+
+    // Wait for both the schedule tool start AND assistant text (child proved prompt started and
+    // both `schedule_tool_calls` and `transcript_settle_armed` are active).
+    let mut events = Vec::new();
+    let mut saw_schedule = false;
+    let mut saw_text = false;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !(saw_schedule && saw_text) {
+            let ev = handle.events.recv().await.expect("event");
+            if matches!(&ev, EngineEvent::ItemStarted { .. }) {
+                saw_schedule = true;
+            }
+            if matches!(&ev, EngineEvent::TextDelta { .. }) {
+                saw_text = true;
+            }
+            assert!(
+                !matches!(ev, EngineEvent::TurnFinished { .. }),
+                "must not finish before schedule window: {ev:?}"
+            );
+            events.push(ev);
+        }
+    })
+    .await
+    .expect("schedule tool and initial text arrived");
+
+    // Write a terminal DONE planner step to transcript.jsonl while schedule is held.
+    write_transcript_lines(
+        &profile_dir,
+        SESSION_ID,
+        &[
+            json!({"step_index": 0, "type": "USER_INPUT", "status": "DONE", "content": "set a timer"}),
+            json!({"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE",
+                "input_tokens": 90, "cache_read_tokens": 10, "output_tokens": 20,
+                "content": "Timer set.", "tool_calls": []}),
+        ],
+    );
+
+    // Wait well past both settle_delay (20ms) and ceiling (80ms): fast DONE must NOT settle or
+    // recycle the process while the native schedule tool is active.
+    let premature = tokio::time::timeout(Duration::from_millis(180), handle.events.recv()).await;
+    assert!(
+        premature.is_err(),
+        "fast DONE must not cut short a turn holding a native schedule tool: {premature:?}"
+    );
+    assert!(
+        !handle.session.is_exited(),
+        "process must remain alive during schedule window"
+    );
+
+    // Release the prompt (simulating schedule firing within the window) and verify clean finish.
+    std::fs::write(&release_prompt, b"go").unwrap();
+    let outcome = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let ev = handle.events.recv().await.expect("event");
+            if let EngineEvent::TurnFinished { outcome, .. } = &ev {
+                let out = outcome.clone();
+                events.push(ev);
+                break out;
+            }
+            events.push(ev);
+        }
+    })
+    .await
+    .expect("turn finished after schedule fired");
+    assert_eq!(outcome, TurnOutcome::Done);
+    let reply = answer_text(&events);
+    assert!(reply.contains("Timer set."), "reply={reply:?}");
+    assert!(reply.contains("Schedule fired!"), "reply={reply:?}");
+    assert!(!handle.session.is_exited());
+    handle.session.shutdown().await;
+}

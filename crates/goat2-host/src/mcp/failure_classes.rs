@@ -209,7 +209,7 @@ pub(crate) fn class_of(reason: &str) -> Option<FailureClass> {
         "fetch_failed" => c(Unavailable),
         // Worktrees (WorktreeMcpFailure)
         "already_in_worktree" => before(Conflict),
-        "handoff_in_progress" => before(Conflict),
+        "handoff_in_progress" => fixable(Conflict),
         // Fleet rescheduling refusals
         "no_capacity" => before(ResourceExhausted),
         "host_still_answers" => before(FailedPrecondition),
@@ -363,6 +363,18 @@ pub(crate) fn class_of(reason: &str) -> Option<FailureClass> {
         "PROTECTED_UI_HIDDEN" => fixable(InvalidRequest),
         "NEEDS_CONTRAST_LOW" => fixable(InvalidRequest),
         "appearance_write_failed" => fixable(Internal),
+        // Part 5 modular ops: fixable precondition/conflict refusals release clientRequestId so
+        // callers can fix the condition and retry with the same key.
+        "already_bound" => fixable(Conflict),
+        "project_has_active_runs" => fixable(FailedPrecondition),
+        "project_not_empty" => fixable(FailedPrecondition),
+        "clone_failed" => fixable(FailedPrecondition),
+        "invalid_base_ref" => fixable(InvalidRequest),
+        "empty_repository" => fixable(FailedPrecondition),
+        "branch_conflict" => fixable(Conflict),
+        "target_dir_outside_projects_root" => fixable(InvalidRequest),
+        "not_a_git_repo" => fixable(FailedPrecondition),
+        "bots_only" => fixable(PermissionDenied),
         _ => return None,
     })
 }

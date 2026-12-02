@@ -388,6 +388,8 @@ pub enum Msg {
         pgen: u64,
         /// The host's record of this start (`Host::admit_start`), settled when it is handled.
         start: u64,
+        /// The effective workspace cwd this engine session was launched in.
+        cwd: String,
         result: Result<EngineHandle, String>,
         /// The instance's usage epoch read before its settings were (rate limits from a
         /// session started under older settings or another account are dropped).
@@ -610,6 +612,8 @@ struct InterruptedBy {
 struct Session {
     pgen: u64,
     session: Arc<dyn EngineSession>,
+    /// The effective workspace cwd this engine session was launched in.
+    cwd: String,
     /// The engine driver this session runs (from its EngineRef at start): recorded on each
     /// run.accepted.
     driver: goat2_contracts::EngineDriver,
@@ -653,6 +657,9 @@ struct Actor {
     parent: Option<ThreadId>,
     /// A workspace preparation task is running (P5-W).
     preparing: bool,
+    /// Set when the workspace cwd changed (e.g. via `worktree.handoff`), forcing the next turn to
+    /// launch a fresh engine session (`resume: None`) in the new worktree directory.
+    workspace_fresh_session: bool,
     phase: Phase,
     session: Option<Session>,
     /// The task waiting for this thread's run slot; aborting it withdraws the request.
@@ -770,6 +777,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         id: card.id.clone(),
         parent,
         preparing: false,
+        workspace_fresh_session: false,
         phase: Phase::Idle,
         session: None,
         permit_wait: None,
@@ -1336,11 +1344,12 @@ impl Actor {
                 Msg::Started {
                     pgen,
                     start,
+                    cwd,
                     result,
                     usage_epoch,
                     approval_guards,
                 } => {
-                    self.on_started(pgen, start, result, usage_epoch, approval_guards)
+                    self.on_started(pgen, start, cwd, result, usage_epoch, approval_guards)
                         .await;
                     self.pending_starts -= 1;
                 }
@@ -1563,11 +1572,12 @@ impl Actor {
             Msg::Started {
                 pgen,
                 start,
+                cwd,
                 result,
                 usage_epoch,
                 approval_guards,
             } => {
-                self.on_started(pgen, start, result, usage_epoch, approval_guards)
+                self.on_started(pgen, start, cwd, result, usage_epoch, approval_guards)
                     .await;
                 self.pending_starts -= 1;
             }
@@ -1618,8 +1628,21 @@ impl Actor {
                 if busy {
                     let _ = reply.send(Err(Refusal::new(Reason::NotAllowed, "thread is busy")));
                 } else {
+                    let cwd_changed = self.session.as_ref().is_some_and(|s| {
+                        self.host.inner.store.card(&self.id).is_some_and(|c| {
+                            s.cwd != crate::worktree::wiring::engine_in_workspace(&c).cwd
+                        })
+                    });
                     if self.session.is_some() {
-                        self.stop_session("workspace restored").await;
+                        self.stop_session(if cwd_changed {
+                            "workspace changed"
+                        } else {
+                            "workspace restored"
+                        })
+                        .await;
+                        if cwd_changed {
+                            self.workspace_fresh_session = true;
+                        }
                     }
                     let _ = reply.send(Ok(()));
                 }
@@ -3300,13 +3323,22 @@ impl Actor {
         // an ambiguous native session).
         let rotate = crate::bot::rotation_due(&self.host, &card, card.engine_ref.as_ref());
         let pending_handoff_fresh = card.handoff_pending.is_some();
-        if (rotate.is_some() || pending_handoff_fresh) && self.session.is_some() {
+        let desired_cwd = engine.cwd.clone();
+        let session_cwd_changed = self.session.as_ref().is_some_and(|s| s.cwd != desired_cwd);
+        if (rotate.is_some() || pending_handoff_fresh || session_cwd_changed)
+            && self.session.is_some()
+        {
             let reason = match rotate {
                 Some(why) => format!("bot session rotation: {why}"),
-                None => "pending provider handoff requires a fresh session".to_owned(),
+                None if pending_handoff_fresh => {
+                    "pending provider handoff requires a fresh session".to_owned()
+                }
+                None => "workspace changed".to_owned(),
             };
             self.stop_session(&reason).await;
         }
+        let workspace_fresh =
+            session_cwd_changed || std::mem::take(&mut self.workspace_fresh_session);
         if let Some(session) = &self.session {
             if session.session.is_exited() {
                 tracing::info!(
@@ -3339,10 +3371,11 @@ impl Actor {
         };
         self.pgen += 1;
         let pgen = self.pgen;
+        let spec_cwd = engine.cwd.clone();
         let spec = SessionSpec {
             thread_id: self.id.clone(),
-            engine: crate::worktree::wiring::engine_in_workspace(&card),
-            resume: if rotate.is_some() || pending_handoff_fresh {
+            engine,
+            resume: if rotate.is_some() || pending_handoff_fresh || workspace_fresh {
                 None
             } else {
                 card.engine_ref.clone()
@@ -3388,6 +3421,7 @@ impl Actor {
                     usage_epoch: 0,
                     pgen,
                     start,
+                    cwd: spec_cwd,
                     result: Err("the host is shutting down".to_owned()),
                     approval_guards: Vec::new(),
                 });
@@ -3566,6 +3600,7 @@ impl Actor {
                     usage_epoch,
                     pgen,
                     start,
+                    cwd: spec_cwd,
                     result: Err("the host is shutting down".to_owned()),
                     approval_guards: Vec::new(),
                 });
@@ -3575,6 +3610,7 @@ impl Actor {
                 usage_epoch,
                 pgen,
                 start,
+                cwd: spec_cwd,
                 result,
                 approval_guards,
             });
@@ -3586,6 +3622,7 @@ impl Actor {
         &mut self,
         pgen: u64,
         start: u64,
+        cwd: String,
         result: Result<EngineHandle, String>,
         usage_epoch: u64,
         approval_guards: Vec<crate::secrets::approval_values::ApprovalValueRegistration>,
@@ -3638,6 +3675,7 @@ impl Actor {
                 self.session = Some(Session {
                     pgen,
                     session,
+                    cwd,
                     driver: handle.engine_ref.driver.clone(),
                     usage_epoch,
                     _secret_guards: approval_guards,
@@ -5383,6 +5421,15 @@ impl Actor {
         self.after_run(Some(run_id), status, reason_for_report.as_deref())
             .await;
         self.apply_deferred_bot_switch().await;
+        if let Some(card) = self.host.inner.store.card(&self.id)
+            && self
+                .session
+                .as_ref()
+                .is_some_and(|s| s.cwd != crate::worktree::wiring::engine_in_workspace(&card).cwd)
+        {
+            self.stop_session("workspace changed").await;
+            self.workspace_fresh_session = true;
+        }
         self.arm_idle();
         if start_next {
             self.maybe_start();

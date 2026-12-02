@@ -2187,6 +2187,11 @@ impl Service {
                 return error.into();
             }
         }
+        if part5_ops::is_part5_path(path)
+            && let Err(error) = self.host.authorize_part5(&caller, path, &args).await
+        {
+            return error.into();
+        }
         if path == "attachment.prepare_upload" {
             let decoded = serde_json::from_value(args.clone()).expect("decoded");
             if let Err(error) = self

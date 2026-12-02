@@ -170,6 +170,12 @@
         },
         "bound": {
           "type": "boolean"
+        },
+        "sessionDetached": {
+          "type": "boolean"
+        },
+        "sessionRestartOnNextTurn": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -179,7 +185,9 @@
         "branch",
         "baseRef",
         "managed",
-        "bound"
+        "bound",
+        "sessionDetached",
+        "sessionRestartOnNextTurn"
       ]
     },
     "examples": [
@@ -197,8 +205,8 @@
     "path": "project.clone",
     "name": "goat_project_clone",
     "summary": "Clone a git repository and register it as a project",
-    "description": "Clone a validated git repository URL or owner/repo shorthand into a local target folder and register it as a GOAT project. Rejects unsafe schemes, git option injection, and path traversal.",
-    "guide": "Accepts https://, http://, ssh://, git@host:owner/repo, or owner/repo shorthand (expanded to GitHub HTTPS). targetDir, when supplied, must be an absolute path without '..' components. Reconcile with project.list.",
+    "description": "Clone a validated git repository URL or owner/repo shorthand into a destination inside the host's managed projects root and register it as a GOAT project. Requires a bot caller with full-access runtime mode. Rejects http://, file://, unsafe schemes, git option injection, and path traversal or escapes outside the projects root.",
+    "guide": "Accepts https://, ssh://, git@host:owner/repo, or owner/repo shorthand (expanded to GitHub HTTPS); plaintext http:// and file:// are rejected. targetDir, when supplied, must resolve strictly inside the host's named projects root without '..' or symlink escapes. Bot threads with full-access mode only. Reconcile with project.list.",
     "effect": "write",
     "capability": "workspace.write",
     "requires": "either",
@@ -264,18 +272,18 @@
   {
     "path": "project.delete",
     "name": "goat_project_delete",
-    "summary": "Deregister a project without deleting files on disk",
-    "description": "Soft-delete a registered GOAT project while preserving its files on disk. Requires confirm:true, full-access runtime mode, and no active or running threads belonging to the project.",
-    "guide": "Pass projectId, confirm:true, and a unique clientRequestId. Refuses if any thread in the project is active, queued, running, or waiting for input. Files on disk are never deleted. Reconcile with project.list.",
+    "summary": "Delete a registered project (and optionally its idle threads)",
+    "description": "Soft-delete a registered GOAT project. Requires a bot caller with full-access runtime mode, confirm:true, and no active or running threads belonging to the project. When force is false (default), refuses if any threads belong to the project; when force is true, deletes idle threads in the project (which may remove thread state/worktrees per host retention policy).",
+    "guide": "Pass projectId, confirm:true, and a unique clientRequestId. Refuses if any thread in the project is active, queued, running, or waiting for input regardless of force. By default (force:false), refuses non-empty projects; pass force:true to delete the project and its idle threads (which may remove thread state/worktrees per host retention policy). The project workspace root directory is not directly removed. Bot threads with full-access mode only. Reconcile with project.list.",
     "effect": "destructive",
-    "capability": "workspace.write",
+    "capability": "settings.write",
     "requires": "either",
     "hostRoutable": false,
     "idempotency": "key",
     "keyRequired": true,
     "reconcile": "project.list",
     "annotations": {
-      "title": "Deregister a project",
+      "title": "Delete a project",
       "idempotentHint": false,
       "openWorldHint": false
     },
@@ -288,6 +296,10 @@
         },
         "confirm": {
           "type": "boolean"
+        },
+        "force": {
+          "type": "boolean",
+          "default": false
         },
         "clientRequestId": {
           "type": "string",
@@ -312,8 +324,15 @@
         "workspaceRoot": {
           "type": "string"
         },
-        "filesPreservedOnDisk": {
+        "force": {
           "type": "boolean"
+        },
+        "deletedThreadCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "notes": {
+          "type": "string"
         }
       },
       "required": [
@@ -321,12 +340,14 @@
         "projectId",
         "deletedAt",
         "workspaceRoot",
-        "filesPreservedOnDisk"
+        "force",
+        "deletedThreadCount",
+        "notes"
       ]
     },
     "examples": [
       {
-        "title": "Deregister an idle project",
+        "title": "Delete an empty project",
         "args": {
           "projectId": "proj-1",
           "confirm": true,
@@ -340,7 +361,7 @@
     "name": "goat_thread_diff",
     "summary": "Read structured file stats and bounded patch diff for a thread",
     "description": "Read changed file statistics and an optional byte-bounded unified patch for a thread's working tree or checkpoint turn range. Omit threadId for the calling thread.",
-    "guide": "Omit fromCheckpoint to inspect working-tree changes against HEAD (including untracked files). Supply fromCheckpoint (and optional toCheckpoint) to compare saved turn checkpoints. maxPatchBytes defaults to 65536 (max 262144).",
+    "guide": "Omit fromCheckpoint to inspect working-tree changes against HEAD (including untracked files; symlinks are never followed). Supply fromCheckpoint (and optional toCheckpoint) to compare saved turn checkpoints. Files list is capped at 500 entries (filesTruncated); maxPatchBytes defaults to 65536 (max 262144).",
     "effect": "read",
     "requires": "either",
     "hostRoutable": false,
@@ -428,6 +449,9 @@
         },
         "truncated": {
           "type": "boolean"
+        },
+        "filesTruncated": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -438,7 +462,8 @@
         "totalAdditions",
         "totalDeletions",
         "patch",
-        "truncated"
+        "truncated",
+        "filesTruncated"
       ]
     },
     "examples": [

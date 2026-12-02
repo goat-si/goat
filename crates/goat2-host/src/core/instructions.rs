@@ -266,13 +266,12 @@ pub fn orchestration_with_options(listed: impl Fn(&str) -> bool, native_subagent
     out
 }
 
-/// Concise operational guidance for GOAT-managed worktrees and disk headroom, emitted when the
-/// session has GOAT tools and lists `worktree.status` or `worktree.handoff`.
-pub const WORKTREE_AND_DISK: &str = "## Worktree and disk
-
-- Check `worktree.status` before heavy git or build operations to inspect the active branch, dirty state, and disk headroom.
-- Use `worktree.handoff` (for this thread) or `thread.launch` with `workspaceStrategy:{type:\"worktree\"}` (for a separate thread) instead of ad-hoc `git worktree add` or manual clones.
-- Keep build caches and scratch directories bounded; stop and report if disk headroom is critically low.";
+const WORKTREE_DISK_HEADER: &str = "## Worktree and disk\n";
+const WORKTREE_DISK_STATUS_RULE: &str = "- Check `worktree.status` before heavy git or build operations to inspect the active branch, dirty state, and disk headroom.";
+const WORKTREE_DISK_HANDOFF_AND_LAUNCH_RULE: &str = "- Use `worktree.handoff` for this thread (requires full-access mode) or `thread.launch` with `workspaceStrategy:{type:\"worktree\"}` (for a separate thread, or when not in full-access mode) instead of ad-hoc `git worktree add` or manual clones.";
+const WORKTREE_DISK_HANDOFF_ONLY_RULE: &str = "- Use `worktree.handoff` for this thread (requires full-access mode) instead of ad-hoc `git worktree add` or manual clones.";
+const WORKTREE_DISK_LAUNCH_ONLY_RULE: &str = "- Use `thread.launch` with `workspaceStrategy:{type:\"worktree\"}` for extra checkouts instead of ad-hoc `git worktree add` or manual clones.";
+const WORKTREE_DISK_HEADROOM_RULE: &str = "- Keep build caches and scratch directories bounded; stop and report if disk headroom is critically low.";
 
 /// Renders the `## Worktree and disk` guidance section gated strictly on the paths `listed`
 /// serves (`None` when neither `worktree.status` nor `worktree.handoff` is listed).
@@ -283,32 +282,17 @@ pub fn worktree_and_disk(listed: impl Fn(&str) -> bool) -> Option<String> {
         return None;
     }
     let has_launch = listed("thread.launch");
-    let mut out = String::from("## Worktree and disk\n");
+    let mut out = String::from(WORKTREE_DISK_HEADER);
     if has_status {
-        push_rule(
-            &mut out,
-            "- Check `worktree.status` before heavy git or build operations to inspect the active branch, dirty state, and disk headroom.",
-        );
+        push_rule(&mut out, WORKTREE_DISK_STATUS_RULE);
     }
     match (has_handoff, has_launch) {
-        (true, true) => push_rule(
-            &mut out,
-            "- Use `worktree.handoff` (for this thread) or `thread.launch` with `workspaceStrategy:{type:\"worktree\"}` (for a separate thread) instead of ad-hoc `git worktree add` or manual clones.",
-        ),
-        (true, false) => push_rule(
-            &mut out,
-            "- Use `worktree.handoff` for this thread instead of ad-hoc `git worktree add` or manual clones.",
-        ),
-        (false, true) => push_rule(
-            &mut out,
-            "- Use `thread.launch` with `workspaceStrategy:{type:\"worktree\"}` for extra checkouts instead of ad-hoc `git worktree add` or manual clones.",
-        ),
+        (true, true) => push_rule(&mut out, WORKTREE_DISK_HANDOFF_AND_LAUNCH_RULE),
+        (true, false) => push_rule(&mut out, WORKTREE_DISK_HANDOFF_ONLY_RULE),
+        (false, true) => push_rule(&mut out, WORKTREE_DISK_LAUNCH_ONLY_RULE),
         (false, false) => {}
     }
-    push_rule(
-        &mut out,
-        "- Keep build caches and scratch directories bounded; stop and report if disk headroom is critically low.",
-    );
+    push_rule(&mut out, WORKTREE_DISK_HEADROOM_RULE);
     Some(out)
 }
 
@@ -750,7 +734,6 @@ mod tests {
         };
         assert!(runtime_info_text(&ctx, |_| true).len() < 4000);
         assert!(browser_skill_core(|_| true).len() < 4000);
-        assert!(WORKTREE_AND_DISK.len() < 4000);
         assert!(worktree_and_disk(|_| true).unwrap().len() < 4000);
         assert!(worktree_and_disk(crate::mcp::listed).unwrap().len() < 4000);
     }
@@ -1089,12 +1072,11 @@ mod tests {
 
     #[test]
     fn worktree_and_disk_section_gates_paths_and_fits_budget() {
-        assert!(WORKTREE_AND_DISK.starts_with("## Worktree and disk"));
-        assert!(WORKTREE_AND_DISK.len() < 4000);
         assert!(worktree_and_disk(|_| false).is_none());
 
         let only_status = |p: &str| p == "worktree.status";
         let status_section = worktree_and_disk(only_status).expect("status listed");
+        assert!(status_section.starts_with("## Worktree and disk"));
         assert!(status_section.len() < 4000);
         assert!(status_section.contains("`worktree.status`"));
         assert!(!status_section.contains("worktree.handoff"));
@@ -1105,6 +1087,7 @@ mod tests {
         let handoff_section = worktree_and_disk(only_handoff).expect("handoff listed");
         assert!(handoff_section.len() < 4000);
         assert!(handoff_section.contains("`worktree.handoff`"));
+        assert!(handoff_section.contains("requires full-access mode"));
         assert!(!handoff_section.contains("worktree.status"));
         assert!(!handoff_section.contains("thread.launch"));
         assert_rule_lines_name_only_listed_paths(&handoff_section, only_handoff);
@@ -1114,6 +1097,7 @@ mod tests {
         assert!(all_live.len() < 4000);
         assert!(all_live.contains("`worktree.status`"));
         assert!(all_live.contains("`worktree.handoff`"));
+        assert!(all_live.contains("requires full-access mode"));
         assert!(all_live.contains("`thread.launch`"));
         assert!(all_live.contains("critically low"));
         assert_rule_lines_name_only_listed_paths(&all_live, crate::mcp::listed);

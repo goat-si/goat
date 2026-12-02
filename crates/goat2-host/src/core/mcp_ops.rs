@@ -7543,6 +7543,15 @@ impl McpHost for Host {
         crate::mcp::extra_dispatch::handle_host(self, caller, path, args).await
     }
 
+    async fn authorize_part5(
+        &self,
+        caller: &Caller,
+        path: &str,
+        args: &serde_json::Value,
+    ) -> Result<(), SurfaceError> {
+        crate::mcp::part5_ops::authorize_host(self, caller, path, args).await
+    }
+
     async fn dispatch_part5(
         &self,
         caller: &Caller,

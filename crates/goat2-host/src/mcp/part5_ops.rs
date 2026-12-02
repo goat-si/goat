@@ -6,10 +6,11 @@
 
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use goat2_contracts::{
     InputId, KeyedClientRequestId, ProjectCloneInput, ProjectId, ProjectText, RuntimeMode,
-    ThreadCard, ThreadId, ThreadStatus, WorkspaceStrategy, WorktreePreparation,
+    ThreadCard, ThreadId, ThreadKind, ThreadStatus, WorkspaceStrategy, WorktreePreparation,
     project_args_digest,
 };
 use serde::{Deserialize, Serialize};
@@ -44,7 +45,44 @@ use crate::worktree::{
 const DEFAULT_MAX_PATCH_BYTES: usize = 65_536;
 const MAX_PATCH_BYTES_CAP: usize = 262_144;
 const MAX_UNTRACKED_INSPECT_BYTES: usize = 512 * 1024;
+const MAX_DIFF_FILES: usize = 500;
 const GIT_EMPTY_TREE_SHA: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+/// Per-target-thread in-flight fence preventing concurrent `worktree.handoff` calls (e.g. parent
+/// and child) from racing or double-binding the same thread.
+static HANDOFF_IN_FLIGHT: OnceLock<Mutex<HashSet<ThreadId>>> = OnceLock::new();
+
+struct HandoffGuard {
+    thread_id: ThreadId,
+}
+
+impl HandoffGuard {
+    fn acquire(thread_id: &ThreadId) -> Result<Self, Box<SurfaceError>> {
+        let set = HANDOFF_IN_FLIGHT.get_or_init(|| Mutex::new(HashSet::new()));
+        let mut guard = set.lock().unwrap_or_else(|e| e.into_inner());
+        if !guard.insert(thread_id.clone()) {
+            return Err(Box::new(SurfaceError::new(
+                ErrorCode::Conflict,
+                "handoff_in_progress",
+                format!("A worktree handoff is already in progress for thread '{thread_id}'."),
+                true,
+            )));
+        }
+        Ok(Self {
+            thread_id: thread_id.clone(),
+        })
+    }
+}
+
+impl Drop for HandoffGuard {
+    fn drop(&mut self) {
+        if let Some(set) = HANDOFF_IN_FLIGHT.get() {
+            set.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&self.thread_id);
+        }
+    }
+}
 
 /// All canonical Part 5 MCP paths owned by this module.
 pub const PART5_PATHS: &[&str] = &[
@@ -104,6 +142,8 @@ pub struct ProjectCloneArgs {
 pub struct ProjectDeleteArgs {
     pub project_id: ProjectId,
     pub confirm: bool,
+    #[serde(default)]
+    pub force: Option<bool>,
     pub client_request_id: String,
 }
 
@@ -163,7 +203,7 @@ fn valid_git_ref_input(raw: &str) -> bool {
 /// - empty/blank values, control characters, embedded whitespace
 /// - leading `-` (git option injection such as `--upload-pack=...`)
 /// - git remote helper prefixes (`ext::`, `fd::`, `git::`, or any `::`)
-/// - `file://` and any scheme other than `https`, `http`, or `ssh`
+/// - `http://`, `file://`, and any scheme other than `https` or `ssh`
 /// - relative filesystem paths or `..` traversal segments
 pub fn validate_and_normalize_repository(raw: &str) -> Result<NormalizedRepository, String> {
     if raw.is_empty() || raw.trim().is_empty() {
@@ -185,9 +225,9 @@ pub fn validate_and_normalize_repository(raw: &str) -> Result<NormalizedReposito
 
     if let Some((scheme, rest)) = s.split_once("://") {
         let scheme_lower = scheme.to_ascii_lowercase();
-        if !matches!(scheme_lower.as_str(), "https" | "http" | "ssh") {
+        if !matches!(scheme_lower.as_str(), "https" | "ssh") {
             return Err(format!(
-                "unsupported repository scheme '{scheme}': only https, http, and ssh are allowed"
+                "unsupported repository scheme '{scheme}': only https and ssh are allowed"
             ));
         }
         // Reject raw dot/traversal segments before `url::Url::parse` normalizes them away.
@@ -294,7 +334,7 @@ pub fn validate_and_normalize_repository(raw: &str) -> Result<NormalizedReposito
     let parts: Vec<&str> = s.split('/').collect();
     if parts.len() != 2 {
         return Err(
-            "repository must be an https/http/ssh URL, git@host:owner/repo, or owner/repo shorthand"
+            "repository must be an https/ssh URL, git@host:owner/repo, or owner/repo shorthand"
                 .to_owned(),
         );
     }
@@ -343,6 +383,96 @@ pub fn validate_target_dir(raw: &str) -> Result<PathBuf, String> {
         }
     }
     Ok(path.to_path_buf())
+}
+
+/// Resolve `path` to its canonical real path by canonicalizing its nearest existing ancestor
+/// (using `symlink_metadata` so broken symlinks are caught and rejected instead of skipped)
+/// and re-attaching any non-existent trailing path components.
+fn canonicalize_with_nonexistent_tail(path: &Path) -> Result<PathBuf, String> {
+    let mut probe = path;
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    loop {
+        match std::fs::symlink_metadata(probe) {
+            Ok(_) => {
+                let mut resolved = std::fs::canonicalize(probe).map_err(|err| {
+                    format!("path '{}' could not be resolved: {err}", probe.display())
+                })?;
+                for seg in tail.into_iter().rev() {
+                    if seg == ".." || seg == "." {
+                        return Err("path must not contain traversal segments".to_owned());
+                    }
+                    resolved.push(seg);
+                }
+                return Ok(resolved);
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                let Some(name) = probe.file_name() else {
+                    return Err(format!(
+                        "path '{}' has no existing ancestor",
+                        path.display()
+                    ));
+                };
+                tail.push(name.to_os_string());
+                let Some(parent) = probe.parent() else {
+                    return Err(format!(
+                        "path '{}' has no existing ancestor",
+                        path.display()
+                    ));
+                };
+                probe = parent;
+            }
+            Err(err) => {
+                return Err(format!(
+                    "failed to inspect path '{}': {err}",
+                    probe.display()
+                ));
+            }
+        }
+    }
+}
+
+/// Validate `raw` and verify that it resolves strictly inside `projects_root` (preventing `..`
+/// traversal, symlink escapes through any existing ancestor, or targeting `projects_root` itself).
+pub fn resolve_contained_target_dir(
+    projects_root: &Path,
+    raw: &str,
+) -> Result<PathBuf, Box<SurfaceError>> {
+    let parsed = validate_target_dir(raw).map_err(|msg| {
+        Box::new(SurfaceError::new(
+            ErrorCode::InvalidRequest,
+            "invalid_params",
+            msg,
+            false,
+        ))
+    })?;
+    let canonical_root = canonicalize_with_nonexistent_tail(projects_root).map_err(|msg| {
+        Box::new(SurfaceError::new(
+            ErrorCode::InvalidRequest,
+            "target_dir_outside_projects_root",
+            format!("Unable to resolve host projects root: {msg}"),
+            false,
+        ))
+    })?;
+    let canonical_target = canonicalize_with_nonexistent_tail(&parsed).map_err(|msg| {
+        Box::new(SurfaceError::new(
+            ErrorCode::InvalidRequest,
+            "target_dir_outside_projects_root",
+            format!("targetDir could not be resolved safely: {msg}"),
+            false,
+        ))
+    })?;
+    if !canonical_target.starts_with(&canonical_root) || canonical_target == canonical_root {
+        return Err(Box::new(SurfaceError::new(
+            ErrorCode::InvalidRequest,
+            "target_dir_outside_projects_root",
+            format!(
+                "targetDir must resolve strictly inside the host projects root '{}'.",
+                canonical_root.display()
+            ),
+            false,
+        )));
+    }
+    Ok(canonical_target)
 }
 
 /// Pre-key validation run by `mcp::Service::call` before reserving any idempotency key.
@@ -496,6 +626,143 @@ pub(super) async fn dispatch(
     }
 }
 
+/// Pre-key authorization and pre-flight precondition checks for Part 5 paths.
+///
+/// Called by `mcp::Service::call` BEFORE reserving `clientRequestId` so unauthorized or
+/// precondition-refused calls never burn a caller's idempotency key.
+pub(crate) async fn authorize_host(
+    host: &Host,
+    caller: &Caller,
+    path: &str,
+    args: &Value,
+) -> Result<(), SurfaceError> {
+    match path {
+        "project.clone" => {
+            let decoded: ProjectCloneArgs = serde_json::from_value(args.clone()).map_err(|e| {
+                SurfaceError::new(
+                    ErrorCode::InvalidRequest,
+                    "invalid_params",
+                    e.to_string(),
+                    false,
+                )
+            })?;
+            require_bot_caller(caller, "bots_only", "Only bots can clone projects.")
+                .map_err(|e| *e)?;
+            require_full_access(host, caller, "Project cloning").map_err(|e| *e)?;
+            let projects = host.inner.projects.as_ref().map_err(|reason| {
+                SurfaceError::new(
+                    ErrorCode::Unavailable,
+                    "projects_unavailable",
+                    format!("Projects service unavailable: {reason}"),
+                    false,
+                )
+            })?;
+            if let Some(raw) = decoded.target_dir.as_deref() {
+                let root = projects.named_projects_root();
+                let raw_owned = raw.to_owned();
+                tokio::task::spawn_blocking(move || {
+                    resolve_contained_target_dir(&root, &raw_owned)
+                })
+                .await
+                .map_err(|err| {
+                    SurfaceError::new(ErrorCode::Internal, "internal", err.to_string(), false)
+                })?
+                .map_err(|e| *e)?;
+            }
+            Ok(())
+        }
+        "project.delete" => {
+            let decoded: ProjectDeleteArgs = serde_json::from_value(args.clone()).map_err(|e| {
+                SurfaceError::new(
+                    ErrorCode::InvalidRequest,
+                    "invalid_params",
+                    e.to_string(),
+                    false,
+                )
+            })?;
+            require_bot_caller(caller, "not_allowed", "Only bots can delete projects.")
+                .map_err(|e| *e)?;
+            require_full_access(host, caller, "Project deletion").map_err(|e| *e)?;
+            if !decoded.confirm {
+                return Err(SurfaceError::new(
+                    ErrorCode::InvalidRequest,
+                    "invalid_params",
+                    "confirm must be true to delete a project",
+                    false,
+                ));
+            }
+            let projects = host.inner.projects.as_ref().map_err(|reason| {
+                SurfaceError::new(
+                    ErrorCode::Unavailable,
+                    "projects_unavailable",
+                    format!("Projects service unavailable: {reason}"),
+                    false,
+                )
+            })?;
+            check_project_delete_preconditions(
+                host,
+                projects,
+                &decoded.project_id,
+                decoded.force.unwrap_or(false),
+                true,
+            )
+            .map_err(|e| *e)?;
+            Ok(())
+        }
+        "worktree.handoff" => {
+            let decoded: WorktreeHandoffArgs =
+                serde_json::from_value(args.clone()).map_err(|e| {
+                    SurfaceError::new(
+                        ErrorCode::InvalidRequest,
+                        "invalid_params",
+                        e.to_string(),
+                        false,
+                    )
+                })?;
+            require_full_access(host, caller, "Worktree handoff").map_err(|e| *e)?;
+            let card =
+                resolve_thread_target(host, caller, decoded.thread_id.as_ref()).map_err(|e| *e)?;
+            let workspace_root = card
+                .workspace
+                .as_ref()
+                .map(|w| w.root.clone())
+                .filter(|p| !p.trim().is_empty())
+                .unwrap_or_else(|| card.engine.cwd.clone());
+            let git = WorktreeGit::default();
+            if git_read(
+                &git,
+                Path::new(&workspace_root),
+                &["rev-parse", "--show-toplevel"],
+            )
+            .await
+            .is_none()
+            {
+                return Err(SurfaceError::new(
+                    ErrorCode::FailedPrecondition,
+                    "not_a_git_repo",
+                    "Thread workspace is not a git repository.",
+                    false,
+                ));
+            }
+            Ok(())
+        }
+        "queue.promote_to_steer" => {
+            let decoded: QueuePromoteToSteerArgs =
+                serde_json::from_value(args.clone()).map_err(|e| {
+                    SurfaceError::new(
+                        ErrorCode::InvalidRequest,
+                        "invalid_params",
+                        e.to_string(),
+                        false,
+                    )
+                })?;
+            resolve_thread_target(host, caller, decoded.thread_id.as_ref()).map_err(|e| *e)?;
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Real host-backed execution for all 6 Part 5 MCP paths.
 pub(crate) async fn handle_host(
     host: &Host,
@@ -605,6 +872,23 @@ fn resolve_thread_target(
         )));
     }
     Ok(card)
+}
+
+fn require_bot_caller(
+    caller: &Caller,
+    reason: &str,
+    message: &str,
+) -> Result<(), Box<SurfaceError>> {
+    if caller.kind == ThreadKind::Bot {
+        Ok(())
+    } else {
+        Err(Box::new(SurfaceError::new(
+            ErrorCode::PermissionDenied,
+            reason,
+            message,
+            false,
+        )))
+    }
 }
 
 fn require_full_access(
@@ -798,6 +1082,53 @@ async fn handle_worktree_status(host: &Host, caller: &Caller, args: Value) -> Su
 
 // ------------------------------------------------------------------ 2. worktree.handoff
 
+async fn cleanup_created_worktree(
+    git: &WorktreeGit,
+    repo_root: &Path,
+    wt_path: &str,
+    branch: Option<&str>,
+    created_branch: bool,
+) {
+    let _ = git
+        .run(
+            "part5.worktree_cleanup",
+            repo_root,
+            &["worktree", "remove", "--force", wt_path],
+            GitOptions {
+                allow_non_zero_exit: true,
+                ..Default::default()
+            },
+        )
+        .await;
+    if Path::new(wt_path).exists() {
+        let _ = tokio::fs::remove_dir_all(wt_path).await;
+        let _ = git
+            .run(
+                "part5.worktree_prune",
+                repo_root,
+                &["worktree", "prune"],
+                GitOptions {
+                    allow_non_zero_exit: true,
+                    ..Default::default()
+                },
+            )
+            .await;
+    }
+    if created_branch && let Some(branch_name) = branch.map(str::trim).filter(|b| !b.is_empty()) {
+        let _ = git
+            .run(
+                "part5.branch_cleanup",
+                repo_root,
+                &["branch", "-D", "--", branch_name],
+                GitOptions {
+                    allow_non_zero_exit: true,
+                    ..Default::default()
+                },
+            )
+            .await;
+    }
+}
+
 async fn handle_worktree_handoff(host: &Host, caller: &Caller, args: Value) -> SurfaceResult {
     let args: WorktreeHandoffArgs = match serde_json::from_value(args) {
         Ok(v) => v,
@@ -810,6 +1141,27 @@ async fn handle_worktree_handoff(host: &Host, caller: &Caller, args: Value) -> S
         Ok(c) => c,
         Err(err) => return (*err).into(),
     };
+
+    // Acquire per-target-thread RAII fence BEFORE checking `already_bound` and BEFORE calling
+    // `prepare(...)` so concurrent handoffs on the same thread (e.g. parent + child) cannot race
+    // or double-bind.
+    let _handoff_guard = match HandoffGuard::acquire(&card.id) {
+        Ok(g) => g,
+        Err(err) => return (*err).into(),
+    };
+
+    // Re-read card under the per-target-thread fence.
+    let card = match host.store().card(&card.id) {
+        Some(c) => c,
+        None => {
+            return SurfaceResult::err(
+                ErrorCode::NotFound,
+                "thread_not_found",
+                format!("Thread '{}' was not found.", card.id),
+                false,
+            );
+        }
+    };
     if card
         .workspace
         .as_ref()
@@ -817,7 +1169,7 @@ async fn handle_worktree_handoff(host: &Host, caller: &Caller, args: Value) -> S
         .is_some_and(|p| !p.trim().is_empty())
     {
         return SurfaceResult::err(
-            ErrorCode::FailedPrecondition,
+            ErrorCode::Conflict,
             "already_bound",
             "Thread is already bound to a worktree.",
             false,
@@ -848,6 +1200,7 @@ async fn handle_worktree_handoff(host: &Host, caller: &Caller, args: Value) -> S
     };
     let repo_root = PathBuf::from(toplevel.trim());
 
+    let mut branch_existed_before = false;
     if let Some(branch) = args.branch.as_deref() {
         let trimmed = branch.trim();
         let valid = git_read(&git, &repo_root, &["check-ref-format", "--branch", trimmed])
@@ -861,6 +1214,14 @@ async fn handle_worktree_handoff(host: &Host, caller: &Caller, args: Value) -> S
                 false,
             );
         }
+        let ref_name = format!("refs/heads/{trimmed}");
+        branch_existed_before = git_read(
+            &git,
+            &repo_root,
+            &["show-ref", "--verify", "--quiet", &ref_name],
+        )
+        .await
+        .is_some();
     }
 
     let base_ref = match args.base_ref.as_deref().map(str::trim) {
@@ -875,7 +1236,7 @@ async fn handle_worktree_handoff(host: &Host, caller: &Caller, args: Value) -> S
             .is_none()
             {
                 return SurfaceResult::err(
-                    ErrorCode::FailedPrecondition,
+                    ErrorCode::InvalidRequest,
                     "invalid_base_ref",
                     format!("Base ref '{explicit}' could not be resolved to a commit."),
                     false,
@@ -941,9 +1302,20 @@ async fn handle_worktree_handoff(host: &Host, caller: &Caller, args: Value) -> S
         planned_branch: None,
     };
 
+    let created_branch = !branch_existed_before;
     let prepared = match prepare(&git, &req).await {
         Ok(p) => p,
         Err(failure) => {
+            if let Some(created) = &failure.created {
+                cleanup_created_worktree(
+                    &git,
+                    &repo_root,
+                    &created.path,
+                    Some(&created.branch),
+                    created_branch,
+                )
+                .await;
+            }
             use goat2_contracts::PreparationFailureReason as R;
             let (code, reason) = match failure.reason {
                 R::DiskSpace => (ErrorCode::ResourceExhausted, "disk_space"),
@@ -955,12 +1327,29 @@ async fn handle_worktree_handoff(host: &Host, caller: &Caller, args: Value) -> S
         }
     };
 
-    let _fenced = match host.fence(caller).await {
+    let worktree_path = prepared
+        .workspace
+        .worktree_path
+        .clone()
+        .unwrap_or_else(|| prepared.workspace.root.clone());
+    let prepared_branch = prepared.workspace.branch.clone();
+
+    let fenced = match host.fence(caller).await {
         Ok(guard) => guard,
-        Err(e) => return *e,
+        Err(e) => {
+            cleanup_created_worktree(
+                &git,
+                &repo_root,
+                &worktree_path,
+                prepared_branch.as_deref(),
+                created_branch,
+            )
+            .await;
+            return *e;
+        }
     };
 
-    // Re-check binding under fence so two distinct keys cannot double-bind one thread.
+    // Re-check binding under both the target-thread handoff fence and the caller run fence.
     if host
         .store()
         .card(&card.id)
@@ -968,8 +1357,17 @@ async fn handle_worktree_handoff(host: &Host, caller: &Caller, args: Value) -> S
         .and_then(|w| w.worktree_path)
         .is_some_and(|p| !p.trim().is_empty())
     {
+        drop(fenced);
+        cleanup_created_worktree(
+            &git,
+            &repo_root,
+            &worktree_path,
+            prepared_branch.as_deref(),
+            created_branch,
+        )
+        .await;
         return SurfaceResult::err(
-            ErrorCode::FailedPrecondition,
+            ErrorCode::Conflict,
             "already_bound",
             "Thread is already bound to a worktree.",
             false,
@@ -980,6 +1378,15 @@ async fn handle_worktree_handoff(host: &Host, caller: &Caller, args: Value) -> S
         &card.id,
         vec![workspace_changed(prepared.workspace.clone())],
     ) {
+        drop(fenced);
+        cleanup_created_worktree(
+            &git,
+            &repo_root,
+            &worktree_path,
+            prepared_branch.as_deref(),
+            created_branch,
+        )
+        .await;
         return SurfaceResult::err(
             ErrorCode::Internal,
             "store_write_failed",
@@ -988,11 +1395,15 @@ async fn handle_worktree_handoff(host: &Host, caller: &Caller, args: Value) -> S
         );
     }
 
-    let worktree_path = prepared
-        .workspace
-        .worktree_path
-        .clone()
-        .unwrap_or_else(|| prepared.workspace.root.clone());
+    // Release caller run fence BEFORE asking the target actor to detach any idle session (avoids
+    // ABBA deadlock when target == caller).
+    drop(fenced);
+
+    // If the target thread is currently idle, detach its old-checkout engine session immediately.
+    // If a turn is running (e.g. caller handing off itself mid-turn), `Actor::finish_run_inner`
+    // detaches the old session as soon as the turn completes and the next turn starts fresh in the
+    // new worktree cwd.
+    let session_detached = host.stop_idle_session_for_workspace(&card.id).await.is_ok();
 
     SurfaceResult::ok(json!({
         "threadId": card.id,
@@ -1002,6 +1413,8 @@ async fn handle_worktree_handoff(host: &Host, caller: &Caller, args: Value) -> S
         "baseRef": prepared.workspace.base_ref,
         "managed": prepared.workspace.managed,
         "bound": true,
+        "sessionDetached": session_detached,
+        "sessionRestartOnNextTurn": true,
     }))
 }
 
@@ -1031,89 +1444,97 @@ fn default_clone_destination(projects_root: &Path, repo_name: &str) -> PathBuf {
     projects_root.join(format!("{folder_name}-{suffix}"))
 }
 
-async fn handle_project_clone(host: &Host, caller: &Caller, args: Value) -> SurfaceResult {
-    let args: ProjectCloneArgs = match serde_json::from_value(args) {
-        Ok(v) => v,
-        Err(err) => return invalid_params(err.to_string()),
-    };
-    let normalized = match validate_and_normalize_repository(&args.repository) {
-        Ok(n) => n,
-        Err(msg) => return invalid_params(msg),
-    };
-    let projects = match &host.inner.projects {
-        Ok(p) => p.clone(),
-        Err(reason) => {
-            return SurfaceResult::err(
-                ErrorCode::Unavailable,
-                "projects_unavailable",
-                format!("Projects service unavailable: {reason}"),
-                false,
-            );
-        }
-    };
-    let target_dir = match args.target_dir.as_deref() {
-        Some(raw) => match validate_target_dir(raw) {
-            Ok(p) => p,
-            Err(msg) => return invalid_params(msg),
-        },
-        None => default_clone_destination(&projects.named_projects_root(), &normalized.repo_name),
-    };
+async fn cleanup_cloned_destination(projects_root: &Path, cloned_path: &Path) {
+    let root = projects_root.to_path_buf();
+    let target = cloned_path.to_path_buf();
+    let safe_to_remove = tokio::task::spawn_blocking(move || {
+        let Ok(canon_root) = canonicalize_with_nonexistent_tail(&root) else {
+            return false;
+        };
+        let Ok(canon_target) = canonicalize_with_nonexistent_tail(&target) else {
+            return false;
+        };
+        canon_target.starts_with(&canon_root) && canon_target != canon_root
+    })
+    .await
+    .unwrap_or(false);
+    if safe_to_remove {
+        let _ = tokio::fs::remove_dir_all(cloned_path).await;
+    }
+}
 
+#[allow(clippy::too_many_arguments)]
+async fn clone_and_register_destination(
+    host: &Host,
+    caller: &Caller,
+    projects: Arc<crate::projects::Projects>,
+    projects_root: &Path,
+    remote_url: &str,
+    target_dir: &Path,
+    explicit_title: Option<&str>,
+    client_request_id: &str,
+    clone_opts: CloneOptions,
+) -> SurfaceResult {
     // Check caller run liveness before starting git clone, then drop across network/disk I/O.
     if let Err(e) = host.fence(caller).await {
         return *e;
     }
 
     let clone_input: ProjectCloneInput = match serde_json::from_value(json!({
-        "remoteUrl": normalized.clone_url,
+        "remoteUrl": remote_url,
         "destinationPath": target_dir.to_string_lossy(),
     })) {
         Ok(v) => v,
         Err(err) => return invalid_params(format!("invalid clone input: {err}")),
     };
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    let cloned =
-        match clone_repository(&clone_input, home.as_deref(), CloneOptions::default()).await {
-            Ok(res) => res,
-            Err(err) => {
-                return SurfaceResult::err(
-                    ErrorCode::FailedPrecondition,
-                    "clone_failed",
-                    err.detail,
-                    false,
-                );
-            }
-        };
+    let cloned = match clone_repository(&clone_input, home.as_deref(), clone_opts).await {
+        Ok(res) => res,
+        Err(err) => {
+            return SurfaceResult::err(
+                ErrorCode::FailedPrecondition,
+                "clone_failed",
+                err.detail,
+                false,
+            );
+        }
+    };
+    let cloned_path = PathBuf::from(cloned.cwd.as_str());
 
-    // Re-check run liveness before registering the project.
+    // Re-check run liveness before registering the project; clean up cloned folder on abort.
     if let Err(e) = host.fence(caller).await {
+        cleanup_cloned_destination(projects_root, &cloned_path).await;
         return *e;
     }
 
-    let raw_title = args
-        .title
-        .as_deref()
+    let raw_title = explicit_title
         .map(str::trim)
         .filter(|t| !t.is_empty())
         .map(str::to_owned)
         .unwrap_or_else(|| infer_project_title_from_path(cloned.cwd.as_str()));
     let title = match ProjectText::parse(&raw_title) {
         Ok(t) => t,
-        Err(_) => return invalid_params("derived project title is empty"),
+        Err(_) => {
+            cleanup_cloned_destination(projects_root, &cloned_path).await;
+            return invalid_params("derived project title is empty");
+        }
     };
 
-    let key_str = mcp_command_key(caller, "project.clone", &args.client_request_id);
+    let key_str = mcp_command_key(caller, "project.clone", client_request_id);
     let project_id = derived_project_id("project.clone", &key_str);
     let project_key = match make_project_key(
         &key_str,
         &json!({
-            "repository": normalized.clone_url,
+            "repository": remote_url,
             "workspaceRoot": cloned.cwd.as_str(),
             "title": title.as_str(),
         }),
     ) {
         Ok(k) => k,
-        Err(res) => return *res,
+        Err(res) => {
+            cleanup_cloned_destination(projects_root, &cloned_path).await;
+            return *res;
+        }
     };
 
     let workspace_root_str = cloned.cwd.as_str().to_owned();
@@ -1136,6 +1557,7 @@ async fn handle_project_clone(host: &Host, caller: &Caller, args: Value) -> Surf
             "remoteUrl": cloned.remote_url,
         })),
         Ok(Err(err)) => {
+            cleanup_cloned_destination(projects_root, &cloned_path).await;
             let cmd_err = project_error(err);
             SurfaceError {
                 code: cmd_err.code,
@@ -1146,27 +1568,28 @@ async fn handle_project_clone(host: &Host, caller: &Caller, args: Value) -> Surf
             }
             .into()
         }
-        Err(err) => SurfaceResult::err(ErrorCode::Internal, "internal", err.to_string(), false),
+        Err(err) => {
+            cleanup_cloned_destination(projects_root, &cloned_path).await;
+            SurfaceResult::err(ErrorCode::Internal, "internal", err.to_string(), false)
+        }
     }
 }
 
-// ------------------------------------------------------------------ 4. project.delete
-
-async fn handle_project_delete(host: &Host, caller: &Caller, args: Value) -> SurfaceResult {
-    let args: ProjectDeleteArgs = match serde_json::from_value(args) {
+async fn handle_project_clone(host: &Host, caller: &Caller, args: Value) -> SurfaceResult {
+    let args: ProjectCloneArgs = match serde_json::from_value(args) {
         Ok(v) => v,
         Err(err) => return invalid_params(err.to_string()),
     };
-    if !args.confirm {
-        return invalid_params("confirm must be true to delete a project");
-    }
-    if let Err(err) = require_full_access(host, caller, "Project deletion") {
+    if let Err(err) = require_bot_caller(caller, "bots_only", "Only bots can clone projects.") {
         return (*err).into();
     }
-    if let Err(e) = host.fence(caller).await {
-        return *e;
+    if let Err(err) = require_full_access(host, caller, "Project cloning") {
+        return (*err).into();
     }
-
+    let normalized = match validate_and_normalize_repository(&args.repository) {
+        Ok(n) => n,
+        Err(msg) => return invalid_params(msg),
+    };
     let projects = match &host.inner.projects {
         Ok(p) => p.clone(),
         Err(reason) => {
@@ -1178,21 +1601,76 @@ async fn handle_project_delete(host: &Host, caller: &Caller, args: Value) -> Sur
             );
         }
     };
+    let projects_root = projects.named_projects_root();
+    let root_for_resolve = projects_root.clone();
+    let opt_target = args.target_dir.clone();
+    let repo_name = normalized.repo_name.clone();
+    let target_dir = match tokio::task::spawn_blocking(move || {
+        let candidate = match opt_target {
+            Some(raw) => raw,
+            None => default_clone_destination(&root_for_resolve, &repo_name)
+                .to_string_lossy()
+                .into_owned(),
+        };
+        resolve_contained_target_dir(&root_for_resolve, &candidate)
+    })
+    .await
+    {
+        Ok(Ok(p)) => p,
+        Ok(Err(err)) => return (*err).into(),
+        Err(err) => {
+            return SurfaceResult::err(ErrorCode::Internal, "internal", err.to_string(), false);
+        }
+    };
 
-    if projects.get(&args.project_id, false).is_none() {
-        return SurfaceResult::err(
+    clone_and_register_destination(
+        host,
+        caller,
+        projects,
+        &projects_root,
+        &normalized.clone_url,
+        &target_dir,
+        args.title.as_deref(),
+        &args.client_request_id,
+        CloneOptions::default(),
+    )
+    .await
+}
+
+// ------------------------------------------------------------------ 4. project.delete
+
+fn check_project_delete_preconditions(
+    host: &Host,
+    projects: &Arc<crate::projects::Projects>,
+    project_id: &ProjectId,
+    force: bool,
+    allow_already_deleted_for_replay: bool,
+) -> Result<usize, Box<SurfaceError>> {
+    if projects.get(project_id, false).is_none() {
+        if allow_already_deleted_for_replay
+            && projects
+                .get(project_id, true)
+                .is_some_and(|p| p.deleted_at.is_some())
+        {
+            return Ok(0);
+        }
+        return Err(Box::new(SurfaceError::new(
             ErrorCode::NotFound,
             "project_not_found",
-            format!("Project '{}' was not found.", args.project_id),
+            format!("Project '{project_id}' was not found."),
             false,
-        );
+        )));
     }
 
-    let mut active_threads: Vec<String> = host
+    let project_cards: Vec<ThreadCard> = host
         .store()
         .cards()
         .into_iter()
-        .filter(|card| card.project_id.as_ref() == Some(&args.project_id))
+        .filter(|card| card.project_id.as_ref() == Some(project_id))
+        .collect();
+
+    let mut active_threads: Vec<String> = project_cards
+        .iter()
         .filter(|card| {
             let runtime_active = host
                 .runtime_of(&card.id)
@@ -1224,18 +1702,77 @@ async fn handle_project_delete(host: &Host, caller: &Caller, args: Value) -> Sur
             ErrorCode::FailedPrecondition,
             "project_has_active_runs",
             format!(
-                "Cannot delete project '{}': active thread(s) are still running: {}.",
-                args.project_id,
+                "Cannot delete project '{project_id}': active thread(s) are still running: {}.",
                 active_threads.join(", ")
             ),
             false,
         );
         error.details = Some(json!({
-            "projectId": args.project_id,
+            "projectId": project_id,
             "activeThreadIds": active_threads,
         }));
-        return error.into();
+        return Err(Box::new(error));
     }
+
+    let mut all_thread_ids: Vec<String> = project_cards.iter().map(|c| c.id.to_string()).collect();
+    all_thread_ids.sort();
+    if !all_thread_ids.is_empty() && !force {
+        let mut error = SurfaceError::new(
+            ErrorCode::FailedPrecondition,
+            "project_not_empty",
+            format!(
+                "Cannot delete project '{project_id}': {} idle thread(s) still belong to it. Pass force: true to delete the project and its idle threads.",
+                all_thread_ids.len()
+            ),
+            false,
+        );
+        error.details = Some(json!({
+            "projectId": project_id,
+            "threadCount": all_thread_ids.len(),
+            "threadIds": all_thread_ids,
+        }));
+        return Err(Box::new(error));
+    }
+
+    Ok(all_thread_ids.len())
+}
+
+async fn handle_project_delete(host: &Host, caller: &Caller, args: Value) -> SurfaceResult {
+    let args: ProjectDeleteArgs = match serde_json::from_value(args) {
+        Ok(v) => v,
+        Err(err) => return invalid_params(err.to_string()),
+    };
+    if !args.confirm {
+        return invalid_params("confirm must be true to delete a project");
+    }
+    if let Err(err) = require_bot_caller(caller, "not_allowed", "Only bots can delete projects.") {
+        return (*err).into();
+    }
+    if let Err(err) = require_full_access(host, caller, "Project deletion") {
+        return (*err).into();
+    }
+    if let Err(e) = host.fence(caller).await {
+        return *e;
+    }
+
+    let projects = match &host.inner.projects {
+        Ok(p) => p.clone(),
+        Err(reason) => {
+            return SurfaceResult::err(
+                ErrorCode::Unavailable,
+                "projects_unavailable",
+                format!("Projects service unavailable: {reason}"),
+                false,
+            );
+        }
+    };
+
+    let force = args.force.unwrap_or(false);
+    let idle_thread_count =
+        match check_project_delete_preconditions(host, &projects, &args.project_id, force, false) {
+            Ok(count) => count,
+            Err(err) => return (*err).into(),
+        };
 
     let key_str = mcp_command_key(caller, "project.delete", &args.client_request_id);
     let project_key = match make_project_key(
@@ -1243,6 +1780,7 @@ async fn handle_project_delete(host: &Host, caller: &Caller, args: Value) -> Sur
         &json!({
             "projectId": args.project_id,
             "confirm": args.confirm,
+            "force": force,
         }),
     ) {
         Ok(k) => k,
@@ -1251,20 +1789,31 @@ async fn handle_project_delete(host: &Host, caller: &Caller, args: Value) -> Sur
 
     let project_id = args.project_id.clone();
     let threads = HostThreads::new(host.clone());
-    // Soft-deletes the project record (and removes idle thread records); never deletes files on disk.
     let deleted = tokio::task::spawn_blocking(move || {
-        projects.delete(&project_id, true, Some(&project_key), &threads)
+        projects.delete(&project_id, force, Some(&project_key), &threads)
     })
     .await;
 
     match deleted {
-        Ok(Ok(project)) => SurfaceResult::ok(json!({
-            "deleted": true,
-            "projectId": project.id,
-            "deletedAt": project.deleted_at,
-            "workspaceRoot": project.workspace_root,
-            "filesPreservedOnDisk": true,
-        })),
+        Ok(Ok(project)) => {
+            let deleted_thread_count = if force { idle_thread_count } else { 0 };
+            let notes = if force && deleted_thread_count > 0 {
+                format!(
+                    "Project soft-deleted and {deleted_thread_count} idle thread(s) deleted; thread state/worktrees may be removed per host retention policy. The project workspace root directory was not directly removed."
+                )
+            } else {
+                "Empty project soft-deleted; zero threads were deleted and the project workspace root directory was not directly removed.".to_owned()
+            };
+            SurfaceResult::ok(json!({
+                "deleted": true,
+                "projectId": project.id,
+                "deletedAt": project.deleted_at,
+                "workspaceRoot": project.workspace_root,
+                "force": force,
+                "deletedThreadCount": deleted_thread_count,
+                "notes": notes,
+            }))
+        }
         Ok(Err(err)) => {
             let cmd_err = project_error(err);
             SurfaceError {
@@ -1291,8 +1840,12 @@ fn map_diff_status(change_type: Option<&str>) -> &'static str {
     }
 }
 
-fn truncate_patch_utf8(mut bytes: Vec<u8>, max_bytes: usize) -> (String, bool) {
-    if bytes.len() <= max_bytes {
+fn truncate_patch_utf8(
+    mut bytes: Vec<u8>,
+    max_bytes: usize,
+    force_truncated: bool,
+) -> (String, bool) {
+    if bytes.len() <= max_bytes && !force_truncated {
         return (String::from_utf8_lossy(&bytes).into_owned(), false);
     }
     let keep = max_bytes.saturating_sub(CHECKPOINT_DIFF_TRUNCATED_MARKER.len());
@@ -1312,36 +1865,129 @@ fn truncate_patch_utf8(mut bytes: Vec<u8>, max_bytes: usize) -> (String, bool) {
     (text, true)
 }
 
-fn inspect_untracked_file(cwd: &Path, rel: &str) -> (u64, Option<String>) {
-    let full = cwd.join(rel);
-    let Ok(meta) = std::fs::metadata(&full) else {
-        return (0, None);
-    };
-    if !meta.is_file() || meta.len() as usize > MAX_UNTRACKED_INSPECT_BYTES {
-        return (0, None);
-    }
-    let Ok(bytes) = std::fs::read(&full) else {
-        return (0, None);
-    };
-    if bytes.contains(&0) {
-        return (0, None);
-    }
-    let Ok(text) = std::str::from_utf8(&bytes) else {
-        return (0, None);
-    };
-    let lines: Vec<&str> = text.lines().collect();
-    let additions = lines.len() as u64;
-    let mut patch =
-        format!("diff --git a/{rel} b/{rel}\nnew file mode 100644\n--- /dev/null\n+++ b/{rel}\n");
-    if !lines.is_empty() {
-        patch.push_str(&format!("@@ -0,0 +1,{} @@\n", lines.len()));
-        for line in lines {
-            patch.push('+');
-            patch.push_str(line);
-            patch.push('\n');
+struct UntrackedEntry {
+    path: String,
+    status: &'static str,
+    additions: u64,
+}
+
+struct UntrackedInspection {
+    entries: Vec<UntrackedEntry>,
+    files_truncated: bool,
+    total_additions: u64,
+    patch_bytes: Vec<u8>,
+    patch_truncated: bool,
+}
+
+/// Inspect untracked paths strictly inside `spawn_blocking`, using `symlink_metadata` so symlinks
+/// are NEVER followed or read, skipping file reads when `include_patch` is false or once the
+/// remaining patch byte budget is exhausted, and capping file entries to `remaining_file_slots`.
+fn inspect_untracked_files_blocking(
+    cwd: &Path,
+    untracked_paths: Vec<String>,
+    include_patch: bool,
+    mut remaining_patch_bytes: usize,
+    patch_already_truncated: bool,
+    remaining_file_slots: usize,
+) -> UntrackedInspection {
+    let mut entries = Vec::new();
+    let mut files_truncated = false;
+    let mut total_additions = 0u64;
+    let mut patch_bytes = Vec::new();
+    let mut budget_exhausted =
+        patch_already_truncated || (include_patch && remaining_patch_bytes == 0);
+    let mut patch_truncated = patch_already_truncated;
+
+    for rel in untracked_paths {
+        let full = cwd.join(&rel);
+        let meta = std::fs::symlink_metadata(&full).ok();
+        let is_symlink = meta.as_ref().is_some_and(|m| m.file_type().is_symlink());
+
+        let (status, additions, snippet_opt) = if is_symlink {
+            let snippet = if include_patch && !budget_exhausted {
+                let target_str = std::fs::read_link(&full)
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                Some(format!(
+                    "diff --git a/{rel} b/{rel}\nnew file mode 120000\n--- /dev/null\n+++ b/{rel}\n@@ -0,0 +1 @@\n+{target_str}\n\\ No newline at end of file\n"
+                ))
+            } else {
+                if include_patch && budget_exhausted {
+                    patch_truncated = true;
+                }
+                None
+            };
+            ("added", 1u64, snippet)
+        } else if !include_patch {
+            ("untracked", 0u64, None)
+        } else if budget_exhausted {
+            patch_truncated = true;
+            ("untracked", 0u64, None)
+        } else if let Some(ref m) = meta
+            && m.is_file()
+            && (m.len() as usize) <= MAX_UNTRACKED_INSPECT_BYTES
+        {
+            match std::fs::read(&full) {
+                Ok(bytes) if !bytes.contains(&0) => match std::str::from_utf8(&bytes) {
+                    Ok(text) => {
+                        let lines: Vec<&str> = text.lines().collect();
+                        let adds = lines.len() as u64;
+                        let mut patch = format!(
+                            "diff --git a/{rel} b/{rel}\nnew file mode 100644\n--- /dev/null\n+++ b/{rel}\n"
+                        );
+                        if !lines.is_empty() {
+                            patch.push_str(&format!("@@ -0,0 +1,{} @@\n", lines.len()));
+                            for line in lines {
+                                patch.push('+');
+                                patch.push_str(line);
+                                patch.push('\n');
+                            }
+                        }
+                        ("untracked", adds, Some(patch))
+                    }
+                    Err(_) => ("untracked", 0u64, None),
+                },
+                _ => ("untracked", 0u64, None),
+            }
+        } else {
+            ("untracked", 0u64, None)
+        };
+
+        total_additions = total_additions.saturating_add(additions);
+        if entries.len() < remaining_file_slots {
+            entries.push(UntrackedEntry {
+                path: rel,
+                status,
+                additions,
+            });
+        } else {
+            files_truncated = true;
+        }
+
+        if include_patch && let Some(snippet) = snippet_opt {
+            let bytes = snippet.as_bytes();
+            if bytes.len() > remaining_patch_bytes {
+                patch_bytes.extend_from_slice(&bytes[..remaining_patch_bytes]);
+                remaining_patch_bytes = 0;
+                budget_exhausted = true;
+                patch_truncated = true;
+            } else {
+                patch_bytes.extend_from_slice(bytes);
+                remaining_patch_bytes -= bytes.len();
+                if remaining_patch_bytes == 0 {
+                    budget_exhausted = true;
+                }
+            }
         }
     }
-    (additions, Some(patch))
+
+    UntrackedInspection {
+        entries,
+        files_truncated,
+        total_additions,
+        patch_bytes,
+        patch_truncated,
+    }
 }
 
 async fn handle_thread_diff(host: &Host, caller: &Caller, args: Value) -> SurfaceResult {
@@ -1412,23 +2058,24 @@ async fn handle_thread_diff(host: &Host, caller: &Caller, args: Value) -> Surfac
             }
         };
         let stats = parse_raw_numstat(&raw_bytes);
+        let files_truncated = stats.len() > MAX_DIFF_FILES;
         let mut total_additions = 0u64;
         let mut total_deletions = 0u64;
-        let files: Vec<Value> = stats
-            .iter()
-            .map(|f| {
-                total_additions = total_additions.saturating_add(u64::from(f.additions));
-                total_deletions = total_deletions.saturating_add(u64::from(f.deletions));
-                json!({
+        let mut files: Vec<Value> = Vec::with_capacity(stats.len().min(MAX_DIFF_FILES));
+        for f in &stats {
+            total_additions = total_additions.saturating_add(u64::from(f.additions));
+            total_deletions = total_deletions.saturating_add(u64::from(f.deletions));
+            if files.len() < MAX_DIFF_FILES {
+                files.push(json!({
                     "path": f.path,
                     "status": map_diff_status(f.change_type.as_deref()),
                     "additions": f.additions,
                     "deletions": f.deletions,
-                })
-            })
-            .collect();
+                }));
+            }
+        }
 
-        let (patch, truncated) = if include_patch {
+        let (patch, patch_truncated) = if include_patch {
             match capped_patch(&cwd, &from_ref, &to_ref, false, &[None], max_patch_bytes).await {
                 Ok((p, t)) => (Some(p), t),
                 Err(err) => {
@@ -1452,7 +2099,8 @@ async fn handle_thread_diff(host: &Host, caller: &Caller, args: Value) -> Surfac
             "totalAdditions": total_additions,
             "totalDeletions": total_deletions,
             "patch": patch,
-            "truncated": truncated,
+            "truncated": patch_truncated || files_truncated,
+            "filesTruncated": files_truncated,
         }));
     }
 
@@ -1515,19 +2163,24 @@ async fn handle_thread_diff(host: &Host, caller: &Caller, args: Value) -> Surfac
 
     let stats = parse_raw_numstat(&raw_out.stdout);
     let mut seen_paths: HashSet<String> = HashSet::new();
-    let mut files: Vec<Value> = Vec::new();
+    let mut files: Vec<Value> = Vec::with_capacity(stats.len().min(MAX_DIFF_FILES));
+    let mut files_truncated = false;
     let mut total_additions = 0u64;
     let mut total_deletions = 0u64;
     for f in stats {
         seen_paths.insert(f.path.clone());
         total_additions = total_additions.saturating_add(u64::from(f.additions));
         total_deletions = total_deletions.saturating_add(u64::from(f.deletions));
-        files.push(json!({
-            "path": f.path,
-            "status": map_diff_status(f.change_type.as_deref()),
-            "additions": f.additions,
-            "deletions": f.deletions,
-        }));
+        if files.len() < MAX_DIFF_FILES {
+            files.push(json!({
+                "path": f.path,
+                "status": map_diff_status(f.change_type.as_deref()),
+                "additions": f.additions,
+                "deletions": f.deletions,
+            }));
+        } else {
+            files_truncated = true;
+        }
     }
 
     let untracked_paths: Vec<String> =
@@ -1547,22 +2200,9 @@ async fn handle_thread_diff(host: &Host, caller: &Caller, args: Value) -> Surfac
             })
             .unwrap_or_default();
 
-    let mut untracked_patches: Vec<String> = Vec::new();
-    for rel in untracked_paths {
-        let (additions, patch_snippet) = inspect_untracked_file(&cwd, &rel);
-        total_additions = total_additions.saturating_add(additions);
-        files.push(json!({
-            "path": rel,
-            "status": "untracked",
-            "additions": additions,
-            "deletions": 0,
-        }));
-        if include_patch && let Some(snippet) = patch_snippet {
-            untracked_patches.push(snippet);
-        }
-    }
-
-    let (patch, truncated) = if include_patch {
+    // Run tracked patch FIRST when requested so we know the exact remaining patch byte budget
+    // before touching any untracked files on disk.
+    let (mut combined_patch, tracked_patch_truncated) = if include_patch {
         let patch_out = match CheckpointGit::new(
             &cwd,
             [
@@ -1604,18 +2244,51 @@ async fn handle_thread_diff(host: &Host, caller: &Caller, args: Value) -> Surfac
                 );
             }
         };
+        (patch_out.stdout, patch_out.truncated)
+    } else {
+        (Vec::new(), false)
+    };
 
-        let mut combined = patch_out.stdout;
-        if !patch_out.truncated {
-            for snippet in untracked_patches {
-                if combined.len() > max_patch_bytes {
-                    break;
-                }
-                combined.extend_from_slice(snippet.as_bytes());
-            }
+    let remaining_file_slots = MAX_DIFF_FILES.saturating_sub(files.len());
+    let remaining_patch_bytes = max_patch_bytes.saturating_sub(combined_patch.len());
+    let cwd_for_blocking = cwd.clone();
+    let inspection = match tokio::task::spawn_blocking(move || {
+        inspect_untracked_files_blocking(
+            &cwd_for_blocking,
+            untracked_paths,
+            include_patch,
+            remaining_patch_bytes,
+            tracked_patch_truncated,
+            remaining_file_slots,
+        )
+    })
+    .await
+    {
+        Ok(res) => res,
+        Err(err) => {
+            return SurfaceResult::err(ErrorCode::Internal, "internal", err.to_string(), false);
         }
-        let (text, was_truncated) = truncate_patch_utf8(combined, max_patch_bytes);
-        (Some(text), patch_out.truncated || was_truncated)
+    };
+
+    files_truncated |= inspection.files_truncated;
+    total_additions = total_additions.saturating_add(inspection.total_additions);
+    for entry in inspection.entries {
+        files.push(json!({
+            "path": entry.path,
+            "status": entry.status,
+            "additions": entry.additions,
+            "deletions": 0,
+        }));
+    }
+
+    let (patch, patch_truncated) = if include_patch {
+        if !tracked_patch_truncated {
+            combined_patch.extend_from_slice(&inspection.patch_bytes);
+        }
+        let force_truncate = tracked_patch_truncated || inspection.patch_truncated;
+        let (text, was_truncated) =
+            truncate_patch_utf8(combined_patch, max_patch_bytes, force_truncate);
+        (Some(text), force_truncate || was_truncated)
     } else {
         (None, false)
     };
@@ -1628,7 +2301,8 @@ async fn handle_thread_diff(host: &Host, caller: &Caller, args: Value) -> Surfac
         "totalAdditions": total_additions,
         "totalDeletions": total_deletions,
         "patch": patch,
-        "truncated": truncated,
+        "truncated": patch_truncated || files_truncated,
+        "filesTruncated": files_truncated,
     }))
 }
 
@@ -1696,4 +2370,261 @@ async fn handle_queue_promote_to_steer(host: &Host, caller: &Caller, args: Value
         "mode": "steer",
         "remainingQueued": remaining_queued,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::McpHost;
+    use crate::core::HostOptions;
+    use crate::engine::fake::{FakeCall, FakeEngine, FakeScript};
+    use crate::stall::StallRecorder;
+    use crate::store::LaneAStore;
+    use goat2_contracts::{ClientFrame, ModelSelection};
+    use std::process::Command as StdCommand;
+    use std::time::{Duration, Instant};
+
+    fn run_git(dir: &Path, args: &[&str]) {
+        let out = StdCommand::new("git")
+            .current_dir(dir)
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_AUTHOR_NAME", "GOAT Test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+            .env("GIT_COMMITTER_NAME", "GOAT Test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
+    fn url_validation_rejects_http_file_and_injections() {
+        for bad in [
+            "http://example.com/org/repo.git",
+            "http://127.0.0.1:8080/sample.git",
+            "HTTP://169.254.169.254/latest/meta-data",
+            "file:///tmp/repo",
+            "file:/tmp/repo",
+            "ext::sh -c id",
+            "--upload-pack=sh",
+            "../escape",
+        ] {
+            assert!(
+                validate_and_normalize_repository(bad).is_err(),
+                "must reject {bad}"
+            );
+        }
+        assert_eq!(
+            validate_and_normalize_repository("acme/widgets")
+                .unwrap()
+                .clone_url,
+            "https://github.com/acme/widgets.git"
+        );
+        assert!(validate_and_normalize_repository("https://github.com/acme/widgets.git").is_ok());
+        assert!(validate_and_normalize_repository("ssh://git@github.com/acme/widgets.git").is_ok());
+        assert!(validate_and_normalize_repository("git@github.com:acme/widgets.git").is_ok());
+    }
+
+    #[test]
+    fn target_dir_containment_blocks_outside_root_and_symlink_escapes() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let root = base.join("projects");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        // Inside root -> allowed.
+        let valid = resolve_contained_target_dir(&root, root.join("my-repo").to_str().unwrap())
+            .expect("inside root must succeed");
+        assert_eq!(valid, root.join("my-repo"));
+
+        // Targeting root itself -> refused.
+        let err_root = resolve_contained_target_dir(&root, root.to_str().unwrap()).unwrap_err();
+        assert_eq!(err_root.reason, "target_dir_outside_projects_root");
+
+        // Outside root -> refused.
+        let err_out = resolve_contained_target_dir(&root, outside.join("repo").to_str().unwrap())
+            .unwrap_err();
+        assert_eq!(err_out.reason, "target_dir_outside_projects_root");
+
+        // Symlink inside projects root pointing outside -> refused!
+        #[cfg(unix)]
+        {
+            let link = root.join("escape-link");
+            std::os::unix::fs::symlink(&outside, &link).unwrap();
+            let err_sym = resolve_contained_target_dir(&root, link.join("evil").to_str().unwrap())
+                .unwrap_err();
+            assert_eq!(err_sym.reason, "target_dir_outside_projects_root");
+        }
+    }
+
+    #[tokio::test]
+    async fn clone_and_register_destination_clones_real_repo_and_cleans_up_on_reg_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let data = base.join("data");
+        let seed = base.join("seed");
+        let bare = base.join("sample.git");
+        std::fs::create_dir_all(&seed).unwrap();
+        run_git(&seed, &["init", "-q", "-b", "main"]);
+        std::fs::write(seed.join("README.md"), "hello from bare\n").unwrap();
+        run_git(&seed, &["add", "README.md"]);
+        run_git(&seed, &["commit", "-q", "-m", "init"]);
+        run_git(
+            &base,
+            &[
+                "clone",
+                "--bare",
+                "-q",
+                seed.to_str().unwrap(),
+                bare.to_str().unwrap(),
+            ],
+        );
+
+        let opts = HostOptions {
+            memory_sample: Duration::from_secs(3600),
+            grant_wait: Duration::ZERO,
+            ..HostOptions::new(
+                data.clone(),
+                1,
+                "ui-token".into(),
+                base.display().to_string(),
+            )
+        };
+        let (store, _) = LaneAStore::open(&data).unwrap();
+        let fake = FakeEngine::new(FakeScript {
+            auto_finish: false,
+            ..FakeScript::default()
+        });
+        let host = Host::open(
+            opts,
+            Arc::new(store),
+            Arc::new(fake.clone()),
+            StallRecorder::open(&data).unwrap(),
+        )
+        .unwrap();
+        host.start(&[]).await.unwrap();
+
+        let created_bot = host
+            .command(ClientFrame::CreateBot {
+                req_id: "create-bot-unit".into(),
+                client_request_id: "create-bot-unit".into(),
+                name: "Clone Bot".into(),
+                purpose: "Clones repos".into(),
+                face: goat2_contracts::BotFace {
+                    shape: "circle".into(),
+                    color: "blue".into(),
+                    goat: false,
+                },
+                model_selection: ModelSelection {
+                    instance_id: "codex".into(),
+                    model: "gpt-6-astra".into(),
+                    options: None,
+                },
+            })
+            .await
+            .unwrap();
+        let resp = host
+            .command(ClientFrame::StartThread {
+                attachments: None,
+                machine: None,
+                req_id: "bot-clone".into(),
+                client_request_id: "start-bot-clone".into(),
+                kind: ThreadKind::Bot,
+                title: Some("bot".into()),
+                bot_id: created_bot.bot_id,
+                parent: None,
+                side_chat_of: None,
+                model_selection: Some(ModelSelection {
+                    instance_id: "codex".into(),
+                    model: "gpt-6-astra".into(),
+                    options: None,
+                }),
+                runtime_mode: Some(RuntimeMode::FullAccess),
+                cwd: Some(base.display().to_string()),
+                text: Some("boot".into()),
+                mode: None,
+                workspace_strategy: None,
+                project_id: None,
+            })
+            .await
+            .unwrap();
+        let tid = resp.thread_id.unwrap();
+        let start = Instant::now();
+        let caller = loop {
+            if let Some(tok) = fake.calls().into_iter().rev().find_map(|c| match c {
+                FakeCall::Start {
+                    thread_id,
+                    mcp_token,
+                    ..
+                } if thread_id == tid => Some(mcp_token),
+                _ => None,
+            }) && let Some(grant) = host.grant(&tok)
+                && let Ok(c) = host.caller(&grant).await
+            {
+                break c;
+            }
+            assert!(start.elapsed() < Duration::from_secs(15));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+
+        let projects = host.inner.projects.as_ref().unwrap().clone();
+        let projects_root = projects.named_projects_root();
+        let dest = projects_root.join("cloned-ok");
+
+        // 1. Real clone + project registration succeeds.
+        let res = clone_and_register_destination(
+            &host,
+            &caller,
+            projects.clone(),
+            &projects_root,
+            bare.to_str().unwrap(),
+            &dest,
+            Some("Bare Clone"),
+            "unit-clone-1",
+            CloneOptions::default(),
+        )
+        .await;
+        let SurfaceResult::Ok { value, .. } = res else {
+            panic!("expected ok, got {res:?}");
+        };
+        assert_eq!(value["project"]["title"], "Bare Clone");
+        assert_eq!(
+            std::fs::read_to_string(dest.join("README.md")).unwrap(),
+            "hello from bare\n"
+        );
+
+        // 2. If registration fails after clone succeeds (e.g. duplicate key with mismatched args
+        //    on a fresh destination folder), the partial cloned folder is cleaned up!
+        let dest_fail = projects_root.join("cloned-cleanup");
+        let res_fail = clone_and_register_destination(
+            &host,
+            &caller,
+            projects.clone(),
+            &projects_root,
+            bare.to_str().unwrap(),
+            &dest_fail,
+            Some("Different Title"),
+            "unit-clone-1",
+            CloneOptions::default(),
+        )
+        .await;
+        assert!(
+            matches!(res_fail, SurfaceResult::Error { .. }),
+            "expected registration failure on key mismatch, got {res_fail:?}"
+        );
+        assert!(
+            !dest_fail.exists(),
+            "cloned folder must be cleaned up on registration failure: {}",
+            dest_fail.display()
+        );
+
+        host.shutdown().await;
+    }
 }

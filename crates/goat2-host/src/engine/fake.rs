@@ -208,6 +208,8 @@ struct Shared {
     /// The session skills each session start was handed, in order.
     start_skills: Vec<crate::engine::SessionSkills>,
     start_external_mcp_servers: Vec<Vec<crate::engine::ResolvedExternalMcpServer>>,
+    /// `(thread_id, engine.cwd, resume_id)` for each session start, in order.
+    start_cwds: Vec<(ThreadId, String, Option<String>)>,
     /// Provider sign-in/install: `None` = Unsupported (the trait defaults).
     setup: Option<goat2_contracts::ProviderSetup>,
     auth: Option<(
@@ -643,6 +645,11 @@ impl FakeEngine {
             .expect("fake")
             .start_external_mcp_servers
             .clone()
+    }
+
+    /// `(thread_id, engine.cwd, resume_id)` for each session start, in order.
+    pub fn start_cwds(&self) -> Vec<(ThreadId, String, Option<String>)> {
+        self.shared.lock().expect("fake").start_cwds.clone()
     }
 
     /// Offer sign-in (`methods`, answering a start with `start`) and install (answering with
@@ -1143,6 +1150,11 @@ impl EngineFactory for FakeEngine {
             shared
                 .start_external_mcp_servers
                 .push(spec.external_mcp_servers.clone());
+            shared.start_cwds.push((
+                spec.thread_id.clone(),
+                spec.engine.cwd.clone(),
+                spec.resume.as_ref().map(|r| r.id.clone()),
+            ));
             shared.calls.push(FakeCall::Start {
                 thread_id: spec.thread_id.clone(),
                 resume: spec.resume.as_ref().map(|r| r.id.clone()),

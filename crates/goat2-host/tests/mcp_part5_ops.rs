@@ -2,15 +2,14 @@
 //! `worktree.status`, `worktree.handoff`, `project.clone`, `project.delete`,
 //! `thread.diff`, and `queue.promote_to_steer`.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command as StdCommand;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use axum::{Router, extract::Path as AxumPath, http::StatusCode, routing::get};
 use goat2_contracts::{
-    ClientFrame, InputId, InputMode, ModelSelection, ProjectId, RuntimeMode, ThreadId, ThreadKind,
-    ThreadStatus,
+    BotFace, ClientFrame, InputId, InputMode, ModelSelection, ProjectId, RuntimeMode, ThreadId,
+    ThreadKind, ThreadStatus,
 };
 use goat2_host::api::{McpHost, WsHost};
 use goat2_host::core::{Host, HostOptions};
@@ -118,23 +117,49 @@ fn init_repo(dir: &Path) {
     run_git(dir, &["commit", "-q", "-m", "initial commit"]);
 }
 
-async fn start_thread(
+async fn start_thread_with_kind(
     host: &Host,
     req_id: &str,
     cwd: &Path,
+    kind: ThreadKind,
     runtime_mode: RuntimeMode,
     project_id: Option<ProjectId>,
+    parent: Option<ThreadId>,
 ) -> ThreadId {
+    let bot_id = if kind == ThreadKind::Bot {
+        let created = host
+            .command(ClientFrame::CreateBot {
+                req_id: format!("bot-{req_id}"),
+                client_request_id: format!("bot-{req_id}"),
+                name: format!("Bot {req_id}"),
+                purpose: "Test bot".into(),
+                face: BotFace {
+                    shape: "circle".into(),
+                    color: "blue".into(),
+                    goat: false,
+                },
+                model_selection: ModelSelection {
+                    instance_id: "codex".into(),
+                    model: "gpt-6-astra".into(),
+                    options: None,
+                },
+            })
+            .await
+            .unwrap();
+        created.bot_id
+    } else {
+        None
+    };
     let resp = host
         .command(ClientFrame::StartThread {
             attachments: None,
             machine: None,
             req_id: req_id.into(),
             client_request_id: format!("start-{req_id}"),
-            kind: ThreadKind::User,
+            kind,
             title: Some(format!("thread-{req_id}")),
-            bot_id: None,
-            parent: None,
+            bot_id,
+            parent,
             side_chat_of: None,
             model_selection: Some(ModelSelection {
                 instance_id: "codex".into(),
@@ -151,6 +176,25 @@ async fn start_thread(
         .await
         .unwrap();
     resp.thread_id.expect("threadId")
+}
+
+async fn start_thread(
+    host: &Host,
+    req_id: &str,
+    cwd: &Path,
+    runtime_mode: RuntimeMode,
+    project_id: Option<ProjectId>,
+) -> ThreadId {
+    start_thread_with_kind(
+        host,
+        req_id,
+        cwd,
+        ThreadKind::User,
+        runtime_mode,
+        project_id,
+        None,
+    )
+    .await
 }
 
 async fn live_token(host: &Host, fake: &FakeEngine, id: &ThreadId) -> String {
@@ -221,36 +265,24 @@ async fn goat_describe(url: &str, token: &str, args: Value) -> Value {
     mcp_tool(url, token, "goat_describe", args).await
 }
 
-/// Serve a bare git repo over loopback dumb HTTP (`http://127.0.0.1:<port>/sample.git`)
-/// so `project.clone` runs a 100% real `git clone` without external network access.
-async fn start_local_git_http_server(bare_repo: PathBuf) -> (String, tokio::task::JoinHandle<()>) {
-    run_git(&bare_repo, &["update-server-info"]);
-    let root = Arc::new(bare_repo);
-    let app = Router::new().route(
-        "/sample.git/{*tail}",
-        get({
-            let root = Arc::clone(&root);
-            move |AxumPath(tail): AxumPath<String>| {
-                let root = Arc::clone(&root);
-                async move {
-                    if tail.contains("..") {
-                        return (StatusCode::BAD_REQUEST, Vec::new());
-                    }
-                    let path = root.join(tail);
-                    match tokio::fs::read(&path).await {
-                        Ok(bytes) => (StatusCode::OK, bytes),
-                        Err(_) => (StatusCode::NOT_FOUND, Vec::new()),
-                    }
-                }
-            }
-        }),
-    );
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let task = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-    (format!("http://{addr}/sample.git"), task)
+async fn wait_until_idle(host: &Host, tid: &ThreadId) {
+    let deadline = Instant::now();
+    loop {
+        let card = host.store().card(tid).expect("thread card");
+        if card.active_run_id.is_none()
+            && !matches!(
+                card.status,
+                ThreadStatus::Running | ThreadStatus::Queued | ThreadStatus::NeedsYou
+            )
+        {
+            break;
+        }
+        assert!(
+            deadline.elapsed() < Duration::from_secs(10),
+            "thread {tid} did not settle idle"
+        );
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
 }
 
 #[tokio::test]
@@ -261,13 +293,28 @@ async fn part5_catalog_examples_describe_validate_and_route_to_real_handlers() {
     init_repo(&repo);
 
     let env = TestEnv::start(&data, false).await;
-    let tid = start_thread(&env.host, "cat-check", &repo, RuntimeMode::FullAccess, None).await;
+    let tid = start_thread_with_kind(
+        &env.host,
+        "cat-check",
+        &repo,
+        ThreadKind::Bot,
+        RuntimeMode::FullAccess,
+        None,
+        None,
+    )
+    .await;
     let token = live_token(&env.host, &env.fake, &tid).await;
 
     let catalog: Vec<Value> =
         serde_json::from_str(include_str!("../src/mcp/catalog/part5_ops.json"))
             .expect("valid part5_ops.json");
     assert_eq!(catalog.len(), 6);
+
+    let delete_entry = catalog
+        .iter()
+        .find(|e| e["path"] == "project.delete")
+        .expect("project.delete entry");
+    assert_eq!(delete_entry["capability"], "settings.write");
 
     for entry in &catalog {
         let path = entry["path"].as_str().unwrap();
@@ -279,11 +326,7 @@ async fn part5_catalog_examples_describe_validate_and_route_to_real_handlers() {
         assert_eq!(described["value"]["entry"]["path"], path);
 
         let example_args = entry["examples"][0]["args"].clone();
-        // Skip network-calling example for project.clone (we test it below on loopback HTTP),
-        // and verify all other canonical examples route directly to real handlers without
-        // unknown_path / invalid_params / not_supported!
         if path == "project.clone" {
-            // Confirm schema & URL validator accept the canonical example cleanly.
             let repo_arg = example_args["repository"].as_str().unwrap();
             assert!(validate_and_normalize_repository(repo_arg).is_ok());
             assert!(validate_target_dir(example_args["targetDir"].as_str().unwrap()).is_ok());
@@ -442,6 +485,9 @@ async fn worktree_status_and_handoff_bind_thread_and_replay_idempotently() {
     assert_eq!(handed["value"]["branch"], "feat/part5-handoff");
     assert_eq!(handed["value"]["managed"], true);
     assert_eq!(handed["value"]["bound"], true);
+    // Caller handed off itself mid-turn: old session detaches on turn finish and restarts next turn.
+    assert_eq!(handed["value"]["sessionDetached"], false);
+    assert_eq!(handed["value"]["sessionRestartOnNextTurn"], true);
 
     // 4. Subsequent worktree.status reflects the new managed worktree binding.
     let after = goat_call(&env.mcp_url, &token, "worktree.status", json!({})).await;
@@ -490,8 +536,227 @@ async fn worktree_status_and_handoff_bind_thread_and_replay_idempotently() {
 }
 
 #[tokio::test]
-async fn project_clone_validates_urls_and_clones_plus_registers_real_repo() {
-    // Unit-level URL and owner/repo normalization checks.
+async fn worktree_handoff_detaches_and_restarts_engine_session_in_new_worktree() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let data = base.join("data");
+    let repo = base.join("repo");
+    init_repo(&repo);
+
+    let env = TestEnv::start(&data, false).await;
+
+    // --- Case 1: Mid-turn self handoff detaches on turn end and restarts fresh in new worktree ---
+    let parent_tid = start_thread(
+        &env.host,
+        "wt-restart-parent",
+        &repo,
+        RuntimeMode::FullAccess,
+        None,
+    )
+    .await;
+    let parent_token = live_token(&env.host, &env.fake, &parent_tid).await;
+
+    // Initial session started in the original repo root.
+    let starts_before: Vec<_> = env
+        .fake
+        .start_cwds()
+        .into_iter()
+        .filter(|(t, _, _)| t == &parent_tid)
+        .collect();
+    assert_eq!(starts_before.len(), 1);
+    assert_eq!(starts_before[0].1, repo.display().to_string());
+
+    // Fire two concurrent handoffs on the same thread with distinct keys; at most one succeeds and
+    // no extra worktree leaks.
+    let (h1, h2) = tokio::join!(
+        goat_call(
+            &env.mcp_url,
+            &parent_token,
+            "worktree.handoff",
+            json!({
+                "branch": "feat/race-a",
+                "startFromOrigin": false,
+                "clientRequestId": "race-key-a"
+            }),
+        ),
+        goat_call(
+            &env.mcp_url,
+            &parent_token,
+            "worktree.handoff",
+            json!({
+                "branch": "feat/race-b",
+                "startFromOrigin": false,
+                "clientRequestId": "race-key-b"
+            }),
+        )
+    );
+    let ok_resp = match (h1["status"].as_str(), h2["status"].as_str()) {
+        (Some("ok"), Some("error")) => {
+            assert!(
+                matches!(
+                    h2["error"]["reason"].as_str(),
+                    Some("handoff_in_progress" | "already_bound")
+                ),
+                "unexpected loser error: {h2}"
+            );
+            h1
+        }
+        (Some("error"), Some("ok")) => {
+            assert!(
+                matches!(
+                    h1["error"]["reason"].as_str(),
+                    Some("handoff_in_progress" | "already_bound")
+                ),
+                "unexpected loser error: {h1}"
+            );
+            h2
+        }
+        other => {
+            panic!("expected exactly one winner and one refusal, got {other:?}: h1={h1} h2={h2}")
+        }
+    };
+    let parent_wt = ok_resp["value"]["worktreePath"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(ok_resp["value"]["sessionDetached"], false);
+    assert_eq!(ok_resp["value"]["sessionRestartOnNextTurn"], true);
+
+    // Finish turn 1 -> actor's `finish_run_inner` detaches the old-checkout engine session.
+    assert!(env.fake.finish_turn(&parent_tid, "done turn 1"));
+    wait_until_idle(&env.host, &parent_tid).await;
+
+    // Send turn 2 -> actor MUST start a fresh session (`resume: None`) in the new worktree cwd!
+    env.host
+        .command(ClientFrame::SendInput {
+            req_id: "turn2-parent".into(),
+            client_request_id: "turn2-parent-key".into(),
+            thread_id: parent_tid.clone(),
+            text: "continue in new worktree".into(),
+            mode: InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+        })
+        .await
+        .unwrap();
+
+    let deadline = Instant::now();
+    loop {
+        let starts: Vec<_> = env
+            .fake
+            .start_cwds()
+            .into_iter()
+            .filter(|(t, _, _)| t == &parent_tid)
+            .collect();
+        if starts.len() >= 2 {
+            assert_eq!(
+                starts[1].1, parent_wt,
+                "second session must launch in the handed-off worktree cwd"
+            );
+            assert!(
+                starts[1].2.is_none(),
+                "workspace change must start a fresh session (resume = None), got {:?}",
+                starts[1].2
+            );
+            break;
+        }
+        assert!(
+            deadline.elapsed() < Duration::from_secs(15),
+            "actor did not restart session in new worktree"
+        );
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+
+    // --- Case 2: Idle child thread handoff detaches its warm session immediately ---
+    let child_tid = start_thread_with_kind(
+        &env.host,
+        "wt-restart-child",
+        &repo,
+        ThreadKind::Worker,
+        RuntimeMode::FullAccess,
+        None,
+        Some(parent_tid.clone()),
+    )
+    .await;
+    let _child_token = live_token(&env.host, &env.fake, &child_tid).await;
+    // Finish the child's first turn so it is idle with a warm session in `repo`.
+    assert!(env.fake.finish_turn(&child_tid, "child turn 1 done"));
+    wait_until_idle(&env.host, &child_tid).await;
+
+    // Parent (now active in turn 2) hands off the idle child -> sessionDetached MUST be true!
+    let parent_token_2 = live_token(&env.host, &env.fake, &parent_tid).await;
+    let child_handed = goat_call(
+        &env.mcp_url,
+        &parent_token_2,
+        "worktree.handoff",
+        json!({
+            "threadId": child_tid,
+            "branch": "feat/idle-child-wt",
+            "startFromOrigin": false,
+            "clientRequestId": "handoff-child-idle"
+        }),
+    )
+    .await;
+    assert_eq!(child_handed["status"], "ok", "{child_handed}");
+    assert_eq!(child_handed["value"]["sessionDetached"], true);
+    assert_eq!(child_handed["value"]["sessionRestartOnNextTurn"], true);
+    let child_wt = child_handed["value"]["worktreePath"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Send a new turn to the child -> actor launches a fresh session (`resume: None`) in `child_wt`.
+    env.host
+        .command(ClientFrame::SendInput {
+            req_id: "turn2-child".into(),
+            client_request_id: "turn2-child-key".into(),
+            thread_id: child_tid.clone(),
+            text: "work in child worktree".into(),
+            mode: InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+        })
+        .await
+        .unwrap();
+
+    let deadline = Instant::now();
+    loop {
+        let starts: Vec<_> = env
+            .fake
+            .start_cwds()
+            .into_iter()
+            .filter(|(t, _, _)| t == &child_tid)
+            .collect();
+        if starts.len() >= 2 {
+            assert_eq!(starts[1].1, child_wt);
+            assert!(
+                starts[1].2.is_none(),
+                "idle child handoff must start fresh session (resume = None), got {:?}",
+                starts[1].2
+            );
+            break;
+        }
+        assert!(
+            deadline.elapsed() < Duration::from_secs(15),
+            "child actor did not restart session in new worktree"
+        );
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+
+    // Confirm git worktree list has exactly main + parent_wt + child_wt (zero leaked worktrees).
+    let wt_list = run_git(&repo, &["worktree", "list", "--porcelain"]);
+    let wt_count = wt_list
+        .lines()
+        .filter(|l| l.starts_with("worktree "))
+        .count();
+    assert_eq!(wt_count, 3, "expected zero leaked worktrees:\n{wt_list}");
+
+    env.shutdown().await;
+}
+
+#[tokio::test]
+async fn project_clone_auth_containment_and_project_delete_force_and_key_release() {
+    // Unit-level URL and owner/repo normalization checks (http:// MUST be rejected!).
     let normalized = validate_and_normalize_repository("acme-org/my_repo.rs").unwrap();
     assert_eq!(
         normalized.clone_url,
@@ -506,6 +771,9 @@ async fn project_clone_validates_urls_and_clones_plus_registers_real_repo() {
     for bad_repo in [
         "",
         "   ",
+        "http://127.0.0.1:8080/sample.git",
+        "http://example.com/a/b.git",
+        "HTTP://169.254.169.254/latest/meta-data",
         "file:///tmp/repo",
         "file:/tmp/repo",
         "ext::sh -c id",
@@ -524,7 +792,7 @@ async fn project_clone_validates_urls_and_clones_plus_registers_real_repo() {
     ] {
         assert!(
             validate_and_normalize_repository(bad_repo).is_err(),
-            "malicious repository must be rejected: {bad_repo:?}"
+            "malicious/disallowed repository must be rejected: {bad_repo:?}"
         );
     }
 
@@ -541,40 +809,96 @@ async fn project_clone_validates_urls_and_clones_plus_registers_real_repo() {
         );
     }
 
-    // End-to-end clone over loopback HTTP + project registration + project.delete checks.
     let dir = tempfile::tempdir().unwrap();
     let base = dir.path().canonicalize().unwrap();
     let data = base.join("data");
-    let seed = base.join("seed");
-    let bare = base.join("sample.git");
-    let clone_dest = base.join("cloned/my-sample");
-
-    init_repo(&seed);
-    run_git(
-        &base,
-        &[
-            "clone",
-            "--bare",
-            "-q",
-            seed.to_str().unwrap(),
-            bare.to_str().unwrap(),
-        ],
-    );
-    let (http_repo_url, http_task) = start_local_git_http_server(bare).await;
+    let proj_dir_1 = base.join("workspace-1");
+    let proj_dir_2 = base.join("workspace-2");
+    let outside_dir = base.join("outside-target");
+    init_repo(&proj_dir_1);
+    init_repo(&proj_dir_2);
+    std::fs::create_dir_all(&outside_dir).unwrap();
 
     let env = TestEnv::start(&data, false).await;
-    let tid = start_thread(
+    let projects_root = data.join("projects");
+    std::fs::create_dir_all(&projects_root).unwrap();
+
+    // 1. User thread with FullAccess (non-bot)
+    let user_tid = start_thread(&env.host, "user-full", &base, RuntimeMode::FullAccess, None).await;
+    let user_token = live_token(&env.host, &env.fake, &user_tid).await;
+
+    // 2. Bot thread WITHOUT FullAccess (ApprovalRequired)
+    let bot_restricted_tid = start_thread_with_kind(
         &env.host,
-        "clone-caller",
+        "bot-restricted",
         &base,
-        RuntimeMode::FullAccess,
+        ThreadKind::Bot,
+        RuntimeMode::ApprovalRequired,
+        None,
         None,
     )
     .await;
-    let token = live_token(&env.host, &env.fake, &tid).await;
+    let bot_restricted_token = live_token(&env.host, &env.fake, &bot_restricted_tid).await;
 
-    // Router rejects malicious URLs before hitting clone_repository.
+    // 3. Bot thread WITH FullAccess
+    let bot_tid = start_thread_with_kind(
+        &env.host,
+        "bot-full",
+        &base,
+        ThreadKind::Bot,
+        RuntimeMode::FullAccess,
+        None,
+        None,
+    )
+    .await;
+    let bot_token = live_token(&env.host, &env.fake, &bot_tid).await;
+
+    // --- P1-1: project.clone auth refusals (pre-key) ---
+    let user_clone = goat_call(
+        &env.mcp_url,
+        &user_token,
+        "project.clone",
+        json!({
+            "repository": "acme/widgets",
+            "clientRequestId": "auth-check-key"
+        }),
+    )
+    .await;
+    assert_eq!(user_clone["status"], "error", "{user_clone}");
+    assert_eq!(user_clone["error"]["reason"], "bots_only");
+
+    // Retrying with the SAME clientRequestId and different args from the user thread still hits
+    // `bots_only` (NOT `idempotency_mismatch`), proving the key was never reserved/burned!
+    let user_clone_retry = goat_call(
+        &env.mcp_url,
+        &user_token,
+        "project.clone",
+        json!({
+            "repository": "acme/other",
+            "clientRequestId": "auth-check-key"
+        }),
+    )
+    .await;
+    assert_eq!(user_clone_retry["status"], "error");
+    assert_eq!(user_clone_retry["error"]["reason"], "bots_only");
+
+    let bot_no_full = goat_call(
+        &env.mcp_url,
+        &bot_restricted_token,
+        "project.clone",
+        json!({
+            "repository": "acme/widgets",
+            "clientRequestId": "bot-restricted-key"
+        }),
+    )
+    .await;
+    assert_eq!(bot_no_full["status"], "error", "{bot_no_full}");
+    assert_eq!(bot_no_full["error"]["reason"], "not_allowed");
+
+    // --- P1-1: project.clone rejects http://, file://, ext::, --upload-pack ---
     for bad in [
+        "http://127.0.0.1:8080/sample.git",
+        "http://example.com/org/repo.git",
         "file:///tmp/repo",
         "ext::sh -c id",
         "--upload-pack=sh",
@@ -582,66 +906,150 @@ async fn project_clone_validates_urls_and_clones_plus_registers_real_repo() {
     ] {
         let rejected = goat_call(
             &env.mcp_url,
-            &token,
+            &bot_token,
             "project.clone",
             json!({
                 "repository": bad,
-                "targetDir": clone_dest.display().to_string(),
+                "targetDir": projects_root.join("ok-dest").display().to_string(),
                 "clientRequestId": format!("bad-{bad}")
             }),
         )
         .await;
         assert_eq!(rejected["status"], "error", "expected reject for {bad}");
-        assert_eq!(rejected["error"]["reason"], "invalid_params");
+        assert_eq!(
+            rejected["error"]["reason"], "invalid_params",
+            "{bad}: {rejected}"
+        );
     }
 
-    // Real clone + registration succeeds.
-    let cloned = goat_call(
+    // --- P1-1: project.clone targetDir containment (outside root + symlink escape) ---
+    let outside_clone = goat_call(
         &env.mcp_url,
-        &token,
+        &bot_token,
         "project.clone",
         json!({
-            "repository": http_repo_url,
-            "targetDir": clone_dest.display().to_string(),
-            "title": "Sample Cloned Repo",
-            "clientRequestId": "clone-ok-1"
+            "repository": "acme/widgets",
+            "targetDir": outside_dir.join("escape").display().to_string(),
+            "clientRequestId": "escape-key-1"
         }),
     )
     .await;
-    assert_eq!(cloned["status"], "ok", "{cloned}");
+    assert_eq!(outside_clone["status"], "error", "{outside_clone}");
     assert_eq!(
-        std::fs::read_to_string(clone_dest.join("README.md")).unwrap(),
-        "line 1\nline 2\n"
-    );
-    let project_id = cloned["value"]["project"]["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    assert_eq!(cloned["value"]["project"]["title"], "Sample Cloned Repo");
-    assert_eq!(
-        cloned["value"]["workspaceRoot"],
-        clone_dest.display().to_string()
+        outside_clone["error"]["reason"],
+        "target_dir_outside_projects_root"
     );
 
-    // Reconcile via project.list confirms the project is registered in Host.
-    let list = goat_call(&env.mcp_url, &token, "project.list", json!({})).await;
-    assert_eq!(list["status"], "ok", "{list}");
-    assert!(
-        list["value"]["projects"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|p| p["id"] == project_id),
-        "cloned project should appear in project.list: {list}"
-    );
-
-    // project.delete with confirm: false is refused.
-    let unconfirmed = goat_call(
+    // Home skill path escape (e.g. ~/.codex/skills/x expanded to absolute path) is refused.
+    let home_escape = std::env::var_os("HOME")
+        .map(|h| Path::new(&h).join(".codex/skills/evil"))
+        .unwrap_or_else(|| outside_dir.join(".codex/skills/evil"));
+    let codex_escape = goat_call(
         &env.mcp_url,
-        &token,
+        &bot_token,
+        "project.clone",
+        json!({
+            "repository": "acme/widgets",
+            "targetDir": home_escape.display().to_string(),
+            "clientRequestId": "escape-key-1"
+        }),
+    )
+    .await;
+    assert_eq!(codex_escape["status"], "error", "{codex_escape}");
+    assert_eq!(
+        codex_escape["error"]["reason"], "target_dir_outside_projects_root",
+        "reusing escape-key-1 must not hit idempotency_mismatch"
+    );
+
+    #[cfg(unix)]
+    {
+        let sym = projects_root.join("sym-escape");
+        std::os::unix::fs::symlink(&outside_dir, &sym).unwrap();
+        let sym_clone = goat_call(
+            &env.mcp_url,
+            &bot_token,
+            "project.clone",
+            json!({
+                "repository": "acme/widgets",
+                "targetDir": sym.join("inside-sym").display().to_string(),
+                "clientRequestId": "escape-key-1"
+            }),
+        )
+        .await;
+        assert_eq!(sym_clone["status"], "error", "{sym_clone}");
+        assert_eq!(
+            sym_clone["error"]["reason"],
+            "target_dir_outside_projects_root"
+        );
+    }
+
+    // --- P1-2 & P2-1: project.delete bots-only, FullAccess, force gate, and non-burning key ---
+    // Register two projects via `project.create` (bot).
+    let created_1 = goat_call(
+        &env.mcp_url,
+        &bot_token,
+        "project.create",
+        json!({
+            "title": "Project With Threads",
+            "workspaceRoot": proj_dir_1.display().to_string(),
+            "clientRequestId": "create-proj-1"
+        }),
+    )
+    .await;
+    assert_eq!(created_1["status"], "ok", "{created_1}");
+    let project_1_id = created_1["value"]["id"].as_str().unwrap().to_owned();
+
+    let created_2 = goat_call(
+        &env.mcp_url,
+        &bot_token,
+        "project.create",
+        json!({
+            "title": "Empty Project",
+            "workspaceRoot": proj_dir_2.display().to_string(),
+            "clientRequestId": "create-proj-2"
+        }),
+    )
+    .await;
+    assert_eq!(created_2["status"], "ok", "{created_2}");
+    let project_2_id = created_2["value"]["id"].as_str().unwrap().to_owned();
+
+    // Non-bot refused pre-key (`not_allowed`).
+    let user_del = goat_call(
+        &env.mcp_url,
+        &user_token,
         "project.delete",
         json!({
-            "projectId": project_id,
+            "projectId": project_1_id,
+            "confirm": true,
+            "clientRequestId": "user-del-key"
+        }),
+    )
+    .await;
+    assert_eq!(user_del["status"], "error", "{user_del}");
+    assert_eq!(user_del["error"]["reason"], "not_allowed");
+
+    // Bot without FullAccess refused pre-key (`not_allowed`).
+    let restricted_del = goat_call(
+        &env.mcp_url,
+        &bot_restricted_token,
+        "project.delete",
+        json!({
+            "projectId": project_1_id,
+            "confirm": true,
+            "clientRequestId": "bot-restricted-del-key"
+        }),
+    )
+    .await;
+    assert_eq!(restricted_del["status"], "error", "{restricted_del}");
+    assert_eq!(restricted_del["error"]["reason"], "not_allowed");
+
+    // confirm: false refused.
+    let unconfirmed = goat_call(
+        &env.mcp_url,
+        &bot_token,
+        "project.delete",
+        json!({
+            "projectId": project_1_id,
             "confirm": false,
             "clientRequestId": "del-no-confirm"
         }),
@@ -650,25 +1058,47 @@ async fn project_clone_validates_urls_and_clones_plus_registers_real_repo() {
     assert_eq!(unconfirmed["status"], "error");
     assert_eq!(unconfirmed["error"]["reason"], "invalid_params");
 
-    // Start an active running thread in this project -> project.delete MUST refuse with project_has_active_runs!
+    // Empty project deletes cleanly with default `force: false` (omitted).
+    let del_empty = goat_call(
+        &env.mcp_url,
+        &bot_token,
+        "project.delete",
+        json!({
+            "projectId": project_2_id,
+            "confirm": true,
+            "clientRequestId": "del-empty-ok"
+        }),
+    )
+    .await;
+    assert_eq!(del_empty["status"], "ok", "{del_empty}");
+    assert_eq!(del_empty["value"]["deleted"], true);
+    assert_eq!(del_empty["value"]["force"], false);
+    assert_eq!(del_empty["value"]["deletedThreadCount"], 0);
+    assert!(del_empty["value"].get("filesPreservedOnDisk").is_none());
+    assert!(del_empty["value"]["notes"].as_str().is_some());
+
+    // Start an active running thread in project 1.
     let active_tid = start_thread(
         &env.host,
         "proj-active-thread",
-        &clone_dest,
+        &proj_dir_1,
         RuntimeMode::FullAccess,
-        Some(ProjectId::new(&project_id)),
+        Some(ProjectId::new(&project_1_id)),
     )
     .await;
     let _active_token = live_token(&env.host, &env.fake, &active_tid).await;
 
+    // Even with `force: true`, active runs MUST refuse with `project_has_active_runs`!
+    // Use `reusable-del-key` to prove refusals NEVER burn clientRequestId!
     let blocked = goat_call(
         &env.mcp_url,
-        &token,
+        &bot_token,
         "project.delete",
         json!({
-            "projectId": project_id,
+            "projectId": project_1_id,
             "confirm": true,
-            "clientRequestId": "del-while-active"
+            "force": true,
+            "clientRequestId": "reusable-del-key"
         }),
     )
     .await;
@@ -684,7 +1114,7 @@ async fn project_clone_validates_urls_and_clones_plus_registers_real_repo() {
         "details must list active thread id: {blocked}"
     );
 
-    // Stop the active thread and wait for it to settle idle, then delete succeeds cleanly!
+    // Stop the active thread and wait until idle.
     env.host
         .command(ClientFrame::StopThread {
             req_id: "stop-active".into(),
@@ -693,55 +1123,82 @@ async fn project_clone_validates_urls_and_clones_plus_registers_real_repo() {
         })
         .await
         .unwrap();
-    let deadline = Instant::now();
-    loop {
-        let card = env.host.store().card(&active_tid).unwrap();
-        if card.active_run_id.is_none()
-            && !matches!(
-                card.status,
-                ThreadStatus::Running | ThreadStatus::Queued | ThreadStatus::NeedsYou
-            )
-        {
-            break;
-        }
-        assert!(
-            deadline.elapsed() < Duration::from_secs(10),
-            "thread did not stop"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    wait_until_idle(&env.host, &active_tid).await;
 
-    let deleted = goat_call(
+    // Now retry with the SAME `clientRequestId: "reusable-del-key"` and `force: false` (default):
+    // MUST refuse with `project_not_empty` (NOT `idempotency_mismatch`!), proving the earlier
+    // `project_has_active_runs` refusal did NOT burn the key!
+    let non_empty = goat_call(
         &env.mcp_url,
-        &token,
+        &bot_token,
         "project.delete",
         json!({
-            "projectId": project_id,
+            "projectId": project_1_id,
             "confirm": true,
-            "clientRequestId": "del-idle-ok"
+            "clientRequestId": "reusable-del-key"
+        }),
+    )
+    .await;
+    assert_eq!(non_empty["status"], "error", "{non_empty}");
+    assert_eq!(non_empty["error"]["code"], "failed_precondition");
+    assert_eq!(non_empty["error"]["reason"], "project_not_empty");
+    assert_eq!(non_empty["error"]["details"]["threadCount"], 1);
+
+    // Retry AGAIN with the SAME `clientRequestId: "reusable-del-key"` and `force: true`:
+    // MUST succeed (proving `project_not_empty` ALSO did NOT burn the key)!
+    let deleted = goat_call(
+        &env.mcp_url,
+        &bot_token,
+        "project.delete",
+        json!({
+            "projectId": project_1_id,
+            "confirm": true,
+            "force": true,
+            "clientRequestId": "reusable-del-key"
         }),
     )
     .await;
     assert_eq!(deleted["status"], "ok", "{deleted}");
     assert_eq!(deleted["value"]["deleted"], true);
-    assert_eq!(deleted["value"]["filesPreservedOnDisk"], true);
+    assert_eq!(deleted["value"]["force"], true);
+    assert_eq!(deleted["value"]["deletedThreadCount"], 1);
+    assert!(deleted["value"].get("filesPreservedOnDisk").is_none());
+    assert!(
+        deleted["value"]["notes"]
+            .as_str()
+            .is_some_and(|n| n.contains("1 idle thread"))
+    );
 
-    // Verify deregistered from project.list, while files on disk remain completely intact!
-    let list_after = goat_call(&env.mcp_url, &token, "project.list", json!({})).await;
+    // Replay with the SAME key and args replays the exact completed OK response!
+    let replay_deleted = goat_call(
+        &env.mcp_url,
+        &bot_token,
+        "project.delete",
+        json!({
+            "projectId": project_1_id,
+            "confirm": true,
+            "force": true,
+            "clientRequestId": "reusable-del-key"
+        }),
+    )
+    .await;
+    assert_eq!(replay_deleted, deleted);
+
+    // Verify deregistered from project.list and idle thread was removed.
+    let list_after = goat_call(&env.mcp_url, &bot_token, "project.list", json!({})).await;
     assert!(
         !list_after["value"]["projects"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|p| p["id"] == project_id),
+            .any(|p| p["id"] == project_1_id),
         "deleted project must not appear in project.list"
     );
     assert!(
-        clone_dest.join("README.md").is_file(),
-        "project.delete must never delete repository files on disk"
+        env.host.store().card(&active_tid).is_none(),
+        "force: true must delete idle threads belonging to the project"
     );
 
-    http_task.abort();
     env.shutdown().await;
 }
 
@@ -813,7 +1270,7 @@ async fn thread_diff_returns_structured_stats_bounded_patch_and_enforces_ownersh
     assert!(patch.contains("line 2 edited"), "{patch}");
     assert!(patch.contains("+hello world"), "{patch}");
 
-    // includePatch: false returns null patch.
+    // includePatch: false returns null patch and never reads untracked contents.
     let no_patch = goat_call(
         &env.mcp_url,
         &token,
@@ -824,6 +1281,7 @@ async fn thread_diff_returns_structured_stats_bounded_patch_and_enforces_ownersh
     assert_eq!(no_patch["status"], "ok");
     assert!(no_patch["value"]["patch"].is_null());
     assert_eq!(no_patch["value"]["truncated"], false);
+    assert_eq!(no_patch["value"]["filesTruncated"], false);
 
     // Tight maxPatchBytes truncates cleanly.
     let bounded = goat_call(
@@ -852,6 +1310,110 @@ async fn thread_diff_returns_structured_stats_bounded_patch_and_enforces_ownersh
     .await;
     assert_eq!(denied["status"], "error");
     assert_eq!(denied["error"]["reason"], "not_your_child");
+
+    env.shutdown().await;
+}
+
+#[tokio::test]
+async fn thread_diff_never_follows_untracked_symlinks_and_caps_files_array() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let data = base.join("data");
+    let repo = base.join("repo");
+    init_repo(&repo);
+
+    // Create a secret canary file OUTSIDE the workspace in a separate tempdir.
+    let secret_dir = tempfile::tempdir().unwrap();
+    let secret_file = secret_dir.path().join("canary.txt");
+    let canary = "TOP_SECRET_CANARY_DO_NOT_LEAK_987654321";
+    std::fs::write(&secret_file, format!("{canary}\n")).unwrap();
+
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&secret_file, repo.join("escape_link")).unwrap();
+    }
+
+    let env = TestEnv::start(&data, false).await;
+    let tid = start_thread(
+        &env.host,
+        "diff-symlink",
+        &repo,
+        RuntimeMode::FullAccess,
+        None,
+    )
+    .await;
+    let token = live_token(&env.host, &env.fake, &tid).await;
+
+    #[cfg(unix)]
+    {
+        let diff = goat_call(
+            &env.mcp_url,
+            &token,
+            "thread.diff",
+            json!({ "includePatch": true }),
+        )
+        .await;
+        assert_eq!(diff["status"], "ok", "{diff}");
+        let v = &diff["value"];
+        assert_eq!(v["filesTruncated"], false);
+        let files = v["files"].as_array().unwrap();
+        let sym = files
+            .iter()
+            .find(|f| f["path"] == "escape_link")
+            .expect("symlink entry");
+        assert_eq!(sym["status"], "added");
+        assert_eq!(sym["additions"], 1);
+        assert_eq!(sym["deletions"], 0);
+        let patch = v["patch"].as_str().unwrap();
+        assert!(
+            !patch.contains(canary),
+            "thread.diff MUST NEVER read or return symlink target file contents! patch:\n{patch}"
+        );
+        assert!(
+            patch.contains("new file mode 120000"),
+            "expected git-style symlink diff mode 120000: {patch}"
+        );
+        assert!(
+            patch.contains(&secret_file.display().to_string()),
+            "expected read_link target string in symlink diff: {patch}"
+        );
+    }
+
+    // Create 510 untracked files to verify the 500-file cap and `filesTruncated: true`.
+    let bulk_dir = repo.join("b");
+    std::fs::create_dir_all(&bulk_dir).unwrap();
+    for i in 0..510 {
+        std::fs::write(bulk_dir.join(format!("{i}")), "x\n").unwrap();
+    }
+
+    // Verify exact handler output via `McpHost::dispatch_part5` (before outbound 32 KiB transport cap).
+    let grant = env.host.grant(&token).expect("valid grant");
+    let caller = env.host.caller(&grant).await.expect("live caller");
+    let direct = env
+        .host
+        .dispatch_part5(&caller, "thread.diff", json!({ "includePatch": false }))
+        .await
+        .expect("dispatched");
+    let direct_json = serde_json::to_value(direct).unwrap();
+    assert_eq!(direct_json["status"], "ok", "{direct_json}");
+    assert_eq!(direct_json["value"]["files"].as_array().unwrap().len(), 500);
+    assert_eq!(direct_json["value"]["filesTruncated"], true);
+    assert_eq!(direct_json["value"]["truncated"], true);
+    assert!(direct_json["value"]["patch"].is_null());
+
+    // And over HTTP MCP, the response stays bounded and reports `truncated: true`.
+    let capped = goat_call(
+        &env.mcp_url,
+        &token,
+        "thread.diff",
+        json!({ "includePatch": false }),
+    )
+    .await;
+    assert_eq!(capped["status"], "ok", "{capped}");
+    assert!(
+        capped["truncated"] == true || capped["value"]["truncated"] == true,
+        "expected truncated response over HTTP: {capped}"
+    );
 
     env.shutdown().await;
 }

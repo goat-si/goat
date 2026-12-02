@@ -536,6 +536,66 @@ struct State {
     /// Every tool call's raw updates, before the flavor rewrites them
     /// ([crate::approval_identity::CallRecords]).
     call_records: crate::approval_identity::CallRecords,
+    /// Highest cumulative token usage emitted for this session so far, keeping cumulative
+    /// counters monotonic even once a long session's transcript exceeds the 8 MiB tail window.
+    last_token_usage: Option<ThreadTokenUsageSnapshot>,
+}
+
+fn monotonic_opt_u64(prev: Option<u64>, curr: Option<u64>) -> Option<u64> {
+    match (prev, curr) {
+        (Some(p), Some(c)) => Some(p.max(c)),
+        (Some(p), None) => Some(p),
+        (None, Some(c)) => Some(c),
+        (None, None) => None,
+    }
+}
+
+/// Enforce a monotonic non-decreasing floor for cumulative token usage fields across turns in the
+/// same session while keeping `last_*` fields at the latest step's actual values.
+fn merge_monotonic_token_usage(
+    prev: Option<&ThreadTokenUsageSnapshot>,
+    mut curr: ThreadTokenUsageSnapshot,
+) -> ThreadTokenUsageSnapshot {
+    if let Some(prev) = prev {
+        curr.used_tokens = prev.used_tokens.max(curr.used_tokens);
+        curr.total_processed_tokens =
+            monotonic_opt_u64(prev.total_processed_tokens, curr.total_processed_tokens);
+        curr.input_tokens = monotonic_opt_u64(prev.input_tokens, curr.input_tokens);
+        curr.cached_input_tokens =
+            monotonic_opt_u64(prev.cached_input_tokens, curr.cached_input_tokens);
+        curr.output_tokens = monotonic_opt_u64(prev.output_tokens, curr.output_tokens);
+        curr.reasoning_output_tokens =
+            monotonic_opt_u64(prev.reasoning_output_tokens, curr.reasoning_output_tokens);
+    }
+    curr
+}
+
+impl State {
+    /// Emit `EngineEvent::TokenUsage` at most once for the active turn, clamping cumulative
+    /// counters against `self.last_token_usage` so tail truncation can never make totals regress.
+    fn emit_turn_token_usage(
+        &mut self,
+        turn_id: &str,
+        override_usage: Option<ThreadTokenUsageSnapshot>,
+        out: &mut Vec<EngineEvent>,
+    ) {
+        let Some(turn) = self.turn.as_mut() else {
+            return;
+        };
+        if turn.token_usage_emitted {
+            return;
+        }
+        let Some(usage) = override_usage.or_else(|| turn.pending_token_usage.take()) else {
+            return;
+        };
+        turn.token_usage_emitted = true;
+        let usage = merge_monotonic_token_usage(self.last_token_usage.as_ref(), usage);
+        self.last_token_usage = Some(usage.clone());
+        out.push(EngineEvent::TokenUsage {
+            turn_id: Some(turn_id.to_owned()),
+            usage,
+        });
+    }
 }
 
 struct Shared {
@@ -754,8 +814,9 @@ fn idle_settlement_plan(
 }
 
 /// Returns the fast-`DONE` transcript settlement policy when the active turn is completely clear
-/// of in-flight foreground tools, pending client requests, blocking subagents, deferred background
-/// work, tracked background command tasks, open reasoning, and unfinished markdown.
+/// of in-flight foreground tools, active native `schedule` calls, pending client requests,
+/// blocking subagents, deferred background work, tracked background command tasks, open
+/// reasoning, and unfinished markdown.
 fn can_fast_settle_from_transcript(
     policy: Option<TranscriptSettlementPolicy>,
     state: &State,
@@ -769,6 +830,7 @@ fn can_fast_settle_from_transcript(
         || !state.pending.is_empty()
         || state.subagents.blocks_turn(&turn.turn_id)
         || turn.projector.has_deferred_background_work()
+        || !turn.schedule_tool_calls.is_empty()
         || !turn.background_command_tasks.is_empty()
         || turn
             .projector
@@ -2320,15 +2382,8 @@ impl Shared {
             if let Some(abort) = turn.prompt_abort.take() {
                 abort.abort();
             }
-            if !turn.token_usage_emitted
-                && let Some(usage) = turn.pending_token_usage.take()
-            {
-                turn.token_usage_emitted = true;
-                out.push(EngineEvent::TokenUsage {
-                    turn_id: Some(turn_id.to_owned()),
-                    usage,
-                });
-            }
+            state.emit_turn_token_usage(turn_id, None, &mut out);
+            let turn = state.turn.as_mut().expect("turn");
             let ordinal = turn.projector.next_ordinal();
             let _ = turn.settled_tx.send(true);
             state.ordinal = ordinal;
@@ -2358,8 +2413,9 @@ impl Shared {
     ///
     /// After assistant output goes quiet for `settle_delay` (`3s`), polls the session transcript
     /// off the async runtime (and fallback polls every `poll_interval` (`10s`) up to `ceiling`
-    /// (`30s`)). Never settles while any foreground tool, pending request, subagent, deferred
-    /// work, tracked background command task, open reasoning, or unfinished markdown is active.
+    /// (`30s`)). Never settles while any foreground tool, native `schedule` call, pending request,
+    /// subagent, deferred work, tracked background command task, open reasoning, or unfinished
+    /// markdown is active.
     fn rearm_transcript_settlement(self: &Arc<Self>) {
         if self.transcript_settlement.is_none() {
             return;
@@ -2498,15 +2554,8 @@ impl Shared {
             if let Some(abort) = turn.prompt_abort.take() {
                 abort.abort();
             }
-            if !turn.token_usage_emitted
-                && let Some(usage) = usage.or_else(|| turn.pending_token_usage.take())
-            {
-                turn.token_usage_emitted = true;
-                out.push(EngineEvent::TokenUsage {
-                    turn_id: Some(turn_id.to_owned()),
-                    usage,
-                });
-            }
+            state.emit_turn_token_usage(turn_id, usage, &mut out);
+            let turn = state.turn.as_mut().expect("turn");
             let ordinal = turn.projector.next_ordinal();
             let _ = turn.settled_tx.send(true);
             state.ordinal = ordinal;
@@ -2633,15 +2682,8 @@ impl Shared {
             if let Some(abort) = turn.prompt_abort.take() {
                 abort.abort();
             }
-            if !turn.token_usage_emitted
-                && let Some(usage) = turn.pending_token_usage.take()
-            {
-                turn.token_usage_emitted = true;
-                out.push(EngineEvent::TokenUsage {
-                    turn_id: Some(turn_id.to_owned()),
-                    usage,
-                });
-            }
+            state.emit_turn_token_usage(turn_id, None, &mut out);
+            let turn = state.turn.as_mut().expect("turn");
             let ordinal = turn.projector.next_ordinal();
             let _ = turn.settled_tx.send(true);
             state.ordinal = ordinal;
@@ -6059,5 +6101,147 @@ mod protocol_v2_tests {
             assert!(!is_startup_metadata_update(&malformed));
             assert!(should_drop_session_update(&malformed, true));
         }
+    }
+
+    #[test]
+    fn fast_done_is_blocked_while_native_schedule_tool_is_active() {
+        let policy = TranscriptSettlementPolicy {
+            settle_delay: Duration::from_millis(20),
+            poll_interval: Duration::from_millis(20),
+            ceiling: Duration::from_millis(80),
+        };
+        let state = State::default();
+        let mut turn = active_turn(1, "remind me");
+        turn.transcript_baseline = Some(Default::default());
+        turn.transcript_settle_armed = true;
+
+        assert_eq!(
+            can_fast_settle_from_transcript(Some(policy), &state, &turn),
+            Some(policy)
+        );
+
+        turn.schedule_tool_calls.insert("sched-1".into());
+        assert_eq!(
+            can_fast_settle_from_transcript(Some(policy), &state, &turn),
+            None,
+            "fast DONE must not preempt a turn holding a native schedule tool"
+        );
+
+        turn.schedule_tool_calls.remove("sched-1");
+        assert_eq!(
+            can_fast_settle_from_transcript(Some(policy), &state, &turn),
+            Some(policy)
+        );
+    }
+
+    #[test]
+    fn token_usage_cumulative_fields_never_regress_on_truncated_tail() {
+        let mut state = State::default();
+
+        // Turn 1: full transcript totals before hitting the 8 MiB tail window.
+        let mut turn1 = active_turn(1, "turn 1");
+        turn1.pending_token_usage = Some(ThreadTokenUsageSnapshot {
+            used_tokens: 1_200,
+            total_processed_tokens: Some(12_000),
+            max_tokens: None,
+            input_tokens: Some(9_000),
+            cached_input_tokens: Some(4_000),
+            output_tokens: Some(3_000),
+            reasoning_output_tokens: Some(600),
+            last_used_tokens: Some(1_200),
+            last_input_tokens: Some(1_000),
+            last_cached_input_tokens: Some(500),
+            last_output_tokens: Some(200),
+            last_reasoning_output_tokens: Some(80),
+            tool_uses: None,
+            duration_ms: None,
+            auto_compact_threshold: None,
+            compacts_automatically: None,
+            cost: None,
+        });
+        state.turn = Some(turn1);
+        let mut out1 = Vec::new();
+        state.emit_turn_token_usage("turn-1", None, &mut out1);
+        assert_eq!(out1.len(), 1);
+
+        // Turn 2: transcript exceeded 8 MiB so older steps fell out of the tail window, yielding
+        // smaller cumulative totals and omitting reasoning_output_tokens altogether.
+        let mut turn2 = active_turn(1, "turn 2");
+        turn2.turn_id = "turn-2".into();
+        turn2.pending_token_usage = Some(ThreadTokenUsageSnapshot {
+            used_tokens: 450,
+            total_processed_tokens: Some(5_000),
+            max_tokens: None,
+            input_tokens: Some(3_800),
+            cached_input_tokens: Some(1_200),
+            output_tokens: Some(1_200),
+            reasoning_output_tokens: None,
+            last_used_tokens: Some(450),
+            last_input_tokens: Some(350),
+            last_cached_input_tokens: Some(150),
+            last_output_tokens: Some(100),
+            last_reasoning_output_tokens: None,
+            tool_uses: None,
+            duration_ms: None,
+            auto_compact_threshold: None,
+            compacts_automatically: None,
+            cost: None,
+        });
+        state.turn = Some(turn2);
+        let mut out2 = Vec::new();
+        state.emit_turn_token_usage("turn-2", None, &mut out2);
+        let EngineEvent::TokenUsage { usage, .. } = out2.pop().expect("token usage emitted") else {
+            panic!("expected TokenUsage event");
+        };
+        // Cumulative fields stay at their monotonic high-water marks.
+        assert_eq!(usage.used_tokens, 1_200);
+        assert_eq!(usage.total_processed_tokens, Some(12_000));
+        assert_eq!(usage.input_tokens, Some(9_000));
+        assert_eq!(usage.cached_input_tokens, Some(4_000));
+        assert_eq!(usage.output_tokens, Some(3_000));
+        assert_eq!(usage.reasoning_output_tokens, Some(600));
+        // `last_*` fields preserve the latest step's actual values.
+        assert_eq!(usage.last_used_tokens, Some(450));
+        assert_eq!(usage.last_input_tokens, Some(350));
+        assert_eq!(usage.last_cached_input_tokens, Some(150));
+        assert_eq!(usage.last_output_tokens, Some(100));
+        assert_eq!(usage.last_reasoning_output_tokens, None);
+
+        // Turn 3: cumulative totals exceed the previous floor and advance cleanly.
+        let mut turn3 = active_turn(1, "turn 3");
+        turn3.turn_id = "turn-3".into();
+        let override_usage = ThreadTokenUsageSnapshot {
+            used_tokens: 1_500,
+            total_processed_tokens: Some(15_000),
+            max_tokens: None,
+            input_tokens: Some(11_000),
+            cached_input_tokens: Some(5_000),
+            output_tokens: Some(4_000),
+            reasoning_output_tokens: Some(900),
+            last_used_tokens: Some(1_500),
+            last_input_tokens: Some(1_200),
+            last_cached_input_tokens: Some(700),
+            last_output_tokens: Some(300),
+            last_reasoning_output_tokens: Some(90),
+            tool_uses: None,
+            duration_ms: None,
+            auto_compact_threshold: None,
+            compacts_automatically: None,
+            cost: None,
+        };
+        state.turn = Some(turn3);
+        let mut out3 = Vec::new();
+        state.emit_turn_token_usage("turn-3", Some(override_usage), &mut out3);
+        let EngineEvent::TokenUsage { usage, .. } = out3.pop().expect("token usage emitted") else {
+            panic!("expected TokenUsage event");
+        };
+        assert_eq!(usage.used_tokens, 1_500);
+        assert_eq!(usage.total_processed_tokens, Some(15_000));
+        assert_eq!(usage.input_tokens, Some(11_000));
+        assert_eq!(usage.cached_input_tokens, Some(5_000));
+        assert_eq!(usage.output_tokens, Some(4_000));
+        assert_eq!(usage.reasoning_output_tokens, Some(900));
+        assert_eq!(usage.last_used_tokens, Some(1_500));
+        assert_eq!(usage.last_reasoning_output_tokens, Some(90));
     }
 }
