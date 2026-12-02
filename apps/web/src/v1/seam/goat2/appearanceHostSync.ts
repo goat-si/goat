@@ -66,8 +66,10 @@ let connectedClient: HostClient | null = null;
 let connectedClientRefCount = 0;
 let connectedClientCleanup: (() => void) | null = null;
 let hostUnsupported = false;
+let localMutationSeq = 0;
 let applyDomHook: (() => void) | null = null;
 let applyHostThemeModeHook: ((mode: ThemeModeLike) => void) | null = null;
+let getThemeModeHook: (() => ThemeModeLike) | null = null;
 let getResolvedAppearanceHook: (() => ThemeAppearance) | null = null;
 
 function emit(): void {
@@ -97,10 +99,27 @@ function recordToImportedTheme(
   if (!canvasRgba || !textRgba) return null;
   if (computeCompositedContrast(canvasRgba, textRgba) < MIN_IMPORT_CONTRAST) return null;
 
+  const validateVariantColors = (
+    rawVariant: Readonly<Record<string, string>> | undefined,
+  ): Readonly<Record<string, string>> | null => {
+    if (!rawVariant) return null;
+    const sanitized = sanitizeThemeColorMap(rawVariant);
+    if (!sanitized) return null;
+    const variantCanvas = sanitized["canvas"] ?? canvas;
+    const variantText = sanitized["text"] ?? text;
+    const variantCanvasRgba = parseColorToRgba(variantCanvas);
+    const variantTextRgba = parseColorToRgba(variantText);
+    if (!variantCanvasRgba || !variantTextRgba) return null;
+    if (computeCompositedContrast(variantCanvasRgba, variantTextRgba) < MIN_IMPORT_CONTRAST) {
+      return null;
+    }
+    return sanitized;
+  };
+
   let variants: Partial<Record<ThemeAppearance, Readonly<Record<string, string>>>> | undefined;
   if (record.variants) {
-    const light = record.variants.light ? sanitizeThemeColorMap(record.variants.light) : null;
-    const dark = record.variants.dark ? sanitizeThemeColorMap(record.variants.dark) : null;
+    const light = validateVariantColors(record.variants.light);
+    const dark = validateVariantColors(record.variants.dark);
     if (light || dark) {
       variants = {
         ...(light ? { light } : {}),
@@ -202,10 +221,12 @@ function setState(next: AppearancePaletteSnapshot): void {
 export function registerAppearanceDomHooks(hooks: {
   readonly applyDom?: () => void;
   readonly applyHostThemeMode?: (mode: ThemeModeLike) => void;
+  readonly getThemeMode?: () => ThemeModeLike;
   readonly getResolvedAppearance?: () => ThemeAppearance;
 }): void {
   if (hooks.applyDom) applyDomHook = hooks.applyDom;
   if (hooks.applyHostThemeMode) applyHostThemeModeHook = hooks.applyHostThemeMode;
+  if (hooks.getThemeMode) getThemeModeHook = hooks.getThemeMode;
   if (hooks.getResolvedAppearance) getResolvedAppearanceHook = hooks.getResolvedAppearance;
 }
 
@@ -259,12 +280,14 @@ function persistPatchToHost(patch: AppearanceSettingsPatch): void {
 
 /** Syncs a user-initiated themeMode change to the connected host (no-op when offline/unsupported). */
 export function syncThemeModeToHost(mode: ThemeModeLike): void {
+  localMutationSeq += 1;
   persistPatchToHost({ themeMode: mode });
 }
 
 /** Selects a color theme palette (or "default"), applies to DOM, caches in localStorage, and persists to host. */
 export function setActiveThemePalette(paletteId: string): boolean {
   ensureInitialized();
+  localMutationSeq += 1;
   const normalized = paletteId.trim() || DEFAULT_THEME_PALETTE_ID;
   const persisted = writeStoredActivePaletteId(normalized);
   setState({
@@ -280,6 +303,7 @@ export function setActiveThemePalette(paletteId: string): boolean {
 /** Adds or replaces an imported custom theme, activates it, caches in localStorage, and persists to host. */
 export function addImportedCustomTheme(theme: ImportedThemePalette): boolean {
   ensureInitialized();
+  localMutationSeq += 1;
   const nextThemes = [...state.customThemes.filter((item) => item.id !== theme.id), theme];
   const savedThemes = writeStoredCustomThemes(nextThemes);
   const savedActive = writeStoredActivePaletteId(theme.id);
@@ -298,6 +322,7 @@ export function addImportedCustomTheme(theme: ImportedThemePalette): boolean {
 /** Removes an imported custom theme, reverting to Default if active, and persists to localStorage + host. */
 export function removeImportedCustomTheme(id: string): boolean {
   ensureInitialized();
+  localMutationSeq += 1;
   const nextThemes = state.customThemes.filter((item) => item.id !== id);
   const nextActive = state.activePaletteId === id ? DEFAULT_THEME_PALETTE_ID : state.activePaletteId;
   const savedThemes = writeStoredCustomThemes(nextThemes);
@@ -312,6 +337,61 @@ export function removeImportedCustomTheme(id: string): boolean {
     customThemes: nextThemes.map(importedThemeToRecord),
   });
   return savedThemes && savedActive;
+}
+
+function isPristineHostAppearance(remote: ClientAppearanceSettings): boolean {
+  const mode = parseThemeMode(remote.themeMode) ?? "system";
+  const rawThemeId = typeof remote.themeId === "string" ? remote.themeId.trim() : "";
+  const hasThemeId = rawThemeId.length > 0 && rawThemeId !== DEFAULT_THEME_PALETTE_ID;
+  const hasCustomThemes = (remote.customThemes ?? []).length > 0;
+  return (
+    mode === "system" &&
+    !hasThemeId &&
+    !hasCustomThemes &&
+    !remote.environmentTheme &&
+    !remote.machineColor
+  );
+}
+
+function readLocalAppearancePatch(): AppearanceSettingsPatch | null {
+  ensureInitialized();
+  const localMode = getThemeModeHook ? getThemeModeHook() : "system";
+  const hasCustom = state.customThemes.length > 0;
+  const hasPalette = state.activePaletteId !== DEFAULT_THEME_PALETTE_ID;
+  if (localMode === "system" && !hasCustom && !hasPalette) {
+    return null;
+  }
+  return {
+    themeMode: localMode,
+    themeId: hasPalette ? state.activePaletteId : null,
+    customThemes: state.customThemes.map(importedThemeToRecord),
+  };
+}
+
+function reconcileInitialHostRead(
+  remote: ClientAppearanceSettings,
+  port: AppearanceHostPort,
+  seqAtReadStart: number,
+): void {
+  if (localMutationSeq !== seqAtReadStart) {
+    // A user edit occurred while the initial host read was in flight; preserve local state.
+    if (state.hostSyncStatus !== "synced") {
+      setState({ ...state, hostSyncStatus: "synced" });
+    }
+    return;
+  }
+  if (isPristineHostAppearance(remote)) {
+    const localPatch = readLocalAppearancePatch();
+    if (localPatch) {
+      // First-sync migration: push existing local customizations rather than wiping them.
+      if (state.hostSyncStatus !== "synced") {
+        setState({ ...state, hostSyncStatus: "synced" });
+      }
+      void port.save(localPatch).catch(() => {});
+      return;
+    }
+  }
+  applyHostAppearanceSnapshot(remote);
 }
 
 /** Applies a host-provided ClientAppearanceSettings snapshot into reactive state, localStorage cache, and DOM. */
@@ -429,12 +509,13 @@ export function installAppearanceHostPort(port: AppearanceHostPort | null): () =
   }
 
   let disposed = false;
+  const seqAtReadStart = localMutationSeq;
   setState({ ...state, hostSyncStatus: "syncing" });
   void port.read().then(
     (snapshot) => {
       if (disposed || activePort !== port) return;
       if (snapshot) {
-        applyHostAppearanceSnapshot(snapshot);
+        reconcileInitialHostRead(snapshot, port, seqAtReadStart);
       } else {
         hostUnsupported = true;
         setState({ ...state, hostSyncStatus: "unsupported" });
@@ -502,6 +583,9 @@ export function connectAppearanceHost(client: HostClient): () => void {
   let disposed = false;
   let lastConnection = client.getSnapshot().connection;
   let readInFlight = false;
+  const hasHostStatusWatch = typeof client.watchHostStatus === "function";
+  let capabilityKnown = !hasHostStatusWatch;
+  let capabilitySupported = !hasHostStatusWatch;
 
   const port: AppearanceHostPort = {
     read: async () => {
@@ -513,6 +597,7 @@ export function connectAppearanceHost(client: HostClient): () => void {
       return null;
     },
     save: async (patch) => {
+      if (hasHostStatusWatch && !capabilitySupported) return false;
       const answer = await client.updateAppearance(patch);
       if (answer.ok) return true;
       if (answer.unsupported) {
@@ -526,7 +611,7 @@ export function connectAppearanceHost(client: HostClient): () => void {
   };
 
   activePort = port;
-  hostUnsupported = false;
+  hostUnsupported = hasHostStatusWatch;
 
   const syncFromHost = () => {
     if (disposed || activePort !== port || readInFlight) return;
@@ -537,8 +622,19 @@ export function connectAppearanceHost(client: HostClient): () => void {
       }
       return;
     }
+    if (hasHostStatusWatch) {
+      if (!capabilityKnown) return;
+      if (!capabilitySupported) {
+        hostUnsupported = true;
+        if (state.hostSyncStatus !== "unsupported") {
+          setState({ ...state, hostSyncStatus: "unsupported" });
+        }
+        return;
+      }
+    }
     readInFlight = true;
     hostUnsupported = false;
+    const seqAtReadStart = localMutationSeq;
     if (state.hostSyncStatus !== "syncing") {
       setState({ ...state, hostSyncStatus: "syncing" });
     }
@@ -547,7 +643,7 @@ export function connectAppearanceHost(client: HostClient): () => void {
         readInFlight = false;
         if (disposed || activePort !== port) return;
         if (answer.ok) {
-          applyHostAppearanceSnapshot(answer.value);
+          reconcileInitialHostRead(answer.value, port, seqAtReadStart);
         } else if (answer.unsupported) {
           hostUnsupported = true;
           setState({ ...state, hostSyncStatus: "unsupported" });
@@ -563,6 +659,32 @@ export function connectAppearanceHost(client: HostClient): () => void {
     );
   };
 
+  const stopStatus = hasHostStatusWatch
+    ? client.watchHostStatus((status) => {
+        if (disposed || activePort !== port) return;
+        if (status === null) {
+          capabilityKnown = false;
+          capabilitySupported = false;
+          hostUnsupported = true;
+          return;
+        }
+        capabilityKnown = true;
+        const advertised = (status as { readonly appearanceSync?: unknown }).appearanceSync === true;
+        const becameSupported = !capabilitySupported && advertised;
+        capabilitySupported = advertised;
+        hostUnsupported = !advertised;
+        if (!advertised) {
+          if (state.hostSyncStatus !== "unsupported") {
+            setState({ ...state, hostSyncStatus: "unsupported" });
+          }
+          return;
+        }
+        if (becameSupported || state.hostSyncStatus !== "synced") {
+          syncFromHost();
+        }
+      })
+    : () => {};
+
   const stopConn = client.subscribe(() => {
     if (disposed || activePort !== port) return;
     const nextConnection = client.getSnapshot().connection;
@@ -573,6 +695,7 @@ export function connectAppearanceHost(client: HostClient): () => void {
 
   const teardownConnection = () => {
     disposed = true;
+    stopStatus();
     stopConn();
     if (activePort === port) {
       activePort = null;
@@ -617,6 +740,7 @@ export function __resetAppearanceHostSyncForTests(): void {
   connectedClientRefCount = 0;
   connectedClientCleanup = null;
   hostUnsupported = false;
+  localMutationSeq = 0;
   state = SERVER_SNAPSHOT;
   applyMachineColorToDom(null);
   emit();

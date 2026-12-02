@@ -5,6 +5,9 @@ import {
 import type * as PenModule from "@goat/mobile-pen-native";
 import type * as Socket from "effect/socket/Socket";
 import {
+  PEN_OVER_CAP_BACKOFF_MS,
+  isPenOverCapClose,
+  isPenOverCapError,
   type MobileSocketGovernor,
   type MobileSocketLease,
   type MobileSocketRole,
@@ -219,12 +222,18 @@ export class PenSocket implements Socket.WebSocketLike {
   private fail(error: unknown): void {
     if (this.readyState === 3) return;
     this.failure ??= error;
+    if (isPenOverCapError(error)) {
+      this.options.governor?.recordOverCap(this.options.nodeId, PEN_OVER_CAP_BACKOFF_MS);
+    }
     this.dispatch("error", Object.assign(new Error(String(error)), { type: "error" }));
     this.finish(1006, "", false);
   }
 
   private finish(code: number, reason: string, clean = true, error?: string): void {
     if (this.readyState === 3) return;
+    if (isPenOverCapClose(code, reason)) {
+      this.options.governor?.recordOverCap(this.options.nodeId, PEN_OVER_CAP_BACKOFF_MS);
+    }
     this.readyState = 3;
     if (!this.backoffDisconnected) {
       this.backoffDisconnected = true;

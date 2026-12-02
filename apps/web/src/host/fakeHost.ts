@@ -174,6 +174,7 @@ export class FakeHost implements Transport {
   private restoredWorktrees = new Set<string>();
   private worktreeInventory: WorktreeInventory | null = null;
   private appearance: ClientAppearanceSettings = { themeMode: "system", customThemes: [] };
+  private appearanceSyncSupported = true;
 
   /** Read or replace the fake host's persisted client appearance state (tests & demo sync). */
   getAppearance(): ClientAppearanceSettings {
@@ -182,6 +183,11 @@ export class FakeHost implements Transport {
 
   setAppearance(next: ClientAppearanceSettings): void {
     this.appearance = next;
+  }
+
+  setAppearanceSyncSupported(supported: boolean): void {
+    this.appearanceSyncSupported = supported;
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
   }
   private worktreeRemovalAvailable = true;
   enableWorktreeInventoryScene(removalAvailable = true) { this.worktreeInventory = fakeWorktreeInventory(); this.worktreeRemovalAvailable = removalAvailable; }
@@ -330,7 +336,8 @@ export class FakeHost implements Transport {
       ...(this.keepAwakeSupported ? { keepAwakeWhileAgentsWork: true } : {}),
       ...(this.computerUsePermissionsFixture !== null ? { computerUsePermissions: true } : {}),
       ...(this.computerUseAppsByThread !== null ? { computerUseApps: true } : {}),
-      ...(this.desktopAppsListing !== null ? { desktopApps: true } : {}) });
+      ...(this.desktopAppsListing !== null ? { desktopApps: true } : {}),
+      ...(this.appearanceSyncSupported ? { appearanceSync: true } : {}) } as HostFrame);
   }
   private keepAwakeSupported = false;
   setKeepAwakeSupported(supported: boolean) {

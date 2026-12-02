@@ -274,4 +274,62 @@ it("keeps the native error that failed the dial, so a 4401 refusal stays recogni
     resetPenSocketBackoffOnNetworkChange(nodeId);
     expect(getPenSocketBackoff(nodeId).getAttempt()).toBe(0);
   });
+
+  it("records a 60s OverCap backoff floor on MobileSocketGovernor for ERR_PEN_OVER_CAP dial refusal and 4430 close", async () => {
+    let nowMs = 10_000;
+    const gov = createMobileSocketGovernor({ now: () => nowMs, random: () => 0.5 });
+
+    // 1. Dial refusal with ERR_PEN_OVER_CAP
+    const dialErr = Object.assign(
+      new Error("ERR_PEN_OVER_CAP: relay metered allowance reached (4430)"),
+      { code: "ERR_PEN_OVER_CAP" },
+    );
+    const dialClosed = deferred<void>();
+    native.openSocket.mockReset().mockRejectedValueOnce(dialErr);
+    const dialSocket = new PenSocket({
+      nodeId: "capped-dial-node",
+      noisePub: "pub",
+      relays: ["wss://relay.example"],
+      loadNoiseKey: async () => "key",
+      governor: gov,
+      role: "direct",
+      routeKind: "relay",
+    });
+    dialSocket.addEventListener("close", () => dialClosed.resolve());
+    await dialClosed.promise;
+    expect(dialSocket.readyState).toBe(3);
+    expect(gov.getOverCapUntilMs("capped-dial-node")).toBe(70_000);
+    expect(gov.getReconnectDelayMs("capped-dial-node")).toBeGreaterThanOrEqual(60_000);
+
+    // 2. Live socket closed with relay code 4430 (OverCap)
+    const closes: Array<(event: { socketId: string; code: number; reason: string; clean: boolean; error?: string }) => void> = [];
+    native.openSocket.mockReset().mockResolvedValueOnce("live-cap-sock");
+    native.onSocketMessage.mockImplementation(() => ({ remove() {} }));
+    native.onSocketClose.mockImplementation((_id: string, cb: (event: { socketId: string; code: number; reason: string; clean: boolean; error?: string }) => void) => {
+      closes.push(cb);
+      return { remove() {} };
+    });
+    const opened = deferred<void>();
+    const liveSocket = new PenSocket({
+      nodeId: "capped-close-node",
+      noisePub: "pub",
+      relays: ["wss://relay.example"],
+      loadNoiseKey: async () => "key",
+      governor: gov,
+      role: "direct",
+      routeKind: "relay",
+    });
+    liveSocket.addEventListener("open", () => opened.resolve());
+    await opened.promise;
+    closes[0]!({ socketId: "live-cap-sock", code: 4430, reason: "ERR_PEN_OVER_CAP", clean: true });
+    expect(liveSocket.readyState).toBe(3);
+    expect(gov.getOverCapUntilMs("capped-close-node")).toBe(70_000);
+    expect(gov.getReconnectDelayMs("capped-close-node")).toBeGreaterThanOrEqual(60_000);
+
+    // After 60s elapses, OverCap floor clears cleanly.
+    nowMs = 75_000;
+    expect(gov.getOverCapUntilMs("capped-close-node")).toBeNull();
+    expect(gov.getReconnectDelayMs("capped-close-node")).toBeLessThan(60_000);
+    gov.dispose();
+  });
 });

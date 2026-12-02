@@ -21,6 +21,21 @@ export const DIRECT_SOCKET_RELAY_IDLE_CLOSE_MS = 60_000;
 export const DIRECT_SOCKET_LAN_IDLE_CLOSE_MS = 300_000;
 export const DIRECT_SOCKET_SWITCH_GRACE_MS = 15_000;
 export const DIRECT_SOCKET_BACKGROUND_CLOSE_MS = 30_000;
+export const PEN_OVER_CAP_CLOSE_CODE = 4430;
+export const PEN_OVER_CAP_ERROR_CODE = "ERR_PEN_OVER_CAP";
+export const PEN_OVER_CAP_BACKOFF_MS = 60_000;
+
+export function isPenOverCapError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const code = (error as { readonly code?: unknown }).code;
+  if (code === PEN_OVER_CAP_ERROR_CODE) return true;
+  const message = (error as { readonly message?: unknown }).message;
+  return typeof message === "string" && message.startsWith(`${PEN_OVER_CAP_ERROR_CODE}:`);
+}
+
+export function isPenOverCapClose(code: number, reason?: string): boolean {
+  return code === PEN_OVER_CAP_CLOSE_CODE || reason === PEN_OVER_CAP_ERROR_CODE;
+}
 
 export type MobileSocketRole = "home" | "direct";
 export type MobileSocketRouteKind = "lan" | "relay";
@@ -89,6 +104,9 @@ export interface MobileSocketGovernor {
   readonly setVisibleMachines: (machines: ReadonlyArray<GovernedMachineRef>) => void;
   readonly onAppStateChange: (state: MobileAppForegroundState) => void;
   readonly getBackoff: (nodeId: string) => ReconnectBackoffController;
+  readonly recordOverCap: (nodeId: string, retryAfterMs?: number) => number;
+  readonly getOverCapUntilMs: (nodeId: string) => number | null;
+  readonly getReconnectDelayMs: (nodeId: string) => number;
   readonly onNetworkPathChanged: () => void;
   readonly getActiveSocketCount: () => number;
   readonly getActiveNodeIds: () => ReadonlyArray<string>;
@@ -117,6 +135,8 @@ export function createMobileSocketGovernor(
   let focusedMachine: GovernedMachineRef | null = null;
   const visibleMachines = new Map<string, GovernedMachineRef>();
   const backoffs = new Map<string, ReconnectBackoffController>();
+  const overCapUntilByNode = new Map<string, number>();
+  const nowFn = hooks.now ?? (() => Date.now());
 
   let homeSlot: ActiveSlotEntry | null = null;
   let directSlot: ActiveSlotEntry | null = null;
@@ -343,6 +363,37 @@ export function createMobileSocketGovernor(
     },
 
     getBackoff,
+
+    recordOverCap: (nodeId, retryAfterMs = PEN_OVER_CAP_BACKOFF_MS) => {
+      const floorMs = Math.max(PEN_OVER_CAP_BACKOFF_MS, retryAfterMs);
+      const until = nowFn() + floorMs;
+      const existing = overCapUntilByNode.get(nodeId) ?? 0;
+      const nextUntil = Math.max(existing, until);
+      overCapUntilByNode.set(nodeId, nextUntil);
+      return nextUntil;
+    },
+
+    getOverCapUntilMs: (nodeId) => {
+      const until = overCapUntilByNode.get(nodeId);
+      if (until === undefined) return null;
+      if (until <= nowFn()) {
+        overCapUntilByNode.delete(nodeId);
+        return null;
+      }
+      return until;
+    },
+
+    getReconnectDelayMs: (nodeId) => {
+      const jitterDelay = getBackoff(nodeId).nextDelayMs();
+      const until = overCapUntilByNode.get(nodeId);
+      if (until === undefined) return jitterDelay;
+      const remaining = until - nowFn();
+      if (remaining <= 0) {
+        overCapUntilByNode.delete(nodeId);
+        return jitterDelay;
+      }
+      return Math.max(jitterDelay, remaining);
+    },
 
     onNetworkPathChanged: () => {
       for (const controller of backoffs.values()) {

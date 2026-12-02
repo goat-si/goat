@@ -172,7 +172,7 @@ export class RootErrorBoundary extends Component<RootErrorBoundaryProps, RootErr
                 backgroundColor: "var(--goat2-ink, #0D0D0D)",
                 border: "1px solid transparent",
                 borderRadius: 8,
-                color: "var(--goat2-primary-ink, #FFFFFF)",
+                color: "var(--goat2-bg, #FFFFFF)",
                 cursor: "pointer",
                 fontSize: 13,
                 fontWeight: 500,

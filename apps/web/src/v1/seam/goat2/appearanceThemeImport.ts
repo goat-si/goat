@@ -744,14 +744,16 @@ function resolvePaletteColors(
   if (paletteId === DEFAULT_THEME_PALETTE_ID) return null;
   const builtIn = BUILT_IN_THEMES.find((item) => item.id === paletteId);
   if (builtIn) {
-    return getThemeColorsForAppearance(builtIn, appearance) ?? builtIn.colors;
+    return getThemeColorsForAppearance(builtIn, appearance) ?? null;
   }
   const custom = customThemes.find((item) => item.id === paletteId);
   if (custom) {
-    return custom.variants?.[appearance] ?? custom.colors;
+    if (custom.variants?.[appearance]) return custom.variants[appearance]!;
+    return custom.appearance === appearance ? custom.colors : null;
   }
   if (environmentTheme && environmentTheme.id === paletteId) {
-    return environmentTheme.variants?.[appearance] ?? environmentTheme.colors;
+    if (environmentTheme.variants?.[appearance]) return environmentTheme.variants[appearance]!;
+    return environmentTheme.appearance === appearance ? environmentTheme.colors : null;
   }
   return null;
 }

@@ -513,6 +513,7 @@ export function listGoat2Decisions(
     }
 
     const snapshot = yield* readInboxSnapshot(wire);
+    // Note: without a fleet roster feed on this wire, remote host presence is inferred from forwarded inbox items.
     const unavailableHosts = requestedHosts
       .filter((host) => host !== hello.environmentId && !snapshotHasRemoteHost(snapshot.items, host))
       .map((host) => ({ host, code: "host_unavailable", message: FOREIGN_HOST_MESSAGE }));
@@ -565,6 +566,19 @@ export function answerGoat2Decision(
       }
       return yield* Effect.fail(
         new OrchestratorMcpFailure({ code: "not_found", message: `Decision ${input.id} not found.` }),
+      );
+    }
+    if (raw?.machine !== undefined || (requestedHost !== undefined && requestedHost !== hello.environmentId)) {
+      const machineLabel =
+        trimNonEmpty(raw?.machine?.name) ??
+        (raw !== undefined ? remoteMachineHost(raw) : undefined) ??
+        requestedHost ??
+        "that machine";
+      return yield* Effect.fail(
+        new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: `Answer this decision on ${machineLabel} (remote decision answering is read-only until host routing lands).`,
+        }),
       );
     }
     if (raw?.truncated === true) {

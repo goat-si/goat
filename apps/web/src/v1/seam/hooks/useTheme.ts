@@ -308,13 +308,15 @@ export function setThemeHalf(mode: ResolvedAppearance, themeId: string): boolean
     return commitModeChange(mode, { syncHost: true });
   }
   const candidate = themeId.trim();
+  const snap = getThemeSnapshot();
+  const shouldSwitchMode = !(snap.theme === "system" && snap.resolvedTheme === mode) && snap.resolvedTheme !== mode;
   if (candidate === DEFAULT_THEME_PALETTE_ID) {
-    const modeOk = commitModeChange(mode, { syncHost: true });
+    const modeOk = shouldSwitchMode ? commitModeChange(mode, { syncHost: true }) : true;
     const paletteOk = setActiveThemePalette(DEFAULT_THEME_PALETTE_ID);
     return modeOk && paletteOk;
   }
   if (isKnownThemePaletteId(candidate)) {
-    const modeOk = commitModeChange(mode, { syncHost: true });
+    const modeOk = shouldSwitchMode ? commitModeChange(mode, { syncHost: true }) : true;
     const paletteOk = setActiveThemePalette(candidate);
     return modeOk && paletteOk;
   }
@@ -356,6 +358,7 @@ export function useRenderedAppearance(): ResolvedAppearance {
 
 registerAppearanceDomHooks({
   applyHostThemeMode,
+  getThemeMode,
   getResolvedAppearance: getRenderedAppearance,
 });
 

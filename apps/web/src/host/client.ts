@@ -667,7 +667,7 @@ export class HostClient {
         return;
       }
     }
-    if (frame.type === "error" && frame.code === "bad_frame" && frame.reqId === undefined && this.appearanceReqIds.size > 0) {
+    if (frame.type === "error" && frame.code === "bad_frame" && frame.reqId === undefined && frame.subId === undefined && this.appearanceReqIds.size > 0) {
       for (const reqId of [...this.appearanceReqIds]) {
         this.appearanceReqIds.delete(reqId);
         const resolve = this.pending.get(reqId);
@@ -688,7 +688,7 @@ export class HostClient {
       }
       return;
     }
-    if (frame.type === "error" && frame.code === "bad_frame" && frame.reqId === undefined && this.forwardReadReqIds.size > 0) {
+    if (frame.type === "error" && frame.code === "bad_frame" && frame.reqId === undefined && frame.subId === undefined && this.forwardReadReqIds.size > 0) {
       for (const reqId of [...this.forwardReadReqIds]) {
         this.forwardReadReqIds.delete(reqId);
         const resolve = this.pending.get(reqId);

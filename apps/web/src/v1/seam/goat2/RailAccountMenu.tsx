@@ -249,7 +249,7 @@ export function RailAccountMenu({
   onOpen,
 }: RailAccountMenuProps) {
   const translate = useWebT();
-  const { theme, resolvedTheme, setTheme } = useTheme();
+  const { theme, resolvedTheme, setAppearanceMode } = useTheme();
   const [menuOpen, setMenuOpen] = useState(false);
   const client = useOptionalHostClient();
   const hostStatus = useSyncExternalStore(
@@ -384,7 +384,7 @@ export function RailAccountMenu({
                 className="grid grid-cols-3 gap-0.5 rounded-md bg-foreground/[0.05] p-0.5 ring-1 ring-border/50 dark:bg-foreground/[0.06]"
                 value={theme}
                 onValueChange={(next) => {
-                  if (isThemeMode(next)) setTheme(next);
+                  if (isThemeMode(next)) setAppearanceMode(next);
                 }}
               >
                 {THEME_OPTIONS.map((option) => {

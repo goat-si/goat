@@ -209,9 +209,35 @@ func TestIncomingLimit(t *testing.T) {
 	<-result
 }
 
-func pairWithWriteTimeout(t *testing.T, writeTimeout time.Duration) (*Socket, *websocket.Conn, net.Conn) {
+type observingWriteConn struct {
+	io.ReadWriteCloser
+	mu      sync.Mutex
+	onWrite chan struct{}
+}
+
+func (c *observingWriteConn) armWriteSignal() <-chan struct{} {
+	ch := make(chan struct{})
+	c.mu.Lock()
+	c.onWrite = ch
+	c.mu.Unlock()
+	return ch
+}
+
+func (c *observingWriteConn) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	ch := c.onWrite
+	c.onWrite = nil
+	c.mu.Unlock()
+	if ch != nil {
+		close(ch)
+	}
+	return c.ReadWriteCloser.Write(p)
+}
+
+func pairWithWriteTimeout(t *testing.T, writeTimeout time.Duration) (*Socket, *websocket.Conn, *observingWriteConn) {
 	t.Helper()
 	client, server := net.Pipe()
+	obs := &observingWriteConn{ReadWriteCloser: client}
 	listener := &pipeListener{conn: server, done: make(chan struct{})}
 	accepted := make(chan *websocket.Conn, 1)
 	failures := make(chan error, 1)
@@ -224,7 +250,7 @@ func pairWithWriteTimeout(t *testing.T, writeTimeout time.Duration) (*Socket, *w
 		accepted <- c
 	})}
 	go srv.Serve(listener)
-	sock, err := openSocketWithTimeout(context.Background(), client, "node-id", "/ws?x=1", writeTimeout)
+	sock, err := openSocketWithTimeout(context.Background(), obs, "node-id", "/ws?x=1", writeTimeout)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,7 +261,7 @@ func pairWithWriteTimeout(t *testing.T, writeTimeout time.Duration) (*Socket, *w
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { client.Close(); server.Close(); listener.Close(); srv.Close() })
-	return sock, peer, server
+	return sock, peer, obs
 }
 
 func TestSendTextStallBoundedTimeoutNoDeadlockOrLeak(t *testing.T) {
@@ -274,13 +300,18 @@ func TestSendTextStallBoundedTimeoutNoDeadlockOrLeak(t *testing.T) {
 }
 
 func TestCloseUnblocksStalledSendPromptly(t *testing.T) {
-	s, _, _ := pairWithWriteTimeout(t, 5*time.Second)
+	s, _, obs := pairWithWriteTimeout(t, 5*time.Second)
+	writeEntered := obs.armWriteSignal()
 	sendDone := make(chan error, 1)
 	go func() {
 		sendDone <- s.SendText("blocked-by-stall")
 	}()
-	// Give the write worker a brief moment to enter conn.Write on the unbuffered pipe.
-	time.Sleep(30 * time.Millisecond)
+	// Wait deterministically until the write worker has actually entered the stalled pipe write.
+	select {
+	case <-writeEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("write worker did not enter stalled Write")
+	}
 
 	start := time.Now()
 	closeDone := make(chan error, 1)

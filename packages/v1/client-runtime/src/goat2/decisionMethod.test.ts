@@ -550,16 +550,26 @@ describe("GOAT 2 remote-machine decisions (CORE-P9-DECISION-MUX)", () => {
         const missingRemoteHost = yield* Effect.flip(
           getGoat2Decision(wire, { id: "shared-dec", host: "node-offline" }),
         );
-        const answeredRemote = yield* answerGoat2Decision(wire, {
+        const answerRemoteShared = yield* Effect.flip(
+          answerGoat2Decision(wire, {
+            id: "shared-dec",
+            host: "node-mac-studio",
+            optionId: "opt-a",
+            reason: "Proceed on Mac Studio",
+          }),
+        );
+        const answerRemoteLinux = yield* Effect.flip(
+          answerGoat2Decision(wire, {
+            id: "remote-linux-1",
+            decision: "accept",
+            reason: "Approved on Linux",
+          }),
+        );
+        const answeredLocalShared = yield* answerGoat2Decision(wire, {
           id: "shared-dec",
-          host: "node-mac-studio",
+          host: "machine",
           optionId: "opt-a",
-          reason: "Proceed on Mac Studio",
-        });
-        const answeredLinux = yield* answerGoat2Decision(wire, {
-          id: "remote-linux-1",
-          decision: "accept",
-          reason: "Approved on Linux",
+          reason: "Proceed locally",
         });
         const answerUnknownHost = yield* Effect.flip(
           answerGoat2Decision(wire, {
@@ -579,8 +589,9 @@ describe("GOAT 2 remote-machine decisions (CORE-P9-DECISION-MUX)", () => {
           getRemoteUnique,
           missingOnKnownRemote,
           missingRemoteHost,
-          answeredRemote,
-          answeredLinux,
+          answerRemoteShared,
+          answerRemoteLinux,
+          answeredLocalShared,
           answerUnknownHost,
         };
       }),
@@ -624,34 +635,35 @@ describe("GOAT 2 remote-machine decisions (CORE-P9-DECISION-MUX)", () => {
     expect(outcome.missingOnKnownRemote).toMatchObject({ code: "not_found" });
     expect(outcome.missingRemoteHost).toMatchObject({ code: "host_unavailable" });
 
-    expect(outcome.answeredRemote).toMatchObject({
-      id: "shared-dec",
-      status: "answered",
-      answer: "opt-a",
-      from: { environmentId: "machine", host: "node-mac-studio", threadId: "t-mac" },
+    // Remote decisions fail closed with capability_denied until host wire supports machine-routed resolve_request.
+    expect(outcome.answerRemoteShared).toBeInstanceOf(OrchestratorMcpFailure);
+    expect(outcome.answerRemoteShared).toMatchObject({
+      code: "capability_denied",
+      message: expect.stringContaining("Mac Studio"),
     });
-    expect(outcome.answeredLinux).toMatchObject({
-      id: "remote-linux-1",
-      status: "answered",
-      answer: "accept",
-      from: { environmentId: "machine", host: "node-linux-01", threadId: "t-linux" },
+    expect(outcome.answerRemoteLinux).toBeInstanceOf(OrchestratorMcpFailure);
+    expect(outcome.answerRemoteLinux).toMatchObject({
+      code: "capability_denied",
+      message: expect.stringContaining("Linux Box"),
     });
     expect(outcome.answerUnknownHost).toMatchObject({ code: "host_unavailable" });
 
+    // Local decision with colliding id still answers cleanly on the local wire.
+    expect(outcome.answeredLocalShared).toMatchObject({
+      id: "shared-dec",
+      status: "answered",
+      answer: "opt-a",
+      from: { environmentId: "machine", threadId: "t-local" },
+    });
+
     const resolves = host.sent.filter((f) => f.type === "resolve_request");
-    expect(resolves).toHaveLength(2);
+    expect(resolves).toHaveLength(1);
     expect(resolves[0]).toMatchObject({
-      threadId: "t-mac",
-      requestId: "r-mac",
+      threadId: "t-local",
+      requestId: "r-local",
       outcome: "decided",
       optionId: "opt-a",
-      text: "Proceed on Mac Studio",
-    });
-    expect(resolves[1]).toMatchObject({
-      threadId: "t-linux",
-      requestId: "r-linux",
-      outcome: "accept",
-      text: "Approved on Linux",
+      text: "Proceed locally",
     });
   });
 });

@@ -492,10 +492,11 @@ describe("Settings › Appearance", () => {
     expect(darkBg).toContain("oklch(");
     expect(darkBg).not.toBe(lightBg);
 
-    // Simulate reload with an imported custom theme stored in localStorage.
+    // Simulate reload with a dark-only imported custom theme stored in localStorage.
     __resetThemeStoreForTests();
     __resetAppearancePrefsForTests();
     __resetThemePaletteForTests();
+    localStorage.setItem(THEME_STORAGE_KEY, "dark");
     localStorage.setItem(ACTIVE_THEME_PALETTE_STORAGE_KEY, "custom-midnight-paper");
     localStorage.setItem(
       CUSTOM_THEMES_STORAGE_KEY,
@@ -519,11 +520,16 @@ describe("Settings › Appearance", () => {
     );
     expect(document.documentElement.style.getPropertyValue("--background")).toBe("#151821");
 
-    // Switching theme mode explicitly keeps the imported palette applied.
+    // Switching to Light mode omits dark-only palette colors so dark surfaces never bleed over light chrome.
     setTheme("light");
+    expect(document.documentElement.getAttribute("data-theme-palette")).toBeNull();
+    expect(document.documentElement.style.getPropertyValue("--background")).toBe("");
+    // Switching back to Dark restores the dark-only imported palette cleanly.
+    setTheme("dark");
     expect(document.documentElement.getAttribute("data-theme-palette")).toBe(
       "custom-midnight-paper",
     );
+    expect(document.documentElement.style.getPropertyValue("--background")).toBe("#151821");
   });
 
   it("enforces WCAG AA 4.5:1 minimum contrast on imported theme JSON", () => {
@@ -752,5 +758,90 @@ describe("Settings › Appearance", () => {
     expect(document.documentElement.getAttribute("data-theme-palette")).toBe("grove");
     expect(getThemeSnapshot().themeHalves).toEqual({ light: "grove", dark: "grove" });
     expect(localStorage.getItem(ACTIVE_THEME_PALETTE_STORAGE_KEY)).toBe("grove");
+  });
+
+  it("gates host appearance RPCs on host_status.appearanceSync, migrates local themes to pristine host, validates variant contrast, and omits single-mode palette colors in opposite mode", async () => {
+    // 1. Host without appearanceSync capability never receives unknown read_appearance/update_appearance frames.
+    const unsupportedFake = new FakeHost(demoWorld(), { connect: "open" });
+    unsupportedFake.setAppearanceSyncSupported(false);
+    const unsupportedClient = new HostClient(unsupportedFake, { outbox: memoryStorage(), cache: null, demo: null });
+    const stopUnsupported = connectAppearanceHost(unsupportedClient);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    });
+    expect(
+      unsupportedFake.received.filter(
+        (f) => (f as { type?: string }).type === "read_appearance" || (f as { type?: string }).type === "update_appearance",
+      ),
+    ).toHaveLength(0);
+    stopUnsupported();
+    unsupportedClient.close();
+
+    // 2. Connecting to a pristine host preserves & pushes existing local palette/mode instead of wiping localStorage.
+    __resetAppearancePrefsForTests();
+    __resetThemeStoreForTests();
+    initializeAppearance();
+    expect(setTheme("grove")).toBe(true);
+    expect(setTheme("dark")).toBe(true);
+
+    const pristineFake = new FakeHost(demoWorld(), { connect: "open" });
+    const pristineClient = new HostClient(pristineFake, { outbox: memoryStorage(), cache: null, demo: null });
+    const stopApp = connectAppearanceHost(pristineClient);
+    // Ref-counted second caller (e.g. AppearanceSettingsScreen mounting & unmounting) must not disconnect App.tsx sync.
+    const stopScreen = connectAppearanceHost(pristineClient);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    });
+    expect(pristineFake.getAppearance().themeId).toBe("grove");
+    expect(pristineFake.getAppearance().themeMode).toBe("dark");
+    stopScreen();
+    // Host sync remains active after screen unmount because App.tsx still holds a ref.
+    await act(async () => {
+      expect(setTheme("ocean")).toBe(true);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(pristineFake.getAppearance().themeId).toBe("ocean");
+    stopApp();
+    pristineClient.close();
+
+    // 3. Single-mode dark-only host theme applies NO dark colors when switched to Light mode,
+    // and host-supplied low-contrast variants are rejected cleanly.
+    __resetAppearancePrefsForTests();
+    __resetThemeStoreForTests();
+    initializeAppearance();
+    const variantFake = new FakeHost(demoWorld(), { connect: "open" });
+    variantFake.setAppearance({
+      themeMode: "light",
+      themeId: "env-dark-only",
+      customThemes: [],
+      environmentTheme: {
+        id: "env-dark-only",
+        label: "Dark Only Host",
+        appearance: "dark",
+        colors: { canvas: "#0d1117", text: "#f0f6fc", accent: "#58a6ff" },
+        variants: {
+          light: { canvas: "#ffffff", text: "#f2f2f2", accent: "#58a6ff" },
+        },
+        updatedAt: "2026-12-02T00:00:00.000Z",
+      },
+    });
+    const variantClient = new HostClient(variantFake, { outbox: memoryStorage(), cache: null, demo: null });
+    const stopVariant = connectAppearanceHost(variantClient);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    });
+    // Low-contrast light variant was stripped, so Light mode applies no dark colors over light chrome.
+    expect(getThemeMode()).toBe("light");
+    expect(document.documentElement.getAttribute("data-theme-palette")).toBeNull();
+    expect(document.documentElement.style.getPropertyValue("--goat2-canvas")).toBe("");
+    // Switching to Dark activates the valid dark base palette.
+    await act(async () => {
+      expect(setTheme("dark")).toBe(true);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(document.documentElement.getAttribute("data-theme-palette")).toBe("env-dark-only");
+    expect(document.documentElement.style.getPropertyValue("--goat2-canvas")).toBe("#0d1117");
+    stopVariant();
+    variantClient.close();
   });
 });

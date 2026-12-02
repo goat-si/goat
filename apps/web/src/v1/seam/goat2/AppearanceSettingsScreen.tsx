@@ -53,6 +53,7 @@ import {
 import {
   addImportedCustomTheme,
   connectAppearanceHost,
+  getPaletteSupportedModes,
   removeImportedCustomTheme,
   setActiveThemePalette,
   useAppearancePaletteState,
@@ -346,8 +347,15 @@ export function AppearanceSettingsScreen() {
   };
 
   const handleSelectPalette = (nextId: string) => {
+    const supportedModes = getPaletteSupportedModes(nextId);
+    const modeOk =
+      supportedModes &&
+      supportedModes.length === 1 &&
+      supportedModes[0] !== resolvedTheme
+        ? setAppearanceMode(supportedModes[0]!)
+        : true;
     const persisted = setActiveThemePalette(nextId);
-    setStorageWarning(persisted ? null : webT("settings.appearance.storageWarning"));
+    setStorageWarning(modeOk && persisted ? null : webT("settings.appearance.storageWarning"));
   };
 
   const handleImportJsonText = (rawText: string, fileName?: string) => {
@@ -357,13 +365,18 @@ export function AppearanceSettingsScreen() {
       setImportError(formatImportError(result.errorCode, result.detail));
       return;
     }
+    const hasCurrentModeVariant = Boolean(result.theme.variants?.[resolvedTheme]);
+    const modeOk =
+      !hasCurrentModeVariant && result.theme.appearance !== resolvedTheme
+        ? setAppearanceMode(result.theme.appearance)
+        : true;
     const saved = addImportedCustomTheme(result.theme);
     setImportError(null);
     setImportStatus(
       webT("settings.appearance.import.statusImported", { name: result.theme.label }),
     );
     setImportDraft("");
-    setStorageWarning(saved ? null : webT("settings.appearance.storageWarning"));
+    setStorageWarning(modeOk && saved ? null : webT("settings.appearance.storageWarning"));
   };
 
   const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
