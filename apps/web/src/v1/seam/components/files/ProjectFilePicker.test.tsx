@@ -378,4 +378,52 @@ describe("ProjectFilePicker", () => {
     await flushMicrotasks();
     expect(container.textContent).toContain("Workspace root not found.");
   });
+
+  it("gates remote threads before any local workspace_search_entries RPC and renders remote unavailable state", async () => {
+    const searchMock = vi.fn(async (): Promise<SearchEntriesResponse> => ({
+      ok: true,
+      value: {
+        workspaceSearchEntries: {
+          entries: [{ path: "LOCAL_SECRET.txt", kind: "file" }],
+          truncated: false,
+        },
+      },
+    }));
+    installPalettePort(
+      makePalettePort({
+        cwd: "/remote/workspace",
+        activeThreadId: "t-remote",
+        cards: () => ({
+          "t-remote": {
+            id: "t-remote",
+            engine: { cwd: "/remote/workspace" },
+            machine: { nodeId: "peer-build", name: "Build Server" },
+          } as never,
+        }),
+      }),
+    );
+
+    renderPicker(makeFakeHostClient(searchMock));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(200);
+    });
+    await flushMicrotasks();
+
+    expect(searchMock).not.toHaveBeenCalled();
+    const notice = container.querySelector<HTMLElement>("[data-remote-file-picker-unavailable]");
+    expect(notice).not.toBeNull();
+    expect(notice?.textContent).toContain("Build Server");
+    expect(container.textContent).not.toContain("LOCAL_SECRET.txt");
+
+    const input = container.querySelector<HTMLInputElement>("input[aria-label='Search files']");
+    expect(input?.disabled).toBe(true);
+    if (input) {
+      act(() => setInputValue(input, "secret"));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(200);
+      });
+      await flushMicrotasks();
+    }
+    expect(searchMock).not.toHaveBeenCalled();
+  });
 });

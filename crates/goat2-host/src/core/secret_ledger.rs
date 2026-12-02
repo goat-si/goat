@@ -348,6 +348,9 @@ pub(crate) fn secret_request_command_error(error: SecretRequestError) -> Command
         | R::OriginRequired
         | R::OriginMismatch
         | R::OriginBound => AgentSurfaceErrorCode::FailedPrecondition,
+        R::Unknown(code) if code == crate::secrets::BLOCKED_HOST_CODE => {
+            AgentSurfaceErrorCode::PermissionDenied
+        }
         R::LoadFailed
         | R::StoreFailed
         | R::RecordFailed

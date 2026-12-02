@@ -26,7 +26,7 @@ use tracing_subscriber::Layer;
 use tracing_subscriber::layer::SubscriberExt;
 
 const START_MS: i64 = 1_760_000_000_000;
-const ORIGIN: &str = "https://github.com";
+const ORIGIN: &str = "https://app.example.com";
 
 #[derive(Debug)]
 struct QuietMachine;
@@ -255,7 +255,7 @@ async fn waiting_handoff_receives_secret_ref_and_enforces_origin_and_one_use() {
                     SecretRequestKindKnown::Secret,
                     "GitHub token",
                     "gh-tok-1",
-                    Some("https://github.com/login"),
+                    Some("https://app.example.com/login"),
                     None,
                     30_000,
                     None, // default wait: true

@@ -419,7 +419,7 @@ export function MemoryFileView({
                   >
                     <span
                       style={{
-                        ...text(11, highlighted ? "var(--goat2-danger, #D83A3A)" : MUTED, 500),
+                        ...text(12, highlighted ? "var(--goat2-danger, #D83A3A)" : MUTED, 500),
                         whiteSpace: "nowrap",
                       }}
                     >
@@ -481,13 +481,13 @@ export function MemoryFileView({
                     >
                       <code
                         style={{
-                          ...text(11, INK, 600),
+                          ...text(12, INK, 600),
                           fontFamily: "var(--font-mono, ui-monospace, monospace)",
                         }}
                       >
                         {entry.revision}
                       </code>
-                      <span style={text(11, FAINT)}>
+                      <span style={text(12, FAINT)}>
                         {formatRelativeMemoryTime(entry.at, nowMs)} · {entry.actor}
                       </span>
                     </div>

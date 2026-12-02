@@ -13,7 +13,7 @@
 // item inspector (Part 2, details by engine locator), and GOAT 2 has no item before item.completed to hang it on. The
 // host store keeps them out of ThreadView.streaming (HostState.toolOutput, batched 100ms, P3-R), so they never reach here.
 // unknown has no v1 rendering.
-import type { ChatAttachment } from "@goat2/contracts-rs";
+import type { ChatAttachment, InputSource } from "@goat2/contracts-rs";
 import { ItemIdOwners } from "./itemKeys.ts";
 import { ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE, OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
 import { isKnownTurnItem, type TurnItemKnown } from "@goat2/contracts-rs";
@@ -182,7 +182,7 @@ export function projectGoat2Lines(
 ): ProjectedLines {
   const input = { lines };
   const order: Encoded[] = [];
-  const accepted = new Map<string, { text: string; at: string; from: string; childThreadId?: string | undefined; attachments?: readonly ChatAttachment[] | undefined }>();
+  const accepted = new Map<string, { text: string; at: string; from: string; source: InputSource; childThreadId?: string | undefined; attachments?: readonly ChatAttachment[] | undefined }>();
   const shown = new Set<string>();
   // Engine echoes of a person's message (user_message items), by messageId, in case the echo comes first.
   const echoed = new Set<string>();
@@ -293,15 +293,25 @@ export function projectGoat2Lines(
         return;
       }
     }
+    const slackSource = a.source.kind === "slack" ? a.source : null;
+    const slackChannel = slackSource
+      ? {
+          conversationId: `slack:${slackSource.teamId}:${slackSource.channelId}:${slackSource.threadTs ?? slackSource.messageTs}`,
+          originKind: "slack" as const,
+          kind: "inbound" as const,
+          ...(inputId.trim().length > 0 ? { inputId: inputId.trim() } : {}),
+        }
+      : undefined;
     order.push({
       ...base(threadId, `input:${inputId}`, runId, a.at, "completed", ordinal++),
       type: "user_message",
       createdBy: a.from === "child" ? "agent" : "user",
-      creationSource: "web",
+      creationSource: slackSource ? "server" : "web",
       messageId: inputId,
       inputIntent: intent,
       text: a.text,
       attachments: attachmentMetadata(a.attachments ?? []),
+      ...(slackChannel ? { channel: slackChannel } : {}),
     });
   };
 
@@ -317,6 +327,7 @@ export function projectGoat2Lines(
               text: q.text,
               at: line.at,
               from: q.source.kind,
+              source: q.source,
               childThreadId: q.source.kind === "child" ? q.source.threadId : undefined,
               attachments: q.attachments,
             });
@@ -336,6 +347,7 @@ export function projectGoat2Lines(
           text: line.text,
           at: line.at,
           from: line.from.kind,
+          source: line.from,
           childThreadId: line.from.kind === "child" ? line.from.threadId : undefined,
           attachments: line.attachments,
         });

@@ -30,6 +30,9 @@ use serde::{Deserialize, Serialize};
 use tracing::Instrument;
 
 use super::authenticator::{AuthenticatorSetup, parse_setup_key};
+use super::blocked_hosts::{
+    BLOCKED_HOST_CODE, BlockedActionKind, HumanHandoffSignal, enforce_url_allowed,
+};
 use super::store::{SecretStore, StoreError, set_mode, write_exclusive};
 
 const SECRET_REF_PREFIX: &str = "secret-ref:";
@@ -142,17 +145,34 @@ pub enum LoginDelivery {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SecretRequestError {
     pub reason: Reason,
+    /// Value-free human-handoff signal populated when an origin violates the immutable IdP or
+    /// payment/checkout host blocklist (or is malformed).
+    pub blocked_host: Option<Box<HumanHandoffSignal>>,
 }
 
 impl SecretRequestError {
     pub fn new(reason: Reason) -> Self {
-        Self { reason }
+        Self {
+            reason,
+            blocked_host: None,
+        }
+    }
+
+    pub fn blocked_host(signal: HumanHandoffSignal) -> Self {
+        Self {
+            reason: Reason::Unknown(BLOCKED_HOST_CODE.to_owned()),
+            blocked_host: Some(Box::new(signal)),
+        }
+    }
+
+    pub fn is_blocked_host(&self) -> bool {
+        self.blocked_host.is_some() || self.reason.as_str() == BLOCKED_HOST_CODE
     }
 }
 
 impl From<Reason> for SecretRequestError {
     fn from(reason: Reason) -> Self {
-        Self { reason }
+        Self::new(reason)
     }
 }
 
@@ -196,13 +216,20 @@ pub fn failure_message(reason: &Reason) -> &'static str {
             "That secretRef is for a sign-in page. Use it with goat_preview_fill_secret on that site."
         }
         Reason::TooShortForSignIn => "A sign-in password needs at least 4 characters.",
+        Reason::Unknown(code) if code == BLOCKED_HOST_CODE => {
+            "This origin is human-only and cannot be automated. Pause and hand off to the user via handoff.create."
+        }
         Reason::Unknown(_) => "The secret request failed.",
     }
 }
 
 impl std::fmt::Display for SecretRequestError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(failure_message(&self.reason))
+        if let Some(signal) = &self.blocked_host {
+            f.write_str(&signal.reason)
+        } else {
+            f.write_str(failure_message(&self.reason))
+        }
     }
 }
 
@@ -561,6 +588,10 @@ impl SecretRequests {
         &self.admission
     }
 
+    pub(crate) fn now_millis(&self) -> u64 {
+        u64::try_from((self.now)()).unwrap_or(0)
+    }
+
     fn lock(&self) -> MutexGuard<'_, ()> {
         self.consume_lock
             .lock()
@@ -658,6 +689,14 @@ impl SecretRequests {
         };
         if !matches {
             return Err(Reason::AnswerMismatch.into());
+        }
+        // Fail closed before storing or resolving any secret for an IdP, payment/checkout, or
+        // malformed origin. Declines remain allowed so a stale/blocked card can be dismissed.
+        if !matches!(answer, SecretRequestAnswer::Decline)
+            && let Some(origin) = item.site_origin.as_deref()
+        {
+            enforce_url_allowed(origin, BlockedActionKind::SecretFill)
+                .map_err(SecretRequestError::blocked_host)?;
         }
         let card = match &answer {
             SecretRequestAnswer::SaveCard {
@@ -930,6 +969,8 @@ impl SecretRequests {
         thread_id: &ThreadId,
         origin: &str,
     ) -> Result<SecretValue, SecretRequestError> {
+        enforce_url_allowed(origin, BlockedActionKind::SecretFill)
+            .map_err(SecretRequestError::blocked_host)?;
         let scope = self
             .ledger
             .scope(thread_id)
@@ -977,7 +1018,11 @@ impl SecretRequests {
         if stored.login_thread_id.is_some() {
             return Err(Reason::LoginRef.into());
         }
-        // Checked before removal, so a wrong destination leaves the ref usable on its own site.
+        // Checked before removal, so a wrong or blocked destination leaves the ref intact.
+        if let Some(saved) = stored.origin.as_deref() {
+            enforce_url_allowed(saved, BlockedActionKind::SecretFill)
+                .map_err(SecretRequestError::blocked_host)?;
+        }
         match (origin, stored.origin.as_deref()) {
             (None, Some(_)) => return Err(Reason::OriginBound.into()),
             (Some(_), None) => return Err(Reason::OriginRequired.into()),
@@ -1082,6 +1127,8 @@ impl SecretRequests {
         F: FnOnce(A) -> Fut,
         Fut: Future<Output = Result<LoginDelivery, E>>,
     {
+        enforce_url_allowed(target.origin, BlockedActionKind::SecretFill)
+            .map_err(SecretRequestError::blocked_host)?;
         let scope = self
             .ledger
             .scope(target.thread_id)
@@ -1104,6 +1151,10 @@ impl SecretRequests {
                 || (kind == Reserved::Code && stored.code_setup.is_none())
             {
                 return Err(SecretRequestError::new(Reason::RefUnavailable).into());
+            }
+            if let Some(saved) = stored.origin.as_deref() {
+                enforce_url_allowed(saved, BlockedActionKind::SecretFill)
+                    .map_err(SecretRequestError::blocked_host)?;
             }
             if stored.origin.as_deref() != Some(target.origin) {
                 return Err(SecretRequestError::new(Reason::OriginMismatch).into());

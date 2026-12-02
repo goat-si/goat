@@ -9,6 +9,7 @@ import { useAction, useProviderCall, useProviderEntries } from "./context.tsx";
 import { CLOUD, CLOUD_LATER, DRIVERS } from "./catalogMeta.ts";
 import { SEPARATE_ACCOUNT_DRIVERS, routedVia, headerLine, maskEmail, nextInstanceId, providerState, readyNote, title, titleParts, iconOf } from "./view.ts";
 import { Button, Chevron, DotMark, ErrorLine, FAINT, INK, LinkButton, Logo, MUTED, Plus, Row, Section, Toggle, text } from "./ui.tsx";
+import { useWebT } from "../i18n/index.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 
 const INSTALLING = new Set(["downloading", "extracting", "verifying"]);
@@ -34,6 +35,7 @@ const wireInstance = (e: ServerProviderEntry, patch: Partial<{ enabled: boolean;
 };
 
 export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted, onSelect }: DetailProps) {
+  const webT = useWebT();
   const call = useProviderCall();
   const entries = useProviderEntries() ?? [];
   const act = useAction();
@@ -117,7 +119,7 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
       <UsageSection e={e} now={now} />
       <ModelsSection key={e.instanceId} e={e} />
       <Section title="Runs on">
-        <Row label="This Mac">
+        <Row label={webT("settings.providers.thisMachine")}>
           <span style={{ alignItems: "center", display: "flex", gap: 6 }}>
             <DotMark dot={state.dot === "green" ? "green" : e.probe.installed ? "green" : "grey"} />
             <span>{state.dot === "green" ? "Online" : e.probe.installed ? `Installed${e.probe.version ? ` · v${e.probe.version}` : ""}` : "Not installed"}</span>
@@ -165,12 +167,13 @@ function Banner({ e }: { e: ServerProviderEntry }) {
 
 /** Board 2LEU-2: the provider cannot start. */
 function RepairCard({ e, onReinstall, busy }: { e: ServerProviderEntry; onReinstall: (() => void) | null; busy: boolean }) {
+  const webT = useWebT();
   const [open, setOpen] = useState(false);
   const name = titleParts(e).name;
   return (
     <div role="group" aria-label="Needs repair" style={{ borderRadius: 10, boxShadow: "var(--goat2-danger-border, #F2C9C9) 0px 0px 0px 1px inset", display: "flex", flexDirection: "column", gap: 10, marginTop: 10, padding: 14 }}>
       <div style={text(14, INK, 600)}>{name} can’t start{e.probe.message ? ": " + lower(e.probe.message) : "."}</div>
-      <div style={text(13, MUTED)}>{onReinstall ? "Reinstalling keeps your settings and account. It takes about a minute." : `Reinstall ${name} on this Mac, then check again.`}</div>
+      <div style={text(13, MUTED)}>{onReinstall ? "Reinstalling keeps your settings and account. It takes about a minute." : webT("settings.providers.reinstallOnMachine", { name })}</div>
       {onReinstall ? <div style={{ display: "flex", gap: 8 }}><Button primary onClick={onReinstall} disabled={busy}>Reinstall</Button></div> : null}
       {e.probe.message ? (
         <>
@@ -185,10 +188,11 @@ function RepairCard({ e, onReinstall, busy }: { e: ServerProviderEntry; onReinst
 const lower = (s: string) => { const t = s.replace(/\.$/, ""); return t.charAt(0).toLowerCase() + t.slice(1) + "."; };
 
 function InstallCard({ e, onInstall, busy }: { e: ServerProviderEntry; onInstall: (() => void) | null; busy: boolean }) {
+  const webT = useWebT();
   const name = titleParts(e).name;
   return (
     <div role="group" aria-label="Not installed" style={{ borderRadius: 10, boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset", display: "flex", flexDirection: "column", gap: 10, marginTop: 10, padding: 14 }}>
-      <div style={text(14, INK, 600)}>{name} isn’t installed on this Mac.</div>
+      <div style={text(14, INK, 600)}>{webT("settings.providers.notInstalledOnMachine", { name })}</div>
       <div style={text(13, MUTED)}>{onInstall ? `GOAT installs ${name} for you. It takes about a minute.` : `Install ${name}, then check again.`}</div>
       {onInstall ? <div style={{ display: "flex", gap: 8 }}><Button primary onClick={onInstall} disabled={busy}>Install</Button></div> : null}
     </div>

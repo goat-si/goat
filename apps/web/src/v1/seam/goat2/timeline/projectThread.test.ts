@@ -349,3 +349,85 @@ describe("subagent run time (owner 2026-12-01: no fake 1ms)", () => {
     expect(agent.startedAt).not.toBeNull();
   });
 });
+
+describe("InputSource::Slack projection", () => {
+  const slackSource = {
+    kind: "slack" as const,
+    connectionId: "conn-1",
+    teamId: "T123",
+    channelId: "C456",
+    userId: "U789",
+    threadTs: "1700000000.000100",
+    messageTs: "1700000001.000200",
+    replyAddress: {
+      channelId: "C456",
+      threadTs: "1700000000.000100",
+      teamId: "T123",
+      replyBroadcast: false,
+    },
+  };
+
+  it("maps InputSource::Slack from input.accepted to user_message with server creationSource and Slack channel metadata", () => {
+    const p = project([
+      line(1, at(1), {
+        type: "input.accepted",
+        inputId: "i-slack-1",
+        from: slackSource,
+        mode: "followup",
+        text: "Check deploy logs",
+        clientRequestId: "slack:1",
+      }),
+      started(2, "r1", ["i-slack-1"]),
+    ]);
+    expect(p.undecodable).toEqual([]);
+    expect(p.visibleTurnItems).toHaveLength(1);
+    expect(p.visibleTurnItems[0]?.item).toMatchObject({
+      type: "user_message",
+      createdBy: "user",
+      creationSource: "server",
+      messageId: "i-slack-1",
+      text: "Check deploy logs",
+      channel: {
+        conversationId: "slack:T123:C456:1700000000.000100",
+        originKind: "slack",
+        kind: "inbound",
+        inputId: "i-slack-1",
+      },
+    });
+  });
+
+  it("preserves InputSource::Slack when replayed from a checkpoint fold without threadTs", () => {
+    const rootSlack = {
+      ...slackSource,
+      threadTs: undefined,
+      replyAddress: { channelId: "C456", teamId: "T123", replyBroadcast: false },
+    };
+    const card = blankCard("t", "user", "t", at(1), { botId: null, parent: null, model: "m", cwd: "~" });
+    const fold = {
+      activeRunId: null,
+      activeRunInputIds: [],
+      activeRunReachedEngine: false,
+      heldInputs: [],
+      openRequests: [],
+      runningChildIds: [],
+      lastRunOutcome: "completed" as const,
+      counters: { inputs: 1, runs: 0, items: 0 },
+      queuedInputs: [
+        { inputId: "i-slack-2", text: "From checkpoint", mode: "followup" as const, source: rootSlack },
+      ],
+    };
+    const p = project([line(2, at(2), { type: "checkpoint", card, fold }), started(3, "r2", ["i-slack-2"])]);
+    expect(p.undecodable).toEqual([]);
+    expect(p.visibleTurnItems[0]?.item).toMatchObject({
+      type: "user_message",
+      createdBy: "user",
+      creationSource: "server",
+      channel: {
+        conversationId: "slack:T123:C456:1700000001.000200",
+        originKind: "slack",
+        kind: "inbound",
+        inputId: "i-slack-2",
+      },
+    });
+  });
+});

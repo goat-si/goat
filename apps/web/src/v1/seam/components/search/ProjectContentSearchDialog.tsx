@@ -14,8 +14,11 @@ import {
   type ProjectContentMatch,
   type ProjectContentMatchRange,
 } from "@goat/contracts";
+import type { MachineRef } from "@goat2/contracts-rs";
 
+import type { HostClient } from "../../../../host/client.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
+import { useWebT } from "../../../../i18n/index.ts";
 import { isImeComposingEvent } from "../../../../ui-state/ime.ts";
 import { FileIcon, LoaderCircleIcon, SearchIcon } from "../../../components/solar";
 import { cn } from "../../../lib/utils";
@@ -29,18 +32,29 @@ const SEARCH_LIMIT = 200;
 const MAX_LINE_PREVIEW_LENGTH = 240;
 const MAX_QUERY_LENGTH = 256;
 
-function resolveActiveThreadCwd(port: PaletteHostPort | null): {
+function resolveActiveThreadCwd(
+  port: PaletteHostPort | null,
+  hostClient: HostClient | null,
+): {
   readonly activeThreadId: string | null;
   readonly cwd: string | null;
+  readonly remoteMachine: MachineRef | null;
 } {
   const activeThreadId = port?.activeThreadId ?? null;
   if (!activeThreadId || !port) {
-    return { activeThreadId: null, cwd: null };
+    return { activeThreadId: null, cwd: null, remoteMachine: null };
   }
+  const portCard = port.cards()?.[activeThreadId];
+  const hostCard =
+    portCard ??
+    (hostClient && typeof hostClient.getSnapshot === "function"
+      ? hostClient.getSnapshot().state.cards[activeThreadId]
+      : undefined);
+  const remoteMachine = hostCard?.machine ?? null;
   const direct = port.cwd?.trim();
-  if (direct) return { activeThreadId, cwd: direct };
-  const cardCwd = port.cards()?.[activeThreadId]?.engine.cwd?.trim();
-  return { activeThreadId, cwd: cardCwd || null };
+  if (direct) return { activeThreadId, cwd: direct, remoteMachine };
+  const cardCwd = hostCard?.engine.cwd?.trim();
+  return { activeThreadId, cwd: cardCwd || null, remoteMachine };
 }
 
 function renderHighlightedLine(
@@ -113,10 +127,15 @@ function renderHighlightedLine(
 export function ProjectContentSearchDialog(props: {
   readonly onOpenChange: (open: boolean) => void;
 }) {
+  const webT = useWebT();
   const port = usePalettePort();
   const hostClient = useOptionalHostClient();
-  const { activeThreadId, cwd } = resolveActiveThreadCwd(port);
-  const canSearch = Boolean(activeThreadId && cwd);
+  const { activeThreadId, cwd, remoteMachine } = resolveActiveThreadCwd(port, hostClient);
+  const isRemote = remoteMachine !== null;
+  const remoteMachineName = remoteMachine
+    ? (remoteMachine.name.trim() || remoteMachine.nodeId.trim() || webT("remote.fallbackMachine"))
+    : null;
+  const canSearch = Boolean(activeThreadId && cwd && !isRemote);
   const isOffline = Boolean(port && !port.connected);
 
   const [query, setQuery] = useState("");
@@ -142,7 +161,7 @@ export function ProjectContentSearchDialog(props: {
 
   // oxlint-disable-next-line goat/react-effect-budget -- debounced workspace content search synchronized with host query and search flags
   useEffect(() => {
-    if (!cwd || isOffline || query.length === 0) {
+    if (!cwd || isOffline || isRemote || query.length === 0) {
       requestIdRef.current += 1;
       setMatches([]);
       setTruncated(false);
@@ -192,9 +211,10 @@ export function ProjectContentSearchDialog(props: {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [caseSensitive, cwd, hostClient, isOffline, query, useRegex, wholeWord]);
+  }, [caseSensitive, cwd, hostClient, isOffline, isRemote, query, useRegex, wholeWord]);
 
   const openMatch = (match: ProjectContentMatch) => {
+    if (isRemote) return;
     if (activeThreadId) {
       useRightPanelStore
         .getState()
@@ -290,6 +310,7 @@ export function ProjectContentSearchDialog(props: {
             aria-label="Match case"
             aria-pressed={caseSensitive}
             className={toggleButtonClass(caseSensitive)}
+            disabled={!canSearch || isOffline}
             onClick={() => setCaseSensitive((prev) => !prev)}
             type="button"
           >
@@ -299,6 +320,7 @@ export function ProjectContentSearchDialog(props: {
             aria-label="Match whole word"
             aria-pressed={wholeWord}
             className={toggleButtonClass(wholeWord)}
+            disabled={!canSearch || isOffline}
             onClick={() => setWholeWord((prev) => !prev)}
             type="button"
           >
@@ -308,6 +330,7 @@ export function ProjectContentSearchDialog(props: {
             aria-label="Use regular expression"
             aria-pressed={useRegex}
             className={toggleButtonClass(useRegex)}
+            disabled={!canSearch || isOffline}
             onClick={() => setUseRegex((prev) => !prev)}
             type="button"
           >
@@ -326,7 +349,20 @@ export function ProjectContentSearchDialog(props: {
       )}
 
       <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
-        {!canSearch ? (
+        {isRemote && remoteMachineName !== null ? (
+          <div
+            role="status"
+            data-remote-content-search-unavailable=""
+            className="flex flex-col items-center gap-1 px-4 py-8 text-center"
+          >
+            <div className="text-sm font-medium text-foreground">
+              {webT("remote.contentSearch.title", { machine: remoteMachineName })}
+            </div>
+            <div className="max-w-sm text-xs text-muted-foreground">
+              {webT("remote.contentSearch.detail", { machine: remoteMachineName })}
+            </div>
+          </div>
+        ) : !canSearch ? (
           <div className="px-4 py-8 text-center text-sm text-muted-foreground">
             Open a thread with a workspace folder to search contents.
           </div>
@@ -415,13 +451,15 @@ export function ProjectContentSearchDialog(props: {
 
       <div className="flex items-center justify-between gap-2 border-t border-border/60 bg-foreground/[0.025] px-3.5 py-2 text-xs text-muted-foreground">
         <span>
-          {!canSearch
-            ? "Open a thread with a workspace folder"
-            : query.length === 0
-              ? "Search files in workspace"
-              : truncated
-                ? `Showing first ${matches.length} matches (truncated)`
-                : `${matches.length} ${matches.length === 1 ? "match" : "matches"}`}
+          {isRemote && remoteMachineName !== null
+            ? webT("remote.contentSearch.footer", { machine: remoteMachineName })
+            : !canSearch
+              ? "Open a thread with a workspace folder"
+              : query.length === 0
+                ? "Search files in workspace"
+                : truncated
+                  ? `Showing first ${matches.length} matches (truncated)`
+                  : `${matches.length} ${matches.length === 1 ? "match" : "matches"}`}
         </span>
         <span className="shrink-0">↑↓ Navigate · ↵ Open · Esc Close</span>
       </div>

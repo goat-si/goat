@@ -70,7 +70,7 @@ export function MemoryFileTree({
                 <div
                   style={{
                     padding: "2px 8px 4px",
-                    ...text(11, FAINT, 600),
+                    ...text(12, FAINT, 600),
                     letterSpacing: "0.02em",
                     textTransform: "uppercase",
                   }}
@@ -117,13 +117,13 @@ export function MemoryFileTree({
                           border: "1px solid var(--goat2-status-warn, #C27A0E)",
                           borderRadius: 999,
                           padding: "0 6px",
-                          ...text(11, "var(--goat2-status-warn, #C27A0E)", 600),
+                          ...text(12, "var(--goat2-status-warn, #C27A0E)", 600),
                         }}
                       >
                         {group.files.length}
                       </span>
                     ) : (
-                      <span style={text(11, FAINT)}>{group.files.length}</span>
+                      <span style={text(12, FAINT)}>{group.files.length}</span>
                     )}
                   </span>
                 </button>
@@ -139,7 +139,7 @@ export function MemoryFileTree({
                   }}
                 >
                   {group.files.length === 0 ? (
-                    <div style={{ padding: "4px 8px", ...text(11, FAINT) }}>Empty</div>
+                    <div style={{ padding: "4px 8px", ...text(12, FAINT) }}>Empty</div>
                   ) : (
                     group.files.map((file) => {
                       const isSelected = selectedPath === file.path;
@@ -191,7 +191,7 @@ export function MemoryFileTree({
                                 }}
                               />
                             ) : null}
-                            <span style={{ ...text(11, FAINT), whiteSpace: "nowrap" }}>
+                            <span style={{ ...text(12, FAINT), whiteSpace: "nowrap" }}>
                               {formatMemoryBytes(file.bytes)}
                             </span>
                           </span>
@@ -211,7 +211,7 @@ export function MemoryFileTree({
           style={{
             padding: "8px 8px 0",
             borderTop: `1px solid ${LINE}`,
-            ...text(11, FAINT),
+            ...text(12, FAINT),
           }}
         >
           Showing the first set of files. Use search to find older pages.

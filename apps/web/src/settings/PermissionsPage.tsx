@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { useClient } from "../host/HostProvider.tsx";
 import { readComputerUsePermissions, type ComputerUsePermissions } from "../host/computerUsePermissions.ts";
 import { resolvePermissionGuideTarget } from "../host/computerUseViewModel.ts";
+import { useWebT } from "../i18n/index.ts";
 import { INK, MUTED, text } from "../providers/ui.tsx";
 import type { Goat2DesktopBridge } from "../env.d.ts";
 
@@ -83,6 +84,8 @@ const rows: ReadonlyArray<{ pane: Pane; title: string; description?: string }> =
   { pane: "microphone", title: "Microphone" },
 ];
 export function PermissionsSettingsMain({ onOpenComputerUse }: { readonly onOpenComputerUse?: () => void } = {}) {
+  const webT = useWebT();
+  const available = permissionsAvailable();
   const client = useClient();
   const [enabled, setEnabled] = useState<boolean | null>(null);
   const [grants, setGrants] = useState<ComputerUsePermissions | null>(null);
@@ -93,14 +96,16 @@ export function PermissionsSettingsMain({ onOpenComputerUse }: { readonly onOpen
   const activeGuideRef = useRef<ActiveGuideState | null>(null);
   const pollEpochRef = useRef(0);
   useEffect(() => {
+    if (!available) return;
     const stop = client.watchPermissionsCapability(setEnabled);
     return () => {
       pollEpochRef.current += 1;
       activeGuideRef.current = null;
       stop();
     };
-  }, [client]);
+  }, [available, client]);
   useEffect(() => {
+    if (!available) return;
     let disposed = false;
     let checking = false;
     if (!enabled) {
@@ -137,7 +142,7 @@ export function PermissionsSettingsMain({ onOpenComputerUse }: { readonly onOpen
       disposed = true;
       stop();
     };
-  }, [client, enabled]);
+  }, [available, client, enabled]);
   const guideTarget = resolvePermissionGuideTarget(grants);
   const open = (pane: Pane) => {
     const openSettings = window.goat2Desktop?.openSystemSettings;
@@ -186,7 +191,39 @@ export function PermissionsSettingsMain({ onOpenComputerUse }: { readonly onOpen
         if (pollEpochRef.current === epoch) setError("Could not open System Settings. Try again.");
       });
   };
-  if (!permissionsAvailable()) return null;
+  if (!available) {
+    return (
+      <div data-settings-page="permissions" style={{ background: "var(--goat2-canvas, white)", display: "flex", flex: "1 1 0%", justifyContent: "center", minWidth: 0, overflow: "auto" }}>
+        <div style={{ boxSizing: "border-box", width: "100%", maxWidth: 1180, padding: "28px 36px 48px" }}>
+          <h1 style={{ ...text(20, INK, 600), margin: "0 0 16px" }}>{webT("settings.permissions.title")}</h1>
+          {onOpenComputerUse && (
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16, padding: "10px 14px", marginBottom: 14, background: "var(--goat2-surface-subtle, #FAFAFA)", border: "1px solid var(--goat2-border, #ECECEC)", borderRadius: 10 }}>
+              <div style={{ minWidth: 0 }}>
+                <div style={text(13, INK, 500)}>Computer use helper &amp; allowed apps</div>
+                <div style={text(12, MUTED)}>Check helper sharing status, troubleshooting steps, and per-conversation app grants.</div>
+              </div>
+              <button type="button" data-open-computer-use="" onClick={onOpenComputerUse} style={{ background: "var(--goat2-surface, #FFFFFF)", border: "1px solid var(--goat2-border-strong, #DADADA)", borderRadius: 6, cursor: "pointer", padding: "5px 10px", flexShrink: 0, ...text(12, INK, 500) }}>Open Computer use</button>
+            </div>
+          )}
+          <section
+            data-permissions-unavailable=""
+            style={{
+              background: "var(--goat2-surface, #FFFFFF)",
+              border: "1px solid var(--goat2-border, #ECECEC)",
+              borderRadius: 12,
+              display: "flex",
+              flexDirection: "column",
+              gap: 6,
+              padding: "18px 20px",
+            }}
+          >
+            <div style={text(14, INK, 600)}>{webT("settings.permissions.macosOnlyTitle")}</div>
+            <p style={{ ...text(13, MUTED), margin: 0 }}>{webT("settings.permissions.macosOnlyDetail")}</p>
+          </section>
+        </div>
+      </div>
+    );
+  }
   return <div data-settings-page="permissions" style={{ background: "var(--goat2-canvas, white)", display: "flex", flex: "1 1 0%", justifyContent: "center", minWidth: 0, overflow: "auto" }}>
     <div style={{ boxSizing: "border-box", width: "100%", maxWidth: 1180, padding: "28px 36px 48px" }}>
       <h1 style={{ ...text(20, INK, 600), margin: "0 0 16px" }}>Permissions</h1>

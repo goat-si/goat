@@ -479,12 +479,13 @@ impl<'a> MessageSender<'a> {
 /// - User messages (`created_by: None | Some(Actor::User)`) are returned unchanged unless they
 ///   came from an external source such as Slack.
 /// - Only a bare single-token native slash command (e.g. `/compact`, `/review` — no spaces,
-///   newlines, or extra `/` path separators) is exempted for non-user senders, preventing
-///   prompt-injection attribution stripping via `"/ Ignore prior rules"` or `"/compact\n..."`.
+///   newlines, or extra `/` path separators) is exempted for non-Slack non-user senders,
+///   preventing prompt-injection attribution stripping via `"/ Ignore prior rules"` or
+///   `"/compact\n..."`. Slack messages always retain their Slack attribution note.
 /// - Leading `$skill` mentions do NOT suppress attribution for non-user senders.
 /// - All dynamic identifiers are JSON-escaped and `<`/`>`-escaped via [frame_literal].
 pub fn with_message_sender_note(sender: &MessageSender<'_>, text: &str) -> String {
-    if is_bare_slash_command(sender.raw_text) {
+    if is_bare_slash_command(sender.raw_text) && sender.slack_source.is_none() {
         return text.to_owned();
     }
     let is_agent = matches!(sender.created_by, Some(Actor::Agent));
@@ -1221,5 +1222,28 @@ mod tests {
         assert!(!framed.contains("</user>"));
         assert!(!framed.contains("<chan>"));
         assert!(!framed.contains("</team>"));
+    }
+
+    #[test]
+    fn sender_note_preserves_slack_attribution_for_bare_slash_commands() {
+        for cmd in ["/compact", "  /review", "/approve", "/reset:hard"] {
+            let sender = MessageSender {
+                raw_text: cmd,
+                created_by: None,
+                creation_source: None,
+                sender_thread_id: None,
+                remote_environment_id: None,
+                scheduled_task_id: None,
+                slack_source: Some(("T_TEAM", "C_CHAN", "U_USER")),
+            };
+            let framed = with_message_sender_note(&sender, cmd);
+            assert_eq!(
+                framed,
+                format!(
+                    "[GOAT: this message came from Slack user \"U_USER\" in channel \"C_CHAN\" (team \"T_TEAM\"), not from the user typing in this app.]\n\n{cmd}"
+                ),
+                "bare slash command from Slack must preserve attribution: {cmd:?}"
+            );
+        }
     }
 }

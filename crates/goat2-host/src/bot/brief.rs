@@ -437,7 +437,31 @@ pub fn tail(host: &Host, thread: &ThreadId, exclude: &[goat2_contracts::InputId]
                 LogEvent::InputAccepted(i)
                     if i.from.is_human() && !exclude.contains(&i.input_id) =>
                 {
-                    Said::Person(i.text)
+                    let text = match &i.from {
+                        goat2_contracts::InputSource::Slack {
+                            team_id,
+                            channel_id,
+                            user_id,
+                            ..
+                        } => {
+                            let sender = crate::core::instructions::MessageSender {
+                                raw_text: &i.text,
+                                created_by: i.created_by.as_ref(),
+                                creation_source: i.creation_source.as_ref(),
+                                sender_thread_id: i.sender_thread_id.as_ref(),
+                                remote_environment_id: None,
+                                scheduled_task_id: None,
+                                slack_source: Some((
+                                    team_id.as_str(),
+                                    channel_id.as_str(),
+                                    user_id.as_str(),
+                                )),
+                            };
+                            crate::core::instructions::with_message_sender_note(&sender, &i.text)
+                        }
+                        _ => i.text,
+                    };
+                    Said::Person(text)
                 }
                 LogEvent::UserNotified(n) => Said::Bot(n.text),
                 _ => continue,
@@ -649,5 +673,127 @@ mod tests {
         assert!(ASK_FIRST.contains("request.ask"));
         assert!(REPORT_RESULT.contains("goat_thread_report_result"));
         assert!(REPORT_RESULT.contains("thread.report_result"));
+    }
+
+    #[tokio::test]
+    async fn tail_preserves_slack_attribution_and_keeps_local_user_plain() {
+        use crate::store::ThreadStore as _;
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let store = std::sync::Arc::new(store);
+        let thread = ThreadId::new("th_bot_slack_tail");
+        let card: goat2_contracts::ThreadCard = serde_json::from_str(include_str!(
+            "../../../goat2-contracts/tests/fixtures/thread_card/example.json"
+        ))
+        .unwrap();
+        store
+            .create(
+                &thread,
+                goat2_contracts::ThreadCreated {
+                    kind: ThreadKind::Bot,
+                    title: "Bot".into(),
+                    project_id: None,
+                    bot_id: None,
+                    parent: None,
+                    launched_by: None,
+                    side_chat_of: None,
+                    forked_from: None,
+                    engine_ref: None,
+                    workspace: None,
+                    client_request_id: None,
+                    request_hash: None,
+                    engine: card.engine,
+                    follow_up_mode: goat2_contracts::FollowUpMode::Followup,
+                },
+            )
+            .unwrap();
+        let options = crate::core::HostOptions::new(
+            dir.path().to_path_buf(),
+            1,
+            "token".into(),
+            "/tmp".into(),
+        );
+        let host = crate::core::Host::open(
+            options,
+            store,
+            std::sync::Arc::new(crate::engine::fake::FakeEngine::new(
+                crate::engine::fake::FakeScript::default(),
+            )),
+            crate::stall::StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+
+        let slack_source = goat2_contracts::InputSource::Slack {
+            connection_id: "conn-1".into(),
+            team_id: "T01</t>".into(),
+            channel_id: "C01<c>".into(),
+            user_id: "U01\"u".into(),
+            thread_ts: Some("1700.1".into()),
+            message_ts: "1700.2".into(),
+            reply_address: goat2_contracts::ReplyAddress {
+                channel_id: "C01<c>".into(),
+                thread_ts: Some("1700.1".into()),
+                team_id: Some("T01</t>".into()),
+                reply_broadcast: false,
+            },
+        };
+        let mk_input = |id: &str, from: goat2_contracts::InputSource, text: &str| {
+            LogEvent::InputAccepted(goat2_contracts::InputAccepted {
+                input_id: goat2_contracts::InputId::new(id),
+                from,
+                mode: goat2_contracts::InputMode::Followup,
+                text: text.into(),
+                attachments: Vec::new(),
+                client_request_id: format!("req-{id}"),
+                created_by: None,
+                creation_source: None,
+                sender_thread_id: None,
+                kind: None,
+                source: None,
+                request_hash: None,
+                starts_run: true,
+            })
+        };
+        host.store()
+            .append(
+                &thread,
+                vec![
+                    mk_input("in_local", goat2_contracts::InputSource::User, "local hi"),
+                    mk_input("in_slack_msg", slack_source.clone(), "deploy now"),
+                    mk_input("in_slack_slash", slack_source, "/compact"),
+                    LogEvent::UserNotified(goat2_contracts::UserNotified {
+                        run_id: Some(goat2_contracts::RunId::new("r1")),
+                        kind: goat2_contracts::NotifyKind::Result,
+                        text: "noted".into(),
+                        source: None,
+                    }),
+                ],
+            )
+            .unwrap();
+
+        let recent = tail(&host, &thread, &[]);
+        assert_eq!(recent.len(), 4);
+        assert_eq!(recent[0], Said::Person("local hi".into()));
+        let expected_note = "[GOAT: this message came from Slack user \"U01\\\"u\" in channel \"C01\\u003cc\\u003e\" (team \"T01\\u003c/t\\u003e\"), not from the user typing in this app.]";
+        assert_eq!(
+            recent[1],
+            Said::Person(format!("{expected_note}\n\ndeploy now"))
+        );
+        assert_eq!(
+            recent[2],
+            Said::Person(format!("{expected_note}\n\n/compact"))
+        );
+        assert_eq!(recent[3], Said::Bot("noted".into()));
+
+        let rendered = frozen_prefix(&Parts {
+            tail: recent,
+            message: "next".into(),
+            ..Parts::default()
+        });
+        assert!(rendered.contains("Person: local hi"));
+        assert!(rendered.contains(&format!("Person: {expected_note}\n\ndeploy now")));
+        assert!(rendered.contains(&format!("Person: {expected_note}\n\n/compact")));
+        assert!(!rendered.contains("C01<c>"));
+        assert!(!rendered.contains("T01</t>"));
     }
 }

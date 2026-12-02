@@ -114,7 +114,6 @@ export function MemorySearchPanel({
             border: "1px solid var(--goat2-border-strong, #DADADA)",
             backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
             ...text(13, INK),
-            outline: "none",
           }}
         />
         <select
@@ -265,7 +264,7 @@ export function MemorySearchPanel({
                           >
                             {hit.path}
                           </code>
-                          <span style={text(11, FAINT)}>{lineLabel}</span>
+                          <span style={text(12, FAINT)}>{lineLabel}</span>
                           {hit.matchKind === "exact" ? (
                             <span
                               style={{
@@ -273,14 +272,14 @@ export function MemorySearchPanel({
                                 border: "1px solid var(--goat2-border, #ECECEC)",
                                 borderRadius: 999,
                                 padding: "0 6px",
-                                ...text(11, MUTED, 600),
+                                ...text(12, MUTED, 600),
                               }}
                             >
                               Exact
                             </span>
                           ) : null}
                         </div>
-                        <span style={{ ...text(11, FAINT), whiteSpace: "nowrap" }}>
+                        <span style={{ ...text(12, FAINT), whiteSpace: "nowrap" }}>
                           {updatedLabel}
                         </span>
                       </div>
@@ -297,7 +296,7 @@ export function MemorySearchPanel({
                 );
               })}
 
-              <div data-memory-search-meta="" style={text(11, FAINT)}>
+              <div data-memory-search-meta="" style={text(12, FAINT)}>
                 Searched {result.scannedFiles} {result.scannedFiles === 1 ? "file" : "files"}
               </div>
             </div>

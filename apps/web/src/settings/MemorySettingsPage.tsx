@@ -478,8 +478,10 @@ export function MemorySettingsMain({ onOpenThread }: MemorySettingsMainProps = {
       }
       setCompactMessage(
         outcome.value.reclaimedBytes > 0
-          ? `Compacted memory — freed ${formatMemoryBytes(outcome.value.reclaimedBytes)}`
-          : "Compacted memory — already compact",
+          ? webT("settings.memory.compactFreed", {
+              size: formatMemoryBytes(outcome.value.reclaimedBytes),
+            })
+          : webT("settings.memory.compactAlready"),
       );
       setFilesReloadNonce((n) => n + 1);
     });

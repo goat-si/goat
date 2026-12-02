@@ -6,6 +6,11 @@
 //! did not answer may have landed and is never replayed.
 use super::app_port::AppImage;
 use super::relay::{TabPort, TabSend};
+use crate::secrets::{
+    BlockedActionKind, FillTarget, HumanHandoffSignal, LoginDelivery, SecretRef,
+    SecretRequestError, SecretRequests, UseError, authenticator, enforce_url_allowed,
+    normalize_secret_origin,
+};
 use base64::Engine as _;
 use goat2_contracts::screen_relay::{
     ScreenRelayFilePath, ScreenRelayKey, ScreenRelaySelector, ScreenRelayShortText,
@@ -80,6 +85,11 @@ pub(super) enum TabMethod {
     SelectText,
     VerifyState,
     WaitFor,
+    FillLogin,
+    FillCard,
+    FillOneTimeCode,
+    FillSecret,
+    Fetch,
 }
 
 impl TabMethod {
@@ -104,6 +114,11 @@ impl TabMethod {
             "tab_evaluate" => Self::Evaluate,
             "tab_dialog" => Self::Dialog,
             "tab_upload" => Self::Upload,
+            "tab_fill_login" => Self::FillLogin,
+            "tab_fill_card" => Self::FillCard,
+            "tab_fill_one_time_code" => Self::FillOneTimeCode,
+            "tab_fill_secret" => Self::FillSecret,
+            "fetch_tab" => Self::Fetch,
             "observe" if tab_target => Self::Observe,
             "screenshot" if tab_target => Self::Screenshot,
             "click" if tab_target => Self::Click,
@@ -132,7 +147,8 @@ impl TabMethod {
             | Self::SelectTab
             | Self::Status
             | Self::ReadPage
-            | Self::WaitFor => false,
+            | Self::WaitFor
+            | Self::Fetch => false,
             Self::Open
             | Self::Close
             | Self::Navigate
@@ -153,7 +169,11 @@ impl TabMethod {
             | Self::Select
             | Self::Dialog
             | Self::Upload
-            | Self::Evaluate => true,
+            | Self::Evaluate
+            | Self::FillLogin
+            | Self::FillCard
+            | Self::FillOneTimeCode
+            | Self::FillSecret => true,
         }
     }
 }
@@ -180,10 +200,60 @@ pub(super) struct TabCallCtx<'a> {
     pub deadline: Instant,
     pub return_bytes: usize,
     pub image_bytes: usize,
+    pub secrets: Option<&'a SecretRequests>,
 }
 
 fn refused(code: &str, message: &str, next_step: &str) -> Value {
     json!({"error":{"code":code,"message":message,"nextStep":next_step,"effectStarted":false}})
+}
+
+fn blocked_host_refusal(signal: &HumanHandoffSignal) -> Value {
+    json!({
+        "error": {
+            "code": signal.code,
+            "message": signal.reason,
+            "nextStep": "Pause and hand off to the user via handoff.create.",
+            "effectStarted": false,
+            "detail": signal,
+        }
+    })
+}
+
+fn secret_error_refusal(error: &SecretRequestError) -> Value {
+    if let Some(signal) = &error.blocked_host {
+        return blocked_host_refusal(signal);
+    }
+    refused(
+        error.reason.as_str(),
+        &error.to_string(),
+        "Ask the user again with handoff.create or verify the tab's origin before retrying.",
+    )
+}
+
+fn secrets_unavailable() -> Value {
+    refused(
+        "secrets_unavailable",
+        "Secret storage is not available on this host; nothing was sent.",
+        "Restart the host or ask the person to enter the value directly via handoff.create.",
+    )
+}
+
+fn enforce_tab_url(raw_url: &str, action: BlockedActionKind) -> Result<(), Value> {
+    enforce_url_allowed(raw_url, action).map_err(|signal| blocked_host_refusal(&signal))
+}
+
+fn parse_secret_ref(args: &Value) -> Result<SecretRef, Value> {
+    let Some(raw) = args
+        .get("secretRef")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    else {
+        return Err(invalid_arg(
+            "A non-empty secretRef string is required; nothing was sent.",
+            "Pass the secretRef returned by handoff.create.",
+        ));
+    };
+    Ok(SecretRef::new(raw))
 }
 
 fn invalid_arg(message: &str, next_step: &str) -> Value {
@@ -1098,6 +1168,603 @@ fn mint_tab_binding(
     Ok(out)
 }
 
+async fn verify_live_tab_origin(
+    port: &dyn TabPort,
+    thread: &goat2_contracts::ThreadId,
+    tab_ref: &ScreenTabRef,
+    deadline: Instant,
+    action: BlockedActionKind,
+) -> Result<String, (Value, bool)> {
+    let status = send_and_unwrap(
+        port,
+        thread,
+        ScreenTabRequest::Status {
+            tab_ref: tab_ref.clone(),
+        },
+        deadline,
+        false,
+    )
+    .await?;
+    let current_url = status
+        .value
+        .get("url")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    enforce_tab_url(current_url, action).map_err(|err| (err, false))?;
+    let Some(origin) = normalize_secret_origin(current_url) else {
+        let signal = enforce_url_allowed("", action).expect_err("empty URL always fails closed");
+        return Err((blocked_host_refusal(&signal), false));
+    };
+    enforce_tab_url(&origin, action).map_err(|err| (err, false))?;
+    Ok(origin)
+}
+
+async fn dispatch_secret_fields(
+    port: &dyn TabPort,
+    thread: &goat2_contracts::ThreadId,
+    tab_ref: &ScreenTabRef,
+    deadline: Instant,
+    fields: Vec<ScreenRelayText>,
+) -> (LoginDelivery, Option<(Value, bool)>) {
+    if fields.is_empty() {
+        return (
+            LoginDelivery::None,
+            Some((
+                refused(
+                    "invalid_secret",
+                    "The saved secret has no fillable fields; nothing was sent.",
+                    "Ask the user to enter the credentials directly.",
+                ),
+                false,
+            )),
+        );
+    }
+    let mut sent_any = false;
+    let tab_key = ScreenRelayKey::new("Tab").expect("Tab is a valid relay key");
+    for (index, text) in fields.into_iter().enumerate() {
+        if index > 0
+            && let Err((err_body, _)) = send_and_unwrap(
+                port,
+                thread,
+                ScreenTabRequest::PressKey {
+                    tab_ref: tab_ref.clone(),
+                    key: tab_key.clone(),
+                    modifiers: None,
+                },
+                deadline,
+                true,
+            )
+            .await
+        {
+            return (LoginDelivery::Partial, Some((err_body, true)));
+        }
+        match send_and_unwrap(
+            port,
+            thread,
+            ScreenTabRequest::TypeText {
+                tab_ref: tab_ref.clone(),
+                text,
+                target: None,
+            },
+            deadline,
+            true,
+        )
+        .await
+        {
+            Ok(_) => {
+                sent_any = true;
+            }
+            Err((err_body, landed)) => {
+                if sent_any {
+                    return (LoginDelivery::Partial, Some((err_body, true)));
+                }
+                if landed {
+                    return (LoginDelivery::Uncertain, Some((err_body, true)));
+                }
+                return (LoginDelivery::None, Some((err_body, false)));
+            }
+        }
+    }
+    (LoginDelivery::Complete, None)
+}
+
+fn fill_receipt(origin: &str, delivery: LoginDelivery) -> (Value, bool) {
+    let may_have_landed = delivery != LoginDelivery::None;
+    let payload = json!({
+        "v": {
+            "filled": delivery == LoginDelivery::Complete,
+            "delivery": delivery,
+            "origin": origin,
+        }
+    });
+    (json!({"result": payload}), may_have_landed)
+}
+
+async fn call_fill_secret(
+    port: &dyn TabPort,
+    ctx: &TabCallCtx<'_>,
+    thread: &goat2_contracts::ThreadId,
+    tab_ref: &ScreenTabRef,
+    args: &Value,
+) -> (Value, bool) {
+    let secret_ref = match parse_secret_ref(args) {
+        Ok(r) => r,
+        Err(err) => return (err, false),
+    };
+    let Ok(target) = parse_target(args) else {
+        return (
+            invalid_arg(
+                "Invalid target for tab_fill_secret; nothing was sent.",
+                "Pass a valid element ref, CSS selector, or omit target when the field is already focused.",
+            ),
+            false,
+        );
+    };
+    let Some(secrets) = ctx.secrets else {
+        return (secrets_unavailable(), false);
+    };
+    let origin = match verify_live_tab_origin(
+        port,
+        thread,
+        tab_ref,
+        ctx.deadline,
+        BlockedActionKind::SecretFill,
+    )
+    .await
+    {
+        Ok(origin) => origin,
+        Err(err) => return err,
+    };
+    let secret = match secrets
+        .consume_for_origin(&secret_ref, thread, &origin)
+        .await
+    {
+        Ok(val) => val,
+        Err(err) => return (secret_error_refusal(&err), false),
+    };
+    let Some(text) = ScreenRelayText::new(secret.expose()) else {
+        return (
+            refused(
+                "invalid_secret",
+                "The saved secret cannot be filled into a browser field; nothing was sent.",
+                "Ask the user to enter it directly.",
+            ),
+            false,
+        );
+    };
+    let request = match target {
+        Some(target) => ScreenTabRequest::SetValue {
+            tab_ref: tab_ref.clone(),
+            target,
+            text,
+        },
+        None => ScreenTabRequest::TypeText {
+            tab_ref: tab_ref.clone(),
+            text,
+            target: None,
+        },
+    };
+    match send_and_unwrap(port, thread, request, ctx.deadline, true).await {
+        Ok(_) => fill_receipt(&origin, LoginDelivery::Complete),
+        Err(err) => err,
+    }
+}
+
+async fn call_fill_login(
+    port: &dyn TabPort,
+    ctx: &TabCallCtx<'_>,
+    thread: &goat2_contracts::ThreadId,
+    tab_ref: &ScreenTabRef,
+    args: &Value,
+) -> (Value, bool) {
+    let secret_ref = match parse_secret_ref(args) {
+        Ok(r) => r,
+        Err(err) => return (err, false),
+    };
+    let Some(secrets) = ctx.secrets else {
+        return (secrets_unavailable(), false);
+    };
+    let origin = match verify_live_tab_origin(
+        port,
+        thread,
+        tab_ref,
+        ctx.deadline,
+        BlockedActionKind::SecretFill,
+    )
+    .await
+    {
+        Ok(origin) => origin,
+        Err(err) => return err,
+    };
+    let fill_error: Mutex<Option<(Value, bool)>> = Mutex::new(None);
+    let fill_error_ref = &fill_error;
+    let outcome = secrets
+        .use_login(
+            FillTarget {
+                secret_ref: &secret_ref,
+                thread_id: thread,
+                origin: &origin,
+            },
+            |item| async move {
+                let mut fields = Vec::with_capacity(2);
+                if !item.username.is_empty() {
+                    let Some(u) = ScreenRelayText::new(item.username) else {
+                        *fill_error_ref.lock().unwrap() = Some((
+                            refused(
+                                "invalid_secret",
+                                "The saved username cannot be filled into a browser field; nothing was sent.",
+                                "Ask the user to sign in directly.",
+                            ),
+                            false,
+                        ));
+                        return Ok::<LoginDelivery, ()>(LoginDelivery::None);
+                    };
+                    fields.push(u);
+                }
+                let Some(p) = ScreenRelayText::new(item.password) else {
+                    *fill_error_ref.lock().unwrap() = Some((
+                        refused(
+                            "invalid_secret",
+                            "The saved password cannot be filled into a browser field; nothing was sent.",
+                            "Ask the user to sign in directly.",
+                        ),
+                        false,
+                    ));
+                    return Ok(LoginDelivery::None);
+                };
+                fields.push(p);
+                let (delivery, err) =
+                    dispatch_secret_fields(port, thread, tab_ref, ctx.deadline, fields).await;
+                if let Some(err) = err {
+                    *fill_error_ref.lock().unwrap() = Some(err);
+                }
+                Ok(delivery)
+            },
+        )
+        .await;
+    if let Some(err) = fill_error.into_inner().unwrap() {
+        return err;
+    }
+    match outcome {
+        Ok(delivery) => fill_receipt(&origin, delivery),
+        Err(UseError::Secret(err)) => (secret_error_refusal(&err), false),
+        Err(UseError::Fill(())) => (
+            possibly_landed(
+                "fill_failed",
+                "Could not complete login fill.",
+                "Observe the tab before retrying.",
+            ),
+            true,
+        ),
+    }
+}
+
+async fn call_fill_card(
+    port: &dyn TabPort,
+    ctx: &TabCallCtx<'_>,
+    thread: &goat2_contracts::ThreadId,
+    tab_ref: &ScreenTabRef,
+    args: &Value,
+) -> (Value, bool) {
+    let secret_ref = match parse_secret_ref(args) {
+        Ok(r) => r,
+        Err(err) => return (err, false),
+    };
+    let Some(secrets) = ctx.secrets else {
+        return (secrets_unavailable(), false);
+    };
+    let origin = match verify_live_tab_origin(
+        port,
+        thread,
+        tab_ref,
+        ctx.deadline,
+        BlockedActionKind::SecretFill,
+    )
+    .await
+    {
+        Ok(origin) => origin,
+        Err(err) => return err,
+    };
+    let fill_error: Mutex<Option<(Value, bool)>> = Mutex::new(None);
+    let fill_error_ref = &fill_error;
+    let outcome = secrets
+        .use_card(
+            FillTarget {
+                secret_ref: &secret_ref,
+                thread_id: thread,
+                origin: &origin,
+            },
+            |card| async move {
+                let mut raw_fields = vec![card.number];
+                if !card.expiry_month.is_empty() && !card.expiry_year.is_empty() {
+                    raw_fields.push(format!("{}/{}", card.expiry_month, card.expiry_year));
+                }
+                if !card.cvc.is_empty() {
+                    raw_fields.push(card.cvc);
+                }
+                if !card.name.is_empty() {
+                    raw_fields.push(card.name);
+                }
+                let mut fields = Vec::with_capacity(raw_fields.len());
+                for raw in raw_fields {
+                    let Some(text) = ScreenRelayText::new(raw) else {
+                        *fill_error_ref.lock().unwrap() = Some((
+                            refused(
+                                "invalid_secret",
+                                "The saved card details cannot be filled into a browser field; nothing was sent.",
+                                "Ask the user to enter card details directly.",
+                            ),
+                            false,
+                        ));
+                        return Ok::<LoginDelivery, ()>(LoginDelivery::None);
+                    };
+                    fields.push(text);
+                }
+                let (delivery, err) =
+                    dispatch_secret_fields(port, thread, tab_ref, ctx.deadline, fields).await;
+                if let Some(err) = err {
+                    *fill_error_ref.lock().unwrap() = Some(err);
+                }
+                Ok(delivery)
+            },
+        )
+        .await;
+    if let Some(err) = fill_error.into_inner().unwrap() {
+        return err;
+    }
+    match outcome {
+        Ok(delivery) => fill_receipt(&origin, delivery),
+        Err(UseError::Secret(err)) => (secret_error_refusal(&err), false),
+        Err(UseError::Fill(())) => (
+            possibly_landed(
+                "fill_failed",
+                "Could not complete card fill.",
+                "Observe the tab before retrying.",
+            ),
+            true,
+        ),
+    }
+}
+
+async fn call_fill_one_time_code(
+    port: &dyn TabPort,
+    ctx: &TabCallCtx<'_>,
+    thread: &goat2_contracts::ThreadId,
+    tab_ref: &ScreenTabRef,
+    args: &Value,
+) -> (Value, bool) {
+    let secret_ref = match parse_secret_ref(args) {
+        Ok(r) => r,
+        Err(err) => return (err, false),
+    };
+    let Some(secrets) = ctx.secrets else {
+        return (secrets_unavailable(), false);
+    };
+    let origin = match verify_live_tab_origin(
+        port,
+        thread,
+        tab_ref,
+        ctx.deadline,
+        BlockedActionKind::SecretFill,
+    )
+    .await
+    {
+        Ok(origin) => origin,
+        Err(err) => return err,
+    };
+    let fill_error: Mutex<Option<(Value, bool)>> = Mutex::new(None);
+    let fill_error_ref = &fill_error;
+    let now_millis = secrets.now_millis();
+    let outcome = secrets
+        .use_one_time_code(
+            FillTarget {
+                secret_ref: &secret_ref,
+                thread_id: thread,
+                origin: &origin,
+            },
+            |setup| async move {
+                let Some(code) = authenticator::generate_code(&setup, now_millis) else {
+                    *fill_error_ref.lock().unwrap() = Some((
+                        refused(
+                            "invalid_authenticator_setup_key",
+                            "Could not generate a one-time code from the saved setup; nothing was sent.",
+                            "Ask the user for a fresh verification code via handoff.create.",
+                        ),
+                        false,
+                    ));
+                    return Ok::<LoginDelivery, ()>(LoginDelivery::None);
+                };
+                let Some(text) = ScreenRelayText::new(code) else {
+                    *fill_error_ref.lock().unwrap() = Some((
+                        refused(
+                            "invalid_secret",
+                            "Generated one-time code could not be encoded; nothing was sent.",
+                            "Ask the user for a verification code via handoff.create.",
+                        ),
+                        false,
+                    ));
+                    return Ok(LoginDelivery::None);
+                };
+                let (delivery, err) =
+                    dispatch_secret_fields(port, thread, tab_ref, ctx.deadline, vec![text]).await;
+                if let Some(err) = err {
+                    *fill_error_ref.lock().unwrap() = Some(err);
+                }
+                Ok(delivery)
+            },
+        )
+        .await;
+    if let Some(err) = fill_error.into_inner().unwrap() {
+        return err;
+    }
+    match outcome {
+        Ok(delivery) => fill_receipt(&origin, delivery),
+        Err(UseError::Secret(err)) => (secret_error_refusal(&err), false),
+        Err(UseError::Fill(())) => (
+            possibly_landed(
+                "fill_failed",
+                "Could not complete one-time code fill.",
+                "Observe the tab before retrying.",
+            ),
+            true,
+        ),
+    }
+}
+
+fn build_fetch_expression(url: &str, format: &str, max_chars: u32) -> Option<ScreenRelayText> {
+    let url_lit = serde_json::to_string(url).ok()?;
+    let format_lit = serde_json::to_string(format).ok()?;
+    let expr = format!(
+        "(async () => {{ \
+            try {{ \
+                const r = await fetch({url_lit}, {{ method: 'GET', credentials: 'same-origin' }}); \
+                const raw = await r.text(); \
+                const max = {max_chars}; \
+                const truncated = raw.length > max; \
+                const text = truncated ? raw.slice(0, max) : raw; \
+                return {{ ok: r.ok, status: r.status, url: r.url || {url_lit}, contentType: r.headers.get('content-type') || '', format: {format_lit}, text, truncated }}; \
+            }} catch (e) {{ \
+                return {{ error: true, message: String(e && e.message || e) }}; \
+            }} \
+        }})()"
+    );
+    ScreenRelayText::new(expr)
+}
+
+async fn call_fetch_tab(
+    port: &dyn TabPort,
+    ctx: &TabCallCtx<'_>,
+    thread: &goat2_contracts::ThreadId,
+    tab_ref: &ScreenTabRef,
+    args: &Value,
+) -> (Value, bool) {
+    let Some(fetch_url) = args
+        .get("url")
+        .and_then(Value::as_str)
+        .and_then(ScreenRelayUrl::new)
+    else {
+        return (
+            invalid_arg(
+                "A url of 1 to 8192 characters without control characters is needed; nothing was sent.",
+                "Pass a full http(s) url to tab.fetch(url).",
+            ),
+            false,
+        );
+    };
+    if let Err(err) = enforce_tab_url(fetch_url.as_str(), BlockedActionKind::BrowserAutomation) {
+        return (err, false);
+    }
+    let format = match args.get("format") {
+        None => "text",
+        Some(v) => match v.as_str() {
+            Some("text") => "text",
+            Some("markdown") => "markdown",
+            _ => {
+                return (
+                    invalid_arg(
+                        "fetch format must be \"text\" or \"markdown\"; nothing was sent.",
+                        "Omit format or pass \"text\" or \"markdown\".",
+                    ),
+                    false,
+                );
+            }
+        },
+    };
+    let Ok(req_max_chars) = parse_u32_opt(args.get("maxChars")) else {
+        return (
+            invalid_arg(
+                "maxChars must be a non-negative integer; nothing was sent.",
+                "Pass maxChars as a positive integer or omit it.",
+            ),
+            false,
+        );
+    };
+    let cap = safe_read_page_max_chars(ctx.return_bytes);
+    let max_chars = req_max_chars.map_or(cap, |n| n.min(cap));
+
+    // Verify the tab itself is not currently on a blocked IdP or payment origin before evaluating.
+    if let Err(err) = verify_live_tab_origin(
+        port,
+        thread,
+        tab_ref,
+        ctx.deadline,
+        BlockedActionKind::BrowserAutomation,
+    )
+    .await
+    {
+        return err;
+    }
+
+    let Some(expression) = build_fetch_expression(fetch_url.as_str(), format, max_chars) else {
+        return (
+            invalid_arg(
+                "Could not build fetch expression for this URL; nothing was sent.",
+                "Pass a shorter valid http(s) URL.",
+            ),
+            false,
+        );
+    };
+    let reply = match send_and_unwrap(
+        port,
+        thread,
+        ScreenTabRequest::Evaluate {
+            tab_ref: tab_ref.clone(),
+            expression,
+        },
+        ctx.deadline,
+        false,
+    )
+    .await
+    {
+        Ok(reply) => reply,
+        Err(err) => return err,
+    };
+    let raw_result = reply.value.get("result").unwrap_or(&reply.value);
+    if raw_result.get("error") == Some(&Value::Bool(true)) {
+        return (
+            refused(
+                "fetch_failed",
+                "The in-page fetch failed.",
+                "Check CORS, CSP, or network reachability for the target URL.",
+            ),
+            false,
+        );
+    }
+    if let Some(final_url) = raw_result.get("url").and_then(Value::as_str)
+        && let Err(err) = enforce_tab_url(final_url, BlockedActionKind::BrowserAutomation)
+    {
+        return (err, false);
+    }
+    let mut page = if raw_result.is_object() {
+        raw_result.clone()
+    } else if raw_result.is_null() {
+        json!({"url": fetch_url.as_str(), "format": format, "text": "", "truncated": false})
+    } else {
+        json!({"url": fetch_url.as_str(), "format": format, "text": raw_result.to_string(), "truncated": false})
+    };
+    if reply.truncated
+        && let Some(obj) = page.as_object_mut()
+    {
+        obj.insert("truncated".to_owned(), Value::Bool(true));
+    }
+    truncate_read_page_to_fit(
+        &mut page,
+        ctx.return_bytes.saturating_sub(RESULT_WRAPPER_BYTES),
+    );
+    let result_payload = json!({"v": page});
+    if json_byte_len(&result_payload) > ctx.return_bytes {
+        return (
+            refused(
+                "reply_too_large",
+                "The fetch reply exceeded the cell's return limit.",
+                "Raise the cell's returnBytes limit or lower maxChars.",
+            ),
+            false,
+        );
+    }
+    (json!({"result": result_payload}), false)
+}
+
 /// One relayed tab call. Returns the reply body ({result} or {error}) and whether its effect
 /// may have landed.
 pub(super) async fn call(
@@ -1159,7 +1826,14 @@ pub(super) async fn call(
 
     let (request, target) = match method {
         TabMethod::Open => match url() {
-            Some(url) => (ScreenTabRequest::Open { url }, None),
+            Some(url) => {
+                if let Err(err) =
+                    enforce_tab_url(url.as_str(), BlockedActionKind::BrowserAutomation)
+                {
+                    return (err, false);
+                }
+                (ScreenTabRequest::Open { url }, None)
+            }
             None => return (bad_url(), false),
         },
         TabMethod::ListTabs => (ScreenTabRequest::ListTabs {}, None),
@@ -1192,7 +1866,14 @@ pub(super) async fn call(
             let url = match args.get("url") {
                 None => None,
                 Some(v) => match v.as_str().and_then(ScreenRelayUrl::new) {
-                    Some(u) => Some(u),
+                    Some(u) => {
+                        if let Err(err) =
+                            enforce_tab_url(u.as_str(), BlockedActionKind::BrowserAutomation)
+                        {
+                            return (err, false);
+                        }
+                        Some(u)
+                    }
                     None => return (bad_url(), false),
                 },
             };
@@ -1202,12 +1883,37 @@ pub(super) async fn call(
             let Some((minted, tab_ref)) = resolve() else {
                 return (stale(), false);
             };
+            match method {
+                TabMethod::FillSecret => {
+                    return call_fill_secret(port, ctx, &thread, &tab_ref, &args).await;
+                }
+                TabMethod::FillLogin => {
+                    return call_fill_login(port, ctx, &thread, &tab_ref, &args).await;
+                }
+                TabMethod::FillCard => {
+                    return call_fill_card(port, ctx, &thread, &tab_ref, &args).await;
+                }
+                TabMethod::FillOneTimeCode => {
+                    return call_fill_one_time_code(port, ctx, &thread, &tab_ref, &args).await;
+                }
+                TabMethod::Fetch => {
+                    return call_fetch_tab(port, ctx, &thread, &tab_ref, &args).await;
+                }
+                _ => {}
+            }
             let request = match method {
                 TabMethod::Navigate => match url() {
-                    Some(url) => ScreenTabRequest::Navigate {
-                        tab_ref: tab_ref.clone(),
-                        url,
-                    },
+                    Some(url) => {
+                        if let Err(err) =
+                            enforce_tab_url(url.as_str(), BlockedActionKind::BrowserAutomation)
+                        {
+                            return (err, false);
+                        }
+                        ScreenTabRequest::Navigate {
+                            tab_ref: tab_ref.clone(),
+                            url,
+                        }
+                    }
                     None => return (bad_url(), false),
                 },
                 TabMethod::Back | TabMethod::Forward => ScreenTabRequest::History {
@@ -1878,7 +2584,14 @@ pub(super) async fn call(
                         files,
                     }
                 }
-                TabMethod::Open | TabMethod::ListTabs | TabMethod::SelectTab => {
+                TabMethod::Open
+                | TabMethod::ListTabs
+                | TabMethod::SelectTab
+                | TabMethod::FillLogin
+                | TabMethod::FillCard
+                | TabMethod::FillOneTimeCode
+                | TabMethod::FillSecret
+                | TabMethod::Fetch => {
                     unreachable!("handled above")
                 }
             };
@@ -1894,6 +2607,16 @@ pub(super) async fn call(
 
     let value = match method {
         TabMethod::Open | TabMethod::SelectTab => {
+            if method == TabMethod::SelectTab
+                && let Some(tab_url) = ok
+                    .value
+                    .get("url")
+                    .or_else(|| ok.value.get("tab").and_then(|t| t.get("url")))
+                    .and_then(Value::as_str)
+                && let Err(err) = enforce_tab_url(tab_url, BlockedActionKind::BrowserAutomation)
+            {
+                return (err, false);
+            }
             match mint_tab_binding(port, &thread, ctx, ok.tab_ref, &ok.value, tabs, effecting) {
                 Ok(bound) => bound,
                 Err(err) => return err,
@@ -2535,6 +3258,7 @@ mod tests {
             deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
             return_bytes: 65_536,
             image_bytes: 1_048_576,
+            secrets: None,
         };
         let mut b = crate::screen::child::Bindings::default();
         b.turn = "turn-sec".into();
@@ -2738,6 +3462,7 @@ mod tests {
             deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
             return_bytes,
             image_bytes: 1_048_576,
+            secrets: None,
         };
         let open_frame = json!({"method": "open_tab", "args": [{"url": "http://localhost:3000"}]});
         let (opened, _) = super::call(
@@ -2811,6 +3536,7 @@ mod tests {
             deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
             return_bytes: 65_536,
             image_bytes: 1_048_576,
+            secrets: None,
         };
         let small_frame = json!({
             "method": "observe",
@@ -2916,6 +3642,7 @@ mod tests {
             deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
             return_bytes,
             image_bytes: 1_048_576,
+            secrets: None,
         };
         let frame = json!({"method": "observe", "targetRef": target_ref, "args": [{"targetRef": target_ref}]});
         let (reply, landed) = super::call(
@@ -2992,6 +3719,7 @@ mod tests {
                 deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
                 return_bytes,
                 image_bytes: 1_048_576,
+                secrets: None,
             };
             let frame = json!({"method": "observe", "targetRef": target_ref, "args": [{"targetRef": target_ref}]});
             let (reply, landed) = super::call(
@@ -3076,6 +3804,7 @@ mod tests {
             deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
             return_bytes,
             image_bytes: 1_048_576,
+            secrets: None,
         };
         let frame = json!({"method": "observe", "targetRef": target_ref, "args": [{"targetRef": target_ref}]});
         let (reply, landed) = super::call(
@@ -3168,6 +3897,7 @@ mod tests {
             deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
             return_bytes: 64,
             image_bytes: 1_048_576,
+            secrets: None,
         };
         let frame = json!({"method": "observe", "targetRef": target_ref, "args": [{"targetRef": target_ref}]});
         let (reply, landed) = super::call(
@@ -3245,6 +3975,7 @@ mod tests {
             deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
             return_bytes,
             image_bytes: 1_048_576,
+            secrets: None,
         };
         let frame = json!({
             "method": "observe",
@@ -3315,5 +4046,539 @@ mod tests {
             .flatten()
             .expect("forwarded max_chars");
         assert!(forwarded <= (65_536 - 512) / 4, "forwarded={forwarded}");
+    }
+
+    struct TabTestLedger {
+        requests:
+            std::sync::Mutex<std::collections::HashMap<String, goat2_contracts::SecretRequest>>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::secrets::SecretRequestLedger for TabTestLedger {
+        async fn load(
+            &self,
+            _thread_id: &goat2_contracts::ThreadId,
+            request_id: &goat2_contracts::RequestId,
+        ) -> Result<Option<crate::secrets::LedgerRequest>, crate::secrets::LedgerError> {
+            Ok(self
+                .requests
+                .lock()
+                .unwrap()
+                .get(request_id.as_str())
+                .cloned()
+                .map(|request| crate::secrets::LedgerRequest {
+                    request,
+                    asker_active: true,
+                }))
+        }
+
+        async fn scope(
+            &self,
+            _thread_id: &goat2_contracts::ThreadId,
+        ) -> Result<String, crate::secrets::LedgerError> {
+            Ok("project-tab-test".into())
+        }
+
+        async fn record(
+            &self,
+            _thread_id: &goat2_contracts::ThreadId,
+            request: &goat2_contracts::SecretRequest,
+        ) -> Result<(), crate::secrets::LedgerError> {
+            self.requests
+                .lock()
+                .unwrap()
+                .insert(request.request_id.as_str().to_owned(), request.clone());
+            Ok(())
+        }
+    }
+
+    fn make_tab_secrets(
+        now_ms: i64,
+    ) -> (
+        tempfile::TempDir,
+        Arc<crate::secrets::SecretRequests>,
+        Arc<TabTestLedger>,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::secrets::FileSecretStore::open(dir.path()).unwrap());
+        let ledger = Arc::new(TabTestLedger {
+            requests: std::sync::Mutex::new(std::collections::HashMap::new()),
+        });
+        let clock: crate::secrets::Clock = Arc::new(move || now_ms);
+        let secrets = Arc::new(
+            crate::secrets::SecretRequests::new(store, ledger.clone(), None, clock).unwrap(),
+        );
+        (dir, secrets, ledger)
+    }
+
+    async fn save_tab_secret(
+        secrets: &crate::secrets::SecretRequests,
+        ledger: &TabTestLedger,
+        thread_id: &str,
+        req_id: &str,
+        kind: goat2_contracts::SecretRequestKind,
+        site_origin: &str,
+        answer: goat2_contracts::SecretRequestAnswer,
+    ) -> crate::secrets::SecretRef {
+        let tid = goat2_contracts::ThreadId::new(thread_id);
+        let rid = goat2_contracts::RequestId::new(req_id);
+        ledger.requests.lock().unwrap().insert(
+            req_id.to_owned(),
+            goat2_contracts::SecretRequest {
+                request_id: rid.clone(),
+                kind,
+                label: "Test credential".into(),
+                reason: "Unit test".into(),
+                placeholder: None,
+                delivery: None,
+                status: goat2_contracts::SecretRequestStatus::Pending,
+                site_origin: Some(site_origin.into()),
+                requested_by: tid.clone(),
+                device: None,
+            },
+        );
+        secrets
+            .answer(goat2_contracts::SecretRequestAnswerInput {
+                thread_id: tid.clone(),
+                request_id: rid.clone(),
+                answer,
+            })
+            .await
+            .unwrap();
+        secrets.saved_ref(&tid, &rid).unwrap()
+    }
+
+    #[tokio::test]
+    async fn open_navigate_select_and_fetch_block_idp_and_23_payment_hosts_fail_closed() {
+        let relay = relay();
+        let desktop = FakeDesktop::attach(&relay, |req| match req {
+            ScreenTabRequest::SelectTab { .. } => Some(ScreenTabOutcome::Ok {
+                tab_ref: Some(tab("env:t", "tab-blocked", 1)),
+                value: ScreenRelayValue::new(json!({
+                    "tabId": "tab-blocked",
+                    "url": "https://checkout.stripe.com/c/pay"
+                })),
+                truncated: false,
+                receipt: None,
+            }),
+            other => desktop(other),
+        });
+        let s = supervisor(&relay, None);
+
+        // 1. openTab blocks IdP, payment (case/port/subdomain/userinfo), and malformed URLs before desktop sees anything.
+        let r_open = cell(
+            &s,
+            "turn-blk",
+            "blk-open",
+            "const bad = [ \
+                'https://accounts.google.com/o/oauth2/auth', \
+                'HTTPS://CHECKOUT.STRIPE.COM:443/pay?token=SECRET_CANARY', \
+                'https://example.com@sub.paypal.com:8443/checkout', \
+                'https://github.com/login', \
+                'javascript:alert(1)' \
+            ]; \
+            const out = []; \
+            for (const u of bad) { \
+                try { await screen.openTab({url: u}); out.push(['ok', false, null]); } \
+                catch (e) { out.push([e.code, e.nothingSent, e.detail?.status]); } \
+            } \
+            return out",
+        )
+        .await;
+        assert_eq!(
+            r_open.frame["value"],
+            json!([
+                ["blocked_host", true, "needs_human"],
+                ["blocked_host", true, "needs_human"],
+                ["blocked_host", true, "needs_human"],
+                ["blocked_host", true, "needs_human"],
+                ["blocked_host", true, "needs_human"],
+            ]),
+            "{}",
+            r_open.frame
+        );
+        assert!(!r_open.frame.to_string().contains("SECRET_CANARY"));
+        assert!(desktop.requests().is_empty());
+
+        // 2. navigate, selectTab (by URL and by tabId whose live URL is blocked), and fetch all fail closed.
+        let r_nav = cell(
+            &s,
+            "turn-blk",
+            "blk-nav",
+            "const t = await screen.openTab({url:'http://localhost:3000'}); \
+            const out = []; \
+            for (const step of [ \
+                () => t.goto('https://acme.okta.com/login'), \
+                () => t.goto('https://pay.naver.com/order'), \
+                () => screen.tab({url: 'https://checkout.adyen.com/pay'}), \
+                () => screen.tab('tab-blocked'), \
+                () => t.fetch('https://checkout.stripe.com/v1/tokens') \
+            ]) { \
+                try { await step(); out.push(['ok', false]); } \
+                catch (e) { out.push([e.code, e.nothingSent]); } \
+            } \
+            return out",
+        )
+        .await;
+        assert_eq!(
+            r_nav.frame["value"],
+            json!([
+                ["blocked_host", true],
+                ["blocked_host", true],
+                ["blocked_host", true],
+                ["blocked_host", true],
+                ["blocked_host", true],
+            ]),
+            "{}",
+            r_nav.frame
+        );
+        // Only the initial allowed openTab and the tabId selectTab (refused before binding) hit desktop.
+        let ops: Vec<String> = desktop
+            .requests()
+            .into_iter()
+            .map(|(_, _, r)| {
+                serde_json::to_value(&r).unwrap()["op"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect();
+        assert_eq!(ops, ["open", "select_tab"]);
+
+        // 3. Every single one of the 23 payment hosts fails closed on openTab pre-send.
+        for rule in crate::secrets::PAYMENT_CHECKOUT_HOSTS {
+            let mut b = crate::screen::child::Bindings::default();
+            b.turn = "turn-23".into();
+            let bindings = std::sync::Mutex::new(b);
+            let images = std::sync::Mutex::new(Vec::new());
+            let ctx = super::TabCallCtx {
+                thread: "t",
+                run_id: "run",
+                turn_id: "turn-23",
+                deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
+                return_bytes: 65_536,
+                image_bytes: 1_048_576,
+                secrets: None,
+            };
+            let frame = json!({"method": "open_tab", "args": [{"url": format!("https://sub.{}:8443/pay", rule.host)}]});
+            let (reply, landed) = super::call(
+                Some(relay.as_ref()),
+                &ctx,
+                super::TabMethod::Open,
+                &frame,
+                &bindings,
+                &images,
+            )
+            .await;
+            assert!(!landed);
+            assert_eq!(reply["error"]["code"], "blocked_host", "host={}", rule.host);
+            assert_eq!(reply["error"]["effectStarted"], false);
+            assert_eq!(reply["error"]["detail"]["status"], "needs_human");
+        }
+    }
+
+    #[tokio::test]
+    async fn tab_fill_methods_route_through_secret_requests_and_enforce_blocklist_and_origin() {
+        let now_ms = 59_000i64; // RFC 6238 vector: SHA1 6-digit code for JBSWY3DP / GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ -> 287082
+        let (_dir, secrets, ledger) = make_tab_secrets(now_ms);
+        let allowed_origin = "http://localhost:3000";
+
+        let canary_secret = "API_SECRET_CANARY_441122";
+        let canary_user = "alice_canary_user";
+        let canary_pass = "LOGIN_PASS_CANARY_998877";
+        let canary_totp_seed = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+        let expected_totp = "287082";
+        let canary_card_num = "4242424242424242";
+        let canary_cvc = "889";
+        let canary_card_name = "Alice Canary";
+
+        let secret_ref = save_tab_secret(
+            &secrets,
+            &ledger,
+            "t",
+            "req-secret",
+            goat2_contracts::SecretRequestKind::Secret,
+            allowed_origin,
+            goat2_contracts::SecretRequestAnswer::Save {
+                secret: canary_secret.into(),
+            },
+        )
+        .await;
+        let login_ref = save_tab_secret(
+            &secrets,
+            &ledger,
+            "t",
+            "req-login",
+            goat2_contracts::SecretRequestKind::Login,
+            allowed_origin,
+            goat2_contracts::SecretRequestAnswer::SaveLogin {
+                username: canary_user.into(),
+                password: canary_pass.into(),
+                authenticator_setup_key: Some(canary_totp_seed.into()),
+            },
+        )
+        .await;
+        let card_ref = save_tab_secret(
+            &secrets,
+            &ledger,
+            "t",
+            "req-card",
+            goat2_contracts::SecretRequestKind::Card,
+            allowed_origin,
+            goat2_contracts::SecretRequestAnswer::SaveCard {
+                number: canary_card_num.into(),
+                expiry_month: "12".into(),
+                expiry_year: "2030".into(),
+                cvc: canary_cvc.into(),
+                name: canary_card_name.into(),
+            },
+        )
+        .await;
+
+        let current_tab_url = Arc::new(std::sync::Mutex::new(
+            "http://localhost:3000/sign-in".to_owned(),
+        ));
+        let url_for_desktop = current_tab_url.clone();
+        let typed_values: Arc<std::sync::Mutex<Vec<(String, String)>>> = Arc::default();
+        let typed_log = typed_values.clone();
+
+        let relay = relay();
+        let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+            ScreenTabRequest::Status { .. } => {
+                let u = url_for_desktop.lock().unwrap().clone();
+                Some(ok(Some(
+                    json!({"url": u, "title": "Auth", "navPhase": "loaded"}),
+                )))
+            }
+            ScreenTabRequest::SetValue { text, .. } => {
+                typed_log
+                    .lock()
+                    .unwrap()
+                    .push(("set_value".into(), text.as_str().to_owned()));
+                Some(ok(None))
+            }
+            ScreenTabRequest::TypeText { text, .. } => {
+                typed_log
+                    .lock()
+                    .unwrap()
+                    .push(("type_text".into(), text.as_str().to_owned()));
+                Some(ok(None))
+            }
+            ScreenTabRequest::PressKey { key, .. } => {
+                typed_log
+                    .lock()
+                    .unwrap()
+                    .push(("press_key".into(), key.as_str().to_owned()));
+                Some(ok(None))
+            }
+            other => desktop(other),
+        });
+
+        let s = supervisor(&relay, None).with_secret_requests(Some(secrets.clone()));
+
+        // 1. Origin mismatch fails closed without consuming the ref or dispatching any fill input.
+        *current_tab_url.lock().unwrap() = "https://other.example/login".into();
+        let r_mismatch = cell(
+            &s,
+            "turn-fill",
+            "fill-mismatch",
+            &format!(
+                "const t = await screen.openTab({{url:'http://localhost:3000'}}); \
+                 screen.state.t = t; \
+                 try {{ await t.fillSecret({{selector:'#tok'}}, '{secret_ref}'); return 'ok'; }} \
+                 catch (e) {{ return [e.code, e.nothingSent]; }}"
+            ),
+        )
+        .await;
+        assert_eq!(
+            r_mismatch.frame["value"],
+            json!(["origin_mismatch", true]),
+            "{}",
+            r_mismatch.frame
+        );
+        assert!(typed_values.lock().unwrap().is_empty());
+
+        // 2. Blocked IdP / payment / GitHub / malformed tab URLs all fail closed without consuming refs!
+        for blocked in [
+            "https://accounts.google.com/v3/signin",
+            "HTTPS://CHECKOUT.STRIPE.COM:443/pay",
+            "https://github.com/org/repo",
+            "",
+            "javascript:alert(1)",
+        ] {
+            *current_tab_url.lock().unwrap() = blocked.into();
+            let r_blk = cell(
+                &s,
+                "turn-fill",
+                "fill-blocked",
+                &format!(
+                    "const t = screen.state.t; \
+                     const out = []; \
+                     for (const fn of [ \
+                         () => t.fillSecret({{selector:'#tok'}}, '{secret_ref}'), \
+                         () => t.fillLogin('{login_ref}'), \
+                         () => t.fillOneTimeCode('{login_ref}'), \
+                         () => t.fillCard('{card_ref}') \
+                     ]) {{ \
+                         try {{ await fn(); out.push(['ok', false, null]); }} \
+                         catch (e) {{ out.push([e.code, e.nothingSent, e.detail?.status]); }} \
+                     }} \
+                     return out"
+                ),
+            )
+            .await;
+            assert_eq!(
+                r_blk.frame["value"],
+                json!([
+                    ["blocked_host", true, "needs_human"],
+                    ["blocked_host", true, "needs_human"],
+                    ["blocked_host", true, "needs_human"],
+                    ["blocked_host", true, "needs_human"],
+                ]),
+                "blocked={blocked}: {}",
+                r_blk.frame
+            );
+            assert!(typed_values.lock().unwrap().is_empty());
+        }
+
+        // 3. On the matching allowed origin, all 4 secret fills succeed, dispatch exact values to
+        // desktop, return value-free receipts, and NEVER leak any secret canary!
+        *current_tab_url.lock().unwrap() = "http://localhost:3000/sign-in".into();
+        let r_ok = cell(
+            &s,
+            "turn-fill",
+            "fill-ok",
+            &format!(
+                "const t = screen.state.t; \
+                 const s = await t.fillSecret({{selector:'#tok'}}, '{secret_ref}'); \
+                 let secondSecretErr = null; \
+                 try {{ await t.fillSecret({{selector:'#tok'}}, '{secret_ref}'); }} catch (e) {{ secondSecretErr = [e.code, e.nothingSent]; }} \
+                 const l = await t.fillLogin('{login_ref}'); \
+                 const c = await t.fillOneTimeCode('{login_ref}'); \
+                 const card = await t.fillCard('{card_ref}'); \
+                 return {{ s, secondSecretErr, l, c, card }}"
+            ),
+        )
+        .await;
+        assert_eq!(r_ok.frame["status"], "completed", "{}", r_ok.frame);
+        let v = &r_ok.frame["value"];
+        // `fillSecret` goes through prelude's `done()` wrapper (`{ok: true, verdict}`), while
+        // `fillLogin`, `fillOneTimeCode`, and `fillCard` return `reply.v` directly.
+        assert_eq!(v["s"]["ok"], true, "{}", r_ok.frame);
+        assert_eq!(v["secondSecretErr"], json!(["ref_unavailable", true]));
+        assert_eq!(v["l"]["filled"], true);
+        assert_eq!(v["l"]["delivery"], "complete");
+        assert_eq!(v["c"]["filled"], true);
+        assert_eq!(v["c"]["delivery"], "complete");
+        assert_eq!(v["card"]["filled"], true);
+        assert_eq!(v["card"]["delivery"], "complete");
+
+        // Zero secret canary leakage in the entire cell result frame!
+        let serialized_frame = r_ok.frame.to_string();
+        for canary in [
+            canary_secret,
+            canary_user,
+            canary_pass,
+            canary_totp_seed,
+            expected_totp,
+            canary_card_num,
+            canary_cvc,
+            canary_card_name,
+        ] {
+            assert!(
+                !serialized_frame.contains(canary),
+                "secret canary {canary} leaked in screen cell frame: {serialized_frame}"
+            );
+        }
+
+        // Exact desktop dispatch sequence verified.
+        let dispatched = typed_values.lock().unwrap().clone();
+        assert_eq!(
+            dispatched,
+            vec![
+                ("set_value".into(), canary_secret.into()),
+                ("type_text".into(), canary_user.into()),
+                ("press_key".into(), "Tab".into()),
+                ("type_text".into(), canary_pass.into()),
+                ("type_text".into(), expected_totp.into()),
+                ("type_text".into(), canary_card_num.into()),
+                ("press_key".into(), "Tab".into()),
+                ("type_text".into(), "12/2030".into()),
+                ("press_key".into(), "Tab".into()),
+                ("type_text".into(), canary_cvc.into()),
+                ("press_key".into(), "Tab".into()),
+                ("type_text".into(), canary_card_name.into()),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn fetch_tab_fetches_allowed_url_and_blocks_post_redirect_to_blocked_host() {
+        let relay = relay();
+        let redirect_mode = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let redir_clone = redirect_mode.clone();
+        let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+            ScreenTabRequest::Evaluate { expression, .. } => {
+                assert!(expression.as_str().contains("fetch("));
+                if redir_clone.load(std::sync::atomic::Ordering::SeqCst) {
+                    Some(ok(Some(json!({
+                        "result": {
+                            "ok": true,
+                            "status": 200,
+                            "url": "https://checkout.stripe.com/pay/secret",
+                            "contentType": "text/html",
+                            "format": "text",
+                            "text": "SENSITIVE_STRIPE_BODY",
+                            "truncated": false
+                        }
+                    }))))
+                } else {
+                    Some(ok(Some(json!({
+                        "result": {
+                            "ok": true,
+                            "status": 200,
+                            "url": "https://example.com/api/data",
+                            "contentType": "application/json",
+                            "format": "text",
+                            "text": "{\"hello\":\"world\"}",
+                            "truncated": false
+                        }
+                    }))))
+                }
+            }
+            other => desktop(other),
+        });
+
+        let s = supervisor(&relay, None);
+        let r_ok = cell(
+            &s,
+            "turn-fetch",
+            "fetch-ok",
+            "const t = await screen.openTab({url:'http://localhost:3000'}); \
+             screen.state.t = t; \
+             return await t.fetch('https://example.com/api/data', {format: 'text', maxChars: 200})",
+        )
+        .await;
+        assert_eq!(r_ok.frame["status"], "completed", "{}", r_ok.frame);
+        assert_eq!(r_ok.frame["value"]["status"], 200);
+        assert_eq!(r_ok.frame["value"]["text"], "{\"hello\":\"world\"}");
+
+        // Post-redirect to a blocked host MUST discard the body and refuse fail-closed.
+        redirect_mode.store(true, std::sync::atomic::Ordering::SeqCst);
+        let r_redir = cell(
+            &s,
+            "turn-fetch",
+            "fetch-redir",
+            "try { return await screen.state.t.fetch('https://example.com/go'); } \
+             catch (e) { return [e.code, e.nothingSent, e.detail?.status]; }",
+        )
+        .await;
+        assert_eq!(
+            r_redir.frame["value"],
+            json!(["blocked_host", true, "needs_human"]),
+            "{}",
+            r_redir.frame
+        );
+        assert!(!r_redir.frame.to_string().contains("SENSITIVE_STRIPE_BODY"));
     }
 }

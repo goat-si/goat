@@ -1,23 +1,24 @@
 // GOAT 2 browser tab overflow menu (v1 apps/web/src/components/preview/PreviewMoreMenu.tsx @ 916b5ccc1b2).
 // Exposes the controls supported by window.goat2Desktop.preview: Hard reload, Open DevTools, Device toolbar toggle,
 // Mute / Unmute tab, and Zoom In / Out / Reset.
-import type { MouseEvent } from "react";
-
 import {
   MinusIcon as Minus,
   MoreVerticalIcon as MoreVertical,
   PlusIcon,
   RotateCcwIcon as RotateCcw,
 } from "../../../components/solar";
-import { Button } from "../../../components/ui/button";
+import { Button, buttonVariants } from "../../../components/ui/button";
 import {
   Menu,
+  MenuGroup,
+  MenuGroupLabel,
   MenuItem,
   MenuPopup,
   MenuSeparator,
   MenuTrigger,
 } from "../../../components/ui/menu";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
+import { cn } from "../../../lib/utils";
 
 export interface PreviewMoreMenuActions {
   readonly hardReload: () => void;
@@ -81,49 +82,55 @@ export function PreviewMoreMenu({
           {audioMuted ? "Unmute tab" : "Mute tab"}
         </MenuItem>
         <MenuSeparator />
-        <MenuItem
-          closeOnClick={false}
-          onClick={(event: MouseEvent) => event.preventDefault()}
-          className="justify-between"
-          disabled={disabled}
-        >
-          <span>Zoom</span>
+        <MenuGroup className="flex items-center justify-between gap-2 px-2 py-1">
+          <MenuGroupLabel className="p-0 text-sm font-normal text-foreground">
+            Zoom
+          </MenuGroupLabel>
           <span className="flex items-center gap-1">
-            <Button
-              variant="outline"
-              size="icon-xs"
-              type="button"
+            <MenuItem
+              closeOnClick={false}
               onClick={actions.zoomOut}
               aria-label="Zoom out"
               disabled={disabled}
+              className={cn(
+                buttonVariants({ variant: "outline", size: "icon-xs" }),
+                "min-h-0 justify-center p-0 [&>svg]:mx-0",
+              )}
             >
               <Minus />
-            </Button>
-            <span className="min-w-12 text-center text-xs tabular-nums text-muted-foreground">
+            </MenuItem>
+            <span
+              aria-live="polite"
+              className="min-w-12 text-center text-xs tabular-nums text-muted-foreground"
+            >
               {zoomLabel}
             </span>
-            <Button
-              variant="outline"
-              size="icon-xs"
-              type="button"
+            <MenuItem
+              closeOnClick={false}
               onClick={actions.zoomIn}
               aria-label="Zoom in"
               disabled={disabled}
+              className={cn(
+                buttonVariants({ variant: "outline", size: "icon-xs" }),
+                "min-h-0 justify-center p-0 [&>svg]:mx-0",
+              )}
             >
               <PlusIcon />
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              type="button"
+            </MenuItem>
+            <MenuItem
+              closeOnClick={false}
               onClick={actions.resetZoom}
               aria-label="Reset zoom"
               disabled={disabled}
+              className={cn(
+                buttonVariants({ variant: "ghost", size: "icon-xs" }),
+                "min-h-0 justify-center p-0 [&>svg]:mx-0",
+              )}
             >
               <RotateCcw />
-            </Button>
+            </MenuItem>
           </span>
-        </MenuItem>
+        </MenuGroup>
       </MenuPopup>
     </Menu>
   );

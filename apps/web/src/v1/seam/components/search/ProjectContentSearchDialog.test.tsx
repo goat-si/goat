@@ -453,4 +453,55 @@ describe("ProjectContentSearchDialog", () => {
     expect(container.textContent).toContain("src/fresh.ts:9");
     expect(container.textContent).not.toContain("src/old.ts:3");
   });
+
+  it("gates remote threads before any local workspace_search_contents RPC and renders remote unavailable state", async () => {
+    const searchMock = vi.fn(async (): Promise<SearchContentsResponse> => ({
+      ok: true,
+      value: {
+        workspaceSearchContents: {
+          matches: [
+            {
+              path: "src/local.ts",
+              lineNumber: 1,
+              lineContent: "LOCAL_LEAK",
+              matchRanges: [{ start: 0, end: 10 }],
+            },
+          ],
+          truncated: false,
+        },
+      },
+    }));
+    installPalettePort(
+      makePalettePort({
+        cwd: "/remote/workspace",
+        activeThreadId: "t-remote",
+        cards: () => ({
+          "t-remote": {
+            id: "t-remote",
+            engine: { cwd: "/remote/workspace" },
+            machine: { nodeId: "peer-build", name: "Build Server" },
+          } as never,
+        }),
+      }),
+    );
+
+    renderDialog(makeFakeHostClient(searchMock));
+    const notice = container.querySelector<HTMLElement>("[data-remote-content-search-unavailable]");
+    expect(notice).not.toBeNull();
+    expect(notice?.textContent).toContain("Build Server");
+
+    const input = container.querySelector<HTMLInputElement>(
+      "input[aria-label='Search workspace contents']",
+    );
+    expect(input?.disabled).toBe(true);
+    if (input) {
+      act(() => setInputValue(input, "LOCAL_LEAK"));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(250);
+      });
+      await flushMicrotasks();
+    }
+    expect(searchMock).not.toHaveBeenCalled();
+    expect(container.textContent).not.toContain("LOCAL_LEAK");
+  });
 });

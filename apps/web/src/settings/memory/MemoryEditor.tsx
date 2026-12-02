@@ -304,11 +304,10 @@ export function MemoryEditor({
           fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",
           fontSize: 12.5,
           lineHeight: "19px",
-          outline: "none",
         }}
       />
 
-      <div style={text(11, FAINT)}>
+      <div style={text(12, FAINT)}>
         Press ⌘S or Ctrl+S to save.
       </div>
     </section>

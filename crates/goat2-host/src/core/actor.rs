@@ -1867,12 +1867,10 @@ impl Actor {
             .ok_or_else(|| Refusal::new(Reason::ThreadNotFound, "thread not found"))?;
         let mut mode = crate::bot::input_mode(&self.host, &card, &input.from, input.mode)
             .unwrap_or_else(|| input_mode_for(card.follow_up_mode.clone()));
-        // When a bot provider switch is queued behind an active run, queue new user messages
-        // as follow-ups rather than steering them into the old provider's finishing turn.
-        if self.deferred_bot_switch.is_some()
-            && matches!(input.from, InputSource::User)
-            && mode == InputMode::Steer
-        {
+        // When a bot provider switch is queued behind an active run, queue new human messages
+        // (local app or Slack) as follow-ups rather than steering them into the old provider's
+        // finishing turn.
+        if self.deferred_bot_switch.is_some() && input.from.is_human() && mode == InputMode::Steer {
             mode = InputMode::Followup;
         }
         // A person's input or a parent's `thread.send` releases a Stop hold (v1: the next send
@@ -7182,6 +7180,145 @@ mod external_mcp_session_tests {
             "failed start must not retain reference secret guards"
         );
 
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn deferred_bot_switch_downgrades_slack_steer_to_followup() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let store = Arc::new(store);
+        let thread_id = ThreadId::new("bot-slack-switch-thread");
+        let card: goat2_contracts::ThreadCard = serde_json::from_str(include_str!(
+            "../../../goat2-contracts/tests/fixtures/thread_card/example.json"
+        ))
+        .unwrap();
+        store
+            .create(
+                &thread_id,
+                goat2_contracts::ThreadCreated {
+                    kind: goat2_contracts::ThreadKind::Bot,
+                    title: "bot slack switch".into(),
+                    project_id: None,
+                    bot_id: Some(goat2_contracts::BotId::new("bot-1")),
+                    parent: None,
+                    launched_by: None,
+                    side_chat_of: None,
+                    forked_from: None,
+                    engine_ref: None,
+                    workspace: None,
+                    client_request_id: None,
+                    request_hash: None,
+                    engine: card.engine.clone(),
+                    follow_up_mode: FollowUpMode::Steer,
+                },
+            )
+            .unwrap();
+
+        let fake = FakeEngine::new(FakeScript {
+            auto_finish: false,
+            ..FakeScript::default()
+        });
+        let options = HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into());
+        let host = Host::open(
+            options,
+            store,
+            Arc::new(fake.clone()),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.start(&[]).await.unwrap();
+
+        // Start an active run on the bot thread so a provider switch must defer.
+        host.command(goat2_contracts::ClientFrame::SendInput {
+            req_id: "bot-req-1".into(),
+            client_request_id: "bot-in-1".into(),
+            thread_id: thread_id.clone(),
+            text: "first turn".into(),
+            mode: InputMode::Steer,
+            attachments: None,
+            workspace_strategy: None,
+        })
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while host
+                .runtime_of(&thread_id)
+                .is_none_or(|rt| rt.active_run.is_none())
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("bot run should become active");
+
+        // Queue a deferred provider switch to a different provider instance while busy.
+        let mut next_selection = card.engine.model_selection.clone();
+        next_selection.instance_id = goat2_contracts::ProviderInstanceId::new("other-provider");
+        crate::core::commands::ask(&host, &thread_id, |reply| super::Msg::SwitchProvider {
+            selection: next_selection,
+            defer_if_busy: true,
+            runtime_mode: None,
+            follow_up_mode: None,
+            reply,
+        })
+        .await
+        .unwrap();
+
+        // Send a Slack human message with mode Steer while deferred_bot_switch is armed.
+        let slack_from = InputSource::Slack {
+            connection_id: "slack-conn".into(),
+            team_id: "T_TEAM".into(),
+            channel_id: "C_CHAN".into(),
+            user_id: "U_HUMAN".into(),
+            thread_ts: Some("1700.1".into()),
+            message_ts: "1700.2".into(),
+            reply_address: goat2_contracts::ReplyAddress {
+                channel_id: "C_CHAN".into(),
+                thread_ts: Some("1700.1".into()),
+                team_id: Some("T_TEAM".into()),
+                reply_broadcast: false,
+            },
+        };
+        let ack = crate::core::commands::ask(&host, &thread_id, |reply| {
+            super::Msg::Input(
+                super::NewInput {
+                    from: slack_from,
+                    mode: Some(InputMode::Steer),
+                    text: "slack message during switch".into(),
+                    attachments: Vec::new(),
+                    client_request_id: "slack-in-2".into(),
+                    created_by: None,
+                    creation_source: None,
+                    sender_thread_id: None,
+                    kind: None,
+                    source: None,
+                    request_hash: None,
+                    target_boundary: None,
+                    caller_run: None,
+                },
+                reply,
+            )
+        })
+        .await
+        .unwrap();
+
+        // Verify the accepted Slack input was downgraded from Steer to Followup!
+        let (lines, _) = host.store().read_page(&thread_id, u64::MAX, 50).unwrap();
+        let accepted = lines
+            .into_iter()
+            .find_map(|l| match l.event {
+                LogEvent::InputAccepted(i) if i.input_id == ack.input_id => Some(i),
+                _ => None,
+            })
+            .expect("accepted slack input logged");
+        assert_eq!(
+            accepted.mode,
+            InputMode::Followup,
+            "Slack human input must be downgraded from Steer to Followup while deferred_bot_switch is pending"
+        );
+
+        let _ = fake.finish_turn(&thread_id, "done");
         host.shutdown().await;
     }
 }

@@ -4,7 +4,8 @@ import type { ThreadView } from "./store.ts";
 import { askAnswer } from "./askAnswer.ts";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 
-export interface TranscriptUser { kind: "user"; key: string; inputId: string; text: string; at: string; clientRequestId: string; source: "user" | "system" | "child" | "slack" }
+export type SlackInputSource = Extract<QueuedInput["source"], { kind: "slack" }>;
+export interface TranscriptUser { kind: "user"; key: string; inputId: string; text: string; at: string; clientRequestId: string; source: "user" | "system" | "child" | "slack"; slack?: SlackInputSource }
 export interface TranscriptBot { kind: "bot"; key: string; text: string; at: string; streaming: boolean }
 export interface WorkStep { key: string; verb: string; detail: string; extra?: string; status: TurnItem["status"] }
 export interface TranscriptWork { kind: "work"; key: string; runId: string; startedAt: string; finishedAt: string | null; outcome: string | null; steps: WorkStep[] }
@@ -98,6 +99,7 @@ interface AcceptedInfo {
   at: string;
   clientRequestId: string;
   source: TranscriptUser["source"];
+  inputSource: QueuedInput["source"];
   order: number;
 }
 
@@ -196,7 +198,7 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
   const fallbackInput = (inputId: string): QueuedInput | undefined => {
     const a = accepted.get(inputId);
     if (!a) return undefined;
-    return { inputId, text: a.text, mode: "followup", source: { kind: a.source } as QueuedInput["source"] };
+    return { inputId, text: a.text, mode: "followup", source: a.inputSource };
   };
   const takePendingSteer = (inputId: string): QueuedInput | undefined => {
     const pending = pendingSteers.get(inputId);
@@ -250,7 +252,7 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
       // run, a steered one already reached the active run, a pending steer is in flight, a held one awaits resend/drop.
       const heldEntries = line.fold.heldInputs.flatMap((h) => h.inputs);
       for (const q of [...line.fold.queuedInputs, ...(line.fold.steeredInputs ?? []), ...(line.fold.pendingSteers ?? []), ...heldEntries]) {
-        if (!accepted.has(q.inputId)) recordAccepted(q.inputId, { text: q.text, at: line.at, clientRequestId: "", source: q.source.kind });
+        if (!accepted.has(q.inputId)) recordAccepted(q.inputId, { text: q.text, at: line.at, clientRequestId: "", source: q.source.kind, inputSource: q.source });
       }
       for (const q of line.fold.steeredInputs ?? []) {
         steeredInputs.set(q.inputId, q);
@@ -274,7 +276,7 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
     switch (line.type) {
       case "input.accepted": {
         const source = line.from.kind;
-        recordAccepted(line.inputId, { text: line.text, at: line.at, clientRequestId: line.clientRequestId, source });
+        recordAccepted(line.inputId, { text: line.text, at: line.at, clientRequestId: line.clientRequestId, source, inputSource: line.from });
         out.acceptedClientRequestIds.add(line.clientRequestId);
         if (!queueById.has(line.inputId)) {
           if (line.startsRun === true) starting.add(line.inputId);
@@ -484,7 +486,16 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
               shown.add(id);
               pendingDelivered.delete(id);
               takeFromQueue(id);
-              out.entries.push({ kind: "user", key: id, inputId: id, text: a.text, at: a.at, clientRequestId: a.clientRequestId, source: a.source });
+              out.entries.push({
+                kind: "user",
+                key: id,
+                inputId: id,
+                text: a.text,
+                at: a.at,
+                clientRequestId: a.clientRequestId,
+                source: a.source,
+                ...(a.inputSource.kind === "slack" ? { slack: a.inputSource } : {}),
+              });
             }
           }
         }
@@ -503,7 +514,16 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
           shown.add(id);
           pendingDelivered.delete(id);
           takeFromQueue(id);
-          out.entries.push({ kind: "user", key: id, inputId: id, text: a.text, at: a.at, clientRequestId: a.clientRequestId, source: a.source });
+          out.entries.push({
+            kind: "user",
+            key: id,
+            inputId: id,
+            text: a.text,
+            at: a.at,
+            clientRequestId: a.clientRequestId,
+            source: a.source,
+            ...(a.inputSource.kind === "slack" ? { slack: a.inputSource } : {}),
+          });
         }
       }
     }

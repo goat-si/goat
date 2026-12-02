@@ -5,6 +5,7 @@
 import { useState, type ReactNode } from "react";
 import * as P from "../paper/parts.tsx";
 import { useHostContext } from "../host/HostProvider.tsx";
+import { useWebT } from "../i18n/index.ts";
 import type { UiState } from "../ui-state/uiState.ts";
 import type { ServerProviderEntry } from "./wire.ts";
 import { useAction, useProviderCall, useProviderEntries, useProvidersRefused } from "./context.tsx";
@@ -52,7 +53,7 @@ export function ProvidersMode({ ui, setUi, top, rail, nav, sidebar }: { ui: UiSt
   const refused = useProvidersRefused();
   let main: ReactNode;
   if (!entries && refused) main = <Centered>Providers are not available on this host: {refused}</Centered>;
-  else if (!entries) main = <Centered>Loading providers…</Centered>;
+  else if (!entries) main = <ProvidersLoadingSkeleton />;
   else if (view === "add") main = <Catalog key={ui.settingsSearch?.customNonce ?? ui.settingsSearch?.customName ?? ""} entries={entries} keptOff={keptOff} hidden={hidden} onAdded={onAdded} initialCustomName={ui.settingsSearch?.customName} />;
   else if (!selected) main = <FirstRun entries={entries} keptOff={keptOff} hidden={hidden} onAdded={onAdded} onBrowse={openCatalog} />;
   else main = <ProviderDetail key={selected.instanceId} entry={selected} now={now} onKeptOff={setKeptOff} onRemoved={hide} onDeleted={forget} onSelect={select} />;
@@ -86,6 +87,73 @@ export function ProvidersMode({ ui, setUi, top, rail, nav, sidebar }: { ui: UiSt
 
 function Centered({ children }: { children: ReactNode }) {
   return <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", ...text(13, MUTED) }}>{children}</div>;
+}
+
+function ProvidersLoadingSkeleton() {
+  const webT = useWebT();
+  const bar = (width: string, height: number) => (
+    <div
+      aria-hidden="true"
+      data-providers-skeleton-line=""
+      style={{
+        backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
+        borderRadius: 6,
+        height,
+        width,
+      }}
+    />
+  );
+  return (
+    <div
+      role="status"
+      aria-busy="true"
+      aria-label={webT("settings.providers.loadingAria")}
+      data-providers-loading=""
+      style={{
+        boxSizing: "border-box",
+        display: "flex",
+        flexDirection: "column",
+        gap: 20,
+        maxWidth: 720,
+        paddingBlock: 28,
+        paddingInline: 32,
+        width: "100%",
+      }}
+    >
+      <div style={{ alignItems: "center", display: "flex", gap: 12 }}>
+        <div
+          aria-hidden="true"
+          style={{
+            backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
+            borderRadius: 10,
+            flexShrink: 0,
+            height: 36,
+            width: 36,
+          }}
+        />
+        <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 6 }}>
+          {bar("180px", 16)}
+          {bar("120px", 12)}
+        </div>
+      </div>
+      {[0, 1, 2].map((idx) => (
+        <div
+          key={idx}
+          style={{
+            borderTop: `1px solid ${LINE}`,
+            display: "flex",
+            flexDirection: "column",
+            gap: 10,
+            paddingTop: 16,
+          }}
+        >
+          {bar("96px", 12)}
+          {bar(idx === 0 ? "72%" : idx === 1 ? "58%" : "44%", 14)}
+        </div>
+      ))}
+      <div style={text(12, MUTED)}>{webT("settings.providers.loading")}</div>
+    </div>
+  );
 }
 
 const latestCheck = (all: string[]) => all.reduce<string | null>((a, b) => (a === null || Date.parse(b) > Date.parse(a) ? b : a), null);

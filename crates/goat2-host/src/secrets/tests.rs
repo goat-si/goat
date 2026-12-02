@@ -2945,3 +2945,220 @@ async fn reserves_code_while_a_fill_is_in_flight_and_releases_it_after_no_delive
         Some(LoginDelivery::Complete)
     );
 }
+
+#[tokio::test]
+async fn blocked_hosts_refuse_idp_payment_and_malformed_origins_at_answer_consume_and_use() {
+    use crate::secrets::blocked_hosts::{
+        BLOCKED_HOST_CODE, BlockedHostCategory, NEEDS_HUMAN_STATUS, PAYMENT_CHECKOUT_HOSTS,
+    };
+
+    let canary_secret = "SECRET_BLOCKLIST_CANARY_987654";
+    let canary_pass = "PASS_BLOCKLIST_CANARY_456789";
+
+    // 1. Answer-time enforcement: blocked IdP, payment, and malformed origins fail closed without
+    // writing to the secret store or leaking any secret value; Decline still succeeds.
+    for (blocked_origin, expected_cat) in [
+        (
+            "https://accounts.google.com",
+            BlockedHostCategory::IdentityProvider,
+        ),
+        (
+            "https://login.microsoftonline.com",
+            BlockedHostCategory::IdentityProvider,
+        ),
+        ("https://github.com", BlockedHostCategory::IdentityProvider),
+        (
+            "https://checkout.stripe.com",
+            BlockedHostCategory::PaymentCheckout,
+        ),
+        (
+            "HTTPS://PAY.PAYPAL.COM:443/checkout",
+            BlockedHostCategory::PaymentCheckout,
+        ),
+        (
+            "https://user:pass@tosspayments.com:8443/pay",
+            BlockedHostCategory::PaymentCheckout,
+        ),
+        ("javascript:alert(1)", BlockedHostCategory::MalformedTarget),
+        ("", BlockedHostCategory::MalformedTarget),
+    ] {
+        let h = Harness::new(Options {
+            site_origin: Some(blocked_origin),
+            ..Options::default()
+        });
+        let err = h
+            .answer(SecretRequestAnswer::Save {
+                secret: canary_secret.into(),
+            })
+            .await
+            .unwrap_err();
+        assert!(err.is_blocked_host(), "origin={blocked_origin}: {err:?}");
+        assert_eq!(err.reason.as_str(), BLOCKED_HOST_CODE);
+        let signal = err.blocked_host.as_ref().expect("handoff signal");
+        assert_eq!(signal.status, NEEDS_HUMAN_STATUS);
+        assert_eq!(signal.category, expected_cat, "origin={blocked_origin}");
+        assert!(
+            h.store.values().is_empty(),
+            "blocked answer must never persist secret"
+        );
+        for rendered in [format!("{err:?}"), format!("{err}")] {
+            assert!(!rendered.contains(canary_secret));
+        }
+        // Declining a blocked card remains allowed so pending UI cards can be dismissed.
+        h.answer(SecretRequestAnswer::Decline).await.unwrap();
+    }
+
+    // 2. Consume/use-time enforcement: a valid ref bound to an allowed origin is NEVER consumed
+    // when presented against a blocked IdP, any of the 23 payment hosts, or a malformed origin.
+    let h_secret = Harness::new(Options {
+        site_origin: Some(ORIGIN),
+        ..Options::default()
+    });
+    h_secret
+        .answer(SecretRequestAnswer::Save {
+            secret: canary_secret.into(),
+        })
+        .await
+        .unwrap();
+    let secret_ref = h_secret.saved_ref().unwrap();
+    let me = thread();
+
+    for rule in PAYMENT_CHECKOUT_HOSTS {
+        for variant in [
+            format!("https://{}", rule.host),
+            format!(
+                "HTTPS://CHECKOUT.{}:443/pay",
+                rule.host.to_ascii_uppercase()
+            ),
+            format!("https://example.com@sub.{}:8443", rule.host),
+        ] {
+            let err = h_secret
+                .service
+                .consume_for_origin(&secret_ref, &me, &variant)
+                .await
+                .unwrap_err();
+            assert!(err.is_blocked_host(), "variant={variant}: {err:?}");
+            assert_eq!(err.reason.as_str(), BLOCKED_HOST_CODE);
+            assert_eq!(
+                err.blocked_host.as_ref().unwrap().category,
+                BlockedHostCategory::PaymentCheckout
+            );
+            assert!(!format!("{err:?}").contains(canary_secret));
+        }
+    }
+    for bad_origin in [
+        "https://accounts.google.com",
+        "https://github.com",
+        "https://acme.okta.com:8443",
+        "",
+        "not-a-url",
+        "file:///etc/passwd",
+    ] {
+        let err = h_secret
+            .service
+            .consume_for_origin(&secret_ref, &me, bad_origin)
+            .await
+            .unwrap_err();
+        assert!(err.is_blocked_host(), "bad_origin={bad_origin}: {err:?}");
+    }
+    // The untouched ref still consumes cleanly on its legitimate allowed origin!
+    let val = h_secret
+        .service
+        .consume_for_origin(&secret_ref, &me, ORIGIN)
+        .await
+        .expect("ref remains intact after blocked-origin refusals");
+    assert_eq!(val.expose(), canary_secret);
+
+    // 3. use_login / use_card / use_one_time_code also enforce blocked_hosts without invoking fill
+    // or burning the ref.
+    let h_login = Harness::new(login_options());
+    h_login
+        .answer(login("alice", canary_pass, Some(KEY)))
+        .await
+        .unwrap();
+    let login_ref = h_login.saved_ref().unwrap();
+    let invoked = Arc::new(AtomicBool::new(false));
+    let inv_clone = invoked.clone();
+    let err = h_login
+        .service
+        .use_login(
+            target(&login_ref, &me, "HTTPS://ACCOUNTS.GOOGLE.COM:443"),
+            move |_| {
+                inv_clone.store(true, Ordering::SeqCst);
+                done(LoginDelivery::Complete)
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(!invoked.load(Ordering::SeqCst));
+    match err {
+        UseError::Secret(e) => {
+            assert!(e.is_blocked_host());
+            assert_eq!(
+                e.blocked_host.as_ref().unwrap().category,
+                BlockedHostCategory::IdentityProvider
+            );
+        }
+        other => panic!("expected UseError::Secret(blocked_host), got {other:?}"),
+    }
+    // Still works on allowed ORIGIN.
+    assert_eq!(
+        h_login
+            .service
+            .use_login(target(&login_ref, &me, ORIGIN), |item| async move {
+                assert_eq!(item.password, canary_pass);
+                Ok::<_, ()>(LoginDelivery::Complete)
+            })
+            .await
+            .unwrap(),
+        LoginDelivery::Complete
+    );
+    // One-time code also rejects blocked origins without burning its remaining fills.
+    let err = h_login
+        .service
+        .use_one_time_code(
+            target(&login_ref, &me, "https://checkout.stripe.com"),
+            |_| done(LoginDelivery::Complete),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.reason().map(|r| r.as_str()), Some(BLOCKED_HOST_CODE));
+    assert_eq!(
+        h_login
+            .service
+            .use_one_time_code(target(&login_ref, &me, ORIGIN), |_| done(
+                LoginDelivery::Complete
+            ))
+            .await
+            .unwrap(),
+        LoginDelivery::Complete
+    );
+
+    // 4. Defense in depth: even a pre-existing stored secret whose saved origin is a blocked host
+    // is refused at consume/use time and never returned or passed to a fill callback.
+    let legacy_ref = h_secret.service.ref_for(&me, &"legacy-req".into());
+    let legacy_name = format!(
+        "secret-request-{}",
+        &legacy_ref.as_str()["secret-ref:".len()..]
+    );
+    let legacy_envelope = serde_json::json!({
+        "scope": SCOPE,
+        "value": canary_secret,
+        "savedAt": START,
+        "origin": "https://checkout.stripe.com"
+    });
+    h_secret
+        .store
+        .set(&legacy_name, &serde_json::to_vec(&legacy_envelope).unwrap())
+        .unwrap();
+    let legacy_err = h_secret
+        .service
+        .consume_for_origin(&legacy_ref, &me, ORIGIN)
+        .await
+        .unwrap_err();
+    assert!(legacy_err.is_blocked_host());
+    assert_eq!(
+        legacy_err.blocked_host.as_ref().unwrap().category,
+        BlockedHostCategory::PaymentCheckout
+    );
+}

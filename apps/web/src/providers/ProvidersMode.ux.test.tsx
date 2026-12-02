@@ -715,4 +715,51 @@ describe("ProvidersMode UX requirements", () => {
       expect(onDeleted).not.toHaveBeenCalled();
     });
   });
+
+  describe("Requirement 4: Platform-neutral machine label and structured loading skeleton", () => {
+    it("renders structured accessible loading skeleton while provider entries are pending", () => {
+      const pendingPort = {
+        subscribe: () => () => {},
+        onRefused: () => () => {},
+        watchState: () => () => {},
+        call: vi.fn(async () => ({})) as unknown as HostProviderPort["call"],
+      } as unknown as HostProviderPort;
+      const hostValue = { client: { setDocumentHidden: () => {} }, now: () => new Date(NOW) } as unknown as HostContextValue;
+
+      const container = mount(
+        <HostProvider value={hostValue}>
+          <ProvidersProvider port={pendingPort}>
+            <ProvidersMode ui={{ ...DEFAULT_UI, mode: "settings" }} setUi={() => {}} top={null} rail={null} nav={null} />
+          </ProvidersProvider>
+        </HostProvider>,
+      );
+
+      const loading = container.querySelector<HTMLElement>("[data-providers-loading]");
+      expect(loading).not.toBeNull();
+      expect(loading?.getAttribute("role")).toBe("status");
+      expect(loading?.getAttribute("aria-busy")).toBe("true");
+      expect(loading?.querySelectorAll("[data-providers-skeleton-line]").length).toBeGreaterThanOrEqual(3);
+    });
+
+    it('uses platform-neutral "This machine" label instead of hardcoded "This Mac" in ProviderDetail', () => {
+      const entries = demoProviderEntries(AT);
+      const codex = entries.find((entry) => entry.instanceId === "codex")!;
+      const handle = makeReactivePort(entries);
+
+      const container = mount(
+        <ProvidersProvider port={handle.port}>
+          <ProviderDetail
+            entry={codex}
+            now={NOW}
+            onKeptOff={() => {}}
+            onRemoved={() => {}}
+            onSelect={() => {}}
+          />
+        </ProvidersProvider>,
+      );
+
+      expect(container.textContent).toContain("This machine");
+      expect(container.textContent).not.toContain("This Mac");
+    });
+  });
 });

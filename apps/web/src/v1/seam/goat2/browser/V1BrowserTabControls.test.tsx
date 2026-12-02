@@ -259,12 +259,17 @@ describe("V1BrowserTab controls, actions, recovery, and history", () => {
     expect(bridgeCalls).toContainEqual(["setAudioMuted", runtimeTabId, true]);
 
     act(() => trigger!.click());
-    const zoomInBtn = document.querySelector<HTMLButtonElement>('[aria-label="Zoom in"]');
-    const zoomOutBtn = document.querySelector<HTMLButtonElement>('[aria-label="Zoom out"]');
-    const resetZoomBtn = document.querySelector<HTMLButtonElement>('[aria-label="Reset zoom"]');
+    // WCAG 4.1.2: menu items must never contain nested interactive buttons.
+    expect(document.querySelectorAll('[role="menuitem"] button')).toHaveLength(0);
+    const zoomInBtn = document.querySelector<HTMLElement>('[aria-label="Zoom in"]');
+    const zoomOutBtn = document.querySelector<HTMLElement>('[aria-label="Zoom out"]');
+    const resetZoomBtn = document.querySelector<HTMLElement>('[aria-label="Reset zoom"]');
     expect(zoomInBtn).not.toBeNull();
     expect(zoomOutBtn).not.toBeNull();
     expect(resetZoomBtn).not.toBeNull();
+    expect(zoomInBtn?.getAttribute("role")).toBe("menuitem");
+    expect(zoomOutBtn?.getAttribute("role")).toBe("menuitem");
+    expect(resetZoomBtn?.getAttribute("role")).toBe("menuitem");
     act(() => {
       zoomInBtn!.click();
       zoomOutBtn!.click();

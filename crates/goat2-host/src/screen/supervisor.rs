@@ -712,12 +712,13 @@ impl CellActions {
         match method {
             Open | Navigate | Reload => self.open = true,
             Back | Forward | Click | RightClick | Hover | TypeText | PressKey | Scroll
-            | SetValue | Drag | SelectText | Select | Dialog | Upload | Evaluate => {
+            | SetValue | Drag | SelectText | Select | Dialog | Upload | Evaluate | FillLogin
+            | FillCard | FillOneTimeCode | FillSecret => {
                 self.input = true;
             }
-            // Closing, reading, and managing tabs are not input of their own.
+            // Closing, reading, fetching, and managing tabs are not input of their own.
             Close | Observe | Logs | Screenshot | VerifyState | WaitFor | ListTabs | SelectTab
-            | Claim | Keep | Status | ReadPage => {}
+            | Claim | Keep | Status | ReadPage | Fetch => {}
         }
     }
 
@@ -771,6 +772,7 @@ impl Drop for Ticket {
 pub struct Supervisor {
     app_engine: Option<Arc<dyn super::app_port::AppEngine>>,
     tab_port: Option<Arc<dyn super::relay::TabPort>>,
+    secret_requests: std::sync::OnceLock<Arc<crate::secrets::SecretRequests>>,
     threads: Mutex<HashMap<String, Arc<Thread>>>,
     slots: Arc<Semaphore>,
     live_slots: Arc<Semaphore>,
@@ -796,10 +798,25 @@ impl Supervisor {
         self.tab_port = tab_port;
         self
     }
+    /// Wires the host's [crate::secrets::SecretRequests] service for origin-bound tab secret fills.
+    pub fn with_secret_requests(
+        self,
+        secret_requests: Option<Arc<crate::secrets::SecretRequests>>,
+    ) -> Self {
+        if let Some(secrets) = secret_requests {
+            let _ = self.secret_requests.set(secrets);
+        }
+        self
+    }
+    /// Lazily attaches [crate::secrets::SecretRequests] after [crate::core::Host] initializes it.
+    pub fn set_secret_requests(&self, secret_requests: Arc<crate::secrets::SecretRequests>) {
+        let _ = self.secret_requests.set(secret_requests);
+    }
     pub fn with_idle(path: PathBuf, idle: Duration) -> Self {
         Self {
             app_engine: None,
             tab_port: None,
+            secret_requests: std::sync::OnceLock::new(),
             threads: Mutex::new(HashMap::new()),
             slots: Arc::new(Semaphore::new(CAPACITY)),
             live_slots: Arc::new(Semaphore::new(CAPACITY)),
@@ -972,7 +989,7 @@ impl Supervisor {
         let reset = request.reset;
         let result = tokio::select! { biased;
             _ = ticket.cancel.changed() => { child.kill().await; return Err(SupervisorError::Stopped); },
-            result = child.child().run_with_engine(request, &ticket.thread_id, self.app_engine.clone(), self.tab_port.clone(), ticket.thread.bindings.clone(), ticket.landed.clone(), ticket.images.clone(), ticket.actions.clone()) => result,
+            result = child.child().run_with_engine(request, &ticket.thread_id, self.app_engine.clone(), self.tab_port.clone(), self.secret_requests.get().cloned(), ticket.thread.bindings.clone(), ticket.landed.clone(), ticket.images.clone(), ticket.actions.clone()) => result,
         };
         let frame = result?;
         let expired = matches!(frame["status"].as_str(), Some("deadline" | "stopped"));

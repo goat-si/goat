@@ -375,8 +375,13 @@ describe("Settings > Memory wiring and UI (1:1 MS-H contracts)", () => {
       await new Promise((resolve) => setTimeout(resolve, 35));
     });
     expect(container.querySelector("[data-memory-compact-notice]")?.textContent).toContain(
-      "Compacted memory — freed",
+      "Compacted memory. Freed",
     );
+    expect(container.textContent).not.toContain("—");
+    const sub12Elements = Array.from(container.querySelectorAll<HTMLElement>("*")).filter(
+      (el) => el.style.fontSize === "11px",
+    );
+    expect(sub12Elements).toEqual([]);
 
     await act(async () => {
       findButton(container, "Rebuild search index")?.click();

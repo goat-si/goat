@@ -1,8 +1,10 @@
 import { ThreadId, type ResolvedKeybindingsConfig } from "@goat/contracts";
+import type { MachineRef } from "@goat2/contracts-rs";
 import { scopeThreadRef, scopedThreadKey } from "@goat/client-runtime/environment";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat/shared/keybindings";
-import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
-import { useClient } from "../../../host/HostProvider.tsx";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useClient, useOptionalHostClient } from "../../../host/HostProvider.tsx";
+import { useWebT } from "../../../i18n/index.ts";
 import { useMainComposer } from "../../../threads/mainComposer.ts";
 import { ChatTerminalDrawers } from "../../components/chat/ChatTerminalDrawers";
 import { isTerminalToggleShortcut, shortcutLabelForCommand, type ShortcutEventLike } from "../../keybindings";
@@ -20,6 +22,17 @@ import { ThreadProjectScriptsControl, useProjectScriptRunError, useProjectScript
 import { useTerminalContextInserter } from "./terminal/terminalContextInsert";
 
 const refOf = (threadId: string) => scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId));
+const noSubscribe = () => () => {};
+
+/** Remote relayed cards carry `card.machine`; local host cards omit it. */
+function useRemoteThreadMachine(threadId: string | null): MachineRef | null {
+  const client = useOptionalHostClient();
+  return useSyncExternalStore(
+    client?.subscribe ?? noSubscribe,
+    () => (client === null || threadId === null ? null : (client.getSnapshot().state.cards[threadId]?.machine ?? null)),
+    () => null,
+  );
+}
 
 /** Default v1 terminal.toggle binding label (mod+j); components should prefer useThreadTerminalDrawer().shortcutLabel for live rebinds. */
 export const terminalToggleShortcutLabel = shortcutLabelForCommand(DEFAULT_RESOLVED_KEYBINDINGS, "terminal.toggle");
@@ -138,6 +151,9 @@ export function V1ThreadTerminal({ threadId, cwd, composerArea = null }: {
   composerArea?: HTMLElement | null;
 }) {
   const client = useClient();
+  const webT = useWebT();
+  const remoteMachine = useRemoteThreadMachine(threadId);
+  const isRemote = remoteMachine !== null;
   const threadRef = threadId === null ? null : refOf(threadId);
   const open = useTerminalUiStateStore((state) =>
     selectThreadTerminalUiState(state.terminalUiStateByThreadKey, threadRef).terminalOpen);
@@ -167,7 +183,8 @@ export function V1ThreadTerminal({ threadId, cwd, composerArea = null }: {
   // A thread without a folder opens its terminals in its project's root (v1 gitCwd), script runs included.
   const folder = useThreadTerminalCwd(threadId, cwd);
   // P3-T project scripts: script.<id>.run shortcuts for the thread's project, and a failed run's message.
-  useProjectScriptShortcuts(threadId, cwd);
+  // Never arm local project-script shortcuts for remote threads.
+  useProjectScriptShortcuts(isRemote ? null : threadId, isRemote ? null : cwd);
   const runError = useProjectScriptRunError(threadId);
   const handleAddTerminalContext = useTerminalContextInserter(threadId);
 
@@ -194,21 +211,48 @@ export function V1ThreadTerminal({ threadId, cwd, composerArea = null }: {
     return () => window.removeEventListener("keydown", onKey, true);
   }, []);
 
+  const remoteMachineName = remoteMachine
+    ? (remoteMachine.name.trim() || remoteMachine.nodeId.trim() || webT("remote.fallbackMachine"))
+    : null;
+
   return (
     <div style={{ flexShrink: 0 }}>
       <V1Boundary>
-        {runError.error !== null && (
+        {!isRemote && runError.error !== null && (
           <div role="alert" data-project-script-error="" className="flex items-center gap-2 px-3 py-1 text-xs text-destructive">
             <span className="min-w-0 flex-1 truncate">{runError.error}</span>
             <button type="button" className="text-muted-foreground hover:text-foreground" onClick={runError.dismiss}>Dismiss</button>
           </div>
         )}
+        {isRemote && open && threadId !== null && remoteMachineName !== null && (
+          <div
+            role="status"
+            data-remote-terminal-unavailable=""
+            className="flex items-start justify-between gap-3 border-t border-border bg-card px-4 py-3 text-xs"
+          >
+            <div className="flex min-w-0 flex-col gap-0.5">
+              <span className="font-medium text-foreground">
+                {webT("remote.terminal.title", { machine: remoteMachineName })}
+              </span>
+              <span className="text-muted-foreground">
+                {webT("remote.terminal.detail", { machine: remoteMachineName })}
+              </span>
+            </div>
+            <button
+              type="button"
+              className="shrink-0 rounded-md border border-border px-2 py-1 text-xs font-medium text-foreground hover:bg-accent"
+              onClick={() => toggleThreadTerminalDrawer(threadId)}
+            >
+              {webT("remote.terminal.close")}
+            </button>
+          </div>
+        )}
         <AppAtomRegistryProvider>
           <ChatTerminalDrawers
-            activeThreadKey={threadRef ? scopedThreadKey(threadRef) : null}
-            activeTerminalOpen={open}
+            activeThreadKey={isRemote ? null : (threadRef ? scopedThreadKey(threadRef) : null)}
+            activeTerminalOpen={!isRemote && open}
             composerHeight={composerHeight}
-            launchContext={folder ? { cwd: folder } : null}
+            launchContext={!isRemote && folder ? { cwd: folder } : null}
             splitShortcutLabel={shortcutLabelForCommand(keybindings, "terminal.split") ?? undefined}
             splitVerticalShortcutLabel={shortcutLabelForCommand(keybindings, "terminal.splitVertical") ?? undefined}
             newShortcutLabel={shortcutLabelForCommand(keybindings, "terminal.new") ?? undefined}
@@ -228,6 +272,8 @@ export function V1ThreadProjectScripts({ threadId, cwd, displayMode = "toolbar" 
   cwd: string | null;
   displayMode?: "toolbar" | "panel";
 }) {
+  const remoteMachine = useRemoteThreadMachine(threadId);
+  if (remoteMachine !== null) return null;
   return (
     <V1Boundary data-project-scripts="" style={{ display: "contents" }}>
       <AppAtomRegistryProvider>

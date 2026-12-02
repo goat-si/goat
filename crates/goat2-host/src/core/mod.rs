@@ -1254,31 +1254,31 @@ impl Host {
     /// Host-owned secure-input service (`<dataDir>/secrets`), initialized on `Host::start` or
     /// first access (keeping `Arc::get_mut(&mut host.inner)` valid right after `Host::open`).
     pub fn secret_requests(&self) -> Option<&Arc<crate::secrets::SecretRequests>> {
-        self.inner
-            .secret_requests
-            .get_or_init(|| {
-                let secrets_dir = self.inner.opts.data_dir.join("secrets");
-                let ledger = Arc::new(secret_ledger::HostSecretLedger::new(
-                    Arc::downgrade(&self.inner),
-                    self.inner.secret_clock.clone(),
-                ));
-                crate::secrets::FileSecretStore::open(secrets_dir)
-                    .and_then(|store| {
-                        crate::secrets::SecretRequests::new(
-                            Arc::new(store),
-                            ledger,
-                            Some(self.inner.secret_reader.clone()),
-                            self.inner.secret_clock.clone(),
-                        )
-                    })
-                    .map(Arc::new)
-                    .map_err(|e| {
-                        tracing::warn!(kind = e.kind(), "secret requests store is not available");
-                        e.to_string()
-                    })
-            })
-            .as_ref()
-            .ok()
+        let result = self.inner.secret_requests.get_or_init(|| {
+            let secrets_dir = self.inner.opts.data_dir.join("secrets");
+            let ledger = Arc::new(secret_ledger::HostSecretLedger::new(
+                Arc::downgrade(&self.inner),
+                self.inner.secret_clock.clone(),
+            ));
+            crate::secrets::FileSecretStore::open(secrets_dir)
+                .and_then(|store| {
+                    crate::secrets::SecretRequests::new(
+                        Arc::new(store),
+                        ledger,
+                        Some(self.inner.secret_reader.clone()),
+                        self.inner.secret_clock.clone(),
+                    )
+                })
+                .map(Arc::new)
+                .map_err(|e| {
+                    tracing::warn!(kind = e.kind(), "secret requests store is not available");
+                    e.to_string()
+                })
+        });
+        if let Ok(secrets) = result {
+            self.inner.screen.set_secret_requests(secrets.clone());
+        }
+        result.as_ref().ok()
     }
 
     /// Password-manager reference reader wired into this host.

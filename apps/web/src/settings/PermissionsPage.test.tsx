@@ -333,4 +333,34 @@ describe("permissions", () => {
     el.remove();
   });
 
+  it("renders a localized macOS-only informational card instead of null on non-macOS / Web", async () => {
+    command.mockReset();
+    watch.mockReset();
+    watch.mockImplementation(() => () => {});
+    Object.defineProperty(window, "goat2Desktop", { configurable: true, value: undefined });
+    Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
+
+    const el = document.createElement("div");
+    document.body.append(el);
+    const root = createRoot(el);
+    await act(async () => root.render(<PermissionsSettingsMain />));
+
+    const page = el.querySelector<HTMLElement>('[data-settings-page="permissions"]');
+    expect(page).not.toBeNull();
+    const card = el.querySelector<HTMLElement>("[data-permissions-unavailable]");
+    expect(card).not.toBeNull();
+    expect(card?.textContent).toContain("System permissions are macOS-only");
+    expect(command).not.toHaveBeenCalled();
+
+    await act(async () => {
+      document.documentElement.lang = "ko";
+      await Promise.resolve();
+    });
+    expect(card?.textContent).toContain("시스템 권한은 macOS 전용이에요");
+
+    document.documentElement.lang = "en";
+    await act(async () => root.unmount());
+    el.remove();
+  });
+
 });

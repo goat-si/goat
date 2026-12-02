@@ -593,6 +593,88 @@ describe("G12 streaming cleanup, offset-0 replay guard, and queue sync", () => {
     s4 = run(s4, ev(line(7, "2026-11-30T01:00:05Z", { type: "request.resolved", requestId: "resend:r4", outcome: "resend" })));
     expect(deriveThread(s4.threads.t).queued.map((q) => q.inputId)).toEqual(["st1"]);
   });
+
+  it("preserves full InputSource::Slack fields across transcript entries and fallbackInput recovery", () => {
+    const slackSource = {
+      kind: "slack" as const,
+      connectionId: "conn-slack-1",
+      teamId: "T999",
+      channelId: "C888",
+      userId: "U777",
+      threadTs: "1700000100.000100",
+      messageTs: "1700000101.000200",
+      replyAddress: {
+        channelId: "C888",
+        threadTs: "1700000100.000100",
+        teamId: "T999",
+        replyBroadcast: false,
+      },
+    };
+    // 1) Delivered Slack input retains full slack metadata on TranscriptUser.
+    const deliveredState = run(
+      withSub(),
+      ev(line(1, "2026-11-30T02:00:00Z", {
+        type: "input.accepted",
+        inputId: "sl-1",
+        from: slackSource,
+        mode: "followup",
+        text: "Deploy staging",
+        clientRequestId: "slack-req-1",
+      })),
+      ev(line(2, "2026-11-30T02:00:01Z", {
+        type: "run.started",
+        runId: "r-sl-1",
+        inputIds: ["sl-1"],
+        generation: 1,
+        engineRef: null,
+      })),
+    );
+    const derivedDelivered = deriveThread(deliveredState.threads.t);
+    expect(derivedDelivered.entries).toEqual([
+      expect.objectContaining({
+        kind: "user",
+        inputId: "sl-1",
+        source: "slack",
+        slack: slackSource,
+      }),
+    ]);
+
+    // 2) fallbackInput path: active run interrupted before reaching engine restores queued input with full Slack fields.
+    const fallbackState = run(
+      withSub(),
+      ev(line(1, "2026-11-30T02:00:00Z", {
+        type: "checkpoint",
+        card: card("t", 1),
+        fold: {
+          activeRunId: "r-sl-2",
+          activeRunInputIds: ["sl-2"],
+          activeRunReachedEngine: false,
+          queuedInputs: [],
+          steeredInputs: [
+            { inputId: "sl-2", text: "Retry from Slack", mode: "steer", source: slackSource },
+          ],
+          pendingSteers: [],
+          heldInputs: [],
+          openRequests: [],
+          runningChildIds: [],
+          lastRunOutcome: null,
+          counters: { inputs: 1, runs: 1, items: 0 },
+        },
+      })),
+      ev(line(2, "2026-11-30T02:00:02Z", {
+        type: "run.finished",
+        runId: "r-sl-2",
+        outcome: "interrupted",
+      })),
+    );
+    const derivedFallback = deriveThread(fallbackState.threads.t);
+    expect(derivedFallback.queued).toEqual([
+      expect.objectContaining({
+        inputId: "sl-2",
+        source: slackSource,
+      }),
+    ]);
+  });
 });
 
 describe("botRows", () => {

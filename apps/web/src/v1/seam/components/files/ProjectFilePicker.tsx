@@ -3,8 +3,11 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
 import { ThreadId, type ProjectEntry } from "@goat/contracts";
+import type { MachineRef } from "@goat2/contracts-rs";
 
+import type { HostClient } from "../../../../host/client.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
+import { useWebT } from "../../../../i18n/index.ts";
 import { isImeComposingEvent } from "../../../../ui-state/ime.ts";
 import { FileIcon, LoaderCircleIcon, SearchIcon } from "../../../components/solar";
 import { cn } from "../../../lib/utils";
@@ -17,18 +20,29 @@ const SEARCH_DEBOUNCE_MS = 120;
 const SEARCH_LIMIT = 80;
 const MAX_QUERY_LENGTH = 256;
 
-function resolveActiveThreadCwd(port: PaletteHostPort | null): {
+function resolveActiveThreadCwd(
+  port: PaletteHostPort | null,
+  hostClient: HostClient | null,
+): {
   readonly activeThreadId: string | null;
   readonly cwd: string | null;
+  readonly remoteMachine: MachineRef | null;
 } {
   const activeThreadId = port?.activeThreadId ?? null;
   if (!activeThreadId || !port) {
-    return { activeThreadId: null, cwd: null };
+    return { activeThreadId: null, cwd: null, remoteMachine: null };
   }
+  const portCard = port.cards()?.[activeThreadId];
+  const hostCard =
+    portCard ??
+    (hostClient && typeof hostClient.getSnapshot === "function"
+      ? hostClient.getSnapshot().state.cards[activeThreadId]
+      : undefined);
+  const remoteMachine = hostCard?.machine ?? null;
   const direct = port.cwd?.trim();
-  if (direct) return { activeThreadId, cwd: direct };
-  const cardCwd = port.cards()?.[activeThreadId]?.engine.cwd?.trim();
-  return { activeThreadId, cwd: cardCwd || null };
+  if (direct) return { activeThreadId, cwd: direct, remoteMachine };
+  const cardCwd = hostCard?.engine.cwd?.trim();
+  return { activeThreadId, cwd: cardCwd || null, remoteMachine };
 }
 
 function splitEntryPath(entryPath: string): { readonly fileName: string; readonly dirPath: string } {
@@ -44,10 +58,15 @@ function splitEntryPath(entryPath: string): { readonly fileName: string; readonl
 }
 
 export function ProjectFilePicker(props: { readonly setOpen: (open: boolean) => void }) {
+  const webT = useWebT();
   const port = usePalettePort();
   const hostClient = useOptionalHostClient();
-  const { activeThreadId, cwd } = resolveActiveThreadCwd(port);
-  const canSearch = Boolean(activeThreadId && cwd);
+  const { activeThreadId, cwd, remoteMachine } = resolveActiveThreadCwd(port, hostClient);
+  const isRemote = remoteMachine !== null;
+  const remoteMachineName = remoteMachine
+    ? (remoteMachine.name.trim() || remoteMachine.nodeId.trim() || webT("remote.fallbackMachine"))
+    : null;
+  const canSearch = Boolean(activeThreadId && cwd && !isRemote);
   const isOffline = Boolean(port && !port.connected);
 
   const [query, setQuery] = useState("");
@@ -69,7 +88,7 @@ export function ProjectFilePicker(props: { readonly setOpen: (open: boolean) => 
 
   // oxlint-disable-next-line goat/react-effect-budget -- debounced workspace file search synchronized with host query
   useEffect(() => {
-    if (!cwd || isOffline) {
+    if (!cwd || isOffline || isRemote) {
       requestIdRef.current += 1;
       setEntries([]);
       setTruncated(false);
@@ -127,10 +146,10 @@ export function ProjectFilePicker(props: { readonly setOpen: (open: boolean) => 
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [cwd, hostClient, isOffline, query]);
+  }, [cwd, hostClient, isOffline, isRemote, query]);
 
   const openEntry = (entry: ProjectEntry) => {
-    if (entry.kind !== "file") return;
+    if (isRemote || entry.kind !== "file") return;
     if (activeThreadId) {
       useRightPanelStore
         .getState()
@@ -212,7 +231,20 @@ export function ProjectFilePicker(props: { readonly setOpen: (open: boolean) => 
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
-        {!canSearch ? (
+        {isRemote && remoteMachineName !== null ? (
+          <div
+            role="status"
+            data-remote-file-picker-unavailable=""
+            className="flex flex-col items-center gap-1 px-4 py-8 text-center"
+          >
+            <div className="text-sm font-medium text-foreground">
+              {webT("remote.filePicker.title", { machine: remoteMachineName })}
+            </div>
+            <div className="max-w-sm text-xs text-muted-foreground">
+              {webT("remote.filePicker.detail", { machine: remoteMachineName })}
+            </div>
+          </div>
+        ) : !canSearch ? (
           <div className="px-4 py-8 text-center text-sm text-muted-foreground">
             Open a thread with a workspace folder to search files.
           </div>
@@ -296,11 +328,13 @@ export function ProjectFilePicker(props: { readonly setOpen: (open: boolean) => 
 
       <div className="flex items-center justify-between gap-2 border-t border-border/60 bg-foreground/[0.025] px-3.5 py-2 text-xs text-muted-foreground">
         <span>
-          {!canSearch
-            ? "Open a thread with a workspace folder"
-            : truncated
-              ? `Showing first ${entries.length} matches (truncated)`
-              : `${entries.length} ${entries.length === 1 ? "file" : "files"}`}
+          {isRemote && remoteMachineName !== null
+            ? webT("remote.filePicker.footer", { machine: remoteMachineName })
+            : !canSearch
+              ? "Open a thread with a workspace folder"
+              : truncated
+                ? `Showing first ${entries.length} matches (truncated)`
+                : `${entries.length} ${entries.length === 1 ? "file" : "files"}`}
         </span>
         <span className="shrink-0">↑↓ Navigate · ↵ Open · Esc Close</span>
       </div>

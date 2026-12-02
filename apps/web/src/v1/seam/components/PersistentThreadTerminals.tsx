@@ -10,6 +10,7 @@ import type { ScopedThreadRef, ThreadId, ResolvedKeybindingsConfig } from "@goat
 import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from "react";
 import { useClient, useHostSelector } from "../../../host/HostProvider.tsx";
 import type { TerminalSummary } from "../../../host/wire.ts";
+import { useWebT } from "../../../i18n/index.ts";
 import { isImeComposingEvent } from "../../../ui-state/ime.ts";
 import ThreadTerminalDrawer from "../../components/ThreadTerminalDrawer";
 import {
@@ -78,12 +79,16 @@ export function PersistentThreadTerminalDrawer({
   onAddTerminalContext,
 }: Props) {
   const client = useClient();
+  const webT = useWebT();
   const connection = useHostSelector((snapshot) => snapshot.connection);
+  const remoteMachine = useHostSelector((snapshot) => snapshot.state.cards[threadId]?.machine ?? null);
+  const isRemote = remoteMachine !== null;
   const threadCwd = useHostSelector((snapshot) => snapshot.state.cards[threadId]?.engine.cwd);
   const cwd = launchContext?.cwd ?? threadCwd;
   const layout = useTerminalUiStateStore((state) => selectThreadTerminalUiState(state.terminalUiStateByThreadKey, threadRef));
   const visible = active && layout.terminalOpen;
-  const { registry, state: terminals } = useThreadTerminals(client, threadId);
+  // Never acquire, list, open, or keep alive local PTYs for a remote thread.
+  const { registry, state: terminals } = useThreadTerminals(client, isRemote ? null : threadId);
   const { summaries, listRevision, opening } = terminals;
   const error = terminals.listError ?? terminals.errors.drawer;
   useReconcilePanelTerminals(threadRef, summaries);
@@ -95,18 +100,18 @@ export function PersistentThreadTerminalDrawer({
   const autoOpen = useRef(true);
 
   const owner = `drawer:${useId()}`;
-  const shownKey = visible ? drawerIds.join("\0") : "";
+  const shownKey = visible && !isRemote ? drawerIds.join("\0") : "";
   useLayoutEffect(() => {
-    visibleRef.current = visible;
+    visibleRef.current = visible && !isRemote;
     setTerminalsVisible(threadId, owner, shownKey === "" ? [] : shownKey.split("\0"));
     return () => {
       visibleRef.current = false;
       setTerminalsVisible(threadId, owner, []);
     };
-  }, [threadId, owner, visible, shownKey]);
+  }, [threadId, owner, visible, isRemote, shownKey]);
 
   const launch = (direction?: "horizontal" | "vertical") => {
-    if (!cwd || !registry) return;
+    if (isRemote || !cwd || !registry) return;
     const start = currentLayout(threadRef);
     const group = start.terminalGroups.find(({ id }) => id === start.activeTerminalGroupId);
     if (direction && group && group.terminalIds.length >= MAX_TERMINALS_PER_GROUP) return;
@@ -129,13 +134,14 @@ export function PersistentThreadTerminalDrawer({
   };
 
   // The saved layout's terminals keep their host watch while the drawer is mounted, finished ones included.
-  const keptKey = layout.terminalIds.join("\0");
+  const keptKey = isRemote ? "" : layout.terminalIds.join("\0");
   useLayoutEffect(() => registry?.keep(owner, keptKey === "" ? [] : keptKey.split("\0")), [registry, owner, keptKey]);
 
   // The server owns the IDs. Keep v1's order and split layout for the IDs it still serves, minus the ones a panel tab
   // holds, and adopt only live terminals (adoptDrawerTerminalIds). Runs for each host list, also one the registry made
   // before this drawer mounted.
   const adoptList = useEffectEvent((next: ReadonlyArray<TerminalSummary>) => {
+    if (isRemote) return;
     const first = autoOpen.current;
     autoOpen.current = false;
     const ids = adoptDrawerTerminalIds(currentLayout(threadRef).terminalIds, next, panelIds);
@@ -144,17 +150,18 @@ export function PersistentThreadTerminalDrawer({
     else if (visible && first) focusActiveDrawerTerminal(threadRef);
   });
   // summaries also changes with this client's own opens and closes; only a host list is adopted.
-  const adoptLatest = useEffectEvent(() => { if (summaries) adoptList(summaries); });
-  useEffect(() => { if (listRevision > 0) adoptLatest(); }, [listRevision]);
+  const adoptLatest = useEffectEvent(() => { if (!isRemote && summaries) adoptList(summaries); });
+  useEffect(() => { if (!isRemote && listRevision > 0) adoptLatest(); }, [isRemote, listRevision]);
 
   const close = (terminalId: string) => {
+    if (isRemote) return;
     void registry?.close(terminalId, "drawer", () => {
       useTerminalUiStateStore.getState().closeTerminal(threadRef, terminalId);
       if (visibleRef.current) focusActiveDrawerTerminal(threadRef);
     });
   };
 
-  useTerminalChords("drawer", visible, keybindings, {
+  useTerminalChords("drawer", visible && !isRemote, keybindings, {
     split: (direction) => launch(direction),
     create: () => launch(),
     close: () => {
@@ -166,6 +173,30 @@ export function PersistentThreadTerminalDrawer({
       }
     },
   });
+
+  if (isRemote) {
+    if (!visible) return null;
+    const machine = remoteMachine.name.trim() || remoteMachine.nodeId.trim() || webT("remote.fallbackMachine");
+    return (
+      <div
+        role="status"
+        data-remote-terminal-unavailable=""
+        className="flex items-start justify-between gap-3 border-t border-border bg-card px-4 py-3 text-xs"
+      >
+        <div className="flex min-w-0 flex-col gap-0.5">
+          <span className="font-medium text-foreground">{webT("remote.terminal.title", { machine })}</span>
+          <span className="text-muted-foreground">{webT("remote.terminal.detail", { machine })}</span>
+        </div>
+        <button
+          type="button"
+          className="shrink-0 rounded-md border border-border px-2 py-1 text-xs font-medium text-foreground hover:bg-accent"
+          onClick={() => useTerminalUiStateStore.getState().setTerminalOpen(threadRef, false)}
+        >
+          {webT("remote.terminal.close")}
+        </button>
+      </div>
+    );
+  }
 
   if (!cwd) return null;
   const launchLocations = new Map(summaries?.map((summary) => [summary.terminalId, { cwd: summary.cwd }]));
@@ -240,7 +271,11 @@ export function PersistentThreadTerminalPanel({
   onAddTerminalContext,
 }: PersistentThreadTerminalPanelProps) {
   const client = useClient();
-  const { registry, state: terminals } = useThreadTerminals(client, threadId);
+  const webT = useWebT();
+  const remoteMachine = useHostSelector((snapshot) => snapshot.state.cards[threadId]?.machine ?? null);
+  const isRemote = remoteMachine !== null;
+  // Never acquire, list, open, or keep alive local PTYs for a remote thread.
+  const { registry, state: terminals } = useThreadTerminals(client, isRemote ? null : threadId);
   useReconcilePanelTerminals(threadRef, terminals.summaries);
   const error = terminals.listError ?? terminals.errors.panel;
   const labels = labelsOf(terminals.summaries);
@@ -250,15 +285,16 @@ export function PersistentThreadTerminalPanel({
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
   const owner = `panel:${surface.id}:${useId()}`;
   // The tab's terminals keep their host watch while it is mounted, finished ones included (a tab never adopts).
-  const keptKey = surface.terminalIds.join("\0");
+  const keptKey = isRemote ? "" : surface.terminalIds.join("\0");
   useLayoutEffect(() => registry?.keep(owner, keptKey === "" ? [] : keptKey.split("\0")), [registry, owner, keptKey]);
-  const shownKey = visible ? terminalIds.join("\0") : "";
+  const shownKey = visible && !isRemote ? terminalIds.join("\0") : "";
   useLayoutEffect(() => {
     setTerminalsVisible(threadId, owner, shownKey === "" ? [] : shownKey.split("\0"));
     return () => setTerminalsVisible(threadId, owner, []);
   }, [threadId, owner, shownKey]);
 
   const place = (direction?: "horizontal" | "vertical") => {
+    if (isRemote) return;
     if (direction && terminalIds.length >= MAX_TERMINALS_PER_GROUP) return;
     void registry?.launch(cwd, "panel", ({ terminalId }) => {
       const store = useRightPanelStore.getState();
@@ -268,13 +304,14 @@ export function PersistentThreadTerminalPanel({
     });
   };
   const close = (terminalId: string) => {
+    if (isRemote) return;
     void registry?.close(terminalId, "panel", () => {
       useTerminalUiStateStore.getState().closeTerminal(threadRef, terminalId);
       useRightPanelStore.getState().closeTerminal(threadRef, surface.id, terminalId);
       focusActivePanelTerminal(threadRef);
     });
   };
-  useTerminalChords("right-panel", visible, keybindings, {
+  useTerminalChords("right-panel", visible && !isRemote, keybindings, {
     split: (direction) => place(direction),
     create: () => place(),
     close: () => {
@@ -282,6 +319,20 @@ export function PersistentThreadTerminalPanel({
       if (label) void confirmTerminalClose([label]).then((confirmed) => { if (confirmed) close(activeTerminalId); });
     },
   });
+
+  if (isRemote) {
+    const machine = remoteMachine.name.trim() || remoteMachine.nodeId.trim() || webT("remote.fallbackMachine");
+    return (
+      <div data-panel-terminal={surface.id} className="flex min-h-0 flex-1 flex-col items-center justify-center p-6 text-center">
+        {visible && (
+          <div role="status" data-remote-terminal-unavailable="" className="flex max-w-sm flex-col gap-1.5">
+            <div className="text-sm font-medium text-foreground">{webT("remote.terminal.title", { machine })}</div>
+            <div className="text-xs text-muted-foreground">{webT("remote.terminal.detail", { machine })}</div>
+          </div>
+        )}
+      </div>
+    );
+  }
 
   const launchLocations = new Map(terminals.summaries?.map((summary) => [summary.terminalId, { cwd: summary.cwd }]));
   return (
