@@ -1,3 +1,4 @@
+import { useGT } from "../../i18n/I18nProvider";
 import { selectedNavigationTab, visibleNavigationTabs } from "./navigation-tab-order";
 import { requireNativeView } from "expo";
 import type { NativeSyntheticEvent, ViewProps } from "react-native";
@@ -14,6 +15,7 @@ const NativeSidebarTabBar = requireNativeView<
     selectedColor: string;
     appearance: string;
     showsCompose: boolean;
+    composeLabel: string;
     compact?: boolean;
     onSelectionChange: (event: NativeSyntheticEvent<{ tab: string }>) => void;
     onCompose: () => void;
@@ -25,6 +27,7 @@ export function WorkspaceSidebarTabs(props: {
   readonly compact?: boolean;
   readonly reserveComposeSpace?: boolean;
 }) {
+  const gt = useGT();
   const workspace = useWorkspaceTabs()!;
   const { layout } = useAdaptiveWorkspaceLayout();
   const order = useNavigationTabOrder();
@@ -46,6 +49,7 @@ export function WorkspaceSidebarTabs(props: {
       )}
       selectedColor={colors["--color-primary"]}
       appearance={colorScheme}
+      composeLabel={gt("New chat")}
       showsCompose={Boolean(props.onNewTask)}
       compact={props.compact}
       onCompose={() => props.onNewTask?.()}
