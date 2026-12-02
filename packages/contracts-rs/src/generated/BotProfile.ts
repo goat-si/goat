@@ -25,4 +25,9 @@ instructions?: string,
 /**
  * RFC 3339 timestamp when this bot was archived; absent when active.
  */
-archivedAt?: string, };
+archivedAt?: string,
+/**
+ * When true, this bot is bidirectionally isolated from shared account memory
+ * (`USER.md`, global `MEMORY.md`, shared topic pages, and shared episodic extraction).
+ */
+excludeSharedMemory?: boolean, };

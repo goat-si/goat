@@ -395,6 +395,8 @@ pub enum Msg {
         /// Approval-redaction guards for resolved external MCP server secrets; transferred into
         /// [Session] on success and dropped immediately on any failed, cancelled, or fenced start.
         approval_guards: Vec<crate::secrets::approval_values::ApprovalValueRegistration>,
+        /// Frozen session-start L1 `<goat_memory>` snapshot (Memory v2 §4.1, Invariant #6).
+        frozen_l1: Option<crate::memory::context::FrozenL1Context>,
     },
     Engine {
         pgen: u64,
@@ -599,6 +601,15 @@ struct ActiveRun {
     /// records stoppedBy person), written on its run.finished only when it ends interrupted.
     /// The only source of run.finished stoppedBy. Boxed: rare, and Phase stays small.
     interrupted_by: Option<Box<InterruptedBy>>,
+    /// Boxed turn-digest metadata (raw user messages + touched file paths) so `Phase` stays small.
+    digest_capture: Box<RunDigestCapture>,
+}
+
+/// Captured structured digest fields for an active run (zero raw tool dumps).
+#[derive(Default)]
+struct RunDigestCapture {
+    user_messages: Vec<String>,
+    touched_paths: Vec<String>,
 }
 
 /// [ActiveRun::interrupted_by].
@@ -618,6 +629,16 @@ struct Session {
     /// Approval-redaction guards for resolved external MCP server secrets injected into this
     /// engine process; dropped automatically in [Actor::drop_session].
     _secret_guards: Vec<crate::secrets::approval_values::ApprovalValueRegistration>,
+    /// Frozen session-start L1 snapshot (`l1_hash` immutable for the lifetime of this session).
+    frozen_l1: Option<crate::memory::context::FrozenL1Context>,
+    /// True once this session's `Provided` L1 memory receipt has been recorded.
+    provided_receipt_recorded: bool,
+    /// Per-session deduplication set of already-injected `<recalled_memories>` chunk keys.
+    recalled_chunks: std::collections::HashSet<(String, String)>,
+    /// Number of turns in this session that already received `<recalled_memories>`.
+    recalled_turns_count: u32,
+    /// Most recent raw user message in this session (context for short follow-up recall queries).
+    last_user_message: Option<String>,
 }
 
 /// An armed end-of-turn settle (v1 ThreadSettlementAfterRun.ts `make` / `settleAfterRun`).
@@ -1339,8 +1360,9 @@ impl Actor {
                     result,
                     usage_epoch,
                     approval_guards,
+                    frozen_l1,
                 } => {
-                    self.on_started(pgen, start, result, usage_epoch, approval_guards)
+                    self.on_started(pgen, start, result, usage_epoch, approval_guards, frozen_l1)
                         .await;
                     self.pending_starts -= 1;
                 }
@@ -1566,8 +1588,9 @@ impl Actor {
                 result,
                 usage_epoch,
                 approval_guards,
+                frozen_l1,
             } => {
-                self.on_started(pgen, start, result, usage_epoch, approval_guards)
+                self.on_started(pgen, start, result, usage_epoch, approval_guards, frozen_l1)
                     .await;
                 self.pending_starts -= 1;
             }
@@ -2152,6 +2175,9 @@ impl Actor {
                 {
                     run.steered.push(q.input_id.clone());
                     run.steers.accepted += 1;
+                    if q.source.is_human() && !q.text.trim().is_empty() {
+                        run.digest_capture.user_messages.push(q.text.clone());
+                    }
                 }
                 Ok(Some(run_id))
             }
@@ -3390,6 +3416,7 @@ impl Actor {
                     start,
                     result: Err("the host is shutting down".to_owned()),
                     approval_guards: Vec::new(),
+                    frozen_l1: None,
                 });
                 return;
             }
@@ -3399,6 +3426,7 @@ impl Actor {
             let mut approval_guards: Vec<
                 crate::secrets::approval_values::ApprovalValueRegistration,
             > = Vec::new();
+            let mut frozen_l1: Option<crate::memory::context::FrozenL1Context> = None;
             // The thread's provider instance picks the driver (the factory registry).
             let result = match host.inner.providers.factory_for_start(&instance) {
                 Ok((factory, target, driver)) => {
@@ -3447,20 +3475,34 @@ impl Actor {
                     })
                     .await
                     .unwrap_or_default();
-                    let memory_block = match host.inner.store.card(&spec.thread_id) {
+                    frozen_l1 = match host.inner.store.card(&spec.thread_id) {
                         Some(card) => {
                             let memory_ceiling = host.inner.memory.thread_ceiling(&spec.thread_id);
-                            crate::memory::context::session_memory_block(
+                            let bot_profile = if card.kind == ThreadKind::Bot {
+                                crate::bot::registry::bot_of_thread(&host, &spec.thread_id)
+                            } else {
+                                None
+                            };
+                            let opts = crate::memory::context::SessionMemoryOptions {
+                                memory_enabled: settings.memory_enabled,
+                                thread_kind: card.kind.clone(),
+                                ceiling: memory_ceiling,
+                                bot_id: bot_profile.as_ref().map(|b| b.bot_id.as_str().to_owned()),
+                                exclude_shared_memory: bot_profile
+                                    .as_ref()
+                                    .is_some_and(|b| b.exclude_shared_memory),
+                                incognito: false,
+                            };
+                            crate::memory::context::build_frozen_session_l1(
                                 &host.inner.memory,
-                                settings.memory_enabled,
-                                &card.kind,
-                                memory_ceiling,
+                                &opts,
                             )
                             .await
                         }
                         // Fail closed when the thread card is missing.
                         None => None,
                     };
+                    let memory_block = frozen_l1.as_ref().map(|f| f.rendered.clone());
                     let provider_code_mode = host
                         .inner
                         .providers
@@ -3568,6 +3610,7 @@ impl Actor {
                     start,
                     result: Err("the host is shutting down".to_owned()),
                     approval_guards: Vec::new(),
+                    frozen_l1: None,
                 });
                 return;
             }
@@ -3577,6 +3620,7 @@ impl Actor {
                 start,
                 result,
                 approval_guards,
+                frozen_l1,
             });
         });
         self.host.start_task(start, task.abort_handle());
@@ -3589,6 +3633,7 @@ impl Actor {
         result: Result<EngineHandle, String>,
         usage_epoch: u64,
         approval_guards: Vec<crate::secrets::approval_values::ApprovalValueRegistration>,
+        frozen_l1: Option<crate::memory::context::FrozenL1Context>,
     ) {
         // Every way out settles the start, after any engine shutdown below has finished.
         let _settle = SettleStart(self.host.clone(), start);
@@ -3641,6 +3686,11 @@ impl Actor {
                     driver: handle.engine_ref.driver.clone(),
                     usage_epoch,
                     _secret_guards: approval_guards,
+                    frozen_l1,
+                    provided_receipt_recorded: false,
+                    recalled_chunks: std::collections::HashSet::new(),
+                    recalled_turns_count: 0,
+                    last_user_message: None,
                 });
                 let mut events = handle.events;
                 let tx = self.tx.clone();
@@ -4166,6 +4216,107 @@ impl Actor {
             self.continuations
                 .push((batch[0].input_id.clone(), key.clone()));
         }
+        // Memory v2 §4.1 + §4.2: record session-start L1 `Provided` receipt once against the first
+        // turn's run_id, and perform universal per-turn `<recalled_memories>` append-only input
+        // injection (120ms hard deadline) right before `session.start_turn(inputs, &settings)`.
+        let mut newly_recalled_keys: Vec<(String, String)> = Vec::new();
+        let mut recalled_this_turn = false;
+        let mut recorded_provided_this_turn = false;
+        if portable.is_ok() && continuation.is_none() {
+            let (
+                frozen_l1_for_receipt,
+                frozen_has_bot_mem,
+                prior_recalled_chunks,
+                prior_recall_turns,
+                prev_user_msg,
+            ) = if let Some(live) = self.session.as_mut() {
+                let receipt_l1 = if !live.provided_receipt_recorded {
+                    live.provided_receipt_recorded = true;
+                    live.frozen_l1.clone()
+                } else {
+                    None
+                };
+                let has_bot_mem = live
+                    .frozen_l1
+                    .as_ref()
+                    .is_some_and(|f| f.bot_memory_included);
+                (
+                    receipt_l1,
+                    has_bot_mem,
+                    live.recalled_chunks.clone(),
+                    live.recalled_turns_count,
+                    live.last_user_message.clone(),
+                )
+            } else {
+                (None, false, std::collections::HashSet::new(), 0, None)
+            };
+
+            if let Some(frozen) = &frozen_l1_for_receipt {
+                recorded_provided_this_turn = true;
+                crate::memory::context::record_frozen_l1_receipt(
+                    &self.host.inner.memory,
+                    &self.id,
+                    Some(run_id.as_str()),
+                    frozen,
+                );
+            }
+
+            if let Some(current_msg) = raw_user_query.as_deref() {
+                let bot_profile = if card.kind == ThreadKind::Bot {
+                    crate::bot::registry::bot_of_thread(&self.host, &self.id)
+                } else {
+                    None
+                };
+                let memory_settings = self.host.inner.settings.get();
+                let is_slash = super::handoff::is_deferred_slash_command(&batch)
+                    || crate::memory::recall::is_bare_slash_input(current_msg);
+                let recall_req = crate::memory::recall::TurnRecallRequest {
+                    thread_id: self.id.clone(),
+                    turn_id: Some(run_id.as_str().to_owned()),
+                    memory_enabled: memory_settings.memory_enabled,
+                    thread_kind: card.kind.clone(),
+                    ceiling: self.host.inner.memory.thread_ceiling(&self.id),
+                    incognito: false,
+                    is_continuation: false,
+                    is_bare_slash_command: is_slash,
+                    bot_id: bot_profile.as_ref().map(|b| b.bot_id.as_str().to_owned()),
+                    exclude_shared_memory: bot_profile
+                        .as_ref()
+                        .is_some_and(|b| b.exclude_shared_memory),
+                    current_user_message: current_msg.to_owned(),
+                    previous_user_message: prev_user_msg,
+                    project_key: card.project_id.as_ref().map(|p| p.as_str().to_owned()),
+                    cwd: Some(cwd.clone()),
+                    prior_recall_turns,
+                    brief_included_bot_notes: brief.is_some() && !frozen_has_bot_mem,
+                };
+                let mut dedup_set = prior_recalled_chunks;
+                if let Some(recalled) = crate::memory::recall::recall_for_turn(
+                    &self.host.inner.memory,
+                    &recall_req,
+                    &mut dedup_set,
+                )
+                .await
+                    && let Some(last_input) = inputs.last_mut()
+                {
+                    if last_input.text.is_empty() {
+                        last_input.text = recalled.rendered_block.clone();
+                    } else {
+                        last_input.text.push_str("\n\n");
+                        last_input.text.push_str(&recalled.rendered_block);
+                    }
+                    newly_recalled_keys = recalled
+                        .chunks
+                        .iter()
+                        .map(|c| c.chunk_key.clone())
+                        .collect();
+                    recalled_this_turn = true;
+                    if let Some(live) = self.session.as_mut() {
+                        live.recalled_chunks = dedup_set;
+                    }
+                }
+            }
+        }
         let result = match portable {
             Err(reason) => TurnStartResult::Declined { reason },
             Ok(_) => match &continuation {
@@ -4177,6 +4328,14 @@ impl Actor {
         // Accepted alone binds nothing: TurnStarted (or the turn's end) settles the gate.
         if !matches!(result, TurnStartResult::Accepted { .. }) {
             self.host.refuse_start_gate(&self.id, &run_id);
+            if let Some(live) = self.session.as_mut() {
+                if recorded_provided_this_turn {
+                    live.provided_receipt_recorded = false;
+                }
+                for key in &newly_recalled_keys {
+                    live.recalled_chunks.remove(key);
+                }
+            }
         }
         match result {
             TurnStartResult::Accepted { turn_id } => {
@@ -4207,6 +4366,22 @@ impl Actor {
                 if let Some((_, brief)) = brief {
                     crate::bot::brief_taken(&self.host, brief);
                 }
+                if let Some(live) = self.session.as_mut() {
+                    if recalled_this_turn {
+                        live.recalled_turns_count = live.recalled_turns_count.saturating_add(1);
+                    }
+                    if let Some(msg) = &raw_user_query
+                        && !msg.trim().is_empty()
+                        && !crate::memory::recall::is_bare_slash_input(msg)
+                    {
+                        live.last_user_message = Some(msg.clone());
+                    }
+                }
+                let run_user_messages: Vec<String> = batch
+                    .iter()
+                    .filter(|q| q.source.is_human() && !q.text.trim().is_empty())
+                    .map(|q| q.text.clone())
+                    .collect();
                 self.phase = Phase::Running(ActiveRun {
                     run_id,
                     turn_id,
@@ -4219,6 +4394,10 @@ impl Actor {
                     no_cascade: false,
                     interrupted_by: None,
                     steers: RunSteers::default(),
+                    digest_capture: Box::new(RunDigestCapture {
+                        user_messages: run_user_messages,
+                        touched_paths: Vec::new(),
+                    }),
                 });
             }
             TurnStartResult::RefusedUnowned { reason } => {
@@ -4350,6 +4529,7 @@ impl Actor {
                     no_cascade: false,
                     interrupted_by: None,
                     steers: RunSteers::default(),
+                    digest_capture: Box::default(),
                 });
                 self.finish_run(RunOutcome::KnownUnknown, Some(reason))
                     .await;
@@ -4463,6 +4643,36 @@ impl Actor {
                     let text = text.clone();
                     self.host
                         .runtime_update(&self.id, |rt| rt.last_answer = text);
+                }
+                if active
+                    && let TurnItemBody::FileChange {
+                        file_name, changes, ..
+                    } = &item.body
+                    && let Phase::Running(active_run) = &mut self.phase
+                {
+                    const MAX_TOUCHED_PATHS: usize = 64;
+                    let mut push_path = |p: &str| {
+                        let clean = p.trim();
+                        if !clean.is_empty()
+                            && active_run.digest_capture.touched_paths.len() < MAX_TOUCHED_PATHS
+                            && !active_run
+                                .digest_capture
+                                .touched_paths
+                                .iter()
+                                .any(|e| e == clean)
+                        {
+                            active_run
+                                .digest_capture
+                                .touched_paths
+                                .push(clean.to_owned());
+                        }
+                    };
+                    if let Some(details) = changes {
+                        for detail in details {
+                            push_path(&detail.path);
+                        }
+                    }
+                    push_path(file_name);
                 }
                 // The stream leaves the live set before its item.completed is appended: a
                 // subscriber never sends its text after that line (core/mod.rs StreamingText).
@@ -5339,6 +5549,49 @@ impl Actor {
                     self.id.clone(),
                     run.run_id.clone(),
                 );
+                // Memory v2 §6.1: emit non-blocking structured turn digest (user messages, final
+                // answer, touched paths — zero raw tool dumps!) for post-session extraction.
+                if let Some(card) = self.host.inner.store.card(&self.id) {
+                    let settings = self.host.inner.settings.get();
+                    let ceiling = self
+                        .host
+                        .inner
+                        .memory
+                        .thread_ceiling(&self.id)
+                        .resolve(settings.memory_enabled, &card.kind);
+                    let bot_profile = if card.kind == ThreadKind::Bot {
+                        crate::bot::registry::bot_of_thread(&self.host, &self.id)
+                    } else {
+                        None
+                    };
+                    let final_answer = self
+                        .host
+                        .runtime_of(&self.id)
+                        .map(|rt| rt.last_answer)
+                        .unwrap_or_default();
+                    let digest = crate::memory::recall::CompletedTurnDigest {
+                        thread_id: self.id.clone(),
+                        run_id: run.run_id.clone(),
+                        thread_kind: card.kind.clone(),
+                        bot_id: bot_profile.as_ref().map(|b| b.bot_id.clone()),
+                        exclude_shared_memory: bot_profile
+                            .as_ref()
+                            .is_some_and(|b| b.exclude_shared_memory),
+                        memory_enabled: settings.memory_enabled,
+                        effective_ceiling: ceiling,
+                        incognito: false,
+                        project_id: card.project_id.clone(),
+                        cwd: card.engine.cwd.clone(),
+                        user_messages: run.digest_capture.user_messages.clone(),
+                        final_assistant_answer: final_answer,
+                        touched_paths: run.digest_capture.touched_paths.clone(),
+                        completed_at: now.clone(),
+                    };
+                    crate::memory::recall::dispatch_post_run_digest(
+                        self.host.inner.memory.memory_root(),
+                        digest,
+                    );
+                }
             } else {
                 self.host
                     .inner
@@ -7764,6 +8017,427 @@ mod switch_blocker_tests {
             crate::bot::registry::persisted_pending_deferred_switch(&host, &card),
             None
         );
+        host.shutdown().await;
+    }
+
+    /// Memory v2 Invariant #6 + §4.1/§4.2 end-to-end actor proof:
+    /// - Frozen L1 `<goat_memory l1_hash="...">` stays identical across turns of an open session
+    ///   even when `USER.md` / `MEMORY.md` are edited on disk mid-session, and NEVER injects
+    ///   `TAXONOMY.md`.
+    /// - Per-turn `<recalled_memories id="...">` appends only to the latest turn input, never
+    ///   re-injects already-injected chunk IDs on turn 2, skips bare `/compact`, and records both
+    ///   `Provided` and `Recalled` receipts.
+    #[tokio::test]
+    async fn memory_v2_frozen_l1_per_turn_recall_dedup_receipts_and_slash_skip() {
+        use crate::api::WsHost;
+        use crate::core::HostOptions;
+        use crate::engine::fake::FakeEngine;
+        use goat2_contracts::{
+            ClientFrame, InputMode, ModelSelection, ProviderInstanceId, RuntimeMode, ThreadStatus,
+            TurnMemoryEntryKind,
+        };
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mem_root = dir.path().join("memory");
+        std::fs::create_dir_all(mem_root.join("projects")).unwrap();
+        std::fs::write(
+            mem_root.join("USER.md"),
+            "- Prefers Rust and strict gates.\n",
+        )
+        .unwrap();
+        std::fs::write(mem_root.join("MEMORY.md"), "- Always run fresh tests.\n").unwrap();
+        std::fs::write(
+            mem_root.join("TAXONOMY.md"),
+            "- Filing taxonomy NEVER_INJECT_TAXONOMY_E2E.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            mem_root.join("projects/goat2.md"),
+            "---\nid: 01JE9ACTOR0000000000000001\nkind: project\n---\n\n## Current\n<!-- fact:goat2.sync observed:2026-12-01 src:user -->\n- Pen 2 memory sync mounts exclusively on /mesh/memory with PeerCapability::MemorySync.\n",
+        )
+        .unwrap();
+
+        let fake = Arc::new(FakeEngine::new(Default::default()));
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+            Arc::new(store),
+            fake.clone(),
+            crate::stall::StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        host.inner.memory.rebuild_index().await.unwrap();
+
+        let created = host
+            .command(ClientFrame::StartThread {
+                attachments: None,
+                machine: None,
+                req_id: "r".into(),
+                client_request_id: "mem-v2-create".into(),
+                kind: ThreadKind::User,
+                title: Some("Memory v2 e2e".into()),
+                bot_id: None,
+                parent: None,
+                side_chat_of: None,
+                model_selection: Some(ModelSelection {
+                    instance_id: ProviderInstanceId::new("codex"),
+                    model: "gpt-5".into(),
+                    options: None,
+                }),
+                runtime_mode: Some(RuntimeMode::FullAccess),
+                cwd: Some("/tmp".into()),
+                text: None,
+                mode: None,
+                workspace_strategy: None,
+                project_id: None,
+            })
+            .await
+            .unwrap();
+        let tid = created.thread_id.unwrap();
+
+        // Turn 1: triggers session start (frozen L1) + per-turn recall of projects/goat2.md.
+        host.command(ClientFrame::SendInput {
+            req_id: "r".into(),
+            client_request_id: "mem-v2-in-1".into(),
+            thread_id: tid.clone(),
+            text: "Where does Pen 2 memory sync mount?".into(),
+            mode: InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+        })
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while fake.active_turn(&tid).is_none() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("turn 1 active");
+
+        let starts = fake.start_instructions();
+        assert_eq!(starts.len(), 1);
+        let sys_prompt = starts[0]
+            .as_ref()
+            .and_then(|i| i.append_system_prompt.as_deref())
+            .expect("append_system_prompt set");
+        assert!(sys_prompt.contains("<goat_memory l1_hash=\""));
+        assert!(sys_prompt.contains("Prefers Rust and strict gates."));
+        assert!(sys_prompt.contains("Always run fresh tests."));
+        assert!(!sys_prompt.contains("NEVER_INJECT_TAXONOMY_E2E"));
+        assert!(!sys_prompt.contains("TAXONOMY.md"));
+
+        let turn1_text = fake.turn_texts(&tid)[0].clone();
+        assert!(
+            turn1_text.contains("<recalled_memories id=\"")
+                && turn1_text.contains("projects/goat2.md#L")
+                && turn1_text.contains("/mesh/memory"),
+            "turn 1 should receive appended <recalled_memories>: {turn1_text}"
+        );
+
+        // Both Provided and Recalled receipts captured on turn 1.
+        let receipts1 = host.inner.memory.thread_turn_receipts(&tid);
+        assert_eq!(receipts1.len(), 1);
+        assert!(
+            receipts1[0]
+                .entries
+                .iter()
+                .any(|e| e.kind == TurnMemoryEntryKind::Provided),
+            "Provided receipt missing"
+        );
+        assert!(
+            receipts1[0]
+                .entries
+                .iter()
+                .any(|e| e.kind == TurnMemoryEntryKind::Recalled),
+            "Recalled receipt missing"
+        );
+
+        assert!(fake.finish_turn(&tid, "It mounts on /mesh/memory."));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while host.store().card(&tid).unwrap().status != ThreadStatus::Idle {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("turn 1 settled");
+
+        // Mutate USER.md on disk mid-session: frozen session L1 must NOT reload or restart session.
+        std::fs::write(
+            mem_root.join("USER.md"),
+            "- MID_SESSION_MUTATION_MUST_NOT_BUST_CACHE.\n",
+        )
+        .unwrap();
+
+        // Turn 2: asking the same query again must NOT re-inject the already-injected chunk ID!
+        host.command(ClientFrame::SendInput {
+            req_id: "r".into(),
+            client_request_id: "mem-v2-in-2".into(),
+            thread_id: tid.clone(),
+            text: "Confirm where Pen 2 memory sync mounts again?".into(),
+            mode: InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+        })
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while fake.turn_texts(&tid).len() < 2 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("turn 2 active");
+
+        // Still the exact same 1 engine session (prompt cache frozen, zero L1 reload).
+        assert_eq!(fake.start_instructions().len(), 1);
+        let turn2_text = fake.turn_texts(&tid)[1].clone();
+        assert!(
+            !turn2_text.contains("<recalled_memories"),
+            "already-injected chunk must NOT be re-injected on turn 2: {turn2_text}"
+        );
+        assert!(fake.finish_turn(&tid, "Confirmed."));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while host.store().card(&tid).unwrap().status != ThreadStatus::Idle {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("turn 2 settled");
+
+        // Turn 3: bare `/compact` slash command skips recall completely.
+        host.command(ClientFrame::SendInput {
+            req_id: "r".into(),
+            client_request_id: "mem-v2-in-3".into(),
+            thread_id: tid.clone(),
+            text: "/compact".into(),
+            mode: InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+        })
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while fake.turn_texts(&tid).len() < 3 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("turn 3 active");
+        assert_eq!(fake.turn_texts(&tid)[2], "/compact");
+        assert!(fake.finish_turn(&tid, "Compacted."));
+        host.shutdown().await;
+    }
+
+    /// Memory v2 bidirectional bot isolation + zero duplicate standing notes + non-blocking
+    /// post-run structured turn digest hook proof.
+    #[tokio::test]
+    async fn memory_v2_isolated_bot_and_non_blocking_post_run_digest_hook() {
+        use crate::api::WsHost;
+        use crate::core::HostOptions;
+        use crate::engine::fake::FakeEngine;
+        use crate::memory::recall::{
+            CompletedTurnDigest, PostRunMemoryHook, register_post_run_memory_hook,
+            unregister_post_run_memory_hook,
+        };
+        use goat2_contracts::{
+            ClientFrame, FileChangeDetail, InputMode, ItemId, ThreadStatus, TurnItem, TurnItemBody,
+            TurnItemStatus,
+        };
+        use std::future::Future;
+        use std::pin::Pin;
+        use std::sync::Mutex;
+        use std::time::Duration;
+
+        struct CaptureHook {
+            digests: Arc<Mutex<Vec<CompletedTurnDigest>>>,
+            notify: Arc<tokio::sync::Notify>,
+        }
+        impl PostRunMemoryHook for CaptureHook {
+            fn on_turn_completed(
+                &self,
+                digest: CompletedTurnDigest,
+            ) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+                let digests = Arc::clone(&self.digests);
+                let notify = Arc::clone(&self.notify);
+                Box::pin(async move {
+                    digests.lock().unwrap().push(digest);
+                    notify.notify_one();
+                })
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let mem_root = dir.path().join("memory");
+        std::fs::create_dir_all(mem_root.join("projects")).unwrap();
+        std::fs::write(mem_root.join("USER.md"), "- SHARED_USER_SECRET_42.\n").unwrap();
+        std::fs::write(mem_root.join("MEMORY.md"), "- SHARED_GLOBAL_RULE_42.\n").unwrap();
+        std::fs::write(
+            mem_root.join("projects/canary.md"),
+            "## Current\n- Shared canary_secret_project uses Kubernetes.\n",
+        )
+        .unwrap();
+
+        let fake = Arc::new(FakeEngine::new(Default::default()));
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+            Arc::new(store),
+            fake.clone(),
+            crate::stall::StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let notify = Arc::new(tokio::sync::Notify::new());
+        register_post_run_memory_hook(
+            host.inner.memory.memory_root().to_path_buf(),
+            Arc::new(CaptureHook {
+                digests: Arc::clone(&captured),
+                notify: Arc::clone(&notify),
+            }),
+        );
+
+        let main = host.bots_snapshot()[0].clone();
+        // Enable bidirectional shared-memory isolation on this bot.
+        crate::bot::commands::set_bot_exclude_shared_memory(&host, &main.bot_id, true)
+            .await
+            .expect("isolate bot");
+
+        // Write bot-only Memory v2 file + legacy file to prove zero duplicate standing notes.
+        let v2_bot_path = crate::bot::notes::v2_notes_path(dir.path(), main.bot_id.as_str());
+        std::fs::create_dir_all(v2_bot_path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &v2_bot_path,
+            "## Current\n<!-- fact:ops.canary observed:2026-11-30 src:user -->\n- Bot-only rule: run canary_secret_project verification in Seoul.\n",
+        )
+        .unwrap();
+        let legacy_bot_path = crate::bot::notes::notes_path(dir.path(), main.bot_id.as_str());
+        crate::bot::notes::append(
+            &legacy_bot_path,
+            "LEGACY_DUPLICATE_NOTE_MUST_NOT_APPEAR",
+            "2026-11-30",
+            None,
+            None,
+        )
+        .unwrap();
+        host.inner.memory.rebuild_index().await.unwrap();
+
+        let tid = main.session_thread_id.clone();
+        host.command(ClientFrame::SendInput {
+            req_id: "r".into(),
+            client_request_id: "iso-bot-in-1".into(),
+            thread_id: tid.clone(),
+            text: "Check canary_secret_project verification steps".into(),
+            mode: InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+        })
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while fake.active_turn(&tid).is_none() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("bot turn active");
+
+        // 1. Frozen L1 has ONLY bots/<botId>/MEMORY.md (zero shared USER.md or MEMORY.md).
+        let bot_starts = fake.start_instructions();
+        let sys_prompt = bot_starts[0]
+            .as_ref()
+            .and_then(|i| i.append_system_prompt.as_deref())
+            .expect("append_system_prompt");
+        assert!(sys_prompt.contains(&format!("scope=\"bot:{}\"", main.bot_id)));
+        assert!(sys_prompt.contains("Bot-only rule: run canary_secret_project verification"));
+        assert!(!sys_prompt.contains("SHARED_USER_SECRET_42"));
+        assert!(!sys_prompt.contains("SHARED_GLOBAL_RULE_42"));
+
+        // 2. First-turn brief omits duplicate standing notes; recall includes ONLY [Bot] (no [Shared]).
+        let turn_text = fake.turn_texts(&tid)[0].clone();
+        assert!(
+            turn_text.contains("## Standing notes\n(none)"),
+            "{turn_text}"
+        );
+        assert!(!turn_text.contains("LEGACY_DUPLICATE_NOTE_MUST_NOT_APPEAR"));
+        assert!(!turn_text.contains("projects/canary.md"));
+        assert!(!turn_text.contains("[Shared"));
+
+        // 3. Emit a FileChange item during the run, then finish the turn.
+        let active_turn_id = fake.active_turn(&tid).unwrap();
+        assert!(fake.emit(
+            &tid,
+            EngineEvent::ItemCompleted {
+                turn_id: active_turn_id,
+                item: Box::new(TurnItem {
+                    id: ItemId::new("fc-1"),
+                    thread_id: tid.clone(),
+                    run_id: None,
+                    provider_thread_id: None,
+                    provider_turn_id: None,
+                    native_item_ref: None,
+                    parent_item_id: None,
+                    ordinal: 1,
+                    status: TurnItemStatus::Completed,
+                    title: None,
+                    started_at: Some(crate::util::now_rfc3339()),
+                    completed_at: Some(crate::util::now_rfc3339()),
+                    updated_at: crate::util::now_rfc3339(),
+                    body: TurnItemBody::FileChange {
+                        file_name: "deploy/canary.yaml".into(),
+                        additions: Some(2),
+                        deletions: Some(0),
+                        diff_str: Some("RAW_DIFF_SHOULD_NEVER_BE_IN_DIGEST".into()),
+                        patch: None,
+                        patch_omitted: None,
+                        changes: Some(vec![FileChangeDetail {
+                            operation: "edit".into(),
+                            path: "deploy/canary.yaml".into(),
+                            old_path: None,
+                            file_type: None,
+                            mime_type: None,
+                        }]),
+                    },
+                }),
+                locator: None,
+            },
+        ));
+        assert!(fake.finish_turn(&tid, "Canary verification complete."));
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while host.store().card(&tid).unwrap().status != ThreadStatus::Idle {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("bot turn settled");
+
+        // 4. Non-blocking post-run hook received structured digest with exclude_shared_memory == true
+        //    and touched_paths (zero raw diff/tool dump).
+        tokio::time::timeout(Duration::from_secs(3), notify.notified())
+            .await
+            .expect("post-run hook notified");
+        let digests = captured.lock().unwrap().clone();
+        assert_eq!(digests.len(), 1);
+        let d = &digests[0];
+        assert_eq!(d.thread_id, tid);
+        assert_eq!(d.bot_id.as_ref(), Some(&main.bot_id));
+        assert!(d.exclude_shared_memory);
+        assert!(!d.allows_shared_episodic_write());
+        assert_eq!(
+            d.user_messages,
+            vec!["Check canary_secret_project verification steps".to_owned()]
+        );
+        assert_eq!(d.final_assistant_answer, "Canary verification complete.");
+        assert_eq!(d.touched_paths, vec!["deploy/canary.yaml".to_owned()]);
+
+        unregister_post_run_memory_hook(host.inner.memory.memory_root());
         host.shutdown().await;
     }
 }

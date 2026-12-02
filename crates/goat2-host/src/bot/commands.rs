@@ -269,6 +269,40 @@ pub(crate) async fn apply_bot_model_selection(
 
 #[allow(clippy::result_large_err)] // the contracts CommandError, as core/commands.rs change()
 pub(crate) async fn update_bot(host: &Host, bot_id: &BotId, change: BotChange) -> CommandReply {
+    update_bot_with_memory_isolation(host, bot_id, change, None).await
+}
+
+/// Updates a bot's `exclude_shared_memory` bidirectional isolation flag atomically and broadcasts
+/// `BotChanged`. Rejects archived or unknown bots just like [`update_bot`].
+#[allow(clippy::result_large_err)]
+pub async fn set_bot_exclude_shared_memory(
+    host: &Host,
+    bot_id: &BotId,
+    exclude_shared_memory: bool,
+) -> CommandReply {
+    update_bot_with_memory_isolation(
+        host,
+        bot_id,
+        BotChange {
+            name: None,
+            purpose: None,
+            face: None,
+            default_model_selection: None,
+            instructions: None,
+        },
+        Some(exclude_shared_memory),
+    )
+    .await
+}
+
+/// Applies [`BotChange`] alongside an optional `exclude_shared_memory` toggle.
+#[allow(clippy::result_large_err)]
+pub(crate) async fn update_bot_with_memory_isolation(
+    host: &Host,
+    bot_id: &BotId,
+    change: BotChange,
+    exclude_shared_memory: Option<bool>,
+) -> CommandReply {
     if !registry::instructions_fit(change.instructions.as_deref()) {
         return Err(command_error(
             Reason::InvalidRequest,
@@ -322,6 +356,9 @@ pub(crate) async fn update_bot(host: &Host, bot_id: &BotId, change: BotChange) -
         }
         if let Some(text) = change.instructions {
             b.instructions = (!text.trim().is_empty()).then_some(text);
+        }
+        if let Some(exclude) = exclude_shared_memory {
+            b.exclude_shared_memory = exclude;
         }
     })
     .map_err(|e| command_error(Reason::Internal, e.to_string()))?
@@ -1626,6 +1663,72 @@ mod tests {
                 .contains_key(&bot_id),
             "deleted bot's lifecycle lock entry should be removed"
         );
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn set_bot_exclude_shared_memory_persists_broadcasts_and_rejects_archived() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = open_test_host(dir.path()).await;
+        let member = create_member_bot(&host, "member-iso", "Isolated Bot").await;
+        assert!(!member.exclude_shared_memory);
+
+        let mut rx = host.inner.cards_tx.subscribe();
+        let updated = super::set_bot_exclude_shared_memory(&host, &member.bot_id, true)
+            .await
+            .expect("enable exclude_shared_memory");
+        let bot_val = updated.bot.expect("bot in reply");
+        assert!(bot_val.exclude_shared_memory);
+        assert!(
+            host.bot(&member.bot_id)
+                .expect("bot in registry")
+                .exclude_shared_memory
+        );
+
+        // Persisted JSON on disk carries excludeSharedMemory: true.
+        let disk_path = dir
+            .path()
+            .join("bots")
+            .join(format!("{}.json", member.bot_id));
+        let disk_raw: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&disk_path).unwrap()).unwrap();
+        assert_eq!(disk_raw["excludeSharedMemory"], serde_json::json!(true));
+
+        // BotChanged broadcast reflects the new isolation setting.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+        let mut saw_broadcast = false;
+        while !saw_broadcast {
+            let update = tokio::time::timeout_at(deadline, rx.recv())
+                .await
+                .expect("BotChanged broadcast")
+                .expect("cards channel open");
+            if let CardUpdate::BotChanged(b) = update
+                && b.bot_id == member.bot_id
+                && b.exclude_shared_memory
+            {
+                saw_broadcast = true;
+            }
+        }
+
+        // Archived bot rejects isolation toggle.
+        super::archive_bot(&host, &member.bot_id)
+            .await
+            .expect("archive bot");
+        let err = super::set_bot_exclude_shared_memory(&host, &member.bot_id, false)
+            .await
+            .unwrap_err();
+        assert_eq!(err.reason, "not_allowed");
+
+        // Unknown bot fails not_found.
+        let missing = super::set_bot_exclude_shared_memory(
+            &host,
+            &goat2_contracts::BotId::new("missing-bot"),
+            true,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(missing.reason, "bot_not_found");
+
         host.shutdown().await;
     }
 }

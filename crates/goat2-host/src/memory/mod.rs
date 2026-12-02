@@ -23,6 +23,7 @@ pub mod dream;
 pub mod links;
 pub mod mcp;
 pub mod peer;
+pub mod recall;
 pub mod receipts;
 pub mod service;
 

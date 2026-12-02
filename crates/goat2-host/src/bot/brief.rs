@@ -19,7 +19,8 @@
 use std::collections::HashMap;
 
 use goat2_contracts::{
-    BotId, BotProfile, EngineRef, LogEvent, ThreadCard, ThreadId, ThreadKind, ThreadStatus,
+    BotId, BotProfile, EngineRef, LogEvent, MemoryAccessCeiling, ThreadCard, ThreadId, ThreadKind,
+    ThreadStatus,
 };
 use serde::{Deserialize, Serialize};
 
@@ -170,6 +171,10 @@ pub fn frozen_prefix(parts: &Parts) -> String {
     format!("{}{body}", parts.identity)
 }
 
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
 /// The brief a session started with (`bots/<botId>/session.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -181,6 +186,14 @@ pub struct SessionRecord {
     /// The standing notes the brief carried (newest notes, without the ones matched to the
     /// message, so a different message alone never rotates the session).
     pub standing_notes: String,
+    /// Bidirectional shared-memory isolation state when this session was briefed; changing it
+    /// rotates the session so the frozen L1 `<goat_memory>` system block is recomputed.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub exclude_shared_memory: bool,
+    /// SHA-256 revision of `<dataDir>/memory/bots/<botId>/MEMORY.md` when L1 delivered it;
+    /// changing it rotates the session on the next message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_memory_revision: Option<String>,
     pub started_at: String,
 }
 
@@ -287,6 +300,22 @@ fn notes_or_warn(path: &std::path::Path, query: &str, bot: &BotProfile) -> notes
     })
 }
 
+/// Returns true when the bot's session-start L1 `<goat_memory>` block already delivers
+/// `<dataDir>/memory/bots/<botId>/MEMORY.md`, so the first-turn brief must omit duplicate
+/// standing notes.
+pub fn l1_carries_bot_memory(host: &Host, bot: &BotProfile) -> bool {
+    let settings = host.inner.settings.get();
+    let ceiling = host
+        .inner
+        .memory
+        .thread_ceiling(&bot.session_thread_id)
+        .resolve(settings.memory_enabled, &ThreadKind::Bot);
+    if ceiling == MemoryAccessCeiling::None {
+        return false;
+    }
+    notes::v2_bot_memory_revision(host.inner.memory.memory_root(), bot.bot_id.as_str()).is_some()
+}
+
 /// The standing notes a new brief would carry now; None when the notes cannot be read (a
 /// failed read never rotates, v1 sessionRotationReason).
 pub fn current_standing_notes(host: &Host, bot: &BotProfile) -> Option<String> {
@@ -309,8 +338,15 @@ pub fn rotation_reason(
     if record.engine_ref.as_ref() != Some(engine_ref) {
         return Some("unbriefed");
     }
-    if record.identity != identity_section(bot) {
+    if record.identity != identity_section(bot)
+        || record.exclude_shared_memory != bot.exclude_shared_memory
+    {
         return Some("profile");
+    }
+    let current_v2_rev =
+        notes::v2_bot_memory_revision(host.inner.memory.memory_root(), bot.bot_id.as_str());
+    if current_v2_rev != record.bot_memory_revision {
+        return Some("notes");
     }
     match current_standing_notes(host, bot) {
         Some(now) if now != record.standing_notes => Some("notes"),
@@ -478,9 +514,31 @@ pub fn build_with_handoff(
     exclude: &[goat2_contracts::InputId],
     handoff: Option<&HandoffContext>,
 ) -> (String, SessionRecord) {
+    let l1_has_bot = l1_carries_bot_memory(host, bot);
+    build_with_handoff_options(host, bot, message, query, exclude, handoff, l1_has_bot)
+}
+
+/// Builds a bot session brief with explicit control over whether L1 `<goat_memory>` already
+/// delivered `bots/<botId>/MEMORY.md`. When `l1_already_carries_bot_memory` is true, duplicate
+/// standing notes are omitted from the brief to avoid double-injection and scrambling.
+pub fn build_with_handoff_options(
+    host: &Host,
+    bot: &BotProfile,
+    message: &str,
+    query: &str,
+    exclude: &[goat2_contracts::InputId],
+    handoff: Option<&HandoffContext>,
+    l1_already_carries_bot_memory: bool,
+) -> (String, SessionRecord) {
     let path = notes::notes_path(&host.options().data_dir, bot.bot_id.as_str());
     let snap = notes_or_warn(&path, query, bot);
-    let notes_text = if snap.section().is_empty() {
+    let bot_memory_revision =
+        notes::v2_bot_memory_revision(host.inner.memory.memory_root(), bot.bot_id.as_str());
+    let notes_text = if l1_already_carries_bot_memory {
+        // Memory v2 L1 `<goat_memory>` already carries `bots/<botId>/MEMORY.md` in its dedicated
+        // slot; omit duplicate standing notes here to prevent double-injection and scrambling.
+        String::new()
+    } else if snap.section().is_empty() {
         String::new()
     } else {
         format!("{}\n{}", notes::NOTES_REPLACED_RULE, snap.section())
@@ -532,6 +590,8 @@ pub fn build_with_handoff(
         engine_ref: None,
         identity: parts.identity.clone(),
         standing_notes: snap.standing,
+        exclude_shared_memory: bot.exclude_shared_memory,
+        bot_memory_revision,
         started_at: crate::util::now_rfc3339(),
     };
     (frozen_prefix(&parts), record)
@@ -649,5 +709,84 @@ mod tests {
         assert!(ASK_FIRST.contains("request.ask"));
         assert!(REPORT_RESULT.contains("goat_thread_report_result"));
         assert!(REPORT_RESULT.contains("thread.report_result"));
+    }
+
+    #[tokio::test]
+    async fn brief_omits_duplicate_standing_notes_when_l1_carries_bot_memory_and_rotates_on_isolation_change()
+     {
+        use crate::core::{Host, HostOptions};
+        use crate::stall::StallRecorder;
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+            Arc::new(store),
+            Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+
+        let bot = host.bots_snapshot()[0].clone();
+        // Write BOTH legacy notes and Memory v2 canonical bot memory.
+        let legacy_path = notes::notes_path(dir.path(), bot.bot_id.as_str());
+        notes::append(
+            &legacy_path,
+            "Legacy standing note DUP_CHECK",
+            "2026-12-01",
+            None,
+            None,
+        )
+        .unwrap();
+        let v2_path = notes::v2_notes_path(dir.path(), bot.bot_id.as_str());
+        std::fs::create_dir_all(v2_path.parent().unwrap()).unwrap();
+        std::fs::write(&v2_path, "## Current\n- Always run canary check.\n").unwrap();
+
+        assert!(l1_carries_bot_memory(&host, &bot));
+        let (prefix, mut record) = build(&host, &bot, "deploy now", &[]);
+        // Duplicate standing notes are omitted from the brief because L1 already delivers bots/<id>/MEMORY.md.
+        assert!(
+            prefix.contains("## Standing notes\n(none)"),
+            "expected empty Standing notes when L1 delivers bot memory: {prefix}"
+        );
+        assert!(!prefix.contains("Legacy standing note DUP_CHECK"));
+        assert!(record.bot_memory_revision.is_some());
+
+        let engine_ref = EngineRef {
+            driver: goat2_contracts::EngineDriver::Codex,
+            id: "sess-1".into(),
+        };
+        record.engine_ref = Some(engine_ref.clone());
+        write_record(&host, &bot, &record).unwrap();
+        assert_eq!(rotation_reason(&host, &bot, Some(&engine_ref)), None);
+
+        // Editing memory/bots/<botId>/MEMORY.md triggers notes rotation.
+        std::fs::write(
+            &v2_path,
+            "## Current\n- Always run canary check AND smoke test.\n",
+        )
+        .unwrap();
+        assert_eq!(
+            rotation_reason(&host, &bot, Some(&engine_ref)),
+            Some("notes")
+        );
+
+        // Re-record at new revision, then toggle exclude_shared_memory -> triggers profile rotation.
+        let (_, mut record2) = build(&host, &bot, "deploy now", &[]);
+        record2.engine_ref = Some(engine_ref.clone());
+        write_record(&host, &bot, &record2).unwrap();
+        assert_eq!(rotation_reason(&host, &bot, Some(&engine_ref)), None);
+
+        let mut isolated_bot = bot.clone();
+        isolated_bot.exclude_shared_memory = true;
+        assert_eq!(
+            rotation_reason(&host, &isolated_bot, Some(&engine_ref)),
+            Some("profile")
+        );
+
+        host.shutdown().await;
     }
 }

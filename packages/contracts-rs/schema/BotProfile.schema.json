@@ -111,6 +111,10 @@
       "$ref": "#/$defs/ModelSelection",
       "description": "v1 `defaultModelSelection`."
     },
+    "excludeSharedMemory": {
+      "description": "When true, this bot is bidirectionally isolated from shared account memory\n(`USER.md`, global `MEMORY.md`, shared topic pages, and shared episodic extraction).",
+      "type": "boolean"
+    },
     "face": {
       "$ref": "#/$defs/BotFace"
     },

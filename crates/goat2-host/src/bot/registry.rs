@@ -278,6 +278,7 @@ pub(crate) fn create_bot(
         default_model_selection: model_selection,
         instructions: None,
         archived_at: None,
+        exclude_shared_memory: false,
     };
     save_bot_record(
         host,
@@ -654,6 +655,7 @@ mod tests {
             },
             instructions: Some("Keep replies concise.".into()),
             archived_at: None,
+            exclude_shared_memory: false,
         };
 
         // Plain BotProfile JSON deserializes as BotRecord with no pending switch.
