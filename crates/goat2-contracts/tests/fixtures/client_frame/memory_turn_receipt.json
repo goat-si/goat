@@ -1,0 +1,7 @@
+{
+  "type": "memory_turn_receipt",
+  "reqId": "req-mem-receipt",
+  "clientRequestId": "creq-mem-receipt",
+  "threadId": "thread-memory-1",
+  "turnId": "run-memory-1"
+}

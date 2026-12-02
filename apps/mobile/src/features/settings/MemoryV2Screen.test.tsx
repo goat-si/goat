@@ -19,15 +19,23 @@ vi.mock("react-native", () => ({
     children,
     onPress,
     accessibilityLabel,
+    className,
   }: {
     children?: ReactNode;
     onPress?: () => void;
     accessibilityLabel?: string;
+    className?: string;
   }) => (
-    <button type="button" aria-label={accessibilityLabel} onClick={onPress}>
+    <button type="button" aria-label={accessibilityLabel} className={className} onClick={onPress}>
       {children}
     </button>
   ),
+}));
+
+vi.mock("../../i18n/I18nProvider", () => ({
+  useFormattingLocale: () => "en-US",
+  useGT: () => (source: string, variables?: Readonly<Record<string, unknown>>) =>
+    source.replace(/\{(\w+)\}/g, (_, key: string) => String(variables?.[key] ?? `{${key}}`)),
 }));
 
 vi.mock("@effect/atom-react", () => ({
@@ -439,6 +447,53 @@ describe("MemoryV2Screen helpers", () => {
 });
 
 describe("MemoryV2Screen 3-tab rendering and copy guardrails", () => {
+  it("offers retry when selected file content fails to load", async () => {
+    const file = SAMPLE_SNAPSHOT.files[0]!;
+    const onLoadFileHistory = vi.fn()
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValue({ ...file, contentLoaded: true });
+    const el = await mountScreen({ environmentId: TEST_ENV, snapshot: SAMPLE_SNAPSHOT, actions: { onLoadFileHistory } });
+    await act(async () => {});
+    expect(el.textContent).toContain("offline");
+    const retry = findButton(el, "Try again");
+    expect(retry).toBeDefined();
+    await act(async () => retry?.click());
+    expect(onLoadFileHistory).toHaveBeenCalledTimes(2);
+    expect(el.textContent).toContain(file.currentFacts[0]);
+  });
+
+  it("maps live prompt reason codes to plain language", async () => {
+    const el = await mountScreen({
+      environmentId: TEST_ENV,
+      snapshot: {
+        ...SAMPLE_SNAPSHOT,
+        effectivePromptSlots: [
+          { slot: "User Profile", path: "USER.md", charsUsed: 0, charsBudget: 2000, truncatedChars: 0, included: false, reason: "excluded_shared_memory" },
+          { slot: "Global Operating Rules", path: "MEMORY.md", charsUsed: 0, charsBudget: 2500, truncatedChars: 0, included: false, reason: "read_error" },
+        ],
+      },
+    });
+    expect(el.textContent).toContain("Shared account memory is excluded for this bot.");
+    expect(el.textContent).toContain("Could not read this file");
+    expect(el.textContent).not.toContain("excluded_shared_memory");
+    expect(el.textContent).not.toContain("read_error");
+  });
+
+  it("shows history and retention without offering unavailable changes", async () => {
+    const el = await mountScreen({ environmentId: TEST_ENV, snapshot: SAMPLE_SNAPSHOT, actions: {} });
+    await act(async () => { findButton(el, "History")?.click(); });
+    expect(findButtonExact(el, "Revert")).toBeUndefined();
+    expect(findButton(el, "View diff")).toBeDefined();
+    await act(async () => { findButton(el, "Configure")?.click(); });
+    expect(el.textContent).toContain("90 days");
+    expect(findButtonExact(el, "30 days")).toBeUndefined();
+  });
+  it("gives filter chips a 44 point minimum touch target", async () => {
+    const el = await mountScreen({ environmentId: TEST_ENV, snapshot: SAMPLE_SNAPSHOT });
+    const all = findButton(el, "All");
+    expect(all?.className).toContain("min-h-11");
+    expect(all?.className).toContain("min-w-11");
+  });
   it("renders Overview tab with grouped files, Effective Prompt budgets, Remove, and Permanent Forget modal with .git warning", async () => {
     const onRemoveFile = vi.fn();
     const onPermanentForgetFile = vi.fn();
@@ -525,8 +580,9 @@ describe("MemoryV2Screen 3-tab rendering and copy guardrails", () => {
 
     expect(el.textContent).toContain("Memory & retention");
     expect(el.textContent).toContain("Consolidation (Dreaming)");
-    expect(el.textContent).toContain("Local semantic search (Bekko a8m · MIT)");
-    expect(el.textContent).toContain("Sync across devices (Pen 2)");
+    expect(el.textContent).toContain("Local semantic search");
+    expect(el.textContent).toContain("Sync across devices");
+    expect(el.textContent).not.toContain("Pen 2");
     expect(el.textContent).toContain("Per-bot memory isolation");
     expect(el.textContent).toContain("Storage health");
 
@@ -558,7 +614,7 @@ describe("MemoryV2Screen 3-tab rendering and copy guardrails", () => {
       snapshot: null,
       actions: null,
     });
-    expect(unavailableEl.textContent).toContain("Not available on mobile yet");
+    expect(unavailableEl.textContent).toContain("Memory is unavailable");
     expect(unavailableEl.textContent).not.toContain("89 MB");
     expect(unavailableEl.textContent).not.toContain("Dream now");
 
@@ -569,8 +625,7 @@ describe("MemoryV2Screen 3-tab rendering and copy guardrails", () => {
       actions: null,
     });
     const dreamBtn = findButton(unwiredEl, "Dream now");
-    expect(dreamBtn).toBeDefined();
-    expect(dreamBtn?.disabled).toBe(true);
+    expect(dreamBtn).toBeUndefined();
     expect(unwiredEl.textContent).not.toContain("Consolidation started");
   });
 });

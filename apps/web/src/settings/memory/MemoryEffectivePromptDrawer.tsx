@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { MemoryEffectivePromptPreview, MemoryEffectivePromptSlot } from "../../host/memory.ts";
-import { useWebT } from "../../i18n/index.ts";
+import { useWebT, webT } from "../../i18n/index.ts";
 import { Chevron, FAINT, INK, LINE, MUTED, text } from "../../providers/ui.tsx";
 import { AlertTriangleIcon, EyeIcon, XIcon } from "./memoryIcons.tsx";
 import { attachModalFocusTrap } from "./memoryPageHelpers.ts";
@@ -26,16 +26,27 @@ export interface MemoryEffectivePromptDrawerProps {
 function slotDisplayName(slot: MemoryEffectivePromptSlot): string {
   switch (slot.slot) {
     case "user":
-      return "User Profile";
+      return webT("settings.memory.prompt.userProfile");
     case "global_rules":
-      return "Global Operating Rules";
+      return webT("settings.memory.prompt.globalRules");
     case "bot":
-      return "Bot Memory";
+      return webT("settings.memory.prompt.botMemory");
     case "taxonomy":
-      return "Taxonomy";
+      return webT("settings.memory.prompt.taxonomy");
     default:
       return slot.slot;
   }
+}
+
+function promptReason(reason: string | undefined): string | undefined {
+  if (reason === "missing") return webT("settings.memory.prompt.missing");
+  if (reason === "empty") return webT("settings.memory.prompt.empty");
+  if (reason === "unverified") return webT("settings.memory.prompt.unverified");
+  if (reason === "read_error") return webT("settings.memory.prompt.readError");
+  if (reason === "excluded_shared_memory") return webT("settings.memory.prompt.excludedByBot");
+  if (reason === "Not loaded or empty") return webT("settings.memory.prompt.notLoadedOrEmpty");
+  if (reason === "Excluded by bot shared memory isolation") return webT("settings.memory.prompt.excludedByBot");
+  return reason;
 }
 
 function slotPercent(slot: MemoryEffectivePromptSlot): number {
@@ -253,7 +264,7 @@ export function MemoryEffectivePromptDrawer({
                 <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
                   {preview.l1Hash.length > 0 ? (
                     <>
-                      <span style={text(11, FAINT, 600)}>
+                      <span style={text(12, FAINT, 600)}>
                         {webT("settings.memory.prompt.hashLabel")}
                       </span>
                       <code
@@ -270,9 +281,9 @@ export function MemoryEffectivePromptDrawer({
                   ) : (
                     <span
                       data-memory-prompt-estimate=""
-                      style={text(11, MUTED, 600)}
+                      style={text(12, MUTED, 600)}
                     >
-                      Local estimate
+                      {webT("settings.memory.prompt.localEstimate")}
                     </span>
                   )}
                 </div>
@@ -284,7 +295,7 @@ export function MemoryEffectivePromptDrawer({
                       border: "1px solid var(--goat2-border-strong, #DADADA)",
                       borderRadius: 999,
                       padding: "1px 8px",
-                      ...text(11, INK, 600),
+                      ...text(12, INK, 600),
                     }}
                   >
                     {webT("settings.memory.prompt.isolatedBadge")}
@@ -301,7 +312,7 @@ export function MemoryEffectivePromptDrawer({
                   const isTaxonomy = slot.slot === "taxonomy" || slot.path === "TAXONOMY.md";
                   const exclusionReason = isTaxonomy
                     ? webT("settings.memory.prompt.taxonomyReason")
-                    : slot.reason;
+                    : promptReason(slot.reason);
                   return (
                     <div
                       key={`${slot.slot}:${slot.path ?? ""}`}
@@ -330,7 +341,7 @@ export function MemoryEffectivePromptDrawer({
                           {slot.path ? (
                             <code
                               style={{
-                                ...text(11, MUTED),
+                                ...text(12, MUTED),
                                 fontFamily: "var(--font-mono, ui-monospace, monospace)",
                               }}
                             >
@@ -342,7 +353,7 @@ export function MemoryEffectivePromptDrawer({
                           <span
                             data-memory-slot-usage={slot.slot}
                             style={{
-                              ...text(11, MUTED, 600),
+                              ...text(12, MUTED, 600),
                               fontVariantNumeric: "tabular-nums",
                               whiteSpace: "nowrap",
                             }}
@@ -360,7 +371,7 @@ export function MemoryEffectivePromptDrawer({
                               border: "1px solid var(--goat2-border, #ECECEC)",
                               borderRadius: 999,
                               padding: "0 7px",
-                              ...text(11, MUTED, 600),
+                              ...text(12, MUTED, 600),
                               whiteSpace: "nowrap",
                             }}
                           >
@@ -401,7 +412,7 @@ export function MemoryEffectivePromptDrawer({
                             alignItems: "flex-start",
                             gap: 6,
                             color: "var(--goat2-danger, #D83A3A)",
-                            ...text(11, "var(--goat2-danger, #D83A3A)", 500),
+                            ...text(12, "var(--goat2-danger, #D83A3A)", 500),
                             fontVariantNumeric: "tabular-nums",
                           }}
                         >
@@ -465,7 +476,7 @@ export function MemoryEffectivePromptDrawer({
                       border: "1px solid var(--goat2-border, #ECECEC)",
                       backgroundColor: "var(--goat2-surface-subtle, #FAFAFA)",
                       fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",
-                      fontSize: 11.5,
+                      fontSize: 12,
                       lineHeight: "17px",
                       color: INK,
                       overflowX: "auto",

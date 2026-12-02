@@ -63,7 +63,8 @@ const bridge = vi.hoisted(() => ({
 }));
 vi.mock("../i18n/I18nProvider", () => ({
   I18nProvider: ({ children }: { children: ReactNode }) => children,
-  useGT: () => (source: string) => source,
+  useGT: () => (source: string, variables?: Readonly<Record<string, unknown>>) =>
+    source.replace(/\{(\w+)\}/g, (_, key: string) => String(variables?.[key] ?? `{${key}}`)),
 }));
 vi.mock("react-native", async () => {
   const { createElement } = await import("react");

@@ -2839,3 +2839,89 @@ async fn plan_mode_hard_refuses_control_plane_writes_even_in_full_access() {
         "control-plane write in Plan mode must hard-refuse with plan_mode_read_only, got {res:?}"
     );
 }
+
+#[tokio::test]
+async fn provider_diagnosis_and_addable_list_project_real_snapshots() {
+    use crate::api::ProviderDiagnoseArgs;
+    use crate::control::provider_diagnosis::{addable_list, diagnose};
+    let (host, codex, _dir) = make_host(sample_probe(
+        Some(SAMPLE_TOKEN),
+        vec![sample_model("example", None)],
+    ))
+    .await;
+    let result = ok_val(
+        diagnose(
+            &host,
+            ProviderDiagnoseArgs {
+                instance_id: Some("codex".into()),
+                ..Default::default()
+            },
+        )
+        .await,
+    );
+    assert_eq!(result["checkedBy"], "server");
+    let row = &result["diagnoses"][0];
+    assert_eq!(row["instanceId"], "codex");
+    assert_eq!(row["driver"], "codex");
+    assert_eq!(row["configured"], true);
+    assert_eq!(row["ready"], true);
+    assert!(
+        row["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["id"] == "models" && c["status"] == "pass")
+    );
+    assert!(!result.to_string().contains(SAMPLE_TOKEN));
+    let list = ok_val(addable_list(&host).await);
+    assert!(
+        list["environmentId"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
+    let driver = &list["drivers"][0];
+    assert_eq!(driver["driver"], "codex");
+    assert_eq!(driver["install"]["state"], "installed");
+    assert_eq!(driver["instances"][0]["auth"], "authenticated");
+    codex.set_probe(Ok(ProviderProbeResult {
+        installed: false,
+        ..sample_probe(None, vec![])
+    }));
+    let missing = ok_val(
+        diagnose(
+            &host,
+            ProviderDiagnoseArgs {
+                instance_id: Some("codex".into()),
+                ..Default::default()
+            },
+        )
+        .await,
+    );
+    assert_eq!(missing["diagnoses"][0]["ready"], false);
+    assert_eq!(
+        missing["diagnoses"][0]["checks"][1]["reason"],
+        "executable_missing"
+    );
+    let missing = ok_val(
+        diagnose(
+            &host,
+            ProviderDiagnoseArgs {
+                instance_id: Some("absent".into()),
+                ..Default::default()
+            },
+        )
+        .await,
+    );
+    assert_eq!(
+        missing["diagnoses"][0]["checks"][0]["reason"],
+        "instance_missing"
+    );
+    // v1's host and cwd selectors are not offered: the args refuse them at decode.
+    for extra in [
+        serde_json::json!({"host": "remote"}),
+        serde_json::json!({"cwd": "/work"}),
+    ] {
+        assert!(serde_json::from_value::<ProviderDiagnoseArgs>(extra).is_err());
+    }
+    host.shutdown().await;
+}

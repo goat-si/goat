@@ -32,6 +32,7 @@ import { RailThreadsButton } from "./shell/RailThreadsButton.tsx";
 import { FaceGallery, type RenderFace } from "@goat2/bot-face";
 import { NewBotDialog } from "./bot-home/NewBot.tsx";
 import { ThreadMode } from "./threads/ThreadMode.tsx";
+import { QueuedMessages } from "./threads/QueuedMessages.tsx";
 import { WorkerPanel } from "./bot-home/WorkerPanel.tsx";
 import { SETTINGS_ARCHIVED_PATH, SETTINGS_CHANNELS_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_INTEGRATIONS_PATH, SETTINGS_PROVIDERS_PATH, SETTINGS_PROJECTS_PATH, SETTINGS_ROUTINES_PATH, SETTINGS_SECRETS_PATH, SETTINGS_SOURCE_CONTROL_PATH } from "./settings/SettingsMode.tsx";
 import { ProjectsSettingsMain } from "./settings/ProjectsSettingsPage.tsx";
@@ -52,6 +53,7 @@ import { SETTINGS_KEYBINDINGS_PATH, ShortcutsSettingsMain } from "./settings/Sho
 import { SETTINGS_STORAGE_PATH, StorageSettingsMain } from "./settings/StorageSettingsPage.tsx";
 import { MemorySettingsMain, SETTINGS_MEMORY_PATH } from "./settings/MemorySettingsPage.tsx";
 import { SETTINGS_SNAP_SHOT_PATH, SnapShotSettingsMain } from "./settings/SnapShotSettingsPage.tsx";
+import { useMemoryDreamReview } from "./settings/memory/useMemoryDreamReview.ts";
 import { AboutSettingsMain, SETTINGS_ABOUT_PATH } from "./settings/AboutSettingsPage.tsx";
 import { ThreadNotifications } from "./notifications/ThreadNotifications.tsx";
 import { collapseV1CapabilityContextForDraft, connectAppearanceHost, connectSnoozeSettings, createV1ThreadChipInsertion, expandV1CapabilityChipsForSend, Goat2BrowserHost, installProviderPort, installDiskUsagePort, installCleanupPort, installStorageCleanupSettingsWrite, installWorkspaceRestorePort, WorkspaceRestoreBanner, V1WorktreeCleanupNotice, V1DiskPressureNotificationCoordinator, isGoat2RailCustomized, openCommandPalette, openThreadPullRequestsList, RailAccountMenu, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, SkillsMcpSettingsScreen, toggleThreadRightPanel, useComposerAttachmentUploads, useFollowUpBehavior, useForgeCapability, usePublishHostProjects, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadSidebarWidth, useV1ComposerTriggers, useV1InboxSummary, useV1ThreadComposerState, V1AppRootOverlay, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1CommandPalette, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1InboxScreen, V1ThreadComposer, V1ThreadTimeline, type Goat2RailDestinationId, type RailMoreDestinationEntry, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "@v1/surfaces";
@@ -138,6 +140,7 @@ function WithProviders({ children }: { children: ReactNode }) {
 }
 
 function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) {
+  const dreamReview = useMemoryDreamReview();
   const locale = useWebLocale();
   const webT = useWebT();
   const [ui, setUi] = useUi(store);
@@ -422,7 +425,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
     },
     memory: {
       label: webTForLocale("nav.memory", undefined, locale),
-      live: false,
+      live: true,
       icon: (
         <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
           <path d="M12 18V5" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
@@ -432,8 +435,8 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
           <path d="M18 18a4 4 0 0 0 2-7.464" fill="none" stroke="var(--goat2-muted, #5D5D5D)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
       ),
-      onOpen: () => {},
-      renderRailItem: () => <P.RailMemory key="memory" button={plannedProps("library-memory")} />,
+      onOpen: () => setUi({ mode: "settings", settingsPath: SETTINGS_MEMORY_PATH, settingsSearch: {} }),
+      renderRailItem: () => <P.RailMemory key="memory" button={btn(webTForLocale("nav.memory", undefined, locale), () => setUi({ mode: "settings", settingsPath: SETTINGS_MEMORY_PATH, settingsSearch: {} }))} />,
     },
     scheduled: {
       label: webTForLocale("nav.routines", undefined, locale),
@@ -647,7 +650,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   const botRightPanelContent = bot && responsiveRightPanel.effectiveOpen
     ? (ui.panelThreadId
         ? <WorkerPanel threadId={ui.panelThreadId} onBack={() => setUi({ panelThreadId: null })} onOpen={() => { responsiveRightPanel.closeOverlay(); setUi((s) => ({ mode: "threads", threadId: s.panelThreadId, panelThreadId: null })); }} />
-        : <Overview bot={bot} scene={scene} onOpenTask={(id) => setUi({ panelThreadId: id })} onEdit={() => { responsiveRightPanel.closeOverlay(); setUi({ mode: "settings", settingsPath: SETTINGS_GOAT_BOT_PATH, settingsSearch: { botId: bot.botId } }); }} />)
+        : <Overview bot={bot} scene={scene} onOpenTask={(id) => setUi({ panelThreadId: id })} onOpenMemory={() => setUi({ mode: "settings", settingsPath: SETTINGS_MEMORY_PATH, settingsSearch: {} })} onEdit={() => { responsiveRightPanel.closeOverlay(); setUi({ mode: "settings", settingsPath: SETTINGS_GOAT_BOT_PATH, settingsSearch: { botId: bot.botId } }); }} />)
     : null;
   const botRightPanel = !botRightPanelContent ? null : responsiveRightPanel.overlayOpen ? (
     <>
@@ -802,6 +805,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
     const settingsNav = (
       <SettingsNav
         path={ui.settingsPath ?? SETTINGS_PROVIDERS_PATH}
+        memoryReviewPending={dreamReview.proposal !== null}
         onOpen={(path) => {
           setUi({ settingsPath: path, settingsSearch: {} });
           if (responsiveSidebar.overlayOpen) responsiveSidebar.closeOverlay();
@@ -1294,35 +1298,9 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings }: { bot: B
       <P.QueueBanner
         count={queued.length}
         header={btn(queueOpen ? "Collapse queued messages" : "Expand queued messages", () => setQueueOpen((v) => !v), { "aria-expanded": queueOpen })}
-        rows={queueOpen ? queued.map((q, i) => (
-          <P.QueueRow
-            key={q.inputId}
-            text={collapseV1CapabilityContextForDraft(q.text)}
-            steerLabel={running ? "Steer" : i === 0 ? "Send now" : null}
-            grip={{
-              "aria-label": "Reorder queued message (arrow keys)",
-              tabIndex: 0,
-              role: "button",
-              onKeyDown: (e) => {
-                if (isImeComposingEvent(e)) return;
-                const ids = queued.map((x) => x.inputId);
-                const j = e.key === "ArrowUp" ? i - 1 : e.key === "ArrowDown" ? i + 1 : -1;
-                if (j < 0 || j >= ids.length || !bot.threadId) return;
-                e.preventDefault();
-                [ids[i], ids[j]] = [ids[j]!, ids[i]!];
-                void runCommand({ type: "reorder_queued", threadId: bot.threadId, inputIds: ids });
-              },
-            }}
-            edit={btn("Edit queued message", () => { setEditing(q.inputId); setEditingDraft(collapseV1CapabilityContextForDraft(q.text)); })}
-            steer={running || i === 0
-              ? btn(
-                  running ? "Steer now" : "Send now (the queue resumes from the first message)",
-                  () => bot.threadId && void runCommand(running ? { type: "promote_to_steer", threadId: bot.threadId, inputId: q.inputId } : { type: "resume_queue", threadId: bot.threadId }),
-                )
-              : { "aria-hidden": true, "data-hidden": true }}
-            remove={btn("Delete queued message", () => bot.threadId && void runCommand({ type: "cancel_queued", threadId: bot.threadId, inputId: q.inputId }))}
-          />
-        )) : null}
+        rows={queueOpen ? <QueuedMessages key={bot.threadId} queued={queued} threadId={bot.threadId} running={running} run={runCommand}
+          displayText={collapseV1CapabilityContextForDraft}
+          edit={(q) => { setEditing(q.inputId); setEditingDraft(collapseV1CapabilityContextForDraft(q.text)); }} /> : null}
       />
     </div>
   ) : null;
@@ -1408,7 +1386,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings }: { bot: B
         <V1ThreadComposer
           variant="bot"
           drawer={dock.drawer}
-          triggerMenu={<V1ComposerTriggerMenu open={triggers.open} triggerKind={triggers.trigger?.kind ?? null} items={triggers.items} highlightedIndex={triggers.highlightedIndex} isLoading={triggers.isLoading} emptyMessage={triggers.emptyMessage} onHighlightIndex={triggers.setHighlightedIndex} onSelect={triggers.selectItem} onDismiss={triggers.dismiss} />}
+          triggerMenu={<V1ComposerTriggerMenu open={triggers.open} triggerKind={triggers.trigger?.kind ?? null} items={triggers.items} highlightedIndex={triggers.highlightedIndex} isLoading={triggers.isLoading} emptyMessage={triggers.emptyMessage} errorText={triggers.errorText} onHighlightIndex={triggers.setHighlightedIndex} onSelect={triggers.selectItem} onDismiss={triggers.dismiss} />}
           stashBadge={!editing && dock.active !== "question" && composer.stashEntries.length > 0 ? <V1ComposerStashBadge count={composer.stashEntries.length} menuOpen={composer.stashMenuOpen} onToggleMenu={() => composer.setStashMenuOpen((open) => !open)} /> : null}
           stashMenu={!editing && dock.active !== "question" && composer.stashMenuOpen ? <V1ComposerStashMenu entries={composer.stashEntries} shortcutLabel={composer.stashShortcutLabel} onRestore={composer.restoreStashEntry} onDelete={composer.deleteStashEntry} onClose={() => composer.setStashMenuOpen(false)} /> : null}
           input={
@@ -1431,6 +1409,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings }: { bot: B
             />
           }
           dropTargetKey={`bot:${bot.botId}`}
+          editorRef={canDropThreadContext ? inputRef : undefined} folderDropRemote={bot.card?.machine !== undefined}
           onDropThreadContext={canDropThreadContext ? handleDropThreadContext : null}
           attachments={editing === null && dock.active !== "question" ? uploads : null}
           picker={<div style={{ display: "flex", alignItems: "center", gap: 4, minWidth: 0, flexShrink: 1 }}>{bot.threadId ? <ContextUsageRing usage={contextUsage} modelName={modelSelection.model} /> : null}<BotModelPicker bot={bot} running={running || (!fenced && bot.card?.status === "running")} openRequestNonce={modelPickerNonce} /></div>}
@@ -1451,7 +1430,7 @@ function UserBubble({ text }: { text: string }) {
 
 // ---------------------------------------------------------------- right panel
 
-function Overview({ bot, scene, onOpenTask, onEdit }: { bot: BotRowData; scene: string | null; onOpenTask: (id: string) => void; onEdit: () => void }) {
+function Overview({ bot, scene, onOpenTask, onOpenMemory, onEdit }: { bot: BotRowData; scene: string | null; onOpenTask: (id: string) => void; onOpenMemory: () => void; onEdit: () => void }) {
   const hostState = useHostSelector((s) => s.state, (a, b) => a.cards === b.cards);
   const { now } = useHostContext();
   const parent = useThread(bot.threadId);
@@ -1461,7 +1440,7 @@ function Overview({ bot, scene, onOpenTask, onEdit }: { bot: BotRowData; scene: 
   return (
     <P.Panel>
       <P.PanelHeader face={<Face bot={bot} size={44} live />} name={bot.name} purpose={bot.purpose} edit={btn(`${bot.name} settings`, onEdit, { title: `${bot.name} settings` })} editIcon={<P.PanelEditIcon />} />
-      <P.PanelTabs home={{ "aria-selected": true, role: "tab" }} library={plannedProps("library-memory")} />
+      <P.PanelTabs home={{ "aria-selected": true, role: "tab" }} library={btn(webTForLocale("nav.memory"), onOpenMemory)} />
       {scene === "U8-1" && <P.AsleepCard wake={plannedProps("machines")} other={plannedProps("machines")} />}
       <BotOverviewTasks key={bot.botId} tasks={workers} childTimes={childTimes} now={now()} onOpenTask={onOpenTask} />
     </P.Panel>

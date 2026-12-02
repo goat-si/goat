@@ -868,6 +868,8 @@ export declare const V1ThreadComposer: ComponentType<{
   } | null | undefined;
   readonly onSwitchModel?: (() => void) | undefined;
   readonly attachments?: ComposerUploads | null | undefined;
+  readonly editorRef?: { readonly current: V1ComposerEditorHandle | null } | undefined;
+  readonly folderDropRemote?: boolean | undefined;
   /** W5-S3: Target identity key for v1 pointer-based thread context drag-and-drop. */
   readonly dropTargetKey?: string | undefined;
   /** W5-S3: Called when one or more threads are dropped onto the composer surface. */
@@ -1040,6 +1042,7 @@ export declare const V1ComposerTriggerMenu: ComponentType<{
   readonly highlightedIndex: number;
   readonly isLoading: boolean;
   readonly emptyMessage: string;
+  readonly errorText?: string | undefined;
   readonly onHighlightIndex: (index: number) => void;
   readonly onSelect: (item: V1ComposerTriggerItem) => void;
   readonly onDismiss: () => void;
@@ -1076,6 +1079,7 @@ export declare function useV1ComposerTriggers(input: {
   readonly setHighlightedIndex: (index: number) => void;
   readonly isLoading: boolean;
   readonly emptyMessage: string;
+  readonly errorText?: string | undefined;
   readonly onTriggerEvent: (event: V1ComposerTriggerEditorEvent) => void;
   readonly onEditorKeyDown: (event: KeyboardEvent) => boolean;
   readonly selectItem: (item: V1ComposerTriggerItem) => void;

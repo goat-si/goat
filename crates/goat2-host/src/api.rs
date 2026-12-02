@@ -82,6 +82,15 @@ pub struct ProviderListArgs {
     pub search: Option<String>,
 }
 
+/// v1 providerDiagnosis.ts:105-132: local diagnosis selectors (v1's cwd and host checks are not
+/// ported: GOAT 2 has no cloud-provider remote checks or remote diagnosis route yet).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProviderDiagnoseArgs {
+    pub instance_id: Option<String>,
+    pub driver: Option<String>,
+}
+
 /// Arguments for a fork of the caller's thread or direct child.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -764,6 +773,17 @@ pub struct ThreadSendArgs {
     pub client_request_id: Option<String>,
 }
 
+/// `thread.turn_diff`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ThreadTurnDiffArgs {
+    pub thread_id: ThreadId,
+    pub from_turn_count: u32,
+    pub to_turn_count: u32,
+    #[serde(default)]
+    pub ignore_whitespace: Option<bool>,
+}
+
 /// `thread.read`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1187,6 +1207,15 @@ pub struct RequestAskArgs {
     pub expires_at: Option<String>,
     #[serde(default)]
     pub client_request_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HtmlListArgs {
+    #[serde(default)]
+    pub cursor: Option<String>,
+    #[serde(default)]
+    pub limit: Option<usize>,
 }
 
 /// `html.render` / `html_render` (v1 apps/server/src/mcp/toolkits/html/tools.ts:66-99 @916b5ccc1b2):
@@ -1720,6 +1749,26 @@ pub trait McpHost: Send + Sync + 'static {
     async fn worktree_cleanup(&self, caller: &Caller, args: WorktreeCleanupArgs) -> SurfaceResult;
     async fn project_list(&self, caller: &Caller, args: ProjectListArgs) -> SurfaceResult;
     async fn provider_list(&self, caller: &Caller, args: ProviderListArgs) -> SurfaceResult;
+    async fn provider_diagnose(
+        &self,
+        _caller: &Caller,
+        _args: ProviderDiagnoseArgs,
+    ) -> SurfaceResult {
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "provider.diagnose is not supported here",
+            false,
+        )
+    }
+    async fn provider_addable_list(&self, _caller: &Caller) -> SurfaceResult {
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "provider.addable_list is not supported here",
+            false,
+        )
+    }
     /// Authorize a keyed `terminal.*` mutation (`terminal:operate` grant + handle ownership check)
     /// before the MCP router reserves `clientRequestId`. Returns `Err(SurfaceResult)` directly so
     /// `needs_human` (pending person-only dock approval) or `capability_denied` never burns the key.
@@ -1761,6 +1810,7 @@ pub trait McpHost: Send + Sync + 'static {
     ) -> Result<(), SurfaceError>;
     async fn project_update(&self, caller: &Caller, args: ProjectUpdateArgs) -> SurfaceResult;
     async fn thread_read(&self, caller: &Caller, args: ThreadReadArgs) -> SurfaceResult;
+    async fn thread_turn_diff(&self, caller: &Caller, args: ThreadTurnDiffArgs) -> SurfaceResult;
     async fn thread_list(&self, caller: &Caller, args: ThreadListArgs) -> SurfaceResult;
     async fn thread_wait(&self, caller: &Caller, args: ThreadWaitArgs) -> SurfaceResult;
     async fn thread_stop(&self, caller: &Caller, args: ThreadStopArgs) -> SurfaceResult;
@@ -1775,6 +1825,7 @@ pub trait McpHost: Send + Sync + 'static {
     async fn request_ask(&self, caller: &Caller, args: RequestAskArgs) -> SurfaceResult;
     /// `html.render` (P3-R): publish a page into the caller's own thread.
     async fn html_render(&self, caller: &Caller, args: HtmlRenderArgs) -> SurfaceResult;
+    async fn html_list(&self, caller: &Caller, args: HtmlListArgs) -> SurfaceResult;
     /// Read a request from the caller thread's durable store, independently of its actor/run.
     async fn handoff_read(
         &self,
@@ -2663,7 +2714,7 @@ pub trait McpHost: Send + Sync + 'static {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AppearanceThemeReadArgs {}
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MemorySearchArgs {
     pub query: String,
@@ -2675,7 +2726,11 @@ pub struct MemorySearchArgs {
     pub thread_id: Option<String>,
     #[serde(default)]
     pub limit: Option<u32>,
+    #[serde(skip)]
+    pub scope_environment_id: Option<String>,
 }
+
+mod memory_search;
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

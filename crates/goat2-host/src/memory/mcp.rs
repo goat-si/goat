@@ -165,6 +165,20 @@ pub async fn handle_search(
     if let Err(err) = authorize_thread_filter(&caller.thread_id, args.thread_id.as_deref()) {
         return SurfaceResult::Error { error: err.into() };
     }
+    if let Some(environment_id) = &args.scope_environment_id {
+        match service.device_id().await {
+            Ok(local) if local == *environment_id => {}
+            Ok(_) => {
+                return SurfaceResult::err(
+                    ErrorCode::PermissionDenied,
+                    "capability_denied",
+                    "Cannot search a thread in another environment.",
+                    false,
+                );
+            }
+            Err(error) => return map_memory_error(error),
+        }
+    }
     // Enforce thread-scope isolation: when caller asks for thread scope without specifying
     // threadId, default to caller's own thread; when searching broadly, never return another
     // thread's private thread-scoped files.
@@ -177,7 +191,11 @@ pub async fn handle_search(
     let req = SearchRequest {
         query: args.query,
         scope: args.scope,
-        project_key: args.project_key,
+        // Remembered project files use sanitized keys (goat2-memory/src/lib.rs:1548).
+        project_key: args
+            .project_key
+            .as_deref()
+            .map(goat2_memory::paths::sanitize_slug),
         thread_id: effective_thread,
         limit: args.limit.map(|l| l as usize),
         time_budget_ms: None,

@@ -173,7 +173,7 @@ export function MemorySearchPanel({
 
         {showOverviewScope ? (
           <select
-            aria-label={webT("settings.memory.search.scopeAria")}
+            aria-label={webT("settings.memory.search.overviewScopeAria")}
             data-memory-overview-scope=""
             value={overviewScope ?? "all"}
             onChange={(event) => {
@@ -366,7 +366,7 @@ export function MemorySearchPanel({
                           >
                             {hit.path}
                           </code>
-                          <span style={{ ...text(11, FAINT), fontVariantNumeric: "tabular-nums" }}>
+                          <span style={{ ...text(12, FAINT), fontVariantNumeric: "tabular-nums" }}>
                             {lineLabel}
                           </span>
                           {badgeText ? (
@@ -377,7 +377,7 @@ export function MemorySearchPanel({
                                 border: "1px solid var(--goat2-border, #ECECEC)",
                                 borderRadius: 999,
                                 padding: "0 6px",
-                                ...text(11, MUTED, 600),
+                                ...text(12, MUTED, 600),
                               }}
                             >
                               {badgeText}
@@ -386,7 +386,7 @@ export function MemorySearchPanel({
                         </div>
                         <span
                           style={{
-                            ...text(11, FAINT),
+                            ...text(12, FAINT),
                             whiteSpace: "nowrap",
                             fontVariantNumeric: "tabular-nums",
                           }}
@@ -409,7 +409,7 @@ export function MemorySearchPanel({
 
               <div
                 data-memory-search-meta=""
-                style={{ ...text(11, FAINT), fontVariantNumeric: "tabular-nums" }}
+                style={{ ...text(12, FAINT), fontVariantNumeric: "tabular-nums" }}
               >
                 {result.scannedFiles === 1
                   ? webT("settings.memory.search.searchedOne")

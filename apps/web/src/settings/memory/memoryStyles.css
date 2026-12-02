@@ -3,7 +3,7 @@
 
 :is([data-settings-page="memory"], [data-memory-modal], [data-memory-drawer])
   :is(button, input, select, textarea, [role="switch"], [role="tab"], a, [tabindex="-1"]):focus-visible {
-  outline: 2px solid var(--goat2-focus-ring, #2F6FED) !important;
+  outline: 2px solid var(--goat2-focus-ring) !important;
   outline-offset: 2px !important;
 }
 

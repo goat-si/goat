@@ -1436,6 +1436,71 @@ impl CheckpointService {
         Ok(())
     }
 
+    /// MCP turn-range query over the same index and filtered patches as the Changes panel.
+    /// v1 `CheckpointDiffQuery.ts:94-267`.
+    pub async fn turn_range_patch(
+        &self,
+        thread: &ThreadId,
+        cwd: &str,
+        from: u32,
+        to: u32,
+        ignore_whitespace: bool,
+    ) -> Result<(String, bool), String> {
+        self.wait_for_pending_seal(thread).await;
+        let cwd = PathBuf::from(cwd);
+        if !capture::is_work_tree(&cwd).await {
+            return Err("This thread's folder is not a git repository.".into());
+        }
+        let index = self.index(thread, &cwd).await;
+        let checkpoint = |turn| {
+            index.turns.iter().find(|entry| {
+                entry.turn == turn && entry.status == "ready" && entry.commit.is_some()
+            })
+        };
+        let end = checkpoint(to).ok_or_else(|| format!("Checkpoint {to} is unavailable."))?;
+        let start_turn = if from.checked_add(1) == Some(to) {
+            end.start
+                .ok_or_else(|| format!("The start of turn {to} is unavailable."))?
+        } else {
+            from
+        };
+        let start =
+            checkpoint(start_turn).ok_or_else(|| format!("Checkpoint {from} is unavailable."))?;
+        if from == to {
+            return Ok((String::new(), false));
+        }
+        let from_commit = start.commit.as_deref().expect("checked above");
+        let to_commit = end.commit.as_deref().expect("checked above");
+        let (files, filtered) =
+            turn_files_with_filter(&cwd, from_commit, to_commit, ignore_whitespace)
+                .await
+                .map_err(|e| e.to_string())?;
+        let files: Vec<TurnDiffFile> = files
+            .into_iter()
+            .map(|file| TurnDiffFile {
+                path: file.path,
+                previous_path: file.previous_path,
+                additions: 0,
+                deletions: 0,
+            })
+            .collect();
+        let batches: Vec<Option<Vec<String>>> = if filtered {
+            batch_file_paths(&files).into_iter().map(Some).collect()
+        } else {
+            vec![None]
+        };
+        diff::capped_patch(
+            &cwd,
+            from_commit,
+            to_commit,
+            ignore_whitespace,
+            &batches,
+            CHECKPOINT_DIFF_MAX_OUTPUT_BYTES,
+        )
+        .await
+        .map_err(|e| e.to_string())
+    }
+
     /// The unified patch of `paths` between two commits a list named (v1 `getTurnDiff` patch loop).
     pub async fn patch(
         &self,
@@ -1757,6 +1822,17 @@ async fn turn_files(
     to: &str,
     ignore_whitespace: bool,
 ) -> Result<Vec<DiffFileStat>, GitError> {
+    Ok(turn_files_with_filter(cwd, from, to, ignore_whitespace)
+        .await?
+        .0)
+}
+
+async fn turn_files_with_filter(
+    cwd: &Path,
+    from: &str,
+    to: &str,
+    ignore_whitespace: bool,
+) -> Result<(Vec<DiffFileStat>, bool), GitError> {
     let authored = authored::list_authored_paths(cwd, from, to)
         .await
         .unwrap_or(None);
@@ -1770,7 +1846,9 @@ async fn turn_files(
         None,
     )
     .await?;
-    Ok(parse_raw_numstat(&out)
+    let files = parse_raw_numstat(&out);
+    let original_count = files.len();
+    let retained: Vec<_> = files
         .into_iter()
         .filter(|f| {
             let file = TurnDiffFile {
@@ -1781,7 +1859,9 @@ async fn turn_files(
             };
             !is_git_import(&file, authored.as_ref())
         })
-        .collect())
+        .collect();
+    let filtered = retained.len() != original_count;
+    Ok((retained, filtered))
 }
 
 /// `thread` scope (PRD part3/diff.md decision 2): the first turn's start checkpoint to the folder

@@ -7,8 +7,8 @@
 //! :55-137) and apps/server/src/htmlRender/htmlPagePath.ts (resolveLocalPagePath).
 //!
 //! Not ported: measuring the page's heights in headless Chrome (v1 publishes without heights when
-//! measuring fails, as GOAT 2 always does until it has a preview browser), html.preview and
-//! html.list, and v1's recordHtmlRender reconciliation (the MCP layer's clientRequestId replay
+//! measuring fails, as GOAT 2 always does until it has a preview browser), html.preview,
+//! and v1's recordHtmlRender reconciliation (the MCP layer's clientRequestId replay
 //! answers a retry with the first result).
 
 pub mod recover;

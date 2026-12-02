@@ -200,6 +200,13 @@ describe("groupMemoryFiles, extractMarkdownHistoryLines, and summarizeHistoryEnt
 });
 
 describe("deriveStorageMeters, peers, index state, and jargon guard", () => {
+  it("uses the global 16 MiB history cap regardless of file count", () => {
+    for (const fileCount of [0, 1, 100]) {
+      const history = deriveStorageMeters(makeStatus({ fileCount })).bars.find((bar) => bar.id === "history");
+      expect(history?.capBytes).toBe(16 * 1024 * 1024);
+      expect(history?.percent).toBe(13);
+    }
+  });
   it("labels all four storage meters cleanly, shows amber warn over 32 MB target, and full banner at 64 MB budget", () => {
     const normal = deriveStorageMeters(makeStatus());
     expect(normal.bars.map((b) => b.label)).toEqual([

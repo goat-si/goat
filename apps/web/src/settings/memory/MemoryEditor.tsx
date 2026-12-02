@@ -313,7 +313,7 @@ export function MemoryEditor({
                         minWidth: 0,
                       }}
                     >
-                      <div style={{ ...text(11, MUTED, 600), textTransform: "uppercase" }}>
+                      <div style={{ ...text(12, MUTED, 600), textTransform: "uppercase" }}>
                         {webT("settings.memory.editor.yours")}
                       </div>
                       <pre
@@ -324,7 +324,7 @@ export function MemoryEditor({
                           border: "1px solid var(--goat2-border, #ECECEC)",
                           backgroundColor: "var(--goat2-surface, #FFFFFF)",
                           fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",
-                          fontSize: 11.5,
+                          fontSize: 12,
                           lineHeight: "17px",
                           color: INK,
                           maxHeight: 220,
@@ -344,7 +344,7 @@ export function MemoryEditor({
                         minWidth: 0,
                       }}
                     >
-                      <div style={{ ...text(11, MUTED, 600), textTransform: "uppercase" }}>
+                      <div style={{ ...text(12, MUTED, 600), textTransform: "uppercase" }}>
                         {webT("settings.memory.editor.theirs")}
                       </div>
                       <pre
@@ -355,7 +355,7 @@ export function MemoryEditor({
                           border: "1px solid var(--goat2-border, #ECECEC)",
                           backgroundColor: "var(--goat2-surface, #FFFFFF)",
                           fontFamily: "var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",
-                          fontSize: 11.5,
+                          fontSize: 12,
                           lineHeight: "17px",
                           color: INK,
                           maxHeight: 220,
@@ -455,7 +455,7 @@ export function MemoryEditor({
         }}
       />
 
-      <div style={text(11, FAINT)}>{webT("settings.memory.editor.shortcutHint")}</div>
+      <div style={text(12, FAINT)}>{webT("settings.memory.editor.shortcutHint")}</div>
     </section>
   );
 }

@@ -6,7 +6,6 @@ import {
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
 import * as Haptics from "expo-haptics";
-import { useState } from "react";
 import { Keyboard, Platform, Pressable, View } from "react-native";
 import { useKeyboardState } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -18,16 +17,6 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { GlassSurface } from "../../components/ui/GlassSurface";
 import { useSafeGT } from "../../i18n/safeGT";
 import { decisionInbox } from "../../state/threads";
-import {
-  computeFleetCounts,
-  selectFleetMachine,
-  togglePinFleetMachine,
-  useFleetUiState,
-} from "../fleet/fleetModel";
-import { FleetSwitcherSheet } from "../fleet/FleetSwitcherSheet";
-import { MachinePill } from "../fleet/MachinePill";
-import { useFleetMachines } from "../fleet/useFleetMachines";
-import { openSettings } from "../settings/settings-navigation";
 import { useMobilePreviewDemoState } from "../showcase/mobilePreviewDemo";
 import { NAVIGATION_TAB_ORDER, type NavigationTab } from "./navigation-tab-order";
 import { WORKSPACE_TAB_LABELS } from "./navigation-tabs";
@@ -48,11 +37,7 @@ function GoatTabGlyph(props: { readonly selected: boolean; readonly size?: numbe
           fill="currentColor"
         />
         {art.eyes !== "" ? (
-          <ThemedPath
-            d={art.eyes}
-            colorClassName="accent-screen"
-            fill="currentColor"
-          />
+          <ThemedPath d={art.eyes} colorClassName="accent-screen" fill="currentColor" />
         ) : null}
       </Svg>
     </View>
@@ -75,7 +60,6 @@ function localizedTabLabel(tab: NavigationTab, gt: ReturnType<typeof useSafeGT>)
 /**
  * GOAT 2 floating bottom dock:
  * - Bots & Threads tabs show the thumb-zone composer row ("Message GOAT" / "New thread")
- *   paired with the Machine Pill trigger to switch across up to 30 machines in 2 taps.
  * - Inbox & Library tabs show the labeled 4-tab bar alone.
  * - Only the Inbox tab carries the semantic attention dot when items wait.
  */
@@ -85,30 +69,20 @@ export function WorkspaceMuseDock(props: {
 }) {
   const gt = useSafeGT();
   const workspace = useWorkspaceTabs();
-  const fleetMachines = useFleetMachines();
-  const fleetUi = useFleetUiState();
   const selectTab = useSelectWorkspaceTab();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
   const keyboardVisible = useKeyboardState((state) => state.isVisible);
   const inboxSummary = useAtomValue(decisionInbox.summaryAtom);
   const demo = useMobilePreviewDemoState();
-  const [fleetSheetOpen, setFleetSheetOpen] = useState(false);
 
   if (!workspace || keyboardVisible) return null;
 
   const selectedTab = workspace.state.selectedTab;
   const settingsOpen = workspace.settingsOpen;
   const showComposer = !settingsOpen && (selectedTab === "bots" || selectedTab === "threads");
-  const fleetCounts = computeFleetCounts(fleetMachines);
   const needsYouCount = demo.enabled ? demo.inbox.length : inboxSummary.count;
   const composerPlaceholder = selectedTab === "bots" ? gt("Message GOAT") : gt("New thread");
-
-  const selectedMachine = fleetMachines.find(
-    (machine) => machine.environmentId === fleetUi.selectedEnvironmentId,
-  );
-  const totalMachineCount = demo.enabled ? demo.machineCount : fleetCounts.total;
-  const onlineMachineCount = demo.enabled ? demo.onlineMachineCount : fleetCounts.online;
 
   const handleComposerPress = () => {
     if (Platform.OS === "ios") {
@@ -123,17 +97,6 @@ export function WorkspaceMuseDock(props: {
       return;
     }
     props.onNewTask();
-  };
-
-  const handleMachinePillPress = () => {
-    if (Platform.OS === "ios") {
-      void Haptics.selectionAsync().catch(() => {});
-    }
-    if (fleetMachines.length === 0) {
-      openSettings(navigation, "SettingsEnvironmentNew");
-      return;
-    }
-    setFleetSheetOpen(true);
   };
 
   const handleSelectTab = (tab: NavigationTab) => {
@@ -180,18 +143,6 @@ export function WorkspaceMuseDock(props: {
                     {composerPlaceholder}
                   </Text>
                 </Pressable>
-                {totalMachineCount > 0 ? (
-                  <MachinePill
-                    compact
-                    testID="dock-machine-pill"
-                    machineName={selectedMachine?.label ?? null}
-                    onlineCount={onlineMachineCount}
-                    totalCount={totalMachineCount}
-                    needsYouCount={needsYouCount}
-                    active={selectedMachine !== undefined}
-                    onPress={handleMachinePillPress}
-                  />
-                ) : null}
               </View>
             ) : null}
 
@@ -261,19 +212,6 @@ export function WorkspaceMuseDock(props: {
           </View>
         </GlassSurface>
       </View>
-
-      <FleetSwitcherSheet
-        open={fleetSheetOpen}
-        machines={fleetMachines}
-        selectedEnvironmentId={fleetUi.selectedEnvironmentId}
-        pinnedIds={fleetUi.pinnedIds}
-        recentIds={fleetUi.recentIds}
-        allowAllOption
-        onClose={() => setFleetSheetOpen(false)}
-        onSelectMachine={selectFleetMachine}
-        onTogglePin={togglePinFleetMachine}
-        onPairMachine={() => openSettings(navigation, "SettingsEnvironmentNew")}
-      />
     </>
   );
 }

@@ -38,7 +38,12 @@ const mock = vi.hoisted(() => ({
     ackedCount: 0,
     ackError: "",
   })),
-  ackSleepIngressRelay: vi.fn().mockResolvedValue(undefined),
+  ackSleepIngressRelay: vi.fn().mockRejectedValue(new Error("unbound sleep ingress ACK is unsupported; use queue-bound ACK v2")),
+  ackSleepIngressRelayV2: vi.fn().mockResolvedValue(undefined),
+  sleepIngressAckVersion: vi.fn().mockResolvedValue(2),
+  exportSleepIngressState: vi.fn().mockResolvedValue("c3RhdGU"),
+  setSleepIngressLeaseDuration: vi.fn().mockResolvedValue(undefined),
+  releaseSleepIngressLease: vi.fn().mockResolvedValue(undefined),
   postSealedSleepEnvelope: vi.fn().mockResolvedValue(JSON.stringify({ envelopeId: "env_1", statusCode: 201, queuedAtMs: 1700000000000 })),
   sealSleepEnvelope: vi.fn().mockResolvedValue("c2VhbGVk"),
   sealSleepEnvelopeSigned: vi.fn().mockResolvedValue("c2lnbmVk"),
@@ -73,6 +78,7 @@ import {
   drainSleepIngress,
   encodeSilentBadgeSync,
   enqueueSleepIngressEnvelope,
+  exportSleepIngressState,
   fetchToSink,
   getPenErrorCloseCode,
   getSocketBackpressure,
@@ -93,15 +99,19 @@ import {
   publishAccountRoomPresence,
   pullSleepIngressFromRelay,
   registerPushDevice,
+  releaseSleepIngressLease,
   restoreSleepIngress,
+  restoreSleepIngressState,
   sealSleepEnvelope,
   sealSleepEnvelopeSigned,
   sendText,
   setEnforceMachineSocketCap,
   setSleepIngressRequireAuth,
+  setSleepIngressLeaseDuration,
   signPubFromKey,
   stopAccountRoom,
   stopSleepIngress,
+  sleepIngressAckVersion,
   subscribeAccountRoom,
   unregisterPushDevice,
   updateAccountRoomNetworkState,
@@ -636,7 +646,7 @@ describe("Pen native wrapper", () => {
       timeoutMs: 8000,
     });
     expect(pulled).toEqual({
-      items: [{ id: "env_1", payload: "aGVsbG8", senderPub: "S".repeat(43), envelopeDigest: "D".repeat(43) }],
+      items: [{ handleId: "sleep-1", id: "env_1", payload: "aGVsbG8", senderPub: "S".repeat(43), envelopeDigest: "D".repeat(43) }],
       rejectedIds: ["env_bad"],
       rejectedCount: 1,
       lastError: "untrusted sender",
@@ -678,14 +688,14 @@ describe("Pen native wrapper", () => {
       timeoutMs: 15000,
     });
 
-    await ackSleepIngressRelay({
+    await expect(ackSleepIngressRelay({
       noiseKey: KEY32,
       baseUrl: "https://relay.example.com",
       accountId: "acct_1",
       deviceId: "dev-1",
       ackIds: ["env_1", "env_2"],
       timeoutMs: 5000,
-    });
+    })).rejects.toThrow("unbound sleep ingress ACK is unsupported");
     expect(mock.ackSleepIngressRelay).toHaveBeenCalledWith({
       noiseKey: KEY32,
       baseUrl: "https://relay.example.com",
@@ -694,6 +704,15 @@ describe("Pen native wrapper", () => {
       ackIdsCsv: "env_1,env_2",
       timeoutMs: 5000,
     });
+
+    expect(await sleepIngressAckVersion()).toBe(2);
+    expect(await exportSleepIngressState(created.handleId)).toBe("c3RhdGU");
+    await restoreSleepIngressState("c3RhdGU");
+    expect(mock.restoreSleepIngress).toHaveBeenLastCalledWith("c3RhdGU", 64, 16384);
+    await setSleepIngressLeaseDuration(created.handleId, 30000);
+    await releaseSleepIngressLease(created.handleId, KEY32);
+    await ackSleepIngressRelay({ handleId: created.handleId, noiseKey: KEY32, baseUrl: "https://relay.example.com", accountId: "acct_1", deviceId: "dev-1", ackIds: [KEY32] });
+    expect(mock.ackSleepIngressRelayV2).toHaveBeenCalledWith({ handleId: created.handleId, noiseKey: KEY32, baseUrl: "https://relay.example.com", accountId: "acct_1", deviceId: "dev-1", ackIdsCsv: KEY32, timeoutMs: 15000 });
 
     await stopSleepIngress(created.handleId);
     expect(mock.stopSleepIngress).toHaveBeenCalledWith(created.handleId);

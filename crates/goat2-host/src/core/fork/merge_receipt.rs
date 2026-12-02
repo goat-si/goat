@@ -1,8 +1,10 @@
-//! Async coordination of durable merge-back receipts. No recovery claim is made here:
-//! an older boot's active receipt needs fencing and thread-store evidence first.
+//! Async coordination and fenced recovery of durable merge-back receipts.
 #![allow(dead_code)] // The merge-back command will consume this component.
 
 use std::sync::Arc;
+
+use crate::store::ThreadStore;
+use goat2_contracts::{Epoch, InputKind, LogEvent, LogLine, ThreadCursor, ThreadId};
 
 use crate::mcp::{
     key_domains::merge_back::{self as domain, Boundary, Receipt, Rejection, Reservation, State},
@@ -51,6 +53,124 @@ async fn run<T: Send + 'static>(
         .await
         .map_err(ReceiptError::Worker)?
         .map_err(ReceiptError::Store)
+}
+
+// A previous boot is fenced by host restart. A checked scan also verifies the log incarnation
+// and its complete range; errors or mismatched epochs leave the receipt unknown.
+fn reconcile_row(
+    keys: &KeyStore,
+    threads: &dyn ThreadStore,
+    row: &Receipt,
+    target: Option<&ThreadId>,
+    now: i64,
+) -> rusqlite::Result<()> {
+    if row.boot == keys.boot() {
+        return Ok(());
+    }
+    if matches!(row.state, State::Reserved) {
+        domain::release_prior(keys, row, false)?;
+        return Ok(());
+    }
+    let boundary = match &row.state {
+        State::Admitting { boundary } | State::Unresolved { boundary } => boundary,
+        _ => return Ok(()),
+    };
+    let Some(target) = target else {
+        return Ok(());
+    };
+    match threads.card_checked(target) {
+        Ok(None) => {
+            domain::release_prior(keys, row, true)?;
+        }
+        Ok(Some(card)) if card.epoch.as_str() == boundary.epoch => {
+            let lower = ThreadCursor {
+                epoch: Epoch::new(boundary.epoch.clone()),
+                seq: boundary.lower_seq,
+            };
+            let Ok((_, lines)) = threads.recovery_scan(target, &lower) else {
+                return Ok(());
+            };
+            let mut found = None;
+            for raw in lines {
+                let Ok(line) = serde_json::from_slice::<LogLine>(&raw) else {
+                    return Ok(());
+                };
+                if let LogEvent::InputAccepted(input) = line.event
+                    && input.kind == Some(InputKind::MergeBack)
+                    && domain::key(&input.client_request_id) == row.key
+                {
+                    found = Some(input.input_id.to_string());
+                    break;
+                }
+            }
+            if let Some(input_id) = found {
+                domain::accept(keys, row, target.to_string(), input_id, now)?;
+            } else {
+                domain::release_prior(keys, row, true)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+pub(crate) async fn reconcile_retry(
+    keys: &KeysHandle,
+    threads: Arc<dyn ThreadStore>,
+    request: String,
+    source: String,
+    target: String,
+    run_id: Option<String>,
+    now: i64,
+) -> Result<(), ReceiptError> {
+    run(durable(keys)?, move |store| {
+        let Some(row) = domain::lookup(store, &domain::key(&request))? else {
+            return Ok(());
+        };
+        if row.digest == domain::digest(store, &source, &target, run_id.as_deref()) {
+            reconcile_row(
+                store,
+                threads.as_ref(),
+                &row,
+                Some(&ThreadId::new(target)),
+                now,
+            )?;
+        }
+        Ok(())
+    })
+    .await
+}
+
+pub(crate) async fn reconcile_startup(
+    keys: &KeysHandle,
+    threads: Arc<dyn ThreadStore>,
+    now: i64,
+) -> Result<(), ReceiptError> {
+    let Some(store) = keys.durable().cloned() else {
+        return Ok(());
+    };
+    run(store, move |store| {
+        for row in domain::active(store)? {
+            let target = match &row.state {
+                State::Admitting { boundary } | State::Unresolved { boundary } => {
+                    let mut candidates = threads
+                        .cards()
+                        .into_iter()
+                        .filter(|c| c.epoch.as_str() == boundary.epoch);
+                    let first = candidates.next();
+                    if candidates.next().is_none() {
+                        first.map(|c| c.id)
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            };
+            reconcile_row(store, threads.as_ref(), &row, target.as_ref(), now)?;
+        }
+        Ok(())
+    })
+    .await
 }
 
 pub(crate) async fn reserve(
@@ -208,6 +328,146 @@ pub(crate) async fn unresolved(
 mod tests {
     use super::*;
     use crate::mcp::keys::{KeyStore, Keys};
+
+    #[tokio::test]
+    async fn merge_receipt_recovers_prior_boot_with_checked_log() {
+        use crate::store::LaneAStore;
+        use goat2_contracts::{
+            FollowUpMode, InputAccepted, InputMode, InputSource, ThreadCreated, ThreadKind,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let (threads, _) = LaneAStore::open(dir.path()).unwrap();
+        let threads = Arc::new(threads);
+        let example: goat2_contracts::ThreadCard = serde_json::from_str(include_str!(
+            "../../../../goat2-contracts/tests/fixtures/thread_card/example.json"
+        ))
+        .unwrap();
+        let target = ThreadId::new("target");
+        threads
+            .create(
+                &target,
+                ThreadCreated {
+                    kind: ThreadKind::User,
+                    title: "target".into(),
+                    project_id: None,
+                    bot_id: None,
+                    parent: None,
+                    launched_by: None,
+                    side_chat_of: None,
+                    forked_from: None,
+                    engine_ref: None,
+                    workspace: None,
+                    client_request_id: None,
+                    request_hash: None,
+                    engine: example.engine,
+                    follow_up_mode: FollowUpMode::Followup,
+                },
+            )
+            .unwrap();
+        let cursor = threads.recovery_boundary(&target).unwrap();
+        let keys = handle(dir.path());
+        for id in ["found", "absent"] {
+            let ReserveResult::Fresh(row) = request(&keys, id, "target").await else {
+                panic!()
+            };
+            admit(
+                &keys,
+                row,
+                Boundary {
+                    epoch: cursor.epoch.to_string(),
+                    lower_seq: cursor.seq,
+                    incarnation: cursor.epoch.to_string(),
+                },
+            )
+            .await
+            .unwrap();
+        }
+        let ReserveResult::Fresh(_reserved) = request(&keys, "reserved", "target").await else {
+            panic!()
+        };
+        reconcile_startup(&keys, threads.clone(), 9).await.unwrap();
+        assert!(matches!(
+            request(&keys, "absent", "target").await,
+            ReserveResult::Unknown
+        ));
+        assert!(matches!(
+            request(&keys, "reserved", "target").await,
+            ReserveResult::Unknown
+        ));
+        threads
+            .append(
+                &target,
+                vec![LogEvent::InputAccepted(InputAccepted {
+                    input_id: "input".into(),
+                    from: InputSource::System,
+                    mode: InputMode::Followup,
+                    text: "merge".into(),
+                    attachments: vec![],
+                    client_request_id: "found".into(),
+                    created_by: None,
+                    sender_thread_id: None,
+                    creation_source: None,
+                    kind: Some(InputKind::MergeBack),
+                    source: Some(goat2_contracts::MergeBackSource {
+                        thread_id: "source".into(),
+                        epoch: cursor.epoch.clone(),
+                        seq: cursor.seq,
+                        run_id: None,
+                    }),
+                    request_hash: Some(domain::digest(
+                        keys.durable().unwrap(),
+                        "source",
+                        "target",
+                        None,
+                    )),
+                    starts_run: false,
+                })],
+            )
+            .unwrap();
+        drop(keys);
+        let keys = handle(dir.path());
+        reconcile_retry(
+            &keys,
+            threads.clone(),
+            "absent".into(),
+            "source".into(),
+            "wrong-target".into(),
+            None,
+            10,
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            request(&keys, "absent", "wrong-target").await,
+            ReserveResult::Conflict
+        ));
+        reconcile_retry(
+            &keys,
+            threads.clone(),
+            "found".into(),
+            "source".into(),
+            "target".into(),
+            None,
+            10,
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(request(&keys, "found", "target").await, ReserveResult::Replay(Replay::Accepted { input_id, .. }) if input_id == "input")
+        );
+        reconcile_startup(&keys, threads.clone(), 10).await.unwrap();
+        assert!(
+            matches!(request(&keys, "found", "target").await, ReserveResult::Replay(Replay::Accepted { input_id, .. }) if input_id == "input")
+        );
+        assert!(matches!(
+            request(&keys, "absent", "target").await,
+            ReserveResult::Fresh(_)
+        ));
+        assert!(matches!(
+            request(&keys, "reserved", "target").await,
+            ReserveResult::Fresh(_)
+        ));
+    }
 
     fn handle(path: &std::path::Path) -> KeysHandle {
         KeysHandle(Keys::Durable(Arc::new(KeyStore::open(path, 0).unwrap())))

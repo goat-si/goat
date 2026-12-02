@@ -265,9 +265,21 @@ export function MemoryConfigureTab({
                   type="button"
                   role="radio"
                   aria-checked={selected}
+                  tabIndex={selected ? 0 : -1}
                   data-memory-retention-option={option.value}
                   disabled={v2ControlsDisabled}
                   onClick={() => onUpdateSettings({ memoryEpisodicRetention: option.value })}
+                  onKeyDown={(event) => {
+                    const direction = event.key === "ArrowRight" || event.key === "ArrowDown" ? 1 : event.key === "ArrowLeft" || event.key === "ArrowUp" ? -1 : 0;
+                    if (!direction) return;
+                    event.preventDefault();
+                    const index = RETENTION_OPTIONS.findIndex((item) => item.value === option.value);
+                    const next = RETENTION_OPTIONS[(index + direction + RETENTION_OPTIONS.length) % RETENTION_OPTIONS.length];
+                    if (next) {
+                      onUpdateSettings({ memoryEpisodicRetention: next.value });
+                      event.currentTarget.parentElement?.querySelector<HTMLButtonElement>(`[data-memory-retention-option="${next.value}"]`)?.focus();
+                    }
+                  }}
                   style={{
                     all: "unset", boxSizing: "border-box", cursor: v2ControlsDisabled ? "default" : "pointer",
                     opacity: v2ControlsDisabled ? 0.6 : 1, height: 24, paddingInline: 10, borderRadius: 7,
@@ -380,9 +392,6 @@ export function MemoryConfigureTab({
           <div style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 0 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
               <h2 style={{ ...text(15, INK, 600), margin: 0, textWrap: "balance" }}>{webT("settings.memory.config.semanticTitle")}</h2>
-              <span style={{ backgroundColor: "var(--goat2-surface-muted, #F3F3F3)", border: "1px solid var(--goat2-border, #ECECEC)", borderRadius: 999, padding: "1px 8px", ...text(11, MUTED, 500), whiteSpace: "nowrap" }}>
-                Bekko a8m · MIT
-              </span>
             </div>
             <p style={{ ...text(12, MUTED), margin: 0, maxWidth: "65ch" }}>{webT("settings.memory.config.semanticSubtitle")}</p>
           </div>
@@ -401,7 +410,7 @@ export function MemoryConfigureTab({
               style={{
                 display: "inline-flex", alignItems: "center", gap: 6,
                 backgroundColor: "var(--goat2-surface-muted, #F3F3F3)", border: "1px solid var(--goat2-border, #ECECEC)",
-                borderRadius: 999, padding: "2px 9px", ...text(11, INK, 600),
+                borderRadius: 999, padding: "2px 9px", ...text(12, INK, 600),
                 fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap",
               }}
             >

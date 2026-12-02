@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { EnvironmentId } from "@goat/contracts";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -74,6 +75,27 @@ const mocks = vi.hoisted(() => ({
     searchQuery: string;
   }>,
   phoneCapabilitiesById: new Map<string, ReadonlyArray<string>>(),
+}));
+
+vi.mock("../../components/ui/Chip", () => ({
+  Chip: (props: {
+    label: string;
+    leadingContent?: ReactNode;
+    selected?: boolean;
+    glass?: boolean;
+    trailingIcon?: string;
+    maxFontSizeMultiplier?: number;
+  }) => (
+    <span
+      data-chip-glass={String(props.glass)}
+      data-chip-selected={String(props.selected)}
+      data-font-scale={props.maxFontSizeMultiplier}
+    >
+      {props.leadingContent}
+      {props.label}
+      <span data-symbol={props.trailingIcon} />
+    </span>
+  ),
 }));
 
 vi.mock("react-native", () => ({
@@ -244,7 +266,7 @@ vi.mock("./WorkspaceMuseDock", () => ({
   museDockBottomClearance: () => 96,
 }));
 
-import { resetFleetUiState } from "../fleet/fleetModel";
+import { resetFleetUiState, selectFleetMachine } from "../fleet/fleetModel";
 
 const { LibraryTabScreen } = await import("./LibraryTabScreen");
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -403,6 +425,7 @@ describe("LibraryTabScreen live production data", () => {
     const machinePill = host.querySelector(
       '[data-testid="library-machine-pill"]',
     ) as HTMLButtonElement;
+    expect(machinePill.textContent).toContain("All machines");
     act(() => {
       machinePill.click();
     });
@@ -423,7 +446,11 @@ describe("LibraryTabScreen live production data", () => {
 
   it("shows honest unavailable card with Browse files when host does not advertise host_memory", () => {
     mocks.workspace.environments = [
-      { environmentId: "env-restricted", environmentLabel: "Mac Studio", connectionState: "connected" },
+      {
+        environmentId: "env-restricted",
+        environmentLabel: "Mac Studio",
+        connectionState: "connected",
+      },
     ];
     mocks.presentationById.set("env-restricted", {
       serverConfig: { environment: { capabilities: { goatBotNotes: false } } },
@@ -463,7 +490,11 @@ describe("LibraryTabScreen live production data", () => {
   it("mounts HostMemoryBrowser when host advertises host_memory and switches machines via FleetSwitcherSheet", () => {
     mocks.workspace.environments = [
       { environmentId: "env-goat2", environmentLabel: "Mac Studio", connectionState: "connected" },
-      { environmentId: "env-notes", environmentLabel: "Secondary Host", connectionState: "connected" },
+      {
+        environmentId: "env-notes",
+        environmentLabel: "Secondary Host",
+        connectionState: "connected",
+      },
     ];
     mocks.presentationById.set("env-goat2", {
       serverConfig: { environment: { capabilities: { goatBotNotes: false } } },
@@ -477,7 +508,9 @@ describe("LibraryTabScreen live production data", () => {
     const { host, unmount } = renderLibrary();
 
     const text = host.textContent ?? "";
-    expect(host.querySelector('[data-testid="host-memory-browser"]')?.textContent).toBe("env-goat2");
+    expect(host.querySelector('[data-testid="host-memory-browser"]')?.textContent).toBe(
+      "env-goat2",
+    );
     expect(host.querySelector('[data-testid="mobile-bot-memory"]')).toBeNull();
     expect(text).toContain("~/.goat2/memory");
     expect(text.toLowerCase()).not.toContain("coming soon");
@@ -497,8 +530,16 @@ describe("LibraryTabScreen live production data", () => {
     act(() => {
       secondaryOption.click();
     });
-    expect(host.querySelector('[data-testid="host-memory-browser"]')?.textContent).toBe("env-notes");
+    expect(host.querySelector('[data-testid="host-memory-browser"]')?.textContent).toBe(
+      "env-notes",
+    );
     expect(host.querySelector('[data-testid="mobile-bot-memory"]')?.textContent).toBe("env-notes");
+    expect(machinePill.getAttribute("aria-selected")).toBe("true");
+    act(() => selectFleetMachine(EnvironmentId.make("env-goat2")));
+    expect(machinePill.textContent).toContain("Mac Studio");
+    expect(host.querySelector('[data-testid="host-memory-browser"]')?.textContent).toBe(
+      "env-goat2",
+    );
     expect(mocks.botMemoryMounts.at(-1)).toMatchObject({
       environmentId: "env-notes",
       connected: true,

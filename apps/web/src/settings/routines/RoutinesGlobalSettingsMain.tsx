@@ -16,6 +16,7 @@ import {
 } from "../projects/styles.tsx";
 import { getRoutinesCopy } from "./copy.ts";
 import {
+  CREATABLE_SCHEDULE_TYPES,
   loadRoutinesGlobalSettings,
   resetRoutinesGlobalSettings,
   saveRoutinesGlobalSettings,
@@ -55,7 +56,7 @@ const FIELD_STYLE: CSSProperties = {
   minWidth: 0,
 };
 
-const SCHEDULE_TYPES: readonly RoutineScheduleType[] = ["interval", "fixed_time", "webhook"];
+const SCHEDULE_TYPES: readonly RoutineScheduleType[] = CREATABLE_SCHEDULE_TYPES;
 const NOTIFICATION_POLICIES: readonly RoutineNotificationPolicy[] = [
   "important_updates",
   "all_runs",

@@ -10,15 +10,20 @@
 //! - `memory_rebuild_index`
 //! - `memory_dream_now`
 //! - `memory_cancel_dream`
+//! - `memory_dream_pending` / `memory_dream_resolve`
+//! - `memory_turn_receipt`
 //! - `memory_list_history_runs`
 //! - `memory_revert_run`
 //! - `memory_semantic_action`
 //! - `memory_effective_prompt`
 
+use std::collections::HashSet;
+
 use goat2_contracts::{
     CommandError, CommandValue, HostFrame, MemoryHistoryRunKind, MemoryScope, MemoryStatusSnapshot,
     ThreadId,
 };
+use goat2_memory::search::HybridSearchV2Request;
 use goat2_memory::{EditRequest, ForgetRequest, MemoryError, SearchRequest};
 use serde_json::json;
 use tokio::sync::watch;
@@ -203,16 +208,54 @@ pub async fn search(
     thread_id: Option<ThreadId>,
     limit: Option<u32>,
 ) -> CommandReply {
-    let req = SearchRequest {
-        query,
+    let thread_id_str = thread_id.map(|t| t.as_str().to_owned());
+    let requested_limit = limit.map(|l| l as usize);
+    // Over-fetch before per-file deduplication so multiple chunks matching in one file don't
+    // reduce the number of distinct files returned below the caller's requested limit.
+    let v2_fetch_limit = requested_limit.map(|l| {
+        l.saturating_mul(4)
+            .min(goat2_contracts::limits::MEMORY_SEARCH_MAX_LIMIT)
+    });
+    let req = HybridSearchV2Request {
+        query: query.clone(),
         scope,
-        project_key,
-        thread_id: thread_id.map(|t| t.as_str().to_owned()),
-        limit: limit.map(|l| l as usize),
+        project_key: project_key.clone(),
+        thread_id: thread_id_str.clone(),
+        bot_id: None,
+        exclude_shared_memory: false,
+        include_bots: true,
+        include_history: true,
+        limit: v2_fetch_limit,
         time_budget_ms: None,
         byte_budget: None,
     };
-    let res = service.search(req).await.map_err(map_cmd_err)?;
+    let v2 = service.search_hybrid(req).await.map_err(map_cmd_err)?;
+    // When an explicit UI query consists solely of short/filler tokens (e.g. "CI", "UI", "Go",
+    // "DB") that v2's per-turn recall stopword filter dropped before scanning any file, fall back
+    // to exact/FTS substring search so explicit Settings searches still find matching files.
+    let res = if v2.hits.is_empty() && v2.scanned_files == 0 && !query.trim().is_empty() {
+        let fallback_req = SearchRequest {
+            query,
+            scope,
+            project_key,
+            thread_id: thread_id_str,
+            limit: requested_limit,
+            time_budget_ms: None,
+            byte_budget: None,
+        };
+        service.search(fallback_req).await.map_err(map_cmd_err)?
+    } else {
+        let mut projected = v2.to_memory_search_result();
+        // Keep the highest-ranked hit per file path (matching recall.rs and legacy best_by_path).
+        let mut seen_paths = HashSet::new();
+        projected
+            .hits
+            .retain(|hit| seen_paths.insert(hit.path.clone()));
+        if let Some(lim) = requested_limit {
+            projected.hits.truncate(lim);
+        }
+        projected
+    };
     Ok(CommandValue {
         memory_search: Some(res),
         ..CommandValue::default()
@@ -288,6 +331,73 @@ pub async fn cancel_dream(service: &MemoryService) -> CommandReply {
     let cancelled = service.cancel_dream();
     Ok(CommandValue {
         memory_dream_cancelled: Some(cancelled),
+        ..CommandValue::default()
+    })
+}
+
+pub async fn dream_pending(service: &MemoryService) -> CommandReply {
+    let pending = service
+        .dream_engine()
+        .pending_l1_approval()
+        .map_err(map_cmd_err)?;
+    Ok(CommandValue {
+        memory_dream_pending: pending.map(|pending| goat2_contracts::MemoryDreamPendingApproval {
+            run_id: pending.run_id,
+            at: pending.at,
+            base_sha256: pending.base_sha256,
+            proposed_content: pending.proposed_content,
+            unified_diff: pending.unified_diff,
+        }),
+        ..CommandValue::default()
+    })
+}
+
+pub async fn resolve_dream(
+    service: &MemoryService,
+    approve: bool,
+    expected_run_id: Option<String>,
+) -> CommandReply {
+    if let Some(ref expected_run_id) = expected_run_id {
+        let staged_run_id = service
+            .dream_engine()
+            .pending_l1_approval()
+            .map_err(map_cmd_err)?
+            .map(|pending| pending.run_id);
+        if staged_run_id.as_deref() != Some(expected_run_id.as_str()) {
+            return Ok(CommandValue {
+                memory_dream_resolved: Some(false),
+                ..CommandValue::default()
+            });
+        }
+    }
+    let resolved = if approve {
+        service
+            .dream_engine()
+            .approve_pending_l1(service, expected_run_id.clone())
+            .await
+            .map_err(map_cmd_err)?
+    } else {
+        service
+            .dream_engine()
+            .dismiss_pending_l1(expected_run_id)
+            .map_err(map_cmd_err)?
+    };
+    if resolved && let Err(error) = service.refresh_status_now().await {
+        tracing::warn!(%error, "memory status refresh after dream resolution failed");
+    }
+    Ok(CommandValue {
+        memory_dream_resolved: Some(resolved),
+        ..CommandValue::default()
+    })
+}
+
+pub async fn turn_receipt(
+    service: &MemoryService,
+    thread_id: goat2_contracts::ThreadId,
+    turn_id: String,
+) -> CommandReply {
+    Ok(CommandValue {
+        memory_turn_receipt: service.turn_receipt(&thread_id, &turn_id),
         ..CommandValue::default()
     })
 }

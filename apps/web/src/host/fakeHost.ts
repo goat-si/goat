@@ -2245,6 +2245,9 @@ export class FakeHost implements Transport {
       case "memory_rebuild_index":
       case "memory_dream_now":
       case "memory_cancel_dream":
+      case "memory_dream_pending":
+      case "memory_dream_resolve":
+      case "memory_turn_receipt":
       case "memory_list_history_runs":
       case "memory_revert_run":
       case "memory_semantic_action":

@@ -1,5 +1,7 @@
 import { createRoot } from 'react-dom/client'
+import { useState } from 'react'
 import { expect, it, vi } from 'vitest'
+import { userEvent } from 'vitest/browser'
 import '../../../../app.css'
 import '../../../index.css'
 import '../../v1-entry.css'
@@ -10,14 +12,21 @@ import { demoWorld } from '../../../../host/demoWorld.ts'
 import { blankCard, FakeHost, item, line } from '../../../../host/fakeHost.ts'
 import type { Transport } from '../../../../host/transport.ts'
 import { ThreadColumn, ThreadMode } from '../../../../threads/ThreadMode.tsx'
-import { DEFAULT_UI } from '../../../../ui-state/uiState'
+import { DEFAULT_UI, type UiState } from '../../../../ui-state/uiState'
 import { useRightPanelStore } from '../../../rightPanelStore'
 import { rightPanelThreadRef } from '../rightPanel/V1ThreadRightPanel'
 
-async function mount(count: number, full = false, mixed = false) {
+async function mount(count: number, full = false, mixed = false, sidebarFixture = false) {
   useRightPanelStore.getState().removeThread(rightPanelThreadRef('t-reviewer'))
   const world = demoWorld()
   const parent = world.threads['t-reviewer']!
+  if (sidebarFixture) {
+    const at = parent.card.updatedAt
+    const owner = blankCard('sidebar-owner', 'user', 'Sidebar coordinator', at, { botId: null, parent: null, model: 'test', cwd: '/demo' })
+    const child = blankCard('sidebar-child', 'worker', 'Sidebar worker', at, { botId: null, parent: { threadId: owner.id, byItemId: 'item' }, model: 'test', cwd: '/demo' })
+    world.threads[owner.id] = { card: { ...owner, status: 'running' }, lines: [] }
+    world.threads[child.id] = { card: { ...child, status: 'running' }, lines: [] }
+  }
   for (const [id, thread] of Object.entries(world.threads)) {
     if (thread.card.parent?.threadId === parent.card.id) delete world.threads[id]
   }
@@ -30,6 +39,7 @@ async function mount(count: number, full = false, mixed = false) {
       ...(i === 0 ? { needsYou: { kind: 'approval', summary: 'Needs attention' } } : {}) }, lines: [
       line(1, parent.card.updatedAt, { type: 'thread.created', kind: card.kind, title: card.title, projectId: null, botId: card.botId, parent: card.parent, engine: card.engine, followUpMode: card.followUpMode }),
       line(2, parent.card.updatedAt, { type: 'run.started', runId: `run-${i}`, inputIds: [], generation: 1, engineRef: null }),
+      line(3, parent.card.updatedAt, { type: 'item.completed', runId: `run-${i}`, engineLocator: null, item: item(id, `run-${i}`, `answer-${i}`, parent.card.updatedAt, { type: 'assistant_message', messageId: `message-${i}`, text: `Child transcript ${i}`, streaming: false }) }),
     ] }
   }
   if (count === 30) {
@@ -71,12 +81,60 @@ async function mount(count: number, full = false, mixed = false) {
   document.body.append(host)
   const root = createRoot(host)
   const open = vi.fn()
+  function FullMode() {
+    const [ui, setState] = useState<UiState>({ ...DEFAULT_UI, mode: 'threads', threadId: parent.card.id })
+    return <ThreadMode ui={ui} setUi={patch => setState(current => ({ ...current, ...(typeof patch === 'function' ? patch(current) : patch) }))} rail={null} lights={null} stamp={null} toggleSidebar={() => {}} />
+  }
   root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
-    {full ? <ThreadMode ui={{ ...DEFAULT_UI, mode: 'threads', threadId: parent.card.id }} setUi={() => {}} rail={null} lights={null} stamp={null} toggleSidebar={() => {}} /> : <ThreadColumn card={parent.card} onStarted={open} />}
+    {full ? <FullMode /> : <ThreadColumn card={parent.card} onStarted={open} />}
   </HostProvider>)
   await vi.waitFor(() => expect(client.getSnapshot().state.threads[parent.card.id]?.caughtUp).toBe(true))
   return { host, root, client, open }
 }
+
+it('toggles the sidebar children with the keyboard without navigating, then opens the child', async () => {
+  const { host, root, client } = await mount(0, true, false, true)
+  try {
+    const toggle = await vi.waitFor(() => {
+      const button = host.querySelector<HTMLButtonElement>('[aria-label="Expand children of Sidebar coordinator"]')
+      expect(button).not.toBeNull()
+      return button!
+    })
+    toggle.focus()
+    await userEvent.keyboard('{Enter}')
+    await vi.waitFor(() => expect(toggle.getAttribute('aria-expanded')).toBe('true'))
+    expect(host.querySelector('[aria-label="Children of Sidebar coordinator"]')).not.toBeNull()
+    expect(host.textContent).toContain('Merge PR #7712')
+    const child = host.querySelector<HTMLElement>('[data-sidebar-row$=":sidebar-child"]')!
+    child.focus()
+    await userEvent.keyboard('{Enter}')
+    await vi.waitFor(() => expect(host.textContent).toContain('Sidebar worker'))
+    await vi.waitFor(() => expect(client.getSnapshot().state.threads['sidebar-child']?.caughtUp).toBe(true))
+  } finally { root.unmount(); useRightPanelStore.getState().removeThread(rightPanelThreadRef('t-reviewer')); client.close(); host.remove() }
+})
+
+it('opens a local agent from the Agents panel into the main thread and loads its transcript', async () => {
+  const { host, root, client } = await mount(1, true)
+  try {
+    const panel = await openAgentsFromDetails(host)
+    const row = await vi.waitFor(() => {
+      const button = panel.querySelector<HTMLButtonElement>('[aria-label="Details for Integration agent 0"]')
+      expect(button).not.toBeNull()
+      return button!
+    })
+    row.click()
+    await vi.waitFor(() => expect(panel.textContent).toContain('Child transcript 0'))
+    const fullView = await vi.waitFor(() => {
+      const button = [...panel.querySelectorAll('button')].find(node => node.textContent?.trim() === 'Full View')
+      expect(button).toBeDefined()
+      return button!
+    })
+    fullView.click()
+    await vi.waitFor(() => expect(client.getSnapshot().state.threads['integration-agent-0']?.caughtUp).toBe(true))
+    await vi.waitFor(() => expect(host.textContent).toContain('Child transcript 0'))
+    expect(host.textContent).toContain('Integration agent 0')
+  } finally { root.unmount(); useRightPanelStore.getState().removeThread(rightPanelThreadRef('t-reviewer')); client.close(); host.remove() }
+})
 
 async function openAgentsFromDetails(host: HTMLElement) {
   const toggle = await vi.waitFor(() => {

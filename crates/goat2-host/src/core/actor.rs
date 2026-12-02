@@ -913,6 +913,10 @@ struct Actor {
     pgen: u64,
     held: bool,
     fork_holds: std::collections::HashSet<String>,
+    /// Wait-mode children with live waiters stopped when this parent's run stopped: maps child
+    /// thread id to the active run id observed at stop time (None if still starting), so only that
+    /// exact interrupted attempt skips enqueuing a spurious wake input.
+    stopped_wait_children: std::collections::HashMap<ThreadId, Option<RunId>>,
     /// The run's shared hold on its working folder (worktree/lease.rs): from just before the
     /// engine starts the run until the run ends, so cleanup never moves the folder under it.
     workspace_hold: Option<crate::worktree::lease::SharedHold>,
@@ -994,6 +998,14 @@ struct Actor {
     deferred_bot_switch: Option<goat2_contracts::ModelSelection>,
 }
 
+impl Drop for Actor {
+    fn drop(&mut self) {
+        if self.session.take().is_some() {
+            self.host.inner.memory.on_session_ended();
+        }
+    }
+}
+
 pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let parent = card.parent.as_ref().map(|p| p.thread_id.clone());
@@ -1029,6 +1041,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         pgen: 0,
         held,
         fork_holds: std::collections::HashSet::new(),
+        stopped_wait_children: std::collections::HashMap::new(),
         workspace_hold: None,
         portable_delivered: false,
         start_only: None,
@@ -1372,7 +1385,7 @@ impl Actor {
                 .filter(|q| q.input_id == *only)
                 .cloned()
                 .collect(),
-            None => take_batch(pending),
+            None => super::queue_policy::take_batch(pending),
         }
     }
 
@@ -3524,11 +3537,8 @@ impl Actor {
             return;
         }
         let pending = self.pending();
-        let head = match &self.start_only {
-            Some(only) => pending.iter().find(|q| q.input_id == *only),
-            None => pending.first(),
-        };
-        let Some(head) = head else {
+        let batch = self.batch_from(&pending);
+        let Some(head) = batch.first() else {
             // A queued start's input left the queue while it waited: nothing starts.
             self.start_only = None;
             return;
@@ -4102,24 +4112,30 @@ impl Actor {
                         last_user_message: last_user_message.clone(),
                     },
                 );
-                self.session = Some(Session {
-                    pgen,
-                    session,
-                    cwd,
-                    engine_ref: handle.engine_ref.clone(),
-                    driver: handle.engine_ref.driver.clone(),
-                    usage_epoch,
-                    has_goat_tools: capabilities.has_goat_tools,
-                    screen_capable: capabilities.screen_capable,
-                    provider_instance_id: capabilities.provider_instance_id,
-                    injected_caps: capabilities.initial_caps,
-                    _secret_guards: approval_guards,
-                    frozen_l1,
-                    provided_receipt_recorded,
-                    recalled_chunks,
-                    recalled_turns_count,
-                    last_user_message,
-                });
+                if self
+                    .session
+                    .replace(Session {
+                        pgen,
+                        session,
+                        cwd,
+                        engine_ref: handle.engine_ref.clone(),
+                        driver: handle.engine_ref.driver.clone(),
+                        usage_epoch,
+                        has_goat_tools: capabilities.has_goat_tools,
+                        screen_capable: capabilities.screen_capable,
+                        provider_instance_id: capabilities.provider_instance_id,
+                        injected_caps: capabilities.initial_caps,
+                        _secret_guards: approval_guards,
+                        frozen_l1,
+                        provided_receipt_recorded,
+                        recalled_chunks,
+                        recalled_turns_count,
+                        last_user_message,
+                    })
+                    .is_none()
+                {
+                    self.host.inner.memory.on_session_started();
+                }
                 let mut events = handle.events;
                 let tx = self.tx.clone();
                 let (host, thread) = (self.host.clone(), self.id.clone());
@@ -6335,6 +6351,14 @@ impl Actor {
                 .await;
             return;
         }
+        if let Some(expected_run) = self.stopped_wait_children.remove(&outcome.child_thread_id) {
+            let matches_stopped_run =
+                expected_run.is_none() || expected_run == outcome.child_run_id;
+            if matches_stopped_run && outcome.status == ChildResultStatus::Interrupted {
+                let _ = self.append(vec![LogEvent::ChildReported(reported)]);
+                return;
+            }
+        }
         let _ = self
             .accept_with(
                 wake_input(&outcome, &child_title),
@@ -6346,8 +6370,12 @@ impl Actor {
 
     // ------------------------------------------------------------------ stop / requests / queue
 
-    fn stop_wait_children(&self, run_id: &RunId) {
+    fn stop_wait_children(&mut self, run_id: &RunId) {
         for child in self.host.wait_mode_children(run_id) {
+            if self.host.has_live_waiter(&child) {
+                let active_run = self.host.runtime_of(&child).and_then(|rt| rt.active_run);
+                self.stopped_wait_children.insert(child.clone(), active_run);
+            }
             self.host.send(
                 &child,
                 Msg::Stop {
@@ -7126,9 +7154,11 @@ impl Actor {
         };
         let events = match edit {
             QueueEdit::Edit { input_id, text } => {
-                if !is_queued(&input_id) {
-                    return Err(not_queued());
-                }
+                let q = pending
+                    .iter()
+                    .find(|q| q.input_id == input_id)
+                    .ok_or_else(not_queued)?;
+                super::queue_policy::editable(q, Some(&text))?;
                 if continuation(&input_id) {
                     return Err(Refusal::new(
                         Reason::NotAllowed,
@@ -7141,9 +7171,11 @@ impl Actor {
                 })]
             }
             QueueEdit::Cancel { input_id } => {
-                if !is_queued(&input_id) {
-                    return Err(not_queued());
-                }
+                let q = pending
+                    .iter()
+                    .find(|q| q.input_id == input_id)
+                    .ok_or_else(not_queued)?;
+                super::queue_policy::editable(q, None)?;
                 let events = vec![LogEvent::InputChanged(InputChanged {
                     cancelled: Some(true),
                     ..change(input_id.clone())
@@ -7172,9 +7204,10 @@ impl Actor {
                     .map(|q| q.input_id.clone())
                     .filter(|id| fold.starting_input_ids.contains(id) && !input_ids.contains(id))
                     .collect();
-                starting
+                let moved: Vec<_> = starting.into_iter().chain(input_ids).collect();
+                super::queue_policy::reorder(&pending, &moved)?;
+                moved
                     .into_iter()
-                    .chain(input_ids)
                     .enumerate()
                     .map(|(i, id)| {
                         LogEvent::InputChanged(InputChanged {
@@ -7185,27 +7218,42 @@ impl Actor {
                     .collect()
             }
             QueueEdit::PromoteToSteer { input_id } => {
-                let Some(q) = pending.iter().find(|q| q.input_id == input_id).cloned() else {
-                    return Err(not_queued());
+                let run = match &self.phase {
+                    Phase::Running(run) => Some(run),
+                    _ => None,
                 };
-                if continuation(&input_id) {
-                    return Err(Refusal::new(
-                        Reason::SteerRefused,
-                        "an engine continuation runs only as its own turn",
-                    ));
-                }
-                if !matches!(self.phase, Phase::Running(_)) {
-                    return Err(Refusal::new(Reason::SteerRefused, "no run to steer into"));
-                }
-                self.write(vec![LogEvent::InputChanged(InputChanged {
-                    mode: Some(InputMode::Steer),
-                    ..change(input_id)
-                })])?;
-                self.steer_now(&QueuedInput {
-                    mode: InputMode::Steer,
-                    ..q
-                })
-                .await?;
+                let steerable = self.session.is_some()
+                    && self
+                        .host
+                        .inner
+                        .store
+                        .card(&self.id)
+                        .and_then(|card| {
+                            self.host
+                                .inner
+                                .providers
+                                .factory_for_start(card.engine.provider_instance_id.as_str())
+                                .ok()
+                        })
+                        .is_some_and(|(factory, _, _)| {
+                            factory.capabilities().turns.supports_active_steering
+                        });
+                let q = pending.iter().find(|q| q.input_id == input_id);
+                super::queue_policy::promote(
+                    q,
+                    super::queue_policy::PromoteState {
+                        continuation: continuation(&input_id),
+                        running: run.is_some(),
+                        stopping: run.is_some_and(|run| run.stopping),
+                        resend_blocked: self.resend_blocked(),
+                        steerable,
+                        turn_ready: run.is_some_and(|run| !run.turn_id.is_empty()),
+                    },
+                )?;
+                // InputSteering persists the send boundary. A decline restores the original
+                // input and mode, while an accepted steer is removed by InputDelivered.
+                self.steer_now(q.expect("promote checked queued input"))
+                    .await?;
                 return Ok(());
             }
         };
@@ -7330,6 +7378,7 @@ impl Actor {
         let continuations: Vec<InputId> = self.continuations.drain(..).map(|(id, _)| id).collect();
         self.cancel_queued(&continuations);
         if let Some(s) = self.session.take() {
+            self.host.inner.memory.on_session_ended();
             let mut sessions = self.host.inner.sessions.lock().expect("sessions");
             if sessions.get(&self.id).is_some_and(|(p, _)| *p == s.pgen) {
                 sessions.remove(&self.id);
@@ -7652,27 +7701,6 @@ fn resend_blocked_in(fold: &goat2_contracts::Fold) -> bool {
             .open_requests
             .iter()
             .any(|r| r.kind == RequestKind::Resend)
-}
-
-/// Inputs for the next run: an interrupt input alone; else the head, plus following child
-/// results (coalesced wake) or following collect inputs.
-fn take_batch(pending: &[QueuedInput]) -> Vec<QueuedInput> {
-    if let Some(q) = pending.iter().find(|q| q.mode == InputMode::Interrupt) {
-        return vec![q.clone()];
-    }
-    let Some(head) = pending.first() else {
-        return Vec::new();
-    };
-    let same: fn(&QueuedInput, &QueuedInput) -> bool = match (&head.source, &head.mode) {
-        (InputSource::Child { .. }, _) => |_, q| matches!(q.source, InputSource::Child { .. }),
-        (_, InputMode::Collect) => |_, q| q.mode == InputMode::Collect,
-        _ => return vec![head.clone()],
-    };
-    pending
-        .iter()
-        .take_while(|q| same(head, q))
-        .cloned()
-        .collect()
 }
 
 #[cfg(test)]
@@ -8979,6 +9007,11 @@ mod switch_blocker_tests {
         })
         .await
         .expect("turn 2 active");
+        assert_eq!(
+            host.inner.memory.model_manager().active_sessions(),
+            1,
+            "second turn on same engine session must not double-increment Bekko active_sessions"
+        );
 
         // Still the exact same 1 engine session (prompt cache frozen, zero L1 reload).
         assert_eq!(fake.start_instructions().len(), 1);
@@ -9414,6 +9447,11 @@ mod switch_blocker_tests {
         })
         .await
         .expect("turn 1 active");
+        assert_eq!(
+            host.inner.memory.model_manager().active_sessions(),
+            1,
+            "active engine session must increment Bekko active_sessions"
+        );
         assert!(fake.turn_texts(&tid)[0].contains("port 9443"));
         assert!(fake.finish_turn(&tid, "Port 9443."));
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -9466,6 +9504,11 @@ mod switch_blocker_tests {
         })
         .await
         .expect("turn 2 active");
+        assert_eq!(
+            host.inner.memory.model_manager().active_sessions(),
+            1,
+            "resumed engine session must increment Bekko active_sessions"
+        );
 
         let starts = fake.start_instructions();
         assert_eq!(starts.len(), 2, "resumed engine started second process");
@@ -9484,7 +9527,27 @@ mod switch_blocker_tests {
             fake.turn_texts(&tid)[1]
         );
         assert!(fake.finish_turn(&tid, "Confirmed."));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while host.store().card(&tid).unwrap().status != ThreadStatus::Idle {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("turn 2 settled");
+        assert!(fake.crash(&tid, "session ended"));
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while host.inner.memory.model_manager().active_sessions() != 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("exited session must decrement Bekko active_sessions back to 0");
         host.shutdown().await;
+        assert_eq!(
+            host.inner.memory.model_manager().active_sessions(),
+            0,
+            "host shutdown must leave zero leaked Bekko active_sessions"
+        );
     }
 
     #[tokio::test]

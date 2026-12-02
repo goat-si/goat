@@ -17,11 +17,7 @@ import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-con
 import { decisionInbox, steadyNavigationThreadShellsAtom } from "../../state/threads";
 import { useWorkspaceState } from "../../state/workspace";
 import { useAtomValueWhileVisible } from "../home/home-route-visibility";
-import {
-  selectFleetMachine,
-  togglePinFleetMachine,
-  useFleetUiState,
-} from "../fleet/fleetModel";
+import { selectFleetMachine, togglePinFleetMachine, useFleetUiState } from "../fleet/fleetModel";
 import { FleetSwitcherSheet } from "../fleet/FleetSwitcherSheet";
 import { MachinePill } from "../fleet/MachinePill";
 import { useFleetMachines } from "../fleet/useFleetMachines";
@@ -40,13 +36,7 @@ import { useSelectWorkspaceTab } from "./useSelectWorkspaceTab";
 import { WorkspaceBotGlyph, type WorkspaceBotShape } from "./WorkspaceBotGlyph";
 import { museDockBottomClearance } from "./WorkspaceMuseDock";
 
-const MEMBER_SHAPES: readonly WorkspaceBotShape[] = [
-  "bean",
-  "hex",
-  "squircle",
-  "cloud",
-  "shield",
-];
+const MEMBER_SHAPES: readonly WorkspaceBotShape[] = ["bean", "hex", "squircle", "cloud", "shield"];
 
 function memberShapeFor(index: number): WorkspaceBotShape {
   return MEMBER_SHAPES[index % MEMBER_SHAPES.length] ?? "squircle";
@@ -153,10 +143,7 @@ interface NowCardModel {
   readonly actionLabel?: string;
 }
 
-function NowStripCard(props: {
-  readonly card: NowCardModel;
-  readonly onPress: () => void;
-}) {
+function NowStripCard(props: { readonly card: NowCardModel; readonly onPress: () => void }) {
   const { card } = props;
   return (
     <Pressable
@@ -169,11 +156,12 @@ function NowStripCard(props: {
     >
       <View className="gap-1.5">
         <View className="flex-row items-center gap-1.5">
-          {card.kind === "needs_you" ? (
-            <View className="size-2 rounded-full bg-attention" />
-          ) : null}
+          {card.kind === "needs_you" ? <View className="size-2 rounded-full bg-attention" /> : null}
           <WorkspaceBotGlyph shape={card.botShape} size={18} />
-          <Text numberOfLines={1} className="min-w-0 flex-1 text-xs font-medium text-foreground-muted">
+          <Text
+            numberOfLines={1}
+            className="min-w-0 flex-1 text-xs font-medium text-foreground-muted"
+          >
             {card.botName}
           </Text>
         </View>
@@ -253,11 +241,7 @@ export function BotsTabScreen(props: {
   const resolveMachineLabel = (environmentId: string): string =>
     machineLabelById.get(environmentId) ?? gt("Paired machine");
 
-  const selectedEnvId =
-    fleetUi.selectedEnvironmentId !== null &&
-    workspace.environments.some((env) => env.environmentId === fleetUi.selectedEnvironmentId)
-      ? fleetUi.selectedEnvironmentId
-      : null;
+  const selectedEnvId = fleetUi.selectedEnvironmentId;
 
   const allLiveThreads = threads.filter(
     (thread) => thread.archivedAt === null && thread.deletedAt === null,
@@ -293,9 +277,9 @@ export function BotsTabScreen(props: {
       seenNeedsYouKeys.add(key);
       const title =
         item.kind === "approval"
-          ? item.request.appName ?? item.request.detail ?? gt("Approval needed")
+          ? (item.request.appName ?? item.request.detail ?? gt("Approval needed"))
           : item.kind === "user_input"
-            ? item.request.questions[0]?.question ?? gt("Question waiting")
+            ? (item.request.questions[0]?.question ?? gt("Question waiting"))
             : item.kind === "decision"
               ? item.decision.title
               : item.handoff.title;
@@ -547,19 +531,19 @@ export function BotsTabScreen(props: {
       <View className="flex-row items-center justify-between gap-2 px-4 pt-2 pb-3">
         <AccountAvatarButton label={accountInitial} onPress={props.onOpenAccountMenu} />
 
-        {hasAnyMachine ? (
-          <MachinePill
-            testID="bots-machine-pill"
-            machineName={activeMachineLabel}
-            onlineCount={onlineMachines}
-            totalCount={totalMachines}
-            needsYouCount={allLiveNeedsYouItems.length}
-            active={selectedEnvId !== null}
-            onPress={() => setFleetSheetOpen(true)}
-          />
-        ) : (
-          <View />
-        )}
+        <MachinePill
+          testID="bots-machine-pill"
+          machineName={activeMachineLabel}
+          onlineCount={onlineMachines}
+          totalCount={totalMachines}
+          needsYouCount={allLiveNeedsYouItems.length}
+          active={selectedEnvId !== null}
+          onPress={() =>
+            hasAnyMachine
+              ? setFleetSheetOpen(true)
+              : openSettings(navigation, "SettingsEnvironmentNew")
+          }
+        />
 
         <GlassSurface style={{ width: 38, height: 38, borderRadius: 19 }}>
           <Pressable
@@ -764,7 +748,11 @@ export function BotsTabScreen(props: {
                         >
                           {label}
                         </Text>
-                        <Text tabular numberOfLines={1} className="text-[13px] text-foreground-muted">
+                        <Text
+                          tabular
+                          numberOfLines={1}
+                          className="text-[13px] text-foreground-muted"
+                        >
                           {subtitle}
                         </Text>
                       </View>
@@ -818,7 +806,11 @@ export function BotsTabScreen(props: {
                         >
                           {thread.title}
                         </Text>
-                        <Text tabular numberOfLines={1} className="text-[13px] text-foreground-muted">
+                        <Text
+                          tabular
+                          numberOfLines={1}
+                          className="text-[13px] text-foreground-muted"
+                        >
                           {statusLabel}
                         </Text>
                       </View>

@@ -35,7 +35,9 @@ import {
 import { isPromptStashShortcut } from "./promptStashStore.ts";
 import { LargePasteStrip } from "./LargePasteStrip.tsx";
 
-export const ENTER_PICK_SUBMIT_GUARD_MS = 500;
+// One frame, like GOAT 1's select lock (ChatComposer.tsx:1838-1842): it only stops one Enter from both picking a menu
+// item and sending. A deliberate second Enter right after a pick sends (a 500 ms guard made it need a third press).
+export const ENTER_PICK_SUBMIT_GUARD_MS = 16;
 
 export interface ComposerTriggerEditorEvent {
   readonly type: "edit" | "caret" | "reset";

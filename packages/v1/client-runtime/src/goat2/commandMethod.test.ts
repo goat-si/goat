@@ -30,6 +30,7 @@ import {
   launchGoat2Thread,
 } from "./commandMethod.ts";
 import { makeHostDouble } from "./testing/hostDouble.ts";
+import { recordGoat2ThreadCardMeta } from "./threadRegistry.ts";
 import { Goat2ResultUnknownError, makeGoat2Wire } from "./wire.ts";
 
 type Wire = Effect.Success<ReturnType<typeof makeGoat2Wire>>;
@@ -96,6 +97,33 @@ function makeTurnItem(body: Record<string, unknown>): TurnItem {
 }
 
 describe("GOAT 2 command methods", () => {
+  it("uses each thread card's default mode for phone start while preserving explicit queue and steer", async () => {
+    const sent = await run(scoped((host, wire) => Effect.gen(function* () {
+      for (const [threadId, followUpMode] of [["human", "steer"], ["worker", "steer"], ["bot", "followup"], ["collect", "collect"]] as const) {
+        const card = { threadId, appliedSeq: 1, cwd: "/repo", projectId: null, followUpMode };
+        recordGoat2ThreadCardMeta(wire, card);
+        yield* dispatchGoat2Command(wire, makeDispatchMessage({ threadId: tid(threadId), commandId: cid(threadId) }));
+      }
+      yield* dispatchGoat2Command(wire, makeDispatchMessage({ threadId: tid("human"), commandId: cid("queue"), dispatchMode: { type: "queue_after_active" } }));
+      yield* dispatchGoat2Command(wire, makeDispatchMessage({ threadId: tid("bot"), commandId: cid("steer"), deliveryIntent: "steer" }));
+      return host.sent;
+    })));
+    expect(sent.map((f) => f.type === "send_input" ? [f.clientRequestId, f.mode] : null)).toEqual([
+      ["human", "steer"], ["worker", "steer"], ["bot", "followup"], ["collect", "collect"], ["queue", "followup"], ["steer", "steer"],
+    ]);
+  });
+
+  it("does not retry a refused default steer as a followup", async () => {
+    const host = makeHostDouble({ command: () => ({ type: "command_result", ok: false, error: { code: "conflict", reason: "steer_refused", message: "Steer refused", retryable: false } }) });
+    const result = await run(scoped((h, wire) => Effect.gen(function* () {
+      recordGoat2ThreadCardMeta(wire, { threadId: "human", cwd: "/repo", projectId: null, appliedSeq: 1, followUpMode: "steer" });
+      const error = yield* Effect.flip(dispatchGoat2Command(wire, makeDispatchMessage({ threadId: tid("human") })));
+      return { error, sent: h.sent };
+    }), host));
+    expect(result.error).toBeInstanceOf(OrchestrationV2DispatchCommandError);
+    expect(result.sent).toEqual([expect.objectContaining({ type: "send_input", mode: "steer" })]);
+  });
+
   it("maps message.dispatch modes, deliveryIntent overrides, attachments, and defer_start workspaceStrategy", async () => {
     const result = await run(
       scoped((host, wire) =>

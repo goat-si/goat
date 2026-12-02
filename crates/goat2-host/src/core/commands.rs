@@ -114,6 +114,8 @@ fn same_sent_attachments(sent: &[ChatAttachment], logged: &[ChatAttachment]) -> 
 pub struct DedupeCache {
     entries: HashMap<String, (u64, DedupeEntry)>,
     order: VecDeque<(String, u64)>,
+    reads: HashMap<String, DedupeEntry>,
+    read_order: VecDeque<String>,
     seq: u64,
     capacity: usize,
 }
@@ -127,12 +129,17 @@ impl DedupeCache {
         Self {
             entries: HashMap::new(),
             order: VecDeque::new(),
+            reads: HashMap::new(),
+            read_order: VecDeque::new(),
             seq: 0,
             capacity,
         }
     }
 
     pub fn get(&mut self, key: &str) -> Option<DedupeEntry> {
+        if let Some(entry) = self.reads.get(key) {
+            return Some(entry.clone());
+        }
         let (entry_seq, entry) = self.entries.get_mut(key)?;
         self.seq = self.seq.wrapping_add(1);
         *entry_seq = self.seq;
@@ -158,12 +165,32 @@ impl DedupeCache {
         if self.capacity == 0 {
             return;
         }
+        if self.reads.remove(&key).is_some() {
+            self.read_order.retain(|k| k != &key);
+        }
         self.seq = self.seq.wrapping_add(1);
         let seq = self.seq;
         self.entries.insert(key.clone(), (seq, entry));
         self.order.push_back((key, seq));
         self.evict_overflow();
         self.compact_order();
+    }
+
+    fn insert_read(&mut self, key: String, entry: DedupeEntry) {
+        if self.capacity == 0 {
+            return;
+        }
+        if !self.reads.contains_key(&key) {
+            while self.reads.len() >= self.capacity {
+                if let Some(old) = self.read_order.pop_front() {
+                    self.reads.remove(&old);
+                } else {
+                    break;
+                }
+            }
+            self.read_order.push_back(key.clone());
+        }
+        self.reads.insert(key, entry);
     }
 
     pub fn insert_if_absent(&mut self, key: String, entry: DedupeEntry) {
@@ -331,6 +358,137 @@ fn passing_refusal(executed: &Executed) -> bool {
     matches!(executed, Err(refused) if refused.passing)
 }
 
+#[inline(never)]
+fn box_record_command_receipt<'a>(
+    host: &'a Host,
+    key: &'a str,
+    args: &'a Value,
+    reply: Result<&'a CommandValue, &'a crate::api::CommandError>,
+    best_effort: bool,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), ()>> + Send + 'a>> {
+    Box::pin(async move {
+        let key_host = host.clone();
+        let keys = match tokio::task::spawn_blocking(move || key_host.keys()).await {
+            Ok(keys) => keys,
+            Err(_) => return if best_effort { Ok(()) } else { Err(()) },
+        };
+        match super::command_receipts::record_parts(&keys, key, args, reply).await {
+            Ok(()) => Ok(()),
+            Err(()) if best_effort => Ok(()),
+            Err(()) => Err(()),
+        }
+    })
+}
+
+/// Returns `true` when a persisted `ForkThread` `Ok(thread_id)` receipt must fall through to
+/// `fork::coordinator::fork_thread` instead of short-circuiting:
+/// - the target card is absent while a saved `worktree-launch/<id>.json` still exists (crash or
+///   deletion before card creation must restore the card and snapshot from the saved launch), or
+/// - this is a worktree fork whose workspace preparation is not yet `Ready` (retry must still
+///   verify the saved launch file exists and fail closed if it is missing).
+fn fork_replay_needs_recovery(host: &Host, has_worktree: bool, target_id: &ThreadId) -> bool {
+    let card = match host.inner.store.card_checked(target_id) {
+        Ok(card) => card,
+        Err(_) => return true,
+    };
+    match card {
+        None => match crate::worktree::wiring::load_launch(&host.inner.opts.data_dir, target_id) {
+            Ok(Some(_)) | Err(_) => true,
+            Ok(None) => false,
+        },
+        Some(card) => {
+            if !has_worktree {
+                return false;
+            }
+            card.workspace.as_ref().is_none_or(|ws| {
+                ws.preparation.is_some()
+                    && ws.preparation != Some(goat2_contracts::WorktreePreparation::Ready)
+            })
+        }
+    }
+}
+
+#[inline(never)]
+fn box_find_command_receipt<'a>(
+    host: &'a Host,
+    key: &'a str,
+    args: &'a Value,
+    best_effort: bool,
+    fork_worktree: Option<bool>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<Box<CommandReply>>> + Send + 'a>> {
+    Box::pin(find_command_receipt(
+        host,
+        key,
+        args,
+        best_effort,
+        fork_worktree,
+    ))
+}
+
+async fn find_command_receipt(
+    host: &Host,
+    key: &str,
+    args: &Value,
+    best_effort: bool,
+    fork_worktree: Option<bool>,
+) -> Option<Box<CommandReply>> {
+    if host.inner.dedupe.lock().expect("dedupe").get(key).is_some() {
+        return None;
+    }
+    let key_host = host.clone();
+    let Ok(keys) = tokio::task::spawn_blocking(move || key_host.keys()).await else {
+        return if best_effort {
+            None
+        } else {
+            Some(Box::new(Err(command_error(
+                Reason::NotAvailable,
+                "command receipt store unavailable",
+            ))))
+        };
+    };
+    match super::command_receipts::lookup(&keys, key, args).await {
+        Ok(None) => None,
+        Ok(Some(super::command_receipts::Found::Conflict)) => Some(Box::new(Err(command_error(
+            Reason::IdempotencyConflict,
+            "clientRequestId was already used with different arguments",
+        )))),
+        Ok(Some(super::command_receipts::Found::Replay(reply))) => {
+            if let Some(has_worktree) = fork_worktree
+                && let Ok(val) = reply.as_ref()
+                && let Some(target_id) = val.thread_id.clone()
+            {
+                let check_host = host.clone();
+                let needs_recovery = tokio::task::spawn_blocking(move || {
+                    fork_replay_needs_recovery(&check_host, has_worktree, &target_id)
+                })
+                .await
+                .unwrap_or(true);
+                if needs_recovery {
+                    return None;
+                }
+            }
+            host.inner.dedupe.lock().expect("dedupe").insert(
+                key.to_owned(),
+                DedupeEntry {
+                    args: Some(args.clone()),
+                    rebuilt: None,
+                    reply: (*reply).clone(),
+                    rerun: false,
+                },
+            );
+            Some(Box::new(reply.map(|mut value| {
+                value.deduped = Some(true);
+                value
+            })))
+        }
+        Err(()) if best_effort => None,
+        Err(()) => Some(Box::new(Err(command_error(
+            Reason::NotAvailable,
+            "command receipt store unavailable",
+        )))),
+    }
+}
+
 /// Keep a command's reply under its clientRequestId and answer it. A refusal of a passing
 /// condition only reserves the key with its arguments ([passing_refusal]): a repeat with the same
 /// arguments runs again, one with other arguments is a conflict. Only a new key may evict, so a
@@ -356,15 +514,33 @@ fn remember(
         reply.clone()
     };
     let mut dedupe = host.inner.dedupe.lock().expect("dedupe");
-    dedupe.insert(
-        key,
-        DedupeEntry {
-            args: Some(args),
-            rebuilt: None,
-            reply: cached,
-            rerun,
-        },
-    );
+    let entry = DedupeEntry {
+        args: Some(args),
+        rebuilt: None,
+        reply: cached,
+        rerun,
+    };
+    if read_only
+        && matches!(
+            entry
+                .args
+                .as_ref()
+                .and_then(|a| a.get("type"))
+                .and_then(Value::as_str),
+            Some(
+                "get_turn_item"
+                    | "create_asset_url"
+                    | "browse_directory"
+                    | "list_bot_notes"
+                    | "search_acp_registry"
+                    | "computer_use_permissions"
+            )
+        )
+    {
+        dedupe.insert_read(key, entry);
+    } else {
+        dedupe.insert(key, entry);
+    }
     reply
 }
 
@@ -1026,6 +1202,35 @@ async fn handle_read_command(host: &Host, key: String, frame: Command) -> Comman
     Err(command_error(Reason::InvalidRequest, "not a read command"))
 }
 
+/// A start naming this machine's own device id is a local start (kept out of
+/// [handle_merge_back_inner]'s frame: its tests run close to the debug stack limit).
+async fn local_machine_start(host: &Host, frame: &mut Command) {
+    let local = crate::mcp::remote_dispatch::local_device_id(host).await;
+    if let Command::StartThread { machine, .. } = frame
+        && machine.as_ref().map(|m| m.node_id.as_str()) == local.as_deref()
+        && local.is_some()
+    {
+        *machine = None;
+    }
+}
+
+/// A remote start in flight answers repeats with an unknown outcome until it settles.
+#[inline(never)]
+fn reserve_remote_start(host: &Host, key: &str, args: &serde_json::Value) {
+    host.inner.dedupe.lock().expect("dedupe").insert_if_absent(
+        key.to_owned(),
+        DedupeEntry {
+            args: Some(args.clone()),
+            rebuilt: None,
+            reply: Err(command_error(
+                Reason::UnknownOutcome,
+                "remote launch is in progress",
+            )),
+            rerun: true,
+        },
+    );
+}
+
 async fn handle_merge_back_inner(
     host: &Host,
     mut frame: Command,
@@ -1035,17 +1240,14 @@ async fn handle_merge_back_inner(
 ) -> CommandReply {
     // refresh_providers answers within REFRESH_ANSWER_WITHIN of its arrival.
     let arrived = tokio::time::Instant::now();
-    if let Command::StartThread {
-        machine: Some(machine),
-        ..
-    } = &frame
-        && crate::mcp::remote_dispatch::local_device_id(host)
-            .await
-            .as_deref()
-            == Some(machine.node_id.as_str())
-        && let Command::StartThread { machine, .. } = &mut frame
-    {
-        *machine = None;
+    if matches!(
+        frame,
+        Command::StartThread {
+            machine: Some(_),
+            ..
+        }
+    ) {
+        Box::pin(local_machine_start(host, &mut frame)).await;
     }
     // A secret answer bypasses DedupeCache, in_flight, and command_lock completely (docs/structure/71
     // I-3): values are never serialized into dedupe args, logged, written to goat.jsonl, or echoed
@@ -1165,6 +1367,20 @@ async fn handle_merge_back_inner(
     }
     let mut guard = host.inner.command_lock.lock().await;
     let args = dedupe_args(&frame);
+    let durable = super::command_receipts::is_durable_receipt_command(&frame);
+    // Stop must remain usable even if the durable key store is unavailable (fall back to memory
+    // DedupeCache instead of disabling the Stop button).
+    let receipt_best_effort = matches!(frame, Command::StopThread { .. });
+    let fork_worktree = match &frame {
+        Command::ForkThread { worktree, .. } => Some(worktree.is_some()),
+        _ => None,
+    };
+    if durable
+        && let Some(reply) =
+            box_find_command_receipt(host, &key, &args, receipt_best_effort, fork_worktree).await
+    {
+        return *reply;
+    }
     if matches!(frame, Command::ForkThread { .. }) {
         loop {
             let claim = host
@@ -1219,8 +1435,18 @@ async fn handle_merge_back_inner(
         let executed = execute(host, frame, arrived, conn_id, conn_alive.as_ref()).await;
         let rerun = passing_refusal(&executed)
             || matches!(&executed, Err(refused) if refused.reconcile_fork);
-        let reply = executed.map_err(|refused| refused.error);
+        let mut reply = executed.map_err(|refused| refused.error);
         let _guard = host.inner.command_lock.lock().await;
+        if !rerun
+            && box_record_command_receipt(host, &key, &args, reply.as_ref(), false)
+                .await
+                .is_err()
+        {
+            reply = Err(command_error(
+                Reason::UnknownOutcome,
+                "command completed but its receipt could not be stored",
+            ));
+        }
         {
             let mut dedupe = host.inner.dedupe.lock().expect("dedupe");
             dedupe.insert(
@@ -1412,18 +1638,7 @@ async fn handle_merge_back_inner(
                 ..
             }
         ) {
-            host.inner.dedupe.lock().expect("dedupe").insert_if_absent(
-                key.clone(),
-                DedupeEntry {
-                    args: Some(args.clone()),
-                    rebuilt: None,
-                    reply: Err(command_error(
-                        Reason::UnknownOutcome,
-                        "remote launch is in progress",
-                    )),
-                    rerun: true,
-                },
-            );
+            reserve_remote_start(host, &key, &args);
         }
         let (answered, reply) = tokio::sync::watch::channel(None);
         host.inner.in_flight.lock().expect("in flight").insert(
@@ -1466,7 +1681,13 @@ async fn handle_merge_back_inner(
     // fence means it never stops a later run.
     let read_only = matches!(
         frame,
-        Command::GetTurnItem { .. } | Command::CreateAssetUrl { .. } | Command::StopAgents { .. }
+        Command::GetTurnItem { .. }
+            | Command::CreateAssetUrl { .. }
+            | Command::StopAgents { .. }
+            | Command::BrowseDirectory { .. }
+            | Command::ListBotNotes { .. }
+            | Command::SearchAcpRegistry { .. }
+            | Command::ComputerUsePermissions { .. }
     );
     // MCP thread.send_attachments: the person's send_input arm, with the calling run checked by the
     // thread's actor when it admits the input (see [send_with_attachments]).
@@ -1500,6 +1721,26 @@ async fn handle_merge_back_inner(
     let _guard = match guard {
         Some(guard) => guard,
         None => host.inner.command_lock.lock().await,
+    };
+    let executed = if durable && !passing_refusal(&executed) {
+        let reply_ref = match &executed {
+            Ok(v) => Ok(v),
+            Err(r) => Err(&r.error),
+        };
+        if box_record_command_receipt(host, &key, &args, reply_ref, receipt_best_effort)
+            .await
+            .is_err()
+        {
+            Err(command_error(
+                Reason::UnknownOutcome,
+                "command completed but its receipt could not be stored",
+            )
+            .into())
+        } else {
+            executed
+        }
+    } else {
+        executed
     };
     let reply = remember(host, key.clone(), args, executed, pathless_cache, read_only);
     finish.answer(reply.clone());
@@ -2156,6 +2397,17 @@ async fn merge_back(host: &Host, frame: Command, caller_run: Option<CallerRun>) 
     let keys = tokio::task::spawn_blocking(move || key_host.keys())
         .await
         .map_err(|_| Refused::from(unknown()))?;
+    receipt::reconcile_retry(
+        &keys,
+        host.inner.store.clone(),
+        client_request_id.clone(),
+        thread_id.to_string(),
+        target_thread_id.to_string(),
+        run_id.as_ref().map(ToString::to_string),
+        crate::thread_actions::now_ms(),
+    )
+    .await
+    .map_err(|_| Refused::from(unknown()))?;
     let reserved = match receipt::reserve(
         &keys,
         client_request_id.clone(),
@@ -2568,6 +2820,9 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::MemoryRebuildIndex { .. }
         | Command::MemoryDreamNow { .. }
         | Command::MemoryCancelDream { .. }
+        | Command::MemoryDreamPending { .. }
+        | Command::MemoryDreamResolve { .. }
+        | Command::MemoryTurnReceipt { .. }
         | Command::MemoryListHistoryRuns { .. }
         | Command::MemoryRevertRun { .. }
         | Command::MemoryRemoveFile { .. }
@@ -3083,6 +3338,15 @@ async fn execute_11(host: &Host, frame: Command) -> Executed {
             crate::memory::commands::dream_now(mem, dry_run).await
         }
         Command::MemoryCancelDream { .. } => crate::memory::commands::cancel_dream(mem).await,
+        Command::MemoryDreamPending { .. } => crate::memory::commands::dream_pending(mem).await,
+        Command::MemoryDreamResolve {
+            approve,
+            expected_run_id,
+            ..
+        } => crate::memory::commands::resolve_dream(mem, approve, expected_run_id).await,
+        Command::MemoryTurnReceipt {
+            thread_id, turn_id, ..
+        } => crate::memory::commands::turn_receipt(mem, thread_id, turn_id).await,
         Command::MemoryListHistoryRuns { limit, kind, .. } => {
             crate::memory::commands::list_history_runs(mem, limit, kind).await
         }
@@ -3368,7 +3632,8 @@ async fn execute_1(
             {
                 return Err(command_error(Reason::NotAllowed, "unsupported runtime mode").into());
             }
-            crate::mcp::remote_dispatch::ui_start_remote(
+            // Boxed: the peer dial and handshake would otherwise grow every command future (stack overflow in debug tests).
+            Box::pin(crate::mcp::remote_dispatch::ui_start_remote(
                 host,
                 &machine,
                 crate::mcp::remote_dispatch::UiStartRequest {
@@ -3381,7 +3646,7 @@ async fn execute_1(
                     workspace_strategy,
                     project_id,
                 },
-            )
+            ))
             .await
         }
         Command::StartThread {
@@ -6424,7 +6689,7 @@ impl WsHost for Host {
             Some(entry) if entry.rerun && entry.args.as_ref() == Some(&args) => Ok(()),
             Some(_) => conflict(),
             None => {
-                dedupe.insert(
+                dedupe.insert_read(
                     client_request_id.to_owned(),
                     DedupeEntry {
                         args: Some(args),
@@ -7234,64 +7499,81 @@ mod dedupe_tests {
         assert!(!entry(vec![file("a")]).matches(&start(None), &args));
     }
 
-    #[tokio::test]
-    async fn simultaneous_merge_requests_join_or_conflict() {
-        Box::pin(merge_test("join")).await;
+    #[test]
+    fn simultaneous_merge_requests_join_or_conflict() {
+        run_merge_test("join");
     }
 
-    #[tokio::test]
-    async fn merge_caller_cancellation_preserves_acceptance() {
-        Box::pin(merge_test("cancel")).await;
+    #[test]
+    fn merge_caller_cancellation_preserves_acceptance() {
+        run_merge_test("cancel");
     }
 
-    #[tokio::test]
-    async fn merge_settlement_failure_remains_unknown() {
-        Box::pin(merge_test("settlement")).await;
+    #[test]
+    fn merge_settlement_failure_remains_unknown() {
+        run_merge_test("settlement");
     }
 
-    #[tokio::test]
-    async fn merge_shutdown_aborts_paused_preparation() {
-        Box::pin(merge_test("shutdown")).await;
+    #[test]
+    fn merge_shutdown_aborts_paused_preparation() {
+        run_merge_test("shutdown");
     }
 
-    #[tokio::test]
-    async fn merge_back_shutdown_bounded_admitting_reopens_unknown() {
-        Box::pin(merge_test("bounded")).await;
+    #[test]
+    fn merge_back_shutdown_bounded_admitting_reconciles_after_restart() {
+        run_merge_test("bounded");
     }
 
-    #[tokio::test]
-    async fn merge_back_caller_ends_after_admission_releases_receipt() {
-        Box::pin(merge_test("fence-ended")).await;
+    #[test]
+    fn merge_back_caller_ends_after_admission_releases_receipt() {
+        run_merge_test("fence-ended");
     }
 
-    #[tokio::test]
-    async fn merge_back_stopping_caller_releases_receipt() {
-        Box::pin(merge_test("fence-stopping")).await;
+    #[test]
+    fn merge_back_stopping_caller_releases_receipt() {
+        run_merge_test("fence-stopping");
     }
 
-    #[tokio::test]
-    async fn merge_back_replaced_caller_releases_receipt() {
-        Box::pin(merge_test("fence-replaced")).await;
+    #[test]
+    fn merge_back_replaced_caller_releases_receipt() {
+        run_merge_test("fence-replaced");
     }
 
-    #[tokio::test]
-    async fn merge_back_concurrent_caller_ending_releases_receipt() {
-        Box::pin(merge_test("fence-concurrent")).await;
+    #[test]
+    fn merge_back_concurrent_caller_ending_releases_receipt() {
+        run_merge_test("fence-concurrent");
     }
 
-    #[tokio::test]
-    async fn merge_back_ended_caller_receipt_absent_after_restart() {
-        Box::pin(merge_test("fence-restart")).await;
+    #[test]
+    fn merge_back_ended_caller_receipt_absent_after_restart() {
+        run_merge_test("fence-restart");
     }
 
-    #[tokio::test]
-    async fn merge_back_self_caller_ends_before_actor_step() {
-        Box::pin(merge_test("fence-self")).await;
+    #[test]
+    fn merge_back_self_caller_ends_before_actor_step() {
+        run_merge_test("fence-self");
     }
 
-    #[tokio::test]
-    async fn merge_back_late_turn_started_keeps_stop_fence() {
-        Box::pin(merge_test("fence-late-start")).await;
+    #[test]
+    fn merge_back_late_turn_started_keeps_stop_fence() {
+        run_merge_test("fence-late-start");
+    }
+
+    /// merge_test drives the whole merge-back pipeline on one current-thread runtime; its debug-build
+    /// call depth is close to the 2 MiB test-thread stack, so it runs on its own 8 MiB thread.
+    fn run_merge_test(case: &'static str) {
+        std::thread::Builder::new()
+            .stack_size(8 << 20)
+            .spawn(move || {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("runtime")
+                    .block_on(Box::pin(merge_test(case)));
+            })
+            .expect("spawn merge test thread")
+            .join()
+            .expect("merge test panicked");
     }
 
     async fn merge_test(case: &str) {
@@ -7760,17 +8042,13 @@ mod dedupe_tests {
                 )
                 .unwrap();
                 reopened.start(&[]).await.unwrap();
-                assert_eq!(
-                    reopened
-                        .command(frame(Some("finished")))
-                        .await
-                        .unwrap_err()
-                        .reason,
-                    "unknown_outcome"
-                );
+                let retry = reopened.command(frame(Some("finished"))).await.unwrap();
+                let replay = reopened.command(frame(Some("finished"))).await.unwrap();
+                assert_eq!(retry.input_id, replay.input_id);
+                assert_eq!(replay.deduped, Some(true));
                 assert_eq!(store.read_after(&target, 0).unwrap().iter().filter(|line| matches!(
                     &line.event, LogEvent::InputAccepted(input) if input.kind == Some(InputKind::MergeBack)
-                )).count(), 0);
+                )).count(), 1);
                 reopened.shutdown().await;
                 return;
             } else if case == "shutdown" {

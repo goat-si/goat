@@ -87,6 +87,7 @@ export interface UseComposerTriggersResult {
   readonly setHighlightedIndex: (index: number) => void;
   readonly isLoading: boolean;
   readonly emptyMessage: string;
+  readonly errorText?: string | undefined;
   readonly onTriggerEvent: (event: ComposerTriggerEditorEvent) => void;
   readonly onEditorKeyDown: (event: KeyboardEvent) => boolean;
   readonly selectItem: (item: ComposerTriggerItem) => void;
@@ -133,7 +134,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     () => EMPTY_EXPANDED_HARNESSES,
   );
 
-  const { items, isLoading, emptyMessage } = useComposerTriggerSources({
+  const { items, isLoading, emptyMessage, errorText } = useComposerTriggerSources({
     trigger: activeTrigger,
     cwd,
     threadId,
@@ -422,7 +423,14 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     (event: KeyboardEvent): boolean => {
       const s = stateRef.current;
       const liveTrigger = triggerState.getActiveTrigger();
-      const isOpen = !s.suspended && liveTrigger !== null;
+      // The trigger machine updates synchronously, but menu items belong to the last React render.
+      // Never accept (Enter/Tab) an old suggestion for a query (or token) the user has already changed.
+      // Escape and arrows follow the live trigger, as in GOAT 1 (composerCommandKey.ts:218-238).
+      const liveOpen = !s.suspended && liveTrigger !== null;
+      const renderedIsLive = liveOpen && s.open && s.activeTrigger !== null &&
+        liveTrigger.kind === s.activeTrigger.kind && liveTrigger.query === s.activeTrigger.query &&
+        liveTrigger.pmFrom === s.activeTrigger.pmFrom && liveTrigger.pmTo === s.activeTrigger.pmTo;
+      const isOpen = event.key === "Enter" || event.key === "Tab" ? renderedIsLive : liveOpen;
       if (
         !isOpen &&
         event.key === "Escape" &&
@@ -484,6 +492,7 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
     setHighlightedIndex,
     isLoading,
     emptyMessage,
+    errorText,
     onTriggerEvent,
     onEditorKeyDown,
     selectItem,

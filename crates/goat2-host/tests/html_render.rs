@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use goat2_contracts::{ClientFrame, ModelSelection, RuntimeMode, ThreadId, ThreadKind};
-use goat2_host::api::{Caller, HtmlRenderArgs, McpHost, WsHost};
+use goat2_host::api::{Caller, HtmlListArgs, HtmlRenderArgs, McpHost, WsHost};
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript};
 use goat2_host::html_render::BOOTSTRAP;
@@ -158,6 +158,90 @@ fn refusal(result: &Value) -> (&str, &str, &str) {
 const META: &str =
     r#"<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">"#;
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0";
+
+#[tokio::test]
+async fn html_list_reports_live_pages_in_only_the_calling_thread() {
+    let f = Fixture::new().await;
+    let first = f.thread("list-first", None).await;
+    let second = f.thread("list-second", None).await;
+    let a = f.caller(&first).await;
+    let b = f.caller(&second).await;
+    let list = |caller: &Caller, args| {
+        let host = f.host.clone();
+        let caller = caller.clone();
+        async move {
+            serde_json::to_value(host.html_list(&caller, args).await).unwrap()["value"].clone()
+        }
+    };
+    assert_eq!(
+        list(&a, HtmlListArgs::default()).await,
+        json!({"pages": [], "nextCursor": null})
+    );
+    let one = f
+        .render(
+            &a,
+            json!({"html":"<html>one</html>","title":"one","height":100}),
+        )
+        .await;
+    let two = f
+        .render(
+            &a,
+            json!({"html":"<html>two different</html>","title":"two","height":100}),
+        )
+        .await;
+    f.render(
+        &b,
+        json!({"html":"<html>private</html>","title":"private","height":100}),
+    )
+    .await;
+    let mut ids = [
+        one["value"]["htmlRender"]["attachmentId"].as_str().unwrap(),
+        two["value"]["htmlRender"]["attachmentId"].as_str().unwrap(),
+    ];
+    ids.sort();
+    let all = list(&a, HtmlListArgs::default()).await;
+    assert_eq!(all["nextCursor"], Value::Null);
+    let pages = all["pages"].as_array().unwrap();
+    assert_eq!(pages.len(), 2);
+    for (page, id) in pages.iter().zip(ids) {
+        assert_eq!(page["attachmentId"], id);
+        let metadata = std::fs::metadata(page["path"].as_str().unwrap()).unwrap();
+        assert_eq!(page["sizeBytes"], metadata.len());
+        assert!(page["modifiedAt"].as_str().is_some());
+    }
+    let page1 = list(
+        &a,
+        HtmlListArgs {
+            cursor: None,
+            limit: Some(1),
+        },
+    )
+    .await;
+    assert_eq!(page1["pages"], json!([pages[0]]));
+    assert_eq!(page1["nextCursor"], ids[0]);
+    let page2 = list(
+        &a,
+        HtmlListArgs {
+            cursor: Some(ids[0].into()),
+            limit: Some(1),
+        },
+    )
+    .await;
+    assert_eq!(page2["pages"], json!([pages[1]]));
+    assert_eq!(page2["nextCursor"], Value::Null);
+    assert_eq!(
+        list(&b, HtmlListArgs::default()).await["pages"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    std::fs::remove_file(pages[0]["path"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        list(&a, HtmlListArgs::default()).await["pages"],
+        json!([pages[1]])
+    );
+}
 
 #[tokio::test]
 async fn inline_html_is_kept_with_the_bootstrap_after_head_and_answers_a_reference() {

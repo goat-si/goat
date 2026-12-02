@@ -18,12 +18,6 @@ import {
   ComputerUseHostFeed,
   type ComputerUseHostTarget,
 } from "./cua/ComputerUseHostFeed.ts";
-import {
-  ComputerUseMiniHud,
-  readMiniHudEnabledPref,
-  writeMiniHudEnabledPref,
-  type MiniHudElectron,
-} from "./cua/ComputerUseMiniHud.ts";
 // GOAT 2 Electron shell (docs/structure/10_processes.md): main owns windows only. It attaches to this
 // machine's running goat2-host (host.json, one server per machine: PRD /lifecycle) or starts one as
 // a separate process group, restarts it on crash, and ends it with its whole group on quit when the
@@ -316,33 +310,9 @@ const screenRelay = createScreenRelay({
   machine: hostname(),
   log,
 });
-const CUA_MINI_HUD_PRELOAD = join(HERE, "cua-mini-hud-preload.cjs");
-const CUA_MINI_HUD_PREF_FILE = join(app.getPath("userData"), "cua-mini-hud-pref.json");
-let cuaHostFeedRef: ComputerUseHostFeed | null = null;
-const cuaMiniHud = new ComputerUseMiniHud({
-  electron: { BrowserWindow, ipcMain, screen } as unknown as MiniHudElectron,
-  preload: CUA_MINI_HUD_PRELOAD,
-  platform: process.platform,
-  enabled: readMiniHudEnabledPref(CUA_MINI_HUD_PREF_FILE),
-  handlers: {
-    onPause: () => {
-      void cuaHostFeedRef?.pause();
-    },
-    onResume: () => {
-      void cuaHostFeedRef?.resume();
-    },
-    onTakeOver: () => {
-      void cuaHostFeedRef?.takeOver();
-    },
-    onStop: () => {
-      void cuaHostFeedRef?.stopAll();
-    },
-  },
-  log,
-});
 const cuaHostFeed = new ComputerUseHostFeed({
   connect: (url) => new WebSocket(url) as unknown as RelaySocket,
-  onState: (state) => cuaMiniHud.update(state),
+  onState: () => {},
   focusBrowserTab: (target) => {
     if (target.threadId) {
       pickTrayAction({ kind: "open-thread", threadId: target.threadId });
@@ -352,7 +322,6 @@ const cuaHostFeed = new ComputerUseHostFeed({
   },
   log,
 });
-cuaHostFeedRef = cuaHostFeed;
 
 function cuaHostTarget(state: HostState): ComputerUseHostTarget | null {
   const wsUrl = state.announce?.wsUrl;
@@ -1661,7 +1630,6 @@ app.on("will-quit", (event) => {
   macSnapShotIpc.dispose();
   localPreviewProtocol.revokeAll();
   cuaHostFeed.stop();
-  cuaMiniHud.destroy();
   if (previewClosedForQuit) {
     desktopUpdaterBackend.dispose();
     return;
@@ -1841,17 +1809,6 @@ ipcMain.handle(IPC_CHANNELS.CLOSE_PERMISSION_GUIDE, (event) =>
     },
   }),
 );
-ipcMain.handle(IPC_CHANNELS.CUA_MINI_HUD_GET_ENABLED, (event) => {
-  if (!trustedInvoke(event)) return false;
-  return cuaMiniHud.isEnabled();
-});
-ipcMain.handle(IPC_CHANNELS.CUA_MINI_HUD_SET_ENABLED, (event, enabled: unknown) => {
-  if (!trustedInvoke(event) || typeof enabled !== "boolean") return cuaMiniHud.isEnabled();
-  try {
-    writeMiniHudEnabledPref(CUA_MINI_HUD_PREF_FILE, enabled);
-  } catch (error) {
-    log(`failed to persist cua mini-hud preference: ${String(error)}`);
-  }
-  cuaMiniHud.setEnabled(enabled);
-  return cuaMiniHud.isEnabled();
-});
+// Legacy settings callers see the retired HUD as disabled, including on upgrades.
+ipcMain.handle(IPC_CHANNELS.CUA_MINI_HUD_GET_ENABLED, () => false);
+ipcMain.handle(IPC_CHANNELS.CUA_MINI_HUD_SET_ENABLED, () => false);

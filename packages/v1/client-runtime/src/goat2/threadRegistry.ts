@@ -17,6 +17,7 @@ export interface Goat2ThreadContext {
   cwd: string;
   projectId: string | null;
   openAsks: number;
+  followUpMode?: string;
   queuedInputIds: Array<string>;
   checkpointTurns: Map<string, number>;
   subagents: Map<string, Goat2SubagentRecord>;
@@ -71,6 +72,7 @@ export function recordGoat2ThreadCardMeta(
     readonly cwd: string;
     readonly projectId: string | null;
     readonly openAsks?: number;
+    readonly followUpMode?: string;
   },
 ): void {
   const entry = threadEntryFor(wire, input.threadId);
@@ -78,6 +80,11 @@ export function recordGoat2ThreadCardMeta(
   if (input.cwd.trim().length > 0) entry.cwd = input.cwd;
   entry.projectId = input.projectId;
   if (input.openAsks !== undefined) entry.openAsks = input.openAsks;
+  if (input.followUpMode !== undefined) entry.followUpMode = input.followUpMode;
+}
+
+export function getGoat2ThreadFollowUpMode(wire: Goat2Wire, threadId: string): string | undefined {
+  return wireRegistries.get(wire)?.threads.get(threadId)?.followUpMode;
 }
 
 export function removeGoat2ThreadMeta(wire: Goat2Wire, threadId: string): void {

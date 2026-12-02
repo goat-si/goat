@@ -12,6 +12,8 @@ import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../../../t
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel";
 
+vi.mock("../preview-sessions/PreviewSessionStack.tsx", () => ({ PreviewSessionStack: () => createElement("aside", { "data-preview-session-stack": "" }) }));
+
 const capturedControls: PanelLayoutControlsProps[] = [];
 
 vi.mock("../../../components/chat/PanelLayoutControls", () => ({
@@ -84,6 +86,7 @@ describe("V1ThreadDetailsPopover and NewThreadDetailsToggle live panel controls"
       container.remove();
     };
 
+    expect(container.querySelector("[data-started-thread-canvas] [data-preview-session-stack]")).not.toBeNull();
     const initial = capturedControls.at(-1)!;
     expect(initial.terminalAvailable).toBe(true);
     expect(initial.terminalOpen).toBe(false);

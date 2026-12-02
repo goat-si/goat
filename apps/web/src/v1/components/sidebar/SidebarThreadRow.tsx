@@ -398,6 +398,9 @@ type SidebarThreadRowProps = {
   childAttention: SidebarChildAttention | undefined;
   // Threads this row launched, folded under it (SidebarLaunchGroup).
   launchGroup?: ReactNode;
+  launchToggle?: ReactNode;
+  relationshipStatus?: string | undefined;
+  relationshipAction?: ReactNode;
   onOpenDelegatedChild: (threadRef: ScopedThreadRef) => void;
   onStopDelegatedChild: (threadRef: ScopedThreadRef) => void;
   onDelegatedChildContextMenu: (
@@ -1044,6 +1047,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               />
             }
           >
+            {props.launchToggle}
             <span
               className={cn(
                 "flex shrink-0 items-center transition-opacity",
@@ -1216,6 +1220,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         >
           <div className="relative z-10 h-[3.375rem] px-(--sidebar-row-content-inset) py-(--sidebar-content-inset)">
             <div className="flex h-5 min-w-0 items-center gap-1.5">
+              {props.launchToggle}
               {providerEntry ? (
                 <ProviderInstanceIcon
                   driverKind={providerEntry.driverKind}
@@ -1256,7 +1261,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                   ) : null}
                   <span
                     className={cn(
-                      isWokeStatus
+                      isWokeStatus || props.relationshipStatus !== undefined
                         ? "pointer-events-auto"
                         : "pointer-events-none group-has-[:focus-visible]/sidebar-status-slot:hidden group-any-hover/sidebar-row:hidden",
                       "flex items-center gap-1.5 tabular-nums text-secondary-label empty:hidden",
@@ -1265,7 +1270,9 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                   >
                     {/* GOAT 2 (owner decision:04058a1b): GOAT 2 draws every row as the two-line card, also in the
                       Snoozed shelf, so the card's status slot carries the wake label v1's slim shelf row shows. */}
-                    {variantAction === "unsnooze" && props.snoozeWakeLabelText !== null ? (
+                    {props.relationshipStatus !== undefined ? (
+                      <span role="status">{props.relationshipStatus}</span>
+                    ) : variantAction === "unsnooze" && props.snoozeWakeLabelText !== null ? (
                       <span className="inline-flex items-center gap-1 text-info-foreground">
                         <AlarmClockIcon aria-hidden className="size-3.5 shrink-0" />
                         {props.snoozeWakeLabelText}
@@ -1353,6 +1360,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                       )
                     ) : null}
                   </span>
+                  {props.relationshipAction}
                   {props.settlementSupported || showSnoozeButton || hasUnsentDraft ? (
                     <span
                       className={cn(

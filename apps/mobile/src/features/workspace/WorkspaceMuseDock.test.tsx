@@ -11,9 +11,10 @@ const mocks = vi.hoisted(() => ({
   inboxCount: 2,
   summaryAtom: Symbol("summaryAtom"),
   threadShellsAtom: Symbol("threadShellsAtom"),
-  inboxRefs: [
-    { environmentId: "env-mac", threadId: "t-wait-1" },
-  ] as ReadonlyArray<{ readonly environmentId: string; readonly threadId: string }>,
+  inboxRefs: [{ environmentId: "env-mac", threadId: "t-wait-1" }] as ReadonlyArray<{
+    readonly environmentId: string;
+    readonly threadId: string;
+  }>,
   threadShells: [
     {
       environmentId: "env-mac",
@@ -249,21 +250,8 @@ describe("WorkspaceMuseDock", () => {
     expect(host.querySelector('[data-testid="muse-tab-library"]')?.textContent).toContain(
       "Library",
     );
-    // Thumb-zone Machine Pill opens FleetSwitcherSheet
-    const dockPill = host.querySelector(
-      '[data-testid="dock-machine-pill"]',
-    ) as HTMLButtonElement | null;
-    expect(dockPill).not.toBeNull();
-    expect(dockPill?.textContent).toContain("1/2");
-    act(() => {
-      dockPill?.click();
-    });
-    expect(host.querySelector('[data-testid="fleet-switcher-sheet"]')).not.toBeNull();
-    // Real waitingCount from decisionInbox.summaryAtom flows into FleetSwitcherSheet
-    expect(host.querySelector('[data-testid="fleet-filter-needs_you"]')?.textContent).toContain("1");
-    expect(host.querySelector('[data-testid="fleet-machine-env-mac"]')?.textContent).toContain(
-      "Needs you",
-    );
+    expect(host.querySelector('[data-testid="dock-machine-pill"]')).toBeNull();
+    expect(host.querySelector('[data-testid="fleet-switcher-sheet"]')).toBeNull();
 
     const botsTab = host.querySelector('[data-testid="muse-tab-bots"]') as HTMLButtonElement;
     const inboxTab = host.querySelector('[data-testid="muse-tab-inbox"]') as HTMLButtonElement;

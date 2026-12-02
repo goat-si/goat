@@ -12,6 +12,7 @@ const COMBINED_QUERY_LIMIT = 20;
 
 export interface PaletteThreadSearchRequest {
   readonly query: string;
+  readonly titlesOnly?: boolean;
   readonly projectIds?: ReadonlyArray<string>;
   /** Legacy singular project filter; normalized onto wire `projectIds` by `resolveHostThreadSearcher`. */
   readonly projectId?: string;
@@ -468,6 +469,7 @@ export function usePaletteRemoteThreadSearch(input: {
   readonly projectIds?: ReadonlyArray<string> | undefined;
   readonly projectId?: string | undefined;
   readonly debounceMs?: number;
+  readonly titlesOnly?: boolean;
 }): RemoteThreadSearchState {
   const {
     query,
@@ -477,6 +479,7 @@ export function usePaletteRemoteThreadSearch(input: {
     projectIds,
     projectId,
     debounceMs = DEFAULT_REMOTE_SEARCH_DEBOUNCE_MS,
+    titlesOnly = false,
   } = input;
   const [state, setState] = useState<InternalRemoteThreadSearchState>(EMPTY_REMOTE_STATE);
   const requestSeqRef = useRef(0);
@@ -537,6 +540,7 @@ export function usePaletteRemoteThreadSearch(input: {
       void searcher(
         {
           query: trimmed,
+          ...(titlesOnly ? { titlesOnly: true } : {}),
           ...(wireProjectIds && wireProjectIds.length <= WIRE_SEARCH_PROJECT_IDS_MAX
             ? { projectIds: wireProjectIds }
             : {}),
@@ -582,7 +586,7 @@ export function usePaletteRemoteThreadSearch(input: {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [effectiveActive, connected, debounceMs, scopeKey, trimmed, searcher]);
+  }, [effectiveActive, connected, debounceMs, scopeKey, trimmed, searcher, titlesOnly]);
 
   // Synchronous render-1 projection so query transitions never flash stale results,
   // stale errors, or a premature empty state before the debounce effect commits.

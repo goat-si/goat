@@ -2,7 +2,7 @@ import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
 import { scopedThreadKey } from "../lib/scopedEntities";
 import { appAtomRegistry } from "./atom-registry";
-import { threadHasCaughtUpTo } from "@goat/client-runtime/state/threads";
+import { hasThreadCaughtUpToMessage } from "./thread-message-confirmation";
 import type { AcknowledgedThreadMessage, QueuedThreadMessage } from "./thread-outbox-model";
 import { environmentThreadDetails } from "./threads";
 
@@ -24,7 +24,7 @@ function isEchoedInMountedThread(message: AcknowledgedThreadMessage): boolean {
   return Option.match(loaded, {
     onNone: () => false,
     onSome: (thread) =>
-      threadHasCaughtUpTo(message, {
+      hasThreadCaughtUpToMessage(message, {
         sequence: thread.sequence,
         messages: Option.getOrUndefined(thread.data)?.messages,
       }),
@@ -54,13 +54,13 @@ export function retainAcknowledgedThreadMessage(message: AcknowledgedThreadMessa
 
 export function pruneCaughtUpAcknowledgedThreadMessages(
   threadKey: string,
-  thread: Parameters<typeof threadHasCaughtUpTo>[1],
+  thread: Parameters<typeof hasThreadCaughtUpToMessage>[1],
 ) {
   writeAcknowledgedThreadMessages((current) =>
     current.filter(
       (entry) =>
         scopedThreadKey(entry.environmentId, entry.threadId) !== threadKey ||
-        !threadHasCaughtUpTo(entry, thread),
+        !hasThreadCaughtUpToMessage(entry, thread),
     ),
   );
 }

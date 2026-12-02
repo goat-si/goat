@@ -3641,6 +3641,40 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
     },
+    /// Read the staged MEMORY.md dreaming proposal awaiting review.
+    MemoryDreamPending {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+    },
+    /// Approve or dismiss the staged MEMORY.md dreaming proposal.
+    MemoryDreamResolve {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        approve: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        expected_run_id: Option<String>,
+    },
+    /// Read one turn's structured memory receipt.
+    MemoryTurnReceipt {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        thread_id: crate::ThreadId,
+        #[schemars(length(min = 1, max = 256))]
+        turn_id: String,
+    },
     /// List recorded memory mutation history runs, optionally filtered by limit and kind.
     MemoryListHistoryRuns {
         #[serde(deserialize_with = "client_frame_id")]
@@ -4293,6 +4327,15 @@ impl ClientFrame {
             | Self::MemoryCancelDream {
                 client_request_id, ..
             }
+            | Self::MemoryDreamPending {
+                client_request_id, ..
+            }
+            | Self::MemoryDreamResolve {
+                client_request_id, ..
+            }
+            | Self::MemoryTurnReceipt {
+                client_request_id, ..
+            }
             | Self::MemoryListHistoryRuns {
                 client_request_id, ..
             }
@@ -4774,6 +4817,18 @@ pub struct CommandValue {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub memory_dream_cancelled: Option<bool>,
+    /// Result of `memory_dream_pending`: the staged proposal, or absent when none is pending.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub memory_dream_pending: Option<crate::MemoryDreamPendingApproval>,
+    /// Result of `memory_dream_resolve`: whether a pending proposal was resolved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub memory_dream_resolved: Option<bool>,
+    /// Result of `memory_turn_receipt`: the receipt, or absent when none was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub memory_turn_receipt: Option<crate::TurnMemoryReceipt>,
     /// Result of `memory_list_history_runs`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
