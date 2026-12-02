@@ -99,6 +99,26 @@ async function flush() {
 }
 
 describe("V1GitActionsControl ChangesAction and live refresh", () => {
+  it.each([true, false])("binds status and action to the correct scope (draft=%s)", async (draft) => {
+    const read = vi.fn<ForgePort["getGitStatus"]>(async () => ({ ...baseGitStatus(), behindCount: 1 }));
+    const base = makePort(read);
+    const action = vi.fn(base.runGitAction);
+    installForgePort({ ...base, runGitAction: action });
+    await act(async () => root.render(<V1Boundary><V1GitActionsControl
+      activeThreadRef={{ threadId: draft ? "goat2-new-thread" : "real-thread" }}
+      {...(draft ? { draftId: "goat2-new-thread" } : {})}
+      gitCwd="/repo" displayMode="panel" /> </V1Boundary>));
+    await flush();
+    expect(read).toHaveBeenCalledWith(expect.objectContaining({ cwd: "/repo", ...(draft ? {} : { threadId: "real-thread" }) }));
+    if (draft) expect(read.mock.calls[0]?.[0].threadId).toBeUndefined();
+    const button = [...container.querySelectorAll("button")].find((item) => item.textContent?.trim() === "Commit");
+    expect(button).toBeDefined();
+    await act(async () => { button!.click(); });
+    await flush();
+    expect(action).toHaveBeenCalledWith(expect.objectContaining({ cwd: "/repo", action: "commit", ...(draft ? {} : { threadId: "real-thread" }) }));
+    if (draft) expect(action.mock.calls[0]?.[0].threadId).toBeUndefined();
+  });
+
   it("shows a terminal non-repository state in the panel", async () => {
     installForgePort(makePort(async () => ({ ...baseGitStatus(), isRepo: false })));
     await act(async () => root.render(<V1Boundary><V1GitActionsControl threadId="t1" gitCwd="/plain" displayMode="panel" /></V1Boundary>));

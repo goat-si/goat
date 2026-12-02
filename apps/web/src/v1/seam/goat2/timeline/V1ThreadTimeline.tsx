@@ -81,6 +81,7 @@ import {
 } from "../../state/checkpointRollback.ts";
 import { ComputerUseApprovalReceipt, ComputerUseEscStopHistoryLine, type CuaLocale } from "../cua/index.ts";
 import type { ComputerUseHistoryEntry } from "./cuaReceipts.ts";
+import { findThreadCard } from "../../../../host/threadIdentity.ts";
 
 export interface V1ThreadTimelineProps extends Goat2ThreadInput {
   readonly onOpenThread: (threadId: string) => void;
@@ -268,7 +269,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
 
   const card = useSyncExternalStore(
     client ? client.subscribe : NO_SUBSCRIBE,
-    client ? () => client.getSnapshot().state.cards[threadId] ?? null : READ_NULL_CARD,
+    client ? () => findThreadCard(client.getSnapshot().state.cards, threadId) : READ_NULL_CARD,
     READ_NULL_CARD,
   );
   const connected = useSyncExternalStore(
