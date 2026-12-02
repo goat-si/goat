@@ -6,8 +6,9 @@
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import type { KnownComposerContextRecord } from "@goat/contracts";
 
+import { ContextChip, ContextChipLabel } from "../../../components/ContextChip";
 import { reviewCommentContextLabel } from "../../../lib/composerContextRecords";
-import { MessageCircleIcon } from "../../../components/solar";
+import { GlobeIcon, MessageCircleIcon, MonitorIcon } from "../../../components/solar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
 
 export function UserMessageContextReferenceChip(props: {
@@ -17,6 +18,24 @@ export function UserMessageContextReferenceChip(props: {
   readonly onOpenFile: (file: never) => void;
 } & Record<string, unknown>) {
   const record = props.record;
+  if (record?.kind === "capability") {
+    const isBrowser = record.capability === "browser";
+    return (
+      <ContextChip
+        kind="capability"
+        dir="ltr"
+        data-capability-reference={record.contextId}
+        aria-label={`Capability, ${record.label}`}
+      >
+        {isBrowser ? (
+          <GlobeIcon aria-hidden="true" />
+        ) : (
+          <MonitorIcon aria-hidden="true" />
+        )}
+        <ContextChipLabel>@{record.label}</ContextChipLabel>
+      </ContextChip>
+    );
+  }
   if (record?.kind !== "review-comment") return null;
   const label = reviewCommentContextLabel(record);
   return (

@@ -17,6 +17,7 @@ import { searchFakeThreads } from "./fakeSearch.ts";
 import { createProject, deleteProject, openProjectFolder, updateProject, type ProjectOutcome } from "./fakeProjects.ts";
 import { demoFolderExists, demoListing, demoSearchEntries } from "./fakeWorkspace.ts";
 import { composerSkillToWire, DEFAULT_FAKE_COMPOSER_SKILLS, DEFAULT_FAKE_DESKTOP_APPS } from "./composerCatalogRpc.ts";
+import { FakeFleetUpdateController, type FleetUpdateCheckResult } from "./fleetUpdateRpc.ts";
 import type { ComposerSkillEntry } from "../composer/composerCatalogTypes.ts";
 import type { ServerProviderEntry } from "../providers/wire.ts";
 import type {
@@ -74,6 +75,7 @@ export interface FakeOptions {
    * host has (permit + process start). 0 starts in the same tick. */
   startDelayMs?: number;
   now?: () => string;
+  fleetUpdates?: FleetUpdateCheckResult;
 }
 
 let cardSeqCounter = 1000;
@@ -237,7 +239,8 @@ export class FakeHost implements Transport {
   private terminalOpens = new Map<string, { args: string; result: Omit<CommandResult, "reqId"> }>();
   /** P3-T TUI hand-off: the TUI terminal holding each thread's session (released when it ends or is closed). */
   private tuiTerminals = new Map<string, string>();
-  private readonly opts: Required<FakeOptions>;
+  private readonly opts: Required<Omit<FakeOptions, "fleetUpdates">>;
+  private readonly fleetUpdates: FakeFleetUpdateController;
   private closed = false;
   private uploadScene = false;
   uploadHttpBase: string | null = null;
@@ -252,7 +255,9 @@ export class FakeHost implements Transport {
     this.world = world;
     if (world.globalSkillsDir !== undefined) this.globalSkillsDir = world.globalSkillsDir;
     if (world.globalSkills !== undefined) this.globalSkills = world.globalSkills.map((s) => ({ ...s }));
-    this.opts = { connect: "open", latency: 0, runStepMs: 400, startDelayMs: 0, now: () => new Date().toISOString(), ...opts };
+    const { fleetUpdates, ...baseOpts } = opts;
+    this.opts = { connect: "open", latency: 0, runStepMs: 400, startDelayMs: 0, now: () => new Date().toISOString(), ...baseOpts };
+    this.fleetUpdates = new FakeFleetUpdateController(fleetUpdates);
     if (world.cleanupPreview) {
       this.cleanupServed = true;
       const now = this.opts.now();
@@ -1030,6 +1035,46 @@ export class FakeHost implements Transport {
       });
       return;
     }
+    if (rawFrame["type"] === "fleet_update_check" && typeof rawFrame["reqId"] === "string") {
+      const value = this.fleetUpdates.check(rawFrame, this.opts.now());
+      this.emit({
+        type: "command_result",
+        reqId: rawFrame["reqId"],
+        ok: true,
+        value: value as unknown as CommandValue,
+      });
+      return;
+    }
+    if (rawFrame["type"] === "fleet_update_apply" && typeof rawFrame["reqId"] === "string") {
+      const value = this.fleetUpdates.apply(rawFrame);
+      this.emit({
+        type: "command_result",
+        reqId: rawFrame["reqId"],
+        ok: true,
+        value: value as unknown as CommandValue,
+      });
+      return;
+    }
+    if (rawFrame["type"] === "opencodex_sync" && typeof rawFrame["reqId"] === "string") {
+      const value = this.fleetUpdates.syncOpenCodex(rawFrame);
+      this.emit({
+        type: "command_result",
+        reqId: rawFrame["reqId"],
+        ok: true,
+        value: value as unknown as CommandValue,
+      });
+      return;
+    }
+    if (rawFrame["type"] === "ssh_host_prepare" && typeof rawFrame["reqId"] === "string") {
+      const value = this.fleetUpdates.prepareSshHost(rawFrame);
+      this.emit({
+        type: "command_result",
+        reqId: rawFrame["reqId"],
+        ok: true,
+        value: value as unknown as CommandValue,
+      });
+      return;
+    }
     // Commands that carry secrets or paths are refused before the dedupe cache, so the cache never
     // keeps their arguments (and a reused request id gets the refusal, not a conflict). A set_provider_instance
     // without config or environment carries only id, driver, name and agent: the provider scenes serve it.
@@ -1055,7 +1100,7 @@ export class FakeHost implements Transport {
     // likewise (ClientFrame StopAgents): a retry runs again and reports the current state.
     // get_thread_workspace_status is a read reserved the same way (C5-37 review P1), and search_threads (P5-S) and
     // workspace search (P3-F).
-    if (frame.type === "handoff_take_over" || frame.type === "stop_agents" || frame.type === "get_thread_workspace_status" || frame.type === "computer_use_permissions" || frame.type === "list_computer_use_apps" || frame.type === "list_desktop_apps" || frame.type === "list_worktrees" || frame.type === "search_threads"
+    if (frame.type === "handoff_take_over" || frame.type === "stop_agents" || frame.type === "get_thread_workspace_status" || frame.type === "computer_use_permissions" || frame.type === "list_computer_use_apps" || frame.type === "list_desktop_apps" || frame.type === "native_app_icon_url" || frame.type === "list_worktrees" || frame.type === "search_threads"
       || frame.type === "workspace_search_entries" || frame.type === "workspace_search_contents") {
       const result = this.run(frame);
       if (!seen) this.results.set(clientRequestId, { args: key, result, rerun: true });
@@ -1195,6 +1240,12 @@ export class FakeHost implements Transport {
   private run(frame: Exclude<FakeCommandFrame, { type: "terminal_open" | "workspace_list_entries" | "workspace_read_file" | "workspace_write_file" | "workspace_asset_url" | "workspace_git_status" }>): Omit<CommandResult, "reqId"> {
     const now = this.opts.now();
     switch (frame.type) {
+      // Answered before dispatch (fleet updater / SSH prepare RPCs); unreachable here.
+      case "fleet_update_check":
+      case "fleet_update_apply":
+      case "opencodex_sync":
+      case "ssh_host_prepare":
+        return this.fail("not_available", "Handled before command dispatch.");
       case "fork_thread": {
         const source = this.world.threads[frame.threadId];
         if (!source) return this.fail("thread_not_found", "No such thread.");
@@ -2117,6 +2168,32 @@ export class FakeHost implements Transport {
         const asset = t.assets?.[frame.attachmentId];
         if (!asset) return this.unavailable("attachment_not_found", "not_found", "This attachment is no longer available.");
         return this.ok({ assetUrl: { relativeUrl: asset.body.startsWith(`data:${asset.mime};base64,`) ? asset.body : `data:${asset.mime};charset=utf-8,${encodeURIComponent(asset.body)}`, expiresAt: Date.parse(this.opts.now()) + 3_600_000 } });
+      }
+      case "native_app_icon_url": {
+        const listing = this.desktopAppsListing ?? DEFAULT_FAKE_DESKTOP_APPS;
+        const appRef = frame.app;
+        if (appRef._tag === "app-path") {
+          const p = appRef.path;
+          if (!p.startsWith("/") || p.includes("..") || !p.toLowerCase().endsWith(".app")) {
+            return this.fail("invalid_request", "Invalid native app bundle path.");
+          }
+        }
+        const matched = listing.apps.find((entry) => {
+          if (appRef._tag === "app-path") return entry.path?.toLowerCase() === appRef.path.toLowerCase();
+          if (appRef._tag === "bundle-id") return entry.bundleId?.toLowerCase() === appRef.bundleId.toLowerCase() || entry.id.toLowerCase() === appRef.bundleId.toLowerCase();
+          if (appRef._tag === "app-id") return entry.bundleId?.toLowerCase() === appRef.appId.toLowerCase() || entry.id.toLowerCase() === appRef.appId.toLowerCase();
+          return (
+            entry.name.toLowerCase() === appRef.displayName.toLowerCase() ||
+            (entry.aliases?.some((a) => a.toLowerCase() === appRef.displayName.toLowerCase()) ?? false)
+          );
+        });
+        if (!matched) {
+          return this.unavailable("not_found", "not_found", "Native app icon was not found.");
+        }
+        const relativeUrl =
+          matched.iconUrl ??
+          "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+        return this.ok({ assetUrl: { relativeUrl, expiresAt: Date.parse(this.opts.now()) + 3_600_000 } });
       }
       // P3-R serves this in the real host (McpApp rows); the demo host does not.
       case "mcp_app_request":

@@ -776,3 +776,110 @@ it("governs Threads only for the computer whose bot Home this client opens", () 
   expect(hidden()).toEqual([key(computerA, "worker"), key(computerB, "worker")].toSorted());
   harness.registry.dispose();
 });
+
+it("keeps navigationThreadShellsAtom quiet across active streaming ticks and emits on status, title, new thread, or completion", () => {
+  const { registry, threads, snapshotAtom } = makeHarness();
+  const activeThread: OrchestrationV2ThreadShell = {
+    ...v2ThreadShell,
+    status: "running",
+    activeRunId: RunId.make("run-active"),
+    latestRunId: RunId.make("run-active"),
+    itemCount: 3,
+    visibleItemCount: 2,
+    updatedAt: v2Now,
+    latestVisibleMessage: {
+      id: "msg-1" as never,
+      role: "assistant",
+      text: "Streaming chunk 1",
+      updatedAt: v2Now,
+    },
+  };
+  registry.set(snapshotAtom(environmentId), {
+    ...v2ShellSnapshot,
+    threads: [activeThread],
+  });
+
+  let notifications = 0;
+  const dispose = registry.subscribe(
+    threads.navigationThreadShellsAtom,
+    () => {
+      notifications += 1;
+    },
+    { immediate: true },
+  );
+
+  try {
+    const initial = registry.get(threads.navigationThreadShellsAtom);
+    const initialNotifications = notifications;
+    expect(initial).toHaveLength(1);
+
+    // Streaming tick: updatedAt, itemCount, visibleItemCount, latestVisibleMessage all change while running.
+    const tickAt = DateTime.makeUnsafe("2026-11-01T12:00:05.000Z");
+    registry.set(snapshotAtom(environmentId), {
+      ...v2ShellSnapshot,
+      snapshotSequence: 2,
+      threads: [
+        {
+          ...activeThread,
+          updatedAt: tickAt,
+          itemCount: 8,
+          visibleItemCount: 5,
+          latestVisibleMessage: {
+            id: "msg-2" as never,
+            role: "assistant",
+            text: "Streaming chunk 2",
+            updatedAt: tickAt,
+          },
+        },
+      ],
+    });
+    expect(registry.get(threads.navigationThreadShellsAtom)).toBe(initial);
+    expect(notifications).toBe(initialNotifications);
+
+    // Title change DOES emit immediately.
+    registry.set(snapshotAtom(environmentId), {
+      ...v2ShellSnapshot,
+      snapshotSequence: 3,
+      threads: [{ ...activeThread, title: "Renamed while running" }],
+    });
+    expect(notifications).toBe(initialNotifications + 1);
+    expect(registry.get(threads.navigationThreadShellsAtom)[0]?.title).toBe("Renamed while running");
+
+    // New thread DOES emit immediately.
+    const secondThread: OrchestrationV2ThreadShell = {
+      ...v2ThreadShell,
+      id: ThreadId.make("thread-second"),
+      title: "Second thread",
+    };
+    registry.set(snapshotAtom(environmentId), {
+      ...v2ShellSnapshot,
+      snapshotSequence: 4,
+      threads: [{ ...activeThread, title: "Renamed while running" }, secondThread],
+    });
+    expect(notifications).toBe(initialNotifications + 2);
+    expect(registry.get(threads.navigationThreadShellsAtom)).toHaveLength(2);
+
+    // Run completion (status -> idle, activeRunId -> null) DOES emit immediately.
+    const completedAt = DateTime.makeUnsafe("2026-11-01T12:01:00.000Z");
+    registry.set(snapshotAtom(environmentId), {
+      ...v2ShellSnapshot,
+      snapshotSequence: 5,
+      threads: [
+        {
+          ...activeThread,
+          title: "Renamed while running",
+          status: "idle",
+          activeRunId: null,
+          updatedAt: completedAt,
+        },
+        secondThread,
+      ],
+    });
+    expect(notifications).toBe(initialNotifications + 3);
+    expect(registry.get(threads.navigationThreadShellsAtom)[0]?.runtime?.status).toBe("idle");
+    expect(registry.get(threads.navigationThreadShellsAtom)[0]?.runtime?.activeRunId).toBeNull();
+  } finally {
+    dispose();
+    registry.dispose();
+  }
+});

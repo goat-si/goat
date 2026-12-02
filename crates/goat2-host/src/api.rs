@@ -617,6 +617,11 @@ pub trait WsHost: Send + Sync + 'static {
         None
     }
 
+    /// Attachment upload service (C5-36); none in hosts built without it (test doubles).
+    fn uploads(&self) -> Option<Arc<crate::assets::uploads::AttachmentUploads>> {
+        None
+    }
+
     /// The host's files service (lane P3-F): folder listings and open-folder watches. Every host
     /// shares the process's one service; it watches nothing until a Files tab asks.
     fn files(&self) -> Arc<crate::files::FilesService> {
@@ -907,6 +912,24 @@ pub struct OriginReportArgs {
     pub client_request_id: Option<String>,
 }
 
+/// Detail level for MCP list/search responses (`"summary"` compact default, `"full"` full records).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ListDetail {
+    #[default]
+    Summary,
+    Full,
+}
+
+impl ListDetail {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Summary => "summary",
+            Self::Full => "full",
+        }
+    }
+}
+
 /// `thread.list`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -917,22 +940,26 @@ pub struct ThreadListArgs {
     pub limit: Option<u32>,
     #[serde(default)]
     pub cursor: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub project_id: Option<goat2_contracts::ProjectId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub all_projects: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub host: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
     pub statuses: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub title_contains: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub settled: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub snoozed: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub include_subagents: Option<bool>,
+    #[serde(default)]
+    pub detail: Option<ListDetail>,
 }
 
 /// `thread.wait`.
@@ -1075,7 +1102,7 @@ pub struct TaskCancelArgs {
 }
 
 /// `thread.search` / `goat_thread_search`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ThreadSearchArgs {
     pub query: String,
@@ -1087,6 +1114,8 @@ pub struct ThreadSearchArgs {
     pub limit: Option<u32>,
     #[serde(default)]
     pub cursor: Option<String>,
+    #[serde(default)]
+    pub detail: Option<ListDetail>,
 }
 
 /// `thread.unwatch` / `goat_thread_unwatch`.
@@ -1252,6 +1281,44 @@ pub enum HandoffObservation {
 }
 
 /// Project create input with the required MCP retry key.
+/// `project.list` MCP arguments: `goat2_contracts::ProjectListInput` plus optional `detail`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectListArgs {
+    #[serde(flatten)]
+    pub input: goat2_contracts::ProjectListInput,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<ListDetail>,
+}
+
+impl From<goat2_contracts::ProjectListInput> for ProjectListArgs {
+    fn from(input: goat2_contracts::ProjectListInput) -> Self {
+        Self {
+            input,
+            detail: None,
+        }
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for ProjectListArgs {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let mut value = serde_json::Value::deserialize(deserializer)?;
+        let fields = value
+            .as_object_mut()
+            .ok_or_else(|| D::Error::custom("expected an object"))?;
+        let detail = match fields.remove("detail") {
+            Some(serde_json::Value::Null) => {
+                return Err(D::Error::custom("detail must be \"summary\" or \"full\""));
+            }
+            Some(raw) => Some(serde_json::from_value(raw).map_err(D::Error::custom)?),
+            None => None,
+        };
+        let input = serde_json::from_value(value).map_err(D::Error::custom)?;
+        Ok(Self { input, detail })
+    }
+}
+
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectCreateArgs {
@@ -1607,6 +1674,10 @@ pub trait McpHost: Send + Sync + 'static {
         let _ = caller;
         false
     }
+    /// Whether the calling thread is currently in read-only Plan mode.
+    async fn caller_in_plan_mode(&self, _caller: &Caller) -> bool {
+        false
+    }
     /// Admit one screen request from the active caller.
     async fn screen_run(
         &self,
@@ -1643,11 +1714,7 @@ pub trait McpHost: Send + Sync + 'static {
         args: &WorktreeCleanupArgs,
     ) -> Result<(), SurfaceError>;
     async fn worktree_cleanup(&self, caller: &Caller, args: WorktreeCleanupArgs) -> SurfaceResult;
-    async fn project_list(
-        &self,
-        caller: &Caller,
-        args: goat2_contracts::ProjectListInput,
-    ) -> SurfaceResult;
+    async fn project_list(&self, caller: &Caller, args: ProjectListArgs) -> SurfaceResult;
     async fn provider_list(&self, caller: &Caller, args: ProviderListArgs) -> SurfaceResult;
     /// Authorize a keyed `terminal.*` mutation (`terminal:operate` grant + handle ownership check)
     /// before the MCP router reserves `clientRequestId`. Returns `Err(SurfaceResult)` directly so
@@ -2155,6 +2222,28 @@ pub trait McpHost: Send + Sync + 'static {
         _caller: &Caller,
         _request_id: &str,
         _meta: goat2_contracts::CodeCellApprovalMeta,
+    ) {
+    }
+    /// Record live inner-call progress for an in-flight `goat_run` cell and rebroadcast any
+    /// matching running timeline row.
+    async fn update_code_run_progress(
+        &self,
+        _caller: &Caller,
+        _cell_id: &str,
+        _title: Option<String>,
+        _inner_calls: Vec<goat2_contracts::CodeRunInnerCall>,
+        _total: u32,
+    ) {
+    }
+    /// Finalize inner-call progress for a finished `goat_run` cell and store a cell-id-matched
+    /// recovery snapshot for engines that strip MCP tool results.
+    async fn finish_code_run_progress(
+        &self,
+        _caller: &Caller,
+        _cell_id: &str,
+        _title: Option<String>,
+        _inner_calls: Vec<goat2_contracts::CodeRunInnerCall>,
+        _total: u32,
     ) {
     }
     /// `provider.set_default`: set the default provider/model via `SetProviderInstance` + `UpdateSettings`.

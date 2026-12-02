@@ -5,6 +5,7 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { useSafeGT } from "../../i18n/safeGT";
+import { useQueuedMessageConflict } from "../../state/threadOutboxConflicts";
 import { useQueuedMessageWaitReason } from "../../state/threadOutboxWaitReasons";
 import {
   retryQueuedMessage,
@@ -17,6 +18,7 @@ import {
   useQueuedMessageDeliveryChecking,
   useQueuedMessageDeliveryUncertain,
 } from "../../state/threadOutboxUncertain";
+import { ThreadOutboxConflictBanner } from "./ThreadOutboxConflictBanner";
 
 function PillAction(props: {
   readonly label: string;
@@ -29,8 +31,7 @@ function PillAction(props: {
       accessibilityLabel={props.label}
       accessibilityState={{ disabled: Boolean(props.disabled) }}
       disabled={props.disabled}
-      hitSlop={6}
-      className="active:opacity-60"
+      className="min-h-[44px] min-w-[44px] items-center justify-center px-2 active:opacity-60"
       onPress={props.onPress}
     >
       <Text
@@ -47,21 +48,27 @@ function PillAction(props: {
 }
 
 /**
- * The server's reason a pending message is still waiting, or an inline muted pill
- * when delivery outcome is uncertain (`Goat2ResultUnknownError`) offering Check / Resend / Discard.
+ * The server's reason a pending message is still waiting, an inline muted pill
+ * when delivery outcome is uncertain (`Goat2ResultUnknownError`) offering Check / Resend / Discard,
+ * or a conflict resolution banner when the outbox item entered `conflict` state.
  */
 export function PendingMessageWaitReason(props: { readonly messageId: MessageId }) {
   const gt = useSafeGT();
+  const conflictMessage = useQueuedMessageConflict(props.messageId);
   const uncertain = useQueuedMessageDeliveryUncertain(props.messageId);
   const checking = useQueuedMessageDeliveryChecking(props.messageId);
   const reason = useQueuedMessageWaitReason(props.messageId);
+
+  if (conflictMessage !== null) {
+    return <ThreadOutboxConflictBanner message={conflictMessage} />;
+  }
 
   if (uncertain) {
     return (
       <View className="mt-1.5 items-end">
         <View
           accessibilityRole="summary"
-          className="flex-row flex-wrap items-center gap-1.5 rounded-full border border-border-subtle bg-subtle px-3 py-1"
+          className="flex-row flex-wrap items-center gap-1 rounded-full border border-border-subtle bg-subtle px-3"
         >
           <SymbolView
             name="questionmark.circle"

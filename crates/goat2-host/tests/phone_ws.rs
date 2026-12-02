@@ -322,7 +322,17 @@ async fn paired_phone_end_to_end_hello_cards_start_thread_subscribe_and_presence
     assert_eq!(first["phoneId"], PHONE_ID);
     assert_eq!(first["hello"]["protocolVersion"], PHONE_PROTOCOL);
     assert_eq!(first["hello"]["minProtocolVersion"], PHONE_MIN_PROTOCOL);
-    assert_eq!(first["hello"]["capabilities"], json!([]));
+    assert_eq!(
+        first["hello"]["capabilities"],
+        json!([
+            "secret_requests",
+            "computer_use_stop",
+            "host_memory",
+            "usage_ledger",
+            "http_tunnel",
+            "attachments"
+        ])
+    );
     assert_eq!(first["hello"]["hostVersion"], goat2_host::server::version());
 
     // Round-trip through HostFrame serde and verify canonical JSON wire rules.
@@ -532,8 +542,28 @@ async fn denied_local_only_frames_return_not_authorized_without_executing() {
     assert_eq!(res["error"]["code"], "permission_denied");
     assert_eq!(res["error"]["reason"], "not_authorized");
 
-    // 2. WorkspaceWriteFile (command handled by files::ws) -> command_result error "not_authorized",
-    //    and file MUST NOT be created on disk.
+    // 2. DeleteBot (destructive local-UI-only command) -> command_result error "not_authorized".
+    ws.send(Message::text(
+        json!({
+            "type": "delete_bot",
+            "reqId": "req-delete-bot",
+            "clientRequestId": "cid-delete-bot",
+            "botId": "bot-1"
+        })
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+    let res = next_json(&mut ws).await.unwrap();
+    assert_eq!(res["type"], "command_result", "{res}");
+    assert_eq!(res["reqId"], "req-delete-bot");
+    assert_eq!(res["ok"], false);
+    assert_eq!(res["error"]["code"], "permission_denied");
+    assert_eq!(res["error"]["reason"], "not_authorized");
+
+    // 2b. WorkspaceWriteFile is allowed for known thread workspaces (CORE-P9), but writes to an
+    //     unknown folder MUST still be refused with workspace_path_outside_root without creating
+    //     the file on disk.
     let workspace_root = h.data_dir.join("ws-deny-test");
     std::fs::create_dir_all(&workspace_root).unwrap();
     let target_file = workspace_root.join("should-not-exist.txt");
@@ -555,10 +585,10 @@ async fn denied_local_only_frames_return_not_authorized_without_executing() {
     assert_eq!(res["reqId"], "req-write");
     assert_eq!(res["ok"], false);
     assert_eq!(res["error"]["code"], "permission_denied");
-    assert_eq!(res["error"]["reason"], "not_authorized");
+    assert_eq!(res["error"]["reason"], "workspace_path_outside_root");
     assert!(
         !target_file.exists(),
-        "WorkspaceWriteFile must not execute on a phone connection"
+        "WorkspaceWriteFile outside known workspaces must not create files"
     );
 
     // 3. desktop_screen_attach (raw pre-decode frame) -> HostFrame::Error with code "not_authorized".
@@ -1007,4 +1037,203 @@ async fn admin_memory_and_machine_trust_frames_stay_denied_and_revoked_phone_fai
             .is_err(),
         "revoked phone cannot reconnect to access any frames"
     );
+}
+
+#[tokio::test]
+async fn paired_phone_can_list_toggle_and_run_scheduled_tasks_but_not_create_edit_or_delete() {
+    let h = setup_harness().await;
+
+    // Seed one routine directly through the host's scheduled task service (as desktop would).
+    let seeded = h
+        .host
+        .scheduled_tasks()
+        .create_task(goat2_host::scheduled_tasks::CreateTaskRequest {
+            project_id: "default".into(),
+            title: "Morning digest".into(),
+            prompt: "Summarize overnight checks".into(),
+            enabled: true,
+            bound_thread_id: None,
+            fresh_session: false,
+            schedule: goat2_host::scheduled_tasks::StoredSchedule::Interval { every_ms: 600_000 },
+            notification_policy: goat2_host::scheduled_tasks::StoredNotificationPolicy::AllRuns,
+            webhook_secret: None,
+            webhook_signature_secret_ref: None,
+            creator_model_selection: Some(
+                serde_json::from_value(json!({ "instanceId": "codex", "model": "m" })).unwrap(),
+            ),
+            creator_runtime_mode: Some(serde_json::from_value(json!("full-access")).unwrap()),
+            creator_cwd: Some("/tmp".into()),
+        })
+        .expect("seed scheduled task");
+    let task_id = seeded.scheduled_task_id.clone();
+
+    let mut ws = dial_phone_ws(h.port, &h.key, PHONE_ID, PHONE_KEY)
+        .await
+        .unwrap();
+    assert_eq!(next_json(&mut ws).await.unwrap()["type"], "phone_hello");
+
+    // 1. ListScheduledTasks is allowed on the phone socket.
+    ws.send(Message::text(
+        json!({
+            "type": "list_scheduled_tasks",
+            "reqId": "req-sched-list",
+            "clientRequestId": "cid-sched-list"
+        })
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+    let (res, _) = until(&mut ws, |f| {
+        f["type"] == "command_result" && f["reqId"] == "req-sched-list"
+    })
+    .await;
+    assert_eq!(res["ok"], true, "{res}");
+    let tasks = res["value"]["scheduledTasks"]
+        .as_array()
+        .expect("scheduledTasks array");
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0]["scheduledTaskId"], task_id);
+    assert_eq!(tasks[0]["enabled"], true);
+
+    // 2. Enabled-only UpdateScheduledTask is allowed (pause then resume).
+    ws.send(Message::text(
+        json!({
+            "type": "update_scheduled_task",
+            "reqId": "req-sched-pause",
+            "clientRequestId": "cid-sched-pause",
+            "scheduledTaskId": task_id,
+            "enabled": false
+        })
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+    let (res, _) = until(&mut ws, |f| {
+        f["type"] == "command_result" && f["reqId"] == "req-sched-pause"
+    })
+    .await;
+    assert_eq!(res["ok"], true, "{res}");
+    assert_eq!(res["value"]["scheduledTask"]["enabled"], false);
+
+    // 3. UpdateScheduledTask with any non-`enabled` field is denied with permission_denied.
+    ws.send(Message::text(
+        json!({
+            "type": "update_scheduled_task",
+            "reqId": "req-sched-edit-title",
+            "clientRequestId": "cid-sched-edit-title",
+            "scheduledTaskId": task_id,
+            "enabled": true,
+            "title": "Tampered from phone"
+        })
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+    let (res, _) = until(&mut ws, |f| {
+        f["type"] == "command_result" && f["reqId"] == "req-sched-edit-title"
+    })
+    .await;
+    assert_eq!(res["ok"], false);
+    assert_eq!(res["error"]["code"], "permission_denied");
+    assert_eq!(res["error"]["reason"], "not_authorized");
+
+    // Verify neither title nor enabled changed.
+    let current = h
+        .host
+        .scheduled_tasks()
+        .get_task(&task_id)
+        .unwrap()
+        .expect("task still exists");
+    assert_eq!(current.title, "Morning digest");
+    assert!(!current.enabled);
+
+    // 4. UpdateScheduledTask with boundThreadId: null (unbind) is denied.
+    ws.send(Message::text(
+        json!({
+            "type": "update_scheduled_task",
+            "reqId": "req-sched-unbind",
+            "clientRequestId": "cid-sched-unbind",
+            "scheduledTaskId": task_id,
+            "enabled": true,
+            "boundThreadId": null
+        })
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+    let (res, _) = until(&mut ws, |f| {
+        f["type"] == "command_result" && f["reqId"] == "req-sched-unbind"
+    })
+    .await;
+    assert_eq!(res["ok"], false);
+    assert_eq!(res["error"]["code"], "permission_denied");
+    assert_eq!(res["error"]["reason"], "not_authorized");
+
+    // 5. CreateScheduledTask and DeleteScheduledTask are denied with permission_denied.
+    ws.send(Message::text(
+        json!({
+            "type": "create_scheduled_task",
+            "reqId": "req-sched-create",
+            "clientRequestId": "cid-sched-create",
+            "title": "Phone routine",
+            "prompt": "Should be denied",
+            "schedule": { "type": "interval", "everyMs": 60_000 }
+        })
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+    let (res, _) = until(&mut ws, |f| {
+        f["type"] == "command_result" && f["reqId"] == "req-sched-create"
+    })
+    .await;
+    assert_eq!(res["ok"], false);
+    assert_eq!(res["error"]["code"], "permission_denied");
+    assert_eq!(res["error"]["reason"], "not_authorized");
+
+    ws.send(Message::text(
+        json!({
+            "type": "delete_scheduled_task",
+            "reqId": "req-sched-delete",
+            "clientRequestId": "cid-sched-delete",
+            "scheduledTaskId": task_id
+        })
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+    let (res, _) = until(&mut ws, |f| {
+        f["type"] == "command_result" && f["reqId"] == "req-sched-delete"
+    })
+    .await;
+    assert_eq!(res["ok"], false);
+    assert_eq!(res["error"]["code"], "permission_denied");
+    assert_eq!(res["error"]["reason"], "not_authorized");
+    assert!(
+        h.host
+            .scheduled_tasks()
+            .get_task(&task_id)
+            .unwrap()
+            .is_some(),
+        "DeleteScheduledTask must not delete task on a phone connection"
+    );
+
+    // 6. RunScheduledTask is allowed on the phone socket.
+    ws.send(Message::text(
+        json!({
+            "type": "run_scheduled_task",
+            "reqId": "req-sched-run",
+            "clientRequestId": "cid-sched-run",
+            "scheduledTaskId": task_id
+        })
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+    let (res, _) = until(&mut ws, |f| {
+        f["type"] == "command_result" && f["reqId"] == "req-sched-run"
+    })
+    .await;
+    assert_eq!(res["ok"], true, "{res}");
+    assert_eq!(res["value"]["scheduledTaskRun"]["scheduledTaskId"], task_id);
 }

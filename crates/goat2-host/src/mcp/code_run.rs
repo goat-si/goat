@@ -56,9 +56,11 @@ struct ServiceGoatCallPort {
     grant: McpGrant,
     caller: api::Caller,
     cell_id: String,
+    cell_title: Option<String>,
     lineage_id: String,
     redacted_script: Arc<String>,
     journal: Arc<CellJournalStore>,
+    recorded_calls: std::sync::Mutex<Vec<goat2_contracts::CodeRunInnerCall>>,
     inner_calls: AtomicU32,
     inflight_reads: AtomicU32,
     parallel_max_inflight: AtomicU32,
@@ -66,6 +68,85 @@ struct ServiceGoatCallPort {
 }
 
 impl ServiceGoatCallPort {
+    fn sanitize_single_line(&self, raw: &str, max_chars: usize) -> Option<String> {
+        let redacted = self.redact_text(raw);
+        let collapsed: String = redacted
+            .chars()
+            .map(|c| {
+                if matches!(
+                    c,
+                    '\r' | '\n' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}'
+                ) {
+                    ' '
+                } else {
+                    c
+                }
+            })
+            .collect();
+        let trimmed = collapsed.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let clipped: String = trimmed.chars().take(max_chars).collect();
+        (!clipped.is_empty()).then_some(clipped)
+    }
+
+    fn format_inner_args_summary(&self, args: &Value) -> Option<String> {
+        let raw = canonical_json(args);
+        if raw == "{}" || raw == "null" || raw.trim().is_empty() {
+            return None;
+        }
+        self.sanitize_single_line(&raw, 160)
+            .filter(|s| s != "{}" && s != "null")
+    }
+
+    fn format_ok_summary(&self, value: &Value) -> Option<String> {
+        let hint = match value {
+            Value::Object(map) => {
+                if let Some(id) = map.get("threadId").and_then(Value::as_str) {
+                    Some(format!("thread {id}"))
+                } else if let Some(id) = map.get("taskId").and_then(Value::as_str) {
+                    Some(format!("task {id}"))
+                } else if let Some(id) = map.get("scheduledTaskId").and_then(Value::as_str) {
+                    Some(format!("schedule {id}"))
+                } else if let Some(id) = map.get("operationId").and_then(Value::as_str) {
+                    Some(format!("operation {id}"))
+                } else if let Some(arr) = map.get("threads").and_then(Value::as_array) {
+                    let noun = if arr.len() == 1 { "thread" } else { "threads" };
+                    Some(format!("{} {noun}", arr.len()))
+                } else if let Some(arr) = ["hits", "results", "items", "entries", "matches"]
+                    .iter()
+                    .find_map(|k| map.get(*k).and_then(Value::as_array))
+                {
+                    let noun = if arr.len() == 1 { "result" } else { "results" };
+                    Some(format!("{} {noun}", arr.len()))
+                } else if let Some(arr) = ["tools", "paths", "resources"]
+                    .iter()
+                    .find_map(|k| map.get(*k).and_then(Value::as_array))
+                {
+                    let noun = if arr.len() == 1 { "tool" } else { "tools" };
+                    Some(format!("{} {noun}", arr.len()))
+                } else if let Some(n) = map
+                    .get("count")
+                    .or_else(|| map.get("total"))
+                    .and_then(Value::as_u64)
+                {
+                    Some(format!("{n} total"))
+                } else if let Some(status) = map.get("status").and_then(Value::as_str) {
+                    Some(status.to_owned())
+                } else {
+                    map.get("id").and_then(Value::as_str).map(str::to_owned)
+                }
+            }
+            Value::Array(arr) => {
+                let noun = if arr.len() == 1 { "item" } else { "items" };
+                Some(format!("{} {noun}", arr.len()))
+            }
+            _ => None,
+        }?;
+        self.sanitize_single_line(&hint, 160)
+    }
+
     fn surface_to_outcome(res: SurfaceResult, is_read_only: bool) -> GoatCallOutcome {
         match res {
             SurfaceResult::Ok { value, .. } => GoatCallOutcome::Ok { value },
@@ -136,22 +217,55 @@ impl GoatCallPort for ServiceGoatCallPort {
     ) -> GoatCallOutcome {
         self.inner_calls.fetch_add(1, Ordering::AcqRel);
 
-        if matches!(path, "goat.describe" | "surface.describe") {
-            let fresh_caller = match self.service.host.caller(&self.grant).await {
-                Ok(c) => c,
-                Err(err) => return Self::surface_to_outcome(err.into(), true),
-            };
-            // Hide `screen.run` and `code.run` inside a code cell since recursive calls to them
-            // are unconditionally refused below.
-            let res = describe(&args, &fresh_caller, false, false);
-            return Self::surface_to_outcome(res, true);
-        }
+        let is_describe = matches!(path, "goat.describe" | "surface.describe" | "goat_describe");
+        let resolved = (!is_describe).then(|| entry(path)).flatten();
+        let canonical_path = if is_describe {
+            "goat.describe"
+        } else {
+            resolved.and_then(|e| e["path"].as_str()).unwrap_or(path)
+        };
 
-        let resolved = entry(path);
-        let canonical_path = resolved.and_then(|e| e["path"].as_str()).unwrap_or(path);
+        let inner_args_summary = self.format_inner_args_summary(&args);
+        let (call_idx, start_snapshot, start_total) = {
+            let mut calls = self.recorded_calls.lock().expect("recorded_calls");
+            let idx = calls.len();
+            calls.push(goat2_contracts::CodeRunInnerCall {
+                path: canonical_path.to_owned(),
+                args_summary: inner_args_summary,
+                status: "running".to_owned(),
+                duration_ms: None,
+                summary: None,
+                error_code: None,
+                parallel: meta.parallel.then_some(true),
+                extra: std::collections::BTreeMap::new(),
+            });
+            let total = calls.len().min(u32::MAX as usize) as u32;
+            (idx, calls.clone(), total)
+        };
+        self.service
+            .host
+            .update_code_run_progress(
+                &self.caller,
+                &self.cell_id,
+                self.cell_title.clone(),
+                start_snapshot,
+                start_total,
+            )
+            .await;
 
-        if matches!(canonical_path, "code.run" | "screen.run" | "surface.call") {
-            return GoatCallOutcome::Error {
+        let call_started = Instant::now();
+        let outcome = if is_describe {
+            match self.service.host.caller(&self.grant).await {
+                Ok(fresh_caller) => {
+                    // Hide `screen.run` and `code.run` inside a code cell since recursive calls to them
+                    // are unconditionally refused below.
+                    let res = describe(&args, &fresh_caller, false, false);
+                    Self::surface_to_outcome(res, true)
+                }
+                Err(err) => Self::surface_to_outcome(err.into(), true),
+            }
+        } else if matches!(canonical_path, "code.run" | "screen.run" | "surface.call") {
+            GoatCallOutcome::Error {
                 code: "invalid_argument".to_owned(),
                 reason: "not_callable_in_code_cell".to_owned(),
                 message: format!(
@@ -159,83 +273,119 @@ impl GoatCallPort for ServiceGoatCallPort {
                 ),
                 retryable: false,
                 effect_started: false,
-            };
-        }
-
-        if matches!(canonical_path, "task.create" | "thread.start") {
-            self.task_calls.fetch_add(1, Ordering::AcqRel);
-        }
-
-        // Compute the call fingerprint BEFORE injecting `clientRequestId` so it stays identical
-        // to the journal's `step_fingerprint(canonical_path, &args)` across approval resumes!
-        let fingerprint = meta
-            .fingerprint
-            .unwrap_or_else(|| step_fingerprint(canonical_path, &args));
-        let raw_args = canonical_json(&args);
-        let redacted_args = self.redact_text(&raw_args);
-        let args_summary = Some(truncate_args_summary(
-            &redacted_args,
-            MAX_ARGS_SUMMARY_BYTES,
-        ));
-
-        // Inject host-authoritative lineageId idempotency key when the target accepts
-        // `clientRequestId` and the script did not supply one.
-        if let (Some(key), Some(reg_entry)) = (idempotency_key.as_deref(), resolved) {
-            let accepts_key = reg_entry["idempotency"] == "key"
-                || (reg_entry["idempotency"] == "domain"
-                    && reg_entry["inputSchema"]["properties"]
-                        .get("clientRequestId")
-                        .is_some());
-            if accepts_key
-                && let Some(obj) = args.as_object_mut()
-                && !obj.contains_key("clientRequestId")
-            {
-                obj.insert("clientRequestId".to_owned(), Value::String(key.to_owned()));
             }
-        }
-
-        let is_read = resolved
-            .and_then(|e| e["effect"].as_str())
-            .is_some_and(|eff| eff == "read");
-
-        let _read_guard = if is_read {
-            let now = self.inflight_reads.fetch_add(1, Ordering::AcqRel) + 1;
-            self.parallel_max_inflight.fetch_max(now, Ordering::AcqRel);
-            Some(ReadInflightGuard(&self.inflight_reads))
         } else {
-            None
+            if matches!(canonical_path, "task.create" | "thread.start") {
+                self.task_calls.fetch_add(1, Ordering::AcqRel);
+            }
+
+            // Compute the call fingerprint BEFORE injecting `clientRequestId` so it stays identical
+            // to the journal's `step_fingerprint(canonical_path, &args)` across approval resumes!
+            let fingerprint = meta
+                .fingerprint
+                .unwrap_or_else(|| step_fingerprint(canonical_path, &args));
+            let raw_args = canonical_json(&args);
+            let redacted_args = self.redact_text(&raw_args);
+            let args_summary = Some(truncate_args_summary(
+                &redacted_args,
+                MAX_ARGS_SUMMARY_BYTES,
+            ));
+
+            // Inject host-authoritative lineageId idempotency key when the target accepts
+            // `clientRequestId` and the script did not supply one.
+            if let (Some(key), Some(reg_entry)) = (idempotency_key.as_deref(), resolved) {
+                let accepts_key = reg_entry["idempotency"] == "key"
+                    || (reg_entry["idempotency"] == "domain"
+                        && reg_entry["inputSchema"]["properties"]
+                            .get("clientRequestId")
+                            .is_some());
+                if accepts_key
+                    && let Some(obj) = args.as_object_mut()
+                    && !obj.contains_key("clientRequestId")
+                {
+                    obj.insert("clientRequestId".to_owned(), Value::String(key.to_owned()));
+                }
+            }
+
+            let is_read = resolved
+                .and_then(|e| e["effect"].as_str())
+                .is_some_and(|eff| eff == "read");
+
+            let _read_guard = if is_read {
+                let now = self.inflight_reads.fetch_add(1, Ordering::AcqRel) + 1;
+                self.parallel_max_inflight.fetch_max(now, Ordering::AcqRel);
+                Some(ReadInflightGuard(&self.inflight_reads))
+            } else {
+                None
+            };
+
+            let completed_steps = self
+                .journal
+                .completed_steps_meta(self.caller.thread_id.as_str(), &self.lineage_id);
+            let active_call = ActiveCodeCellCall {
+                cell_id: self.cell_id.clone(),
+                lineage_id: self.lineage_id.clone(),
+                step_index: meta.step_index.unwrap_or(0),
+                path: canonical_path.to_owned(),
+                fingerprint,
+                call_line: meta.call_line,
+                args_summary,
+                completed_steps,
+                redacted_script: self.redacted_script.clone(),
+            };
+
+            // Route directly through the exact same `Service::call` path as external `goat_call`,
+            // scoped strictly to this single inner call's tokio task via `ACTIVE_CODE_CELL_CALL`
+            // (for BOTH parallel reads and serialized writes).
+            let res = ACTIVE_CODE_CELL_CALL
+                .scope(
+                    active_call,
+                    Box::pin(self.service.call(
+                        &self.breaker,
+                        self.grant.clone(),
+                        canonical_path,
+                        args,
+                    )),
+                )
+                .await;
+            Self::surface_to_outcome(res, is_read)
         };
 
-        let completed_steps = self
-            .journal
-            .completed_steps_meta(self.caller.thread_id.as_str(), &self.lineage_id);
-        let active_call = ActiveCodeCellCall {
-            cell_id: self.cell_id.clone(),
-            lineage_id: self.lineage_id.clone(),
-            step_index: meta.step_index.unwrap_or(0),
-            path: canonical_path.to_owned(),
-            fingerprint,
-            call_line: meta.call_line,
-            args_summary,
-            completed_steps,
-            redacted_script: self.redacted_script.clone(),
+        let elapsed_ms = call_started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+        let (status, error_code, summary) = match &outcome {
+            GoatCallOutcome::Ok { value } => ("completed", None, self.format_ok_summary(value)),
+            GoatCallOutcome::NeedsHuman { .. } => {
+                ("needs_human", None, Some("Approval required".to_owned()))
+            }
+            GoatCallOutcome::Error { code, message, .. } => (
+                "failed",
+                Some(code.clone()),
+                self.sanitize_single_line(message, 160),
+            ),
         };
-
-        // Route directly through the exact same `Service::call` path as external `goat_call`,
-        // scoped strictly to this single inner call's tokio task via `ACTIVE_CODE_CELL_CALL`
-        // (for BOTH parallel reads and serialized writes).
-        let res = ACTIVE_CODE_CELL_CALL
-            .scope(
-                active_call,
-                Box::pin(self.service.call(
-                    &self.breaker,
-                    self.grant.clone(),
-                    canonical_path,
-                    args,
-                )),
+        let (done_snapshot, done_total) = {
+            let mut calls = self.recorded_calls.lock().expect("recorded_calls");
+            if let Some(record) = calls.get_mut(call_idx) {
+                record.status = status.to_owned();
+                record.duration_ms = Some(serde_json::Number::from(elapsed_ms));
+                record.error_code = error_code;
+                record.summary = summary;
+            }
+            let total = calls.len().min(u32::MAX as usize) as u32;
+            (calls.clone(), total)
+        };
+        self.service
+            .host
+            .update_code_run_progress(
+                &self.caller,
+                &self.cell_id,
+                self.cell_title.clone(),
+                done_snapshot,
+                done_total,
             )
             .await;
-        Self::surface_to_outcome(res, is_read)
+
+        outcome
     }
 }
 
@@ -317,6 +467,10 @@ pub(super) async fn execute_code_run(
 
     let landed_calls = ticket.landed_calls();
     let cell_id = crate::util::new_id("cell");
+    let cell_title = request.title.as_deref().and_then(|raw| {
+        let redacted = service.host.redact_text(raw);
+        goat2_contracts::validate_safe_cell_title_str(Some(redacted.as_str()))
+    });
     let turn_id = caller.run_id.to_string();
     let started = Instant::now();
     let started_at = crate::util::now_rfc3339();
@@ -332,9 +486,11 @@ pub(super) async fn execute_code_run(
         grant: grant.clone(),
         caller: caller.clone(),
         cell_id: cell_id.clone(),
+        cell_title: cell_title.clone(),
         lineage_id: lineage_id.clone(),
         redacted_script: redacted_script.clone(),
         journal: journal.clone(),
+        recorded_calls: std::sync::Mutex::new(Vec::new()),
         inner_calls: AtomicU32::new(0),
         inflight_reads: AtomicU32::new(0),
         parallel_max_inflight: AtomicU32::new(0),
@@ -349,10 +505,15 @@ pub(super) async fn execute_code_run(
     let mut limits = serde_json::to_value(request.limits.clone().unwrap_or_default())
         .unwrap_or_else(|_| json!({}));
     if let Some(obj) = limits.as_object_mut() {
+        let defaults = crate::screen::goat_port::CodeCellLimits::default();
         obj.entry("callsPerCell".to_owned())
-            .or_insert_with(|| json!(goat2_contracts::CODE_CALLS_PER_CELL_MAX));
+            .or_insert_with(|| json!(defaults.calls_per_cell));
         obj.entry("pendingCalls".to_owned())
-            .or_insert_with(|| json!(goat2_contracts::CODE_PENDING_CALLS_MAX));
+            .or_insert_with(|| json!(defaults.pending_calls));
+        obj.entry("returnBytes".to_owned())
+            .or_insert_with(|| json!(defaults.return_bytes));
+        obj.entry("consoleBytes".to_owned())
+            .or_insert_with(|| json!(defaults.console_bytes));
     }
 
     let code_ctx = CodeCellRunContext {
@@ -436,6 +597,28 @@ pub(super) async fn execute_code_run(
         };
 
     let possibly_landed: Vec<u64> = landed_calls.lock().unwrap().iter().copied().collect();
+    let (recorded_calls_snapshot, recorded_total) = {
+        let mut calls = port.recorded_calls.lock().expect("recorded_calls");
+        // Mark any in-flight calls interrupted by deadline/stop/abort as stopped so a finished
+        // timeline row never displays a permanent spinner.
+        for call in calls.iter_mut() {
+            if call.status == "running" {
+                call.status = "stopped".to_owned();
+            }
+        }
+        let total = calls.len().min(u32::MAX as usize) as u32;
+        (calls.clone(), total)
+    };
+    service
+        .host
+        .finish_code_run_progress(
+            caller,
+            &cell_id,
+            cell_title.clone(),
+            recorded_calls_snapshot,
+            recorded_total,
+        )
+        .await;
 
     if let Some((step_index, failed_path)) = unknown_outcome {
         service
@@ -595,6 +778,9 @@ pub(super) async fn execute_code_run(
         truncated_flags.push("context_reset");
     }
 
+    // Keep the model-facing MCP result compact (count only, never the full innerCalls array) so
+    // cells with many inner calls stay well under Antigravity's 8 KiB outbound cap without
+    // truncating the script's return value; the UI receives full innerCalls via CellRecovery.
     let mut value = json!({
         "runId": caller.run_id,
         "turnId": turn_id,
@@ -603,7 +789,11 @@ pub(super) async fn execute_code_run(
         "status": status,
         "console": frame["console"],
         "possiblyLandedCallIds": possibly_landed,
+        "innerCallsTotal": recorded_total,
     });
+    if let Some(ref title) = cell_title {
+        value["title"] = json!(title);
+    }
     if let Some(res_val) = frame.get("value") {
         value["value"] = res_val.clone();
     }

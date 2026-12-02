@@ -84,6 +84,14 @@ pub async fn read(launch: Option<DriverLaunch>) -> ComputerUsePermissions {
     read_with_meta(launch, true, None).await
 }
 
+/// Live permissions answer paired with the probed Input Monitoring status (when attributed),
+/// so callers like `CuaAppEngine::readiness` reuse the single probe without spawning a second helper.
+#[derive(Debug, Clone)]
+pub struct StatusProbeResult {
+    pub permissions: ComputerUsePermissions,
+    pub input_monitoring: Option<bool>,
+}
+
 /// Like [read], attaching the persisted `computerUseEnabled` toggle and helper discovery metadata
 /// (`helperSource`, `helperPath`, `showInFinderPath`, `needsRestart`, `diagnosticReason`).
 pub async fn read_with_meta(
@@ -91,6 +99,18 @@ pub async fn read_with_meta(
     enabled: bool,
     diagnostic_reason: Option<String>,
 ) -> ComputerUsePermissions {
+    read_with_meta_and_input_monitoring(launch, enabled, diagnostic_reason)
+        .await
+        .permissions
+}
+
+/// Like [read_with_meta], also returning the attributed `input_monitoring` grant status read by
+/// the same probe.
+pub async fn read_with_meta_and_input_monitoring(
+    launch: Option<DriverLaunch>,
+    enabled: bool,
+    diagnostic_reason: Option<String>,
+) -> StatusProbeResult {
     static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _turn = ONE_AT_A_TIME.lock().await;
     let host = host_tcc().await;
@@ -102,13 +122,24 @@ pub async fn read_with_meta(
         None => Probe::NoDriver,
         Some(launch) => probe(&launch).await,
     };
+    let input_monitoring = match &probe {
+        Probe::Answered(status)
+            if host == HostTcc::NotApplicable || status.host_attributed(&host) =>
+        {
+            status.input_monitoring
+        }
+        _ => None,
+    };
     let meta = StatusMeta {
         enabled: Some(enabled),
         helper,
         host_app_path,
         diagnostic_reason,
     };
-    answer_with_meta(&probe, &host, now_ms(), &meta)
+    StatusProbeResult {
+        permissions: answer_with_meta(&probe, &host, now_ms(), &meta),
+        input_monitoring,
+    }
 }
 
 /// The host's responsible process and its verified bundle id, read once per process (codesign
@@ -163,6 +194,19 @@ async fn probe(launch: &DriverLaunch) -> Probe {
         Ok(Some(value)) => match serde_json::from_value::<PermissionStatus>(value) {
             Ok(mut status) => {
                 status.helper = helper;
+                if status.input_monitoring.is_none() {
+                    if let Some(helper_app) = launch.helper.as_ref() {
+                        if tokio::time::Instant::now() < deadline
+                            && let Ok(grants) =
+                                super::helper::probe_grants(helper_app, false, deadline).await
+                        {
+                            status.input_monitoring = grants.input_monitoring;
+                        }
+                    } else if cfg!(target_os = "macos") {
+                        status.input_monitoring =
+                            Some(super::permissions::input_monitoring_granted());
+                    }
+                }
                 Probe::Answered(status)
             }
             Err(error) => {
@@ -332,10 +376,19 @@ pub fn answer_with_meta(
         None
     };
     let probe_diagnostic = match probe {
-        Probe::HelperUnreachable(reason) => Some(reason.as_str()),
+        Probe::HelperUnreachable(reason) => Some(reason.clone()),
+        Probe::Answered(status)
+            if (*host == HostTcc::NotApplicable || status.host_attributed(host))
+                && status.input_monitoring == Some(false) =>
+        {
+            Some(super::permissions::input_monitoring_warning(app))
+        }
         _ => None,
     };
-    let combined_diagnostic = match (meta.diagnostic_reason.as_deref(), probe_diagnostic) {
+    let combined_diagnostic = match (
+        meta.diagnostic_reason.as_deref(),
+        probe_diagnostic.as_deref(),
+    ) {
         (Some(meta_note), Some(probe_note)) => Some(format!("{meta_note}; {probe_note}")),
         (Some(meta_note), None) => Some(meta_note.to_owned()),
         (None, Some(probe_note)) => Some(probe_note.to_owned()),
@@ -789,6 +842,28 @@ mod tests {
         assert_eq!(p.state, ComputerUseReadiness::DriverUnavailable);
         assert!(p.checked_at > 0);
         wire(&p);
+    }
+
+    #[test]
+    fn missing_input_monitoring_is_non_blocking_and_surfaces_diagnostic_warning() {
+        let mut s = status(true, true, 500);
+        s.input_monitoring = Some(false);
+        assert!(
+            s.missing().is_empty(),
+            "missing Input Monitoring must remain non-blocking"
+        );
+        let p = answer(&Probe::Answered(s), &goat("si.goat.goat2.dev"), 77);
+        let v = wire(&p);
+        assert_eq!(v["state"], "ready");
+        assert_eq!(v["accessibility"], "granted");
+        assert_eq!(v["screenRecording"], "granted");
+        let diag = v["diagnosticReason"]
+            .as_str()
+            .expect("Input Monitoring warning surfaced in diagnosticReason");
+        assert_eq!(
+            diag,
+            super::super::permissions::input_monitoring_warning("GOAT 2 (Dev)")
+        );
     }
 
     /// The real driver answers the probe (its manifest allows check_permissions alone). From a

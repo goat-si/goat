@@ -1,0 +1,7 @@
+{
+  "type": "fleet_update_check",
+  "reqId": "req-fleet-check-1",
+  "clientRequestId": "cli-fleet-check-1",
+  "includeRuntimes": true,
+  "hosts": ["local", "build-linux-1"]
+}

@@ -18,8 +18,11 @@ pub const SCREEN_IMAGE_BYTES: u32 = 2 * 1024 * 1024;
 pub const SCREEN_JOURNAL_ENTRIES: u32 = 64;
 pub const SCREEN_ACTIVE_CHILDREN: u32 = 4;
 
-pub const CODE_CALLS_PER_CELL_MAX: u32 = 64;
-pub const CODE_PENDING_CALLS_MAX: u32 = 8;
+pub const CODE_CALLS_PER_CELL_MAX: u32 = 128;
+pub const CODE_PENDING_CALLS_MAX: u32 = 32;
+pub const CODE_PARALLEL_MAX: u32 = 32;
+pub const CODE_RETURN_BYTES: u32 = 512 * 1024;
+pub const CODE_CONSOLE_BYTES: u32 = 64 * 1024;
 pub const CODE_TASKS_PER_CELL_MAX: u32 = 4;
 pub const CODE_TASKS_PER_TURN_MAX: u32 = 8;
 pub const CODE_PER_TOOL_CALLS_MAX: u32 = 16;
@@ -170,6 +173,8 @@ limit!(journal_entries, SCREEN_JOURNAL_ENTRIES);
 limit!(active_children, SCREEN_ACTIVE_CHILDREN);
 limit!(code_calls_per_cell, CODE_CALLS_PER_CELL_MAX);
 limit!(code_pending_calls, CODE_PENDING_CALLS_MAX);
+limit!(code_return_bytes, CODE_RETURN_BYTES);
+limit!(code_console_bytes, CODE_CONSOLE_BYTES);
 
 mod lineage_id {
     use super::*;
@@ -359,18 +364,18 @@ pub struct CodeRunLimitsInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        with = "return_bytes"
+        with = "code_return_bytes"
     )]
     #[ts(as = "Option<u32>", optional)]
-    #[schemars(with = "u32", range(min = 1, max = 65536))]
+    #[schemars(with = "u32", range(min = 1, max = 524288))]
     pub return_bytes: Option<u32>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        with = "console_bytes"
+        with = "code_console_bytes"
     )]
     #[ts(as = "Option<u32>", optional)]
-    #[schemars(with = "u32", range(min = 1, max = 16384))]
+    #[schemars(with = "u32", range(min = 1, max = 65536))]
     pub console_bytes: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none", with = "heap_bytes")]
     #[ts(as = "Option<u32>", optional)]
@@ -394,7 +399,7 @@ pub struct CodeRunLimitsInput {
         with = "code_calls_per_cell"
     )]
     #[ts(as = "Option<u32>", optional)]
-    #[schemars(with = "u32", range(min = 1, max = 64))]
+    #[schemars(with = "u32", range(min = 1, max = 128))]
     pub calls_per_cell: Option<u32>,
     #[serde(
         default,
@@ -402,7 +407,7 @@ pub struct CodeRunLimitsInput {
         with = "code_pending_calls"
     )]
     #[ts(as = "Option<u32>", optional)]
-    #[schemars(with = "u32", range(min = 1, max = 8))]
+    #[schemars(with = "u32", range(min = 1, max = 32))]
     pub pending_calls: Option<u32>,
 }
 

@@ -477,9 +477,299 @@ pub struct TurnItem {
     pub body: TurnItemBody,
 }
 
+/// Validate a single-line safe cell title (same rules as `ScreenRunRequest.title`: trimmed
+/// non-empty, `<= 80` chars, no line breaks or ASCII control characters).
+pub fn validate_safe_cell_title_str(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw?.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().count() > 80
+        || !trimmed
+            .chars()
+            .any(|c| !crate::serde_util::is_ecmascript_whitespace(c))
+        || trimmed.chars().any(|c| {
+            c.is_control()
+                || matches!(
+                    c,
+                    '\r' | '\n' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}'
+                )
+        })
+    {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+/// Extract a validated one-line `title` argument from direct or wrapped (`goat_call` / proxy)
+/// cell tool input, bounded by [MAX_DISPATCH_DEPTH]. Never reads `code` or arbitrary text fields.
+pub fn extract_safe_cell_title(input: &serde_json::Value) -> Option<String> {
+    use serde_json::Value;
+    let mut cur = input;
+    for _ in 0..=MAX_DISPATCH_DEPTH {
+        let obj = cur.as_object()?;
+        if let Some(title) = validate_safe_cell_title_str(obj.get("title").and_then(Value::as_str))
+        {
+            return Some(title);
+        }
+        let next = ["tool_input", "Arguments", "arguments", "args", "input"]
+            .iter()
+            .find_map(|key| obj.get(*key))
+            .filter(|v| v.is_object());
+        match next {
+            Some(inner) => cur = inner,
+            None => break,
+        }
+    }
+    None
+}
+
+/// Strip raw JS `code` from a `goat_run` / `code.run` input while preserving safe structural
+/// fields (`path`, validated `title`, validated `lineageId`, `reset`).
+pub fn sanitize_code_run_input(input: &serde_json::Value) -> serde_json::Value {
+    use serde_json::{Map, Value};
+    let mut out = Map::new();
+    out.insert("path".into(), Value::String("code.run".into()));
+    if let Some(title) = extract_safe_cell_title(input) {
+        out.insert("title".into(), Value::String(title));
+    }
+    // Walk nested wrapper/dispatcher args for lineageId and reset.
+    let mut cur = input;
+    for _ in 0..=MAX_DISPATCH_DEPTH {
+        let Some(obj) = cur.as_object() else {
+            break;
+        };
+        if !out.contains_key("lineageId")
+            && let Some(id) = obj.get("lineageId").and_then(Value::as_str)
+            && (1..=128).contains(&id.len())
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        {
+            out.insert("lineageId".into(), Value::String(id.to_owned()));
+        }
+        if !out.contains_key("reset")
+            && let Some(Value::Bool(reset)) = obj.get("reset")
+        {
+            out.insert("reset".into(), Value::Bool(*reset));
+        }
+        match ["tool_input", "Arguments", "arguments", "args", "input"]
+            .iter()
+            .find_map(|key| obj.get(*key))
+            .filter(|v| v.is_object())
+        {
+            Some(inner) => cur = inner,
+            None => break,
+        }
+    }
+    Value::Object(out)
+}
+
+/// Sanitize a [crate::tool_output_meta::ScreenRunMeta] so only strictly whitelisted safe fields
+/// survive redaction (never `extra`, never raw DOM/code/text).
+pub fn sanitize_screen_run_meta(
+    meta: &crate::tool_output_meta::ScreenRunMeta,
+) -> Option<crate::tool_output_meta::ScreenRunMeta> {
+    use crate::tool_output_meta::{ScreenRunMeta, ScreenTargetLabel};
+
+    fn ascii_tok(s: &str, max: usize) -> Option<String> {
+        let t = s.trim();
+        if t.is_empty()
+            || t.len() > max
+            || !t
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b':'))
+        {
+            return None;
+        }
+        Some(t.to_owned())
+    }
+
+    let cell_id = meta.cell_id.as_deref().and_then(|s| ascii_tok(s, 128));
+    let title = validate_safe_cell_title_str(meta.title.as_deref());
+    let status = meta
+        .status
+        .as_deref()
+        .filter(|s| {
+            matches!(
+                *s,
+                "running" | "completed" | "failed" | "stopped" | "deadline" | "resource_exhausted"
+            )
+        })
+        .map(str::to_owned);
+    let action = meta
+        .action
+        .as_deref()
+        .filter(|a| matches!(*a, "observe" | "open" | "launch" | "input" | "mixed"))
+        .map(str::to_owned);
+    let action_count = meta
+        .action_count
+        .as_ref()
+        .and_then(|n| n.as_u64())
+        .map(serde_json::Number::from);
+    let duration_ms = meta
+        .duration_ms
+        .as_ref()
+        .and_then(|n| n.as_u64())
+        .map(serde_json::Number::from);
+    let steps = meta.steps.as_ref().and_then(|list| {
+        let kept: Vec<String> = list
+            .iter()
+            .filter_map(|s| ascii_tok(s, 40))
+            .take(16)
+            .collect();
+        (!kept.is_empty()).then_some(kept)
+    });
+    let targets = meta.targets.as_ref().and_then(|list| {
+        let kept: Vec<ScreenTargetLabel> = list
+            .iter()
+            .filter_map(|t| {
+                if !matches!(t.kind.as_str(), "app" | "tab") {
+                    return None;
+                }
+                let label = validate_safe_cell_title_str(Some(t.label.as_str()))?;
+                let bundle_id = t.bundle_id.as_deref().and_then(|b| ascii_tok(b, 128));
+                Some(ScreenTargetLabel {
+                    kind: t.kind.clone(),
+                    label,
+                    bundle_id,
+                    extra: std::collections::BTreeMap::new(),
+                })
+            })
+            .take(4)
+            .collect();
+        (!kept.is_empty()).then_some(kept)
+    });
+    let error_code = meta.error_code.as_deref().and_then(|s| ascii_tok(s, 64));
+
+    let clean = ScreenRunMeta {
+        cell_id,
+        title,
+        status,
+        action,
+        action_count,
+        duration_ms,
+        steps,
+        targets,
+        error_code,
+        extra: std::collections::BTreeMap::new(),
+    };
+    let empty = clean.cell_id.is_none()
+        && clean.title.is_none()
+        && clean.status.is_none()
+        && clean.action.is_none()
+        && clean.action_count.is_none()
+        && clean.duration_ms.is_none()
+        && clean.steps.is_none()
+        && clean.targets.is_none()
+        && clean.error_code.is_none();
+    (!empty).then_some(clean)
+}
+
+/// Format a safe single-line muted summary for a `goat_screen_run` row strictly from its
+/// sanitized [crate::tool_output_meta::ScreenRunMeta] (GOAT 1 `ScreenRowText` parity).
+pub fn format_screen_run_summary(meta: &crate::tool_output_meta::ScreenRunMeta) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(title) = validate_safe_cell_title_str(meta.title.as_deref()) {
+        parts.push(title);
+    }
+    if let Some(targets) = meta.targets.as_ref() {
+        let labels: Vec<&str> = targets
+            .iter()
+            .map(|t| t.label.as_str())
+            .filter(|l| !l.is_empty())
+            .collect();
+        if !labels.is_empty() {
+            parts.push(labels.join(", "));
+        }
+    }
+    let count = meta.action_count.as_ref().and_then(|n| n.as_u64());
+    let unique_steps: Vec<&str> = meta
+        .steps
+        .as_ref()
+        .map(|list| {
+            let mut seen = Vec::new();
+            for s in list {
+                if !seen.contains(&s.as_str()) {
+                    seen.push(s.as_str());
+                }
+                if seen.len() >= 4 {
+                    break;
+                }
+            }
+            seen
+        })
+        .unwrap_or_default();
+    if let Some(n) = count.filter(|n| *n > 0) {
+        let noun = if n == 1 { "action" } else { "actions" };
+        if unique_steps.is_empty() {
+            parts.push(format!("{n} {noun}"));
+        } else {
+            parts.push(format!("{n} {noun} ({})", unique_steps.join(", ")));
+        }
+    } else if !unique_steps.is_empty() {
+        parts.push(unique_steps.join(", "));
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    let joined = parts.join(" · ");
+    let clipped: String = joined.chars().take(180).collect();
+    (!clipped.is_empty()).then_some(clipped)
+}
+
+/// Format a concise single-line summary for a `goat_run` row from its recorded inner calls.
+pub fn format_code_run_summary(
+    calls: &[crate::tool_output_meta::CodeRunInnerCall],
+    total: Option<u32>,
+    title: Option<&str>,
+) -> Option<String> {
+    let count = total
+        .map(u64::from)
+        .unwrap_or(calls.len() as u64)
+        .max(calls.len() as u64);
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(t) = validate_safe_cell_title_str(title) {
+        parts.push(t);
+    }
+    if count > 0 {
+        let mut unique: Vec<&str> = Vec::new();
+        let mut has_more = false;
+        for call in calls {
+            if !unique.contains(&call.path.as_str()) {
+                if unique.len() < 4 {
+                    unique.push(call.path.as_str());
+                } else {
+                    has_more = true;
+                }
+            }
+        }
+        let noun = if count == 1 { "call" } else { "calls" };
+        if unique.is_empty() {
+            parts.push(format!("{count} {noun}"));
+        } else {
+            let suffix = if has_more { ", …" } else { "" };
+            parts.push(format!("{count} {noun} ({}{suffix})", unique.join(", ")));
+        }
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    let joined = parts.join(" · ");
+    let clipped: String = joined.chars().take(180).collect();
+    (!clipped.is_empty()).then_some(clipped)
+}
+
+/// True when a tool call is either a screen cell (`goat_screen_run`) or a Universal Code Mode
+/// cell (`goat_run` / `code.run`). Use this for shared fail-closed cell permission gating.
+pub fn is_cell_tool_call(name: Option<&str>, input: &serde_json::Value) -> bool {
+    is_code_run_tool_call(name, input) || is_screen_tool_call(name, input)
+}
+
 impl TurnItem {
-    /// Keep screen source, input, output and provider-supplied labels out of GOAT frames and logs.
-    /// Other tool calls retain their existing representation.
+    /// Keep screen source, input, output and untrusted provider labels out of GOAT frames and logs
+    /// while preserving safe GOAT 1-grade metadata (`title`, bound targets, step receipts) on
+    /// `goat_screen_run`. Universal Code Mode (`goat_run` / `code.run`) is kept distinct from
+    /// `goat_screen_run`: raw JS `code` is stripped from `input`, while `tool_name`, `title`,
+    /// `tool_summary`, `output`, and `output_meta` (`innerCalls`) are preserved.
     pub fn redact_screen_tool(&mut self) {
         let TurnItemBody::DynamicTool {
             tool_name,
@@ -492,16 +782,50 @@ impl TurnItem {
         else {
             return;
         };
+        if is_code_run_tool_call(tool_name.as_deref(), input) {
+            let safe_title = extract_safe_cell_title(input);
+            *input = sanitize_code_run_input(input);
+            if matches!(self.title.as_deref(), None | Some("Screen tool"))
+                && let Some(title) = safe_title
+            {
+                self.title = Some(title);
+            }
+            return;
+        }
         if !is_screen_tool_call(tool_name.as_deref(), input) {
             return;
         }
-        self.title = Some("Screen tool".into());
+        let existing_meta = output_meta
+            .as_deref()
+            .and_then(|m| m.screen_run.as_ref())
+            .and_then(sanitize_screen_run_meta);
+        let safe_title = extract_safe_cell_title(input)
+            .or_else(|| existing_meta.as_ref().and_then(|m| m.title.clone()));
+        let merged_meta = match (existing_meta, safe_title.clone()) {
+            (Some(mut meta), title) => {
+                if title.is_some() {
+                    meta.title = title;
+                }
+                sanitize_screen_run_meta(&meta)
+            }
+            (None, Some(title)) => Some(crate::tool_output_meta::ScreenRunMeta {
+                title: Some(title),
+                ..Default::default()
+            }),
+            (None, None) => None,
+        };
+        self.title = Some(safe_title.unwrap_or_else(|| "Screen tool".into()));
         *tool_name = Some("goat_screen_run".into());
         *input = serde_json::Value::Null;
         *output = None;
         *output_omitted = None;
-        *tool_summary = None;
-        *output_meta = None;
+        *tool_summary = merged_meta.as_ref().and_then(format_screen_run_summary);
+        *output_meta = merged_meta.map(|sr| {
+            Box::new(crate::tool_output_meta::CompactToolOutput {
+                screen_run: Some(sr),
+                ..Default::default()
+            })
+        });
     }
 }
 
@@ -559,10 +883,12 @@ pub fn goat_call_target(arguments: &serde_json::Value) -> serde_json::Value {
 }
 
 /// Classify before provider payloads are bounded: truncation can discard the nested path.
+/// Unambiguous Universal Code Mode (`goat_run` / `code.run`) calls return `false` here; use
+/// [is_code_run_tool_call] or [is_cell_tool_call] when matching Code Mode calls.
 pub fn is_screen_tool_call(name: Option<&str>, input: &serde_json::Value) -> bool {
     use serde_json::Value;
     if is_code_run_tool_call(name, input) {
-        return true;
+        return false;
     }
     fn has_name(name: &str, names: &[&str]) -> bool {
         name.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
@@ -635,12 +961,7 @@ pub fn is_screen_tool_call(name: Option<&str>, input: &serde_json::Value) -> boo
             && goat_call_target(input)
                 .get("path")
                 .and_then(Value::as_str)
-                .is_none_or(|path| {
-                    matches!(
-                        path,
-                        "screen.run" | "goat_screen_run" | "code.run" | "goat_run"
-                    )
-                })
+                .is_none_or(|path| matches!(path, "screen.run" | "goat_screen_run"))
         {
             return true;
         }
@@ -717,10 +1038,7 @@ pub fn is_screen_tool_call(name: Option<&str>, input: &serde_json::Value) -> boo
         level = next;
     }
     match goat_call_target(args).get("path").and_then(Value::as_str) {
-        Some(path) => matches!(
-            path,
-            "screen.run" | "goat_screen_run" | "code.run" | "goat_run" | "goat_code_run"
-        ),
+        Some(path) => matches!(path, "screen.run" | "goat_screen_run"),
         None => true,
     }
 }
@@ -909,6 +1227,14 @@ pub fn is_code_run_tool_call(name: Option<&str>, input: &serde_json::Value) -> b
     }
     let proxy = is_proxy_name(own);
     let embedded_direct = identities.iter().flatten().any(|v| {
+        v.as_str().map(str::trim).is_some_and(|id| {
+            if has_server {
+                is_direct_code_run_id(id)
+            } else {
+                is_qualified_code_run_id(id)
+            }
+        })
+    }) && identities.iter().flatten().all(|v| {
         v.as_str().map(str::trim).is_some_and(|id| {
             if has_server {
                 is_direct_code_run_id(id)

@@ -250,6 +250,12 @@ export function createAutomationActions(ctx: ActionContext): Pick<
       return refusal("redaction_refused", "The page could not be verified for secrets; no screenshot was taken.");
     }
     if (captured === "devtools_open") return refusal("devtools_open", "DevTools holds this tab's debugger.");
+    if (captured === "capture_timeout") {
+      return refusal("capture_timeout", "The browser screenshot timed out waiting for a rendered frame; try again.");
+    }
+    if (captured === "capture_surface_unavailable") {
+      return refusal("capture_surface_unavailable", "The browser tab display surface was unavailable for capture; try again.");
+    }
     if (captured === "unavailable") return refusal("unavailable", "The screenshot capture failed; try again.");
     if (captured === null) return refusal("tab_closed", `Tab ${ref.tabId} has no live page.`);
     const recheck = ctx.live(ref);

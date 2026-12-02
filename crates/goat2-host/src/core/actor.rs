@@ -55,31 +55,195 @@ fn screen_capable_driver(driver: &str) -> bool {
     matches!(driver, "codex" | "claudeAgent")
 }
 
+fn ensure_compact_output_writable(meta: &mut goat2_contracts::CompactToolOutput) {
+    goat2_contracts::tool_output_meta::fit_compact_tool_output(meta);
+}
+
+/// Recomputes the live [SessionCapabilityMask] for a running engine session from current host
+/// settings, relay/app-engine attachment, provider code-mode setting, sandbox probe, and MCP
+/// surface listing.
+fn compute_live_capability_mask(
+    host: &Host,
+    has_goat_tools: bool,
+    screen_capable_driver: bool,
+    provider_instance_id: &str,
+    fallback_driver_kind: &str,
+    settings: &goat2_contracts::HostSettings,
+) -> crate::skills::builtin::SessionCapabilityMask {
+    let disabled_set: std::collections::HashSet<&str> = settings
+        .disabled_built_in_skills
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let screen_base = has_goat_tools && screen_capable_driver && crate::mcp::listed("screen.run");
+    let screen_capable = screen_base && !disabled_set.contains("screen-code");
+    let browser_capable = screen_base
+        && host.inner.screen_relay.serves()
+        && host.inner.screen_relay.is_attached()
+        && !disabled_set.contains("browser");
+    let computer_use_enabled = screen_base
+        && host.inner.opts.app_engine.is_some()
+        && settings.computer_use_enabled
+        && !disabled_set.contains("computer-use");
+    let provider_entry = host.inner.providers.instance(provider_instance_id);
+    let resolved_driver = provider_entry
+        .as_ref()
+        .map(|i| i.driver.as_str())
+        .unwrap_or(fallback_driver_kind);
+    let provider_code_mode = provider_entry
+        .as_ref()
+        .map(|i| crate::providers::settings::code_mode_of(&i.config))
+        .unwrap_or(goat2_contracts::ProviderCodeMode::Auto);
+    let code_mode_listed = has_goat_tools
+        && crate::mcp::listed("code.run")
+        && provider_code_mode != goat2_contracts::ProviderCodeMode::Off
+        && host.inner.sandbox_probe.gate_reason().is_none()
+        && crate::mcp::code_mode::static_native_code_mode(resolved_driver) == Some(false)
+        && !disabled_set.contains("code-mode");
+    crate::skills::builtin::SessionCapabilityMask {
+        screen_capable,
+        browser_capable,
+        computer_use_enabled,
+        code_mode_listed,
+    }
+}
+
 pub(super) fn redact_approval_item(host: &Host, item: &mut goat2_contracts::TurnItem) {
-    let TurnItemBody::ApprovalRequest {
-        prompt,
-        reason,
-        options,
-        ..
-    } = &mut item.body
-    else {
-        return;
-    };
     let values = &host.inner.approval_values;
-    if let Some(title) = &mut item.title {
-        *title = values.redact(title);
-    }
-    if let Some(prompt) = prompt {
-        *prompt = values.redact(prompt);
-    }
-    if let Some(reason) = reason {
-        *reason = values.redact(reason);
-    }
-    if let Some(options) = options {
-        for option in options {
-            option.label = values.redact(&option.label);
-            if let Some(warning) = &mut option.warning {
-                *warning = values.redact(warning);
+    let scrub_live_and_pattern = |text: &str| -> String {
+        let without_live = values.redact(text);
+        crate::secrets::redact::redact_text(&without_live)
+    };
+    match &mut item.body {
+        TurnItemBody::ApprovalRequest {
+            prompt,
+            reason,
+            options,
+            ..
+        } => {
+            if let Some(title) = &mut item.title {
+                *title = values.redact(title);
+            }
+            if let Some(prompt) = prompt {
+                *prompt = values.redact(prompt);
+            }
+            if let Some(reason) = reason {
+                *reason = values.redact(reason);
+            }
+            if let Some(options) = options {
+                for option in options {
+                    option.label = values.redact(&option.label);
+                    if let Some(warning) = &mut option.warning {
+                        *warning = values.redact(warning);
+                    }
+                }
+            }
+        }
+        TurnItemBody::DynamicTool {
+            tool_name,
+            input,
+            tool_summary,
+            output_meta,
+            ..
+        } => {
+            let is_screen = goat2_contracts::is_screen_tool_call(tool_name.as_deref(), input);
+            if is_screen {
+                if let Some(title) = item.title.as_deref()
+                    && scrub_live_and_pattern(title) != title
+                {
+                    item.title = Some("Screen tool".to_owned());
+                }
+                let mut drop_empty_meta = false;
+                if let Some(meta) = output_meta.as_deref_mut() {
+                    if let Some(sr) = meta.screen_run.as_mut() {
+                        if let Some(title) = sr.title.as_deref()
+                            && scrub_live_and_pattern(title) != title
+                        {
+                            sr.title = None;
+                            item.title = Some("Screen tool".to_owned());
+                        }
+                        if let Some(targets) = sr.targets.as_mut() {
+                            targets.retain(|t| {
+                                scrub_live_and_pattern(&t.label) == t.label
+                                    && t.bundle_id
+                                        .as_deref()
+                                        .is_none_or(|b| scrub_live_and_pattern(b) == b)
+                            });
+                            if targets.is_empty() {
+                                sr.targets = None;
+                            }
+                        }
+                        meta.screen_run = goat2_contracts::sanitize_screen_run_meta(sr);
+                        *tool_summary = meta
+                            .screen_run
+                            .as_ref()
+                            .and_then(goat2_contracts::format_screen_run_summary);
+                        if meta.screen_run.is_none() {
+                            drop_empty_meta = true;
+                        }
+                    } else if let Some(summary) = tool_summary.as_deref()
+                        && scrub_live_and_pattern(summary) != summary
+                    {
+                        *tool_summary = None;
+                    }
+                    ensure_compact_output_writable(meta);
+                } else if let Some(summary) = tool_summary.as_deref()
+                    && scrub_live_and_pattern(summary) != summary
+                {
+                    *tool_summary = None;
+                }
+                if drop_empty_meta {
+                    *output_meta = None;
+                }
+                if let Some(summary) = tool_summary.as_deref()
+                    && scrub_live_and_pattern(summary) != summary
+                {
+                    *tool_summary = None;
+                }
+            } else {
+                if let Some(title) = item.title.as_mut() {
+                    *title = scrub_live_and_pattern(title);
+                }
+                if let Some(summary) = tool_summary.as_mut() {
+                    *summary = scrub_live_and_pattern(summary);
+                }
+                if let Some(meta) = output_meta.as_deref_mut() {
+                    if let Some(calls) = meta.inner_calls.as_mut() {
+                        for call in calls.iter_mut() {
+                            if let Some(args) = call.args_summary.as_mut() {
+                                *args = scrub_live_and_pattern(args);
+                            }
+                            if let Some(sum) = call.summary.as_mut() {
+                                *sum = scrub_live_and_pattern(sum);
+                            }
+                        }
+                    }
+                    if let Some(sr) = meta.screen_run.as_mut() {
+                        if let Some(title) = sr.title.as_deref()
+                            && scrub_live_and_pattern(title) != title
+                        {
+                            sr.title = None;
+                        }
+                        if let Some(targets) = sr.targets.as_mut() {
+                            targets.retain(|t| {
+                                scrub_live_and_pattern(&t.label) == t.label
+                                    && t.bundle_id
+                                        .as_deref()
+                                        .is_none_or(|b| scrub_live_and_pattern(b) == b)
+                            });
+                            if targets.is_empty() {
+                                sr.targets = None;
+                            }
+                        }
+                        meta.screen_run = goat2_contracts::sanitize_screen_run_meta(sr);
+                    }
+                    ensure_compact_output_writable(meta);
+                }
+            }
+        }
+        _ => {
+            if let Some(title) = &mut item.title {
+                *title = values.redact(title);
             }
         }
     }
@@ -396,6 +560,8 @@ pub enum Msg {
         /// The instance's usage epoch read before its settings were (rate limits from a
         /// session started under older settings or another account are dropped).
         usage_epoch: u64,
+        /// Capability metadata captured at engine launch for mid-thread delta injection.
+        capabilities: StartedSessionCapabilities,
         /// Approval-redaction guards for resolved external MCP server secrets; transferred into
         /// [Session] on success and dropped immediately on any failed, cancelled, or fenced start.
         approval_guards: Vec<crate::secrets::approval_values::ApprovalValueRegistration>,
@@ -626,6 +792,26 @@ struct InterruptedBy {
     stopped_by: Option<goat2_contracts::StoppedBy>,
 }
 
+struct StartedPayload {
+    pgen: u64,
+    start: u64,
+    cwd: String,
+    result: Result<EngineHandle, String>,
+    usage_epoch: u64,
+    capabilities: StartedSessionCapabilities,
+    approval_guards: Vec<crate::secrets::approval_values::ApprovalValueRegistration>,
+    frozen_l1: Option<crate::memory::context::FrozenL1Context>,
+    resumed_memory_state: Option<crate::memory::context::PersistedSessionMemoryState>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct StartedSessionCapabilities {
+    has_goat_tools: bool,
+    screen_capable: bool,
+    provider_instance_id: String,
+    initial_caps: crate::skills::builtin::SessionCapabilityMask,
+}
+
 struct Session {
     pgen: u64,
     session: Arc<dyn EngineSession>,
@@ -638,6 +824,14 @@ struct Session {
     driver: goat2_contracts::EngineDriver,
     /// The instance's usage epoch when this session's settings were read.
     usage_epoch: u64,
+    /// Whether this session was launched with a live GOAT MCP endpoint.
+    has_goat_tools: bool,
+    /// Whether this session's driver/factory is permitted to execute `goat_screen_run`.
+    screen_capable: bool,
+    /// Provider instance id this session was launched with.
+    provider_instance_id: String,
+    /// Capability mask already announced to this live engine session (at start or via turn delta).
+    injected_caps: crate::skills::builtin::SessionCapabilityMask,
     /// Approval-redaction guards for resolved external MCP server secrets injected into this
     /// engine process; dropped automatically in [Actor::drop_session].
     _secret_guards: Vec<crate::secrets::approval_values::ApprovalValueRegistration>,
@@ -1486,20 +1680,22 @@ impl Actor {
                     cwd,
                     result,
                     usage_epoch,
+                    capabilities,
                     approval_guards,
                     frozen_l1,
                     resumed_memory_state,
                 } => {
-                    self.on_started(
+                    self.on_started(StartedPayload {
                         pgen,
                         start,
                         cwd,
                         result,
                         usage_epoch,
+                        capabilities,
                         approval_guards,
                         frozen_l1,
                         resumed_memory_state,
-                    )
+                    })
                     .await;
                     self.pending_starts -= 1;
                 }
@@ -1729,20 +1925,22 @@ impl Actor {
                 cwd,
                 result,
                 usage_epoch,
+                capabilities,
                 approval_guards,
                 frozen_l1,
                 resumed_memory_state,
             } => {
-                self.on_started(
+                self.on_started(StartedPayload {
                     pgen,
                     start,
                     cwd,
                     result,
                     usage_epoch,
+                    capabilities,
                     approval_guards,
                     frozen_l1,
                     resumed_memory_state,
-                )
+                })
                 .await;
                 self.pending_starts -= 1;
             }
@@ -3624,6 +3822,10 @@ impl Actor {
                     start,
                     cwd: spec_cwd,
                     result: Err("the host is shutting down".to_owned()),
+                    capabilities: StartedSessionCapabilities {
+                        provider_instance_id: instance,
+                        ..Default::default()
+                    },
                     approval_guards: Vec::new(),
                     frozen_l1: None,
                     resumed_memory_state: None,
@@ -3640,6 +3842,10 @@ impl Actor {
             let mut resumed_memory_state: Option<
                 crate::memory::context::PersistedSessionMemoryState,
             > = None;
+            let mut started_caps = StartedSessionCapabilities {
+                provider_instance_id: instance.clone(),
+                ..Default::default()
+            };
             // The thread's provider instance picks the driver (the factory registry).
             let result = match host.inner.providers.factory_for_start(&instance) {
                 Ok((factory, mut target, driver)) => {
@@ -3671,12 +3877,25 @@ impl Actor {
                         && screen_capable
                         && host.inner.screen_relay.serves()
                         && host.inner.screen_relay.is_attached();
-                    let computer_use_available =
-                        has_goat_tools && screen_capable && host.inner.opts.app_engine.is_some();
+                    let computer_use_available = has_goat_tools
+                        && screen_capable
+                        && host.inner.opts.app_engine.is_some()
+                        && settings.computer_use_enabled;
+                    let provider_code_mode = host
+                        .inner
+                        .providers
+                        .instance(&instance)
+                        .map(|i| crate::providers::settings::code_mode_of(&i.config))
+                        .unwrap_or(goat2_contracts::ProviderCodeMode::Auto);
+                    let code_mode_listed = has_goat_tools
+                        && provider_code_mode != goat2_contracts::ProviderCodeMode::Off
+                        && host.inner.sandbox_probe.gate_reason().is_none()
+                        && crate::mcp::code_mode::static_native_code_mode(&driver) == Some(false);
                     let skill_caps = crate::skills::builtin::BuiltInSkillCapabilities {
                         screen_capable: has_goat_tools && screen_capable,
                         browser_available,
                         computer_use_available,
+                        code_mode_available: code_mode_listed,
                     };
                     let data_dir = host.inner.opts.data_dir.clone();
                     let home_dir = host.inner.opts.skills_home_dir.clone();
@@ -3753,16 +3972,6 @@ impl Actor {
                         None => None,
                     };
                     let memory_block = frozen_l1.as_ref().map(|f| f.rendered.clone());
-                    let provider_code_mode = host
-                        .inner
-                        .providers
-                        .instance(&instance)
-                        .map(|i| crate::providers::settings::code_mode_of(&i.config))
-                        .unwrap_or(goat2_contracts::ProviderCodeMode::Auto);
-                    let code_mode_listed = has_goat_tools
-                        && provider_code_mode != goat2_contracts::ProviderCodeMode::Off
-                        && host.inner.sandbox_probe.gate_reason().is_none()
-                        && crate::mcp::code_mode::static_native_code_mode(&driver) == Some(false);
                     let instr_ctx = super::instructions::SessionInstructionsContext {
                         has_goat_tools,
                         harness: super::instructions::harness_label(&driver),
@@ -3786,7 +3995,22 @@ impl Actor {
                             .iter()
                             .any(|s| s == "computer-use"),
                         code_mode_listed,
+                        code_mode_skill_path: session_skills.code_mode_skill_path.clone(),
                         memory_block,
+                    };
+                    let screen_listed = has_goat_tools && crate::mcp::listed("screen.run");
+                    let code_run_listed = has_goat_tools && crate::mcp::listed("code.run");
+                    started_caps.has_goat_tools = has_goat_tools;
+                    started_caps.screen_capable = screen_capable;
+                    started_caps.initial_caps = crate::skills::builtin::SessionCapabilityMask {
+                        screen_capable: screen_listed && instr_ctx.screen_code,
+                        browser_capable: screen_listed && instr_ctx.browser,
+                        computer_use_enabled: screen_listed && instr_ctx.computer_use,
+                        code_mode_listed: code_run_listed
+                            && session_skills
+                                .built_in_skills
+                                .iter()
+                                .any(|s| s == "code-mode"),
                     };
                     spec.instructions = Some(crate::engine::Instructions {
                         append_system_prompt: Some(
@@ -3860,6 +4084,7 @@ impl Actor {
                     start,
                     cwd: spec_cwd,
                     result: Err("the host is shutting down".to_owned()),
+                    capabilities: started_caps,
                     approval_guards: Vec::new(),
                     frozen_l1: None,
                     resumed_memory_state: None,
@@ -3872,6 +4097,7 @@ impl Actor {
                 start,
                 cwd: spec_cwd,
                 result,
+                capabilities: started_caps,
                 approval_guards,
                 frozen_l1,
                 resumed_memory_state,
@@ -3880,18 +4106,18 @@ impl Actor {
         self.host.start_task(start, task.abort_handle());
     }
 
-    #[allow(clippy::too_many_arguments)]
-    async fn on_started(
-        &mut self,
-        pgen: u64,
-        start: u64,
-        cwd: String,
-        result: Result<EngineHandle, String>,
-        usage_epoch: u64,
-        approval_guards: Vec<crate::secrets::approval_values::ApprovalValueRegistration>,
-        frozen_l1: Option<crate::memory::context::FrozenL1Context>,
-        resumed_memory_state: Option<crate::memory::context::PersistedSessionMemoryState>,
-    ) {
+    async fn on_started(&mut self, started: StartedPayload) {
+        let StartedPayload {
+            pgen,
+            start,
+            cwd,
+            result,
+            usage_epoch,
+            capabilities,
+            approval_guards,
+            frozen_l1,
+            resumed_memory_state,
+        } = started;
         // Every way out settles the start, after any engine shutdown below has finished.
         let _settle = SettleStart(self.host.clone(), start);
         if pgen != self.pgen {
@@ -3970,6 +4196,10 @@ impl Actor {
                     engine_ref: handle.engine_ref.clone(),
                     driver: handle.engine_ref.driver.clone(),
                     usage_epoch,
+                    has_goat_tools: capabilities.has_goat_tools,
+                    screen_capable: capabilities.screen_capable,
+                    provider_instance_id: capabilities.provider_instance_id,
+                    injected_caps: capabilities.initial_caps,
                     _secret_guards: approval_guards,
                     frozen_l1,
                     provided_receipt_recorded,
@@ -4449,6 +4679,55 @@ impl Actor {
         {
             super::handoff::prepend_handoff_context(prompt_context, &mut inputs);
         }
+        // Dynamic mid-thread capability delta injection: if capabilities (e.g. Computer Use,
+        // browser relay, code-mode) expanded since the session started or the last accepted turn,
+        // materialize any missing built-in SKILL.md files and prepend a compact
+        // `<goat_capability_update>` block to `inputs[0].text` (never mutating persisted
+        // `InputAccepted.text`). Only committed to `session.injected_caps` on `Accepted`.
+        let mut pending_caps_update: Option<crate::skills::builtin::SessionCapabilityMask> = None;
+        if continuation.is_none()
+            && portable.is_ok()
+            && !super::handoff::is_deferred_slash_command(&batch)
+            && !inputs.is_empty()
+            && let Some(sess) = self.session.as_ref()
+        {
+            let prev_caps = sess.injected_caps;
+            let live_settings = self.host.inner.settings.get();
+            let current_caps = compute_live_capability_mask(
+                &self.host,
+                sess.has_goat_tools,
+                sess.screen_capable,
+                &sess.provider_instance_id,
+                sess.driver.driver_kind(),
+                &live_settings,
+            );
+            if current_caps != prev_caps {
+                if current_caps.has_expansion_from(prev_caps) {
+                    let data_dir = self.host.inner.opts.data_dir.clone();
+                    let delta = tokio::task::spawn_blocking(move || {
+                        crate::skills::builtin::materialize_capability_delta(
+                            &data_dir,
+                            prev_caps,
+                            current_caps,
+                            crate::mcp::listed,
+                        )
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+                    if let Some(delta_block) = delta {
+                        if inputs[0].text.is_empty() {
+                            inputs[0].text = delta_block;
+                        } else {
+                            inputs[0].text = format!("{delta_block}\n\n{}", inputs[0].text);
+                        }
+                        pending_caps_update = Some(current_caps);
+                    }
+                } else {
+                    pending_caps_update = Some(current_caps);
+                }
+            }
+        }
         // Bound before the engine can call goat_send_to_user for this run (the start window).
         crate::bot::inputs_bound(&self.host, &run_id, &input_ids);
         let (pgen, slot) = (self.pgen, permit.slot());
@@ -4606,6 +4885,10 @@ impl Actor {
         }
         match result {
             TurnStartResult::Accepted { turn_id } => {
+                if let (Some(next_caps), Some(sess)) = (pending_caps_update, self.session.as_mut())
+                {
+                    sess.injected_caps = next_caps;
+                }
                 // G15, v1 parity (owner 2026-11-30): the turn is accepted, so this run no longer
                 // counts as starting and gives back the critical-pressure slot now; the next
                 // waiting run is admitted at once. v1 frees its critical start lane at this same
@@ -4902,6 +5185,11 @@ impl Actor {
                     item.run_id = Some(run.run_id.clone());
                     item.thread_id = self.id.clone();
                     item.redact_screen_tool();
+                    self.host.inner.cell_recovery.hydrate_started_code(
+                        &self.id,
+                        &run.run_id,
+                        &mut item,
+                    );
                     redact_approval_item(&self.host, &mut item);
                     self.host.item_started(&self.id, item);
                 }
@@ -4947,7 +5235,6 @@ impl Actor {
                 item.run_id = Some(run_id.clone());
                 item.thread_id = self.id.clone();
                 item.redact_screen_tool();
-                redact_approval_item(&self.host, &mut item);
                 let item_id = item.id.clone();
                 // An html.render row whose engine lost the page (Antigravity's summary results)
                 // gets it back from the host's own record of this run (html_render/recover.rs).
@@ -4955,6 +5242,16 @@ impl Actor {
                     .inner
                     .html_renders
                     .recover(&self.id, &run_id, &mut item);
+                self.host
+                    .inner
+                    .cell_recovery
+                    .recover_code_run(&self.id, &run_id, &mut item);
+                self.host
+                    .inner
+                    .cell_recovery
+                    .recover_screen_run(&self.id, &run_id, &mut item);
+                item.redact_screen_tool();
+                redact_approval_item(&self.host, &mut item);
                 if active
                     && let TurnItemBody::AssistantMessage { phase, text, .. } = &item.body
                     && !matches!(phase, Some(AssistantMessagePhase::Commentary))
@@ -6458,13 +6755,24 @@ impl Actor {
                 RequestKind::Decision => {
                     matches!(r.outcome, RequestOutcome::Decided | RequestOutcome::Cancel)
                 }
-                RequestKind::Approval => matches!(
-                    r.outcome,
-                    RequestOutcome::Accept
-                        | RequestOutcome::AcceptForSession
-                        | RequestOutcome::Decline
-                        | RequestOutcome::Cancel
-                ),
+                RequestKind::Approval => {
+                    if request.code_cell_approval.is_some() {
+                        matches!(
+                            r.outcome,
+                            RequestOutcome::Accept
+                                | RequestOutcome::Decline
+                                | RequestOutcome::Cancel
+                        )
+                    } else {
+                        matches!(
+                            r.outcome,
+                            RequestOutcome::Accept
+                                | RequestOutcome::AcceptForSession
+                                | RequestOutcome::Decline
+                                | RequestOutcome::Cancel
+                        )
+                    }
+                }
                 RequestKind::Signin => matches!(
                     r.outcome,
                     RequestOutcome::Accept
@@ -9661,6 +9969,422 @@ mod switch_blocker_tests {
                 SurfaceResult::Error { ref error } if error.code == ErrorCode::PermissionDenied
             ),
             "orphaned bot worker must fail closed on shared memory: {orphan_read:?}"
+        );
+
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn dynamic_capability_delta_injects_cua_and_screen_code_on_enable_and_preserves_on_decline()
+     {
+        use crate::api::WsHost;
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::screen::app_port::fake::FakeApp;
+        use crate::stall::StallRecorder;
+        use crate::store::{LaneAStore, ThreadStore};
+        use goat2_contracts::{ClientFrame, LogEvent, ModelSelection, ThreadStatus};
+        use std::time::Duration;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().to_path_buf();
+        let (store, _) = LaneAStore::open(&data).unwrap();
+        let store = Arc::new(store);
+        let fake = FakeEngine::new(FakeScript {
+            auto_finish: true,
+            turn_ms: 10,
+            ..FakeScript::default()
+        });
+        let mut opts = crate::core::HostOptions::new(data.clone(), 1, "t".into(), "/tmp".into());
+        opts.memory_sample = Duration::from_secs(3600);
+        opts.app_engine = Some(Arc::new(FakeApp::new()));
+        let host = crate::core::Host::open(
+            opts,
+            store.clone(),
+            Arc::new(fake.clone()),
+            StallRecorder::open(&data).unwrap(),
+        )
+        .unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+
+        // Start with Computer Use disabled in settings.
+        let disable_cua: ClientFrame = serde_json::from_value(serde_json::json!({
+            "type": "update_settings",
+            "reqId": "cua-off-0",
+            "clientRequestId": "cua-off-0",
+            "computerUseEnabled": false
+        }))
+        .unwrap();
+        host.command(disable_cua).await.unwrap();
+        assert!(!host.inner.settings.get().computer_use_enabled);
+
+        let resp = host
+            .command(ClientFrame::StartThread {
+                attachments: None,
+                machine: None,
+                req_id: "start-dyn".into(),
+                client_request_id: "start-dyn".into(),
+                kind: ThreadKind::User,
+                title: Some("dyn-cap".into()),
+                bot_id: None,
+                parent: None,
+                side_chat_of: None,
+                model_selection: Some(ModelSelection {
+                    instance_id: "codex".into(),
+                    model: "gpt-6.1-terra".into(),
+                    options: None,
+                }),
+                runtime_mode: None,
+                cwd: Some("/tmp".into()),
+                text: Some("first turn".into()),
+                mode: None,
+                workspace_strategy: None,
+                project_id: None,
+            })
+            .await
+            .unwrap();
+        let tid = resp.thread_id.expect("thread_id");
+
+        let wait_attempts_and_idle = |count: usize| {
+            let fake = fake.clone();
+            let host = host.clone();
+            let tid = tid.clone();
+            async move {
+                tokio::time::timeout(Duration::from_secs(10), async {
+                    loop {
+                        let matching: Vec<Vec<String>> = fake
+                            .turn_attempts()
+                            .into_iter()
+                            .filter(|(id, _)| id == &tid)
+                            .map(|(_, texts)| texts)
+                            .collect();
+                        let idle = host
+                            .store()
+                            .card(&tid)
+                            .is_some_and(|c| c.status == ThreadStatus::Idle);
+                        if matching.len() >= count && idle {
+                            return matching;
+                        }
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .expect("timed out waiting for turn attempts and idle")
+            }
+        };
+
+        let send_turn = |req_id: &str, text: &str| {
+            let host = host.clone();
+            let tid = tid.clone();
+            let req = req_id.to_owned();
+            let txt = text.to_owned();
+            async move {
+                let _ = crate::core::commands::ask(&host, &tid, |tx| {
+                    Msg::Input(
+                        NewInput {
+                            created_by: None,
+                            sender_thread_id: None,
+                            creation_source: None,
+                            from: InputSource::User,
+                            kind: None,
+                            source: None,
+                            request_hash: None,
+                            mode: Some(InputMode::Followup),
+                            text: txt,
+                            attachments: Vec::new(),
+                            client_request_id: req,
+                            caller_run: None,
+                            target_boundary: None,
+                        },
+                        tx,
+                    )
+                })
+                .await
+                .unwrap();
+            }
+        };
+
+        // Turn 1: computerUseEnabled=false -> session instructions omit <computer_use>,
+        // GOAT_CUA_ENABLED="off", and turn 1 has no capability delta.
+        let attempts = wait_attempts_and_idle(1).await;
+        let prompt = fake
+            .start_instructions()
+            .into_iter()
+            .next()
+            .flatten()
+            .and_then(|i| i.append_system_prompt)
+            .unwrap_or_default();
+        assert!(
+            !prompt.contains("<computer_use>"),
+            "session started with computerUseEnabled=false must omit <computer_use>: {prompt}"
+        );
+        assert!(prompt.contains("<screen_code>"), "{prompt}");
+        let start_env: std::collections::BTreeMap<_, _> =
+            fake.start_skills()[0].safe_env().into_iter().collect();
+        assert_eq!(
+            start_env.get("GOAT_CUA_ENABLED").map(String::as_str),
+            Some("off")
+        );
+        assert_eq!(attempts[0][0], "first turn");
+
+        // Toggle computerUseEnabled=true mid-thread, and make the next turn Decline first!
+        let enable_cua: ClientFrame = serde_json::from_value(serde_json::json!({
+            "type": "update_settings",
+            "reqId": "cua-on-1",
+            "clientRequestId": "cua-on-1",
+            "computerUseEnabled": true
+        }))
+        .unwrap();
+        host.command(enable_cua).await.unwrap();
+        assert!(host.inner.settings.get().computer_use_enabled);
+
+        fake.push_turn_result(
+            &tid,
+            TurnStartResult::Declined {
+                reason: "transient engine busy".into(),
+            },
+        );
+        send_turn("turn-2-declined", "please click the button").await;
+        let (attempts, resend_req_id) = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let matching: Vec<Vec<String>> = fake
+                    .turn_attempts()
+                    .into_iter()
+                    .filter(|(id, _)| id == &tid)
+                    .map(|(_, texts)| texts)
+                    .collect();
+                let open_resend = store.fold(&tid).and_then(|fold| {
+                    fold.open_requests
+                        .into_iter()
+                        .find(|r| r.request_id.as_str().starts_with("resend:"))
+                        .map(|r| r.request_id)
+                });
+                if matching.len() >= 2
+                    && let Some(req_id) = open_resend
+                {
+                    return (matching, req_id);
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("timed out waiting for declined turn and resend request");
+        let expected_sc_path = data.join("builtin-skills/screen-code/SKILL.md");
+        let expected_cua_path = data.join("builtin-skills/computer-use/SKILL.md");
+        assert!(expected_sc_path.is_file());
+        assert!(expected_cua_path.is_file());
+        let expected_sc_hint = format!(
+            "Read the screen-code skill at {} before the first cell.",
+            expected_sc_path.to_string_lossy()
+        );
+        assert!(
+            attempts[1][0].contains("<goat_capability_update>"),
+            "{}",
+            attempts[1][0]
+        );
+        assert!(
+            attempts[1][0].contains("<computer_use>"),
+            "{}",
+            attempts[1][0]
+        );
+        assert!(
+            attempts[1][0].contains(&expected_sc_hint),
+            "{}",
+            attempts[1][0]
+        );
+
+        // Resend the declined turn: because the previous turn Declined, injected_caps MUST NOT
+        // have advanced, so the retried turn still receives the <goat_capability_update> delta!
+        host.command(ClientFrame::ResolveRequest {
+            req_id: "resolve-resend".into(),
+            client_request_id: "resolve-resend".into(),
+            thread_id: tid.clone(),
+            request_id: resend_req_id,
+            outcome: goat2_contracts::RequestOutcome::Resend,
+            option_id: None,
+            text: None,
+            answers: None,
+        })
+        .await
+        .unwrap();
+        let attempts = wait_attempts_and_idle(3).await;
+        assert!(
+            attempts[2][0].contains("<goat_capability_update>"),
+            "declined turn must preserve capability delta for retry: {}",
+            attempts[2][0]
+        );
+        assert!(
+            attempts[2][0].contains("<computer_use>"),
+            "{}",
+            attempts[2][0]
+        );
+        assert!(
+            attempts[2][0].contains(&expected_sc_hint),
+            "{}",
+            attempts[2][0]
+        );
+        assert!(attempts[2][0].ends_with("please click the button"));
+
+        // Persisted InputAccepted.text must remain clean (never mutated with capability delta).
+        let persisted_texts: Vec<String> = store
+            .read_after(&tid, 0)
+            .unwrap()
+            .into_iter()
+            .filter_map(|line| match line.event {
+                LogEvent::InputAccepted(a) => Some(a.text),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            persisted_texts
+                .iter()
+                .any(|t| t == "please click the button")
+        );
+        assert!(
+            persisted_texts
+                .iter()
+                .all(|t| !t.contains("<goat_capability_update>")),
+            "persisted inputs must never contain capability delta: {persisted_texts:?}"
+        );
+
+        // Turn 4 with no capability change: must NOT repeat <goat_capability_update>.
+        send_turn("turn-4-steady", "steady follow up").await;
+        let attempts = wait_attempts_and_idle(4).await;
+        assert_eq!(attempts[3][0], "steady follow up");
+
+        // Turn 5 after shrinking (CUA OFF): no delta emitted, and injected_caps updates on accept.
+        let disable_again: ClientFrame = serde_json::from_value(serde_json::json!({
+            "type": "update_settings",
+            "reqId": "cua-off-2",
+            "clientRequestId": "cua-off-2",
+            "computerUseEnabled": false
+        }))
+        .unwrap();
+        host.command(disable_again).await.unwrap();
+        send_turn("turn-5-shrunk", "cua off turn").await;
+        let attempts = wait_attempts_and_idle(5).await;
+        assert_eq!(attempts[4][0], "cua off turn");
+
+        // Turn 6 after re-enabling (CUA ON again): delta is cleanly re-announced.
+        let enable_again: ClientFrame = serde_json::from_value(serde_json::json!({
+            "type": "update_settings",
+            "reqId": "cua-on-3",
+            "clientRequestId": "cua-on-3",
+            "computerUseEnabled": true
+        }))
+        .unwrap();
+        host.command(enable_again).await.unwrap();
+        send_turn("turn-6-reenabled", "cua back on").await;
+        let attempts = wait_attempts_and_idle(6).await;
+        assert!(
+            attempts[5][0].contains("<goat_capability_update>"),
+            "re-enabling CUA should re-announce capability delta: {}",
+            attempts[5][0]
+        );
+        assert!(
+            attempts[5][0].contains("<computer_use>"),
+            "{}",
+            attempts[5][0]
+        );
+
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn code_mode_skill_materializes_at_start_and_injects_pointer_for_claude_driver() {
+        use crate::api::WsHost;
+        use crate::engine::EngineFactory;
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::stall::StallRecorder;
+        use crate::store::LaneAStore;
+        use goat2_contracts::{ClientFrame, ModelSelection};
+        use std::collections::BTreeMap;
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let claude = FakeEngine::new(FakeScript::default());
+        let factories: BTreeMap<String, Arc<dyn EngineFactory>> = [(
+            "claudeAgent".to_owned(),
+            Arc::new(claude.clone()) as Arc<dyn EngineFactory>,
+        )]
+        .into_iter()
+        .collect();
+        let mut opts =
+            crate::core::HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into());
+        opts.memory_sample = Duration::from_secs(3600);
+        let host = crate::core::Host::open_with_factories(
+            opts,
+            Arc::new(store),
+            factories,
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+
+        let _resp = host
+            .command(ClientFrame::StartThread {
+                attachments: None,
+                machine: None,
+                req_id: "start-claude-cm".into(),
+                client_request_id: "start-claude-cm".into(),
+                kind: ThreadKind::User,
+                title: Some("claude-cm".into()),
+                bot_id: None,
+                parent: None,
+                side_chat_of: None,
+                model_selection: Some(ModelSelection {
+                    instance_id: "claudeAgent".into(),
+                    model: "claude-sonnet-4-6".into(),
+                    options: None,
+                }),
+                runtime_mode: None,
+                cwd: Some("/tmp".into()),
+                text: Some("use code mode".into()),
+                mode: None,
+                workspace_strategy: None,
+                project_id: None,
+            })
+            .await
+            .unwrap();
+
+        let prompt = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(first) = claude.start_instructions().into_iter().next() {
+                    return first
+                        .and_then(|i| i.append_system_prompt)
+                        .unwrap_or_default();
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("claude session start");
+
+        let skills = claude.start_skills();
+        assert_eq!(skills.len(), 1);
+        let cm_path = skills[0]
+            .code_mode_skill_path
+            .as_ref()
+            .expect("code-mode skill path materialized");
+        assert!(cm_path.is_file());
+        let env: BTreeMap<_, _> = skills[0].safe_env().into_iter().collect();
+        assert_eq!(
+            env.get("GOAT_CODE_MODE_SKILL").map(String::as_str),
+            Some("on")
+        );
+        assert_eq!(
+            env.get("GOAT_CODE_MODE_SKILL_PATH").map(String::as_str),
+            Some(cm_path.to_string_lossy().as_ref())
+        );
+        assert!(prompt.contains("<code_mode>"), "{prompt}");
+        assert!(
+            prompt.contains(&format!(
+                "Read the code-mode skill at {} before the first cell.",
+                cm_path.to_string_lossy()
+            )),
+            "{prompt}"
         );
 
         host.shutdown().await;

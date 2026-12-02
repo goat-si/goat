@@ -165,6 +165,7 @@ fn read_spend_percent(rate_limits: &Map<String, Value>) -> Option<f64> {
 pub fn unavailable_usage_snapshot(
     provider_instance_id: ProviderInstanceId,
     checked_at: String,
+    status_detail: Option<String>,
 ) -> ProviderUsageSnapshot {
     ProviderUsageSnapshot {
         provider_instance_id,
@@ -172,6 +173,7 @@ pub fn unavailable_usage_snapshot(
         checked_at,
         windows: Vec::new(),
         status: Some(ProviderUsageStatus::Unavailable),
+        status_detail,
     }
 }
 
@@ -191,7 +193,11 @@ pub fn claude_usage_response_to_outcome(
     }
     let Some(rate_limits) = response.get("rate_limits").and_then(Value::as_object) else {
         return ClaudeUsageProbeOutcome::Snapshot {
-            snapshot: unavailable_usage_snapshot(provider_instance_id, checked_at),
+            snapshot: unavailable_usage_snapshot(
+                provider_instance_id,
+                checked_at,
+                Some("Claude usage response omitted rate limits".to_owned()),
+            ),
             names: ClaudeScopedLimitNames::default(),
         };
     };
@@ -267,6 +273,7 @@ pub fn claude_usage_response_to_outcome(
             checked_at,
             windows,
             status: None,
+            status_detail: None,
         },
         names: ClaudeScopedLimitNames { overage_included },
     }
@@ -911,6 +918,10 @@ mod tests {
         match missing {
             ClaudeUsageProbeOutcome::Snapshot { snapshot, .. } => {
                 assert_eq!(snapshot.status, Some(ProviderUsageStatus::Unavailable));
+                assert_eq!(
+                    snapshot.status_detail.as_deref(),
+                    Some("Claude usage response omitted rate limits")
+                );
                 assert!(snapshot.windows.is_empty());
             }
             _ => panic!("expected unavailable snapshot"),

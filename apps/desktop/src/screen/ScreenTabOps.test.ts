@@ -13,6 +13,7 @@ import { createAutomationPorts, runtimeTabIdFor } from "../preview/automation/Au
 import { makeArtifactPort, makeCaptureGuest, makeFakeCdp, pngImage, TOP_FRAME } from "../test-fixtures/captureTestkit.ts";
 import { flush } from "../test-fixtures/previewTestkit.ts";
 import { serveRequest } from "./ScreenRelay.ts";
+import { serveExtendedTabOp } from "./ScreenTabOps.ts";
 
 const EPOCH = "0123456789abcdef0123456789abcdef";
 const THREAD = "goat2-local:thread-a2";
@@ -875,7 +876,10 @@ test("Retina 2x and >1280px screenshot points scale accurately to CSS pixels for
   const states = new Map<string, DesktopPreviewTabState>();
   const subs = new Set<(id: string, state: DesktopPreviewTabState) => void>();
   const mouseEvents: Array<Record<string, unknown>> = [];
-  let captureAnswer = { png: pngWithSize(800, 536), width: 800, height: 536, cssWidth: 400, cssHeight: 268 };
+  let captureAnswer:
+    | { readonly png: Uint8Array; readonly width: number; readonly height: number; readonly cssWidth?: number; readonly cssHeight?: number }
+    | "capture_timeout"
+    | "capture_surface_unavailable" = { png: pngWithSize(800, 536), width: 800, height: 536, cssWidth: 400, cssHeight: 268 };
   const ports = createAutomationPorts({
     epoch: EPOCH,
     newTabId: () => "retina-tab-1",
@@ -959,5 +963,24 @@ test("Retina 2x and >1280px screenshot points scale accurately to CSS pixels for
   const widePress = mouseEvents.find((ev) => ev["type"] === "mousePressed");
   assert.equal(widePress?.["x"], 960);
   assert.equal(widePress?.["y"], 540);
+
+  // Case 3: oversized screenshot exceeding maxReplyBytes refuses with "image_too_large" (not opaque "unavailable").
+  const tooLarge = await serveExtendedTabOp({
+    port,
+    op: "screenshot",
+    id: reqId(408),
+    tabRef: ref,
+    request: { op: "screenshot", tabRef: ref },
+    deadline: 60_000,
+    now: () => 0,
+    maxReplyBytes: 64,
+  });
+  assert.deepEqual(tooLarge, { kind: "refused", reason: "image_too_large" });
+
+  // Case 4: diagnostic capture failure reasons propagate instead of collapsing to "unavailable".
+  captureAnswer = "capture_timeout";
+  assert.deepEqual(await serveRequest(port, reqId(409), { op: "screenshot", tabRef: ref }, 60_000, () => 0), { kind: "refused", reason: "capture_timeout" });
+  captureAnswer = "capture_surface_unavailable";
+  assert.deepEqual(await serveRequest(port, reqId(410), { op: "screenshot", tabRef: ref }, 60_000, () => 0), { kind: "refused", reason: "capture_surface_unavailable" });
   ports.destroy();
 });

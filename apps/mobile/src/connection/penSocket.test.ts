@@ -540,4 +540,31 @@ it("keeps the native error that failed the dial, so a 4401 refusal stays recogni
 
     gov.dispose();
   });
+
+  it("suppresses sendText rejection caused by a concurrent app-initiated close()", async () => {
+    const t = setup();
+    await t.started;
+    t.dial.resolve("socket");
+    await t.opened;
+
+    let rejectSend!: (error: unknown) => void;
+    native.sendText.mockImplementationOnce(
+      () => new Promise<void>((_resolve, reject) => { rejectSend = reject; }),
+    );
+    t.socket.send("in-flight");
+    t.socket.close(1000, "governor-evicted");
+    rejectSend(new Error("ERR_PEN_SEND: context canceled"));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // No spurious error or 1006 close emitted; native clean close still finishes cleanly.
+    expect(t.events.some((event) => (event as { type?: string }).type === "error")).toBe(false);
+    t.closes[0]!({ socketId: "socket", code: 1000, reason: "governor-evicted", clean: true });
+    expect(t.events.at(-1)).toMatchObject({
+      type: "close",
+      code: 1000,
+      reason: "governor-evicted",
+      wasClean: true,
+    });
+  });
 });

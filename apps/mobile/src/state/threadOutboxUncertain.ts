@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
+import { hasGoat2ConfirmedClientRequestId } from "@goat/client-runtime/goat2/thread-confirmation";
 import type { MessageId } from "@goat/contracts";
-import { Atom } from "effect/reactivity";
+import { AsyncResult, Atom } from "effect/reactivity";
 
 import { appAtomRegistry } from "./atom-registry";
 import { threadOutboxManager } from "./thread-outbox";
@@ -14,7 +15,13 @@ import {
   environmentThreads,
 } from "./threads";
 
-const CHECK_SETTLE_TIMEOUT_MS = 400;
+/** Bounded wait for a host refresh over Pen relays or mobile cellular networks. */
+export const DEFAULT_CHECK_SETTLE_TIMEOUT_MS = 8_000;
+
+export interface CheckUncertainQueuedMessageOptions {
+  readonly timeoutMs?: number;
+  readonly signal?: AbortSignal;
+}
 
 /**
  * Queued messages whose start-turn command ended with `Goat2ResultUnknownError`.
@@ -94,9 +101,24 @@ function isMessageConfirmedOnHost(message: QueuedThreadMessage): boolean {
       threadId: message.threadId,
     }),
   );
+  // 1. Exact ID match (GOAT 1 or hosts echoing the client messageId).
   if (detail?.projection.messages.some((entry) => entry.id === message.messageId)) {
     return true;
   }
+  // 2. Exact GOAT 2 `input.accepted` clientRequestId (= mobile outbox commandId) match.
+  // Never fall back to fuzzy text/timestamp heuristics: a false positive deletes an unsent
+  // message, whereas returning "still-uncertain" is safe because Resend reuses `commandId`.
+  if (
+    hasGoat2ConfirmedClientRequestId({
+      environmentId: message.environmentId,
+      threadId: message.threadId,
+      projection: detail?.projection,
+      clientRequestId: message.commandId,
+    })
+  ) {
+    return true;
+  }
+  // 3. Queued thread creation: confirm once the newly created thread shell appears on the host.
   if (message.creation !== undefined) {
     const shells = appAtomRegistry.get(environmentThreadShells.threadShellsAtom);
     if (
@@ -110,31 +132,74 @@ function isMessageConfirmedOnHost(message: QueuedThreadMessage): boolean {
   return false;
 }
 
-function waitForHostConfirmation(message: QueuedThreadMessage): Promise<boolean> {
+function waitForHostConfirmation(
+  message: QueuedThreadMessage,
+  refresh: () => void,
+  options?: CheckUncertainQueuedMessageOptions,
+): Promise<boolean> {
   if (isMessageConfirmedOnHost(message)) return Promise.resolve(true);
+  if (options?.signal?.aborted) return Promise.resolve(false);
+  const timeoutMs = Math.max(0, options?.timeoutMs ?? DEFAULT_CHECK_SETTLE_TIMEOUT_MS);
   const detailAtom = environmentThreadDetails.threadAtom({
     environmentId: message.environmentId,
     threadId: message.threadId,
   });
+  const stateAtom = environmentThreads.stateAtom(message.environmentId, message.threadId);
   return new Promise<boolean>((resolve) => {
     let settled = false;
+    let sawRefreshWaiting = false;
+    const unsubscribes: Array<() => void> = [];
+    const onAbort = () => finish(false);
     const finish = (confirmed: boolean) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      unsubscribe();
+      options?.signal?.removeEventListener("abort", onAbort);
+      for (const unsubscribe of unsubscribes) {
+        unsubscribe();
+      }
       resolve(confirmed);
     };
-    const unsubscribe = appAtomRegistry.subscribe(detailAtom, () => {
-      if (isMessageConfirmedOnHost(message)) finish(true);
-    });
-    const timer = setTimeout(() => finish(isMessageConfirmedOnHost(message)), CHECK_SETTLE_TIMEOUT_MS);
+    const checkNow = () => {
+      if (isMessageConfirmedOnHost(message)) {
+        finish(true);
+      }
+    };
+    unsubscribes.push(appAtomRegistry.subscribe(detailAtom, checkNow));
+    if (message.creation !== undefined) {
+      unsubscribes.push(
+        appAtomRegistry.subscribe(environmentThreadShells.threadShellsAtom, checkNow),
+      );
+    }
+    unsubscribes.push(
+      appAtomRegistry.subscribe(stateAtom, () => {
+        if (isMessageConfirmedOnHost(message)) {
+          finish(true);
+          return;
+        }
+        const stateResult: unknown = appAtomRegistry.get(stateAtom);
+        if (!AsyncResult.isAsyncResult(stateResult)) return;
+        if (AsyncResult.isWaiting(stateResult)) {
+          sawRefreshWaiting = true;
+          return;
+        }
+        if (sawRefreshWaiting) {
+          if (AsyncResult.isFailure(stateResult) || message.creation === undefined) {
+            finish(isMessageConfirmedOnHost(message));
+          }
+        }
+      }),
+    );
+    options?.signal?.addEventListener("abort", onAbort, { once: true });
+    const timer = setTimeout(() => finish(isMessageConfirmedOnHost(message)), timeoutMs);
+    refresh();
   });
 }
 
 /** Refreshes thread state from the host to check if an uncertain send was applied. */
 export async function checkUncertainQueuedMessage(
   messageId: MessageId,
+  options?: CheckUncertainQueuedMessageOptions,
 ): Promise<"confirmed" | "still-uncertain" | "missing"> {
   const message = findQueuedMessage(messageId);
   if (message === null) {
@@ -149,9 +214,15 @@ export async function checkUncertainQueuedMessage(
       await removeThreadOutboxMessage(message);
       return "confirmed";
     }
-    const waitPromise = waitForHostConfirmation(message);
-    appAtomRegistry.refresh(environmentThreads.stateAtom(message.environmentId, message.threadId));
-    const confirmed = await waitPromise;
+    const confirmed = await waitForHostConfirmation(
+      message,
+      () => {
+        appAtomRegistry.refresh(
+          environmentThreads.stateAtom(message.environmentId, message.threadId),
+        );
+      },
+      options,
+    );
     if (confirmed) {
       clearQueuedMessageDeliveryUncertain(messageId);
       setQueuedMessageWaitReason(messageId, null);

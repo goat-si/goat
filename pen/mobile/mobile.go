@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/goat-si/goat/apps/pen/internal/ident"
 	"github.com/goat-si/goat/apps/pen/internal/pathrace"
 	"github.com/goat-si/goat/apps/pen/internal/relay"
@@ -328,13 +329,40 @@ func open(id *Identity, node *Node, kind byte, psk []byte, p session.Payload, ti
 }
 
 const (
+	// CloseCodeNotAdmitted is relay close code 4401 (invite spent/expired/cancelled or phone unlisted).
+	CloseCodeNotAdmitted = int(wire.CodeNotAdmitted)
+	// CloseCodeOffline is relay close code 4404 (node is offline).
+	CloseCodeOffline = int(wire.CodeOffline)
 	// RelayCloseCodeOverCap is the relay close code (4430) returned when the account's monthly metered relay allowance is used up.
 	RelayCloseCodeOverCap = int(wire.CodeOverCap)
+	// CloseCodeOverCap is an alias for RelayCloseCodeOverCap (4430).
+	CloseCodeOverCap = RelayCloseCodeOverCap
 	// OverCapErrorCode is the structured error code surfaced for relay close 4430 (OverCap) across the mobile bridge.
 	OverCapErrorCode = "ERR_PEN_OVER_CAP"
 	// OverCapBackoffMs is the recommended minimum reconnect backoff (60s) after a relay 4430 OverCap close.
 	OverCapBackoffMs = 60000
 )
+
+var (
+	// ErrNotAdmitted marks a relay 4401 refusal during Pair or Dial.
+	ErrNotAdmitted = errors.New("mobile: node refused this phone (4401)")
+	// ErrNodeOffline marks a relay 4404 offline error during Pair or Dial.
+	ErrNodeOffline = errors.New("mobile: node is offline (4404)")
+	// ErrRelayOverCap marks a relay 4430 over-cap error during Pair or Dial.
+	ErrRelayOverCap = errors.New("mobile: account monthly metered relay cap reached (4430)")
+)
+
+type relayOpenError struct {
+	code     int
+	sentinel error
+	message  string
+	cause    error
+}
+
+func (e *relayOpenError) Error() string     { return e.message }
+func (e *relayOpenError) CloseCode() int    { return e.code }
+func (e *relayOpenError) Unwrap() error     { return e.cause }
+func (e *relayOpenError) Is(err error) bool { return err != nil && err == e.sentinel }
 
 // OverCapError is returned when the relay refuses or ends a metered session with close code 4430 (OverCap).
 type OverCapError struct {
@@ -349,7 +377,9 @@ func (e *OverCapError) Error() string {
 	return fmt.Sprintf("%s: %s", e.ErrorCode, e.Message)
 }
 
-func (e *OverCapError) Unwrap() error { return e.cause }
+func (e *OverCapError) CloseCode() int    { return e.Code }
+func (e *OverCapError) Unwrap() error     { return e.cause }
+func (e *OverCapError) Is(err error) bool { return err != nil && err == ErrRelayOverCap }
 
 func newOverCapError(cause error) *OverCapError {
 	return &OverCapError{
@@ -361,22 +391,51 @@ func newOverCapError(cause error) *OverCapError {
 	}
 }
 
+// RelayCloseCode returns the Pen relay close code associated with err (e.g. 4401, 4404, 4430), or 0 if none.
+func RelayCloseCode(err error) int {
+	if err == nil {
+		return 0
+	}
+	if code := relay.CodeOf(err); code != 0 {
+		return int(code)
+	}
+	var ce interface{ CloseCode() int }
+	if errors.As(err, &ce) {
+		return ce.CloseCode()
+	}
+	var wsce websocket.CloseError
+	if errors.As(err, &wsce) {
+		return int(wsce.Code)
+	}
+	return 0
+}
+
 // IsOverCap reports whether err is a relay 4430 OverCap error.
 func IsOverCap(err error) bool {
 	if err == nil {
 		return false
 	}
 	var target *OverCapError
-	return errors.As(err, &target) || relay.CodeOf(err) == wire.CodeOverCap
+	return errors.As(err, &target) || errors.Is(err, ErrRelayOverCap) || relay.CodeOf(err) == wire.CodeOverCap
 }
 
-// explain words a failed open for a person.
+// explain words a failed open for a person while preserving the underlying relay close code and sentinel error.
 func explain(err error) error {
 	switch relay.CodeOf(err) {
 	case wire.CodeNotAdmitted:
-		return fmt.Errorf("the node refused this phone (4401): the invite is spent, expired or cancelled, or this phone is not listed")
+		return &relayOpenError{
+			code:     CloseCodeNotAdmitted,
+			sentinel: ErrNotAdmitted,
+			message:  "the node refused this phone (4401): the invite is spent, expired or cancelled, or this phone is not listed",
+			cause:    err,
+		}
 	case wire.CodeOffline:
-		return fmt.Errorf("the node is offline (4404)")
+		return &relayOpenError{
+			code:     CloseCodeOffline,
+			sentinel: ErrNodeOffline,
+			message:  "the node is offline (4404)",
+			cause:    err,
+		}
 	case wire.CodeOverCap:
 		return newOverCapError(err)
 	}

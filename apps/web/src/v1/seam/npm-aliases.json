@@ -2,6 +2,7 @@
   "//": "npm modules lifted v1 files import that GOAT 2 answers from the seam, plus v1 package modules GOAT 2 answers with a recorded delta (they win over src/v1/aliases.json); read by scripts/v1-lift.py (tsconfig.v1.paths.json) and apps/web/vite-plugin-v1.ts next to aliases.json",
   "@tanstack/react-router": "apps/web/src/v1/seam/npm/tanstack-react-router.tsx",
   "vite-plus/test": "apps/web/src/v1/seam/npm/vite-plus-test.ts",
+  "@goat/shared/goatMcpToolPresentation": "apps/web/src/v1/seam/packages/shared/src/goatMcpToolPresentation.ts",
   "@goat/shared/markdownPipeline": "apps/web/src/v1/seam/packages/shared/src/markdownPipeline.ts",
   "@goat/shared/threadLinks": "apps/web/src/v1/seam/packages/shared/src/threadLinks.ts",
   "@goat/client-runtime/clock": "apps/web/src/v1/seam/packages/client-runtime/src/clock.ts"

@@ -32,7 +32,13 @@ import { cn } from "../../../lib/utils";
 import { V1Boundary } from "../../V1Boundary.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import type { ComposerUploads } from "../useComposerAttachmentUploads.ts";
+import { snapShotResultToFile, type SnapShotCaptureSuccess } from "../../../../desktop/snapShot.ts";
 import { ComposerAttachmentStrip } from "./ComposerAttachmentStrip.tsx";
+import {
+  ComposerSnapShotButton,
+  ComposerSnapShotDeliveryTarget,
+  ComposerSnapShotFeedbackBanner,
+} from "./ComposerSnapShotAction.tsx";
 import { ComposerStatusSheet } from "./composerStatusSheet.ts";
 import {
   includeActiveRuntimeMode,
@@ -351,6 +357,16 @@ export function V1ThreadComposer(props: {
     return false;
   };
 
+  const handleSnapShotCaptured = (result: SnapShotCaptureSuccess) => {
+    if (!canAttach || !uploads) return;
+    if (uploads.addSnapShot) {
+      uploads.addSnapShot(result);
+    } else {
+      uploads.add([snapShotResultToFile(result)]);
+    }
+    focusEditor();
+  };
+
   const boundaryStyle: CSSProperties =
     variant === "bot"
       ? {
@@ -422,6 +438,16 @@ export function V1ThreadComposer(props: {
                         data-chat-composer-body="true"
                         className="relative cursor-text px-3 pb-2 sm:px-4 pt-3.5 sm:pt-4"
                       >
+                        {canAttach ? (
+                          <ComposerSnapShotDeliveryTarget onCaptured={handleSnapShotCaptured} />
+                        ) : null}
+                        {uploads !== null ? (
+                          <ComposerSnapShotFeedbackBanner
+                            canAttach={canAttach}
+                            onCaptured={handleSnapShotCaptured}
+                            focusComposer={focusEditor}
+                          />
+                        ) : null}
                         {uploads && uploads.items.length > 0 ? (
                           <ComposerAttachmentStrip
                             items={uploads.items}
@@ -438,7 +464,7 @@ export function V1ThreadComposer(props: {
                         <span
                           data-composer-attach="true"
                           aria-disabled={!canAttach || undefined}
-                          className={cn("inline-flex", !canAttach && "opacity-60")}
+                          className={cn("inline-flex items-center gap-0.5", !canAttach && "opacity-60")}
                         >
                           {canAttach ? (
                             <ComposerAttachAction
@@ -450,6 +476,13 @@ export function V1ThreadComposer(props: {
                               <ComposerAttachButton onOpenPicker={noop} />
                             </span>
                           )}
+                          {uploads !== null ? (
+                            <ComposerSnapShotButton
+                              canAttach={canAttach}
+                              onCaptured={handleSnapShotCaptured}
+                              focusComposer={focusEditor}
+                            />
+                          ) : null}
                         </span>
                         <div
                           data-chat-composer-controls="left"

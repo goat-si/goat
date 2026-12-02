@@ -62,7 +62,9 @@ import {
   threadOutboxRevision,
 } from "./thread-outbox";
 import { removeThreadOutboxMessage } from "./thread-outbox-removal";
+import { markOutboxMessageConflict } from "./threadOutboxConflicts";
 import {
+  isQueuedMessageInConflict,
   isQueuedThreadCreationSendable,
   resolveThreadOutboxDeliveryAction,
   resolveThreadOutboxDispatchStep,
@@ -375,6 +377,15 @@ export function createThreadOutboxDelivery(): {
       if (compactionFailure?.action === "uncertain")
         return parkUncertainQueuedMessage(persistedMessage.messageId);
       if (compactionFailure?.action === "retry") return false;
+      if (compactionFailure?.action === "conflict") {
+        await markOutboxMessageConflict(
+          persistedMessage.messageId,
+          compactionFailure.message,
+          compactionFailure.code,
+        );
+        clearRetry(persistedMessage.messageId);
+        return true;
+      }
       if (compactionFailure?.action === "restore")
         return restoreQueuedMessage(persistedMessage, compactionFailure.message);
       if (!isQueuedMessagePayloadCurrent(persistedMessage, deliveryRevision)) return true;
@@ -417,6 +428,11 @@ export function createThreadOutboxDelivery(): {
     const failure = reportCommandFailure(queuedMessage, deliveryResult, "start-turn");
     if (failure?.action === "uncertain") return parkUncertainQueuedMessage(persistedMessage.messageId);
     if (failure?.action === "retry") return false;
+    if (failure?.action === "conflict") {
+      await markOutboxMessageConflict(persistedMessage.messageId, failure.message, failure.code);
+      clearRetry(persistedMessage.messageId);
+      return true;
+    }
     if (failure?.action === "restore") return restoreQueuedMessage(persistedMessage, failure.message);
     acknowledgedExistingThreadMessageIds.add(persistedMessage.messageId);
     const delivered =
@@ -589,6 +605,11 @@ export function createThreadOutboxDelivery(): {
     const failure = reportCommandFailure(queuedMessage, deliveryResult, "start-turn");
     if (failure?.action === "uncertain") return parkUncertainQueuedMessage(persistedMessage.messageId);
     if (failure?.action === "retry") return false;
+    if (failure?.action === "conflict") {
+      await markOutboxMessageConflict(persistedMessage.messageId, failure.message, failure.code);
+      clearRetry(persistedMessage.messageId);
+      return true;
+    }
     if (failure?.action === "restore") return restoreQueuedMessage(persistedMessage, failure.message);
     const resolvedThreadId =
       AsyncResult.isSuccess(deliveryResult) &&
@@ -719,7 +740,12 @@ export function createThreadOutboxDelivery(): {
         continue;
       }
       const messageId = nextQueuedMessage.messageId;
-      if (exhaustedUploads.has(messageId) || uncertainMessageIds[messageId] === true) continue;
+      if (
+        exhaustedUploads.has(messageId) ||
+        uncertainMessageIds[messageId] === true ||
+        isQueuedMessageInConflict(nextQueuedMessage)
+      )
+        continue;
       if (
         nextQueuedMessage.creation === undefined &&
         acknowledgedExistingThreadMessageIds.has(messageId)

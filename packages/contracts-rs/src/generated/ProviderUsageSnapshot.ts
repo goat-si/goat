@@ -18,4 +18,9 @@ export type ProviderUsageSnapshot = { providerInstanceId: ProviderInstanceId, ac
 /**
  * Absent-only (null invalid); older snapshots read as absent.
  */
-status?: ProviderUsageStatus, };
+status?: ProviderUsageStatus,
+/**
+ * Concise, secret-free diagnostic detail (for example why `status` is `unavailable`);
+ * absent-only (null invalid); older snapshots read as absent.
+ */
+statusDetail?: string, };

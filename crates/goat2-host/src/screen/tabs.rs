@@ -490,6 +490,15 @@ fn refusal_step(reason: &str) -> &'static str {
         }
         "tab_limit" => "Close a tab this thread no longer needs, then open the new one.",
         "no_history_entry" => "There is no page to go to in that direction.",
+        "capture_timeout" => {
+            "The browser tab did not produce a painted frame in time; observe the tab and try screenshot() again."
+        }
+        "capture_surface_unavailable" => {
+            "The browser tab's display surface was unavailable for capture; verify the window is open and try again."
+        }
+        "image_too_large" => {
+            "The screenshot exceeded the image transfer limit; use observe() or read() instead."
+        }
         _ => "Nothing was sent; check the tab with observe() before trying again.",
     }
 }
@@ -3867,5 +3876,66 @@ mod tests {
             events.lock().unwrap().last().map(|e| &e.snapshot.phase),
             Some(&AgentCursorPhase::Yielded)
         );
+    }
+
+    #[tokio::test]
+    async fn tab_screenshot_preserves_diagnostic_refusal_reasons_with_actionable_next_steps() {
+        use goat2_contracts::screen_relay::ScreenTabRefusalReason;
+
+        for (reason, expected_code, expected_hint) in [
+            (
+                ScreenTabRefusalReason::CaptureTimeout,
+                "capture_timeout",
+                "painted frame",
+            ),
+            (
+                ScreenTabRefusalReason::CaptureSurfaceUnavailable,
+                "capture_surface_unavailable",
+                "display surface",
+            ),
+            (
+                ScreenTabRefusalReason::ImageTooLarge,
+                "image_too_large",
+                "image transfer limit",
+            ),
+        ] {
+            let reason_clone = reason.clone();
+            let relay = relay();
+            let _desk = FakeDesktop::attach(&relay, move |req| match req {
+                ScreenTabRequest::Screenshot { .. } => Some(ScreenTabOutcome::Refused {
+                    reason: reason_clone.clone(),
+                    receipt: None,
+                }),
+                other => desktop(other),
+            });
+            let s = supervisor(&relay, None);
+            let res = cell(
+                &s,
+                "turn-diag",
+                &format!("cell-{expected_code}"),
+                "const t = await screen.openTab({url:'http://localhost:3000'}); \
+                 try { await t.screenshot(); return { ok: true }; } \
+                 catch (e) { return { code: e.code, nothingSent: e.nothingSent, nextStep: e.nextStep }; }",
+            )
+            .await;
+            assert_eq!(res.frame["status"], json!("completed"), "{}", res.frame);
+            assert_eq!(
+                res.frame["value"]["code"],
+                json!(expected_code),
+                "{}",
+                res.frame
+            );
+            assert_eq!(
+                res.frame["value"]["nothingSent"],
+                json!(true),
+                "{}",
+                res.frame
+            );
+            let next_step = res.frame["value"]["nextStep"].as_str().unwrap_or("");
+            assert!(
+                next_step.contains(expected_hint),
+                "expected nextStep for {expected_code} to contain {expected_hint:?}, got {next_step:?}"
+            );
+        }
     }
 }

@@ -95,24 +95,35 @@ const enabledInstances = Object.fromEntries(
 );
 
 vi.mock("react-native", () => ({
-  View: (props: { children?: ReactNode }) => <div>{props.children}</div>,
-  Text: (props: { children?: ReactNode }) => <span>{props.children}</span>,
+  View: (props: {
+    children?: ReactNode;
+    accessibilityRole?: string;
+    accessibilityLabel?: string;
+  }) => (
+    <div role={props.accessibilityRole} aria-label={props.accessibilityLabel}>
+      {props.children}
+    </div>
+  ),
   Pressable: (props: {
     children?: ReactNode;
     onPress?: () => void;
     accessibilityRole?: string;
     accessibilityLabel?: string;
-    accessibilityState?: { selected?: boolean };
+    accessibilityState?: { selected?: boolean; checked?: boolean };
   }) => (
     <button
       role={props.accessibilityRole}
       aria-label={props.accessibilityLabel}
       aria-selected={props.accessibilityState?.selected}
+      aria-checked={props.accessibilityState?.checked}
       onClick={props.onPress}
     >
       {props.children}
     </button>
   ),
+}));
+vi.mock("../../components/ui/AppText", () => ({
+  AppText: (props: { children?: ReactNode }) => <span data-app-text="true">{props.children}</span>,
 }));
 vi.mock("../../components/ui/AppSymbol", () => ({
   SymbolView: (props: { name: string }) => <svg data-symbol={props.name} />,
@@ -228,6 +239,32 @@ it("uses vector checkmarks (no raw checkmark character), groups by provider, and
   );
   expect(automaticBtn).not.toBeNull();
   expect(automaticBtn?.getAttribute("aria-selected")).toBe("true");
+  expect(automaticBtn?.getAttribute("aria-checked")).toBe("true");
   expect(container.textContent).not.toContain("Same as");
+  expect(container.querySelector('[role="radiogroup"][aria-label="Model"]')).not.toBeNull();
+  expect(container.querySelectorAll('span[data-app-text="true"]').length).toBeGreaterThan(0);
+  await act(async () => root.unmount());
+});
+
+it("exposes radiogroup containers for both model and effort selectors", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const onChange = vi.fn();
+  const current: ModelSelection = {
+    instanceId: ProviderInstanceId.make("codex"),
+    model: "gpt-6.1-sol",
+    options: [{ id: "reasoningEffort", value: "medium" }],
+  };
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  await act(async () =>
+    root.render(<MobileNewBotModel environmentId={envId} model={current} onChange={onChange} />),
+  );
+
+  const modelGroup = container.querySelector('[role="radiogroup"][aria-label="Model"]');
+  const effortGroup = container.querySelector('[role="radiogroup"][aria-label="Effort"]');
+  expect(modelGroup).not.toBeNull();
+  expect(effortGroup).not.toBeNull();
+  expect(modelGroup?.querySelectorAll('button[role="radio"]').length).toBeGreaterThan(0);
+  expect(effortGroup?.querySelectorAll('button[role="radio"]').length).toBe(3);
   await act(async () => root.unmount());
 });

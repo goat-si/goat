@@ -66,6 +66,10 @@ pub struct ToolState {
     pub name: Option<String>,
     /// Once identified, later partial updates cannot change a screen call into another kind.
     pub is_screen: bool,
+    /// Once identified, later partial updates cannot lose Universal Code Mode (`goat_run`) identity.
+    pub is_code_run: bool,
+    /// Validated single-line cell `title` from `rawInput` (before bounding/redaction).
+    pub cell_title: Option<String>,
     pub started_ms: i64,
     /// v1 `AcpToolCallState.changedPaths` (runtimeModel.ts:56-61): every path any update of this
     /// call named, or unknown; None when none did. It only grows (`locations` is what the latest
@@ -82,7 +86,19 @@ impl ToolState {
     pub fn merge(&mut self, update: &Value) {
         // Without input, only a direct screen name is conclusive. A dispatcher remains
         // unresolved until its input arrives, without making the redaction sticky.
-        self.is_screen |= ["name", "title"].iter().any(|key| {
+        let update_name_is_direct_code_run =
+            update.get("name").and_then(Value::as_str).is_some_and(|n| {
+                goat2_contracts::is_code_run_tool_call(
+                    Some(n),
+                    update.get("rawInput").unwrap_or(&Value::Null),
+                )
+            });
+        let screen_keys: &[&str] = if update_name_is_direct_code_run {
+            &["name"]
+        } else {
+            &["name", "title"]
+        };
+        self.is_screen |= screen_keys.iter().any(|key| {
             update.get(key).and_then(Value::as_str).is_some_and(|name| {
                 name.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
                     .any(|part| {
@@ -119,17 +135,79 @@ impl ToolState {
         set_value(&mut self.content, update, "content");
         set_value(&mut self.locations, update, "locations");
         set_value(&mut self.meta, update, "_meta");
+        let is_non_mcp_kind = matches!(
+            self.kind.as_deref(),
+            Some("execute" | "edit" | "delete" | "read" | "search" | "fetch" | "move" | "think")
+        );
+        let has_goat_server = self
+            .raw_input
+            .as_ref()
+            .and_then(Value::as_object)
+            .is_some_and(|o| {
+                o.get("server").and_then(Value::as_str) == Some("goat")
+                    || o.get("ServerName").and_then(Value::as_str) == Some("goat")
+            });
+        let is_qualified_code_run_name = |raw: &str| {
+            let trimmed = raw.trim();
+            let inner = trimmed
+                .strip_prefix("Running ")
+                .or_else(|| trimmed.strip_prefix("Ran "))
+                .or_else(|| trimmed.strip_prefix("Run "))
+                .or_else(|| trimmed.strip_prefix("MCP Tool: "))
+                .or_else(|| trimmed.strip_prefix("MCP Tool "))
+                .unwrap_or(trimmed)
+                .trim();
+            let inner = inner.strip_suffix('?').unwrap_or(inner);
+            let lower = inner.to_ascii_lowercase();
+            lower.starts_with("default_api:")
+                || lower.starts_with("mcp__goat__")
+                || lower.starts_with("mcp_goat_")
+                || lower.starts_with("goat__")
+                || lower.starts_with("goat/")
+                || lower.starts_with("goat.")
+                || lower.starts_with("goat:")
+                || lower.starts_with("@goat/")
+        };
+        let input_for_classify = self.raw_input.as_ref().unwrap_or(&Value::Null);
+        let name_is_code_run = self.name.as_deref().is_some_and(|n| {
+            (!is_non_mcp_kind || has_goat_server || is_qualified_code_run_name(n))
+                && goat2_contracts::is_code_run_tool_call(Some(n), input_for_classify)
+        });
+        let title_is_code_run = self.title.as_deref().is_some_and(|t| {
+            (!is_non_mcp_kind || has_goat_server || is_qualified_code_run_name(t))
+                && goat2_contracts::is_code_run_tool_call(Some(t), input_for_classify)
+        });
+        let proxy_input_is_code_run = self
+            .raw_input
+            .as_ref()
+            .is_some_and(|input| goat2_contracts::is_code_run_tool_call(None, input));
+        self.is_code_run |= name_is_code_run || title_is_code_run || proxy_input_is_code_run;
         if let Some(input) = self.raw_input.as_ref() {
-            self.is_screen |= [self.name.as_deref(), self.title.as_deref()]
+            let screen_candidates: Vec<Option<&str>> = if name_is_code_run {
+                vec![self.name.as_deref()]
+            } else {
+                vec![self.name.as_deref(), self.title.as_deref()]
+            };
+            self.is_screen |= screen_candidates
                 .into_iter()
                 .any(|name| goat2_contracts::is_screen_tool_call(name, input));
+            if (self.is_screen || self.is_code_run) && self.cell_title.is_none() {
+                self.cell_title = goat2_contracts::extract_safe_cell_title(input);
+            }
         }
-        // Also classify normalized `acp-mcp-call` fallback calls (e.g. `acp-mcp-call screen.run`
-        // or nested `surface.call` targeting `screen.run`) so `TurnProjector`, `tool_body`, and
-        // `subagents.rs` redact screen cell source/output even without a permission prompt.
+        // Also classify normalized `acp-mcp-call` fallback calls (e.g. `acp-mcp-call screen.run`,
+        // `acp-mcp-call code.run`, or nested `surface.call`) so `TurnProjector`, `tool_body`, and
+        // `subagents.rs` handle cell calls accurately even without a permission prompt.
         if let Some(call) = crate::mcp_tool::fallback_mcp_call(self) {
-            self.is_screen |=
+            let fallback_code_run =
+                goat2_contracts::is_code_run_tool_call(Some(&call.tool_name()), &call.arguments);
+            let fallback_screen =
                 goat2_contracts::is_screen_tool_call(Some(&call.tool_name()), &call.arguments);
+            self.is_code_run |= fallback_code_run;
+            self.is_screen |= fallback_screen;
+            if (fallback_code_run || fallback_screen) && self.cell_title.is_none() {
+                self.cell_title = goat2_contracts::extract_safe_cell_title(&call.arguments);
+            }
         }
         // v1 runtimeModel.ts:932,982 (final review finding 2): auto-accept reads all of them.
         self.changed_paths = merge_changed_paths(
@@ -735,16 +813,101 @@ fn raw_input_start_line(value: &Value) -> usize {
 /// ([TOOL_OUTPUT_READ_MAX_BYTES]) before it leaves the driver.
 pub fn tool_body(state: &ToolState) -> TurnItemBody {
     if state.is_screen {
+        let existing_meta = if state.is_terminal() {
+            state
+                .raw_output
+                .as_ref()
+                .or(state.content.as_ref())
+                .map(crate::mcp_tool::mcp_output)
+                .and_then(|out| goat2_contracts::tool_output::compact_tool_output(Some(&out)))
+                .and_then(|m| m.screen_run)
+                .and_then(|sr| goat2_contracts::sanitize_screen_run_meta(&sr))
+        } else {
+            None
+        };
+        let safe_title = state
+            .cell_title
+            .as_deref()
+            .and_then(|t| goat2_contracts::validate_safe_cell_title_str(Some(t)))
+            .or_else(|| existing_meta.as_ref().and_then(|m| m.title.clone()));
+        let merged_meta = match (existing_meta, safe_title) {
+            (Some(mut meta), title) => {
+                if title.is_some() {
+                    meta.title = title;
+                }
+                goat2_contracts::sanitize_screen_run_meta(&meta)
+            }
+            (None, Some(title)) => Some(goat2_contracts::ScreenRunMeta {
+                title: Some(title),
+                ..Default::default()
+            }),
+            (None, None) => None,
+        };
+        let tool_summary = merged_meta
+            .as_ref()
+            .and_then(goat2_contracts::format_screen_run_summary);
+        let output_meta = merged_meta.map(|sr| {
+            Box::new(goat2_contracts::CompactToolOutput {
+                screen_run: Some(sr),
+                ..Default::default()
+            })
+        });
         return TurnItemBody::DynamicTool {
             tool_name: Some("goat_screen_run".into()),
             input: Value::Null,
             output: None,
             output_omitted: None,
-            tool_summary: None,
-            output_meta: None,
+            tool_summary,
+            output_meta,
         };
     }
     let has_output = tool_output_text(state).is_some() || state.raw_output.is_some();
+    if state.is_code_run {
+        let output = state
+            .raw_output
+            .as_ref()
+            .or(state.content.as_ref())
+            .map(crate::mcp_tool::mcp_output)
+            .filter(|v| !v.is_null());
+        let output_meta = if state.is_terminal() {
+            goat2_contracts::tool_output::compact_tool_output(output.as_ref())
+        } else {
+            None
+        };
+        let fallback_args = crate::mcp_tool::fallback_mcp_call(state).map(|c| c.arguments);
+        let raw_input_source = fallback_args
+            .as_ref()
+            .or(state.raw_input.as_ref())
+            .unwrap_or(&Value::Null);
+        let mut sanitized_input = goat2_contracts::sanitize_code_run_input(raw_input_source);
+        if let Some(title) = state
+            .cell_title
+            .as_deref()
+            .and_then(|t| goat2_contracts::validate_safe_cell_title_str(Some(t)))
+            && let Some(obj) = sanitized_input.as_object_mut()
+            && !obj.contains_key("title")
+        {
+            obj.insert("title".into(), Value::String(title));
+        }
+        let safe_title = sanitized_input.get("title").and_then(Value::as_str);
+        let tool_summary = output_meta.as_deref().and_then(|meta| {
+            let calls = meta.inner_calls.as_deref()?;
+            let total = meta
+                .inner_calls_total
+                .as_ref()
+                .and_then(|n| n.as_u64())
+                .and_then(|n| u32::try_from(n).ok());
+            goat2_contracts::format_code_run_summary(calls, total, safe_title)
+        });
+        return TurnItemBody::DynamicTool {
+            tool_name: Some("goat_run".into()),
+            input: sanitized_input,
+            output_omitted: (output.is_none() && has_output).then_some(true),
+            output,
+            tool_summary,
+            output_meta,
+        };
+    }
     // An MCP call is an MCP row whatever its ACP kind (Antigravity's call_mcp_tool is an execute
     // call; v1 adapter.ts:2756 checks the MCP identity before the kind). It keeps only its
     // goat_call target and, once finished, the compact metadata of its output (crate::mcp_tool).
@@ -1485,7 +1648,7 @@ impl TurnProjector {
     fn scrubbed_body(&self, state: &ToolState, body: TurnItemBody) -> TurnItemBody {
         let mut body = body;
         if matches!(body, TurnItemBody::DynamicTool { .. })
-            && crate::mcp_tool::mcp_call(state).is_some()
+            && (state.is_screen || state.is_code_run || crate::mcp_tool::mcp_call(state).is_some())
         {
             self.redaction.scrub_mcp_body(&mut body);
         }
@@ -1845,6 +2008,28 @@ impl TurnProjector {
         ItemId::new(format!("{}:tool:{tool_call_id}", self.turn_id))
     }
 
+    fn tool_title(&self, state: &ToolState, body: &TurnItemBody) -> Option<String> {
+        if state.is_screen {
+            let from_meta = match body {
+                TurnItemBody::DynamicTool { output_meta, .. } => output_meta
+                    .as_deref()
+                    .and_then(|m| m.screen_run.as_ref())
+                    .and_then(|sr| sr.title.as_deref()),
+                _ => None,
+            };
+            self.redaction
+                .scrub_safe_cell_title(state.cell_title.as_deref())
+                .or_else(|| self.redaction.scrub_safe_cell_title(from_meta))
+                .or_else(|| Some("Screen tool".into()))
+        } else if state.is_code_run {
+            self.redaction
+                .scrub_safe_cell_title(state.cell_title.as_deref())
+                .or_else(|| Some("Code mode".into()))
+        } else {
+            state.title.clone()
+        }
+    }
+
     fn write_tool(
         &mut self,
         index: usize,
@@ -1858,13 +2043,9 @@ impl TurnProjector {
         self.written_tools.push(state.tool_call_id.clone());
         let id = self.tool_item_id(&state.tool_call_id);
         let status = tool_status(&state, turn_end);
-        let title = if state.is_screen {
-            Some("Screen tool".into())
-        } else {
-            state.title.clone()
-        };
         let native_id = Some(state.tool_call_id.clone());
         let body = self.scrubbed_body(&state, tool_body(&state));
+        let title = self.tool_title(&state, &body);
         // A tool shown running keeps the ordinal it took then (v1 resolveItemOrdinal).
         let item = match self.tool_ordinals.remove(&state.tool_call_id) {
             Some(ordinal) => self.item_at(
@@ -1897,16 +2078,13 @@ impl TurnProjector {
         self.tool_ordinals
             .insert(state.tool_call_id.clone(), ordinal);
         let body = self.scrubbed_body(&state, started_tool_body(&state));
+        let title = self.tool_title(&state, &body);
         let mut item = self.item_at(
             ordinal,
             self.tool_item_id(&state.tool_call_id),
             Some(state.tool_call_id.clone()),
             TurnItemStatus::Running,
-            if state.is_screen {
-                Some("Screen tool".into())
-            } else {
-                state.title.clone()
-            },
+            title,
             Some(state.started_ms),
             body,
         );
@@ -2174,7 +2352,11 @@ impl TurnProjector {
             return;
         };
         let tool = self.tools[index].clone();
-        let Some(hooks) = self.hooks.clone().filter(|_| !tool.is_screen) else {
+        let Some(hooks) = self
+            .hooks
+            .clone()
+            .filter(|_| !tool.is_screen && !tool.is_code_run)
+        else {
             if tool.is_terminal() {
                 self.write_tool(index, None, out);
             } else {
@@ -3808,6 +3990,212 @@ mod tests {
                     other => panic!("expected redacted DynamicTool, got {other:?}"),
                 }
             }
+        }
+    }
+
+    #[test]
+    fn code_run_preserves_identity_title_and_inner_calls_while_stripping_code() {
+        let redaction = crate::tool_redaction::ToolRedaction::new("tok-0123456789", None);
+        let mut p = projector().with_redaction(Arc::new(redaction));
+        let mut out = Vec::new();
+        p.apply(
+            &json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "code-1",
+                "title": "Run mcp_goat_goat_run?",
+                "status": "in_progress",
+                "rawInput": {
+                    "title": "Inspect open PRs",
+                    "lineageId": "lin-42",
+                    "reset": true,
+                    "code": "const secret = 'SOURCE_CANARY'; return await goat.pr.list();"
+                }
+            }),
+            &mut out,
+        );
+        p.apply(
+            &json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "code-1",
+                "status": "completed",
+                "rawOutput": {
+                    "status": "ok",
+                    "value": {
+                        "innerCalls": [
+                            {
+                                "path": "pr.list",
+                                "status": "completed",
+                                "argsSummary": "token=tok-0123456789",
+                                "summary": "2 PRs"
+                            }
+                        ],
+                        "innerCallsTotal": 1,
+                        "result": {"count": 2}
+                    }
+                }
+            }),
+            &mut out,
+        );
+        let tool = p.tool("code-1").expect("tracked tool");
+        assert!(tool.is_code_run);
+        assert!(!tool.is_screen);
+        let (started, completed) = started_and_completed(&out);
+        assert_eq!(started.len(), 1);
+        assert_eq!(completed.len(), 1);
+        assert_eq!(started[0].title.as_deref(), Some("Inspect open PRs"));
+        assert_eq!(completed[0].title.as_deref(), Some("Inspect open PRs"));
+        let serialized = serde_json::to_string(&completed[0]).unwrap();
+        assert!(!serialized.contains("SOURCE_CANARY"), "{serialized}");
+        assert!(!serialized.contains("tok-0123456789"), "{serialized}");
+        match &completed[0].body {
+            TurnItemBody::DynamicTool {
+                tool_name,
+                input,
+                tool_summary,
+                output_meta,
+                ..
+            } => {
+                assert_eq!(tool_name.as_deref(), Some("goat_run"));
+                assert_eq!(
+                    input,
+                    &json!({
+                        "path": "code.run",
+                        "title": "Inspect open PRs",
+                        "lineageId": "lin-42",
+                        "reset": true
+                    })
+                );
+                assert_eq!(
+                    tool_summary.as_deref(),
+                    Some("Inspect open PRs · 1 call (pr.list)")
+                );
+                let calls = output_meta
+                    .as_deref()
+                    .and_then(|m| m.inner_calls.as_deref())
+                    .expect("inner_calls kept");
+                assert_eq!(calls.len(), 1);
+                assert_eq!(calls[0].path, "pr.list");
+                assert_eq!(calls[0].args_summary.as_deref(), Some("token=[redacted]"));
+            }
+            other => panic!("expected DynamicTool, got {other:?}"),
+        }
+
+        // Without a cell title, `goat_run` defaults to "Code mode" (never "Screen tool").
+        let mut p2 = projector();
+        let mut out2 = Vec::new();
+        p2.apply(
+            &json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "code-2",
+                "title": "mcp__goat__goat_run",
+                "status": "completed",
+                "rawInput": {"code": "return 1"}
+            }),
+            &mut out2,
+        );
+        let (_, completed2) = started_and_completed(&out2);
+        assert_eq!(completed2[0].title.as_deref(), Some("Code mode"));
+    }
+
+    #[test]
+    fn screen_run_keeps_safe_title_and_falls_back_when_absent_or_secret() {
+        let redaction = crate::tool_redaction::ToolRedaction::new("tok-0123456789", None);
+        let mut p = projector().with_redaction(Arc::new(redaction));
+        let mut out = Vec::new();
+        p.apply(
+            &json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "scr-safe",
+                "title": "Run mcp_goat_goat_screen_run?",
+                "status": "in_progress",
+                "rawInput": {
+                    "title": "Inspect login form",
+                    "code": "SECRET_SCREEN_CODE()"
+                }
+            }),
+            &mut out,
+        );
+        p.apply(
+            &json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "scr-safe",
+                "status": "completed",
+                "rawOutput": {
+                    "screenRun": {
+                        "actionCount": 2,
+                        "steps": ["click", "read"],
+                        "targets": [{"kind": "app", "label": "Safari"}]
+                    },
+                    "rawDom": "PRIVATE_DOM_CANARY"
+                }
+            }),
+            &mut out,
+        );
+        // Secret in screen title falls back fail-closed to "Screen tool".
+        p.apply(
+            &json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "scr-secret",
+                "title": "Run mcp_goat_goat_screen_run?",
+                "status": "completed",
+                "rawInput": {
+                    "title": "Check tok-0123456789",
+                    "code": "SECRET_SCREEN_CODE()"
+                }
+            }),
+            &mut out,
+        );
+
+        let (started, completed) = started_and_completed(&out);
+        assert_eq!(started.len(), 1);
+        assert_eq!(started[0].title.as_deref(), Some("Inspect login form"));
+
+        assert_eq!(completed.len(), 2);
+        let safe_done = &completed[0];
+        assert_eq!(safe_done.title.as_deref(), Some("Inspect login form"));
+        let safe_json = serde_json::to_string(safe_done).unwrap();
+        assert!(!safe_json.contains("SECRET_SCREEN_CODE"));
+        assert!(!safe_json.contains("PRIVATE_DOM_CANARY"));
+        match &safe_done.body {
+            TurnItemBody::DynamicTool {
+                tool_name,
+                input,
+                output,
+                tool_summary,
+                output_meta,
+                ..
+            } => {
+                assert_eq!(tool_name.as_deref(), Some("goat_screen_run"));
+                assert!(input.is_null());
+                assert!(output.is_none());
+                assert_eq!(
+                    tool_summary.as_deref(),
+                    Some("Inspect login form · Safari · 2 actions (click, read)")
+                );
+                let sr = output_meta
+                    .as_deref()
+                    .and_then(|m| m.screen_run.as_ref())
+                    .expect("screen_run meta kept");
+                assert_eq!(sr.title.as_deref(), Some("Inspect login form"));
+            }
+            other => panic!("expected DynamicTool, got {other:?}"),
+        }
+
+        let secret_done = &completed[1];
+        assert_eq!(secret_done.title.as_deref(), Some("Screen tool"));
+        let secret_json = serde_json::to_string(secret_done).unwrap();
+        assert!(!secret_json.contains("tok-0123456789"));
+        assert!(!secret_json.contains("SECRET_SCREEN_CODE"));
+        match &secret_done.body {
+            TurnItemBody::DynamicTool {
+                tool_summary,
+                output_meta,
+                ..
+            } => {
+                assert!(tool_summary.is_none());
+                assert!(output_meta.is_none());
+            }
+            other => panic!("expected DynamicTool, got {other:?}"),
         }
     }
 }

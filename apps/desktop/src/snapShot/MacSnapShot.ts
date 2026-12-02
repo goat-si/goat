@@ -72,6 +72,7 @@ export interface MacSnapShotOptions {
   readonly rect?: MacSnapShotRect;
   readonly includeShadow?: boolean;
   readonly timeoutMs?: number;
+  readonly includeContext?: boolean;
 }
 
 export interface MacSnapShotResult {

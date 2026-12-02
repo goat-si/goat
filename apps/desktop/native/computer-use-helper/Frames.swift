@@ -220,10 +220,11 @@ final class FrameCapture {
     let filter = SCContentFilter(desktopIndependentWindow: window)
     let configuration = SCStreamConfiguration()
     let frame = window.frame
-    let width = max(1, min(maxWidth, Int(frame.width * 2)))
-    let height = max(1, Int((Double(width) * frame.height / max(frame.width, 1)).rounded()))
-    configuration.width = width
-    configuration.height = height
+    let scale = FrameScale.displayBackingScale(for: frame)
+    let dimensions = FrameScale.captureDimensions(
+      windowFrame: frame, maxWidth: maxWidth, scaleFactor: scale)
+    configuration.width = dimensions.width
+    configuration.height = dimensions.height
     configuration.showsCursor = false
     configuration.ignoreShadowsSingleWindow = true
     SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration) {

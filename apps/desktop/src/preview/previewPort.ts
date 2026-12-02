@@ -1,5 +1,12 @@
 // GOAT 2 (new, lane P3-B plan D1): what the preview modules need from Electron and the clock, injected so
 // node:test runs them with fakes and never imports electron. main.ts passes the real ones.
+export interface PreviewNativeImage {
+  toPNG(): Uint8Array;
+  isEmpty?(): boolean;
+  getSize?(): { width: number; height: number };
+  resize?(options: { width?: number; height?: number; quality?: "good" | "better" | "best" }): PreviewNativeImage;
+}
+
 export interface PreviewPort {
   /** electron webContents.fromId. */
   readonly fromId: (webContentsId: number) => Electron.WebContents | null | undefined;
@@ -10,6 +17,8 @@ export interface PreviewPort {
   readonly clearTimeout: (handle: unknown) => void;
   /** desktop.log (v1 Effect.logWarning / logDebug). */
   readonly log: (line: string) => void;
+  /** Optional electron nativeImage.createFromBuffer for resizing CDP PNG fallback captures. */
+  readonly imageFromBuffer?: (buffer: Uint8Array) => PreviewNativeImage;
 }
 
 /**

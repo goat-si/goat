@@ -673,6 +673,10 @@ pub(crate) struct Inner {
     pub remote_update: Arc<crate::remote_update::RemoteUpdateCoordinator>,
     /// Pluggable transport executor for remote update mutations (defaults to fail-closed unconfigured).
     pub remote_update_executor: Mutex<Arc<dyn crate::remote_update_dispatch::RemoteUpdateExecutor>>,
+    /// Pluggable SSH transport for `ssh_host_prepare` / `ssh.host_prepare`.
+    pub ssh_transport: Mutex<Arc<dyn crate::ssh::host_prepare::SshTransport>>,
+    /// Fleet-wide auto-updater coordinator (`fleet_update_check`, `fleet_update_apply`, `opencodex_sync`).
+    pub fleet_updater: Mutex<Arc<crate::service::fleet_updater::FleetUpdater>>,
     /// This machine's paired phones (R-D phones slice 3b): set by the server from the data folder.
     pub phones: OnceLock<Arc<crate::phones::Phones>>,
     /// Identity alerts (refused mesh hellos), host memory only (R-D S16).
@@ -763,6 +767,8 @@ pub(crate) struct Inner {
     /// html.render references kept per thread so a row whose engine lost the result still gets
     /// its page (html_render/recover.rs; v1 recordHtmlRender / takeHtmlRender).
     pub html_renders: crate::html_render::recover::Recorded,
+    /// Live hydration and FIFO recovery for `goat_run` and `goat_screen_run` timeline rows.
+    pub cell_recovery: crate::mcp::cell_recover::CellRecovery,
     /// Sign-in links of open `signin` requests, by request. Memory only (see [SigninLink]).
     /// With the order each link was set in (a refreshed link counts as new).
     signin_links: Mutex<SigninLinks>,
@@ -1125,6 +1131,57 @@ impl Host {
         let held_queues = load_held_queues(&opts.data_dir);
         let pen_links: Arc<std::sync::Mutex<Option<Arc<crate::pen_links::PenLinks>>>> =
             Arc::default();
+        let fleet_pen_links = pen_links.clone();
+        let fleet_peers: crate::service::fleet_updater::RemotePeersFn = Arc::new(move || {
+            let links = fleet_pen_links
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
+            let Some(links) = links else {
+                return Vec::new();
+            };
+            links
+                .bound_members()
+                .into_iter()
+                .map(|(pen_node_id, device_id, name)| {
+                    let label = if name.trim().is_empty() {
+                        device_id.clone()
+                    } else {
+                        name.clone()
+                    };
+                    let ssh_host = if !name.trim().is_empty() {
+                        format!("pen-{}", name.trim())
+                    } else {
+                        format!("pen-{pen_node_id}")
+                    };
+                    crate::service::fleet_updater::FleetTarget {
+                        id: device_id.clone(),
+                        host: ssh_host.clone(),
+                        machine_label: label,
+                        is_local: false,
+                        platform: "unknown".to_owned(),
+                        aliases: vec![
+                            device_id,
+                            pen_node_id.clone(),
+                            format!("pen-{pen_node_id}"),
+                            name,
+                            ssh_host,
+                        ],
+                    }
+                })
+                .collect()
+        });
+        let release_base_url = std::env::var("GOAT2_RELEASE_BASE_URL")
+            .ok()
+            .filter(|s| !s.trim().is_empty());
+        let default_fleet_updater = Arc::new(crate::service::fleet_updater::FleetUpdater::new(
+            Arc::new(crate::service::fleet_updater::LiveFleetBackend::new(
+                "This machine",
+                crate::server::version(),
+                release_base_url,
+                fleet_peers,
+            )),
+        ));
         let host = Self {
             inner: Arc::new(Inner {
                 storage_cleanup: Default::default(),
@@ -1163,6 +1220,8 @@ impl Host {
                 remote_update_executor: Mutex::new(Arc::new(
                     crate::remote_update_dispatch::DefaultRemoteUpdateExecutor,
                 )),
+                ssh_transport: Mutex::new(Arc::new(crate::ssh::host_prepare::ProcessSshTransport)),
+                fleet_updater: Mutex::new(default_fleet_updater),
                 phones: OnceLock::new(),
                 identity_alerts: Arc::default(),
                 machine: OnceLock::new(),
@@ -1242,6 +1301,7 @@ impl Host {
                 assets,
                 uploads,
                 html_renders: Default::default(),
+                cell_recovery: Default::default(),
                 signin_links: Mutex::new((0, HashMap::new())),
                 providers,
                 projects,
@@ -1368,6 +1428,42 @@ impl Host {
             .remote_update_executor
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = executor;
+    }
+
+    /// Configured SSH transport used by `ssh_host_prepare` / `ssh.host_prepare`.
+    pub fn ssh_transport(&self) -> Arc<dyn crate::ssh::host_prepare::SshTransport> {
+        self.inner
+            .ssh_transport
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    /// Overrides the SSH transport used by `ssh_host_prepare` / `ssh.host_prepare`.
+    pub fn set_ssh_transport(&self, transport: Arc<dyn crate::ssh::host_prepare::SshTransport>) {
+        *self
+            .inner
+            .ssh_transport
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = transport;
+    }
+
+    /// Configured fleet auto-updater coordinator.
+    pub fn fleet_updater(&self) -> Arc<crate::service::fleet_updater::FleetUpdater> {
+        self.inner
+            .fleet_updater
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    /// Overrides the fleet auto-updater coordinator (useful for deterministic tests).
+    pub fn set_fleet_updater(&self, updater: Arc<crate::service::fleet_updater::FleetUpdater>) {
+        *self
+            .inner
+            .fleet_updater
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = updater;
     }
 
     /// Serve ACP registry agents from `registry`: the registry commands, `acpRegistry`
@@ -2321,6 +2417,7 @@ impl Host {
                 // output was sealed before the lock ([Self::seal_tool_outputs]), so this reads at
                 // most the kept size.
                 LogEvent::ItemCompleted(done) => {
+                    actor::redact_approval_item(self, &mut done.item);
                     actor::redact_tool_output_values(self, &mut done.item.body);
                 }
                 _ => {}
@@ -2535,6 +2632,7 @@ impl Host {
         for line in &appended.lines {
             if let LogEvent::RunFinished(done) = &line.event {
                 self.inner.html_renders.end_run(id, &done.run_id);
+                self.inner.cell_recovery.end_run(id, &done.run_id);
                 self.inner
                     .turn_code_task_counts
                     .lock()
@@ -2606,6 +2704,61 @@ impl Host {
             .running_items
             .insert(item.id.clone(), Arc::clone(&item));
         let _ = entry.tx.send(ThreadLive::ItemStarted(item));
+    }
+
+    /// Atomically update and rebroadcast the single best-matching currently running `goat_run` row
+    /// for `(thread_id, run_id)` under the `live` lock so a completed or ended item can never be
+    /// reinserted as running.
+    pub(crate) fn rebroadcast_code_run_progress(
+        &self,
+        thread_id: &ThreadId,
+        run_id: &RunId,
+        snapshot: &crate::mcp::cell_recover::CodeRunSnapshot,
+    ) {
+        let _publication = self.inner.approval_values.publication();
+        let mut live = self.inner.live.lock().expect("live");
+        let Some(entry) = live.get_mut(thread_id) else {
+            return;
+        };
+        let mut candidates: Vec<(&ItemId, &Arc<goat2_contracts::TurnItem>)> = entry
+            .running_items
+            .iter()
+            .filter(|(_, item)| {
+                item.run_id.as_ref() == Some(run_id)
+                    && matches!(
+                        &item.body,
+                        goat2_contracts::TurnItemBody::DynamicTool {
+                            tool_name,
+                            input,
+                            ..
+                        } if goat2_contracts::is_code_run_tool_call(
+                            tool_name.as_deref(),
+                            input,
+                        )
+                    )
+            })
+            .collect();
+        if candidates.is_empty() {
+            return;
+        }
+        // Prefer an exact title match when multiple goat_run calls overlap; otherwise pick the
+        // earliest started running item deterministically.
+        candidates.sort_by(|(_, a), (_, b)| {
+            let a_exact = snapshot.title.is_some() && a.title == snapshot.title;
+            let b_exact = snapshot.title.is_some() && b.title == snapshot.title;
+            b_exact
+                .cmp(&a_exact)
+                .then_with(|| a.ordinal.cmp(&b.ordinal))
+                .then_with(|| a.started_at.cmp(&b.started_at))
+                .then_with(|| a.id.as_str().cmp(b.id.as_str()))
+        });
+        let target_id = candidates[0].0.clone();
+        let mut updated = (**candidates[0].1).clone();
+        crate::mcp::cell_recover::apply_code_run_snapshot(&mut updated, snapshot, true);
+        actor::redact_approval_item(self, &mut updated);
+        let updated: Arc<goat2_contracts::TurnItem> = Arc::from(Box::new(updated));
+        entry.running_items.insert(target_id, Arc::clone(&updated));
+        let _ = entry.tx.send(ThreadLive::ItemStarted(updated));
     }
 
     /// Streaming text for an unfinished item (never stored).

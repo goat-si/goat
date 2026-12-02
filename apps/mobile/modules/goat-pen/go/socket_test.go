@@ -181,19 +181,18 @@ func TestPeerEOFMidFrame(t *testing.T) {
 	}
 }
 
-// The phone takes host frames up to maxReceiveBytes (v1's 128 MiB), well above the 8 MiB it may send: a read_page of
-// 500 lines can be ~32 MB (cc-01 review r1 finding 1). One byte more is refused.
+// The phone takes host frames up to maxReceiveBytes (8 MiB, matching HOST_FRAME_MAX_BYTES C5-28).
+// One byte more is refused.
 func TestIncomingLimit(t *testing.T) {
 	s, p, _ := pair(t)
 	p.SetReadLimit(maxReceiveBytes + 1)
 	result := make(chan error, 1)
-	const page = 32 * 1024 * 1024
 	go func() {
-		result <- p.Write(context.Background(), websocket.MessageText, []byte(strings.Repeat("a", page)))
+		result <- p.Write(context.Background(), websocket.MessageText, []byte(strings.Repeat("a", maxReceiveBytes)))
 	}()
 	text, err := s.RecvText()
-	if err != nil || len(text) != page {
-		t.Fatalf("32 MB host frame: %d %v", len(text), err)
+	if err != nil || len(text) != maxReceiveBytes {
+		t.Fatalf("8 MiB host frame: %d %v", len(text), err)
 	}
 	if err := <-result; err != nil {
 		t.Fatal(err)
@@ -365,4 +364,125 @@ func TestSendTextPreservesStrictFIFOOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	<-s.writerDone
+}
+
+func TestLocalCloseReportsCleanCodeAndReason(t *testing.T) {
+	s, srv, _ := pair(t)
+	recvErr := make(chan error, 1)
+	go func() {
+		_, err := s.RecvText()
+		recvErr <- err
+	}()
+	peerErr := make(chan error, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_, _, err := srv.Read(ctx)
+		peerErr <- err
+	}()
+	time.Sleep(20 * time.Millisecond)
+	if err := s.Close(1000, "governor-evicted"); err != nil {
+		t.Fatalf("Close returned error: %v", err)
+	}
+	select {
+	case err := <-recvErr:
+		if err == nil || err.Error() != "closed:1000:governor-evicted" {
+			t.Fatalf("expected clean local close error, got: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("RecvText remained blocked after local Close")
+	}
+	select {
+	case err := <-peerErr:
+		var ce websocket.CloseError
+		if !errors.As(err, &ce) || ce.Code != websocket.StatusNormalClosure || ce.Reason != "governor-evicted" {
+			t.Fatalf("expected peer to observe close frame 1000/governor-evicted, got: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("peer Read remained blocked after local Close")
+	}
+}
+
+type relayErrorStream struct {
+	io.ReadWriteCloser
+	mu      sync.Mutex
+	readErr error
+}
+
+func (r *relayErrorStream) setReadErr(err error) {
+	r.mu.Lock()
+	r.readErr = err
+	r.mu.Unlock()
+}
+
+func (r *relayErrorStream) Read(p []byte) (int, error) {
+	n, err := r.ReadWriteCloser.Read(p)
+	if err != nil {
+		r.mu.Lock()
+		injected := r.readErr
+		r.mu.Unlock()
+		if injected != nil {
+			return 0, injected
+		}
+	}
+	return n, err
+}
+
+func TestMidStreamRelayOverCap4430ReportsClosed4430(t *testing.T) {
+	client, server := net.Pipe()
+	wrapped := &relayErrorStream{ReadWriteCloser: client}
+	listener := &pipeListener{conn: server, done: make(chan struct{})}
+	accepted := make(chan *websocket.Conn, 1)
+	failures := make(chan error, 1)
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			failures <- err
+			return
+		}
+		accepted <- c
+	})}
+	go srv.Serve(listener)
+	sock, err := openSocket(context.Background(), wrapped, "node-id", "/ws")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var peer *websocket.Conn
+	select {
+	case peer = <-accepted:
+	case err = <-failures:
+		t.Fatal(err)
+	}
+	defer func() {
+		client.Close()
+		server.Close()
+		listener.Close()
+		srv.Close()
+	}()
+
+	// Prove the socket is already open and exchanging traffic before 4430 arrives.
+	writeDone := make(chan error, 1)
+	go func() { writeDone <- peer.Write(context.Background(), websocket.MessageText, []byte("before-cap")) }()
+	got, err := sock.RecvText()
+	if err != nil || got != "before-cap" {
+		t.Fatalf("initial RecvText = %q, err=%v", got, err)
+	}
+	if err := <-writeDone; err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate the relay terminating the underlying Pen stream mid-session with close code 4430.
+	wrapped.setReadErr(fakeCloseErr{code: 4430, msg: "closed 4430"})
+	_ = server.Close()
+
+	_, err = sock.RecvText()
+	if err == nil {
+		t.Fatal("expected RecvText to fail with closed:4430")
+	}
+	if err.Error() != "closed:4430:ERR_PEN_OVER_CAP" {
+		t.Fatalf("RecvText error = %q, want closed:4430:ERR_PEN_OVER_CAP", err.Error())
+	}
+	if CloseCodeOf(err) != 4430 {
+		t.Fatalf("CloseCodeOf(err) = %d, want 4430", CloseCodeOf(err))
+	}
 }

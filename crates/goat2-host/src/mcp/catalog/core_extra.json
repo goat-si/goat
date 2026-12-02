@@ -140,22 +140,40 @@
   {
     "path": "thread.search",
     "name": "goat_thread_search",
-    "summary": "Search GOAT threads by title or message content",
-    "description": "Search threads on this host by query text, optionally scoped to a projectId, with cursor pagination.",
+    "summary": "Search GOAT threads by keyword across titles and message content",
+    "description": "Search threads on this host by keyword across titles and message bodies, with budget-aware pagination. Bot and unbound threads search all projects by default; repo-bound threads default to their own project unless allProjects: true or projectId is passed. Use thread.list to browse by scope or status.",
     "effect": "read",
     "requires": "thread",
     "inputSchema": {
       "type": "object",
       "properties": {
-        "query": { "type": "string" },
-        "projectId": { "type": "string" },
-        "allProjects": { "type": "boolean" },
+        "query": {
+          "type": "string",
+          "description": "Non-empty keyword query matched against thread titles and indexed message text."
+        },
+        "projectId": {
+          "type": "string",
+          "description": "Restrict search to one projectId. Cannot be combined with allProjects: true."
+        },
+        "allProjects": {
+          "type": "boolean",
+          "description": "Search across all projects. Defaults to true for Bot and unbound/scratch threads when projectId is omitted."
+        },
+        "detail": {
+          "type": "string",
+          "enum": ["summary", "full"],
+          "description": "Item detail level: \"summary\" (default) returns compact hits and thread summaries; \"full\" returns complete snippets and thread cards."
+        },
         "limit": {
           "type": "integer",
           "minimum": 1,
-          "maximum": 50
+          "maximum": 50,
+          "description": "Maximum matches per page (default 20, max 50). Pages stop cleanly under the 8 KB MCP reply budget with nextCursor and truncatedByBudget."
         },
-        "cursor": { "type": "string" }
+        "cursor": {
+          "type": "string",
+          "description": "Offset cursor returned as nextCursor from the previous page."
+        }
       },
       "required": ["query"],
       "additionalProperties": false
@@ -165,11 +183,12 @@
         "title": "Search threads matching a topic",
         "args": {
           "query": "checkout race",
+          "detail": "summary",
           "limit": 10
         }
       }
     ],
-    "guide": "Search thread titles and indexed messages on this host. Pass projectId to narrow to one project and nextCursor from a truncated result for the next page.",
+    "guide": "Use thread.search for keyword search across thread titles and indexed messages (use thread.list instead to list/browse threads by scope, status, or recency). Defaults to detail:\"summary\" and packs pages strictly under the 8 KB MCP reply budget with nextCursor, hasMore, returned, total, and truncatedByBudget.",
     "annotations": {
       "title": "Search GOAT threads",
       "idempotentHint": true,

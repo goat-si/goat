@@ -20,6 +20,12 @@ pub const MAX_DESKTOP_APP_ALIASES: usize = 16;
 pub const MAX_DESKTOP_APP_LABEL_UTF16: usize = 256;
 /// Maximum UTF-16 code units for a bundle path.
 pub const MAX_DESKTOP_APP_PATH_UTF16: usize = 2048;
+/// Maximum UTF-16 code units for a native app icon bundle/app identifier.
+pub const MAX_NATIVE_APP_ICON_ID_UTF16: usize = 512;
+/// Maximum UTF-16 code units for a native app icon display name lookup.
+pub const MAX_NATIVE_APP_ICON_DISPLAY_NAME_UTF16: usize = 160;
+/// Maximum UTF-16 code units for a desktop app's relative or inline PNG icon URL.
+pub const MAX_DESKTOP_APP_ICON_URL_UTF16: usize = 4096;
 
 fn plain_line(s: &str) -> bool {
     !s.chars()
@@ -36,6 +42,160 @@ fn valid_path(s: &str) -> bool {
     (1..=MAX_DESKTOP_APP_PATH_UTF16).contains(&s.encode_utf16().count())
         && s.trim() == s
         && plain_line(s)
+}
+
+fn valid_app_identifier(s: &str) -> bool {
+    (1..=MAX_NATIVE_APP_ICON_ID_UTF16).contains(&s.encode_utf16().count())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+fn valid_display_name(s: &str) -> bool {
+    (1..=MAX_NATIVE_APP_ICON_DISPLAY_NAME_UTF16).contains(&s.encode_utf16().count())
+        && s.trim() == s
+        && plain_line(s)
+        && !s.contains('/')
+        && !s.contains('\\')
+}
+
+fn valid_icon_url(s: &str) -> bool {
+    if !(1..=MAX_DESKTOP_APP_ICON_URL_UTF16).contains(&s.encode_utf16().count())
+        || !plain_line(s)
+        || s.chars().any(char::is_whitespace)
+    {
+        return false;
+    }
+    if let Some(rest) = s.strip_prefix("/api/assets/") {
+        let Some((token, name)) = rest.split_once('/') else {
+            return false;
+        };
+        if token.is_empty()
+            || name.is_empty()
+            || name.contains('/')
+            || name.contains('\\')
+            || name.contains('?')
+            || name.contains('#')
+            || token == "."
+            || token == ".."
+            || name == "."
+            || name == ".."
+        {
+            return false;
+        }
+        return token
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+    }
+    if let Some(b64) = s.strip_prefix("data:image/png;base64,") {
+        return !b64.is_empty()
+            && b64
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='));
+    }
+    false
+}
+
+/// Reference to a native desktop application whose icon the host should resolve and serve as PNG
+/// (matches GOAT 1 `NativeAppIconReference` plus `bundle-id` alias).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, TS, JsonSchema)]
+#[serde(tag = "_tag", deny_unknown_fields)]
+pub enum NativeAppIconRef {
+    /// macOS `.app` bundle path (strictly validated on the host against traversal/symlinks).
+    #[serde(rename = "app-path", rename_all = "camelCase")]
+    #[schemars(extend("additionalProperties" = false))]
+    AppPath {
+        #[schemars(length(min = 1, max = 2048))]
+        path: String,
+    },
+    /// macOS bundle identifier (e.g. `"com.apple.Safari"`).
+    #[serde(rename = "bundle-id", rename_all = "camelCase")]
+    #[schemars(extend("additionalProperties" = false))]
+    BundleId {
+        #[schemars(length(min = 1, max = 512), regex(pattern = r"^[A-Za-z0-9._-]+$"))]
+        bundle_id: String,
+    },
+    /// GOAT 1 `app-id` identifier (macOS bundle identifier or app id, e.g. `"com.apple.Safari"`).
+    #[serde(rename = "app-id", rename_all = "camelCase")]
+    #[schemars(extend("additionalProperties" = false))]
+    AppId {
+        #[schemars(length(min = 1, max = 512), regex(pattern = r"^[A-Za-z0-9._-]+$"))]
+        app_id: String,
+    },
+    /// App display name fallback (e.g. `"Safari"`).
+    #[serde(rename = "display-name", rename_all = "camelCase")]
+    #[schemars(extend("additionalProperties" = false))]
+    DisplayName {
+        #[schemars(
+            length(min = 1, max = 160),
+            regex(
+                pattern = r"^[^\s/\\\x00-\x1f\x7f-\x9f\u2028\u2029]([^/\\\x00-\x1f\x7f-\x9f\u2028\u2029]*[^\s/\\\x00-\x1f\x7f-\x9f\u2028\u2029])?$"
+            )
+        )]
+        display_name: String,
+    },
+}
+
+impl NativeAppIconRef {
+    pub fn valid(&self) -> bool {
+        match self {
+            Self::AppPath { path } => valid_path(path),
+            Self::BundleId { bundle_id } => valid_app_identifier(bundle_id),
+            Self::AppId { app_id } => valid_app_identifier(app_id),
+            Self::DisplayName { display_name } => valid_display_name(display_name),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "_tag", deny_unknown_fields)]
+enum NativeAppIconRefWire {
+    #[serde(rename = "app-path", rename_all = "camelCase")]
+    AppPath { path: String },
+    #[serde(rename = "bundle-id", rename_all = "camelCase")]
+    BundleId { bundle_id: String },
+    #[serde(rename = "app-id", rename_all = "camelCase")]
+    AppId { app_id: String },
+    #[serde(rename = "display-name", rename_all = "camelCase")]
+    DisplayName { display_name: String },
+}
+
+impl Serialize for NativeAppIconRef {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        if !self.valid() {
+            return Err(serde::ser::Error::custom(
+                "invalid native app icon reference",
+            ));
+        }
+        match self {
+            Self::AppPath { path } => NativeAppIconRefWire::AppPath { path: path.clone() },
+            Self::BundleId { bundle_id } => NativeAppIconRefWire::BundleId {
+                bundle_id: bundle_id.clone(),
+            },
+            Self::AppId { app_id } => NativeAppIconRefWire::AppId {
+                app_id: app_id.clone(),
+            },
+            Self::DisplayName { display_name } => NativeAppIconRefWire::DisplayName {
+                display_name: display_name.clone(),
+            },
+        }
+        .serialize(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for NativeAppIconRef {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let bad = || serde::de::Error::custom("invalid native app icon reference");
+        let w = NativeAppIconRefWire::deserialize(d).map_err(|_| bad())?;
+        let v = match w {
+            NativeAppIconRefWire::AppPath { path } => Self::AppPath { path },
+            NativeAppIconRefWire::BundleId { bundle_id } => Self::BundleId { bundle_id },
+            NativeAppIconRefWire::AppId { app_id } => Self::AppId { app_id },
+            NativeAppIconRefWire::DisplayName { display_name } => {
+                Self::DisplayName { display_name }
+            }
+        };
+        if v.valid() { Ok(v) } else { Err(bad()) }
+    }
 }
 
 /// Typed reason why Computer Use is currently unavailable or degraded on this host so the `@`
@@ -135,6 +295,17 @@ pub struct DesktopAppEntry {
     #[ts(optional)]
     #[schemars(with = "String", length(min = 1, max = 2048))]
     pub path: Option<String>,
+    /// Optional host-served relative asset URL (`/api/assets/<token>/native-app-icon.png`) or
+    /// inline PNG data URL for this app's icon when already cached or resolved without blocking.
+    #[ts(optional)]
+    #[schemars(
+        with = "String",
+        length(min = 1, max = 4096),
+        regex(
+            pattern = r"^(/api/assets/[A-Za-z0-9._-]+/[^/\\?#\s\x00-\x1f\x7f-\x9f\u2028\u2029]+|data:image/png;base64,[A-Za-z0-9+/=]+)$"
+        )
+    )]
+    pub icon_url: Option<String>,
     /// Search aliases combining localized name, English/filesystem name, and bundle identifier
     /// (e.g. `["메모", "Notes", "com.apple.Notes"]`) so queries in any locale find the app.
     #[ts(optional, as = "Option<Vec<String>>")]
@@ -176,6 +347,7 @@ impl DesktopAppEntry {
             && valid_label(&self.name)
             && self.bundle_id.as_deref().is_none_or(valid_label)
             && self.path.as_deref().is_none_or(valid_path)
+            && self.icon_url.as_deref().is_none_or(valid_icon_url)
             && self.aliases.len() <= MAX_DESKTOP_APP_ALIASES
             && self.aliases.iter().all(|a| valid_label(a))
             && self
@@ -207,6 +379,12 @@ struct DesktopAppEntryWire {
         deserialize_with = "crate::serde_util::present_nonnull"
     )]
     path: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    icon_url: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     aliases: Vec<String>,
     running: bool,
@@ -246,6 +424,7 @@ impl Serialize for DesktopAppEntry {
             name: self.name.clone(),
             bundle_id: self.bundle_id.clone(),
             path: self.path.clone(),
+            icon_url: self.icon_url.clone(),
             aliases: self.aliases.clone(),
             running: self.running,
             frontmost: self.frontmost,
@@ -269,6 +448,7 @@ impl<'de> Deserialize<'de> for DesktopAppEntry {
             name: w.name,
             bundle_id: w.bundle_id,
             path: w.path,
+            icon_url: w.icon_url,
             aliases: w.aliases,
             running: w.running,
             frontmost: w.frontmost,

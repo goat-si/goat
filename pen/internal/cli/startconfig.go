@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 
@@ -12,7 +11,9 @@ import (
 
 // startConfig applies a start's --relay list (when given) and --name to config.json in one
 // change under the state lock, so a relay change the daemon or another command made since is
-// kept. afterConfigRead runs once the flags are read and before the change (tests).
+// kept. Zero relays is valid for direct / Tailscale-only mode; any configured relay URL is
+// still validated by daemon.ValidRelays. afterConfigRead runs once the flags are read and
+// before the change (tests).
 func startConfig(st *state.Store, relayURLs []string, name string) (state.Config, error) {
 	var list []string
 	for _, u := range relayURLs {
@@ -42,12 +43,9 @@ func startConfig(st *state.Store, relayURLs []string, name string) (state.Config
 		if next.Name == "" {
 			next.Name = defaultName()
 		}
-		switch {
-		case len(next.RelayList()) == 0:
-			bad = errNoRelay
-		case !ident.ValidName(next.Name):
+		if !ident.ValidName(next.Name) {
 			bad = fmt.Errorf("invalid name %q (1-32 of a-z 0-9 - _ ., starting with a letter or digit)", next.Name)
-		default:
+		} else {
 			*c = next
 		}
 		out = *c
@@ -60,5 +58,3 @@ func startConfig(st *state.Store, relayURLs []string, name string) (state.Config
 
 var afterConfigRead func()
 var duringConfigUpdate func()
-
-var errNoRelay = errors.New("no relay configured; pass --relay https://<relay>")

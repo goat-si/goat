@@ -29,6 +29,7 @@ func TestAForgetTheServiceRefuses403IsShownInLs(t *testing.T) {
 		o.OnForget = func(_ string, _ error, kept bool) { seen <- kept }
 	})
 	bindTo(t, a, f, f.Key())
+	unlockMesh(t, a)
 	b := newcomer(t)
 	as := f.Issue(testSub, "me@example.com", b.SignPub, b.NoisePub, time.Now())
 	if _, _, err := AccountJoin(ctx, []string{rs.URL}, b, "b", as, offeredBy(t, a)); err != nil {

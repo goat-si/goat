@@ -1157,6 +1157,9 @@ async fn start_inner(
         registry: drain_registry.clone(),
         listener_id: drain_listener_id,
     };
+    // Host-managed speech service (wired into both the loopback HTTP router and the paired-phone
+    // Pen router so paired phones can reach `/ws/speech/{session_id}` and `/api/voice/*`).
+    let speech = crate::speech::SpeechService::new(data_dir.clone(), ui_token.clone());
     // This host's Pen service goat2 (R-D S14): other machines of its mesh read its cards over Pen.
     let sched_touch = host.inner.sched.clone();
     let _ = host
@@ -1177,11 +1180,11 @@ async fn start_inner(
                 drain_registry: Some(drain_registry),
                 local_device_id: Some(control_machine_id),
                 raft_reconnect_policy: crate::pen_service::RaftReconnectPolicy::default(),
+                speech: Some(speech.clone()),
             },
         ));
 
     let lifecycle = crate::lifecycle::Lifecycle::new(snapshots.clone(), cfg.owner);
-    let speech = crate::speech::SpeechService::new(data_dir.clone(), ui_token.clone());
     let health = json!({
         "ok": true,
         "generation": generation,

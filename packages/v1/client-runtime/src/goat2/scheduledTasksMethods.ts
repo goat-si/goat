@@ -1,0 +1,524 @@
+import {
+  CommandId,
+  ProjectId,
+  ProviderInstanceId,
+  RunId,
+  ScheduledTask,
+  ScheduledTaskError,
+  ScheduledTaskId,
+  ScheduledTaskListResult,
+  ScheduledTaskWebhookFilter,
+  ScheduledTaskWebhookUrlUnavailableReason,
+  ThreadId,
+  WS_METHODS,
+  type ScheduledTask as ScheduledTaskType,
+  type ScheduledTaskDeleteInput,
+  type ScheduledTaskListInput,
+  type ScheduledTaskListResult as ScheduledTaskListResultType,
+  type ScheduledTaskMutationResult,
+  type ScheduledTaskRotateWebhookTokenInput,
+  type ScheduledTaskRun,
+  type ScheduledTaskRunNowInput,
+  type ScheduledTaskRunNowResult,
+  type ScheduledTaskSchedule as V1ScheduledTaskSchedule,
+  type ScheduledTaskSetEnabledInput,
+  type ScheduledTaskUpsertInput,
+  type ScheduledTaskWebhookEndpoint,
+} from "@goat/contracts";
+import type {
+  ScheduledTaskLastRun,
+  ScheduledTaskSchedule as Goat2ScheduledTaskSchedule,
+  ScheduledTaskView,
+} from "@goat2/contracts-rs";
+import * as Cause from "effect/Cause";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
+import {
+  Goat2CommandError,
+  Goat2ResultUnknownError,
+  Goat2WireClosedError,
+  Goat2WireError,
+  type makeGoat2Wire,
+} from "./wire.ts";
+
+type Wire = Effect.Success<ReturnType<typeof makeGoat2Wire>>;
+type ScheduledTasksListener = (result: ScheduledTaskListResultType) => void;
+
+export const DEFAULT_SCHEDULED_TASKS_POLL_INTERVAL_MS = 15_000;
+
+export interface Goat2ScheduledTasksSubscribeOptions {
+  readonly pollIntervalMs?: number;
+}
+
+const FALLBACK_ISO = "1970-01-01T00:00:00.000Z";
+const DEFAULT_MODEL_INSTANCE = ProviderInstanceId.make("codex");
+const DESKTOP_ONLY_MESSAGE =
+  "Creating, editing, or deleting routines is only available on desktop.";
+
+function snapshotSignature(tasks: ReadonlyArray<ScheduledTaskType>): string {
+  return JSON.stringify(tasks);
+}
+
+const decodeScheduledTask = Schema.decodeUnknownSync(ScheduledTask);
+const decodeScheduledTaskList = Schema.decodeUnknownSync(ScheduledTaskListResult);
+const decodeWebhookFilterOption = Schema.decodeUnknownOption(ScheduledTaskWebhookFilter);
+const decodeWebhookUnavailableReasonOption = Schema.decodeUnknownOption(
+  ScheduledTaskWebhookUrlUnavailableReason,
+);
+
+const scheduledTaskListeners = new WeakMap<Wire, Set<ScheduledTasksListener>>();
+const latestTasksByWire = new WeakMap<Wire, ReadonlyArray<ScheduledTaskType>>();
+
+function addScheduledTaskListener(wire: Wire, listener: ScheduledTasksListener): () => void {
+  let listeners = scheduledTaskListeners.get(wire);
+  if (!listeners) {
+    listeners = new Set();
+    scheduledTaskListeners.set(wire, listeners);
+  }
+  listeners.add(listener);
+  return () => {
+    const current = scheduledTaskListeners.get(wire);
+    if (!current) return;
+    current.delete(listener);
+    if (current.size === 0) scheduledTaskListeners.delete(wire);
+  };
+}
+
+function publishScheduledTasks(wire: Wire, tasks: ReadonlyArray<ScheduledTaskType>): void {
+  latestTasksByWire.set(wire, tasks);
+  const listeners = scheduledTaskListeners.get(wire);
+  if (!listeners || listeners.size === 0) return;
+  const snapshot: ScheduledTaskListResultType = { tasks };
+  for (const listener of [...listeners]) {
+    listener(snapshot);
+  }
+}
+
+function publishUpdatedScheduledTask(wire: Wire, task: ScheduledTaskType): void {
+  const previous = latestTasksByWire.get(wire);
+  if (!previous) {
+    publishScheduledTasks(wire, [task]);
+    return;
+  }
+  let replaced = false;
+  const next = previous.map((existing) => {
+    if (existing.id === task.id) {
+      replaced = true;
+      return task;
+    }
+    return existing;
+  });
+  publishScheduledTasks(wire, replaced ? next : [...next, task]);
+}
+
+function wireDetail(error: unknown, fallback: string): string {
+  if (error instanceof Goat2CommandError || error instanceof Goat2WireError) {
+    return error.message || fallback;
+  }
+  if (error instanceof Goat2WireClosedError || error instanceof Goat2ResultUnknownError) {
+    return error.reason || fallback;
+  }
+  if (error instanceof Error && error.message.trim().length > 0) return error.message;
+  return fallback;
+}
+
+function normalizeIsoOrNull(value: string | null | undefined): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function mapRunDispatchStatus(raw: string): ScheduledTaskRun["dispatchStatus"] {
+  if (raw === "dispatching" || raw === "accepted" || raw === "failed" || raw === "unknown") {
+    return raw;
+  }
+  return "unknown";
+}
+
+function mapRunStatus(raw: string): ScheduledTaskRun["status"] {
+  if (raw === "succeeded") return "completed";
+  if (
+    raw === "dispatching" ||
+    raw === "queued" ||
+    raw === "running" ||
+    raw === "completed" ||
+    raw === "failed" ||
+    raw === "interrupted" ||
+    raw === "cancelled" ||
+    raw === "rolled_back" ||
+    raw === "unknown"
+  ) {
+    return raw;
+  }
+  return "unknown";
+}
+
+function mapSchedule(schedule: Goat2ScheduledTaskSchedule): V1ScheduledTaskSchedule {
+  if (schedule.type === "interval") {
+    return {
+      type: "interval",
+      everyMs: Math.max(1, Math.floor(schedule.everyMs)),
+    };
+  }
+  if (schedule.type === "fixed_time") {
+    const weekdays = schedule.weekdays?.filter(
+      (day) => Number.isInteger(day) && day >= 0 && day <= 6,
+    );
+    return {
+      type: "fixed_time",
+      timeOfDay: schedule.timeOfDay,
+      ...(weekdays !== undefined ? { weekdays } : {}),
+    };
+  }
+  const signature = schedule.signature
+    ? {
+        header: schedule.signature.header.trim() || "x-signature",
+        encoding: schedule.signature.encoding === "base64" ? ("base64" as const) : ("hex" as const),
+        prefix: schedule.signature.prefix ?? "",
+        ...(schedule.signature.required === true ? { required: true as const } : {}),
+        ...(schedule.signature.secretSet ? { secretSet: true } : {}),
+      }
+    : null;
+  const filters = schedule.filters
+    ?.map((filter) => Option.getOrUndefined(decodeWebhookFilterOption(filter)))
+    .filter((entry): entry is NonNullable<typeof entry> => entry !== undefined);
+  return {
+    type: "webhook",
+    signature,
+    ...(schedule.maxDeliveryAgeMinutes !== undefined
+      ? { maxDeliveryAgeMinutes: schedule.maxDeliveryAgeMinutes }
+      : {}),
+    ...(schedule.dedupe !== undefined ? { dedupe: schedule.dedupe } : {}),
+    ...(filters !== undefined ? { filters } : {}),
+    ...(schedule.allowChecksWithoutPullRequest !== undefined
+      ? { allowChecksWithoutPullRequest: schedule.allowChecksWithoutPullRequest }
+      : {}),
+  };
+}
+
+function mapLastRun(run: ScheduledTaskLastRun | null): ScheduledTaskRun | undefined {
+  if (!run) return undefined;
+  const requestedAt = normalizeIsoOrNull(run.requestedAt) ?? FALLBACK_ISO;
+  const dispatchedAt = normalizeIsoOrNull(run.dispatchedAt);
+  const completedAt = normalizeIsoOrNull(run.completedAt);
+  return {
+    firingId: CommandId.make(run.firingId.trim() || "firing"),
+    dispatchStatus: mapRunDispatchStatus(run.dispatchStatus),
+    status: mapRunStatus(run.status),
+    threadId: run.threadId && run.threadId.trim().length > 0 ? ThreadId.make(run.threadId) : null,
+    runId: run.runId && run.runId.trim().length > 0 ? RunId.make(run.runId) : null,
+    requestedAt,
+    dispatchedAt,
+    startedAt: dispatchedAt ?? requestedAt,
+    completedAt,
+  };
+}
+
+function mapWebhookEndpoint(view: ScheduledTaskView): ScheduledTaskWebhookEndpoint | undefined {
+  if (view.schedule.type !== "webhook") return undefined;
+  const url = normalizeIsoOrNull(view.webhookUrl);
+  const unavailableReason = Option.getOrUndefined(
+    decodeWebhookUnavailableReasonOption(view.webhookUrlUnavailableReason),
+  );
+  return {
+    path: url ?? `/webhooks/${view.scheduledTaskId}`,
+    url,
+    ...(unavailableReason !== undefined ? { urlUnavailableReason: unavailableReason } : {}),
+    hasSecret: view.webhookSignature !== null || view.webhookSignatureSecretRef !== null,
+  };
+}
+
+export function adaptGoat2ScheduledTaskView(view: ScheduledTaskView): ScheduledTaskType {
+  const id = ScheduledTaskId.make(view.scheduledTaskId.trim() || "scheduled-task");
+  const title = view.title.trim() || view.scheduledTaskId.trim() || "Routine";
+  const prompt = view.prompt.trim() || title;
+  const projectId = ProjectId.make(view.projectId.trim() || "default");
+  const threadId =
+    view.boundThreadId && view.boundThreadId.trim().length > 0
+      ? ThreadId.make(view.boundThreadId.trim())
+      : null;
+  const threadMode = view.freshSession
+    ? "fresh_session"
+    : threadId !== null
+      ? "continue"
+      : "new_thread";
+  const lastRunAt = normalizeIsoOrNull(view.lastRunAt);
+  const nextRunAt = normalizeIsoOrNull(view.nextRunAt);
+  const anchorTimestamp = lastRunAt ?? nextRunAt ?? FALLBACK_ISO;
+  const lastRun = mapLastRun(view.lastRun);
+  const webhook = mapWebhookEndpoint(view);
+  const recentRuns = view.recentRuns.map((run) => ({
+    firingId: CommandId.make(run.firingId.trim() || "firing"),
+    ...(run.threadId && run.threadId.trim().length > 0
+      ? { taskThreadId: ThreadId.make(run.threadId.trim()) }
+      : {}),
+    status: mapRunStatus(run.status),
+    requestedAt: normalizeIsoOrNull(run.requestedAt) ?? FALLBACK_ISO,
+    completedAt: normalizeIsoOrNull(run.completedAt),
+    ...(run.dispatchStatus === "failed" ? { dispatchFailed: true as const } : {}),
+  }));
+
+  return decodeScheduledTask({
+    ...(view.routineMode === "check_in" || view.routineMode === "work"
+      ? { routineMode: view.routineMode }
+      : {}),
+    id,
+    title,
+    prompt,
+    enabled: view.enabled,
+    notificationPolicy: view.notificationPolicy,
+    schedule: mapSchedule(view.schedule),
+    projectId,
+    threadId,
+    threadMode,
+    workspaceStrategy: { type: "root" },
+    modelSelection: { instanceId: DEFAULT_MODEL_INSTANCE, model: "default" },
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    createdBy: "user",
+    creationSource: "server",
+    createdAt: anchorTimestamp,
+    updatedAt: anchorTimestamp,
+    nextRunAt,
+    lastRunAt,
+    lastRunStatus: view.lastRunStatus,
+    ...(lastRun !== undefined ? { lastRun } : {}),
+    lastRunError: view.lastRunError,
+    runCount: Math.max(0, Math.floor(view.runCount)),
+    ...(webhook !== undefined ? { webhook } : {}),
+    ...(view.recentRunsIncomplete ? { recentRunsIncomplete: true as const } : {}),
+    ...(recentRuns.length > 0 ? { recentRuns } : {}),
+  });
+}
+
+export function listGoat2ScheduledTasks(
+  wire: Wire,
+  _input?: ScheduledTaskListInput,
+): Effect.Effect<ScheduledTaskListResultType, ScheduledTaskError> {
+  return wire.command({ type: "list_scheduled_tasks" }).pipe(
+    Effect.flatMap((value) => {
+      const views = value?.scheduledTasks;
+      if (!views) {
+        return Effect.fail(
+          new ScheduledTaskError({
+            message: "Host did not return scheduled tasks.",
+          }),
+        );
+      }
+      return Effect.try({
+        try: () => decodeScheduledTaskList({ tasks: views.map(adaptGoat2ScheduledTaskView) }),
+        catch: (cause) =>
+          new ScheduledTaskError({
+            message: wireDetail(cause, "Could not decode scheduled tasks."),
+            cause,
+          }),
+      });
+    }),
+    Effect.tap((result) => Effect.sync(() => publishScheduledTasks(wire, result.tasks))),
+    Effect.mapError((error) =>
+      error instanceof ScheduledTaskError
+        ? error
+        : new ScheduledTaskError({
+            message: wireDetail(error, "Could not load scheduled tasks."),
+            cause: error,
+          }),
+    ),
+  );
+}
+
+export function subscribeGoat2ScheduledTasks(
+  wire: Wire,
+  input?: ScheduledTaskListInput,
+  options: Goat2ScheduledTasksSubscribeOptions = {},
+): Stream.Stream<ScheduledTaskListResultType, ScheduledTaskError> {
+  const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_SCHEDULED_TASKS_POLL_INTERVAL_MS;
+  return Stream.callback<ScheduledTaskListResultType, ScheduledTaskError>(
+    (queue) =>
+      Effect.gen(function* () {
+        const initial = yield* listGoat2ScheduledTasks(wire, input);
+        let lastSignature = snapshotSignature(initial.tasks);
+        Queue.offerUnsafe(queue, initial);
+        const unregister = yield* Effect.acquireRelease(
+          Effect.sync(() =>
+            addScheduledTaskListener(wire, (next) => {
+              const nextSignature = snapshotSignature(next.tasks);
+              if (nextSignature === lastSignature) return;
+              lastSignature = nextSignature;
+              Queue.offerUnsafe(queue, next);
+            }),
+          ),
+          (release) => Effect.sync(release),
+        );
+        const pollFiber =
+          pollIntervalMs > 0 && Number.isFinite(pollIntervalMs)
+            ? yield* Effect.forkScoped(
+                Effect.gen(function* () {
+                  while (true) {
+                    yield* Effect.sleep(Duration.millis(pollIntervalMs));
+                    const result = yield* listGoat2ScheduledTasks(wire, input).pipe(Effect.result);
+                    if (result._tag === "Failure") {
+                      const cause = result.failure.cause;
+                      if (cause instanceof Goat2WireClosedError || cause instanceof Goat2WireError) {
+                        return;
+                      }
+                      // Transient command error: keep live subscription alive and retry next tick.
+                    }
+                  }
+                }),
+              )
+            : undefined;
+        yield* Effect.forkScoped(
+          wire.closed.pipe(
+            Effect.catch((error) =>
+              Effect.gen(function* () {
+                unregister();
+                if (pollFiber) {
+                  yield* Fiber.interrupt(pollFiber);
+                }
+                Queue.failCauseUnsafe(
+                  queue,
+                  Cause.fail(
+                    new ScheduledTaskError({
+                      message: wireDetail(error, "GOAT 2 wire closed"),
+                      cause: error,
+                    }),
+                  ),
+                );
+              }),
+            ),
+          ),
+        );
+      }),
+    { bufferSize: Infinity },
+  );
+}
+
+/**
+ * Pause or resume a scheduled task via an enabled-only `update_scheduled_task` command.
+ * Never sends non-`enabled` fields because phone sockets strictly enforce enabled-only updates.
+ */
+export function setGoat2ScheduledTaskEnabled(
+  wire: Wire,
+  input: ScheduledTaskSetEnabledInput,
+): Effect.Effect<ScheduledTaskMutationResult, ScheduledTaskError> {
+  return wire
+    .command({
+      type: "update_scheduled_task",
+      scheduledTaskId: input.id,
+      enabled: input.enabled,
+    })
+    .pipe(
+      Effect.flatMap((value) => {
+        const view = value?.scheduledTask;
+        if (!view) {
+          return Effect.fail(
+            new ScheduledTaskError({
+              taskId: input.id,
+              message: "Host did not return the updated scheduled task.",
+            }),
+          );
+        }
+        return Effect.try({
+          try: () => adaptGoat2ScheduledTaskView(view),
+          catch: (cause) =>
+            new ScheduledTaskError({
+              taskId: input.id,
+              message: wireDetail(cause, "Could not decode the updated scheduled task."),
+              cause,
+            }),
+        });
+      }),
+      Effect.tap((task) => Effect.sync(() => publishUpdatedScheduledTask(wire, task))),
+      Effect.map((task): ScheduledTaskMutationResult => ({ task })),
+      Effect.mapError((error) =>
+        error instanceof ScheduledTaskError
+          ? error
+          : new ScheduledTaskError({
+              taskId: input.id,
+              message: wireDetail(error, "Could not update routine status."),
+              cause: error,
+            }),
+      ),
+    );
+}
+
+export function runGoat2ScheduledTaskNow(
+  wire: Wire,
+  input: ScheduledTaskRunNowInput,
+): Effect.Effect<ScheduledTaskRunNowResult, ScheduledTaskError> {
+  return wire
+    .command({
+      type: "run_scheduled_task",
+      scheduledTaskId: input.id,
+    })
+    .pipe(
+      Effect.flatMap((value) => {
+        const runResult = value?.scheduledTaskRun;
+        if (!runResult) {
+          return Effect.fail(
+            new ScheduledTaskError({
+              taskId: input.id,
+              message: "Host did not return a run result.",
+            }),
+          );
+        }
+        return Effect.try({
+          try: () => adaptGoat2ScheduledTaskView(runResult.task),
+          catch: (cause) =>
+            new ScheduledTaskError({
+              taskId: input.id,
+              message: wireDetail(cause, "Could not decode the triggered scheduled task."),
+              cause,
+            }),
+        });
+      }),
+      Effect.tap((task) =>
+        Effect.sync(() => publishUpdatedScheduledTask(wire, task)).pipe(
+          Effect.andThen(listGoat2ScheduledTasks(wire).pipe(Effect.catch(() => Effect.void))),
+        ),
+      ),
+      Effect.map((task): ScheduledTaskRunNowResult => ({ task })),
+      Effect.mapError((error) =>
+        error instanceof ScheduledTaskError
+          ? error
+          : new ScheduledTaskError({
+              taskId: input.id,
+              message: wireDetail(error, "Could not start routine run."),
+              cause: error,
+            }),
+      ),
+    );
+}
+
+function rejectDesktopOnlyScheduledTaskMutation(taskId?: ScheduledTaskId) {
+  return Effect.fail(
+    new ScheduledTaskError({
+      ...(taskId !== undefined ? { taskId } : {}),
+      message: DESKTOP_ONLY_MESSAGE,
+    }),
+  );
+}
+
+export const registerGoat2ScheduledTaskMethods = () => ({
+  [WS_METHODS.scheduledTasksList]: (wire: Wire, input: unknown) =>
+    listGoat2ScheduledTasks(wire, input as ScheduledTaskListInput | undefined),
+  [WS_METHODS.scheduledTasksSubscribe]: (wire: Wire, input: unknown) =>
+    subscribeGoat2ScheduledTasks(wire, input as ScheduledTaskListInput | undefined),
+  [WS_METHODS.scheduledTasksSetEnabled]: (wire: Wire, input: unknown) =>
+    setGoat2ScheduledTaskEnabled(wire, input as ScheduledTaskSetEnabledInput),
+  [WS_METHODS.scheduledTasksRunNow]: (wire: Wire, input: unknown) =>
+    runGoat2ScheduledTaskNow(wire, input as ScheduledTaskRunNowInput),
+  [WS_METHODS.scheduledTasksUpsert]: (_wire: Wire, input: unknown) =>
+    rejectDesktopOnlyScheduledTaskMutation((input as Partial<ScheduledTaskUpsertInput>)?.id),
+  [WS_METHODS.scheduledTasksDelete]: (_wire: Wire, input: unknown) =>
+    rejectDesktopOnlyScheduledTaskMutation((input as Partial<ScheduledTaskDeleteInput>)?.id),
+  [WS_METHODS.scheduledTasksRotateWebhookToken]: (_wire: Wire, input: unknown) =>
+    rejectDesktopOnlyScheduledTaskMutation(
+      (input as Partial<ScheduledTaskRotateWebhookTokenInput>)?.id,
+    ),
+});

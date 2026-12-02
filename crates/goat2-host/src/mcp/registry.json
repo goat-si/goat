@@ -762,23 +762,70 @@
   {
     "path": "thread.list",
     "name": "goat_thread_list",
-    "summary": "List GOAT threads",
-    "description": "Read this thread’s children.",
+    "summary": "List GOAT threads with scope metadata and budget-aware pagination",
+    "description": "List threads with explicit scope metadata (scope, total, totalAllProjects, hint) and budget-aware pagination. Bot and unbound threads default to allProjects: true; repo-bound threads default to own launched/child threads unless filters or allProjects: true are passed. Use thread.list to browse or filter; use thread.search for keyword search.",
     "effect": "read",
     "requires": "thread",
     "inputSchema": {
       "type": "object",
       "properties": {
+        "allProjects": {
+          "type": "boolean",
+          "description": "When true, list visible threads across all projects. Defaults to true for Bot and unbound/scratch threads when projectId is omitted; cannot be combined with projectId."
+        },
+        "projectId": {
+          "type": "string",
+          "description": "Restrict listing to one projectId. Cannot be combined with allProjects: true."
+        },
+        "status": {
+          "type": "string",
+          "description": "Single status filter shorthand (e.g. \"running\", \"idle\", \"needs_you\", \"completed\", \"failed\", \"cancelled\"). Merged with statuses if both are provided."
+        },
+        "statuses": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Filter threads matching any listed status (\"running\", \"idle\", \"needs_you\", \"completed\", \"failed\", \"cancelled\")."
+        },
         "includeFinished": {
-          "type": "boolean"
+          "type": "boolean",
+          "description": "Include finished/idle threads (default true). Pass false to return only currently running/busy threads."
+        },
+        "detail": {
+          "type": "string",
+          "enum": ["summary", "full"],
+          "description": "Item detail level: \"summary\" (default) returns compact high-signal fields (threadId, title, projectId, status, foldState, model, branch, updatedAt, lastAnsweredLine<=160 chars); \"full\" returns complete thread cards on smaller pages."
         },
         "limit": {
           "type": "integer",
           "minimum": 1,
-          "maximum": 100
+          "maximum": 100,
+          "description": "Maximum threads to return on this page (default 20, max 100). Pages may return fewer items with truncatedByBudget: true and nextCursor to stay cleanly under the 8 KB MCP reply limit."
         },
         "cursor": {
-          "type": "string"
+          "type": "string",
+          "description": "Opaque nextCursor returned by the previous thread.list page."
+        },
+        "titleContains": {
+          "type": "string",
+          "description": "Case-insensitive substring filter on thread title."
+        },
+        "settled": {
+          "type": "boolean",
+          "description": "Filter by settled state (true = settled only, false = unsettled only)."
+        },
+        "snoozed": {
+          "type": "boolean",
+          "description": "Filter by snoozed state (true = snoozed only, false = unsnoozed only)."
+        },
+        "includeSubagents": {
+          "type": "boolean",
+          "description": "Include worker subagent threads in workspace/project scopes (default false, except the caller's own children in smart default mode)."
+        },
+        "host": {
+          "type": "string",
+          "description": "Optional remote host target (local host when omitted)."
         }
       },
       "required": [],
@@ -786,11 +833,20 @@
     },
     "examples": [
       {
-        "title": "Check on the threads this thread started",
+        "title": "List threads across all projects (summary)",
+        "args": {
+          "allProjects": true,
+          "includeFinished": true,
+          "detail": "summary",
+          "limit": 20
+        }
+      },
+      {
+        "title": "Check on threads launched by the current repo-bound thread",
         "args": {}
       }
     ],
-    "guide": "Use includeFinished to include finished child threads. Pass limit (default 20, max 100) and nextCursor from a truncated response to paginate.",
+    "guide": "Use thread.list to browse or filter threads by scope, status, settled/snoozed state, or recency (use thread.search instead for full-text keyword search across titles and messages). Every response reports scope (\"all_projects\" | \"project\" | \"launched_by_self\"), total, totalAllProjects, returned, hasMore, truncatedByBudget, nextCursor, and an actionable hint whenever a narrower scope hides threads in other projects. Bot and scratch/unbound threads default to allProjects: true. Pages default to compact detail:\"summary\" and pack items cleanly under the 8 KB MCP reply budget; pass nextCursor until hasMore is false.",
     "annotations": {
       "title": "List GOAT threads",
       "idempotentHint": true,
@@ -1966,7 +2022,7 @@
         "args": {"code": "return 1"}
       }
     ],
-    "guide": "Execute a bounded async JavaScript function body against GOAT tools via goat.call(path, args), goat.describe(queryOrArgs), goat.parallel([{path, args}, ...]) (read-only tools only, up to 8 concurrent), and goat.task(args) (async task.create, up to 4/cell and 8/turn). Blocking *.wait calls and mode:'wait' are forbidden inside cells. If a call returns needs_human, the cell aborts immediately and returns handoff + cellAbort with lineageId; after the person approves, resume with the same lineageId so completed steps replay deterministically without re-executing.",
+    "guide": "Execute a bounded async JavaScript function body against GOAT tools via goat.call(path, args), goat.describe(queryOrArgs), goat.parallel([{path, args}, ...]) (read-only tools only, up to 32 concurrent), and goat.task(args) (async task.create, up to 4/cell and 8/turn). Blocking *.wait calls and mode:'wait' are forbidden inside cells. If a call returns needs_human, the cell aborts immediately and returns handoff + cellAbort with lineageId; after the person approves, resume with the same lineageId so completed steps replay deterministically without re-executing.",
     "idempotencyReason": "Multi-step cell with host-authoritative lineageId journal and deterministic step replay on resume.",
     "annotations": {"idempotentHint": false, "openWorldHint": true}
   }

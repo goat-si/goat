@@ -112,6 +112,127 @@ export interface DesktopTrayMenuPayload {
   readonly bots?: DesktopTrayBot[];
 }
 
+export type DesktopSnapShotMode = "interactive" | "window" | "display" | "rect";
+
+export type DesktopSnapShotCaptureMode = "interactive" | "window";
+
+export type DesktopScreenRecordingAccessStatus =
+  | "granted"
+  | "denied"
+  | "restricted"
+  | "not-determined"
+  | "unknown";
+
+export type DesktopSnapShotErrorCode =
+  | "UNSUPPORTED_PLATFORM"
+  | "SCREEN_RECORDING_PERMISSION_DENIED"
+  | "CAPTURE_CANCELLED"
+  | "CAPTURE_TIMEOUT"
+  | "CAPTURE_FAILED"
+  | "CAPTURE_EMPTY"
+  | "CAPTURE_INVALID_PNG"
+  | "INVALID_OPTIONS"
+  | "MODE_NOT_ALLOWED"
+  | "CAPTURE_BUSY";
+
+export interface DesktopSnapShotRect {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+export interface DesktopSnapShotOptions {
+  readonly mode: DesktopSnapShotMode;
+  readonly displayIndex?: number;
+  readonly windowId?: number;
+  readonly rect?: DesktopSnapShotRect;
+  readonly includeShadow?: boolean;
+  readonly timeoutMs?: number;
+  readonly includeContext?: boolean;
+}
+
+export interface DesktopSnapShotContext {
+  readonly appName?: string;
+  readonly windowTitle?: string;
+  readonly bundleId?: string;
+  readonly accessibilitySummary?: string;
+  readonly capturedAt: string;
+}
+
+export type DesktopSnapShotCaptureResult =
+  | {
+      readonly ok: true;
+      readonly mimeType: "image/png";
+      readonly mode: DesktopSnapShotMode;
+      readonly byteLength: number;
+      readonly base64: string;
+      readonly context?: DesktopSnapShotContext;
+    }
+  | {
+      readonly ok: false;
+      readonly code: DesktopSnapShotErrorCode;
+      readonly message: string;
+      readonly accessStatus?: DesktopScreenRecordingAccessStatus;
+    };
+
+export interface DesktopSnapShotSettings {
+  readonly enabled: boolean;
+  readonly shortcut: string;
+  readonly includeAccessibility: boolean;
+  readonly defaultMode: DesktopSnapShotCaptureMode;
+  readonly playSound: boolean;
+}
+
+export interface DesktopSnapShotSettingsPatch {
+  readonly enabled?: boolean;
+  readonly shortcut?: string;
+  readonly includeAccessibility?: boolean;
+  readonly defaultMode?: DesktopSnapShotCaptureMode;
+  readonly playSound?: boolean;
+}
+
+export interface DesktopSnapShotState {
+  readonly supported: boolean;
+  readonly platform: string;
+  readonly unsupportedReason: string | null;
+  readonly screenRecordingStatus: DesktopScreenRecordingAccessStatus;
+  readonly accessibilityGranted: boolean;
+  readonly shortcutRegistered: boolean;
+  readonly shortcutError: string | null;
+  readonly capturing: boolean;
+  readonly settings: DesktopSnapShotSettings;
+}
+
+export type DesktopSnapShotTriggerSource = "shortcut" | "composer";
+
+export type DesktopSnapShotEvent =
+  | {
+      readonly type: "capturing";
+      readonly source: DesktopSnapShotTriggerSource;
+      readonly mode: DesktopSnapShotMode;
+    }
+  | {
+      readonly type: "captured";
+      readonly source: DesktopSnapShotTriggerSource;
+      readonly result: Extract<DesktopSnapShotCaptureResult, { readonly ok: true }>;
+    }
+  | {
+      readonly type: "cancelled";
+      readonly source: DesktopSnapShotTriggerSource;
+    }
+  | {
+      readonly type: "error";
+      readonly source: DesktopSnapShotTriggerSource;
+      readonly code: DesktopSnapShotErrorCode;
+      readonly message: string;
+      readonly accessStatus?: DesktopScreenRecordingAccessStatus;
+    }
+  | {
+      readonly type: "state";
+      readonly state: DesktopSnapShotState;
+    };
+
 export type DesktopTrayAction =
   | { readonly kind: "inbox" | "new-thread" | "stop-all-computer-use" }
   | { readonly kind: "open-thread"; readonly threadId: string }
@@ -149,6 +270,10 @@ export interface Goat2DesktopBridge {
   downloadUpdate?(): Promise<UpdateActionResult>;
   installUpdate?(): Promise<UpdateActionResult>;
   onUpdateState?(listener: (state: DesktopUpdateState) => void): () => void;
+  captureMacSnapShot?(options: DesktopSnapShotOptions): Promise<DesktopSnapShotCaptureResult>;
+  getSnapShotState?(): Promise<DesktopSnapShotState>;
+  updateSnapShotSettings?(patch: DesktopSnapShotSettingsPatch): Promise<DesktopSnapShotState>;
+  onSnapShotEvent?(listener: (event: DesktopSnapShotEvent) => void): () => void;
 }
 
 declare global {

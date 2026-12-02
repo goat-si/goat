@@ -927,7 +927,7 @@ export async function serveExtendedTabOp(input: {
         width: captured.width,
         height: captured.height,
       };
-      return Buffer.byteLength(JSON.stringify(value), "utf8") <= maxReplyBytes ? { kind: "ok", value } : refused("unavailable");
+      return Buffer.byteLength(JSON.stringify(value), "utf8") <= maxReplyBytes ? { kind: "ok", value } : refused("image_too_large");
     }
     case "verify_state": {
       const condition = parseCondition(request["condition"]);

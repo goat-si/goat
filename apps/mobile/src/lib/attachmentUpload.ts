@@ -265,7 +265,7 @@ async function uploadFileBytes(
         : null;
     if (penTarget !== null || isPenHttpUrl(url)) {
       if (penTarget === null) {
-        throw new Error("The Pen environment is not connected.");
+        throw new Error("This computer isn't connected.");
       }
       const result = await uploadPenFile({
         target: penTarget,

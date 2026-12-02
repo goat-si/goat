@@ -10,7 +10,7 @@ import * as P from "../paper/parts.tsx";
 import { ThreadFrame } from "./ThreadFrame.tsx";
 import { RAIL_WIDTH, SharedTitlebarControls, TITLEBAR_CONTROLS_LEFT, TITLEBAR_INSET_LEFT } from "../shell/TopBar.tsx";
 import { useClient, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
-import { confirmDialog, createV1ThreadChipInsertion, getThreadConfirmations, hasActiveComputerUseStrip, isConfirmDialogActive, reviewComments as lineComments, NewThreadCanvas, NewThreadDetailsToggle, NewThreadHero, NewThreadToolbar, openCommandPalette, openThreadPullRequest, resetNewThreadWorkspace, sideChat, SidebarResizeHandle, ThreadComputerUseStrip, ThreadSidebarHeader, ThreadHeaderBreadcrumb, ThreadSidebarList, toggleThreadDiffPanel, useComposerAttachmentUploads, useFollowUpBehavior, useNewThreadTarget, prepareThreadShells, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer, useV1ComposerTriggers, useV1ThreadComposerState, V1AgentsDetailsSection, V1Boundary, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1GitActionsControl, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1ThreadComposer, V1ThreadDetailsPopover, V1ThreadPrChip, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "@v1/surfaces";
+import { collapseV1CapabilityContextForDraft, confirmDialog, createV1ThreadChipInsertion, expandV1CapabilityChipsForSend, getThreadConfirmations, hasActiveComputerUseStrip, isConfirmDialogActive, reviewComments as lineComments, NewThreadCanvas, NewThreadDetailsToggle, NewThreadHero, NewThreadToolbar, openCommandPalette, openThreadPullRequest, ProviderUpdatesAction, resetNewThreadWorkspace, sideChat, SidebarResizeHandle, ThreadComputerUseStrip, ThreadSidebarHeader, ThreadHeaderBreadcrumb, ThreadSidebarList, toggleThreadDiffPanel, useComposerAttachmentUploads, useFollowUpBehavior, useNewThreadTarget, prepareThreadShells, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer, useV1ComposerTriggers, useV1ThreadComposerState, V1AgentsDetailsSection, V1Boundary, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1GitActionsControl, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1ThreadComposer, V1ThreadDetailsPopover, V1ThreadPrChip, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "@v1/surfaces";
 import type { AgentCursorPhase, ChatAttachmentInput, RuntimeModeKnown } from "@goat2/contracts-rs";
 import { useProviderEntries, useProvidersRefused } from "../providers/context.tsx";
 import { useHostProjects } from "../host/useHostProjects.ts";
@@ -19,6 +19,7 @@ import type { ThreadCard, TurnItem } from "../host/wire.ts";
 import { cardsSettled, FENCED_TEXT, preparationFailed, type TranscriptEntry, type WorkStep } from "../host/store.ts";
 import { plannedProps } from "../planned/Planned.tsx";
 import { SETTINGS_COMPUTER_USE_PATH, SETTINGS_PROJECTS_PATH } from "../settings/SettingsMode.tsx";
+import { appendSnapShotContextToMessage } from "../desktop/snapShot.ts";
 import type { UiState } from "../ui-state/uiState.ts";
 import { replaceNextPlace } from "../ui-state/history.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
@@ -527,6 +528,9 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
         <div style={{ height: 40, flexShrink: 0 }} aria-hidden="true" />
         {(!snap.cardsCaughtUp || snap.fromCache) && <P.UpdatingLine text={snap.connection === "closed" ? "Not connected to GOAT host" : "Updating"} />}
         {sidebarError && <div role="alert" data-sidebar-error="" style={{ color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, lineHeight: "16px", padding: "0 12px 6px" }}>{sidebarError}</div>}
+        <V1Boundary>
+          <ProviderUpdatesAction variant="sidebar" autoCheck />
+        </V1Boundary>
       </>}
       search={<V1Boundary data-thread-sidebar-header="" style={{ padding: 8 }}>
         {/* v1's top row (SidebarThreadHeader): search, the project filter (when there are projects) and new thread. */}
@@ -865,7 +869,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
     const out: string[] = [];
     for (const line of view.lines) {
       if (line.type === "item.completed" && isKnownTurnItem(line.item) && line.item.type === "user_message" && line.item.text.trim().length > 0) {
-        out.push(line.item.text.trim());
+        out.push(collapseV1CapabilityContextForDraft(line.item.text.trim()));
       }
     }
     return out;
@@ -1069,7 +1073,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
     // A question in the dock: Enter answers it (Next question / Submit). Editing a queued message never touches the dock.
     if (!editing && dock.active === "question") { await dock.beforeSend(snapshot.text); return; }
     if (!editing && (uploads.pending || uploads.hasFailed)) return;
-    const expanded = editing !== null ? (inputRef.current?.getValue() ?? editingDraft).trim() : composer.buildSubmitPayload(snapshot.text).trim();
+    const expanded = editing !== null ? expandV1CapabilityChipsForSend((inputRef.current?.getValue() ?? editingDraft).trim()) : composer.buildSubmitPayload(snapshot.text).trim();
     const sentAttachments = editing !== null ? [] : uploads.attachments;
     if (!expanded && (editing !== null || (reviewComments.length === 0 && sentAttachments.length === 0))) return;
     if (!editing && card && modelChangePending(card.id)) return;
@@ -1091,8 +1095,9 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
     if (card) {
       // P3-D: the thread's line comments ride after the text (v1 legacy send); only those sent are cleared.
       const sentComments = reviewComments;
+      const outgoingText = appendSnapShotContextToMessage(lineComments.messageWith(text, sentComments), uploads.items);
       // Text typed while the approval was being declined stays; failed sends preserve draft + largePastes.
-      if (await followUp(card, lineComments.messageWith(text, sentComments), { ...options, ...(sentAttachments.length > 0 ? { attachments: sentAttachments } : {}) })) {
+      if (await followUp(card, outgoingText, { ...options, ...(sentAttachments.length > 0 ? { attachments: sentAttachments } : {}) })) {
         if (text) composer.recordSent(text);
         composer.clearAfterSend(snapshot.text, snapshot.largePastes);
         if (sentAttachments.length > 0) uploads.clearSent(sentAttachments.map((a) => a.id));
@@ -1106,8 +1111,9 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
     // The model must be one an enabled provider lists now (startableSelection); otherwise say why and keep the text.
     const startable = startableSelection(newSelection, providerEntries, providersRefused);
     if (!startable.ok) { setError(startable.reason); return; }
+    const outgoingText = appendSnapShotContextToMessage(text, uploads.items);
     const title = (text || sentAttachments[0]?.name || "Attachment").slice(0, 80);
-    const r = await run({ type: "start_thread", kind: "user", title, modelSelection: selectionToSend(startable.selection, providerEntries ?? []), runtimeMode: newRuntimeMode, text, ...(sentAttachments.length > 0 ? { attachments: [...sentAttachments] } : {}), ...(newTarget.cwd ? { cwd: newTarget.cwd } : {}), ...(newTarget.projectId ? { projectId: newTarget.projectId } : {}), ...(newTarget.workspaceStrategy ? { workspaceStrategy: newTarget.workspaceStrategy } : {}) });
+    const r = await run({ type: "start_thread", kind: "user", title, modelSelection: selectionToSend(startable.selection, providerEntries ?? []), runtimeMode: newRuntimeMode, text: outgoingText, ...(sentAttachments.length > 0 ? { attachments: [...sentAttachments] } : {}), ...(newTarget.cwd ? { cwd: newTarget.cwd } : {}), ...(newTarget.projectId ? { projectId: newTarget.projectId } : {}), ...(newTarget.workspaceStrategy ? { workspaceStrategy: newTarget.workspaceStrategy } : {}) });
     // Clear persisted __new_thread__ draft on success even if the user switched away while start_thread was in flight.
     if (r.ok && r.value?.threadId) {
       if (text) composer.recordSent(text);
@@ -1123,7 +1129,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
   const banner = queued.length > 0 ? (
     <P.QueueBanner count={queued.length} header={btn(queueOpen ? "Collapse queued messages" : "Expand queued messages", () => setQueueOpen((v) => !v), { "aria-expanded": queueOpen })}
       rows={queueOpen ? queued.map((q, i) => (
-        <P.QueueRow key={q.inputId} text={lineComments.summary(q.text)} steerLabel={running ? "Steer" : i === 0 ? "Send now" : null}
+        <P.QueueRow key={q.inputId} text={lineComments.summary(collapseV1CapabilityContextForDraft(q.text))} steerLabel={running ? "Steer" : i === 0 ? "Send now" : null}
           grip={{ "aria-label": "Reorder queued message (arrow keys)", tabIndex: 0, role: "button", onKeyDown: (e) => {
             if (isImeComposingEvent(e)) return;
             const ids = queued.map((x) => x.inputId);
@@ -1132,7 +1138,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenComputerUseSettings
             e.preventDefault(); [ids[i], ids[j]] = [ids[j]!, ids[i]!];
             void run({ type: "reorder_queued", threadId: card.id, inputIds: ids });
           } }}
-          edit={btn("Edit queued message", () => { const parts = lineComments.split(q.text); setEditing(q.inputId); setEditingBlocks(parts.blocks); setEditingDraft(parts.text); })}
+          edit={btn("Edit queued message", () => { const parts = lineComments.split(q.text); setEditing(q.inputId); setEditingBlocks(parts.blocks); setEditingDraft(collapseV1CapabilityContextForDraft(parts.text)); })}
           steer={running || i === 0
             ? btn(running ? "Steer now" : "Send now (the queue resumes from the first message)", () => card && void run(running ? { type: "promote_to_steer", threadId: card.id, inputId: q.inputId } : { type: "resume_queue", threadId: card.id }))
             : { "aria-hidden": true, "data-hidden": true }}

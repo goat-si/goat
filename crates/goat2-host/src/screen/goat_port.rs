@@ -3,11 +3,57 @@
 use std::sync::Arc;
 use std::sync::atomic::AtomicU32;
 
-use goat2_contracts::CodeCellCompletedStep;
+use goat2_contracts::{
+    CODE_CALLS_PER_CELL_MAX, CODE_CONSOLE_BYTES, CODE_PENDING_CALLS_MAX, CODE_RETURN_BYTES,
+    CodeCellCompletedStep,
+};
 use serde_json::Value;
 
 use crate::api::{CellAbortSummary, Handoff, NextCall};
 use crate::screen::journal::CellJournalStore;
+
+/// Effective runtime ceilings for Universal Code Mode (`goat_run`) cells, distinct from
+/// the tighter screen-cell `AppLimits` defaults used by `goat_screen_run`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CodeCellLimits {
+    pub calls_per_cell: u32,
+    pub pending_calls: u32,
+    pub return_bytes: u32,
+    pub console_bytes: u32,
+}
+
+impl Default for CodeCellLimits {
+    fn default() -> Self {
+        Self {
+            calls_per_cell: CODE_CALLS_PER_CELL_MAX,
+            pending_calls: CODE_PENDING_CALLS_MAX,
+            return_bytes: CODE_RETURN_BYTES,
+            console_bytes: CODE_CONSOLE_BYTES,
+        }
+    }
+}
+
+impl CodeCellLimits {
+    /// Parse lowering-only Code Mode limits from a cell `limits` JSON object, clamping each
+    /// field into `1..=default` and ignoring absent, zero, or out-of-range values.
+    pub fn from_limits_json(limits: &Value) -> Self {
+        let defaults = Self::default();
+        let read = |key: &str, default: u32| {
+            limits
+                .get(key)
+                .and_then(Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok())
+                .filter(|&v| v >= 1)
+                .map_or(default, |v| v.min(default))
+        };
+        Self {
+            calls_per_cell: read("callsPerCell", defaults.calls_per_cell),
+            pending_calls: read("pendingCalls", defaults.pending_calls),
+            return_bytes: read("returnBytes", defaults.return_bytes),
+            console_bytes: read("consoleBytes", defaults.console_bytes),
+        }
+    }
+}
 
 /// Execution mode for a QuickJS cell.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -54,6 +100,7 @@ pub struct CodeCellCallMeta {
     pub step_index: Option<u32>,
     pub fingerprint: Option<String>,
     pub call_line: Option<u32>,
+    pub parallel: bool,
 }
 
 /// Host port invoked by `ScreenChild::run_with_engine` when a Code Mode cell calls `goat.*`.

@@ -820,6 +820,7 @@ fn minimax_usage_snapshot(
         checked_at: limits.checked_at,
         windows,
         status: None,
+        status_detail: None,
     }
 }
 

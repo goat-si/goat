@@ -506,13 +506,22 @@ describe("GOAT 2 Unified $ / @ Composer Screen Integration (G37 + D-2026-12-01-Q
       );
     });
 
-    // 1. Bare `@`: shows category rows and MUST NOT call listComputerUseTargets
+    // 1. Bare `@`: shows Capabilities + Categories rows and MUST NOT call listComputerUseTargets
     typeText(editorHandle, "@");
     await act(async () => {
       await Promise.resolve();
       await Promise.resolve();
     });
     expect(cuaSpy).not.toHaveBeenCalled();
+    expect(
+      document.querySelector('[data-composer-trigger-group="Capabilities"]'),
+    ).not.toBeNull();
+    expect(
+      document.querySelector('[data-composer-item-id="capability_browser"]'),
+    ).not.toBeNull();
+    expect(
+      document.querySelector('[data-composer-item-id="capability_computer-use"]'),
+    ).not.toBeNull();
     const appCategory = document.querySelector<HTMLElement>('[data-composer-item-id="category:app"]');
     expect(appCategory).not.toBeNull();
 
@@ -815,5 +824,96 @@ describe("GOAT 2 Unified $ / @ Composer Screen Integration (G37 + D-2026-12-01-Q
       ["skill:catalog:codex:aside-jun", "available"],
       ["skill:catalog:antigravity:aside-jun", "other"],
     ]);
+  });
+
+  it("supports @Browser and @Computer capability mentions (bare @, @bro, @cua, @capability:) and inserts inline capability chips", async () => {
+    let editorHandle: ComposerEditorHandle | null = null;
+    let latestValue = "";
+    const pathPort = createPathPort();
+
+    function CapabilityHarness() {
+      const [value, setValue] = useState("");
+      const ref = useRef<ComposerEditorHandle | null>(null);
+      const triggers = useComposerTriggers({
+        cwd: "/repo",
+        threadId: "t-cap",
+        sideChatAvailable: false,
+        canFork: false,
+        editorRef: ref,
+        pathSearchPort: pathPort,
+        composerSkillsOverride: DEFAULT_FAKE_COMPOSER_SKILLS as ReadonlyArray<ComposerSkillEntry>,
+        computerUseTargetsOverride: DEFAULT_FAKE_COMPUTER_USE_TARGETS,
+      });
+
+      return createElement(V1ThreadComposer, {
+        runtimeMode: "full-access",
+        onRuntimeModeChange: null,
+        picker: createElement("div"),
+        send: createElement("button", { type: "button" }, "Send"),
+        triggerMenu: createElement(ComposerTriggerMenu, {
+          open: triggers.open,
+          triggerKind: triggers.trigger?.kind ?? null,
+          items: triggers.items,
+          highlightedIndex: triggers.highlightedIndex,
+          isLoading: triggers.isLoading,
+          emptyMessage: triggers.emptyMessage,
+          onHighlightIndex: triggers.setHighlightedIndex,
+          onSelect: triggers.selectItem,
+          onDismiss: triggers.dismiss,
+        }),
+        input: createElement(ComposerPromptEditor, {
+          ref: (inst) => {
+            ref.current = inst;
+            editorHandle = inst;
+          },
+          value,
+          placeholder: "Ask anything",
+          onChange: (next) => {
+            latestValue = next;
+            setValue(next);
+          },
+          onSubmit: () => {},
+          onTriggerEvent: triggers.onTriggerEvent,
+          onEditorKeyDown: triggers.onEditorKeyDown,
+        }),
+      });
+    }
+
+    act(() => root.render(createElement(CapabilityHarness)));
+
+    // 1. `@bro` ranks Browser capability #1 and inserts `[@Browser](capability:browser)` chip
+    typeText(editorHandle, "@bro");
+    const broOptions = Array.from(
+      document.querySelectorAll<HTMLElement>('[data-composer-trigger-menu="true"] [role="option"]'),
+    );
+    expect(broOptions[0]?.dataset.composerItemId).toBe("capability_browser");
+    expect(broOptions[0]?.dataset.composerItemKind).toBe("capability");
+    await act(async () => {
+      broOptions[0]!.click();
+      await Promise.resolve();
+    });
+    expect(latestValue).toBe("[@Browser](capability:browser) ");
+    const browserChipEl = hostEl.querySelector<HTMLElement>(
+      '[data-composer-capability-chip="true"][data-capability-id="capability_browser"]',
+    );
+    expect(browserChipEl).not.toBeNull();
+    expect(browserChipEl?.textContent).toBe("@Browser");
+
+    // 2. `@cua` ranks Computer capability #1 and inserts `[@Computer](capability:computer-use)` chip
+    typeText(editorHandle, "@cua");
+    const cuaOptions = Array.from(
+      document.querySelectorAll<HTMLElement>('[data-composer-trigger-menu="true"] [role="option"]'),
+    );
+    expect(cuaOptions[0]?.dataset.composerItemId).toBe("capability_computer-use");
+    await act(async () => {
+      cuaOptions[0]!.click();
+      await Promise.resolve();
+    });
+    expect(latestValue).toBe("[@Browser](capability:browser) [@Computer](capability:computer-use) ");
+    const computerChipEl = hostEl.querySelector<HTMLElement>(
+      '[data-composer-capability-chip="true"][data-capability-id="capability_computer-use"]',
+    );
+    expect(computerChipEl).not.toBeNull();
+    expect(computerChipEl?.textContent).toBe("@Computer");
   });
 });

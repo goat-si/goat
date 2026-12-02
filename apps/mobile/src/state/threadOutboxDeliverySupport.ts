@@ -4,6 +4,7 @@ import { uploadingComposerAttachmentKeys } from "../lib/composerAttachmentUpload
 import { composerAttachmentUploadsAtom } from "./composer-attachment-upload-states";
 import {
   type EnvironmentProject,
+  type EnvironmentShellStatus,
   type EnvironmentThreadShell,
 } from "@goat/client-runtime/state/shell";
 import {
@@ -17,6 +18,7 @@ import {
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   type EnvironmentId,
   type MessageId,
+  type ServerConfig,
   type ThreadId,
 } from "@goat/contracts";
 import * as Cause from "effect/Cause";
@@ -47,6 +49,7 @@ import { removeThreadOutboxMessage } from "./thread-outbox-removal";
 import {
   resolveThreadOutboxFailureAction,
   shouldRetryThreadOutboxDelivery,
+  extractThreadOutboxConflictCode,
   type QueuedThreadMessage,
   type ThreadOutboxCommandStage,
   type ThreadOutboxFailureAction,
@@ -624,7 +627,34 @@ const uploadingComposerAttachmentKeysAtom = Atom.map(
   uploadingComposerAttachmentKeys,
 );
 
+const EMPTY_SETTLED_CREATION_OUTCOME_KEYS: ReadonlyArray<string> = [];
+const EMPTY_EDITING_QUEUED_MESSAGE_IDS: Readonly<Record<MessageId, true>> = {};
+const EMPTY_OPERABLE_ENVIRONMENTS: ReadonlySet<EnvironmentId> = new Set();
+const EMPTY_UPLOADING_ATTACHMENT_KEYS: ReadonlySet<string> = new Set();
+const EMPTY_SHELL_STATUSES: ReadonlyMap<EnvironmentId, EnvironmentShellStatus> = new Map();
+const EMPTY_SERVER_CONFIGS: ReadonlyMap<EnvironmentId, ServerConfig> = new Map();
+
 export const deliveryInputsAtom = Atom.make((get) => {
+  const queuedMessagesByThreadKey = get(threadOutboxManager.queuedMessagesByThreadKeyAtom);
+  const creationOutcomes = get(pendingThreadCreationOutcomesAtom);
+  if (
+    Object.keys(queuedMessagesByThreadKey).length === 0 &&
+    Object.keys(creationOutcomes).length === 0
+  ) {
+    return {
+      dispatchingQueuedMessageId: null,
+      editingQueuedMessageIds: EMPTY_EDITING_QUEUED_MESSAGE_IDS,
+      queuedMessagesByThreadKey,
+      creationOutcomes,
+      shellStatuses: EMPTY_SHELL_STATUSES,
+      threads: [],
+      projects: [],
+      serverConfigs: EMPTY_SERVER_CONFIGS,
+      connectedEnvironments: [],
+      operableEnvironments: EMPTY_OPERABLE_ENVIRONMENTS,
+      uploadingAttachmentKeys: EMPTY_UPLOADING_ATTACHMENT_KEYS,
+    };
+  }
   const connectedEnvironments = get(workspaceConnections.environmentsAtom);
   const operableEnvironments = new Set<EnvironmentId>();
   for (const { environmentId } of connectedEnvironments) {
@@ -640,8 +670,8 @@ export const deliveryInputsAtom = Atom.make((get) => {
   return {
     dispatchingQueuedMessageId: get(dispatchingQueuedMessageIdAtom),
     editingQueuedMessageIds: get(editingQueuedMessageIdsAtom),
-    queuedMessagesByThreadKey: get(threadOutboxManager.queuedMessagesByThreadKeyAtom),
-    creationOutcomes: get(pendingThreadCreationOutcomesAtom),
+    queuedMessagesByThreadKey,
+    creationOutcomes,
     shellStatuses: get(threadOutboxShellStatusesAtom),
     threads: get(environmentThreadShells.threadShellsAtom),
     projects: get(environmentProjects.projectsAtom),
@@ -656,8 +686,10 @@ export const deliveryInputsAtom = Atom.make((get) => {
 // outcome is recorded, and that entry must still be collected when it does.
 export const settledCreationOutcomeKeysAtom = Atom.make((get): ReadonlyArray<string> => {
   const outcomes = get(pendingThreadCreationOutcomesAtom);
+  const entries = Object.entries(outcomes);
+  if (entries.length === 0) return EMPTY_SETTLED_CREATION_OUTCOME_KEYS;
   const threads = get(environmentThreadShells.threadShellsAtom);
-  return Object.entries(outcomes).flatMap(([threadKey, outcome]) => {
+  return entries.flatMap(([threadKey, outcome]) => {
     if (outcome.kind !== "delivered") return [];
     const targetKey =
       outcome.resolvedThreadId !== undefined
@@ -692,7 +724,11 @@ export function reportCommandFailure(
   queuedMessage: QueuedThreadMessage,
   commandResult: AtomCommandResult<unknown, unknown>,
   stage: ThreadOutboxCommandStage,
-): { readonly action: ThreadOutboxFailureAction; readonly message: string } | null {
+): {
+  readonly action: ThreadOutboxFailureAction;
+  readonly message: string;
+  readonly code?: string;
+} | null {
   if (!AsyncResult.isFailure(commandResult)) {
     return null;
   }
@@ -708,8 +744,10 @@ export function reportCommandFailure(
       cause: commandResult.cause,
     },
   });
+  const code = action === "conflict" ? extractThreadOutboxConflictCode(error) : undefined;
   return {
     action,
     message: error instanceof Error ? error.message : "The message could not be sent.",
+    ...(code !== undefined ? { code } : {}),
   };
 }

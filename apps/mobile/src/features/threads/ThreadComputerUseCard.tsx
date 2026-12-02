@@ -8,10 +8,12 @@ import {
   type ComputerUseRunStatus,
 } from "@goat/client-runtime/work-log/computer-use";
 import { turnItemNeedsDetailFetch } from "@goat/client-runtime/work-log/item-detail";
+import { useState } from "react";
 import { View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { useTurnItemDetail } from "../../state/queries";
+import { MobileComputerUseEmergencyStop } from "./MobileComputerUseEmergencyStop";
 import { ThreadComputerUseHistory } from "./ThreadComputerUseHistory";
 
 const STATUS_CLASS = {
@@ -50,7 +52,11 @@ export function ThreadComputerUseCard(props: {
     wireOutput,
     fetched?.type === "dynamic_tool" ? fetched.output : undefined,
   );
+  const [stoppedFromMobile, setStoppedFromMobile] = useState(false);
   if (status === null && target === null) return null;
+  // A per-run `status === "stopped"` is not a host-wide emergency stop; only an explicit
+  // mobile stop acknowledgement or host `computer_use_state` broadcast enters emergency-stopped UI.
+  const isRunning = status === "running" && !stoppedFromMobile;
   return (
     <View className="ml-7 gap-1.5 pb-1.5">
       <View className="flex-row items-center gap-2">
@@ -66,6 +72,13 @@ export function ThreadComputerUseCard(props: {
         )}
       </View>
       {note === null ? null : <Text className="text-xs text-foreground-muted">{note}</Text>}
+      <MobileComputerUseEmergencyStop
+        environmentId={props.environmentId}
+        active={isRunning}
+        emergencyStopped={stoppedFromMobile}
+        reason={stoppedFromMobile ? note : null}
+        onStopped={() => setStoppedFromMobile(true)}
+      />
       <ThreadComputerUseHistory
         key={`${props.environmentId}:${props.row.sourceThreadId}`}
         environmentId={props.environmentId}

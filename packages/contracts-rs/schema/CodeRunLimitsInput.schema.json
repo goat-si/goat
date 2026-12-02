@@ -11,7 +11,7 @@
     },
     "callsPerCell": {
       "format": "uint32",
-      "maximum": 64,
+      "maximum": 128,
       "minimum": 1,
       "type": "integer"
     },
@@ -23,7 +23,7 @@
     },
     "consoleBytes": {
       "format": "uint32",
-      "maximum": 16384,
+      "maximum": 65536,
       "minimum": 1,
       "type": "integer"
     },
@@ -35,13 +35,13 @@
     },
     "pendingCalls": {
       "format": "uint32",
-      "maximum": 8,
+      "maximum": 32,
       "minimum": 1,
       "type": "integer"
     },
     "returnBytes": {
       "format": "uint32",
-      "maximum": 65536,
+      "maximum": 524288,
       "minimum": 1,
       "type": "integer"
     },

@@ -13,11 +13,13 @@ import {
   type ConnectionRoute,
 } from "./catalog.ts";
 import {
+  makeEnvironmentEstablishmentSlots,
   makeEstablishmentGate,
+  setFocusedEstablishmentEnvironment,
   type EstablishmentPriority,
   type EstablishmentSlot,
 } from "./establishmentGate.ts";
-import { BearerConnectionTarget } from "./model.ts";
+import { BearerConnectionTarget, HubProxyConnectionTarget } from "./model.ts";
 import * as EnvironmentSupervisor from "./supervisor.ts";
 import { TARGET, awaitState, makeHarness } from "./supervisorTestSupport.ts";
 
@@ -139,6 +141,98 @@ describe("EstablishmentGate", () => {
       const admission = yield* Effect.scoped(gate("proxied")(Effect.never));
       expect(admission._tag).toBe("Admitted");
     }),
+  );
+
+  it.effect("admits a focused environment ahead of direct and proxied waiters", () =>
+    Effect.gen(function* () {
+      const gate = makeEstablishmentGate({ slots: 1, holdLimit: "1 hour" });
+      const free = yield* Deferred.make<void>();
+      yield* occupy(gate, Deferred.await(free));
+      const admitted = yield* Ref.make<ReadonlyArray<string>>([]);
+      const finish = yield* Deferred.make<void>();
+      const queue = (name: string, priority: "focused" | "direct" | "proxied") =>
+        Effect.scoped(
+          gate(priority)(Effect.never).pipe(
+            Effect.andThen(Ref.update(admitted, (names) => [...names, name])),
+            Effect.andThen(Deferred.await(finish)),
+          ),
+        ).pipe(Effect.forkChild({ startImmediately: true }));
+      yield* queue("proxied", "proxied");
+      yield* queue("direct", "direct");
+      const focused = yield* queue("focused", "focused");
+
+      yield* Deferred.succeed(free, undefined);
+      yield* Deferred.succeed(finish, undefined);
+      yield* Fiber.join(focused);
+
+      expect((yield* Ref.get(admitted))[0]).toBe("focused");
+    }),
+  );
+
+  it.effect(
+    "setFocusedEstablishmentEnvironment promotes the focused environment in makeEnvironmentEstablishmentSlots",
+    () =>
+      Effect.gen(function* () {
+        const slotFor = makeEnvironmentEstablishmentSlots();
+        const proxiedEntry = (index: number): ConnectionCatalogEntry => ({
+          target: new HubProxyConnectionTarget({
+            environmentId: `${TARGET.environmentId}-focus-${index}` as typeof TARGET.environmentId,
+            label: `Focus Node ${index}`,
+            connectionId: `hub-proxy:focus-${index}`,
+          }),
+          profile: Option.none(),
+          enabled: true,
+        });
+        const releaseOne = yield* Deferred.make<void>();
+        const holdRest = yield* Deferred.make<void>();
+        for (let i = 0; i < 4; i += 1) {
+          const held = yield* Deferred.make<void>();
+          yield* Effect.scoped(
+            slotFor(proxiedEntry(i))!(Effect.never).pipe(
+              Effect.andThen(Deferred.succeed(held, undefined)),
+              Effect.andThen(Deferred.await(i === 0 ? releaseOne : holdRest)),
+            ),
+          ).pipe(Effect.forkChild({ startImmediately: true }));
+          yield* Deferred.await(held);
+        }
+
+        const admitted = yield* Ref.make<ReadonlyArray<string>>([]);
+        const finish = yield* Deferred.make<void>();
+        const directWaiter: ConnectionCatalogEntry = {
+          ...bearerRoute("bearer:direct-waiter", "direct.example.test"),
+          target: new BearerConnectionTarget({
+            environmentId: `${TARGET.environmentId}-direct-waiter` as typeof TARGET.environmentId,
+            label: "Direct Waiter",
+            connectionId: "bearer:direct-waiter",
+          }),
+          enabled: true,
+        };
+        const focusedEntry = proxiedEntry(99);
+        setFocusedEstablishmentEnvironment(focusedEntry.target.environmentId);
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => setFocusedEstablishmentEnvironment(null)),
+        );
+
+        yield* Effect.scoped(
+          slotFor(directWaiter)!(Effect.never).pipe(
+            Effect.andThen(Ref.update(admitted, (names) => [...names, "direct"])),
+            Effect.andThen(Deferred.await(finish)),
+          ),
+        ).pipe(Effect.forkChild({ startImmediately: true }));
+        const focusedFiber = yield* Effect.scoped(
+          slotFor(focusedEntry)!(Effect.never).pipe(
+            Effect.andThen(Ref.update(admitted, (names) => [...names, "focused"])),
+            Effect.andThen(Deferred.await(finish)),
+          ),
+        ).pipe(Effect.forkChild({ startImmediately: true }));
+
+        yield* Deferred.succeed(releaseOne, undefined);
+        yield* Deferred.succeed(finish, undefined);
+        yield* Fiber.join(focusedFiber);
+        yield* Deferred.succeed(holdRest, undefined);
+
+        expect((yield* Ref.get(admitted))[0]).toBe("focused");
+      }),
   );
 });
 

@@ -56,6 +56,8 @@ export const makeFakeCdp = (page: {
   readonly failScripts?: ReadonlySet<string | undefined>;
   /** Commands that never answer (method@sessionId, sessionId empty for the tab's own session). */
   readonly hang?: ReadonlySet<string>;
+  /** Optional base64 PNG answer (or thunk) for Page.captureScreenshot fallback tests. */
+  readonly captureScreenshot?: () => Promise<{ readonly data?: string }> | { readonly data?: string };
 }) => {
   const listeners = new Set<MessageListener>();
   const commands: Array<{ readonly method: string; readonly params: Record<string, unknown>; readonly sessionId?: string }> = [];
@@ -206,6 +208,10 @@ export const makeFakeCdp = (page: {
         const frame = frameOf(String(params["frameId"]));
         if (frame?.ownerBackendNodeId === undefined) throw new Error("no owner");
         return { backendNodeId: frame.ownerBackendNodeId };
+      }
+      case "Page.captureScreenshot": {
+        if (page.captureScreenshot) return await page.captureScreenshot();
+        return {};
       }
       default:
         return {};

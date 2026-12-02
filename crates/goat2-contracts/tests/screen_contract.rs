@@ -520,7 +520,16 @@ fn code_run_request_and_goat_run_redaction_contracts() {
     for (value, valid) in [
         (json!({"code": "return 1"}), true),
         (
-            json!({"code": "return 1", "lineageId": "lin_ABC-09", "limits": {"callsPerCell": 64, "pendingCalls": 8}}),
+            json!({
+                "code": "return 1",
+                "lineageId": "lin_ABC-09",
+                "limits": {
+                    "callsPerCell": 128,
+                    "pendingCalls": 32,
+                    "returnBytes": 524288,
+                    "consoleBytes": 65536
+                }
+            }),
             true,
         ),
         (json!({"code": "return 1", "lineageId": ""}), false),
@@ -530,11 +539,19 @@ fn code_run_request_and_goat_run_redaction_contracts() {
             false,
         ),
         (
-            json!({"code": "return 1", "limits": {"callsPerCell": 65}}),
+            json!({"code": "return 1", "limits": {"callsPerCell": 129}}),
             false,
         ),
         (
-            json!({"code": "return 1", "limits": {"pendingCalls": 9}}),
+            json!({"code": "return 1", "limits": {"pendingCalls": 33}}),
+            false,
+        ),
+        (
+            json!({"code": "return 1", "limits": {"returnBytes": 524289}}),
+            false,
+        ),
+        (
+            json!({"code": "return 1", "limits": {"consoleBytes": 65537}}),
             false,
         ),
         (json!({"code": "return 1", "reset": null}), false),
@@ -559,11 +576,26 @@ fn code_run_request_and_goat_run_redaction_contracts() {
     assert!(!dbg.contains("SECRET_TITLE_CANARY"));
     assert!(dbg.contains("lin_1"));
 
-    let bad_limits = CodeRunLimitsInput {
-        calls_per_cell: Some(65),
-        ..CodeRunLimitsInput::default()
-    };
-    assert!(serde_json::to_value(bad_limits).is_err());
+    for bad_limits in [
+        CodeRunLimitsInput {
+            calls_per_cell: Some(129),
+            ..CodeRunLimitsInput::default()
+        },
+        CodeRunLimitsInput {
+            pending_calls: Some(33),
+            ..CodeRunLimitsInput::default()
+        },
+        CodeRunLimitsInput {
+            return_bytes: Some(524289),
+            ..CodeRunLimitsInput::default()
+        },
+        CodeRunLimitsInput {
+            console_bytes: Some(65537),
+            ..CodeRunLimitsInput::default()
+        },
+    ] {
+        assert!(serde_json::to_value(bad_limits).is_err());
+    }
 
     for (name, input) in [
         ("goat_run", json!({"code": "SECRET"})),
@@ -579,6 +611,183 @@ fn code_run_request_and_goat_run_redaction_contracts() {
             json!({"path": "goat_run", "args": {"code": "SECRET"}}),
         ),
     ] {
-        assert!(is_screen_tool_call(Some(name), &input), "{name}: {input}");
+        assert!(
+            goat2_contracts::is_code_run_tool_call(Some(name), &input),
+            "code_run match: {name}: {input}"
+        );
+        assert!(
+            !is_screen_tool_call(Some(name), &input),
+            "goat_run must NOT be misclassified as screen tool: {name}: {input}"
+        );
+        assert!(
+            goat2_contracts::is_cell_tool_call(Some(name), &input),
+            "cell_tool_call covers goat_run: {name}: {input}"
+        );
     }
+
+    // Conflicting identities (smuggling goat_screen_run beside goat_run) fail closed as screen tool.
+    let smuggled = json!({
+        "tool_name": "goat__goat_run",
+        "ToolName": "goat_screen_run",
+        "code": "SECRET"
+    });
+    assert!(!goat2_contracts::is_code_run_tool_call(
+        Some("use_tool"),
+        &smuggled
+    ));
+    assert!(is_screen_tool_call(Some("use_tool"), &smuggled));
+}
+
+#[test]
+fn redact_screen_tool_preserves_goat_run_identity_and_screen_run_safe_metadata() {
+    // 1. goat_run preserves toolName, title, toolSummary, outputMeta.innerCalls, and strips raw code.
+    let mut code_item: TurnItem = serde_json::from_value(json!({
+        "id": "item-code",
+        "threadId": "thread-1",
+        "runId": "run-1",
+        "providerThreadId": null,
+        "providerTurnId": null,
+        "nativeItemRef": null,
+        "parentItemId": null,
+        "ordinal": 1,
+        "status": "completed",
+        "title": "Inspect workspace",
+        "startedAt": "2026-12-02T00:00:00Z",
+        "completedAt": "2026-12-02T00:00:01Z",
+        "updatedAt": "2026-12-02T00:00:01Z",
+        "type": "dynamic_tool",
+        "toolName": "goat_run",
+        "input": {
+            "code": "RAW_CODE_SOURCE_CANARY",
+            "title": "Inspect workspace",
+            "lineageId": "lin_123"
+        },
+        "output": {"status": "completed"},
+        "toolSummary": "2 calls (project.list, worktree.status)",
+        "outputMeta": {
+            "innerCalls": [
+                {"path": "project.list", "status": "completed", "durationMs": 12},
+                {"path": "worktree.status", "status": "completed", "durationMs": 8, "parallel": true}
+            ],
+            "innerCallsTotal": 2
+        }
+    }))
+    .unwrap();
+    code_item.redact_screen_tool();
+    let json_text = serde_json::to_string(&code_item).unwrap();
+    assert!(!json_text.contains("RAW_CODE_SOURCE_CANARY"));
+    assert_eq!(code_item.title.as_deref(), Some("Inspect workspace"));
+    match &code_item.body {
+        goat2_contracts::TurnItemBody::DynamicTool {
+            tool_name,
+            input,
+            tool_summary,
+            output_meta,
+            ..
+        } => {
+            assert_eq!(tool_name.as_deref(), Some("goat_run"));
+            assert_eq!(input["path"], "code.run");
+            assert_eq!(input["title"], "Inspect workspace");
+            assert_eq!(input["lineageId"], "lin_123");
+            assert_eq!(
+                tool_summary.as_deref(),
+                Some("2 calls (project.list, worktree.status)")
+            );
+            assert_eq!(
+                output_meta
+                    .as_deref()
+                    .and_then(|m| m.inner_calls.as_ref())
+                    .map(Vec::len),
+                Some(2)
+            );
+        }
+        other => panic!("unexpected body: {other:?}"),
+    }
+    let once = code_item.clone();
+    code_item.redact_screen_tool();
+    assert_eq!(code_item, once, "goat_run redaction is idempotent");
+
+    // 2. goat_screen_run strips code/output/untrusted fields while preserving safe title, targets, and steps.
+    let mut screen_item: TurnItem = serde_json::from_value(json!({
+        "id": "item-screen",
+        "threadId": "thread-1",
+        "runId": "run-1",
+        "providerThreadId": null,
+        "providerTurnId": null,
+        "nativeItemRef": null,
+        "parentItemId": null,
+        "ordinal": 2,
+        "status": "completed",
+        "title": "UNTRUSTED_PROVIDER_LABEL_CANARY",
+        "startedAt": "2026-12-02T00:00:00Z",
+        "completedAt": "2026-12-02T00:00:01Z",
+        "updatedAt": "2026-12-02T00:00:01Z",
+        "type": "dynamic_tool",
+        "toolName": "mcp__goat__goat_screen_run",
+        "input": {
+            "code": "TYPED_SECRET_CANARY",
+            "title": "Calculator: 123 + 456"
+        },
+        "output": {"value": "RAW_DOM_CANARY"},
+        "toolSummary": "UNTRUSTED_SUMMARY_CANARY",
+        "outputMeta": {
+            "futureField": "UNTRUSTED_META_CANARY",
+            "screenRun": {
+                "cellId": "cell_9",
+                "status": "completed",
+                "action": "input",
+                "actionCount": 3,
+                "durationMs": 420,
+                "steps": ["bindApp", "click", "observe"],
+                "targets": [
+                    {"kind": "app", "label": "Calculator", "bundleId": "com.apple.calculator"}
+                ]
+            }
+        }
+    }))
+    .unwrap();
+    screen_item.redact_screen_tool();
+    let redacted = serde_json::to_string(&screen_item).unwrap();
+    for canary in [
+        "TYPED_SECRET_CANARY",
+        "RAW_DOM_CANARY",
+        "UNTRUSTED_PROVIDER_LABEL_CANARY",
+        "UNTRUSTED_SUMMARY_CANARY",
+        "UNTRUSTED_META_CANARY",
+    ] {
+        assert!(!redacted.contains(canary), "canary leaked: {canary}");
+    }
+    assert_eq!(screen_item.title.as_deref(), Some("Calculator: 123 + 456"));
+    match &screen_item.body {
+        goat2_contracts::TurnItemBody::DynamicTool {
+            tool_name,
+            input,
+            output,
+            tool_summary,
+            output_meta,
+            ..
+        } => {
+            assert_eq!(tool_name.as_deref(), Some("goat_screen_run"));
+            assert_eq!(*input, serde_json::Value::Null);
+            assert!(output.is_none());
+            assert_eq!(
+                tool_summary.as_deref(),
+                Some("Calculator: 123 + 456 · Calculator · 3 actions (bindApp, click, observe)")
+            );
+            let sr = output_meta
+                .as_deref()
+                .and_then(|m| m.screen_run.as_ref())
+                .expect("screenRun preserved");
+            assert_eq!(sr.title.as_deref(), Some("Calculator: 123 + 456"));
+            assert_eq!(sr.targets.as_ref().unwrap()[0].label, "Calculator");
+            assert_eq!(
+                sr.targets.as_ref().unwrap()[0].bundle_id.as_deref(),
+                Some("com.apple.calculator")
+            );
+        }
+        other => panic!("unexpected body: {other:?}"),
+    }
+    let once = screen_item.clone();
+    screen_item.redact_screen_tool();
+    assert_eq!(screen_item, once, "goat_screen_run redaction is idempotent");
 }

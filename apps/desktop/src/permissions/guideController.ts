@@ -48,6 +48,7 @@ type Options = {
   owner?: BrowserWindow | null;
   expired?: () => boolean;
   onGrantRead?: GrantReadLogger;
+  onGranted?: () => void;
 };
 type Result = { shown: true } | { already_granted: true } | { refused: true; reason: "unsupported" | "not_authorized" | "unavailable" | "expired" };
 type Helper = {
@@ -211,7 +212,7 @@ export function resolveLocalGuideTarget(
   return { ok: true };
 }
 
-export function createGuideController(deps: { helper: Helper; platform: string; packaged: boolean; executable: string; preload: string; icons: readonly string[]; granted(permission: Permission): boolean | Promise<boolean>; resolveTarget?(path: string, source: "host" | "local"): string | null; targetAvailable?(path: string): boolean }) {
+export function createGuideController(deps: { helper: Helper; platform: string; packaged: boolean; executable: string; preload: string; icons: readonly string[]; granted(permission: Permission): boolean | Promise<boolean>; grantedTarget?(permission: Permission, bundlePath: string): boolean | Promise<boolean>; resolveTarget?(path: string, source: "host" | "local"): string | null; targetAvailable?(path: string): boolean }) {
   let current: { id: string; source: "host" | "local"; generation: number } | undefined;
   let generation = 0;
   function closePermissionGuide(id: string) {
@@ -236,9 +237,32 @@ export function createGuideController(deps: { helper: Helper; platform: string; 
     const mine = ++generation;
     current = { id, source, generation: mine };
     const own = !opts.target || (source === "local" && resolved === resolve(bundle, "local"));
+    const grantedTarget = deps.grantedTarget;
     // Host-target grants are polled by the host, which closes the guide automatically on grant.
-    const granted = own ? (opts.isGranted ?? (() => deps.granted(permission))) : () => false;
-    const isGranted = await granted();
+    // Local Settings guides with a helper target never fall back to GOAT's own systemPreferences.
+    const baseGranted = own
+      ? (opts.isGranted ?? (() => deps.granted(permission)))
+      : source === "local"
+        ? (opts.isGranted ??
+          (grantedTarget
+            ? () => grantedTarget(permission, resolved)
+            : () => false))
+        : (opts.isGranted ?? (() => false));
+    const granted = opts.onGranted
+      ? async () => {
+          const ok = await baseGranted();
+          if (ok) opts.onGranted?.();
+          return ok;
+        }
+      : baseGranted;
+    let isGranted = false;
+    try {
+      isGranted = await granted();
+    } catch {
+      // Unanswered helper read is not a granted state: open the guide so MacPermissionHelper
+      // can report the unanswered status during polling.
+      isGranted = false;
+    }
     if (opts.expired?.()) return { refused: true, reason: "expired" };
     if (isGranted) return current?.generation === mine ? { already_granted: true } : { refused: true, reason: "unavailable" };
     if (current?.generation !== mine) return { refused: true, reason: "unavailable" };

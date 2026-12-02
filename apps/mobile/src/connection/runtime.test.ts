@@ -95,6 +95,7 @@ import {
   MAX_THREAD_BASELINE_BYTES,
   MOBILE_HYBRID_SOCKET_CAP_ENABLED,
   createMobileGoat2CursorPersistence,
+  flushGoat2CursorPersistenceSync,
   handleMobileSocketEviction,
   isMobileHybridSocketCapEnabled,
   mobileGoat2ShellCursorPersistence,
@@ -665,6 +666,8 @@ describe("mobile GOAT 2 cursor + baseline KV persistence", () => {
     );
     expect(loadedThread?.state.retainedMeta?.archivedAt).toBeNull();
 
+    // Flush coalesced writes before injecting corrupt JSON directly into the underlying KV store.
+    flushGoat2CursorPersistenceSync();
     // Corrupt JSON in KV returns null safely without throwing.
     defaultHotShellKvStore.setStringSync(`goat2:shell-baseline:${envId}`, "{bad-json");
     defaultHotShellKvStore.setStringSync(`goat2:thread-baseline:${envId}:thr-1`, JSON.stringify({ cursor: { epoch: "e", seq: 1 }, state: { threadId: "wrong-id" } }));

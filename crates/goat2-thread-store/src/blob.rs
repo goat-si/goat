@@ -32,6 +32,7 @@ fn encoded_len<T: serde::Serialize>(value: &T) -> Result<usize> {
 /// without its output is refused, as before.
 pub fn prepare_item(item: &mut ItemCompleted) -> Result<Option<String>> {
     item.item.redact_screen_tool();
+    redact_item_metadata(&mut item.item);
     let tool_output = match &mut item.item.body {
         TurnItemBody::CommandExecution {
             output,
@@ -329,7 +330,128 @@ pub fn seal_tool_outputs(events: &mut [LogEvent]) {
     for event in events {
         if let LogEvent::ItemCompleted(done) = event {
             done.item.redact_screen_tool();
+            redact_item_metadata(&mut done.item);
             seal_tool_output(&mut done.item.body);
+        }
+    }
+}
+
+fn ensure_compact_output_writable(meta: &mut goat2_contracts::CompactToolOutput) {
+    goat2_contracts::tool_output_meta::fit_compact_tool_output(meta);
+}
+
+/// Scrub secrets from `TurnItem.title`, `DynamicTool.tool_summary`, `output_meta.inner_calls`,
+/// and `output_meta.screen_run`. `goat_screen_run` is fail-closed: any secret in `screen_run.title`
+/// clears the title and resets the row title to `"Screen tool"`, and any secret in a target label
+/// drops that target.
+fn redact_item_metadata(item: &mut TurnItem) {
+    match &mut item.body {
+        TurnItemBody::DynamicTool {
+            tool_name,
+            input,
+            tool_summary,
+            output_meta,
+            ..
+        } => {
+            let is_screen = goat2_contracts::is_screen_tool_call(tool_name.as_deref(), input);
+            if is_screen {
+                if let Some(title) = item.title.as_deref()
+                    && goat2_secret_redaction::redact_text(title) != title
+                {
+                    item.title = Some("Screen tool".to_owned());
+                }
+                let mut drop_empty_meta = false;
+                if let Some(meta) = output_meta.as_deref_mut() {
+                    if let Some(sr) = meta.screen_run.as_mut() {
+                        if let Some(title) = sr.title.as_deref()
+                            && goat2_secret_redaction::redact_text(title) != title
+                        {
+                            sr.title = None;
+                            item.title = Some("Screen tool".to_owned());
+                        }
+                        if let Some(targets) = sr.targets.as_mut() {
+                            targets.retain(|t| {
+                                goat2_secret_redaction::redact_text(&t.label) == t.label
+                                    && t.bundle_id
+                                        .as_deref()
+                                        .is_none_or(|b| goat2_secret_redaction::redact_text(b) == b)
+                            });
+                            if targets.is_empty() {
+                                sr.targets = None;
+                            }
+                        }
+                        meta.screen_run = goat2_contracts::sanitize_screen_run_meta(sr);
+                        *tool_summary = meta
+                            .screen_run
+                            .as_ref()
+                            .and_then(goat2_contracts::format_screen_run_summary);
+                        if meta.screen_run.is_none() {
+                            drop_empty_meta = true;
+                        }
+                    } else if let Some(summary) = tool_summary.as_deref()
+                        && goat2_secret_redaction::redact_text(summary) != summary
+                    {
+                        *tool_summary = None;
+                    }
+                    ensure_compact_output_writable(meta);
+                } else if let Some(summary) = tool_summary.as_deref()
+                    && goat2_secret_redaction::redact_text(summary) != summary
+                {
+                    *tool_summary = None;
+                }
+                if drop_empty_meta {
+                    *output_meta = None;
+                }
+                if let Some(summary) = tool_summary.as_deref()
+                    && goat2_secret_redaction::redact_text(summary) != summary
+                {
+                    *tool_summary = None;
+                }
+            } else {
+                if let Some(title) = item.title.as_mut() {
+                    redact_string(title);
+                }
+                if let Some(summary) = tool_summary.as_mut() {
+                    redact_string(summary);
+                }
+                if let Some(meta) = output_meta.as_deref_mut() {
+                    if let Some(calls) = meta.inner_calls.as_mut() {
+                        for call in calls.iter_mut() {
+                            if let Some(args) = call.args_summary.as_mut() {
+                                redact_string(args);
+                            }
+                            if let Some(sum) = call.summary.as_mut() {
+                                redact_string(sum);
+                            }
+                        }
+                    }
+                    if let Some(sr) = meta.screen_run.as_mut() {
+                        if let Some(title) = sr.title.as_deref()
+                            && goat2_secret_redaction::redact_text(title) != title
+                        {
+                            sr.title = None;
+                        }
+                        if let Some(targets) = sr.targets.as_mut() {
+                            targets.retain(|t| {
+                                goat2_secret_redaction::redact_text(&t.label) == t.label
+                                    && t.bundle_id
+                                        .as_deref()
+                                        .is_none_or(|b| goat2_secret_redaction::redact_text(b) == b)
+                            });
+                            if targets.is_empty() {
+                                sr.targets = None;
+                            }
+                        }
+                        meta.screen_run = goat2_contracts::sanitize_screen_run_meta(sr);
+                    }
+                    ensure_compact_output_writable(meta);
+                }
+            }
+        }
+        _ => {
+            if let Some(title) = item.title.as_mut() {
+                redact_string(title);
+            }
         }
     }
 }
@@ -843,5 +965,175 @@ mod seal_tests {
         };
         let start = cut.strip_suffix(TOOL_OUTPUT_TRUNCATED_MARKER).unwrap();
         assert!(start.starts_with("say \"hi\"\nsay") && text.starts_with(start));
+    }
+
+    #[test]
+    fn prepare_item_scrubs_code_run_and_fail_closes_screen_run_metadata() {
+        use goat2_contracts::{
+            CodeRunInnerCall, CompactToolOutput, ScreenRunMeta, ScreenTargetLabel, TurnItemStatus,
+        };
+        let mut code_item = ItemCompleted {
+            run_id: "run-1".into(),
+            item: TurnItem {
+                id: "item-code".into(),
+                thread_id: "thr-1".into(),
+                run_id: Some("run-1".into()),
+                provider_thread_id: None,
+                provider_turn_id: None,
+                native_item_ref: None,
+                parent_item_id: None,
+                ordinal: 1,
+                status: TurnItemStatus::Completed,
+                title: Some("Fetch Bearer abcdefgh12345678".into()),
+                started_at: None,
+                completed_at: None,
+                updated_at: "2026-12-02T00:00:00Z".into(),
+                body: TurnItemBody::DynamicTool {
+                    tool_name: Some("goat_run".into()),
+                    input: json!({}),
+                    output: None,
+                    output_omitted: Some(true),
+                    tool_summary: Some("Fetch Bearer abcdefgh12345678 · 1 call".into()),
+                    output_meta: Some(Box::new(CompactToolOutput {
+                        inner_calls: Some(vec![CodeRunInnerCall {
+                            path: "thread.read".into(),
+                            args_summary: Some("{\"auth\":\"Bearer abcdefgh12345678\"}".into()),
+                            status: "completed".into(),
+                            duration_ms: Some(10u64.into()),
+                            summary: Some("Bearer abcdefgh12345678".into()),
+                            error_code: None,
+                            parallel: None,
+                            extra: Default::default(),
+                        }]),
+                        inner_calls_total: Some(1u64.into()),
+                        ..Default::default()
+                    })),
+                },
+            },
+            engine_locator: None,
+            blob: None,
+        };
+        prepare_item(&mut code_item).unwrap();
+        assert!(
+            !code_item
+                .item
+                .title
+                .as_deref()
+                .unwrap()
+                .contains("abcdefgh12345678")
+        );
+        let TurnItemBody::DynamicTool {
+            tool_summary,
+            output_meta,
+            ..
+        } = &code_item.item.body
+        else {
+            panic!("expected DynamicTool");
+        };
+        assert!(
+            !tool_summary
+                .as_deref()
+                .unwrap()
+                .contains("abcdefgh12345678")
+        );
+        let call = &output_meta
+            .as_deref()
+            .unwrap()
+            .inner_calls
+            .as_ref()
+            .unwrap()[0];
+        assert!(
+            !call
+                .args_summary
+                .as_deref()
+                .unwrap()
+                .contains("abcdefgh12345678")
+        );
+        assert!(
+            !call
+                .summary
+                .as_deref()
+                .unwrap()
+                .contains("abcdefgh12345678")
+        );
+
+        let mut screen_item = ItemCompleted {
+            run_id: "run-1".into(),
+            item: TurnItem {
+                id: "item-screen".into(),
+                thread_id: "thr-1".into(),
+                run_id: Some("run-1".into()),
+                provider_thread_id: None,
+                provider_turn_id: None,
+                native_item_ref: None,
+                parent_item_id: None,
+                ordinal: 2,
+                status: TurnItemStatus::Completed,
+                title: Some("Login Bearer abcdefgh12345678".into()),
+                started_at: None,
+                completed_at: None,
+                updated_at: "2026-12-02T00:00:00Z".into(),
+                body: TurnItemBody::DynamicTool {
+                    tool_name: Some("goat_screen_run".into()),
+                    input: Value::Null,
+                    output: None,
+                    output_omitted: None,
+                    tool_summary: None,
+                    output_meta: Some(Box::new(CompactToolOutput {
+                        screen_run: Some(ScreenRunMeta {
+                            cell_id: Some("cell_1".into()),
+                            title: Some("Login Bearer abcdefgh12345678".into()),
+                            status: Some("completed".into()),
+                            action: Some("open".into()),
+                            action_count: Some(2u64.into()),
+                            duration_ms: Some(50u64.into()),
+                            steps: Some(vec!["openTab".into(), "observe".into()]),
+                            targets: Some(vec![
+                                ScreenTargetLabel {
+                                    kind: "tab".into(),
+                                    label: "Bearer abcdefgh12345678".into(),
+                                    bundle_id: None,
+                                    extra: Default::default(),
+                                },
+                                ScreenTargetLabel {
+                                    kind: "tab".into(),
+                                    label: "example.com".into(),
+                                    bundle_id: None,
+                                    extra: Default::default(),
+                                },
+                            ]),
+                            error_code: None,
+                            extra: Default::default(),
+                        }),
+                        ..Default::default()
+                    })),
+                },
+            },
+            engine_locator: None,
+            blob: None,
+        };
+        prepare_item(&mut screen_item).unwrap();
+        assert_eq!(screen_item.item.title.as_deref(), Some("Screen tool"));
+        let TurnItemBody::DynamicTool {
+            tool_summary,
+            output_meta,
+            ..
+        } = &screen_item.item.body
+        else {
+            panic!("expected DynamicTool");
+        };
+        let sr = output_meta
+            .as_deref()
+            .and_then(|m| m.screen_run.as_ref())
+            .expect("screen_run kept with safe fields");
+        assert_eq!(sr.title, None);
+        let targets = sr.targets.as_ref().expect("clean target preserved");
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].label, "example.com");
+        assert!(
+            tool_summary
+                .as_deref()
+                .is_some_and(|s| s.contains("example.com") && !s.contains("abcdefgh12345678"))
+        );
     }
 }

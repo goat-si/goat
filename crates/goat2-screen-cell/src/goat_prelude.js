@@ -2,6 +2,8 @@
 // Runs in the trusted prelude realm alongside prelude.js and installs a frozen
 // `globalThis.goat` object that is exposed into the guest realm before KEEP_DECLARATIONS.
 
+const __GOAT_MAX_PARALLEL = 32;
+
 const __goatForbiddenPaths = new Set([
   'surface.call',
   'goat_call',
@@ -180,11 +182,13 @@ const __goatParallelImpl = async (calls, callLine) => {
   }
   const len = calls.length;
   if (len === 0) return [];
-  if (len > 8) {
-    throw __goatInvalid('goat.parallel accepts at most 8 concurrent calls.');
+  if (len > __GOAT_MAX_PARALLEL) {
+    throw __goatInvalid('goat.parallel accepts at most 32 concurrent calls.');
   }
   // Validate and serialize ALL entries up-front before dispatching any frame.
   const prepared = [];
+  const paths = [];
+  const argLens = [];
   for (let i = 0; i < len; i++) {
     const desc = Object.getOwnPropertyDescriptor(calls, i);
     if (!desc || !('value' in desc)) {
@@ -237,6 +241,13 @@ const __goatParallelImpl = async (calls, callLine) => {
     const entryJson = __goatSerializeArgs(entryArgs, 'goat.parallel entry arguments');
     __goatCheckTaskWaitMode(entryPath, entryJson);
     prepared.push([entryPath, entryJson]);
+    paths.push(entryPath);
+    argLens.push(__bytes(entryJson));
+  }
+  try {
+    __goatCanBatch(paths, argLens);
+  } catch (raw) {
+    throw __goatError(raw);
   }
   const promises = [];
   for (let i = 0; i < prepared.length; i++) {

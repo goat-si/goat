@@ -66,6 +66,9 @@ func assertSignedOwnerRecord(t *testing.T, s *mesh.Store, id *ident.Identity, wa
 	if v.Owner.RecordHash != ownerRec.Hash {
 		t.Fatalf("View().Owner.RecordHash = %q, want %q", v.Owner.RecordHash, ownerRec.Hash)
 	}
+	if !v.Locked {
+		t.Fatal("View().Locked = false on newly founded owner mesh, want fail-closed true")
+	}
 }
 
 func assertNoStateCreated(t *testing.T, dir string) {

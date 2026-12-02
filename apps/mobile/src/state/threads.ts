@@ -1,5 +1,6 @@
 import { clearDeletedThreadDraft } from "./clearDeletedThreadDraft";
 import { EnvironmentSupervisor } from "@goat/client-runtime/connection";
+import { Persistence } from "@goat/client-runtime/platform";
 import { createDecisionInboxAtoms } from "@goat/client-runtime/state/decision-inbox";
 import { createChildThreadApprovalsAtom } from "@goat/client-runtime/state/thread-requests";
 import {
@@ -23,6 +24,7 @@ import {
 } from "@goat/client-runtime/state/threads";
 import type {
   EnvironmentId,
+  OrchestrationV2ShellSnapshot,
   OrchestrationV2ThreadDetailSnapshot,
   ThreadId,
 } from "@goat/contracts";
@@ -32,16 +34,14 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
 
 import { environmentCatalog } from "../connection/catalog";
+import { defaultCoalescedCursorKvStore } from "../connection/cursor-persistence";
 import {
   hydrateCachedThreadTailPage,
   type CachedThreadTailEntry,
   type CachedThreadTailPage,
 } from "../connection/environment-cache-store";
 import { connectionAtomRuntime } from "../connection/runtime";
-import {
-  defaultHotShellKvStore,
-  type HotShellKvStore,
-} from "../persistence/hot-shell-store";
+import type { HotShellKvStore } from "../persistence/hot-shell-store";
 import { channelEnvironment } from "./channels";
 import {
   projectLaunchSubagentRows,
@@ -184,12 +184,52 @@ export const environmentThreadShells = createEnvironmentThreadShellAtoms({
   goatBotHomeWork: channelEnvironment.homeCurrentOpenableWorkByEnvironment,
   goatBotHomeEnvironmentId: mobileGoatBotHomeEnvironmentIdAtom,
 });
+const loadedCachedShellSnapshots = new Map<EnvironmentId, OrchestrationV2ShellSnapshot>();
+
+/**
+ * Read-only L2 cached shell snapshot loader for sleeping peers outside `MAX_LIVE_MACHINES = 3`.
+ * Keeps `steadyShells` isolated from `stateAtom` and avoids mounting `environmentShell.stateAtom`
+ * from `steadyShells`, while `Atom.keepAlive` + `loadedCachedShellSnapshots` retain the loaded
+ * snapshot across tab/route unmounts so returning to Home or Bots never flashes empty rows or
+ * re-runs SQLite reads.
+ */
+export const cachedShellSnapshotAtom = Atom.family((environmentId: EnvironmentId) =>
+  connectionAtomRuntime
+    .atom(
+      Effect.flatMap(Persistence.EnvironmentCacheStore, (store) =>
+        store.loadShell(environmentId),
+      ).pipe(
+        Effect.map((option) => {
+          const snapshot = Option.getOrNull(option);
+          if (snapshot !== null) {
+            loadedCachedShellSnapshots.set(environmentId, snapshot);
+          }
+          return snapshot;
+        }),
+        Effect.catch(() =>
+          Effect.succeed<OrchestrationV2ShellSnapshot | null>(
+            loadedCachedShellSnapshots.get(environmentId) ?? null,
+          ),
+        ),
+      ),
+    )
+    .pipe(
+      Atom.keepAlive,
+      Atom.map((result) =>
+        AsyncResult.getOrElse(result, () => loadedCachedShellSnapshots.get(environmentId) ?? null),
+      ),
+      Atom.keepAlive,
+      Atom.withLabel(`mobile-cached-shell-snapshot:${environmentId}`),
+    ),
+);
+
 const steadyShells = createScopedSteadyShellAtoms({
   catalogValueAtom: environmentCatalog.catalogValueAtom,
   focusedIdAtom: focusedMachineIdAtom,
   pinnedIdsAtom: pinnedMachineIdsAtom,
   recentIdsAtom: recentMachineIdsAtom,
   snapshotAtom: threadEnvironment.snapshotAtom,
+  cachedSnapshotAtom: cachedShellSnapshotAtom,
   shellStateAtom: ShellState.environmentShell.stateValueAtom,
   rowActionsAtom: threadEnvironment.rowActionsAtom,
   connectionStateAtom: environmentCatalog.stateAtom,
@@ -267,7 +307,7 @@ const inFlightTailHydrations = new Map<EnvironmentId, Promise<CachedThreadTailPa
 export function readPersistedThreadWireCursorSync(
   environmentId: EnvironmentId,
   threadId: ThreadId,
-  kv: HotShellKvStore = defaultHotShellKvStore,
+  kv: HotShellKvStore = defaultCoalescedCursorKvStore,
 ): PersistedThreadWireCursor | null {
   try {
     const raw = kv.getStringSync(`${GOAT2_THREAD_CURSOR_KEY_PREFIX}${environmentId}:${threadId}`);
@@ -361,7 +401,7 @@ export function getCachedThreadBootstrapState(
   },
 ): CachedThreadBootstrapState {
   const registry = options?.registry ?? appAtomRegistry;
-  const kv = options?.kv ?? defaultHotShellKvStore;
+  const kv = options?.kv ?? defaultCoalescedCursorKvStore;
   const tailEntry = registry
     .get(cachedThreadTailEntriesAtom)
     .get(scopedThreadKey(environmentId, threadId));
@@ -392,14 +432,14 @@ let previousLaunchSubagentRows: ReadonlyArray<LaunchSubagentRow> = [];
 export const launchSubagentRowsAtom = Atom.make((get) => {
   previousLaunchSubagentRows = projectLaunchSubagentRows(
     previousLaunchSubagentRows,
-    get(environmentThreadShells.threadShellsAtom),
+    get(environmentThreadShells.quietThreadShellsAtom),
   );
   return previousLaunchSubagentRows;
 }).pipe(Atom.withLabel("mobile-launch-subagent-rows"));
 
 export const decisionInbox = createDecisionInboxAtoms({
   catalogValueAtom: environmentCatalog.catalogValueAtom,
-  threadShellsAtom: environmentThreadShells.threadShellsAtom,
+  threadShellsAtom: environmentThreadShells.quietThreadShellsAtom,
   presentationAtom: environmentPresentations.presentationAtom,
   details: environmentThreadDetails,
   feedAtom: serverEnvironment.decisionFeed,

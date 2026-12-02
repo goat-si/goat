@@ -862,6 +862,94 @@
       ],
       "type": "object"
     },
+    "NativeAppIconRef": {
+      "description": "Reference to a native desktop application whose icon the host should resolve and serve as PNG\n(matches GOAT 1 `NativeAppIconReference` plus `bundle-id` alias).",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "macOS `.app` bundle path (strictly validated on the host against traversal/symlinks).",
+          "properties": {
+            "_tag": {
+              "const": "app-path",
+              "type": "string"
+            },
+            "path": {
+              "maxLength": 2048,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "_tag",
+            "path"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "macOS bundle identifier (e.g. `\"com.apple.Safari\"`).",
+          "properties": {
+            "_tag": {
+              "const": "bundle-id",
+              "type": "string"
+            },
+            "bundleId": {
+              "maxLength": 512,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9._-]+$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "_tag",
+            "bundleId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "GOAT 1 `app-id` identifier (macOS bundle identifier or app id, e.g. `\"com.apple.Safari\"`).",
+          "properties": {
+            "_tag": {
+              "const": "app-id",
+              "type": "string"
+            },
+            "appId": {
+              "maxLength": 512,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9._-]+$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "_tag",
+            "appId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "App display name fallback (e.g. `\"Safari\"`).",
+          "properties": {
+            "_tag": {
+              "const": "display-name",
+              "type": "string"
+            },
+            "displayName": {
+              "maxLength": 160,
+              "minLength": 1,
+              "pattern": "^[^\\s/\\\\\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]([^/\\\\\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*[^\\s/\\\\\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029])?$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "_tag",
+            "displayName"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "NothingSent": {
       "const": true,
       "description": "The literal true, required on a refusal.",
@@ -1867,6 +1955,9 @@
             "request_id_reused",
             "tab_limit",
             "no_history_entry",
+            "capture_timeout",
+            "capture_surface_unavailable",
+            "image_too_large",
             "unavailable",
             "redaction_refused",
             "redaction_history_lost",
@@ -5940,6 +6031,36 @@
     },
     {
       "additionalProperties": false,
+      "description": "Mint a capability URL for a native desktop application icon PNG (GOAT 1 `native-app-icon`\nparity). Resolves `.app` bundle icons without triggering OS permission prompts, caches\nbounded 64x64 PNGs under `<dataDir>/cache/native-app-icons/`, and serves them through the\nhost's `/api/assets/{token}/native-app-icon.png` route. Answer: `command_result` with\n`assetUrl`, or `not_found` / `not_available` when unavailable. A read: answered afresh,\nnever replayed.",
+      "properties": {
+        "app": {
+          "$ref": "#/$defs/NativeAppIconRef"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "native_app_icon_url",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "app"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
       "description": "Mint a URL for a workspace file (images, PDF, media; v1 FilePreviewPanel.tsx:1015 minted one\nwith `assetEnvironment.createUrl`). Paths as `workspace_read_file`. Answer: `command_result`\nwith `assetUrl`, the same shape and rules as `create_asset_url` (the host's one asset service,\nshared with P3-R). A read: answered afresh, never replayed. A refused file carries its v1\n`ProjectFileFailure` reason; a host without an asset service answers `not_available`.",
       "properties": {
         "clientRequestId": {
@@ -8726,6 +8847,225 @@
         "reqId",
         "clientRequestId",
         "scheduledTaskId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Auto-bootstrap or upgrade a remote headless `goat2-host` server over key-only SSH and\ndiagnose its provider CLIs.",
+      "properties": {
+        "archive": {
+          "maxLength": 1024,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "baseUrl": {
+          "maxLength": 1024,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "binary": {
+          "maxLength": 1024,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "dataDir": {
+          "maxLength": 512,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "forceUpgrade": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "host": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "joinCode": {
+          "maxLength": 512,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "port": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "sha256": {
+          "maxLength": 64,
+          "minLength": 64,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "const": "ssh_host_prepare",
+          "type": "string"
+        },
+        "version": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "host"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Check local and remote fleet machines for `goat2-host`, provider CLI, and OpenCodex updates.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "hosts": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "includeRuntimes": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "fleet_update_check",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Apply selected server and runtime updates across the fleet (OpenCodex Home before Children).",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "runtimeIds": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "serverIds": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "type": {
+          "const": "fleet_update_apply",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Sync OpenCodex's current models into Codex config on the Home machine and each Child.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "hosts": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "opencodex_sync",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
       ],
       "type": "object"
     }

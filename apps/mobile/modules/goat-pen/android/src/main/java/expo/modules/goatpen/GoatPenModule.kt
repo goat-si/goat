@@ -5,31 +5,93 @@ import android.util.Base64
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+import java.util.ArrayDeque
 import java.util.UUID
+import java.util.concurrent.Executor
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 import mobile.Mobile
 import org.json.JSONObject
+import penbridge.AccountRoom
+import penbridge.AccountRoomListener
 import penbridge.Op
 import penbridge.Pairing
 import penbridge.Penbridge
+import penbridge.SleepIngress
 import penbridge.Socket
 
+private class SerialExecutor(private val delegate: Executor) : Executor {
+  private val tasks = ArrayDeque<Runnable>()
+  private var active: Runnable? = null
+
+  @Synchronized
+  override fun execute(command: Runnable) {
+    tasks.offer(Runnable {
+      try {
+        command.run()
+      } finally {
+        scheduleNext()
+      }
+    })
+    if (active == null) {
+      scheduleNext()
+    }
+  }
+
+  @Synchronized
+  private fun scheduleNext() {
+    val next = tasks.poll()
+    active = next
+    if (next != null) {
+      delegate.execute(next)
+    }
+  }
+}
+
 class GoatPenModule : Module() {
+  companion object {
+    private const val BATCH_WINDOW_NS = 8_000_000L
+    private const val MAX_BATCH_FRAMES = 64
+    private const val MAX_BATCH_BYTES = 256 * 1024
+  }
+
   private val lock = Any()
   private val sockets = mutableMapOf<String, Socket>()
+  private val sendExecutors = mutableMapOf<String, SerialExecutor>()
   private val pairings = mutableMapOf<String, Pairing>()
   private val opens = mutableMapOf<String, Op>()
+  private val accountRooms = mutableMapOf<String, AccountRoom>()
+  private val sleepIngresses = mutableMapOf<String, SleepIngress>()
   private val readers = Executors.newCachedThreadPool()
+  private val ioExecutor = Executors.newCachedThreadPool()
+  private val batchScheduler = Executors.newSingleThreadScheduledExecutor()
+  // Inbound frame coalescing state; accessed exclusively on `batchScheduler`.
+  private val pendingTextsById = mutableMapOf<String, MutableList<String>>()
+  private val pendingBytesById = mutableMapOf<String, Int>()
+  private val flushFutureById = mutableMapOf<String, ScheduledFuture<*>>()
+  private val lastEmitNsById = mutableMapOf<String, Long>()
   private var destroyed = false
   private fun decode(s: String): ByteArray = Base64.decode(s, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
   private fun encode(b: ByteArray): String = Base64.encodeToString(b, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
-  private fun makeIdentity(secret: ByteArray) = Penbridge.makeIdentity(secret)
+  private fun makeIdentity(secret: ByteArray) =
+    if (secret.size == 64) Penbridge.makeIdentityFromSecret(secret) else Penbridge.makeIdentity(secret)
   private data class Target(val id: mobile.Identity, val node: mobile.Node, val service: String, val timeout: Long)
+  private data class DestroyTargets(
+    val sockets: List<Socket>,
+    val pairings: List<Pairing>,
+    val rooms: List<AccountRoom>,
+    val ingresses: List<SleepIngress>,
+  )
   // penbridge.RefusedCode (4401) and penbridge.OverCapCode (4430) start the message of those open failures.
   private fun openCode(e: Exception) = when {
     e.message?.startsWith("ERR_PEN_REFUSED: ") == true -> "ERR_PEN_REFUSED"
     e.message?.startsWith("ERR_PEN_OVER_CAP: ") == true -> "ERR_PEN_OVER_CAP"
     else -> "ERR_PEN_OPEN"
+  }
+  private fun emitAccountRoomEvent(name: String, payload: Map<String, Any>) {
+    val dead = synchronized(lock) { destroyed }
+    if (!dead) sendEvent(name, payload)
   }
   private fun normalizeFilePath(raw: String): String =
     if (raw.startsWith("file://")) Uri.parse(raw).path ?: raw else raw
@@ -62,19 +124,20 @@ class GoatPenModule : Module() {
   }
   override fun definition() = ModuleDefinition {
     Name("GoatPen")
-    Events("onSocketMessage", "onSocketClose")
+    Events("onSocketMessage", "onSocketMessages", "onSocketClose", "onAccountRoomPresence", "onAccountRoomState", "onAccountRoomError")
     AsyncFunction("allowedRelays") { Mobile.allowedRelays().split("\n").filter { it.isNotEmpty() } }
     AsyncFunction("newIdentity") {
       val key = Penbridge.newNoiseKey()
       mapOf("noiseKey" to encode(key), "noisePub" to makeIdentity(key).noisePub())
     }
     AsyncFunction("noisePubFromKey") { key: String -> makeIdentity(decode(key)).noisePub() }
+    AsyncFunction("signPubFromKey") { key: String -> makeIdentity(decode(key)).signPub() }
     AsyncFunction("cancelOpen") { requestId: String -> synchronized(lock) { opens[requestId] }?.cancel(); Unit }
     AsyncFunction("pair") { options: Map<String, Any>, promise: Promise ->
       val requestId = options["requestId"] as String
       val op = Penbridge.newOp()
       synchronized(lock) { check(!destroyed && requestId.isNotEmpty() && !opens.containsKey(requestId)); opens[requestId] = op }
-      readers.execute {
+      ioExecutor.execute {
         try {
           val target = target(options)
           val stream = op.openPairing(target.id, target.node, target.service, decode(options["inviteSecret"] as String), target.timeout)
@@ -92,22 +155,50 @@ class GoatPenModule : Module() {
         finally { synchronized(lock) { if (opens[requestId] === op) opens.remove(requestId) } }
       }
     }
-    AsyncFunction("pairRequest") { id: String, method: String, path: String, body: String, timeout: Int ->
-      val pairing = synchronized(lock) { pairings[id] } ?: error("unknown pairing")
-      val response = pairing.request(method, path, body, timeout.toLong())
-      mapOf("status" to response.status(), "body" to response.body())
+    AsyncFunction("pairRequest") { id: String, method: String, path: String, body: String, timeout: Int, promise: Promise ->
+      val pairing = synchronized(lock) { pairings[id] }
+      if (pairing == null) {
+        promise.reject("ERR_PEN_PAIR_REQUEST", "unknown pairing", null)
+        return@AsyncFunction
+      }
+      ioExecutor.execute {
+        try {
+          val response = pairing.request(method, path, body, timeout.toLong())
+          promise.resolve(mapOf("status" to response.status(), "body" to response.body()))
+        } catch (e: Exception) {
+          promise.reject("ERR_PEN_PAIR_REQUEST", e.message ?: "pair request failed", e)
+        }
+      }
     }
-    AsyncFunction("closePairing") { id: String -> synchronized(lock) { pairings.remove(id) }?.close(); Unit }
+    AsyncFunction("closePairing") { id: String, promise: Promise ->
+      val pairing = synchronized(lock) { pairings.remove(id) }
+      if (pairing == null) {
+        promise.resolve(null)
+        return@AsyncFunction
+      }
+      ioExecutor.execute {
+        try {
+          pairing.close()
+          promise.resolve(null)
+        } catch (e: Exception) {
+          promise.reject("ERR_PEN_CLOSE_PAIRING", e.message ?: "close pairing failed", e)
+        }
+      }
+    }
     AsyncFunction("openSocket") { options: Map<String, Any>, promise: Promise ->
       val requestId = options["requestId"] as String
       val op = Penbridge.newOp()
       synchronized(lock) { check(!destroyed && requestId.isNotEmpty() && !opens.containsKey(requestId)); opens[requestId] = op }
-      readers.execute {
+      ioExecutor.execute {
         try {
           val target = target(options)
           val socket = op.openSocket(target.id, target.node, target.service, options["path"] as String, target.timeout)
           val id = UUID.randomUUID().toString()
-          synchronized(lock) { if (destroyed) { socket.close(1000, "destroyed"); error("module destroyed") }; sockets[id] = socket }
+          synchronized(lock) {
+            if (destroyed) { socket.close(1000, "destroyed"); error("module destroyed") }
+            sockets[id] = socket
+            sendExecutors[id] = SerialExecutor(ioExecutor)
+          }
           readers.execute { read(socket, id) }
           synchronized(lock) { if (opens[requestId] === op) opens.remove(requestId) }
           promise.resolve(id)
@@ -119,26 +210,48 @@ class GoatPenModule : Module() {
       }
     }
     AsyncFunction("sendText") { id: String, text: String, promise: Promise ->
-      val socket = synchronized(lock) { sockets[id] }
-      if (socket == null) { promise.reject("ERR_PEN_SEND", "unknown socket", null); return@AsyncFunction }
-      readers.execute {
-        try { socket.sendText(text); promise.resolve(null) }
-        catch (e: Exception) { promise.reject("ERR_PEN_SEND", e.message, e) }
+      val pair = synchronized(lock) {
+        val sock = sockets[id]
+        val exec = sendExecutors[id]
+        if (sock != null && exec != null) sock to exec else null
+      }
+      if (pair == null) {
+        promise.reject("ERR_PEN_SEND", "unknown socket", null)
+        return@AsyncFunction
+      }
+      val (socket, sendExec) = pair
+      sendExec.execute {
+        try {
+          socket.sendText(text)
+          promise.resolve(null)
+        } catch (e: Exception) {
+          promise.reject("ERR_PEN_SEND", e.message ?: "send failed", e)
+        }
       }
     }
     AsyncFunction("closeSocket") { id: String, code: Int, reason: String, promise: Promise ->
-      val socket = synchronized(lock) { sockets[id] }
-      if (socket == null) { promise.resolve(null); return@AsyncFunction }
-      readers.execute {
-        try { socket.close(code.toLong(), reason); promise.resolve(null) }
-        catch (e: Exception) { promise.reject("ERR_PEN_CLOSE", e.message, e) }
+      val socket = synchronized(lock) {
+        sendExecutors.remove(id)
+        sockets.remove(id)
+      }
+      if (socket == null) {
+        promise.resolve(null)
+        return@AsyncFunction
+      }
+      ioExecutor.execute {
+        try {
+          socket.close(code.toLong(), reason)
+          promise.resolve(null)
+        } catch (e: Exception) {
+          promise.reject("ERR_PEN_CLOSE", e.message ?: "close failed", e)
+        }
       }
     }
     AsyncFunction("fetchToSink") { options: Map<String, Any>, promise: Promise ->
       val requestId = options["requestId"] as String
       val op = Penbridge.newOp()
       synchronized(lock) { check(!destroyed && requestId.isNotEmpty() && !opens.containsKey(requestId)); opens[requestId] = op }
-      readers.execute {
+      ioExecutor.execute {
         try {
           val target = target(options)
           val method = (options["method"] as? String) ?: "GET"
@@ -165,7 +278,7 @@ class GoatPenModule : Module() {
       val requestId = options["requestId"] as String
       val op = Penbridge.newOp()
       synchronized(lock) { check(!destroyed && requestId.isNotEmpty() && !opens.containsKey(requestId)); opens[requestId] = op }
-      readers.execute {
+      ioExecutor.execute {
         try {
           val target = target(options)
           val method = (options["method"] as? String) ?: "POST"
@@ -196,22 +309,368 @@ class GoatPenModule : Module() {
         finally { synchronized(lock) { if (opens[requestId] === op) opens.remove(requestId) } }
       }
     }
+
+    // Account Room
+    AsyncFunction("subscribeAccountRoom") { options: Map<String, Any> ->
+      val identity = makeIdentity(decode(options["noiseKey"] as String))
+      val accountId = options["accountId"] as String
+      val roomKey = decode(options["roomKey"] as String)
+      val relayUrl = options["relayUrl"] as String
+      val entitlement = (options["entitlement"] as? String) ?: ""
+      val roomId = UUID.randomUUID().toString()
+      val listener = object : AccountRoomListener {
+        override fun onPresence(snapshotJSON: String?) {
+          emitAccountRoomEvent("onAccountRoomPresence", mapOf("roomId" to roomId, "snapshotJson" to (snapshotJSON ?: "{}")))
+        }
+        override fun onState(state: String?) {
+          emitAccountRoomEvent("onAccountRoomState", mapOf("roomId" to roomId, "state" to (state ?: "")))
+        }
+        override fun onError(message: String?) {
+          emitAccountRoomEvent("onAccountRoomError", mapOf("roomId" to roomId, "message" to (message ?: "")))
+        }
+      }
+      val room = Penbridge.subscribeAccountRoom(identity, accountId, roomKey, relayUrl, entitlement, listener)
+      synchronized(lock) {
+        if (destroyed) {
+          room.stop()
+          error("module destroyed")
+        }
+        accountRooms[roomId] = room
+      }
+      roomId
+    }
+    AsyncFunction("publishAccountRoomPresence") { roomId: String, nodeId: String, name: String, online: Boolean, relay: String, promise: Promise ->
+      val room = synchronized(lock) { accountRooms[roomId] }
+      if (room == null) {
+        promise.reject("ERR_PEN_ACCOUNT_ROOM", "unknown account room", null)
+        return@AsyncFunction
+      }
+      ioExecutor.execute {
+        try {
+          room.publishPresence(nodeId, name, online, relay)
+          promise.resolve(null)
+        } catch (e: Exception) {
+          promise.reject("ERR_PEN_ACCOUNT_ROOM", e.message, e)
+        }
+      }
+    }
+    AsyncFunction("updateAccountRoomNetworkState") { roomId: String, state: String ->
+      val room = synchronized(lock) { accountRooms[roomId] } ?: error("unknown account room")
+      room.updateNetworkState(state)
+    }
+    AsyncFunction("accountRoomSnapshot") { roomId: String ->
+      val room = synchronized(lock) { accountRooms[roomId] } ?: error("unknown account room")
+      room.snapshotJSON()
+    }
+    AsyncFunction("stopAccountRoom") { roomId: String ->
+      synchronized(lock) { accountRooms.remove(roomId) }?.stop()
+      Unit
+    }
+
+    // Push Registration & Silent Badge Sync
+    AsyncFunction("registerPushDevice") { options: Map<String, Any>, promise: Promise ->
+      ioExecutor.execute {
+        try {
+          val identity = makeIdentity(decode(options["noiseKey"] as String))
+          val baseUrl = options["baseUrl"] as String
+          val accountId = options["accountId"] as String
+          val deviceId = options["deviceId"] as String
+          val platform = options["platform"] as String
+          val pushToken = options["pushToken"] as String
+          val environment = (options["environment"] as? String) ?: ""
+          val timeoutMs = ((options["timeoutMs"] as? Number) ?: 15000).toLong()
+          val reg = Penbridge.registerPushDevice(identity, baseUrl, accountId, deviceId, platform, pushToken, environment, timeoutMs)
+          promise.resolve(mapOf(
+            "deviceId" to reg.deviceID(),
+            "statusCode" to reg.statusCode(),
+            "registered" to reg.registered(),
+            "registeredAtMs" to reg.registeredAtMs(),
+          ))
+        } catch (e: Exception) {
+          promise.reject("ERR_PEN_PUSH", e.message, e)
+        }
+      }
+    }
+    AsyncFunction("unregisterPushDevice") { options: Map<String, Any>, promise: Promise ->
+      ioExecutor.execute {
+        try {
+          val identity = makeIdentity(decode(options["noiseKey"] as String))
+          val baseUrl = options["baseUrl"] as String
+          val accountId = options["accountId"] as String
+          val deviceId = options["deviceId"] as String
+          val timeoutMs = ((options["timeoutMs"] as? Number) ?: 15000).toLong()
+          Penbridge.unregisterPushDevice(identity, baseUrl, accountId, deviceId, timeoutMs)
+          promise.resolve(null)
+        } catch (e: Exception) {
+          promise.reject("ERR_PEN_PUSH", e.message, e)
+        }
+      }
+    }
+    AsyncFunction("encodeSilentBadgeSync") { options: Map<String, Any> ->
+      val accountId = options["accountId"] as String
+      val unreadCount = (options["unreadCount"] as Number).toLong()
+      val needsYouCount = (options["needsYouCount"] as Number).toLong()
+      val seq = (options["seq"] as Number).toLong()
+      val sentAtMs = (options["sentAtMs"] as Number).toLong()
+      Penbridge.encodeSilentBadgeSync(accountId, unreadCount, needsYouCount, seq, sentAtMs)
+    }
+    AsyncFunction("decodeSilentBadgeSync") { rawJson: String ->
+      val badge = Penbridge.decodeSilentBadgeSync(rawJson)
+      mapOf(
+        "accountId" to badge.accountID(),
+        "unreadCount" to badge.unreadCount(),
+        "needsYouCount" to badge.needsYouCount(),
+        "totalCount" to badge.totalCount(),
+        "seq" to badge.seq(),
+        "sentAtMs" to badge.sentAtMs(),
+        "silent" to badge.silent(),
+      )
+    }
+
+    // Sleep Ingress (P-256 + Relay-Hosted Sealed Queue)
+    AsyncFunction("createSleepIngress") { maxDepth: Int, maxPayload: Int ->
+      val ingress = Penbridge.createSleepIngress(maxDepth.toLong(), maxPayload.toLong())
+      val privKey = ingress.privateKey() ?: run {
+        ingress.stop()
+        error("missing sleep ingress private key")
+      }
+      val publicKey = ingress.publicKeyBase64()
+      val handleId = UUID.randomUUID().toString()
+      synchronized(lock) {
+        if (destroyed) {
+          ingress.stop()
+          error("module destroyed")
+        }
+        sleepIngresses[handleId] = ingress
+      }
+      mapOf("handleId" to handleId, "publicKey" to publicKey, "privateKey" to encode(privKey))
+    }
+    AsyncFunction("restoreSleepIngress") { privateKey: String, maxDepth: Int, maxPayload: Int ->
+      val ingress = Penbridge.restoreSleepIngress(decode(privateKey), maxDepth.toLong(), maxPayload.toLong())
+      val publicKey = ingress.publicKeyBase64()
+      val handleId = UUID.randomUUID().toString()
+      synchronized(lock) {
+        if (destroyed) {
+          ingress.stop()
+          error("module destroyed")
+        }
+        sleepIngresses[handleId] = ingress
+      }
+      mapOf("handleId" to handleId, "publicKey" to publicKey)
+    }
+    AsyncFunction("addSleepIngressTrustedSender") { handleId: String, ed25519Pub: String ->
+      val ingress = synchronized(lock) { sleepIngresses[handleId] } ?: error("unknown sleep ingress handle")
+      ingress.addTrustedSender(decode(ed25519Pub))
+    }
+    AsyncFunction("setSleepIngressRequireAuth") { handleId: String, require: Boolean ->
+      val ingress = synchronized(lock) { sleepIngresses[handleId] } ?: error("unknown sleep ingress handle")
+      ingress.setRequireAuth(require)
+    }
+    AsyncFunction("enqueueSleepIngressEnvelope") { handleId: String, envelope: String ->
+      val ingress = synchronized(lock) { sleepIngresses[handleId] } ?: error("unknown sleep ingress handle")
+      ingress.enqueueEncrypted(decode(envelope))
+    }
+    AsyncFunction("openSleepIngressEnvelope") { handleId: String, envelope: String ->
+      val ingress = synchronized(lock) { sleepIngresses[handleId] } ?: error("unknown sleep ingress handle")
+      val plaintext = ingress.openEnvelopeBase64(envelope)
+      encode(plaintext)
+    }
+    AsyncFunction("drainSleepIngress") { handleId: String ->
+      val ingress = synchronized(lock) { sleepIngresses[handleId] } ?: error("unknown sleep ingress handle")
+      ingress.drainJSON()
+    }
+    AsyncFunction("pullSleepIngressFromRelay") { options: Map<String, Any>, promise: Promise ->
+      ioExecutor.execute {
+        try {
+          val handleId = options["handleId"] as String
+          val ingress = synchronized(lock) { sleepIngresses[handleId] } ?: error("unknown sleep ingress handle")
+          val identity = makeIdentity(decode(options["noiseKey"] as String))
+          val baseUrl = options["baseUrl"] as String
+          val accountId = options["accountId"] as String
+          val deviceId = options["deviceId"] as String
+          val cursor = (options["cursor"] as? String) ?: ""
+          val limit = ((options["limit"] as? Number) ?: 0).toLong()
+          val autoAck = (options["autoAck"] as? Boolean) ?: false
+          val timeoutMs = ((options["timeoutMs"] as? Number) ?: 15000).toLong()
+          val raw = ingress.pullFromRelayJSON(identity, baseUrl, accountId, deviceId, cursor, limit, autoAck, timeoutMs)
+          promise.resolve(raw)
+        } catch (e: Exception) {
+          promise.reject("ERR_PEN_SLEEP_INGRESS", e.message, e)
+        }
+      }
+    }
+    AsyncFunction("ackSleepIngressRelay") { options: Map<String, Any>, promise: Promise ->
+      ioExecutor.execute {
+        try {
+          val identity = makeIdentity(decode(options["noiseKey"] as String))
+          val baseUrl = options["baseUrl"] as String
+          val accountId = options["accountId"] as String
+          val deviceId = options["deviceId"] as String
+          val ackIdsCsv = options["ackIdsCsv"] as String
+          val timeoutMs = ((options["timeoutMs"] as? Number) ?: 15000).toLong()
+          Penbridge.ackSleepIngressRelay(identity, baseUrl, accountId, deviceId, ackIdsCsv, timeoutMs)
+          promise.resolve(null)
+        } catch (e: Exception) {
+          promise.reject("ERR_PEN_SLEEP_INGRESS", e.message, e)
+        }
+      }
+    }
+    AsyncFunction("postSealedSleepEnvelope") { options: Map<String, Any>, promise: Promise ->
+      ioExecutor.execute {
+        try {
+          val identity = makeIdentity(decode(options["noiseKey"] as String))
+          val baseUrl = options["baseUrl"] as String
+          val accountId = options["accountId"] as String
+          val deviceId = options["deviceId"] as String
+          val envelope = decode(options["envelope"] as String)
+          val timeoutMs = ((options["timeoutMs"] as? Number) ?: 15000).toLong()
+          val raw = Penbridge.postSealedSleepEnvelopeJSON(identity, baseUrl, accountId, deviceId, envelope, timeoutMs)
+          promise.resolve(raw)
+        } catch (e: Exception) {
+          promise.reject("ERR_PEN_SLEEP_INGRESS", e.message, e)
+        }
+      }
+    }
+    AsyncFunction("sealSleepEnvelope") { recipientPub: String, plaintext: String ->
+      encode(Penbridge.sealSleepEnvelope(decode(recipientPub), decode(plaintext)))
+    }
+    AsyncFunction("sealSleepEnvelopeSigned") { recipientPub: String, noiseKey: String, plaintext: String ->
+      encode(Penbridge.sealSleepEnvelopeSigned(decode(recipientPub), makeIdentity(decode(noiseKey)), decode(plaintext)))
+    }
+    AsyncFunction("stopSleepIngress") { handleId: String ->
+      synchronized(lock) { sleepIngresses.remove(handleId) }?.stop()
+      Unit
+    }
+
     OnDestroy {
-      val all = synchronized(lock) { destroyed = true; opens.values.forEach { it.cancel() }; opens.clear(); val result = sockets.values.toList() to pairings.values.toList(); sockets.clear(); pairings.clear(); result }
-      readers.execute { all.first.forEach { runCatching { it.close(1001, "module destroyed") } }; all.second.forEach { runCatching { it.close() } } }
+      val all = synchronized(lock) {
+        destroyed = true
+        opens.values.forEach { it.cancel() }
+        opens.clear()
+        sendExecutors.clear()
+        val result = DestroyTargets(sockets.values.toList(), pairings.values.toList(), accountRooms.values.toList(), sleepIngresses.values.toList())
+        sockets.clear()
+        pairings.clear()
+        accountRooms.clear()
+        sleepIngresses.clear()
+        result
+      }
+      runCatching {
+        batchScheduler.execute {
+          flushFutureById.values.forEach { it.cancel(false) }
+          flushFutureById.clear()
+          pendingTextsById.clear()
+          pendingBytesById.clear()
+          lastEmitNsById.clear()
+        }
+      }
+      batchScheduler.shutdown()
+      ioExecutor.execute {
+        all.sockets.forEach { runCatching { it.close(1001, "module destroyed") } }
+        all.pairings.forEach { runCatching { it.close() } }
+        all.rooms.forEach { runCatching { it.stop() } }
+        all.ingresses.forEach { runCatching { it.stop() } }
+      }
       readers.shutdown()
+      ioExecutor.shutdown()
     }
   }
+
+  private fun isDestroyed(): Boolean = synchronized(lock) { destroyed }
+
+  private fun utf8ByteLength(text: String): Int {
+    var bytes = 0
+    var i = 0
+    val len = text.length
+    while (i < len) {
+      val code = text[i].code
+      when {
+        code < 0x80 -> bytes += 1
+        code < 0x800 -> bytes += 2
+        code in 0xD800..0xDBFF && i + 1 < len && text[i + 1].code in 0xDC00..0xDFFF -> {
+          bytes += 4
+          i += 1
+        }
+        else -> bytes += 3
+      }
+      i += 1
+    }
+    return bytes
+  }
+
+  private fun enqueueMessage(id: String, text: String) {
+    val byteCount = utf8ByteLength(text)
+    runCatching {
+      batchScheduler.execute {
+        if (isDestroyed()) return@execute
+        val nowNs = System.nanoTime()
+        val lastNs = lastEmitNsById[id] ?: 0L
+        if (!pendingTextsById.containsKey(id) && (lastNs == 0L || nowNs - lastNs >= BATCH_WINDOW_NS)) {
+          lastEmitNsById[id] = nowNs
+          sendEvent("onSocketMessage", mapOf("socketId" to id, "text" to text))
+          return@execute
+        }
+        val texts = pendingTextsById.getOrPut(id) { ArrayList() }
+        texts.add(text)
+        val nextBytes = (pendingBytesById[id] ?: 0) + byteCount
+        pendingBytesById[id] = nextBytes
+        if (texts.size >= MAX_BATCH_FRAMES || nextBytes >= MAX_BATCH_BYTES) {
+          flushPendingOnBatchThread(id)
+          return@execute
+        }
+        if (!flushFutureById.containsKey(id)) {
+          flushFutureById[id] = batchScheduler.schedule(
+            { flushPendingOnBatchThread(id) },
+            8L,
+            TimeUnit.MILLISECONDS,
+          )
+        }
+      }
+    }
+  }
+
+  // Must only run on `batchScheduler`, guaranteeing strict FIFO delivery before close.
+  private fun flushPendingOnBatchThread(id: String) {
+    flushFutureById.remove(id)?.cancel(false)
+    pendingBytesById.remove(id)
+    val texts = pendingTextsById.remove(id)
+    if (texts == null || texts.isEmpty() || isDestroyed()) return
+    lastEmitNsById[id] = System.nanoTime()
+    emitBatch(id, texts)
+  }
+
+  private fun flushAndClearBatch(id: String) {
+    runCatching {
+      batchScheduler.submit {
+        flushPendingOnBatchThread(id)
+        lastEmitNsById.remove(id)
+      }.get()
+    }
+  }
+
+  private fun emitBatch(id: String, texts: List<String>) {
+    if (texts.size == 1) {
+      sendEvent("onSocketMessage", mapOf("socketId" to id, "text" to texts[0]))
+    } else {
+      sendEvent("onSocketMessages", mapOf("socketId" to id, "texts" to texts))
+    }
+  }
+
   private fun read(socket: Socket, id: String) {
     try {
-      while (true) sendEvent("onSocketMessage", mapOf("socketId" to id, "text" to socket.recvText()))
+      while (true) enqueueMessage(id, socket.recvText())
     } catch (e: Exception) {
+      flushAndClearBatch(id)
       val message = e.message ?: "socket failed"
       val fields = message.split(":", limit = 3)
       val code = if (fields.size == 3 && fields[0] == "closed") fields[1].toIntOrNull() else null
       val event = mutableMapOf<String, Any>("socketId" to id, "code" to (code ?: 1006), "reason" to if (code != null) fields[2] else "", "clean" to (code != null))
       if (code == null) event["error"] = message
-      val dead = synchronized(lock) { sockets.remove(id); destroyed }
+      val dead = synchronized(lock) {
+        sockets.remove(id)
+        sendExecutors.remove(id)
+        destroyed
+      }
       if (!dead) sendEvent("onSocketClose", event)
     }
   }

@@ -93,9 +93,9 @@ func TestFetchToSinkStreamsBinaryPayloadAndHeaders(t *testing.T) {
 	}
 }
 
-func TestFetchToSinkNon2xxDoesNotWriteSinkFile(t *testing.T) {
+func TestFetchToSinkNon2xxPreservesBoundedErrorBody(t *testing.T) {
+	body := `{"error":"not found"}`
 	client, serverDone := startPipeHTTPServer(t, func(req *http.Request, w io.Writer) {
-		body := `{"error":"not found"}`
 		_, _ = fmt.Fprintf(
 			w,
 			"HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
@@ -103,7 +103,7 @@ func TestFetchToSinkNon2xxDoesNotWriteSinkFile(t *testing.T) {
 			body,
 		)
 	})
-	sinkPath := filepath.Join(t.TempDir(), "missing.png")
+	sinkPath := filepath.Join(t.TempDir(), "missing.json")
 	res, err := fetchToSinkOverStream(context.Background(), client, "node-1", "GET", "/api/assets/missing", "", sinkPath, 0)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -111,11 +111,61 @@ func TestFetchToSinkNon2xxDoesNotWriteSinkFile(t *testing.T) {
 	if err := <-serverDone; err != nil {
 		t.Fatalf("server error: %v", err)
 	}
-	if res.Status() != 404 || res.BytesWritten() != 0 {
+	if res.Status() != 404 || res.BytesWritten() != int64(len(body)) {
 		t.Fatalf("unexpected non-2xx result: status=%d bytes=%d", res.Status(), res.BytesWritten())
 	}
-	if _, statErr := os.Stat(sinkPath); !errors.Is(statErr, os.ErrNotExist) {
-		t.Fatalf("sink file should not exist for 404 response, stat err=%v", statErr)
+	written, readErr := os.ReadFile(sinkPath)
+	if readErr != nil {
+		t.Fatalf("expected error body written to sink file: %v", readErr)
+	}
+	if string(written) != body {
+		t.Fatalf("error body mismatch: got %q, want %q", string(written), body)
+	}
+
+	// Oversized 500 error body is truncated cleanly to 64 KiB without failing the response.
+	bigErr := bytes.Repeat([]byte("E"), maxErrorResponseBytes+8192)
+	client2, _ := startPipeHTTPServer(t, func(req *http.Request, w io.Writer) {
+		_, _ = fmt.Fprintf(
+			w,
+			"HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/plain\r\nContent-Length: %d\r\nConnection: close\r\n\r\n",
+			len(bigErr),
+		)
+		_, _ = w.Write(bigErr)
+	})
+	sinkPath2 := filepath.Join(t.TempDir(), "err500.txt")
+	res2, err := fetchToSinkOverStream(context.Background(), client2, "node-1", "GET", "/api/boom", "", sinkPath2, 0)
+	if err != nil {
+		t.Fatalf("unexpected error for oversized 500 body: %v", err)
+	}
+	if res2.Status() != 500 || res2.BytesWritten() != maxErrorResponseBytes {
+		t.Fatalf("expected truncated 64 KiB error body, got status=%d bytes=%d", res2.Status(), res2.BytesWritten())
+	}
+	written2, readErr2 := os.ReadFile(sinkPath2)
+	if readErr2 != nil || len(written2) != maxErrorResponseBytes {
+		t.Fatalf("expected 64 KiB file on disk, len=%d err=%v", len(written2), readErr2)
+	}
+
+	// HEAD never writes sinkPath even on 404.
+	client3, serverDone3 := startPipeHTTPServer(t, func(req *http.Request, w io.Writer) {
+		_, _ = fmt.Fprintf(
+			w,
+			"HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n",
+			len(body),
+		)
+	})
+	sinkPath3 := filepath.Join(t.TempDir(), "head-missing.json")
+	res3, err := fetchToSinkOverStream(context.Background(), client3, "node-1", "HEAD", "/api/assets/missing", "", sinkPath3, 0)
+	if err != nil {
+		t.Fatalf("unexpected HEAD error: %v", err)
+	}
+	if err := <-serverDone3; err != nil {
+		t.Fatalf("server HEAD error: %v", err)
+	}
+	if res3.Status() != 404 || res3.BytesWritten() != 0 {
+		t.Fatalf("unexpected HEAD result: status=%d bytes=%d", res3.Status(), res3.BytesWritten())
+	}
+	if _, statErr := os.Stat(sinkPath3); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("HEAD should not create sink file, stat err=%v", statErr)
 	}
 }
 
@@ -237,6 +287,8 @@ func TestHTTPTunnelRejectsInvalidPathsHeadersAndMethods(t *testing.T) {
 		`{"Bad Header":"ok"}`,
 		`{"X-Inject":"a\r\nB: c"}`,
 		`{"Host":"spoof.example"}`,
+		`{"Origin":"https://evil.example"}`,
+		`{"Cookie":"session=secret"}`,
 		`{"Transfer-Encoding":"chunked"}`,
 		`{"Content-Length":"10"}`,
 		`{"Connection":"keep-alive"}`,

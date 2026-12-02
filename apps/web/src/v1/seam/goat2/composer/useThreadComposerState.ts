@@ -16,6 +16,10 @@ import {
   type PromptHistoryCursor,
 } from "./composerPromptHistory.ts";
 import {
+  collapseCapabilityContextForDraft,
+  expandCapabilityChipsForSend,
+} from "./composerCapabilityContext.ts";
+import {
   createLargePasteChip,
   expandComposerPayload,
   type LargePasteChip,
@@ -194,7 +198,7 @@ export function useThreadComposerState(input: {
 
   const buildSubmitPayload = useCallback((textOverride?: string) => {
     const base = textOverride ?? draftRef.current;
-    return expandComposerPayload(base, pastesRef.current);
+    return expandCapabilityChipsForSend(expandComposerPayload(base, pastesRef.current));
   }, []);
 
   const snapshotForSend = useCallback(() => {
@@ -285,7 +289,7 @@ export function useThreadComposerState(input: {
 
   const recordSent = useCallback(
     (prompt: string) => {
-      recordSentPrompt(historyScopeKey, prompt);
+      recordSentPrompt(historyScopeKey, collapseCapabilityContextForDraft(prompt));
     },
     [historyScopeKey],
   );
@@ -294,7 +298,10 @@ export function useThreadComposerState(input: {
     (direction: "backward" | "forward"): boolean => {
       if (suspended) return false;
       const recorded = getRecordedPrompts(historyScopeKey);
-      const entries = mergePromptHistoryEntries(timelineRef.current, recorded);
+      const entries = mergePromptHistoryEntries(
+        timelineRef.current.map(collapseCapabilityContextForDraft),
+        recorded,
+      );
       const step = stepPromptHistory({
         direction,
         entries,

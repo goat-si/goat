@@ -127,11 +127,18 @@ export function providerUsageToV1Limits(
     }
   }
 
+  const statusDetail = typeof usage.statusDetail === "string" ? usage.statusDetail.trim() : "";
+
   return {
     checkedAt,
     windows,
     ...(usage.status === "unavailable"
-      ? { unavailable: { reason: "probeFailed" as const } }
+      ? {
+          unavailable: {
+            reason: "probeFailed" as const,
+            ...(statusDetail.length > 0 ? { message: statusDetail } : {}),
+          },
+        }
       : {}),
   };
 }

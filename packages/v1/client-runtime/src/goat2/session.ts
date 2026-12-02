@@ -6,7 +6,16 @@ import {
   type ServerConfigStreamProviderStatusesEvent,
   type ServerProvider,
 } from "@goat/contracts";
-import type { MachineInterest, MachineRef } from "@goat2/contracts-rs";
+import type {
+  MachineInterest,
+  MachineRef,
+  MemoryFileDocument,
+  MemoryFileEntry,
+  MemoryScope,
+  MemorySearchResult,
+  MemoryStatusSnapshot,
+} from "@goat2/contracts-rs";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
@@ -31,6 +40,7 @@ import { registerGoat2HandoffMethods } from "./handoffMethods.ts";
 import { registerGoat2MediaMethods } from "./mediaMethods.ts";
 import { registerGoat2PrMethods } from "./prMethods.ts";
 import { registerGoat2ProjectMethods } from "./projectMethods.ts";
+import { registerGoat2ScheduledTaskMethods } from "./scheduledTasksMethods.ts";
 import { registerGoat2Methods } from "./shellMethod.ts";
 import { subscribeGoat2ProviderUpdates } from "./providersConfig.ts";
 import { registerGoat2SearchMethods } from "./searchMethods.ts";
@@ -38,7 +48,13 @@ import { registerGoat2TerminalMethods } from "./terminalMethods.ts";
 import { registerGoat2UsageMethods } from "./usageMethods.ts";
 import { registerGoat2WorkspaceMethods } from "./workspaceMethods.ts";
 import { Goat2MachineIdentity } from "./machineIdentity.ts";
-import { makeGoat2Wire, Goat2WireError } from "./wire.ts";
+import type { HostFrame } from "./frames.ts";
+import {
+  makeGoat2Wire,
+  Goat2CommandError,
+  Goat2SubscriptionError,
+  Goat2WireError,
+} from "./wire.ts";
 
 type Wire = Effect.Success<ReturnType<typeof makeGoat2Wire>>;
 
@@ -106,13 +122,43 @@ const resolveRetryAfterMillis = (
   return retryAfterMillis;
 };
 
+export const GOAT2_PHONE_CAPABILITY_COMPUTER_USE_STOP = "computer_use_stop" as const;
+export const GOAT2_PHONE_CAPABILITY_HOST_MEMORY = "host_memory" as const;
+export const GOAT2_PHONE_CAPABILITY_USAGE_LEDGER = "usage_ledger" as const;
+
+export type Goat2PhoneCapability =
+  | typeof GOAT2_PHONE_CAPABILITY_COMPUTER_USE_STOP
+  | typeof GOAT2_PHONE_CAPABILITY_HOST_MEMORY
+  | typeof GOAT2_PHONE_CAPABILITY_USAGE_LEDGER;
+
+export const GOAT2_PHONE_CAPABILITIES_METHOD = "goat2.phoneCapabilities" as const;
 export const GOAT2_OPEN_MACHINE_METHOD = "goat2.openMachine" as const;
 export const GOAT2_SET_MACHINE_INTEREST_METHOD = "goat2.setMachineInterest" as const;
 export const GOAT2_COMPUTER_USE_STATES_METHOD = "goat2.computerUseStates" as const;
+export const GOAT2_SUBSCRIBE_COMPUTER_USE_STATE_METHOD = "goat2.subscribeComputerUseState" as const;
 export const GOAT2_STOP_COMPUTER_USE_METHOD = "goat2.stopComputerUse" as const;
 export const GOAT2_RESUME_COMPUTER_USE_METHOD = "goat2.resumeComputerUse" as const;
+export const GOAT2_MEMORY_STATUS_METHOD = "goat2.memoryStatus" as const;
+export const GOAT2_MEMORY_LIST_FILES_METHOD = "goat2.memoryListFiles" as const;
+export const GOAT2_MEMORY_READ_FILE_METHOD = "goat2.memoryReadFile" as const;
+export const GOAT2_MEMORY_SEARCH_METHOD = "goat2.memorySearch" as const;
 
-export type Goat2MachineInterestLevel = "visible" | "focus" | "summary" | MachineInterest;
+export function hasGoat2PhoneCapability(
+  capabilities: ReadonlyArray<string> | undefined,
+  capability: Goat2PhoneCapability,
+): boolean {
+  return Array.isArray(capabilities) && capabilities.includes(capability);
+}
+
+export function readGoat2PhoneCapabilities(wire: Wire): Effect.Effect<ReadonlyArray<string>, unknown> {
+  return wire.hello.pipe(Effect.map((hello) => [...hello.hello.capabilities]));
+}
+
+export type Goat2MachineInterestLevel = "visible" | "focus" | "summary" | "none" | MachineInterest;
+
+function normalizeGoat2MachineInterestLevel(level: Goat2MachineInterestLevel): MachineInterest {
+  return level === "none" ? "summary" : level;
+}
 
 export interface OpenGoat2MachineInput {
   readonly machine: MachineRef;
@@ -134,7 +180,11 @@ export function openGoat2Machine(wire: Wire, input: OpenGoat2MachineInput) {
 
 export function setGoat2MachineInterest(wire: Wire, input: SetGoat2MachineInterestInput) {
   return wire.command(
-    { type: "set_machine_interest", machine: input.machine, level: input.level },
+    {
+      type: "set_machine_interest",
+      machine: input.machine,
+      level: normalizeGoat2MachineInterestLevel(input.level),
+    },
     input.clientRequestId !== undefined ? { clientRequestId: input.clientRequestId } : undefined,
   );
 }
@@ -149,10 +199,14 @@ export interface ResumeGoat2ComputerUseInput {
 }
 
 export function stopGoat2ComputerUse(wire: Wire, input: StopGoat2ComputerUseInput = {}) {
+  const reason =
+    typeof input.reason === "string" && input.reason.trim().length > 0
+      ? input.reason.trim()
+      : undefined;
   return wire.command(
     {
       type: "stop_computer_use",
-      ...(input.reason !== undefined ? { reason: input.reason } : {}),
+      ...(reason !== undefined ? { reason } : {}),
     },
     input.clientRequestId !== undefined ? { clientRequestId: input.clientRequestId } : undefined,
   );
@@ -165,8 +219,145 @@ export function resumeGoat2ComputerUse(wire: Wire, input: ResumeGoat2ComputerUse
   );
 }
 
+/**
+ * Capability-gated computer-use state stream for mobile consumers.
+ * Reuses `wire.computerUseStates` so an initial `computer_use_state` frame received right after
+ * `phone_hello` is replayed immediately, while older hosts without `computer_use_stop` complete
+ * cleanly with zero wire traffic.
+ */
+export function subscribeGoat2ComputerUseState(wire: Wire) {
+  return Stream.unwrap(
+    wire.hello.pipe(
+      Effect.map((hello) =>
+        hasGoat2PhoneCapability(hello.hello.capabilities, GOAT2_PHONE_CAPABILITY_COMPUTER_USE_STOP)
+          ? wire.computerUseStates
+          : Stream.empty,
+      ),
+    ),
+  );
+}
+
+export interface Goat2MemoryStatusInput {
+  readonly timeoutMs?: number;
+}
+
+export interface Goat2MemoryListFilesInput {
+  readonly prefix?: string;
+  readonly includeConflicts?: boolean;
+}
+
+export interface Goat2MemoryReadFileInput {
+  readonly path: string;
+  readonly includeHistory?: boolean;
+}
+
+export interface Goat2MemorySearchInput {
+  readonly query: string;
+  readonly scope?: MemoryScope;
+  readonly limit?: number;
+}
+
+export function readGoat2MemoryStatus(
+  wire: Wire,
+  input: Goat2MemoryStatusInput = {},
+): Effect.Effect<MemoryStatusSnapshot | null, unknown> {
+  const timeoutMs = input.timeoutMs ?? 4_000;
+  return Effect.gen(function* () {
+    const hello = yield* wire.hello;
+    if (!hasGoat2PhoneCapability(hello.hello.capabilities, GOAT2_PHONE_CAPABILITY_HOST_MEMORY)) {
+      return null;
+    }
+    return yield* wire.subscribe({ type: "subscribe_memory" }).pipe(
+      Stream.filter(
+        (frame): frame is Extract<HostFrame, { type: "memory_status" }> =>
+          frame.type === "memory_status",
+      ),
+      Stream.take(1),
+      Stream.runHead,
+      Effect.timeoutOption(Duration.millis(timeoutMs)),
+      Effect.map((timed) =>
+        Option.isSome(timed) && Option.isSome(timed.value) ? timed.value.value.status : null,
+      ),
+      Effect.catchIf(
+        (error): error is Goat2SubscriptionError => error instanceof Goat2SubscriptionError,
+        () => Effect.succeed<MemoryStatusSnapshot | null>(null),
+      ),
+    );
+  });
+}
+
+export function listGoat2MemoryFiles(
+  wire: Wire,
+  input: Goat2MemoryListFilesInput = {},
+): Effect.Effect<ReadonlyArray<MemoryFileEntry>, unknown> {
+  return Effect.gen(function* () {
+    const hello = yield* wire.hello;
+    if (!hasGoat2PhoneCapability(hello.hello.capabilities, GOAT2_PHONE_CAPABILITY_HOST_MEMORY)) {
+      return yield* new Goat2CommandError({
+        code: "permission_denied",
+        reason: "not_authorized",
+        message: "Host memory browsing is not allowed on this phone connection.",
+      });
+    }
+    return yield* wire
+      .command({
+        type: "memory_list_files",
+        ...(input.prefix !== undefined ? { prefix: input.prefix } : {}),
+        ...(input.includeConflicts !== undefined
+          ? { includeConflicts: input.includeConflicts }
+          : {}),
+      })
+      .pipe(Effect.map((value) => value?.memoryFiles ?? []));
+  });
+}
+
+export function readGoat2MemoryFile(
+  wire: Wire,
+  input: Goat2MemoryReadFileInput,
+): Effect.Effect<MemoryFileDocument | null, unknown> {
+  return Effect.gen(function* () {
+    const hello = yield* wire.hello;
+    if (!hasGoat2PhoneCapability(hello.hello.capabilities, GOAT2_PHONE_CAPABILITY_HOST_MEMORY)) {
+      return yield* new Goat2CommandError({
+        code: "permission_denied",
+        reason: "not_authorized",
+        message: "Host memory browsing is not allowed on this phone connection.",
+      });
+    }
+    return yield* wire
+      .command({
+        type: "memory_read_file",
+        path: input.path,
+        ...(input.includeHistory !== undefined ? { includeHistory: input.includeHistory } : {}),
+      })
+      .pipe(Effect.map((value) => value?.memoryFile ?? null));
+  });
+}
+
+export function searchGoat2Memory(
+  wire: Wire,
+  input: Goat2MemorySearchInput,
+): Effect.Effect<MemorySearchResult | null, unknown> {
+  return Effect.gen(function* () {
+    const hello = yield* wire.hello;
+    if (!hasGoat2PhoneCapability(hello.hello.capabilities, GOAT2_PHONE_CAPABILITY_HOST_MEMORY)) {
+      return null;
+    }
+    return yield* wire
+      .command({
+        type: "memory_search",
+        query: input.query,
+        ...(input.scope !== undefined ? { scope: input.scope } : {}),
+        ...(input.limit !== undefined ? { limit: input.limit } : {}),
+      })
+      .pipe(Effect.map((value) => value?.memorySearch ?? null));
+  });
+}
+
 export const registerGoat2ComputerUseMethods = () => ({
   [GOAT2_COMPUTER_USE_STATES_METHOD]: (wire: Wire) => wire.computerUseStates,
+  [GOAT2_SUBSCRIBE_COMPUTER_USE_STATE_METHOD]: (wire: Wire) =>
+    subscribeGoat2ComputerUseState(wire),
   [GOAT2_STOP_COMPUTER_USE_METHOD]: (wire: Wire, input: unknown) =>
     stopGoat2ComputerUse(wire, (input ?? {}) as StopGoat2ComputerUseInput),
   [GOAT2_RESUME_COMPUTER_USE_METHOD]: (wire: Wire, input: unknown) =>
@@ -186,7 +377,19 @@ export const registerGoat2ComputerUseMethods = () => ({
     resumeGoat2ComputerUse(wire, (input ?? {}) as ResumeGoat2ComputerUseInput).pipe(Effect.as({})),
 });
 
+export const registerGoat2MemoryMethods = () => ({
+  [GOAT2_MEMORY_STATUS_METHOD]: (wire: Wire, input: unknown) =>
+    readGoat2MemoryStatus(wire, (input ?? {}) as Goat2MemoryStatusInput),
+  [GOAT2_MEMORY_LIST_FILES_METHOD]: (wire: Wire, input: unknown) =>
+    listGoat2MemoryFiles(wire, (input ?? {}) as Goat2MemoryListFilesInput),
+  [GOAT2_MEMORY_READ_FILE_METHOD]: (wire: Wire, input: unknown) =>
+    readGoat2MemoryFile(wire, input as Goat2MemoryReadFileInput),
+  [GOAT2_MEMORY_SEARCH_METHOD]: (wire: Wire, input: unknown) =>
+    searchGoat2Memory(wire, input as Goat2MemorySearchInput),
+});
+
 export const registerGoat2MachineMethods = () => ({
+  [GOAT2_PHONE_CAPABILITIES_METHOD]: (wire: Wire) => readGoat2PhoneCapabilities(wire),
   [GOAT2_OPEN_MACHINE_METHOD]: (wire: Wire, input: unknown) =>
     openGoat2Machine(wire, input as OpenGoat2MachineInput),
   [GOAT2_SET_MACHINE_INTEREST_METHOD]: (wire: Wire, input: unknown) =>
@@ -201,6 +404,7 @@ export const goat2Methods: Record<
   registerGoat2Methods(),
   registerGoat2MachineMethods(),
   registerGoat2ComputerUseMethods(),
+  registerGoat2MemoryMethods(),
   registerGoat2UsageMethods(),
   registerGoat2WorkspaceMethods(),
   registerGoat2TerminalMethods(),
@@ -211,6 +415,7 @@ export const goat2Methods: Record<
   registerGoat2HandoffMethods(),
   registerGoat2PrMethods(),
   registerGoat2ProjectMethods(),
+  registerGoat2ScheduledTaskMethods(),
 );
 
 export const makeGoat2RpcSession = (

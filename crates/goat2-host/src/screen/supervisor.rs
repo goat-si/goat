@@ -230,6 +230,53 @@ mod tests {
         assert_eq!(label(&[TabMethod::Open], &[AppMethod::TypeText]), K::Mixed);
     }
 
+    #[test]
+    fn cell_actions_tracks_steps_counts_and_strict_target_labels() {
+        use super::super::{app_port::AppMethod, tabs::TabMethod};
+        let mut actions = super::CellActions::default();
+        for _ in 0..20 {
+            actions.note_tab(TabMethod::Observe);
+        }
+        assert_eq!(actions.action_count, 20);
+        assert_eq!(actions.steps.len(), 16);
+        assert!(actions.steps.iter().all(|s| s == "observe"));
+
+        actions.note_app(AppMethod::Click);
+        assert_eq!(actions.action_count, 21);
+        assert_eq!(actions.steps.len(), 16);
+
+        // Tab URLs collapse subdomains/tokens to registrable domain, map localhost -> "localhost",
+        // map raw IPs -> "web page", and ignore non-HTTP schemes (GOAT 1 siteSubject parity).
+        actions.note_tab_url(
+            "https://user:secret@preview-token-123.user.example.com:8443/private/path?token=abc#h",
+        );
+        actions.note_tab_url("http://docs.example.com/other");
+        actions.note_tab_url("http://127.0.0.1:3000/secret");
+        actions.note_tab_url("https://192.168.1.50/admin");
+        actions.note_tab_url("file:///etc/passwd");
+        actions.note_tab_url("javascript:alert(1)");
+        actions.note_tab_url("data:text/html,hi");
+        assert_eq!(actions.targets.len(), 3);
+        assert_eq!(actions.targets[0].kind, "tab");
+        assert_eq!(actions.targets[0].label, "example.com");
+        assert_eq!(actions.targets[0].bundle_id, None);
+        assert_eq!(actions.targets[1].label, "localhost");
+        assert_eq!(actions.targets[2].label, "web page");
+
+        // App targets require a real human app name (<= 40 chars, never falling back to bundleId).
+        actions.note_app_target(None, Some("com.apple.TextEdit"));
+        assert_eq!(actions.targets.len(), 3);
+        let long_name = "A".repeat(60);
+        actions.note_app_target(Some(&long_name), Some("com.apple.Long"));
+        assert_eq!(actions.targets.len(), 4);
+        assert_eq!(actions.targets[3].kind, "app");
+        assert_eq!(actions.targets[3].label.chars().count(), 40);
+        assert_eq!(
+            actions.targets[3].bundle_id.as_deref(),
+            Some("com.apple.Long")
+        );
+    }
+
     #[tokio::test]
     async fn app_error_receipts_and_landed_calls_are_conservative() {
         use crate::screen::app_port::{AppMethod, Effect, fake::FakeApp};
@@ -1030,9 +1077,9 @@ impl Ticket {
     }
 }
 
-/// The kinds of call a cell made, for its ScreenCell row's fixed action label (no target, value
-/// or title): opening a page, launching an app, input, or only observing.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+/// The kinds of call a cell made, plus GOAT 1-grade safe metadata (action count, bounded
+/// fixed-vocabulary step verbs, and sanitized app/tab target labels; never raw DOM/code/secrets).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct CellActions {
     pub open: bool,
     pub launch: bool,
@@ -1040,9 +1087,35 @@ pub struct CellActions {
     /// An app call was refused because computer-use permission is still waiting for the person
     /// (P3-U G36: the engine opened the needs-you request and refused NotSent).
     pub permission_pending: bool,
+    pub action_count: u32,
+    pub steps: Vec<String>,
+    pub targets: Vec<goat2_contracts::ScreenTargetLabel>,
+}
+
+const MAX_CELL_STEPS: usize = 16;
+const MAX_CELL_TARGETS: usize = 4;
+
+fn clean_bundle_id(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw?.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 128
+        || !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b':'))
+    {
+        return None;
+    }
+    Some(trimmed.to_owned())
 }
 
 impl CellActions {
+    fn push_step(&mut self, verb: &'static str) {
+        self.action_count = self.action_count.saturating_add(1);
+        if self.steps.len() < MAX_CELL_STEPS {
+            self.steps.push(verb.to_owned());
+        }
+    }
+
     pub(super) fn note_tab(&mut self, method: super::tabs::TabMethod) {
         use super::tabs::TabMethod::*;
         match method {
@@ -1055,6 +1128,39 @@ impl CellActions {
             Close | Observe | Logs | Screenshot | VerifyState | WaitFor | ListTabs | SelectTab
             | Claim | Keep | Status | ReadPage => {}
         }
+        let verb = match method {
+            Open => "openTab",
+            Navigate => "navigate",
+            Back => "back",
+            Forward => "forward",
+            Close => "closeTab",
+            Observe => "observe",
+            Logs => "logs",
+            ListTabs => "listTabs",
+            SelectTab => "selectTab",
+            Claim => "claim",
+            Keep => "keep",
+            Reload => "reload",
+            Status => "status",
+            ReadPage => "readPage",
+            Select => "select",
+            Evaluate => "evaluate",
+            Dialog => "dialog",
+            Upload => "upload",
+            Screenshot => "screenshot",
+            Click => "click",
+            RightClick => "rightClick",
+            Hover => "hover",
+            TypeText => "typeText",
+            PressKey => "pressKey",
+            Scroll => "scroll",
+            SetValue => "setValue",
+            Drag => "drag",
+            SelectText => "selectText",
+            VerifyState => "verify",
+            WaitFor => "waitFor",
+        };
+        self.push_step(verb);
     }
 
     pub(super) fn note_app(&mut self, method: super::app_port::AppMethod) {
@@ -1066,10 +1172,128 @@ impl CellActions {
             ListApps | ListWindows | ListMenuBarExtras | BindApp | BringToFront | EndForeground
             | GetWindowState | GetAccessibilityTree | VerifyState | Screenshot => {}
         }
+        let verb = match method {
+            ListApps => "listApps",
+            ListWindows => "listWindows",
+            ListMenuBarExtras => "listMenuBarExtras",
+            BindApp => "bindApp",
+            LaunchApp => "launchApp",
+            BringToFront => "bringToFront",
+            EndForeground => "endForeground",
+            GetWindowState => "getWindowState",
+            GetAccessibilityTree => "getAccessibilityTree",
+            VerifyState => "verify",
+            Screenshot => "screenshot",
+            Click => "click",
+            RightClick => "rightClick",
+            Hover => "hover",
+            Drag => "drag",
+            Scroll => "scroll",
+            TypeText => "typeText",
+            PressKey => "pressKey",
+            SetValue => "setValue",
+            SelectText => "selectText",
+            InvokeMenu => "invokeMenu",
+        };
+        self.push_step(verb);
+    }
+
+    /// Record a safe desktop app target label (bounded to GOAT 1's 40-char `APP_NAME_MAX`,
+    /// never falling back to a raw bundle id as display text), capped at [MAX_CELL_TARGETS].
+    pub(super) fn note_app_target(&mut self, app_name: Option<&str>, bundle_id: Option<&str>) {
+        const APP_NAME_MAX: usize = 40;
+        let bundle_id = clean_bundle_id(bundle_id);
+        let Some(raw_label) = goat2_contracts::validate_safe_cell_title_str(app_name) else {
+            return;
+        };
+        let label: String = raw_label.chars().take(APP_NAME_MAX).collect();
+        let label = label.trim().to_owned();
+        if label.is_empty() {
+            return;
+        }
+        if self
+            .targets
+            .iter()
+            .any(|t| t.kind == "app" && t.label == label && t.bundle_id == bundle_id)
+        {
+            return;
+        }
+        if self.targets.len() >= MAX_CELL_TARGETS {
+            return;
+        }
+        self.targets.push(goat2_contracts::ScreenTargetLabel {
+            kind: "app".to_owned(),
+            label,
+            bundle_id,
+            extra: std::collections::BTreeMap::new(),
+        });
+    }
+
+    /// Record a privacy-narrow site label for an `http://` or `https://` tab URL matching GOAT 1
+    /// `siteSubject`: registrable domain only (no per-user subdomains/preview tokens), `"localhost"`
+    /// for loopback hosts, and `"web page"` for raw IP addresses or single-label intranet hosts.
+    pub(super) fn note_tab_url(&mut self, raw_url: &str) {
+        let Ok(parsed) = url::Url::parse(raw_url.trim()) else {
+            return;
+        };
+        if !matches!(parsed.scheme(), "http" | "https") {
+            return;
+        }
+        let Some(host) = parsed.host() else {
+            return;
+        };
+        let label = match host {
+            url::Host::Ipv4(ip) if ip.is_loopback() => "localhost".to_owned(),
+            url::Host::Ipv6(ip) if ip.is_loopback() => "localhost".to_owned(),
+            url::Host::Ipv4(_) | url::Host::Ipv6(_) => "web page".to_owned(),
+            url::Host::Domain(domain) => {
+                let d = domain.trim_end_matches('.').to_ascii_lowercase();
+                if d == "localhost" || d.ends_with(".localhost") {
+                    "localhost".to_owned()
+                } else {
+                    let parts: Vec<&str> = d.split('.').filter(|p| !p.is_empty()).collect();
+                    if parts.len() < 2 {
+                        "web page".to_owned()
+                    } else {
+                        const TWO_PART_SUFFIXES: &[&str] = &[
+                            "co.uk", "org.uk", "ac.uk", "gov.uk", "com.au", "net.au", "org.au",
+                            "co.jp", "ne.jp", "or.jp", "co.kr", "or.kr", "com.br", "com.cn",
+                            "com.tw", "com.hk", "co.nz", "co.in",
+                        ];
+                        let tail2 =
+                            format!("{}.{}", parts[parts.len() - 2], parts[parts.len() - 1]);
+                        if parts.len() >= 3 && TWO_PART_SUFFIXES.contains(&tail2.as_str()) {
+                            format!("{}.{tail2}", parts[parts.len() - 3])
+                        } else {
+                            tail2
+                        }
+                    }
+                }
+            }
+        };
+        let Some(label) = goat2_contracts::validate_safe_cell_title_str(Some(&label)) else {
+            return;
+        };
+        if self
+            .targets
+            .iter()
+            .any(|t| t.kind == "tab" && t.label == label && t.bundle_id.is_none())
+        {
+            return;
+        }
+        if self.targets.len() >= MAX_CELL_TARGETS {
+            return;
+        }
+        self.targets.push(goat2_contracts::ScreenTargetLabel {
+            kind: "tab".to_owned(),
+            label,
+            bundle_id: None,
+            extra: std::collections::BTreeMap::new(),
+        });
     }
 
     /// The row's label: the one kind it did, mixed for more than one, observe for none.
-    pub fn kind(self) -> goat2_contracts::ScreenCellActionKind {
+    pub fn kind(&self) -> goat2_contracts::ScreenCellActionKind {
         use goat2_contracts::ScreenCellActionKind as K;
         match (self.open, self.launch, self.input) {
             (false, false, false) => K::Observe,

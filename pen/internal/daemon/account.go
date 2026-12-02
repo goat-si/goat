@@ -320,7 +320,11 @@ func (d *Daemon) bindAccountAndApply(ctx context.Context, acct *mesh.Account, lo
 
 // setLock signs a lock record and pushes it, once every member runs pen 1.1.
 func (d *Daemon) setLock(ctx context.Context, on bool) ([]PushResult, error) {
-	if d.view().Locked == on {
+	v := d.view()
+	if !on && !v.Locked {
+		return nil, nil
+	}
+	if on && v.Locked && v.ExplicitLock {
 		return nil, nil
 	}
 	if err := d.requireV11(ctx, "lock mode changes"); err != nil {

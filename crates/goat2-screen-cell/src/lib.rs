@@ -26,8 +26,49 @@ pub const MEMORY_BYTES: usize = 16 * 1024 * 1024;
 pub const STACK_BYTES: usize = 256 * 1024;
 pub const SYNC_CPU_SLICE: Duration = Duration::from_millis(60);
 pub const DANGEROUS_GLOBALS: [&str; 3] = ["WebAssembly", "Atomics", "SharedArrayBuffer"];
+pub const PROTOCOL_FRAME_BYTES: usize = 1024 * 1024;
+pub const CODE_RETURN_BYTES: usize = 512 * 1024;
+pub const CODE_CONSOLE_BYTES: usize = 64 * 1024;
+pub const CODE_CONSOLE_LINES: usize = 256;
+pub const CODE_CALLS_PER_CELL: usize = 128;
+pub const CODE_PENDING_CALLS: usize = 32;
+pub const CODE_PARALLEL_MAX: usize = 32;
 const ERROR_NAME_BYTES: usize = 80;
 const ERROR_MESSAGE_BYTES: usize = 1024;
+
+/// Default limits and lowering-only ceilings for Universal Code Mode (`mode: "code"`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CodeCellLimits {
+    pub source_bytes: usize,
+    pub arg_bytes: usize,
+    pub return_bytes: usize,
+    pub console_bytes: usize,
+    pub console_lines: usize,
+    pub heap_bytes: usize,
+    pub stack_bytes: usize,
+    pub cell_wall_ms: u64,
+    pub calls_per_cell: usize,
+    pub pending_calls: usize,
+    pub parallel_max: usize,
+}
+
+impl Default for CodeCellLimits {
+    fn default() -> Self {
+        Self {
+            source_bytes: SOURCE_BYTES,
+            arg_bytes: SOURCE_BYTES,
+            return_bytes: CODE_RETURN_BYTES,
+            console_bytes: CODE_CONSOLE_BYTES,
+            console_lines: CODE_CONSOLE_LINES,
+            heap_bytes: MEMORY_BYTES,
+            stack_bytes: STACK_BYTES,
+            cell_wall_ms: 30_000,
+            calls_per_cell: CODE_CALLS_PER_CELL,
+            pending_calls: CODE_PENDING_CALLS,
+            parallel_max: CODE_PARALLEL_MAX,
+        }
+    }
+}
 
 /// Deletes dangerous globals from `globalThis` before any guest code runs, failing closed if any
 /// entry remains present.

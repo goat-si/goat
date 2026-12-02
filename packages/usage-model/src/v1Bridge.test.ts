@@ -161,7 +161,37 @@ describe("mapProviderUsageWindowToV1 and providerUsageToV1Limits", () => {
     const unavailLimits = providerUsageToV1Limits(unavailableEntry);
     expect(unavailLimits).not.toBeNull();
     const decodedUnavail = Schema.decodeUnknownSync(ServerProviderUsageLimits)(unavailLimits);
-    expect(decodedUnavail.unavailable?.reason).toBe("probeFailed");
+    expect(decodedUnavail.unavailable).toEqual({ reason: "probeFailed" });
+
+    const unavailableBlankDetail = makeProvider("opencode-blank", "opencode", {
+      usage: {
+        providerInstanceId: "opencode-blank",
+        checkedAt: CHECKED_AT,
+        status: "unavailable",
+        statusDetail: "   \n  ",
+        windows: [],
+      },
+    });
+    const blankDetailLimits = providerUsageToV1Limits(unavailableBlankDetail);
+    const decodedBlankDetail =
+      Schema.decodeUnknownSync(ServerProviderUsageLimits)(blankDetailLimits);
+    expect(decodedBlankDetail.unavailable).toEqual({ reason: "probeFailed" });
+
+    const unavailableWithDetail = makeProvider("antigravity", "antigravity", {
+      usage: {
+        providerInstanceId: "antigravity",
+        checkedAt: CHECKED_AT,
+        status: "unavailable",
+        statusDetail: "  agy 1.5.11 < 1.5.20 — run agy update  ",
+        windows: [],
+      },
+    });
+    const detailLimits = providerUsageToV1Limits(unavailableWithDetail);
+    const decodedDetail = Schema.decodeUnknownSync(ServerProviderUsageLimits)(detailLimits);
+    expect(decodedDetail.unavailable).toEqual({
+      reason: "probeFailed",
+      message: "agy 1.5.11 < 1.5.20 — run agy update",
+    });
 
     const liveEntry = makeProvider("codex", "codex", {
       usage: {

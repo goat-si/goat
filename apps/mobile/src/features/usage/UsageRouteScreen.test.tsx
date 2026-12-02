@@ -288,6 +288,15 @@ vi.mock("./usageProviders", () => ({
   }),
 }));
 
+vi.mock("../../i18n/safeGT", () => ({
+  useSafeGT: () => (source: string, vars?: Record<string, unknown>) =>
+    vars
+      ? source.replace(/\{([a-zA-Z0-9_]+)\}/g, (match, key: string) =>
+          vars[key] === undefined ? match : String(vars[key]),
+        )
+      : source,
+}));
+
 vi.mock("./useFleetTabVisible", () => ({
   useFleetTabVisible: () => mockState.fleetVisible,
 }));
@@ -576,6 +585,38 @@ describe("UsageRouteScreen", () => {
         costButton?.click();
       });
       expect(view.container.textContent).toContain("Raw token cost");
+    } finally {
+      view.cleanup();
+    }
+  });
+
+  it("renders 24h, 7d, 30d, and 90d window selectors and ChartCard for usage-ledger summaries", () => {
+    mockState.tabParam = "usage";
+    mockState.usageView = makeUsageView({ summary: makeUsageSummary("goat2:usage-ledger") });
+
+    const view = renderScreen();
+    try {
+      const btn24h = findButton(view.container, "24h");
+      const btn7d = findButton(view.container, "7d");
+      const btn30d = findButton(view.container, "30d");
+      const btn90d = findButton(view.container, "90d");
+      expect(btn24h).toBeDefined();
+      expect(btn7d).toBeDefined();
+      expect(btn30d).toBeDefined();
+      expect(btn90d).toBeDefined();
+      expect(btn30d?.getAttribute("aria-selected")).toBe("true");
+      expect(view.container.querySelector('[data-testid="usage-daily-chart"]')).not.toBeNull();
+      expect(view.container.textContent).not.toContain("Live thread snapshots");
+
+      act(() => {
+        btn24h?.click();
+      });
+      expect(findButton(view.container, "24h")?.getAttribute("aria-selected")).toBe("true");
+
+      act(() => {
+        btn90d?.click();
+      });
+      expect(findButton(view.container, "90d")?.getAttribute("aria-selected")).toBe("true");
     } finally {
       view.cleanup();
     }

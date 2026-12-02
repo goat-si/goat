@@ -16,6 +16,7 @@
 //! [uploads]: attachment uploads (C5-36), PUT `/api/attachments/upload/{token}` on [upload_router]
 //! with the same CORS, published into the thread's blobs and this service's index.
 
+pub mod app_icons;
 pub mod uploads;
 
 use std::collections::HashMap;
@@ -280,6 +281,9 @@ pub enum AssetSource {
         cwd: String,
         relative_path: String,
     },
+    NativeAppIcon {
+        cache_filename: String,
+    },
 }
 
 /// One served file.
@@ -380,6 +384,7 @@ pub struct AssetService {
     threads_dir: PathBuf,
     store: Arc<dyn ThreadStore>,
     internal_dir: Option<PathBuf>,
+    app_icons: app_icons::NativeAppIconResolver,
     claims: Mutex<HashMap<String, Claim>>,
     /// Serializes index read-modify-write (one host, few writers).
     index_lock: Mutex<()>,
@@ -588,16 +593,71 @@ impl AssetService {
         store: Arc<dyn ThreadStore>,
         internal_dir: Option<PathBuf>,
     ) -> Self {
+        let cache_base = internal_dir
+            .clone()
+            .or_else(|| threads_dir.parent().map(Path::to_path_buf))
+            .unwrap_or_else(|| threads_dir.clone());
+        let app_icons = app_icons::NativeAppIconResolver::new(&cache_base);
         Self {
             threads_dir,
             store,
             internal_dir,
+            app_icons,
             claims: Mutex::new(HashMap::new()),
             index_lock: Mutex::new(()),
             workspace_reads: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
             test_body_bytes_read: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         }
+    }
+
+    #[cfg(test)]
+    pub fn with_app_icons(mut self, resolver: app_icons::NativeAppIconResolver) -> Self {
+        self.app_icons = resolver;
+        self
+    }
+
+    /// Resolves and caches a native `.app` bundle icon as a bounded 64x64 PNG, then mints a
+    /// signed `/api/assets/{token}/native-app-icon.png` capability URL.
+    pub fn mint_native_app_icon_for_bundle(
+        &self,
+        bundle_path: &str,
+        allow_subprocess: bool,
+    ) -> Result<AssetUrl, AssetError> {
+        let cache_filename = self
+            .app_icons
+            .resolve_bundle_path(bundle_path, allow_subprocess)
+            .map_err(|e| match e {
+                app_icons::AppIconError::InvalidPath => AssetError::Outside,
+                app_icons::AppIconError::NotFound => AssetError::NotFound,
+                app_icons::AppIconError::Failed => AssetError::Storage,
+            })?;
+        self.mint(AssetSource::NativeAppIcon { cache_filename })
+    }
+
+    /// Pure lexical check (zero filesystem syscalls) returning `true` iff `bundle_path` is a
+    /// clean `.app` path under one of this resolver's zero-TCC allowed application roots.
+    pub fn is_app_bundle_path_allowed(&self, bundle_path: &str) -> bool {
+        self.app_icons.is_path_within_allowed_roots(bundle_path)
+    }
+
+    /// Mints a capability URL for a native `.app` bundle icon ONLY if its PNG is already in the
+    /// O(1) hot in-memory cache (zero `Info.plist`/`Resources` reads, zero subprocesses).
+    pub fn mint_hot_cached_native_app_icon_for_bundle(
+        &self,
+        bundle_path: &str,
+    ) -> Option<AssetUrl> {
+        let cache_filename = self.app_icons.lookup_hot_cached_bundle_path(bundle_path)?;
+        self.mint(AssetSource::NativeAppIcon { cache_filename })
+            .ok()
+    }
+
+    /// Mints a capability URL for a native `.app` bundle icon ONLY if its PNG is already cached on
+    /// disk (zero extraction, zero subprocesses).
+    pub fn mint_cached_native_app_icon_for_bundle(&self, bundle_path: &str) -> Option<AssetUrl> {
+        let cache_filename = self.app_icons.lookup_cached_bundle_path(bundle_path)?;
+        self.mint(AssetSource::NativeAppIcon { cache_filename })
+            .ok()
     }
 
     #[cfg(test)]
@@ -857,12 +917,37 @@ impl AssetService {
                     .unwrap_or("file")
                     .to_string()
             }
+            AssetSource::NativeAppIcon { cache_filename } => {
+                if !app_icons::valid_icon_cache_filename(cache_filename) {
+                    return Err(AssetError::InvalidId);
+                }
+                let _ = open_blob_no_follow(self.app_icons.cache_dir(), cache_filename)?;
+                "native-app-icon.png".to_string()
+            }
         };
+        let now = now_ms();
+        let encoded_name = url::form_urlencoded::byte_serialize(name.as_bytes())
+            .collect::<String>()
+            .replace('+', "%20");
+        // Reuse a still-fresh claim for deterministic cached native app icons so repeated
+        // `list_desktop_apps` / mention-menu renders keep a stable URL and never churn MAX_CLAIMS.
+        if matches!(source, AssetSource::NativeAppIcon { .. }) {
+            let min_reuse_expiry = now.saturating_add((TOKEN_TTL.as_millis() as u64) / 2);
+            let claims = self.claims.lock().expect("asset claims");
+            if let Some((existing_token, existing_claim)) = claims
+                .iter()
+                .find(|(_, c)| c.source == source && c.expires_at_ms > min_reuse_expiry)
+            {
+                return Ok(AssetUrl {
+                    relative_url: format!("{ROUTE_PREFIX}/{existing_token}/{encoded_name}"),
+                    expires_at: existing_claim.expires_at_ms,
+                });
+            }
+        }
         let token: String = rand::random::<[u8; 32]>()
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect();
-        let now = now_ms();
         let expires_at_ms = now + TOKEN_TTL.as_millis() as u64;
         {
             let mut claims = self.claims.lock().expect("asset claims");
@@ -884,12 +969,7 @@ impl AssetService {
             );
         }
         Ok(AssetUrl {
-            relative_url: format!(
-                "{ROUTE_PREFIX}/{token}/{}",
-                url::form_urlencoded::byte_serialize(name.as_bytes())
-                    .collect::<String>()
-                    .replace('+', "%20")
-            ),
+            relative_url: format!("{ROUTE_PREFIX}/{token}/{encoded_name}"),
             expires_at: expires_at_ms,
         })
     }
@@ -964,6 +1044,13 @@ impl AssetService {
                 )
                 .map_err(|_| AssetError::Outside)?;
                 (file, content_type_for_path(&path).to_string(), true)
+            }
+            AssetSource::NativeAppIcon { cache_filename } => {
+                if !app_icons::valid_icon_cache_filename(&cache_filename) {
+                    return Err(AssetError::NotFound);
+                }
+                let file = open_blob_no_follow(self.app_icons.cache_dir(), &cache_filename)?;
+                (file, "image/png".to_string(), false)
             }
         };
         let total = file.metadata().map_err(|_| AssetError::NotFound)?.len();
@@ -1221,11 +1308,18 @@ pub fn router(assets: Arc<AssetService>) -> axum::Router {
         response
     }
 
+    fn valid_asset_name(name: &str) -> bool {
+        !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', '\0'])
+    }
+
     async fn head(
         State(assets): State<Arc<AssetService>>,
-        UrlPath((token, _name)): UrlPath<(String, String)>,
+        UrlPath((token, name)): UrlPath<(String, String)>,
         headers: axum::http::HeaderMap,
     ) -> Response {
+        if !valid_asset_name(&name) {
+            return refusal(StatusCode::BAD_REQUEST);
+        }
         let range = headers
             .get(axum::http::header::RANGE)
             .and_then(|v| v.to_str().ok())
@@ -1249,9 +1343,12 @@ pub fn router(assets: Arc<AssetService>) -> axum::Router {
 
     async fn get(
         State(assets): State<Arc<AssetService>>,
-        UrlPath((token, _name)): UrlPath<(String, String)>,
+        UrlPath((token, name)): UrlPath<(String, String)>,
         headers: axum::http::HeaderMap,
     ) -> Response {
+        if !valid_asset_name(&name) {
+            return refusal(StatusCode::BAD_REQUEST);
+        }
         let range = headers
             .get(axum::http::header::RANGE)
             .and_then(|v| v.to_str().ok())
@@ -1915,6 +2012,75 @@ mod tests {
             assert_eq!(client.get(&full_blob).send().await.unwrap().status(), 404);
             assert_eq!(client.head(&full_blob).send().await.unwrap().status(), 404);
         }
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn native_app_icon_mints_reuses_claim_and_serves_png_over_http() {
+        let dir = tempfile::tempdir().unwrap();
+        let apps_root = dir.path().join("Applications");
+        let cache_dir = dir.path().join("cache").join("native-app-icons");
+        let bundle = apps_root.join("Safari.app");
+        let res = bundle.join("Contents").join("Resources");
+        std::fs::create_dir_all(&res).unwrap();
+        std::fs::write(
+            bundle.join("Contents").join("Info.plist"),
+            br#"<plist><dict><key>CFBundleIconFile</key><string>AppIcon</string></dict></plist>"#,
+        )
+        .unwrap();
+        let png64 = app_icons::tests::make_test_png(64, 64);
+        let icns = app_icons::tests::make_test_icns(&[(b"ic11", &png64)]);
+        std::fs::write(res.join("AppIcon.icns"), &icns).unwrap();
+
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let store = Arc::new(store);
+        let resolver = app_icons::NativeAppIconResolver::with_config(
+            cache_dir,
+            vec![apps_root],
+            64,
+            1024 * 1024,
+        );
+        let assets = Arc::new(
+            AssetService::new(
+                dir.path().join("threads"),
+                store,
+                Some(dir.path().to_path_buf()),
+            )
+            .with_app_icons(resolver),
+        );
+
+        let url1 = assets
+            .mint_native_app_icon_for_bundle(&bundle.to_string_lossy(), false)
+            .expect("mint native app icon");
+        assert!(url1.relative_url.ends_with("/native-app-icon.png"));
+
+        // Second mint reuses the still-fresh capability token instead of churning claims.
+        let url2 = assets
+            .mint_cached_native_app_icon_for_bundle(&bundle.to_string_lossy())
+            .expect("cached mint");
+        assert_eq!(url1.relative_url, url2.relative_url);
+
+        // Traversal is rejected with AssetError::Outside.
+        assert_eq!(
+            assets.mint_native_app_icon_for_bundle("/Applications/../etc/passwd.app", false),
+            Err(AssetError::Outside)
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, router(assets)).await.unwrap();
+        });
+
+        let client = reqwest::Client::new();
+        let full = format!("http://{addr}{}", url1.relative_url);
+        let resp = client.get(&full).send().await.unwrap();
+        assert_eq!(resp.status(), 200);
+        assert_eq!(resp.headers()["content-type"], "image/png");
+        assert_eq!(resp.headers()["x-content-type-options"], "nosniff");
+        assert_eq!(resp.headers()["cache-control"], "private, max-age=3600");
+        assert_eq!(resp.bytes().await.unwrap().as_ref(), png64.as_slice());
 
         server.abort();
     }

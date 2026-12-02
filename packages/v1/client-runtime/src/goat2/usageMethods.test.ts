@@ -16,6 +16,7 @@ import type {
   ServerProviderEntry,
   ThreadCard,
   ThreadTokenUsageSnapshot,
+  UsageLedgerSnapshot,
 } from "@goat2/contracts-rs";
 import { aggregateThreadTokenUsage } from "@goat2/usage-model";
 import * as Effect from "effect/Effect";
@@ -25,6 +26,7 @@ import * as TestClock from "effect/testing/TestClock";
 import { Goat2PenConnectionTarget, type PreparedConnection } from "../connection/model.ts";
 import { makeGoat2RpcSession } from "./session.ts";
 import { makeHostDouble } from "./testing/hostDouble.ts";
+import { buildUsageSummaryFromLedgerSnapshot } from "./usageMethods.ts";
 
 const CHECKED_AT = "2026-12-01T12:00:00.000Z";
 const EMPTY_CAPS = {} as ProviderCapabilities;
@@ -616,4 +618,615 @@ it("handles serverRefreshUsageRates as a valid UsagePricing no-op without sendin
     knownModels: 0,
   });
   expect(host.sent).toEqual([]);
+});
+
+it("uses query_usage fast path directly without subscribing to cards or providers", async () => {
+  const emptyAgg = {
+    eventCount: 0,
+    inputTokens: 0,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    outputTokens: 0,
+    reasoningTokens: 0,
+    totalTokens: 0,
+    cacheHitRate: 0,
+    estimatedCostUsd: 0,
+    effectiveCostUsd: 0,
+    pricedEventCount: 0,
+    unpricedEventCount: 0,
+  };
+  const codexAgg = {
+    eventCount: 3,
+    inputTokens: 1_200,
+    cacheReadTokens: 400,
+    cacheWriteTokens: 0,
+    outputTokens: 500,
+    reasoningTokens: 100,
+    totalTokens: 2_100,
+    cacheHitRate: 0.25,
+    estimatedCostUsd: 0.42,
+    effectiveCostUsd: 0.42,
+    pricedEventCount: 3,
+    unpricedEventCount: 0,
+  };
+  const snapshot: UsageLedgerSnapshot = {
+    generatedAt: CHECKED_AT,
+    today: {
+      window: "today",
+      totals: emptyAgg,
+      byProvider: [],
+      byModel: [],
+      byDay: [],
+      bySession: [],
+    },
+    week7d: {
+      window: "week7d",
+      totals: codexAgg,
+      byProvider: [{ provider: "codex", aggregate: codexAgg }],
+      byModel: [{ provider: "codex", model: "gpt-5.4", aggregate: codexAgg }],
+      byDay: [{ day: "2026-12-01", provider: "codex", aggregate: codexAgg }],
+      bySession: [
+        {
+          provider: "codex",
+          sessionId: "sess-1",
+          models: ["gpt-5.4"],
+          firstSeen: "2026-12-01T09:00:00.000Z",
+          lastSeen: "2026-12-01T10:00:00.000Z",
+          aggregate: codexAgg,
+        },
+      ],
+    },
+    month30d: {
+      window: "month30d",
+      totals: codexAgg,
+      byProvider: [{ provider: "codex", aggregate: codexAgg }],
+      byModel: [{ provider: "codex", model: "gpt-5.4", aggregate: codexAgg }],
+      byDay: [{ day: "2026-12-01", provider: "codex", aggregate: codexAgg }],
+      bySession: [
+        {
+          provider: "codex",
+          sessionId: "sess-1",
+          models: ["gpt-5.4"],
+          firstSeen: "2026-12-01T09:00:00.000Z",
+          lastSeen: "2026-12-01T10:00:00.000Z",
+          aggregate: codexAgg,
+        },
+      ],
+    },
+    all: {
+      window: "all",
+      totals: codexAgg,
+      byProvider: [{ provider: "codex", aggregate: codexAgg }],
+      byModel: [{ provider: "codex", model: "gpt-5.4", aggregate: codexAgg }],
+      byDay: [{ day: "2026-12-01", provider: "codex", aggregate: codexAgg }],
+      bySession: [
+        {
+          provider: "codex",
+          sessionId: "sess-1",
+          models: ["gpt-5.4"],
+          firstSeen: "2026-12-01T09:00:00.000Z",
+          lastSeen: "2026-12-01T10:00:00.000Z",
+          aggregate: codexAgg,
+        },
+      ],
+    },
+  };
+
+  const host = makeHostDouble({
+    queryUsage: () => ({
+      type: "command_result",
+      ok: true,
+      value: { usageLedger: snapshot },
+    }),
+  });
+
+  const summary = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const session = yield* makeGoat2RpcSession(makePrepared(), host.socket, {
+          recordIdentity: false,
+        });
+        return yield* session.client[WS_METHODS.serverGetUsageSummary](DEFAULT_USAGE_INPUT);
+      }),
+    ),
+  );
+
+  const decoded = Schema.decodeUnknownSync(UsageSummary)(summary);
+  expect(decoded.pricing.source).toBe("goat2:usage-ledger");
+  expect(decoded.buckets).toHaveLength(1);
+  expect(decoded.buckets[0]).toMatchObject({
+    day: "2026-12-01",
+    provider: "codex",
+    model: "gpt-5.4",
+    costUsd: 0.42,
+    sessions: 1,
+    totals: {
+      uncachedInputTokens: 1_200,
+      cachedInputTokens: 400,
+      cacheCreationTokens: 0,
+      outputTokens: 500,
+      reasoningTokens: 100,
+    },
+  });
+  expect(host.sent.some((frame) => frame.type === "query_usage")).toBe(true);
+  expect(host.sent.some((frame) => frame.type === "subscribe_cards")).toBe(false);
+  expect(host.sent.some((frame) => frame.type === "subscribe_providers")).toBe(false);
+});
+
+it("preserves full host totals when >50 sessions are truncated on the wire and never invents day splits", async () => {
+  const emptyAgg = {
+    eventCount: 0,
+    inputTokens: 0,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    outputTokens: 0,
+    reasoningTokens: 0,
+    totalTokens: 0,
+    cacheHitRate: 0,
+    estimatedCostUsd: 0,
+    effectiveCostUsd: 0,
+    pricedEventCount: 0,
+    unpricedEventCount: 0,
+  };
+  const perSession = {
+    eventCount: 1,
+    inputTokens: 700,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    outputTokens: 300,
+    reasoningTokens: 0,
+    totalTokens: 1_000,
+    cacheHitRate: 0,
+    estimatedCostUsd: 1,
+    effectiveCostUsd: 1,
+    pricedEventCount: 1,
+    unpricedEventCount: 0,
+  };
+  const total75 = {
+    eventCount: 75,
+    inputTokens: 52_500,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    outputTokens: 22_500,
+    reasoningTokens: 0,
+    totalTokens: 75_000,
+    cacheHitRate: 0,
+    estimatedCostUsd: 75,
+    effectiveCostUsd: 75,
+    pricedEventCount: 75,
+    unpricedEventCount: 0,
+  };
+  const modelA = { ...total75, eventCount: 45, inputTokens: 31_500, outputTokens: 13_500, totalTokens: 45_000, estimatedCostUsd: 45, effectiveCostUsd: 45, pricedEventCount: 45 };
+  const modelB = { ...total75, eventCount: 30, inputTokens: 21_000, outputTokens: 9_000, totalTokens: 30_000, estimatedCostUsd: 30, effectiveCostUsd: 30, pricedEventCount: 30 };
+  const wire50Sessions = Array.from({ length: 50 }, (_, idx) => ({
+    provider: "codex" as const,
+    sessionId: `sess-${idx + 1}`,
+    models: [idx < 30 ? "gpt-5.4" : "gpt-5.4-mini"],
+    firstSeen: "2026-12-01T10:00:00.000Z",
+    lastSeen: "2026-12-01T10:05:00.000Z",
+    aggregate: perSession,
+  }));
+  const bucket75 = {
+    window: "all" as const,
+    totals: total75,
+    byProvider: [{ provider: "codex" as const, aggregate: total75 }],
+    byModel: [
+      { provider: "codex" as const, model: "gpt-5.4", aggregate: modelA },
+      { provider: "codex" as const, model: "gpt-5.4-mini", aggregate: modelB },
+    ],
+    byDay: [
+      { day: "2026-11-30", provider: "codex" as const, aggregate: modelB },
+      { day: "2026-12-01", provider: "codex" as const, aggregate: modelA },
+    ],
+    bySession: wire50Sessions,
+  };
+  const snapshot: UsageLedgerSnapshot = {
+    generatedAt: CHECKED_AT,
+    today: { window: "today", totals: emptyAgg, byProvider: [], byModel: [], byDay: [], bySession: [] },
+    week7d: { ...bucket75, window: "week7d" },
+    month30d: { ...bucket75, window: "month30d" },
+    all: bucket75,
+  };
+  const host = makeHostDouble({
+    queryUsage: () => ({ type: "command_result", ok: true, value: { usageLedger: snapshot } }),
+  });
+
+  const summary = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const session = yield* makeGoat2RpcSession(makePrepared(), host.socket, {
+          recordIdentity: false,
+        });
+        return yield* session.client[WS_METHODS.serverGetUsageSummary](DEFAULT_USAGE_INPUT);
+      }),
+    ),
+  );
+  const merged = mergeUsage(
+    [{ environmentId: EnvironmentId.make("machine"), label: "Machine", summary }],
+    USAGE_CONTRACT_VERSION,
+  );
+  expect(merged.totalTokens).toBe(75_000);
+  expect(merged.costUsd).toBeCloseTo(75, 6);
+  expect(merged.records).toBe(75);
+  // Two model buckets (not split into synthetic 2x2=4 buckets).
+  expect(summary.buckets).toHaveLength(2);
+});
+
+it("falls back to cached query_usage on refresh timeout without switching to subscribe_cards", async () => {
+  const emptyAgg = {
+    eventCount: 0,
+    inputTokens: 0,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    outputTokens: 0,
+    reasoningTokens: 0,
+    totalTokens: 0,
+    cacheHitRate: 0,
+    estimatedCostUsd: 0,
+    effectiveCostUsd: 0,
+    pricedEventCount: 0,
+    unpricedEventCount: 0,
+  };
+  const agg = {
+    eventCount: 2,
+    inputTokens: 600,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    outputTokens: 400,
+    reasoningTokens: 0,
+    totalTokens: 1_000,
+    cacheHitRate: 0,
+    estimatedCostUsd: 0.5,
+    effectiveCostUsd: 0.5,
+    pricedEventCount: 2,
+    unpricedEventCount: 0,
+  };
+  const cachedSnapshot: UsageLedgerSnapshot = {
+    generatedAt: CHECKED_AT,
+    today: { window: "today", totals: emptyAgg, byProvider: [], byModel: [], byDay: [], bySession: [] },
+    week7d: { window: "week7d", totals: emptyAgg, byProvider: [], byModel: [], byDay: [], bySession: [] },
+    month30d: { window: "month30d", totals: emptyAgg, byProvider: [], byModel: [], byDay: [], bySession: [] },
+    all: {
+      window: "all",
+      totals: agg,
+      byProvider: [{ provider: "codex", aggregate: agg }],
+      byModel: [{ provider: "codex", model: "gpt-5.4", aggregate: agg }],
+      byDay: [{ day: "2026-12-01", provider: "codex", aggregate: agg }],
+      bySession: [],
+    },
+  };
+  let refreshRequested!: () => void;
+  const refreshSeen = new Promise<void>((resolve) => {
+    refreshRequested = resolve;
+  });
+  const host = makeHostDouble({
+    queryUsage: (frame) => {
+      if (frame.refresh === true) {
+        refreshRequested();
+        // Simulate hung refresh scan (never replies).
+        return undefined;
+      }
+      return { type: "command_result", ok: true, value: { usageLedger: cachedSnapshot } };
+    },
+  });
+
+  const summary = await Effect.runPromise(
+    Effect.gen(function* () {
+      const session = yield* makeGoat2RpcSession(makePrepared(), host.socket, {
+        recordIdentity: false,
+      });
+      yield* session.ready;
+      const fiber = yield* Effect.forkChild(
+        session.client[WS_METHODS.serverGetUsageSummary]({
+          ...DEFAULT_USAGE_INPUT,
+          awaitRefresh: true,
+        }),
+      );
+      yield* Effect.promise(() => refreshSeen);
+      yield* TestClock.adjust("10 seconds");
+      return yield* Fiber.join(fiber);
+    }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
+  );
+
+  expect(summary.pricing.source).toBe("goat2:usage-ledger");
+  expect(summary.sources[0]?.status).toBe("partial");
+  expect(host.sent.some((frame) => frame.type === "subscribe_cards")).toBe(false);
+  expect(host.sent.filter((frame) => frame.type === "query_usage")).toHaveLength(2);
+});
+
+it("never reports tokens outside the requested window for 24h, historical, or empty multi-model ranges and marks 24h partial", () => {
+  const mkAgg = (tokens: number, events = 1) => ({
+    eventCount: events,
+    inputTokens: Math.floor(tokens * 0.7),
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    outputTokens: tokens - Math.floor(tokens * 0.7),
+    reasoningTokens: 0,
+    totalTokens: tokens,
+    cacheHitRate: 0,
+    estimatedCostUsd: tokens / 1_000,
+    effectiveCostUsd: tokens / 1_000,
+    pricedEventCount: events,
+    unpricedEventCount: 0,
+  });
+  const emptyAgg = mkAgg(0, 0);
+  const days = [
+    "2026-11-26",
+    "2026-11-27",
+    "2026-11-28",
+    "2026-11-29",
+    "2026-11-30",
+    "2026-12-01",
+    "2026-12-02",
+  ];
+  const weekTotals = mkAgg(7_000, 7);
+  const weekBucket = {
+    window: "week7d" as const,
+    totals: weekTotals,
+    byProvider: [{ provider: "claude" as const, aggregate: weekTotals }],
+    byModel: [
+      { provider: "claude" as const, model: "claude-sonnet-4-6", aggregate: mkAgg(4_000, 4) },
+      { provider: "claude" as const, model: "claude-opus-4-6", aggregate: mkAgg(3_000, 3) },
+    ],
+    byDay: days.map((day) => ({ day, provider: "claude" as const, aggregate: mkAgg(1_000, 1) })),
+    // One multi-day session disables the bySession fast path.
+    bySession: [
+      {
+        provider: "claude" as const,
+        sessionId: "sess-multiday",
+        models: ["claude-sonnet-4-6", "claude-opus-4-6"],
+        firstSeen: "2026-11-26T10:00:00.000Z",
+        lastSeen: "2026-12-02T10:00:00.000Z",
+        aggregate: weekTotals,
+      },
+    ],
+  };
+  const snapshot: UsageLedgerSnapshot = {
+    generatedAt: "2026-12-02T12:00:00.000Z",
+    today: { window: "today", totals: emptyAgg, byProvider: [], byModel: [], byDay: [], bySession: [] },
+    week7d: weekBucket,
+    month30d: { ...weekBucket, window: "month30d" },
+    all: { ...weekBucket, window: "all" },
+  };
+  const now = Date.parse("2026-12-02T12:00:00.000Z");
+
+  // 1. Exact 7d window ending today: preserves the real byModel split with zero out-of-range leakage.
+  const weekSummary = buildUsageSummaryFromLedgerSnapshot({
+    snapshot,
+    hostId: "machine",
+    now,
+    timeZone: "UTC",
+    sinceDay: "2026-11-26",
+    untilDay: "2026-12-02",
+    resolution: "day",
+  });
+  const weekMerged = mergeUsage(
+    [{ environmentId: EnvironmentId.make("machine"), label: "Machine", summary: weekSummary }],
+    USAGE_CONTRACT_VERSION,
+  );
+  expect(weekMerged.totalTokens).toBe(7_000);
+  expect(weekSummary.buckets.map((b) => b.model).sort()).toEqual([
+    "claude-opus-4-6",
+    "claude-sonnet-4-6",
+  ]);
+  expect(weekSummary.sources[0]?.status).toBe("ok");
+
+  // 2. Past 24 hours (12-01..12-02, resolution: "hour"): strictly <= 2,000 tokens (never 7,000),
+  //    labelled "All models", and marked partial because hourly buckets are unavailable.
+  const hourSummary = buildUsageSummaryFromLedgerSnapshot({
+    snapshot,
+    hostId: "machine",
+    now,
+    timeZone: "UTC",
+    sinceDay: "2026-12-01",
+    untilDay: "2026-12-02",
+    resolution: "hour",
+  });
+  const hourMerged = mergeUsage(
+    [{ environmentId: EnvironmentId.make("machine"), label: "Machine", summary: hourSummary }],
+    USAGE_CONTRACT_VERSION,
+  );
+  expect(hourMerged.totalTokens).toBe(2_000);
+  expect(hourSummary.buckets.map((b) => b.day)).toEqual(["2026-12-01", "2026-12-02"]);
+  expect(hourSummary.buckets.every((b) => b.model === "All models")).toBe(true);
+  expect(hourSummary.sources[0]?.status).toBe("partial");
+  expect(hourSummary.sources[0]?.message).toContain("Hourly breakdown");
+
+  // 3. Historical range (11-27..11-28): strictly 2,000 tokens dated 11-27 and 11-28.
+  const histSummary = buildUsageSummaryFromLedgerSnapshot({
+    snapshot,
+    hostId: "machine",
+    now,
+    timeZone: "UTC",
+    sinceDay: "2026-11-27",
+    untilDay: "2026-11-28",
+    resolution: "day",
+  });
+  const histMerged = mergeUsage(
+    [{ environmentId: EnvironmentId.make("machine"), label: "Machine", summary: histSummary }],
+    USAGE_CONTRACT_VERSION,
+  );
+  expect(histMerged.totalTokens).toBe(2_000);
+  expect(histSummary.buckets.map((b) => b.day)).toEqual(["2026-11-27", "2026-11-28"]);
+
+  // 4. Empty range (October): 0 buckets and 0 tokens (never 7,000 dated today).
+  const emptySummary = buildUsageSummaryFromLedgerSnapshot({
+    snapshot,
+    hostId: "machine",
+    now,
+    timeZone: "UTC",
+    sinceDay: "2026-10-01",
+    untilDay: "2026-10-05",
+    resolution: "day",
+  });
+  const emptyMerged = mergeUsage(
+    [{ environmentId: EnvironmentId.make("machine"), label: "Machine", summary: emptySummary }],
+    USAGE_CONTRACT_VERSION,
+  );
+  expect(emptySummary.buckets).toHaveLength(0);
+  expect(emptyMerged.totalTokens).toBe(0);
+  expect(emptySummary.sinceDay).toBe("2026-10-01");
+  expect(emptySummary.untilDay).toBe("2026-10-05");
+});
+
+it("falls back to thread snapshots when an older host rejects query_usage with phone.rs not_authorized error frame", async () => {
+  const entries: ServerProviderEntry[] = [makeProviderEntry("codex-primary", "codex")];
+  const cardLegacy = makeCard(
+    "thread-legacy",
+    "codex-primary",
+    "gpt-5.4",
+    {
+      usedTokens: 2_500,
+      totalProcessedTokens: 2_500,
+      inputTokens: 1_500,
+      outputTokens: 1_000,
+    },
+    { cardSeq: 1, updatedAt: CHECKED_AT },
+  );
+  const host = makeHostDouble({
+    onSend(frame, { push }) {
+      if (frame.type === "subscribe_providers") {
+        push({ type: "providers", subId: frame.subId, providers: entries });
+      } else if (frame.type === "subscribe_cards") {
+        push({ type: "card_changed", subId: frame.subId, card: cardLegacy });
+        push({
+          type: "cards_caught_up",
+          subId: frame.subId,
+          cursor: { epoch: "epoch-1", cardSeq: 1 },
+        });
+      }
+    },
+    queryUsage: (frame) => ({
+      type: "error",
+      reqId: frame.reqId,
+      code: "not_authorized",
+      message: "this frame is not allowed on a phone connection",
+    }),
+  });
+
+  const summary = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const session = yield* makeGoat2RpcSession(makePrepared(), host.socket, {
+          recordIdentity: false,
+        });
+        return yield* session.client[WS_METHODS.serverGetUsageSummary](DEFAULT_USAGE_INPUT);
+      }),
+    ),
+  );
+
+  expect(summary.pricing.source).toBe("goat2:thread-snapshots");
+  expect(summary.buckets).toHaveLength(1);
+  expect(summary.buckets[0]?.totals.uncachedInputTokens).toBe(1_500);
+  expect(host.sent.some((frame) => frame.type === "subscribe_cards")).toBe(true);
+});
+
+it("honors omitProviders: true by skipping subscribe_providers on fallback summary and provider refresh", async () => {
+  const card = makeCard(
+    "thr_omit",
+    "codex",
+    "gpt-5.4",
+    { usedTokens: 500, totalProcessedTokens: 500, inputTokens: 300, outputTokens: 200 },
+    { cardSeq: 1 },
+  );
+  const host = makeHostDouble({
+    onSend(frame, { push }) {
+      if (frame.type === "subscribe_cards") {
+        push({ type: "card_changed", subId: frame.subId, card });
+        push({
+          type: "cards_caught_up",
+          subId: frame.subId,
+          cursor: { epoch: "epoch-1", cardSeq: 1 },
+        });
+      }
+    },
+  });
+
+  const summary = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const session = yield* makeGoat2RpcSession(makePrepared(), host.socket, {
+          recordIdentity: false,
+          subscribeProvidersOnConnect: false,
+        });
+        const usage = yield* (
+          session.client[WS_METHODS.serverGetUsageSummary] as (
+            input: Record<string, unknown>,
+          ) => Effect.Effect<UsageSummary, UsageReadError>
+        )({
+          ...DEFAULT_USAGE_INPUT,
+          omitProviders: true,
+        });
+        yield* session.client[WS_METHODS.serverRefreshProviders]({
+          omitProviders: true,
+        });
+        return usage;
+      }),
+    ),
+  );
+
+  expect(summary.buckets).toHaveLength(1);
+  expect(host.sent.some((frame) => frame.type === "subscribe_providers")).toBe(false);
+  expect(host.sent.some((frame) => frame.type === "refresh_providers")).toBe(true);
+});
+
+it("selects quarter90d and applies modelFilter on buildUsageSummaryFromLedgerSnapshot", () => {
+  const mkAgg = (tokens: number, events = 1) => ({
+    eventCount: events,
+    inputTokens: Math.floor(tokens * 0.7),
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    outputTokens: tokens - Math.floor(tokens * 0.7),
+    reasoningTokens: 0,
+    totalTokens: tokens,
+    cacheHitRate: 0,
+    estimatedCostUsd: tokens / 1_000,
+    effectiveCostUsd: tokens / 1_000,
+    pricedEventCount: events,
+    unpricedEventCount: 0,
+  });
+  const emptyAgg = mkAgg(0, 0);
+  const q90Bucket = {
+    window: "quarter90d" as const,
+    totals: mkAgg(5_000, 5),
+    byProvider: [{ provider: "claude" as const, aggregate: mkAgg(5_000, 5) }],
+    byModel: [
+      { provider: "claude" as const, model: "claude-opus-4-6", aggregate: mkAgg(3_000, 3) },
+      { provider: "claude" as const, model: "claude-sonnet-4-6", aggregate: mkAgg(2_000, 2) },
+    ],
+    byDay: [
+      { day: "2026-09-10", provider: "claude" as const, aggregate: mkAgg(2_000, 2) },
+      { day: "2026-12-01", provider: "claude" as const, aggregate: mkAgg(3_000, 3) },
+    ],
+    bySession: [],
+  };
+  const snapshot: UsageLedgerSnapshot = {
+    generatedAt: "2026-12-01T12:00:00.000Z",
+    today: { window: "today", totals: emptyAgg, byProvider: [], byModel: [], byDay: [], bySession: [] },
+    week7d: { window: "week7d", totals: emptyAgg, byProvider: [], byModel: [], byDay: [], bySession: [] },
+    month30d: { window: "month30d", totals: emptyAgg, byProvider: [], byModel: [], byDay: [], bySession: [] },
+    quarter90d: q90Bucket,
+    all: { ...q90Bucket, window: "all" },
+  };
+  const now = Date.parse("2026-12-01T12:00:00.000Z");
+
+  const filtered = buildUsageSummaryFromLedgerSnapshot({
+    snapshot,
+    hostId: "machine",
+    now,
+    timeZone: "UTC",
+    sinceDay: "2026-09-03",
+    untilDay: "2026-12-01",
+    resolution: "day",
+    modelFilter: {
+      include: [{ provider: "claude", model: "claude-opus-4-6" }],
+    },
+  });
+
+  expect(filtered.buckets).toHaveLength(1);
+  expect(filtered.buckets[0]?.model).toBe("claude-opus-4-6");
+  expect(filtered.buckets[0]?.totals.uncachedInputTokens).toBe(2_100);
+  expect(filtered.modelFilter).toEqual({
+    include: [{ provider: "claude", model: "claude-opus-4-6" }],
+  });
 });

@@ -101,9 +101,6 @@ func RunUp(args []string, stdout, stderr io.Writer) int {
 		return fail(stderr, err)
 	}
 	cfg, err := startConfig(st, relayURLs, *name)
-	if errors.Is(err, errNoRelay) {
-		return refused(errors.New("no relay configured; run goat2-pen up --relay https://<relay>"))
-	}
 	if err != nil {
 		return fail(stderr, err)
 	}

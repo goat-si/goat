@@ -195,6 +195,18 @@ export function getGoat2ThreadCwd(wire: Goat2Wire, threadId: string): string | u
   return undefined;
 }
 
+export function getGoat2ThreadProjectId(wire: Goat2Wire, threadId: string): string | undefined {
+  const entry = wireRegistries.get(wire)?.threads.get(threadId);
+  if (!entry) return undefined;
+  if (entry.projectId !== null && entry.projectId.trim().length > 0) {
+    return entry.projectId.trim();
+  }
+  if (entry.cwd.trim().length > 0) {
+    return `goat2-folder:${entry.cwd.trim()}`;
+  }
+  return undefined;
+}
+
 export function findGoat2ThreadIdByCwd(wire: Goat2Wire, cwd: string): string | undefined {
   const normalized = cwd.trim();
   if (normalized.length === 0) return undefined;

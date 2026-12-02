@@ -279,6 +279,13 @@ export function createScopedSteadyShellAtoms<E>(input: {
   readonly snapshotAtom: (
     environmentId: EnvironmentId,
   ) => Atom.Atom<OrchestrationV2ShellSnapshot | null>;
+  /**
+   * Optional read-only cached snapshot source for sleeping peers (machines outside
+   * `MAX_LIVE_MACHINES`) so they surface cached rows without waking live shell streams.
+   */
+  readonly cachedSnapshotAtom?: (
+    environmentId: EnvironmentId,
+  ) => Atom.Atom<OrchestrationV2ShellSnapshot | null>;
   readonly shellStateAtom: (environmentId: EnvironmentId) => Atom.Atom<EnvironmentShellState>;
   readonly rowActionsAtom: (environmentId: EnvironmentId) => Atom.Atom<number>;
   readonly connectionStateAtom: (
@@ -326,6 +333,9 @@ export function createScopedSteadyShellAtoms<E>(input: {
     };
   }).pipe(Atom.withLabel("mobile-steady-live-catalog"));
 
+  // Retains the last shown steady snapshot per environment so a peer rotating out of the
+  // bounded MAX_LIVE_MACHINES window stays visible without keeping its live shell stream mounted.
+  const lastShownByEnvironment = new Map<EnvironmentId, OrchestrationV2ShellSnapshot | null>();
   let state = EMPTY_STEADY_SHELLS_STATE;
   const stateAtom = Atom.make((get) => {
     const inputs: Array<SteadyShellInput> = [];
@@ -351,6 +361,15 @@ export function createScopedSteadyShellAtoms<E>(input: {
       });
     }
     state = stepSteadyShells(state, inputs, Date.now());
+    const catalogEntries = get(input.catalogValueAtom).entries;
+    for (const key of lastShownByEnvironment.keys()) {
+      if (!catalogEntries.has(key)) {
+        lastShownByEnvironment.delete(key);
+      }
+    }
+    for (const [environmentId, entry] of state.shells) {
+      lastShownByEnvironment.set(environmentId, entry.shown);
+    }
     if (state.releaseAt !== null) {
       const timer = setTimeout(() => get.refreshSelf(), Math.max(0, state.releaseAt - Date.now()));
       get.addFinalizer(() => clearTimeout(timer));
@@ -358,15 +377,32 @@ export function createScopedSteadyShellAtoms<E>(input: {
     return state;
   }).pipe(Atom.withLabel("mobile-steady-shells"));
 
+  const isLiveEnvironmentAtom = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get) => get(liveIdsAtom).includes(environmentId)).pipe(
+      Atom.withLabel(`mobile-steady-live-flag:${environmentId}`),
+    ),
+  );
+
   const snapshotAtom = Atom.family((environmentId: EnvironmentId) =>
     Atom.make((get): OrchestrationV2ShellSnapshot | null => {
-      const steadyEntry = get(stateAtom).shells.get(environmentId);
-      if (steadyEntry !== undefined) {
-        return steadyEntry.shown;
+      if (get(isLiveEnvironmentAtom(environmentId))) {
+        const steadyEntry = get(stateAtom).shells.get(environmentId);
+        if (steadyEntry !== undefined) {
+          return steadyEntry.shown;
+        }
       }
-      // Non-live machines (4..30) still surface their cached shell snapshot in Home/Bots/filter views
-      // without subscribing `stateAtom` to sleeping-machine churn.
-      return get(input.snapshotAtom(environmentId));
+      // Sleeping peers (machines 4..30) stay strictly isolated from `stateAtom` (no cross-peer
+      // invalidations on live ticks) and never mount live `input.snapshotAtom(environmentId)`.
+      // Prefer the freshest in-session steady snapshot when the peer previously ran live; on
+      // cold launch fall back to the read-only cached snapshot source.
+      const lastShown = lastShownByEnvironment.get(environmentId);
+      if (lastShown !== undefined) {
+        return lastShown;
+      }
+      if (input.cachedSnapshotAtom !== undefined) {
+        return get(input.cachedSnapshotAtom(environmentId));
+      }
+      return null;
     }).pipe(Atom.withLabel(`mobile-steady-shell-snapshot:${environmentId}`)),
   );
 

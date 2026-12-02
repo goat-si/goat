@@ -180,6 +180,7 @@ type Body struct {
 	// addrs: the signer's stable direct listener addresses, canonical "ip:port" / "[ipv6]:port".
 	Addrs []string `json:"addrs,omitempty"`
 	// account: LoginURL, LoginKey, Sub (a string, or JSON null to unbind), and optional AccountID/Provider.
+	// AccountID is also optional on owner records (validated per record type in checkBody).
 	LoginURL  *string         `json:"loginUrl,omitempty"`
 	LoginKey  *LoginKey       `json:"loginKey,omitempty"`
 	Sub       json.RawMessage `json:"sub,omitempty"`
@@ -191,8 +192,9 @@ type Body struct {
 	Via       *string `json:"via,omitempty"`
 	Email     *string `json:"email,omitempty"`
 	Assertion *string `json:"assertion,omitempty"`
-	// owner: mesh owner metadata (Pen 2 / EpochShared).
+	// owner: mesh owner metadata (Pen 2 / EpochShared); shares optional AccountID above.
 	OwnerName *string `json:"ownerName,omitempty"`
+	Avatar    *string `json:"avatar,omitempty"`
 	Lamport   *uint64 `json:"lamport,omitempty"`
 	UpdatedAt *int64  `json:"updatedAt,omitempty"`
 }
@@ -387,13 +389,21 @@ func checkBody(b *Body, raw []byte) error {
 	hasRevoke := b.Subjects != nil || b.Compromised != nil
 	hasName := b.Subject != "" || b.Name != ""
 	hasKeys := b.Keys != nil || b.User != nil
-	hasAccount := b.LoginURL != nil || b.LoginKey != nil || b.Sub != nil || b.AccountID != nil || b.Provider != nil
+	hasAccountID := b.AccountID != nil || bytesHasMember(raw, "accountId")
+	hasAccountOnly := b.LoginURL != nil || b.LoginKey != nil || b.Sub != nil || b.Provider != nil ||
+		bytesHasMember(raw, "loginUrl") || bytesHasMember(raw, "loginKey") ||
+		bytesHasMember(raw, "sub") || bytesHasMember(raw, "provider")
 	hasLock := b.On != nil
 	hasVia := b.Via != nil || b.Email != nil || b.Assertion != nil
 	// Presence, not the decoded slice: "addrs":null decodes to nil but is still a member of another type's body.
 	hasAddrs := b.Addrs != nil || bytesHasMember(raw, "addrs")
-	hasOwner := b.OwnerName != nil || b.Lamport != nil || b.UpdatedAt != nil ||
-		bytesHasMember(raw, "ownerName") || bytesHasMember(raw, "lamport") || bytesHasMember(raw, "updatedAt")
+	hasOwnerOnly := b.OwnerName != nil || b.Avatar != nil || b.Lamport != nil || b.UpdatedAt != nil ||
+		bytesHasMember(raw, "ownerName") || bytesHasMember(raw, "avatar") ||
+		bytesHasMember(raw, "lamport") || bytesHasMember(raw, "updatedAt")
+	// accountId is optional on both account and owner records; attribute it to the matching record
+	// type so neither trips "body mixes record types", while still rejecting it on all other types.
+	hasAccount := hasAccountOnly || (hasAccountID && b.Type != TypeOwner)
+	hasOwner := hasOwnerOnly || (hasAccountID && b.Type == TypeOwner)
 	extras := 0
 	for _, x := range []bool{hasCard, hasRevoke, hasName, hasKeys, hasAccount, hasLock, hasAddrs, hasOwner} {
 		if x {
@@ -465,7 +475,7 @@ func checkBody(b *Body, raw []byte) error {
 			return fmt.Errorf("mesh: bad hostkeys user %q", *b.User)
 		}
 	case TypeAccount:
-		if _, err := accountOf(b); err != nil {
+		if _, err := accountOf(b, raw); err != nil {
 			return err
 		}
 	case TypeLock:
@@ -493,6 +503,16 @@ func checkBody(b *Body, raw []byte) error {
 		}
 		if !ValidOwnerName(*b.OwnerName) {
 			return errors.New("mesh: invalid owner name")
+		}
+		if bytesHasMember(raw, "accountId") {
+			if b.AccountID == nil || !ValidOwnerAccountID(*b.AccountID) {
+				return errors.New("mesh: invalid owner accountId")
+			}
+		}
+		if bytesHasMember(raw, "avatar") {
+			if b.Avatar == nil || !ValidOwnerAvatar(*b.Avatar) {
+				return errors.New("mesh: invalid owner avatar")
+			}
 		}
 		if *b.Lamport < 1 {
 			return errors.New("mesh: owner lamport must be at least 1")
@@ -523,12 +543,16 @@ func checkVia(b *Body) error {
 }
 
 // accountOf parses an account record's binding; nil means unbind ({"sub":null}).
-func accountOf(b *Body) (*Account, error) {
+func accountOf(b *Body, raw []byte) (*Account, error) {
 	if b.Sub == nil {
 		return nil, errors.New("mesh: account needs sub")
 	}
+	hasLoginURL := b.LoginURL != nil || bytesHasMember(raw, "loginUrl")
+	hasLoginKey := b.LoginKey != nil || bytesHasMember(raw, "loginKey")
+	hasAccountID := b.AccountID != nil || bytesHasMember(raw, "accountId")
+	hasProvider := b.Provider != nil || bytesHasMember(raw, "provider")
 	if string(b.Sub) == "null" {
-		if b.LoginURL != nil || b.LoginKey != nil || b.AccountID != nil || b.Provider != nil {
+		if hasLoginURL || hasLoginKey || hasAccountID || hasProvider {
 			return nil, errors.New("mesh: an unbind has only sub null")
 		}
 		return nil, nil
@@ -545,14 +569,14 @@ func accountOf(b *Body) (*Account, error) {
 		return nil, errors.New("mesh: account loginKey kid does not match its key")
 	}
 	var accountID, provider string
-	if b.AccountID != nil {
-		if !login.ValidAccountID(*b.AccountID) {
+	if hasAccountID {
+		if b.AccountID == nil || !login.ValidAccountID(*b.AccountID) {
 			return nil, errors.New("mesh: account accountId")
 		}
 		accountID = *b.AccountID
 	}
-	if b.Provider != nil {
-		if !login.ValidProvider(*b.Provider) {
+	if hasProvider {
+		if b.Provider == nil || !login.ValidProvider(*b.Provider) {
 			return nil, errors.New("mesh: account provider")
 		}
 		provider = *b.Provider
@@ -648,8 +672,10 @@ type Fields struct {
 	Addrs []string
 	// Via, Email and Assertion mark an admit made for a Google account assertion.
 	Via, Email, Assertion string
-	// OwnerName, Lamport and UpdatedAt are an owner record's fields.
+	// OwnerName, AccountID, Avatar, Lamport and UpdatedAt are an owner record's fields.
 	OwnerName string
+	AccountID string
+	Avatar    string
 	Lamport   uint64
 	UpdatedAt int64
 }
@@ -749,6 +775,12 @@ func SignV(version int, id *ident.Identity, mesh, typ string, n uint64, prev []s
 		if !ValidOwnerName(f.OwnerName) {
 			return nil, errors.New("mesh: invalid owner name")
 		}
+		if f.AccountID != "" && !ValidOwnerAccountID(f.AccountID) {
+			return nil, errors.New("mesh: invalid owner accountId")
+		}
+		if f.Avatar != "" && !ValidOwnerAvatar(f.Avatar) {
+			return nil, errors.New("mesh: invalid owner avatar")
+		}
 		if f.Lamport < 1 {
 			return nil, errors.New("mesh: owner lamport must be at least 1")
 		}
@@ -759,9 +791,11 @@ func SignV(version int, id *ident.Identity, mesh, typ string, n uint64, prev []s
 		v = struct {
 			bodyHead
 			OwnerName string `json:"ownerName"`
+			AccountID string `json:"accountId,omitempty"`
+			Avatar    string `json:"avatar,omitempty"`
 			Lamport   uint64 `json:"lamport"`
 			UpdatedAt int64  `json:"updatedAt"`
-		}{h, f.OwnerName, f.Lamport, updatedAt}
+		}{h, f.OwnerName, f.AccountID, f.Avatar, f.Lamport, updatedAt}
 	default:
 		return nil, fmt.Errorf("mesh: unknown record type %q", typ)
 	}

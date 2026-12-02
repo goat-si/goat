@@ -1,3 +1,4 @@
+import type { EnvironmentId } from "@goat/contracts";
 import * as Deferred from "effect/Deferred";
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -7,8 +8,11 @@ import type { ConnectionCatalogEntry } from "./catalog.ts";
 import { isLoopbackEntry } from "./loopbackHost.ts";
 import { connectionRoutes } from "./routes.ts";
 
-/** Environments reached directly, such as the Home server, set up before HubProxy-only ones. */
-export type EstablishmentPriority = "direct" | "proxied";
+/**
+ * Focused environments bypass background queues; direct environments (such as the Home server)
+ * set up before HubProxy-only ones.
+ */
+export type EstablishmentPriority = "focused" | "direct" | "proxied";
 
 export type Admission<A> =
   | { readonly _tag: "Admitted"; readonly release: Effect.Effect<void> }
@@ -32,7 +36,7 @@ interface Waiter {
   readonly admitted: Deferred.Deferred<void>;
 }
 
-const RANK: Record<EstablishmentPriority, number> = { direct: 0, proxied: 1 };
+const RANK: Record<EstablishmentPriority, number> = { focused: 0, direct: 1, proxied: 2 };
 
 export function makeEstablishmentGate(options: {
   readonly slots: number;
@@ -103,16 +107,31 @@ export function makeEstablishmentGate(options: {
 }
 
 // Dozens of discovered HubProxy nodes would otherwise all set up at once through the Home server.
+// Keep concurrency at 4 so setup HTTP/1.1 requests stay below both iOS (6/host) and Android (5/host) caps.
 const ENVIRONMENT_SLOTS = { slots: 4, holdLimit: "5 seconds" } as const;
+
+let focusedEstablishmentEnvironmentId: EnvironmentId | null = null;
+
+/** Prioritizes the environment the user is actively opening ahead of background setup waiters. */
+export function setFocusedEstablishmentEnvironment(environmentId: EnvironmentId | null): void {
+  focusedEstablishmentEnvironmentId = environmentId;
+}
 
 /** One registry's setup queue. The primary and loopback servers never wait in it. */
 export function makeEnvironmentEstablishmentSlots() {
   const slot = makeEstablishmentGate(ENVIRONMENT_SLOTS);
+  const focusedSlot = slot("focused");
+  const directSlot = slot("direct");
+  const proxiedSlot = slot("proxied");
   return (entry: ConnectionCatalogEntry): EstablishmentSlot | undefined => {
     if (entry.target._tag === "PrimaryConnectionTarget" || isLoopbackEntry(entry)) return undefined;
     const proxied = connectionRoutes(entry).every(
       (route) => route.target._tag === "HubProxyConnectionTarget",
     );
-    return slot(proxied ? "proxied" : "direct");
+    const defaultSlot = proxied ? proxiedSlot : directSlot;
+    return (whileQueued) =>
+      (focusedEstablishmentEnvironmentId === entry.target.environmentId
+        ? focusedSlot
+        : defaultSlot)(whileQueued);
   };
 }

@@ -95,5 +95,52 @@
       "idempotentHint": true,
       "openWorldHint": true
     }
+  },
+  {
+    "path": "ssh.host_prepare",
+    "name": "goat_ssh_host_prepare",
+    "summary": "Auto-bootstrap or upgrade a remote goat2-host server over key-only SSH",
+    "description": "Probe remote OS/arch and server health over key-only SSH (BatchMode=yes), install or upgrade headless goat2-host with SHA-256 verification and user service startup, wait for /health HTTP 200, and diagnose remote provider CLIs.",
+    "effect": "write",
+    "capability": "threads.remote",
+    "requires": "thread",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "ssh.host_status",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "host": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "archive": { "type": "string", "minLength": 1, "maxLength": 1024 },
+        "binary": { "type": "string", "minLength": 1, "maxLength": 1024 },
+        "sha256": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "baseUrl": { "type": "string", "minLength": 1, "maxLength": 1024 },
+        "version": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "dataDir": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "joinCode": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "forceUpgrade": { "type": "boolean" },
+        "clientRequestId": { "type": "string", "minLength": 1, "maxLength": 256 }
+      },
+      "required": ["host", "clientRequestId"],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Prepare a remote Linux host over key-only SSH",
+        "args": {
+          "host": "build-linux-1",
+          "dataDir": "~/.goat2",
+          "port": 3773,
+          "clientRequestId": "ssh-prepare-1"
+        }
+      }
+    ],
+    "guide": "Prepare or upgrade headless goat2-host on an SSH host alias over key-only SSH (BatchMode=yes). Top-level owner threads only; child and worker threads are refused. Reconcile with ssh.host_status.",
+    "annotations": {
+      "title": "Prepare remote SSH host",
+      "idempotentHint": true,
+      "openWorldHint": true
+    }
   }
 ]

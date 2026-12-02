@@ -1,0 +1,262 @@
+// @vitest-environment jsdom
+import { EnvironmentId } from "@goat/contracts";
+import * as Cause from "effect/Cause";
+import { AsyncResult } from "effect/reactivity";
+import { act, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+
+const mocks = vi.hoisted(() => ({
+  loadSnapshot: vi.fn(),
+  readFile: vi.fn(),
+  loadCmd: Symbol("loadCmd"),
+  readCmd: Symbol("readCmd"),
+}));
+
+vi.mock("react-native", () => ({
+  View: (props: { children?: ReactNode; testID?: string }) => (
+    <div data-testid={props.testID}>{props.children}</div>
+  ),
+  Pressable: (props: {
+    children?: ReactNode;
+    accessibilityLabel?: string;
+    onPress?: () => void;
+  }) => (
+    <button type="button" aria-label={props.accessibilityLabel} onClick={props.onPress}>
+      {props.children}
+    </button>
+  ),
+}));
+vi.mock("../../components/ui/AppActivityIndicator", () => ({
+  AppActivityIndicator: () => <span data-testid="spinner" />,
+}));
+vi.mock("../../components/ui/AppSymbol", () => ({
+  SymbolView: (props: { name: string }) => <span data-symbol={props.name} />,
+}));
+vi.mock("../../components/ui/AppText", () => ({
+  AppText: (props: { children?: ReactNode }) => <span>{props.children}</span>,
+}));
+vi.mock("../../i18n/safeGT", () => ({
+  useSafeGT: () => (source: string, vars?: Record<string, unknown>) =>
+    vars
+      ? source.replace(/\{([a-zA-Z0-9_]+)\}/g, (match, key: string) =>
+          vars[key] === undefined ? match : String(vars[key]),
+        )
+      : source,
+}));
+vi.mock("@goat/client-runtime/state/runtime", () => ({
+  createEnvironmentCommand: (_runtime: unknown, spec: unknown) => spec,
+}));
+vi.mock("../../connection/runtime", () => ({
+  connectionAtomRuntime: {},
+}));
+vi.mock("./hostMemoryClient", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./hostMemoryClient")>();
+  return {
+    ...actual,
+    loadHostMemorySnapshotCommand: mocks.loadCmd,
+    readHostMemoryFileCommand: mocks.readCmd,
+  };
+});
+vi.mock("../../state/use-atom-command", () => ({
+  useAtomCommand: (cmd: symbol) => (cmd === mocks.loadCmd ? mocks.loadSnapshot : mocks.readFile),
+}));
+
+import { HostMemoryBrowser } from "./HostMemoryBrowser";
+import { isHostMemoryUnavailableError } from "./hostMemoryClient";
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+const ENV = EnvironmentId.make("env-mac");
+
+async function renderBrowser(props: {
+  connected?: boolean;
+  supported?: boolean;
+  searchQuery?: string;
+  onBrowseFiles?: () => void;
+} = {}) {
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  await act(async () => {
+    root.render(
+      <HostMemoryBrowser
+        environmentId={ENV}
+        machineLabel="Mac Studio"
+        connected={props.connected ?? true}
+        supported={props.supported}
+        searchQuery={props.searchQuery ?? ""}
+        onBrowseFiles={props.onBrowseFiles}
+      />,
+    );
+  });
+  return {
+    host,
+    unmount: () => {
+      act(() => root.unmount());
+    },
+  };
+}
+
+describe("HostMemoryBrowser", () => {
+  beforeEach(() => {
+    mocks.loadSnapshot.mockReset();
+    mocks.readFile.mockReset();
+  });
+
+  it("loads real host memory folders and files, drills into folders, and reads file contents", async () => {
+    mocks.loadSnapshot.mockResolvedValue(
+      AsyncResult.success({
+        available: true,
+        status: {
+          enabled: true,
+          syncEnabled: true,
+          deviceId: "dev-1",
+          fileCount: 2,
+          conflictCount: 0,
+          tombstoneCount: 0,
+          indexState: "ready",
+          budget: {
+            filesBytes: 1024,
+            filesTargetBytes: 10_000,
+            filesHardBytes: 20_000,
+            historyBytes: 0,
+            indexBytes: 0,
+            syncJournalBytes: 0,
+            syncJournalTargetBytes: 10_000,
+            syncJournalHardBytes: 20_000,
+            inboxOps: 0,
+            inboxBytes: 0,
+            overTarget: false,
+            overHardCap: false,
+          },
+          sync: {
+            enabled: true,
+            protocolVersion: 1,
+            localSeq: 0,
+            journalOps: 0,
+            journalBytes: 0,
+            inboxOps: 0,
+            snapshotNeeded: false,
+            peers: [],
+          },
+          updatedAt: "2026-12-01T12:00:00.000Z",
+        },
+        files: [
+          {
+            path: "MEMORY.md",
+            kind: "memory",
+            bytes: 2048,
+            revision: "rev-1",
+            updatedAt: "2026-12-01T12:00:00.000Z",
+            synced: true,
+            virtualMerged: false,
+            hasConflict: false,
+          },
+          {
+            path: "projects/goat2.md",
+            kind: "project",
+            bytes: 512,
+            revision: "rev-2",
+            updatedAt: "2026-12-01T12:00:00.000Z",
+            synced: true,
+            virtualMerged: false,
+            hasConflict: false,
+          },
+        ],
+      }),
+    );
+    mocks.readFile.mockResolvedValue(
+      AsyncResult.success({
+        path: "projects/goat2.md",
+        kind: "project",
+        content: "# Project Notes\nReal memory content.",
+        revision: "rev-2",
+        bytes: 512,
+        updatedAt: "2026-12-01T12:00:00.000Z",
+        synced: true,
+        virtualMerged: false,
+        conflicts: [],
+      }),
+    );
+
+    const { host, unmount } = await renderBrowser();
+    expect(host.textContent).toContain("2 memory files");
+    expect(host.textContent).toContain("projects");
+    expect(host.textContent).toContain("MEMORY.md");
+
+    const folderButton = host.querySelector('button[aria-label="projects"]') as HTMLButtonElement;
+    await act(async () => {
+      folderButton.click();
+    });
+    expect(host.textContent).toContain("goat2.md");
+
+    const fileButton = host.querySelector(
+      'button[aria-label="projects/goat2.md"]',
+    ) as HTMLButtonElement;
+    await act(async () => {
+      fileButton.click();
+    });
+    expect(host.textContent).toContain("Real memory content.");
+    unmount();
+  });
+
+  it("renders error state with retry and recovers cleanly", async () => {
+    mocks.loadSnapshot
+      .mockResolvedValueOnce(AsyncResult.failure(Cause.fail(new Error("Host busy"))))
+      .mockResolvedValueOnce(
+        AsyncResult.success({ available: true, status: null, files: [] }),
+      );
+
+    const { host, unmount } = await renderBrowser();
+    expect(host.querySelector('[data-testid="host-memory-error"]')).not.toBeNull();
+    expect(host.textContent).toContain("Host busy");
+
+    const retryButton = host.querySelector(
+      'button[aria-label="Retry loading memory"]',
+    ) as HTMLButtonElement;
+    await act(async () => {
+      retryButton.click();
+    });
+    expect(host.querySelector('[data-testid="host-memory-empty"]')).not.toBeNull();
+    expect(mocks.loadSnapshot).toHaveBeenCalledTimes(2);
+    unmount();
+  });
+
+  it("shows honest unavailable card with Browse files when host_memory is disabled or host returns not_authorized", async () => {
+    const onBrowseFiles = vi.fn();
+    const { host: unsupportedHost, unmount: unmountUnsupported } = await renderBrowser({
+      supported: false,
+      onBrowseFiles,
+    });
+
+    expect(mocks.loadSnapshot).not.toHaveBeenCalled();
+    expect(unsupportedHost.querySelector('[data-testid="host-memory-unavailable"]')).not.toBeNull();
+    expect(unsupportedHost.textContent).toContain("Memory is managed on Mac Studio");
+    expect(unsupportedHost.textContent).toContain(
+      "Remote memory browsing is not enabled on this host. Switch to Files to inspect workspace folders.",
+    );
+    const browseBtn = unsupportedHost.querySelector(
+      'button[aria-label="Browse files"]',
+    ) as HTMLButtonElement | null;
+    expect(browseBtn).not.toBeNull();
+    act(() => {
+      browseBtn?.click();
+    });
+    expect(onBrowseFiles).toHaveBeenCalledTimes(1);
+    unmountUnsupported();
+
+    // Also verifies unavailable snapshot (e.g. from not_authorized / permission_denied) renders cleanly.
+    mocks.loadSnapshot.mockResolvedValueOnce(
+      AsyncResult.success({ available: false, status: null, files: [] }),
+    );
+    const { host: deniedHost, unmount: unmountDenied } = await renderBrowser({ onBrowseFiles });
+    expect(deniedHost.querySelector('[data-testid="host-memory-unavailable"]')).not.toBeNull();
+    expect(deniedHost.querySelector('[data-testid="host-memory-error"]')).toBeNull();
+    unmountDenied();
+
+    expect(isHostMemoryUnavailableError({ code: "permission_denied", reason: "not_authorized" })).toBe(true);
+    expect(isHostMemoryUnavailableError(new Error("this command is not allowed on a phone connection"))).toBe(true);
+    expect(isHostMemoryUnavailableError(new Error("forbidden"))).toBe(true);
+    expect(isHostMemoryUnavailableError(new Error("Host busy"))).toBe(false);
+  });
+});

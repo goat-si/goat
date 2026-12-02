@@ -32,6 +32,7 @@ import { useMediaActions } from "../../state/mediaActions";
 import { type MediaActionsSource } from "../../lib/mediaActionsSource";
 import { useThreadSelection } from "../../state/use-thread-selection";
 import { useSelectedThreadWorktree } from "../../state/use-selected-thread-worktree";
+import { useProjects } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
 import { useEnvironmentPresentation } from "../../state/presentation";
 import { projectEnvironment } from "../../state/projects";
@@ -237,6 +238,8 @@ function FileContent(props: {
 
 type ThreadFilesRouteScreenProps = StaticScreenProps<{
   readonly environmentId: string;
+  readonly machineId?: string;
+  readonly projectId?: string;
   readonly threadId?: string;
   readonly cwd?: string;
   readonly projectName?: string;
@@ -244,6 +247,8 @@ type ThreadFilesRouteScreenProps = StaticScreenProps<{
 
 type ThreadFileRouteScreenProps = StaticScreenProps<{
   readonly environmentId: string;
+  readonly machineId?: string;
+  readonly projectId?: string;
   readonly threadId?: string;
   readonly path: string[];
   readonly line?: string;
@@ -253,30 +258,49 @@ type ThreadFileRouteScreenProps = StaticScreenProps<{
 
 function useThreadFilesWorkspace(params: {
   readonly environmentId?: string | string[];
+  readonly machineId?: string | string[];
+  readonly projectId?: string | string[];
   readonly threadId?: string | string[];
   readonly cwd?: string | string[];
   readonly projectName?: string | string[];
 }) {
-  const routeEnvironmentId = firstRouteParam(params.environmentId);
+  const routeEnvironmentId = firstRouteParam(params.environmentId) ?? firstRouteParam(params.machineId);
+  const routeProjectId = firstRouteParam(params.projectId);
   const routeThreadId = firstRouteParam(params.threadId);
   const routeCwd = firstRouteParam(params.cwd);
   const routeProjectName = firstRouteParam(params.projectName);
   const { selectedThread, selectedThreadProject } = useThreadSelection();
   const { selectedThreadCwd } = useSelectedThreadWorktree();
+  const projects = useProjects();
   const environmentId =
     routeEnvironmentId !== null
       ? EnvironmentId.make(routeEnvironmentId)
       : (selectedThread?.environmentId ?? null);
   const threadId = routeThreadId !== null ? ThreadId.make(routeThreadId) : null;
+  const matchedProject =
+    routeProjectId !== null && environmentId !== null
+      ? (projects.find(
+          (candidate) =>
+            candidate.environmentId === environmentId && String(candidate.id) === routeProjectId,
+        ) ?? null)
+      : null;
   const project = selectedThreadProject as {
     readonly title?: string;
     readonly workspaceRoot?: string;
   } | null;
 
   return {
-    cwd: routeCwd ?? selectedThreadCwd ?? project?.workspaceRoot ?? null,
+    cwd:
+      routeCwd ??
+      matchedProject?.workspaceRoot ??
+      (threadId !== null ? selectedThreadCwd ?? project?.workspaceRoot : null) ??
+      null,
     environmentId,
-    projectName: routeProjectName ?? project?.title ?? "Files",
+    projectName:
+      routeProjectName ??
+      matchedProject?.title ??
+      (threadId !== null ? project?.title : null) ??
+      "Files",
     selectedThread,
     threadId,
   };
@@ -349,7 +373,9 @@ export function ThreadFilesTreeScreen(props: ThreadFilesRouteScreenProps) {
           threadId: String(threadId),
         }),
       );
+      return;
     }
+    navigation.dispatch(StackActions.replace("Home"));
   };
 
   const handleSelectFile = (path: string) => {
@@ -791,7 +817,9 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
           threadId: String(threadId),
         }),
       );
+      return;
     }
+    navigation.dispatch(StackActions.replace("Home"));
   };
   const handleBack = () => {
     if (navigation.canGoBack()) {

@@ -12,7 +12,10 @@ import {
   parseMarkdownFileLink,
   safeDecodeURIComponent,
 } from "../../../packages/shared/src/markdownLinks.ts";
-import { unescapeReadableLinkLabel } from "./composerChipNodes.tsx";
+import {
+  createCapabilityChipAttrs,
+  unescapeReadableLinkLabel,
+} from "./composerChipNodes.tsx";
 
 export type ComposerSendShortcut = ClientSettings["sendShortcut"];
 
@@ -301,6 +304,19 @@ function tryChipFromMarkdownLink(
   fullMatch: string,
 ): JSONContent | null {
   if (href.startsWith("goat-context://")) return null;
+  // Turn capability chip: [@Browser](capability:browser) or [@Computer](capability:computer-use)
+  if (href === "capability:browser" && rawLabel === "@Browser") {
+    return {
+      type: "composer-capability",
+      attrs: createCapabilityChipAttrs("browser"),
+    };
+  }
+  if (href === "capability:computer-use" && rawLabel === "@Computer") {
+    return {
+      type: "composer-capability",
+      attrs: createCapabilityChipAttrs("computer-use"),
+    };
+  }
   // Thread chip: [Thread: <title>](thread:<id>)
   if (href.startsWith("thread:") && /^Thread:\s+/.test(rawLabel)) {
     const rawId = href.slice("thread:".length);

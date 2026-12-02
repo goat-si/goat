@@ -58,6 +58,8 @@ export interface CuWindow {
 export interface CuApp {
   readonly bundleId: string;
   readonly name: string;
+  readonly bundlePath?: string | undefined;
+  readonly iconUrl?: string | undefined;
   readonly localizedName?: string | undefined;
   readonly aliases?: ReadonlyArray<string> | undefined;
   readonly running: boolean;

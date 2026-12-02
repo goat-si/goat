@@ -1,5 +1,6 @@
 import {
   BotId,
+  CHANNEL_GATEWAY_WS_METHODS,
   ProviderInstanceId,
 } from "@goat/contracts";
 import type { BotProfile as Goat2BotProfile, ThreadCard } from "@goat2/contracts-rs";
@@ -9,12 +10,16 @@ import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import { describe, expect, it } from "vite-plus/test";
 import {
+  archiveGoat2Bot,
   createGoat2Bot,
   ensureGoat2Bot,
   getGoat2BotStatus,
   listGoat2BotNotes,
   listGoat2Bots,
+  registerGoat2BotMethods,
+  restoreGoat2Bot,
   subscribeGoat2BotTaskChanges,
+  toV1BotProfile,
   updateGoat2Bot,
   writeGoat2BotNotes,
 } from "./botMethods.ts";
@@ -261,5 +266,221 @@ describe("GOAT 2 bot frames and channel bot methods", () => {
     );
     expect(res.err.reason).toBe("invalid_input");
     expect(res.sent).toHaveLength(0);
+  });
+
+  it("maps archivedAt to state: 'deleted' and wires channel.deleteBot / channel.restoreBot to archive_bot / restore_bot", async () => {
+    const active = toV1BotProfile(MEMBER_BOT, "machine");
+    expect(active.state).toBe("active");
+    const archived = toV1BotProfile(
+      { ...MEMBER_BOT, archivedAt: "2026-12-02T01:02:03.000Z" },
+      "machine",
+    );
+    expect(archived.state).toBe("deleted");
+
+    const methods = registerGoat2BotMethods();
+    expect(typeof methods[CHANNEL_GATEWAY_WS_METHODS.deleteBot]).toBe("function");
+    expect(typeof methods[CHANNEL_GATEWAY_WS_METHODS.restoreBot]).toBe("function");
+
+    const res = await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          let failBusy = false;
+          const host = makeHostDouble({
+            command: (frame) => {
+              if (frame.type === "archive_bot") {
+                if (failBusy) {
+                  return {
+                    type: "command_result",
+                    ok: false,
+                    error: {
+                      code: "conflict",
+                      reason: "bot_busy",
+                      message: "Bot has active runs",
+                      retryable: false,
+                    },
+                  };
+                }
+                return {
+                  type: "command_result",
+                  ok: true,
+                  value: { bot: { ...MEMBER_BOT, archivedAt: "2026-12-02T01:02:03.000Z" } },
+                };
+              }
+              if (frame.type === "restore_bot") {
+                return {
+                  type: "command_result",
+                  ok: true,
+                  value: { bot: MEMBER_BOT },
+                };
+              }
+              return { type: "command_result", ok: true };
+            },
+          });
+          const wire = yield* makeGoat2Wire(host.socket);
+          yield* wire.hello;
+
+          const archivedRes = yield* archiveGoat2Bot(wire, { botId: BotId.make("bot-ops") });
+          const afterArchive = yield* listGoat2Bots(wire, {});
+          const restoredRes = yield* restoreGoat2Bot(wire, { botId: BotId.make("bot-ops") });
+          const afterRestore = yield* listGoat2Bots(wire, {});
+
+          failBusy = true;
+          const busyErr = yield* Effect.flip(
+            archiveGoat2Bot(wire, { botId: BotId.make("bot-ops") }),
+          );
+          return { archivedRes, afterArchive, restoredRes, afterRestore, busyErr, sent: host.sent };
+        }),
+      ),
+    );
+
+    expect(res.archivedRes.bot.state).toBe("deleted");
+    expect(res.afterArchive.bots.find((b) => b.botId === "bot-ops")?.state).toBe("deleted");
+    expect(res.restoredRes.bot.state).toBe("active");
+    expect(res.afterRestore.bots.find((b) => b.botId === "bot-ops")?.state).toBe("active");
+    expect(res.busyErr.reason).toBe("bot_busy");
+    expect(res.sent).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: "archive_bot", botId: "bot-ops" }),
+        expect.objectContaining({ type: "restore_bot", botId: "bot-ops" }),
+      ]),
+    );
+  });
+
+  it("waits for initial cards_caught_up snapshot in listGoat2Bots without returning an empty race or hanging on wire close", async () => {
+    // 1. Shell subscription in flight: listGoat2Bots waits until cards_caught_up arrives.
+    const delayedRes = await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const host = makeHostDouble({
+            onSend: (frame, { push }) => {
+              if (frame.type === "subscribe_cards") {
+                const subId = frame.subId;
+                setTimeout(() => {
+                  push({ type: "bot_changed", subId, bot: MAIN_BOT });
+                  push({ type: "bot_changed", subId, bot: MEMBER_BOT });
+                  push({ type: "card_changed", subId, card: BOT_CARD });
+                  push({ type: "cards_caught_up", subId, cursor: { epoch: "1", cardSeq: 1 } });
+                }, 40);
+              }
+            },
+            subscriptions: {
+              subscribe_projects: [{ type: "projects", projects: [] }],
+              subscribe_inbox: [{ type: "inbox", items: [] }],
+            },
+          });
+          const wire = yield* makeGoat2Wire(host.socket);
+          yield* wire.hello;
+          const shellFiber = yield* subscribeGoat2Shell(
+            wire,
+            {},
+            { cursorStore: createGoat2ShellCursorStore(), cardUpdateBatchMs: 0 },
+          ).pipe(Stream.runDrain, Effect.forkScoped);
+          // Let the forked shell fiber open subscribe_cards while the 40ms snapshot is still in flight.
+          yield* Effect.sleep("5 millis");
+          const roster = yield* listGoat2Bots(wire, {});
+          yield* Fiber.interrupt(shellFiber);
+          return { roster, cardsSubCount: host.sent.filter((f) => f.type === "subscribe_cards").length };
+        }),
+      ),
+    );
+    expect(delayedRes.roster.bots.map((b) => b.botId)).toEqual(["main", "bot-ops"]);
+    expect(delayedRes.cardsSubCount).toBe(1);
+
+    // 2. Standalone listGoat2Bots (no shell started): bootstraps via one-shot subscribe_cards.
+    const standaloneRes = await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const host = makeHostDouble({
+            subscriptions: {
+              subscribe_cards: [
+                { type: "bot_changed", bot: MAIN_BOT },
+                { type: "card_changed", card: BOT_CARD },
+                { type: "cards_caught_up", cursor: { epoch: "1", cardSeq: 1 } },
+              ],
+            },
+          });
+          const wire = yield* makeGoat2Wire(host.socket);
+          yield* wire.hello;
+          const roster = yield* listGoat2Bots(wire, {});
+          return { roster, sent: host.sent };
+        }),
+      ),
+    );
+    expect(standaloneRes.roster.bots.map((b) => b.botId)).toEqual(["main"]);
+    expect(standaloneRes.sent.some((f) => f.type === "unsubscribe")).toBe(true);
+
+    // 3. Wire closes while waiting for initial snapshot -> fails cleanly with adapter_unavailable.
+    const closedErr = await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const host = makeHostDouble({
+            onSend: (frame, { drop }) => {
+              if (frame.type === "subscribe_cards") {
+                setTimeout(() => drop(1006, "closed mid-snapshot"), 15);
+              }
+            },
+          });
+          const wire = yield* makeGoat2Wire(host.socket);
+          yield* wire.hello;
+          return yield* Effect.flip(listGoat2Bots(wire, {}));
+        }),
+      ),
+    );
+    expect(closedErr.reason).toBe("adapter_unavailable");
+  });
+
+  it("resolves canonical projectId in botRefFor instead of bare 'goat2-folder:'", async () => {
+    const PROJECT_BOT_CARD: ThreadCard = {
+      ...BOT_CARD,
+      id: "t-bot-ops",
+      botId: "bot-ops",
+      projectId: "proj-real-42",
+      engine: { ...BOT_CARD.engine, cwd: "/work/app" },
+    };
+    const res = await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const host = makeHostDouble({
+            subscriptions: {
+              subscribe_cards: [
+                { type: "bot_changed", bot: MAIN_BOT },
+                { type: "bot_changed", bot: MEMBER_BOT },
+                { type: "card_changed", card: BOT_CARD },
+                { type: "card_changed", card: PROJECT_BOT_CARD },
+                { type: "cards_caught_up", cursor: { epoch: "1", cardSeq: 2 } },
+              ],
+            },
+          });
+          const wire = yield* makeGoat2Wire(host.socket);
+          yield* wire.hello;
+          const mainRef = yield* ensureGoat2Bot(wire, {});
+          const opsStatus = yield* getGoat2BotStatus(wire, { botId: BotId.make("bot-ops") });
+          return { mainRef, opsStatus };
+        }),
+      ),
+    );
+    expect(res.mainRef.projectId).toBe("goat2-folder:/repo");
+    expect(res.opsStatus.bot?.projectId).toBe("proj-real-42");
+
+    // Fallback when no card metadata exists yet: never bare "goat2-folder:".
+    const fallbackRes = await run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const host = makeHostDouble({
+            subscriptions: {
+              subscribe_cards: [
+                { type: "bot_changed", bot: MAIN_BOT },
+                { type: "cards_caught_up", cursor: { epoch: "1", cardSeq: 0 } },
+              ],
+            },
+          });
+          const wire = yield* makeGoat2Wire(host.socket);
+          yield* wire.hello;
+          return yield* ensureGoat2Bot(wire, {});
+        }),
+      ),
+    );
+    expect(fallbackRes.projectId).toBe("goat2-folder:/");
+    expect(fallbackRes.projectId).not.toBe("goat2-folder:");
   });
 });

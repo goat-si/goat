@@ -8,7 +8,7 @@ import {
   ArchiveIcon, BellIcon, BlocksIcon, BotIcon, BrainIcon, CalendarClockIcon, CodeIcon, FolderIcon, GitBranchIcon, HardDriveIcon, InfoIcon, KeyboardIcon, LockIcon, MessageCircleIcon, MessagesSquareIcon, MonitorIcon, PaletteIcon, ServerIcon, Settings2Icon, SnapShotIcon, UserRoundIcon, XIcon,
 } from "../v1/components/solar/index.tsx";
 import { FAINT, INK, text } from "../providers/ui.tsx";
-import { SETTINGS_ABOUT_PATH, SETTINGS_ACCOUNT_PATH, SETTINGS_APPEARANCE_PATH, SETTINGS_ARCHIVED_PATH, SETTINGS_CHANNELS_PATH, SETTINGS_COMPUTER_USE_PATH, SETTINGS_DEVELOPER_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_INTEGRATIONS_PATH, SETTINGS_KEYBINDINGS_PATH, SETTINGS_MEMORY_PATH, SETTINGS_PROJECTS_PATH, SETTINGS_PROVIDERS_PATH, SETTINGS_ROUTINES_PATH, SETTINGS_SECRETS_PATH, SETTINGS_SOURCE_CONTROL_PATH, SETTINGS_STORAGE_PATH, SETTINGS_VOICE_PATH } from "./SettingsMode.tsx";
+import { SETTINGS_ABOUT_PATH, SETTINGS_ACCOUNT_PATH, SETTINGS_APPEARANCE_PATH, SETTINGS_ARCHIVED_PATH, SETTINGS_CHANNELS_PATH, SETTINGS_COMPUTER_USE_PATH, SETTINGS_DEVELOPER_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_INTEGRATIONS_PATH, SETTINGS_KEYBINDINGS_PATH, SETTINGS_MEMORY_PATH, SETTINGS_PROJECTS_PATH, SETTINGS_PROVIDERS_PATH, SETTINGS_ROUTINES_PATH, SETTINGS_SECRETS_PATH, SETTINGS_SNAP_SHOT_PATH, SETTINGS_SOURCE_CONTROL_PATH, SETTINGS_STORAGE_PATH, SETTINGS_VOICE_PATH } from "./SettingsMode.tsx";
 import { VoiceMicIcon } from "./VoiceSettingsPage.tsx";
 
 import { SETTINGS_PERMISSIONS_PATH, permissionsAvailable } from "./PermissionsPage.tsx";
@@ -71,7 +71,7 @@ export const SETTINGS_GROUPS: ReadonlyArray<SettingsGroup> = [
     { path: SETTINGS_STORAGE_PATH, label: "Storage", labelKey: "settings.section.storage", icon: HardDriveIcon, live: true },
     { path: SETTINGS_MEMORY_PATH, label: "Memory", labelKey: "settings.section.memory", icon: BrainIcon, live: true },
     { path: SETTINGS_ARCHIVED_PATH, label: "Archived threads", labelKey: "settings.section.archivedThreads", icon: ArchiveIcon, live: true },
-    { path: "/settings/snap-shot", label: "Snapshots", labelKey: "settings.section.snapshots", icon: SnapShotIcon, live: false },
+    { path: SETTINGS_SNAP_SHOT_PATH, label: "Snapshots", labelKey: "settings.section.snapshots", icon: SnapShotIcon, live: true },
   ] },
   { label: "Advanced", labelKey: "settings.group.advanced", sections: [
     { path: SETTINGS_DEVELOPER_PATH, label: "Developer", labelKey: "settings.section.developer", icon: CodeIcon, live: true },
@@ -289,6 +289,24 @@ const EXTRA_NAV_SEARCH_ITEMS: ReadonlyArray<NavSearchItem> = [
     path: SETTINGS_MEMORY_PATH,
     pageLabel: "Memory",
     keywords: ["memory", "notes", "user.md", "memory.md", "sync", "forget", "storage"],
+  },
+  {
+    id: "page-snap-shot",
+    title: "SnapShots",
+    description: "Configure screen capture shortcut, Screen Recording permissions, and active-window context.",
+    section: "Data",
+    path: SETTINGS_SNAP_SHOT_PATH,
+    pageLabel: "Snapshots",
+    keywords: ["snapshot", "snapshots", "screenshot", "screen capture", "shortcut", "accessibility"],
+  },
+  {
+    id: "snap-shot-shortcut",
+    title: "SnapShot global shortcut",
+    description: "Customize the macOS global shortcut and capture mode for taking screen snapshots.",
+    section: "Snapshots",
+    path: SETTINGS_SNAP_SHOT_PATH,
+    pageLabel: "Snapshots",
+    keywords: ["snapshot", "snapshots", "screenshot", "screen capture", "shortcut", "accessibility", "hotkey"],
   },
   {
     id: "app-version",

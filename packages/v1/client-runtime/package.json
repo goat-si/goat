@@ -806,6 +806,10 @@
     "./goat2/phone-hello": {
       "types": "./src/goat2/phoneHello.ts",
       "default": "./src/goat2/phoneHello.ts"
+    },
+    "./goat2/thread-confirmation": {
+      "types": "./src/goat2/threadConfirmation.ts",
+      "default": "./src/goat2/threadConfirmation.ts"
     }
   },
   "scripts": {

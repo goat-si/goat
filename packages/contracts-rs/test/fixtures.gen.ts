@@ -1022,6 +1022,31 @@ export const client_frame__edit_queued = {
   "type": "edit_queued"
 } satisfies ClientFrame;
 
+export const client_frame__fleet_update_apply = {
+  "clientRequestId": "cli-fleet-apply-1",
+  "reqId": "req-fleet-apply-1",
+  "runtimeIds": [
+    "local:opencodex",
+    "build-linux-1:opencodex",
+    "local:codex"
+  ],
+  "serverIds": [
+    "build-linux-1"
+  ],
+  "type": "fleet_update_apply"
+} satisfies ClientFrame;
+
+export const client_frame__fleet_update_check = {
+  "clientRequestId": "cli-fleet-check-1",
+  "hosts": [
+    "local",
+    "build-linux-1"
+  ],
+  "includeRuntimes": true,
+  "reqId": "req-fleet-check-1",
+  "type": "fleet_update_check"
+} satisfies ClientFrame;
+
 export const client_frame__forge_providers = {
   "clientRequestId": "c",
   "cwd": "/work/repo",
@@ -1421,6 +1446,16 @@ export const client_frame__merge_back_run = {
   "type": "merge_back"
 } satisfies ClientFrame;
 
+export const client_frame__native_app_icon_url = {
+  "app": {
+    "_tag": "bundle-id",
+    "bundleId": "com.apple.Safari"
+  },
+  "clientRequestId": "c",
+  "reqId": "r",
+  "type": "native_app_icon_url"
+} satisfies ClientFrame;
+
 export const client_frame__open_machine = {
   "clientRequestId": "open-1",
   "machine": {
@@ -1436,6 +1471,16 @@ export const client_frame__open_project_folder = {
   "reqId": "example",
   "type": "open_project_folder",
   "workspaceRoot": "/Users/me/Developer/goat"
+} satisfies ClientFrame;
+
+export const client_frame__opencodex_sync = {
+  "clientRequestId": "cli-ocx-sync-1",
+  "hosts": [
+    "local",
+    "build-linux-1"
+  ],
+  "reqId": "req-ocx-sync-1",
+  "type": "opencodex_sync"
 } satisfies ClientFrame;
 
 export const client_frame__permission_guide_already_granted = {
@@ -1903,6 +1948,15 @@ export const client_frame__snooze_thread = {
   "snoozedUntil": "2026-01-01T00:00:00Z",
   "threadId": "t",
   "type": "snooze_thread"
+} satisfies ClientFrame;
+
+export const client_frame__ssh_host_prepare = {
+  "clientRequestId": "cli-ssh-prepare-1",
+  "dataDir": "~/.goat2",
+  "host": "build-linux-1",
+  "port": 3773,
+  "reqId": "req-ssh-prepare-1",
+  "type": "ssh_host_prepare"
 } satisfies ClientFrame;
 
 export const client_frame__start_thread = {

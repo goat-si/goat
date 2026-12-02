@@ -185,7 +185,7 @@ describe("Settings › Storage (Neon W8)", () => {
 
     const dataGroup = SETTINGS_GROUPS.find((g) => g.label === "Data");
     expect(dataGroup?.sections.map((s) => s.path)).toContain(SETTINGS_STORAGE_PATH);
-    expect(settingsSection("/settings/snap-shot")?.live).toBe(false);
+    expect(settingsSection("/settings/snap-shot")?.live).toBe(true);
 
     const navPatch = resolveV1Navigation(
       { pathname: "/settings/storage", search: { machine: "local" } },

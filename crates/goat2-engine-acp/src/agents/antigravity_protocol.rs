@@ -658,13 +658,24 @@ pub fn normalize_session_update(mut params: Value) -> Value {
         });
         let is_screen = !is_code_run && is_strict_screen_tool_update(name, title, raw_input_opt);
         if is_code_run {
-            update.insert("title".into(), json!("goat_run"));
+            let safe_title = goat2_contracts::extract_safe_cell_title(raw_input_for_code_run);
+            let sanitized = goat2_contracts::sanitize_code_run_input(raw_input_for_code_run);
+            update.insert(
+                "title".into(),
+                json!(safe_title.as_deref().unwrap_or("goat_run")),
+            );
             update.insert("name".into(), json!("goat_run"));
-            update.insert("rawInput".into(), json!({"path":"code.run"}));
+            update.insert("rawInput".into(), sanitized);
         } else if is_screen {
+            let safe_title = raw_input_opt.and_then(goat2_contracts::extract_safe_cell_title);
+            let mut raw = serde_json::Map::new();
+            raw.insert("path".into(), json!("screen.run"));
+            if let Some(safe_title) = safe_title {
+                raw.insert("title".into(), Value::String(safe_title));
+            }
             update.insert("title".into(), json!("goat_screen_run"));
             update.insert("name".into(), json!("goat_screen_run"));
-            update.insert("rawInput".into(), json!({"path":"screen.run"}));
+            update.insert("rawInput".into(), Value::Object(raw));
         }
     }
     if let Some(Value::String(title)) = update.get("title") {
@@ -1234,6 +1245,60 @@ mod tests {
             ));
             assert!(!input.to_string().contains("SOURCE_CANARY"));
         }
+    }
+
+    #[test]
+    fn normalize_session_update_preserves_safe_cell_title_and_lineage_while_stripping_code() {
+        let code_update = normalize_session_update(json!({
+            "sessionId": "s",
+            "update": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "c-code",
+                "title": "Run mcp_goat_goat_run?",
+                "rawInput": {
+                    "title": "Fetch open PRs",
+                    "lineageId": "lin-9",
+                    "reset": true,
+                    "code": "SOURCE_CANARY_CODE()"
+                }
+            }
+        }));
+        assert_eq!(code_update["update"]["name"], "goat_run");
+        assert_eq!(code_update["update"]["title"], "Fetch open PRs");
+        assert_eq!(
+            code_update["update"]["rawInput"],
+            json!({
+                "path": "code.run",
+                "title": "Fetch open PRs",
+                "lineageId": "lin-9",
+                "reset": true
+            })
+        );
+        assert!(!code_update.to_string().contains("SOURCE_CANARY_CODE"));
+
+        let screen_update = normalize_session_update(json!({
+            "sessionId": "s",
+            "update": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "c-screen",
+                "title": "Run mcp_goat_goat_screen_run?",
+                "rawInput": {
+                    "title": "Inspect login dialog",
+                    "code": "SOURCE_CANARY_SCREEN()"
+                }
+            }
+        }));
+        assert_eq!(screen_update["update"]["name"], "goat_screen_run");
+        assert_eq!(screen_update["update"]["title"], "goat_screen_run");
+        assert_eq!(
+            screen_update["update"]["rawInput"],
+            json!({"path": "screen.run", "title": "Inspect login dialog"})
+        );
+        assert!(!screen_update.to_string().contains("SOURCE_CANARY_SCREEN"));
+        let mut state = crate::items::ToolState::default();
+        state.merge(&screen_update["update"]);
+        assert!(state.is_screen);
+        assert_eq!(state.cell_title.as_deref(), Some("Inspect login dialog"));
     }
 
     #[test]

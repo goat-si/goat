@@ -377,6 +377,12 @@ export const LIVE_SETTINGS_SEARCH_ITEMS: ReadonlyArray<SettingsSearchItem> = [
     searchTerms: ["archived", "threads", "restore", "unarchive"],
   },
   {
+    id: "snap-shot",
+    title: "SnapShots",
+    to: "/settings/snap-shot",
+    searchTerms: ["snapshot", "snapshots", "screenshot", "screen capture", "shortcut", "screen recording", "accessibility"],
+  },
+  {
     id: "developer",
     title: "Developer",
     to: "/settings/developer",

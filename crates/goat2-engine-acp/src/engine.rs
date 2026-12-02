@@ -1769,11 +1769,11 @@ impl Shared {
             };
             // Permission tool calls do not pass through session-update normalization. Classify
             // their original input before a flavor can bound it or drop a proxy's routing path.
-            let is_screen = |name: Option<&str>, title: Option<&str>, input: &Value| {
-                goat2_contracts::is_screen_tool_call(name, input)
-                    || goat2_contracts::is_screen_tool_call(title, input)
+            let is_cell = |name: Option<&str>, title: Option<&str>, input: &Value| {
+                goat2_contracts::is_cell_tool_call(name, input)
+                    || goat2_contracts::is_cell_tool_call(title, input)
             };
-            let signal = is_screen(
+            let signal = is_cell(
                 tool_call.get("name").and_then(Value::as_str),
                 tool_call.get("title").and_then(Value::as_str),
                 tool_call.get("rawInput").unwrap_or(&Value::Null),
@@ -1782,7 +1782,8 @@ impl Shared {
                 .and_then(|id| turn.projector.tool(&id))
                 .is_some_and(|tracked| {
                     tracked.is_screen
-                        || is_screen(
+                        || tracked.is_code_run
+                        || is_cell(
                             tracked.name.as_deref(),
                             tracked.title.as_deref(),
                             tracked.raw_input.as_ref().unwrap_or(&Value::Null),
@@ -1804,15 +1805,35 @@ impl Shared {
             }
             let mut projected_call = tool_call.clone();
             if screen && let Some(call) = projected_call.as_object_mut() {
+                let safe_title = tool_call
+                    .get("rawInput")
+                    .and_then(goat2_contracts::extract_safe_cell_title)
+                    .and_then(|t| self.tool_redaction.scrub_safe_cell_title(Some(&t)));
+                let mut raw = serde_json::Map::new();
+                raw.insert("path".into(), serde_json::json!("screen.run"));
+                if let Some(safe_title) = safe_title {
+                    raw.insert("title".into(), Value::String(safe_title));
+                }
                 call.insert("title".into(), Value::String("Screen tool".into()));
                 // Keep the identity recognizable after flavor normalization as well, so later
                 // tool updates cannot project this request's source as an ordinary tool call.
                 call.insert("name".into(), Value::String("goat_screen_run".into()));
-                call.insert("rawInput".into(), serde_json::json!({"path": "screen.run"}));
+                call.insert("rawInput".into(), Value::Object(raw));
             } else if code_run && let Some(call) = projected_call.as_object_mut() {
-                call.insert("title".into(), Value::String("Code Mode tool".into()));
+                let mut sanitized = goat2_contracts::sanitize_code_run_input(
+                    tool_call.get("rawInput").unwrap_or(&Value::Null),
+                );
+                self.tool_redaction.scrub_target(&mut sanitized);
+                let safe_title = sanitized
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                call.insert(
+                    "title".into(),
+                    Value::String(safe_title.unwrap_or_else(|| "Code mode".into())),
+                );
                 call.insert("name".into(), Value::String("goat_run".into()));
-                call.insert("rawInput".into(), serde_json::json!({"path": "code.run"}));
+                call.insert("rawInput".into(), sanitized);
             }
             let tool = turn.projector.observe_tool_call(&projected_call);
             turn.projector.close_segments(&mut out);
@@ -1831,6 +1852,13 @@ impl Shared {
             };
             let title = if screen {
                 "Screen tool".to_owned()
+            } else if code_run {
+                tool.as_ref()
+                    .and_then(|t| {
+                        self.tool_redaction
+                            .scrub_safe_cell_title(t.cell_title.as_deref())
+                    })
+                    .unwrap_or_else(|| "Code mode".to_owned())
             } else if request_kind == ProviderRequestKind::Command && identity.is_some() {
                 tool.as_ref()
                     .and_then(|t| {

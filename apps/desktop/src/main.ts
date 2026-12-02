@@ -2,7 +2,9 @@ import {
   showPermissionGuide,
   closePermissionGuide,
   closeLocalPermissionGuide,
+  ownGuideBundle,
   resolveLocalGuideTarget,
+  resolveTrustedGuideTarget,
 } from "./permissions/showPermissionGuide.ts";
 import { packagedGuideAvailable } from "./permissions/guideController.ts";
 import type { MacPermissionTarget } from "./permissions/MacPermissionHelper.ts";
@@ -12,6 +14,16 @@ import {
   openSystemSettings,
 } from "./permissions/systemSettings.ts";
 import { IPC_CHANNELS } from "./ipcChannels.ts";
+import {
+  ComputerUseHostFeed,
+  type ComputerUseHostTarget,
+} from "./cua/ComputerUseHostFeed.ts";
+import {
+  ComputerUseMiniHud,
+  readMiniHudEnabledPref,
+  writeMiniHudEnabledPref,
+  type MiniHudElectron,
+} from "./cua/ComputerUseMiniHud.ts";
 // GOAT 2 Electron shell (docs/structure/10_processes.md): main owns windows only. It attaches to this
 // machine's running goat2-host (host.json, one server per machine: PRD /lifecycle) or starts one as
 // a separate process group, restarts it on crash, and ends it with its whole group on quit when the
@@ -34,6 +46,7 @@ import {
   clipboard,
   ClipboardItem,
   dialog,
+  globalShortcut,
   ipcMain,
   nativeImage,
   nativeTheme,
@@ -74,6 +87,7 @@ import {
   isPowerSaveBlockMode,
   validatePowerSaveKey,
 } from "./app/DesktopPowerGuard.ts";
+import { createCuaSafetyBridge } from "./cua/cuaSafetyBridge.ts";
 import { RotatingLogFile } from "./app/RotatingLogFile.ts";
 import {
   getDesktopScheme,
@@ -144,6 +158,7 @@ import { createHostRunningWorkAdapter } from "./updates/HostRunningWorkPort.ts";
 import {
   installMacSnapShotIpc,
   normalizeScreenRecordingAccessStatus,
+  readMacActiveWindowContext,
 } from "./snapShot/index.ts";
 
 /** Shown in the menu, About and the title bar. */
@@ -267,6 +282,7 @@ const previewManager = createPreviewManager(
     setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
     clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
     log,
+    imageFromBuffer: (buffer) => nativeImage.createFromBuffer(Buffer.from(buffer)),
   },
   {
     backgroundThrottling,
@@ -297,6 +313,49 @@ const screenRelay = createScreenRelay({
   machine: hostname(),
   log,
 });
+const CUA_MINI_HUD_PRELOAD = join(HERE, "cua-mini-hud-preload.cjs");
+const CUA_MINI_HUD_PREF_FILE = join(app.getPath("userData"), "cua-mini-hud-pref.json");
+let cuaHostFeedRef: ComputerUseHostFeed | null = null;
+const cuaMiniHud = new ComputerUseMiniHud({
+  electron: { BrowserWindow, ipcMain, screen } as unknown as MiniHudElectron,
+  preload: CUA_MINI_HUD_PRELOAD,
+  platform: process.platform,
+  enabled: readMiniHudEnabledPref(CUA_MINI_HUD_PREF_FILE),
+  handlers: {
+    onPause: () => {
+      void cuaHostFeedRef?.pause();
+    },
+    onResume: () => {
+      void cuaHostFeedRef?.resume();
+    },
+    onTakeOver: () => {
+      void cuaHostFeedRef?.takeOver();
+    },
+    onStop: () => {
+      void cuaHostFeedRef?.stopAll();
+    },
+  },
+  log,
+});
+const cuaHostFeed = new ComputerUseHostFeed({
+  connect: (url) => new WebSocket(url) as unknown as RelaySocket,
+  onState: (state) => cuaMiniHud.update(state),
+  focusBrowserTab: (target) => {
+    if (target.threadId) {
+      pickTrayAction({ kind: "open-thread", threadId: target.threadId });
+    } else {
+      activateTrayWindow();
+    }
+  },
+  log,
+});
+cuaHostFeedRef = cuaHostFeed;
+
+function cuaHostTarget(state: HostState): ComputerUseHostTarget | null {
+  const wsUrl = state.announce?.wsUrl;
+  if (!hostReady(state) || !wsUrl || !state.token) return null;
+  return { wsUrl, token: state.token };
+}
 /** The relay credential read for one server start (host.json is read once per start, not per state change). */
 let relayCredential: { readonly start: string; readonly credential: string | null } | null = null;
 /**
@@ -394,6 +453,13 @@ const externalLauncher = createExternalLauncher({
   openPath: (filePath) => shell.openPath(filePath),
 });
 const powerGuard = new DesktopPowerGuard({ powerSaveBlocker, log });
+const cuaSafetyBridge = createCuaSafetyBridge({
+  powerMonitor,
+  globalShortcut,
+  powerGuard,
+  attachPowerMonitor: false,
+  log,
+});
 
 let runningWorkAdapterRef: ReturnType<typeof createHostRunningWorkAdapter> | null = null;
 const supervisor = new HostSupervisor({
@@ -411,6 +477,12 @@ const supervisor = new HostSupervisor({
     if (hostReady(state) || hostGaveUp(state)) loadWindows();
     if (hostReady(state)) reloadStaleWindows(hostKey(state));
     screenRelay.update(screenRelayTarget(state));
+    cuaSafetyBridge.updateHost(
+      hostReady(state) && state.token
+        ? { port: state.announce?.port ?? HOST_PORT, token: state.token }
+        : null,
+    );
+    cuaHostFeed.updateTarget(cuaHostTarget(state));
     runningWorkAdapterRef?.notifyHostStateChange();
   },
 });
@@ -556,6 +628,7 @@ const trayPicks = createTrayPicks<TrayAction, TrayRenderer>(IPC_CHANNELS.TRAY_AC
   const fallbackMenu = fallback ? trayMenus.get(fallback) : undefined;
   if (fallbackMenu) {
     desktopTray?.update(fallbackMenu);
+    cuaHostFeed.updateTrayHint(fallbackMenu.computerUse ?? null);
     return;
   }
   desktopTray?.update({
@@ -564,6 +637,7 @@ const trayPicks = createTrayPicks<TrayAction, TrayRenderer>(IPC_CHANNELS.TRAY_AC
     recentThreads: [],
     ...(lastActiveTrayComputerUse ? { computerUse: lastActiveTrayComputerUse } : {}),
   });
+  cuaHostFeed.updateTrayHint(lastActiveTrayComputerUse);
 });
 const trayRenderers = new WeakMap<Electron.WebContents, { isDestroyed(): boolean; send(channel: string, action: TrayAction): void }>();
 let desktopTray: ReturnType<typeof installDesktopTray> | undefined;
@@ -588,6 +662,7 @@ ipcMain.on(IPC_CHANNELS.TRAY_MENU, (event, value: unknown) => {
   trayMenus.set(renderer, menu);
   trayPicks.listening(renderer);
   desktopTray?.update(menu);
+  cuaHostFeed.updateTrayHint(menu.computerUse ?? null);
 });
 
 async function stopAllComputerUseFromMain(): Promise<StopComputerUseOutcome> {
@@ -970,9 +1045,29 @@ const desktopUpdaterBackend = createDesktopUpdaterBackend({
   quitApp: () => app.quit(),
   log,
 });
-installMacSnapShotIpc({
+const checkMacAccessibilityAccess = (): boolean =>
+  process.platform === "darwin" && systemPreferences.isTrustedAccessibilityClient(false);
+const macSnapShotIpc = installMacSnapShotIpc({
   ipcMain,
   isTrustedInvoke: trustedInvoke,
+  globalShortcut,
+  settingsFilePath: join(app.getPath("userData"), "snapshot-settings.json"),
+  getBroadcastTargets: () =>
+    liveAppWindows()
+      .filter((win) => isAppUrl(win.webContents.getURL()))
+      .map((win) => win.webContents),
+  revealMainWindow: () => activateTrayWindow(),
+  checkAccessibilityAccess: checkMacAccessibilityAccess,
+  readActiveWindowContext: ({ includeAccessibility }) =>
+    readMacActiveWindowContext(
+      { includeAccessibility },
+      {
+        platform: process.platform,
+        selfProcessId: process.pid,
+        checkAccessibilityAccess: checkMacAccessibilityAccess,
+      },
+    ),
+  log,
   deps: {
     platform: process.platform,
     checkScreenRecordingAccess: () =>
@@ -1377,13 +1472,28 @@ if (!app.requestSingleInstanceLock()) {
       actions: { inbox: () => pickTrayAction({ kind: 'inbox' }),
         openThread: thread => pickTrayAction({ kind: 'open-thread', threadId: thread.threadId }),
         openBot: bot => pickTrayAction({ kind: 'open-bot', botId: bot.botId, threadId: bot.threadId }),
-        stopAllComputerUse: () => pickTrayAction({ kind: 'stop-all-computer-use' }),
+        stopAllComputerUse: () => {
+          if (liveAppWindows().length > 0) {
+            pickTrayAction({ kind: 'stop-all-computer-use' });
+          } else {
+            void cuaHostFeed.stopAll('Stopped from desktop tray').then((ok) => {
+              if (!ok) pickTrayAction({ kind: 'stop-all-computer-use' });
+            });
+          }
+        },
         openApp: activateTrayWindow, newThread: () => pickTrayAction({ kind: 'new-thread' }), quit: () => app.quit() },
     });
     app.once('will-quit', () => desktopTray?.destroy());
-    installDesktopSystemWake(powerMonitor, Date.now, (event) => {
-      for (const win of BrowserWindow.getAllWindows()) win.webContents.send(IPC_CHANNELS.SYSTEM_WAKE, event);
-    });
+    cuaSafetyBridge.start();
+    const stopSystemWake = installDesktopSystemWake(
+      powerMonitor,
+      Date.now,
+      (event) => {
+        for (const win of BrowserWindow.getAllWindows()) win.webContents.send(IPC_CHANNELS.SYSTEM_WAKE, event);
+      },
+      { onSessionLockChange: (event) => cuaSafetyBridge.handlePowerEvent(event) },
+    );
+    app.once("will-quit", stopSystemWake);
     log(`start ${DISPLAY_NAME} ${versionLabel} host=${hostBinary} port=${HOST_PORT} data=${DATA_DIR}`);
     log(`engine helper: ${engineHelperEntry ?? "none (Cursor, OpenCode and Muse are not offered)"}`);
     log(`forge helper: ${forgeHelperEntry ?? "none (forge providers are unavailable)"}`);
@@ -1477,6 +1587,7 @@ if (!app.requestSingleInstanceLock()) {
       runMainContentsCommand,
     });
     desktopUpdaterBackend.configure();
+    macSnapShotIpc.syncShortcut();
     const queuedStartupUrls = pendingOpenUrls.splice(0);
     handleOpenUrl = openIncomingUrl;
     handleOpenFile = deliverOpenFile;
@@ -1505,9 +1616,13 @@ app.on("will-quit", (event) => {
   const alreadyQuittingForUpdate = desktopUpdaterBackend.isQuittingForUpdate();
   desktopUpdaterBackend.clearQuittingForUpdate();
   backgroundThrottling.releaseAll();
+  cuaSafetyBridge.dispose();
   powerGuard.releaseAll();
   permissionDock.destroy();
+  macSnapShotIpc.dispose();
   localPreviewProtocol.revokeAll();
+  cuaHostFeed.stop();
+  cuaMiniHud.destroy();
   if (previewClosedForQuit) {
     desktopUpdaterBackend.dispose();
     return;
@@ -1627,6 +1742,7 @@ app.on("before-quit", (event) => {
       return;
     }
     log(supervisor.state.mode === "attached" ? "quit: disconnecting from the host (it keeps running)" : "quit: stopping host group");
+    cuaSafetyBridge.dispose();
     powerGuard.releaseAll();
     await Promise.allSettled([supervisor.stop(), shellEnvironment.stop()]);
     hostStopped = true;
@@ -1650,9 +1766,20 @@ const settingsDeps = (event: Electron.IpcMainInvokeEvent) => ({
     resolveLocalGuideTarget(rawTarget, process.execPath, { dataDir: DATA_DIR }),
   showGuide: async (permission: "accessibility" | "screen-recording", target?: MacPermissionTarget) => {
     try {
+      const ownBundle = ownGuideBundle(process.execPath);
+      const canonicalOwn = ownBundle
+        ? (resolveTrustedGuideTarget(ownBundle, "local", process.execPath) ?? ownBundle)
+        : undefined;
+      const isHelperTarget = target !== undefined && target.bundlePath !== canonicalOwn;
       await showPermissionGuide(randomUUID(), permission, "local", {
         owner: BrowserWindow.fromWebContents(event.sender),
         ...(target ? { target } : {}),
+        ...(isHelperTarget
+          ? { isGranted: () => cuaSafetyBridge.checkPermissionGrant(permission) }
+          : {}),
+        onGranted: () => {
+          void cuaSafetyBridge.invalidateReadiness();
+        },
       });
     } catch (error) {
       log(`Could not show permission helper: ${String(error)}`);
@@ -1669,6 +1796,23 @@ ipcMain.handle(IPC_CHANNELS.CLOSE_PERMISSION_GUIDE, (event) =>
   closePermissionGuideIpc(event, {
     trustedInvoke,
     platform: process.platform,
-    closeGuide: closeLocalPermissionGuide,
+    closeGuide: () => {
+      closeLocalPermissionGuide();
+      void cuaSafetyBridge.invalidateReadiness();
+    },
   }),
 );
+ipcMain.handle(IPC_CHANNELS.CUA_MINI_HUD_GET_ENABLED, (event) => {
+  if (!trustedInvoke(event)) return false;
+  return cuaMiniHud.isEnabled();
+});
+ipcMain.handle(IPC_CHANNELS.CUA_MINI_HUD_SET_ENABLED, (event, enabled: unknown) => {
+  if (!trustedInvoke(event) || typeof enabled !== "boolean") return cuaMiniHud.isEnabled();
+  try {
+    writeMiniHudEnabledPref(CUA_MINI_HUD_PREF_FILE, enabled);
+  } catch (error) {
+    log(`failed to persist cua mini-hud preference: ${String(error)}`);
+  }
+  cuaMiniHud.setEnabled(enabled);
+  return cuaMiniHud.isEnabled();
+});

@@ -267,3 +267,162 @@ test("Pi extension registers HTTP and stdio external MCP tools, skips reserved n
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("Pi extension tool_call hook enforces goat_run and plan-mode approval boundaries", async () => {
+  const extension = await loadPiExtension();
+  const envNames = [
+    "GOAT_MCP_URL",
+    "GOAT_MCP_BEARER_TOKEN",
+    "GOAT_PI_RUNTIME_MODE",
+    "GOAT_PI_INTERACTION_MODE",
+    "GOAT_PI_MCP_EXTENSION_PATH",
+    "GOAT_EXTERNAL_MCP_SERVERS_FILE",
+  ] as const;
+  const previous = Object.fromEntries(envNames.map((name) => [name, process.env[name]]));
+  const originalFetch = globalThis.fetch;
+
+  async function mountExtension(runtimeMode: string, interactionMode?: string) {
+    process.env.GOAT_MCP_URL = "http://goat-builtin.invalid/mcp";
+    process.env.GOAT_MCP_BEARER_TOKEN = "builtin-goat-secret-token";
+    process.env.GOAT_PI_RUNTIME_MODE = runtimeMode;
+    if (interactionMode === undefined) delete process.env.GOAT_PI_INTERACTION_MODE;
+    else process.env.GOAT_PI_INTERACTION_MODE = interactionMode;
+    process.env.GOAT_PI_MCP_EXTENSION_PATH = "/ext/pi-goat-mcp-extension.ts";
+    delete process.env.GOAT_EXTERNAL_MCP_SERVERS_FILE;
+
+    const registeredTools = new Map<string, any>();
+    const hooks = new Map<string, Array<(...args: any[]) => any>>();
+    globalThis.fetch = async (input, init) => {
+      const url = String(input);
+      if (url !== "http://goat-builtin.invalid/mcp") throw new Error(`unexpected fetch to ${url}`);
+      const req = JSON.parse(String(init?.body));
+      const result =
+        req.method === "tools/list"
+          ? {
+              tools: [
+                { name: "goat_describe", annotations: { readOnlyHint: true }, inputSchema: {} },
+                { name: "goat_call", inputSchema: {} },
+                { name: "goat_run", inputSchema: {} },
+                { name: "goat_code_run", inputSchema: {} },
+              ],
+            }
+          : {};
+      return new Response(JSON.stringify({ jsonrpc: "2.0", id: req.id, result }), {
+        headers: { "content-type": "application/json" },
+      });
+    };
+
+    const pi = {
+      on(name: string, hook: (...args: any[]) => any) {
+        hooks.set(name, [...(hooks.get(name) ?? []), hook]);
+      },
+      registerCommand() {},
+      registerTool(tool: any) {
+        registeredTools.set(tool.name, tool);
+      },
+      getAllTools() {
+        return [...registeredTools.keys()].map((name) => ({
+          name,
+          sourceInfo: { path: "/ext/pi-goat-mcp-extension.ts" },
+        }));
+      },
+      getActiveTools() {
+        return [];
+      },
+      setActiveTools() {},
+      getCommands() {
+        return [];
+      },
+    };
+
+    await extension(pi);
+    const toolCallHook = hooks.get("tool_call")?.[0];
+    assert.ok(toolCallHook);
+    return toolCallHook;
+  }
+
+  function makeCtx(approve: boolean) {
+    const confirmCalls: string[] = [];
+    const ctx = {
+      signal: undefined,
+      ui: {
+        async confirm(title: string) {
+          confirmCalls.push(title);
+          return approve;
+        },
+      },
+    };
+    return { ctx, confirmCalls };
+  }
+
+  try {
+    // 1. approval-required: goat_run / goat_code_run / goat_call(code.run) prompt and block on decline,
+    //    while goat_describe and read-only goat_call remain auto-allowed.
+    {
+      const hook = await mountExtension("approval-required");
+      const { ctx, confirmCalls } = makeCtx(false);
+      assert.equal(await hook({ toolName: "mcp__goat__goat_describe", input: { query: "thread" } }, ctx), undefined);
+      assert.equal(await hook({ toolName: "mcp__goat__goat_call", input: { path: "thread.read", args: { threadId: "t1" } } }, ctx), undefined);
+      assert.deepEqual(confirmCalls, []);
+
+      for (const call of [
+        { toolName: "mcp__goat__goat_run", input: { code: "1 + 1" } },
+        { toolName: "mcp__goat__goat_code_run", input: { code: "1 + 1" } },
+        { toolName: "mcp__goat__goat_call", input: { path: "code.run", args: { code: "1 + 1" } } },
+      ]) {
+        const res = await hook(call, ctx);
+        assert.deepEqual(res, { block: true, reason: `${call.toolName} was declined in GOAT.` });
+      }
+      assert.deepEqual(confirmCalls, [
+        "Allow mcp__goat__goat_run?",
+        "Allow mcp__goat__goat_code_run?",
+        "Allow mcp__goat__goat_call?",
+      ]);
+    }
+
+    // 2. Plan mode (even under full-access, auto, or auto-accept-edits): goat_run, goat_call(code.run),
+    //    and edit/write MUST prompt (never auto-allowed), while read-only tools remain auto-allowed.
+    for (const mode of ["full-access", "auto", "auto-accept-edits"] as const) {
+      const hook = await mountExtension(mode, "plan");
+      const { ctx, confirmCalls } = makeCtx(false);
+      assert.equal(await hook({ toolName: "read", input: { path: "a.txt" } }, ctx), undefined);
+      assert.equal(await hook({ toolName: "mcp__goat__goat_describe", input: { query: "thread" } }, ctx), undefined);
+      assert.equal(await hook({ toolName: "mcp__goat__goat_call", input: { path: "thread.read", args: { threadId: "t1" } } }, ctx), undefined);
+      assert.deepEqual(confirmCalls, []);
+
+      for (const call of [
+        { toolName: "mcp__goat__goat_run", input: { code: "1 + 1" } },
+        { toolName: "mcp__goat__goat_code_run", input: { code: "1 + 1" } },
+        { toolName: "mcp__goat__goat_call", input: { path: "code.run", args: { code: "1 + 1" } } },
+        { toolName: "edit", input: { path: "a.txt" } },
+        { toolName: "write", input: { path: "a.txt" } },
+      ]) {
+        const res = await hook(call, ctx);
+        assert.deepEqual(res, { block: true, reason: `${call.toolName} was declined in GOAT.` }, `plan+${mode} ${call.toolName}`);
+      }
+      assert.deepEqual(confirmCalls, [
+        "Allow mcp__goat__goat_run?",
+        "Allow mcp__goat__goat_code_run?",
+        "Allow mcp__goat__goat_call?",
+        "Allow edit?",
+        "Allow write?",
+      ]);
+    }
+
+    // 3. Non-plan auto and auto-accept-edits auto-allow extension-owned goat_run / goat_code_run / goat_call(code.run).
+    for (const mode of ["auto", "auto-accept-edits"] as const) {
+      const hook = await mountExtension(mode);
+      const { ctx, confirmCalls } = makeCtx(false);
+      assert.equal(await hook({ toolName: "mcp__goat__goat_run", input: { code: "1 + 1" } }, ctx), undefined);
+      assert.equal(await hook({ toolName: "mcp__goat__goat_code_run", input: { code: "1 + 1" } }, ctx), undefined);
+      assert.equal(await hook({ toolName: "mcp__goat__goat_call", input: { path: "code.run", args: { code: "1 + 1" } } }, ctx), undefined);
+      assert.deepEqual(confirmCalls, []);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+    for (const key of envNames) {
+      if (previous[key] === undefined) delete process.env[key];
+      else process.env[key] = previous[key];
+    }
+  }
+});

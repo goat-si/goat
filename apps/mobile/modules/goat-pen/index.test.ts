@@ -1,10 +1,48 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 
 const mock = vi.hoisted(() => ({
-  newIdentity: vi.fn().mockResolvedValue({ noiseKey: "A".repeat(43), noisePub: "A".repeat(43) }), openSocket: vi.fn().mockResolvedValue("socket"), pair: vi.fn().mockResolvedValue({}), noisePubFromKey: vi.fn(), sendText: vi.fn().mockResolvedValue(undefined), closeSocket: vi.fn().mockResolvedValue(undefined), cancelOpen: vi.fn().mockResolvedValue(undefined),
+  newIdentity: vi.fn().mockResolvedValue({ noiseKey: "A".repeat(43), noisePub: "A".repeat(43) }),
+  openSocket: vi.fn().mockResolvedValue("socket"),
+  pair: vi.fn().mockResolvedValue({}),
+  noisePubFromKey: vi.fn(),
+  signPubFromKey: vi.fn().mockResolvedValue("S".repeat(43)),
+  sendText: vi.fn().mockResolvedValue(undefined),
+  closeSocket: vi.fn().mockResolvedValue(undefined),
+  cancelOpen: vi.fn().mockResolvedValue(undefined),
   fetchToSink: vi.fn().mockResolvedValue({ status: 200, headers: { "content-type": "application/octet-stream" }, contentType: "application/octet-stream", bytesWritten: 42 }),
   upload: vi.fn().mockResolvedValue({ status: 200, headers: { "content-type": "application/json" }, contentType: "application/json", body: "{\"ok\":true}" }),
   allowedRelays: vi.fn().mockResolvedValue(["wss://relay.example"]),
+  subscribeAccountRoom: vi.fn().mockResolvedValue("room-1"),
+  publishAccountRoomPresence: vi.fn().mockResolvedValue(undefined),
+  updateAccountRoomNetworkState: vi.fn().mockResolvedValue(undefined),
+  accountRoomSnapshot: vi.fn().mockResolvedValue(JSON.stringify({ accountId: "acct_1", nodes: [{ nodeId: "n1", online: true, lastSeenMs: 123 }] })),
+  stopAccountRoom: vi.fn().mockResolvedValue(undefined),
+  registerPushDevice: vi.fn().mockResolvedValue({ deviceId: "dev-1", statusCode: 201, registered: true, registeredAtMs: 1700000000000 }),
+  unregisterPushDevice: vi.fn().mockResolvedValue(undefined),
+  encodeSilentBadgeSync: vi.fn().mockResolvedValue('{"accountId":"acct_1","unreadCount":2,"needsYouCount":1,"seq":5,"sentAtMs":1700000000000,"silent":true}'),
+  decodeSilentBadgeSync: vi.fn().mockResolvedValue({ accountId: "acct_1", unreadCount: 2, needsYouCount: 1, totalCount: 3, seq: 5, sentAtMs: 1700000000000, silent: true }),
+  createSleepIngress: vi.fn().mockResolvedValue({ handleId: "sleep-1", publicKey: "A".repeat(87), privateKey: "A".repeat(43) }),
+  restoreSleepIngress: vi.fn().mockResolvedValue({ handleId: "sleep-2", publicKey: "A".repeat(87) }),
+  addSleepIngressTrustedSender: vi.fn().mockResolvedValue(undefined),
+  setSleepIngressRequireAuth: vi.fn().mockResolvedValue(undefined),
+  enqueueSleepIngressEnvelope: vi.fn().mockResolvedValue(undefined),
+  openSleepIngressEnvelope: vi.fn().mockResolvedValue("aGVsbG8"),
+  drainSleepIngress: vi.fn().mockResolvedValue(JSON.stringify({ items: ["aGVsbG8"], rejectedCount: 1, lastError: "bad tag" })),
+  pullSleepIngressFromRelay: vi.fn().mockResolvedValue(JSON.stringify({
+    items: [{ id: "env_1", payload: "aGVsbG8", senderPub: "S".repeat(43), envelopeDigest: "D".repeat(43) }],
+    rejectedIds: ["env_bad"],
+    rejectedCount: 1,
+    lastError: "untrusted sender",
+    nextCursor: "cur_2",
+    hasMore: true,
+    ackedCount: 0,
+    ackError: "",
+  })),
+  ackSleepIngressRelay: vi.fn().mockResolvedValue(undefined),
+  postSealedSleepEnvelope: vi.fn().mockResolvedValue(JSON.stringify({ envelopeId: "env_1", statusCode: 201, queuedAtMs: 1700000000000 })),
+  sealSleepEnvelope: vi.fn().mockResolvedValue("c2VhbGVk"),
+  sealSleepEnvelopeSigned: vi.fn().mockResolvedValue("c2lnbmVk"),
+  stopSleepIngress: vi.fn().mockResolvedValue(undefined),
   listeners: new Map<string, (event: unknown) => void>(),
 }));
 vi.mock("expo", () => ({ requireNativeModule: () => ({
@@ -13,28 +51,66 @@ vi.mock("expo", () => ({ requireNativeModule: () => ({
 }) }));
 import {
   BACKPRESSURE_CHUNK_BYTES,
+  ERR_PEN_OVER_CAP,
+  ERR_PEN_REFUSED,
   MAX_ACTIVE_SOCKETS,
   MAX_PAIRING_SOCKETS,
   MAX_QUEUED_CHARS,
+  PEN_CLOSE_CODE_NOT_ADMITTED,
+  PEN_CLOSE_CODE_OFFLINE,
+  PEN_CLOSE_CODE_OVER_CAP,
+  accountRoomSnapshot,
+  ackSleepIngressRelay,
   activePairingSocketCount,
   activeSocketCount,
+  addSleepIngressTrustedSender,
   allowedRelays,
   cancelOpen,
   closeSocket,
+  closedSocketHistorySize,
+  createSleepIngress,
+  decodeSilentBadgeSync,
+  drainSleepIngress,
+  encodeSilentBadgeSync,
+  enqueueSleepIngressEnvelope,
   fetchToSink,
+  getPenErrorCloseCode,
   getSocketBackpressure,
   isMachineSocketCapEnforced,
+  isPenOverCapError,
+  isPenRefusedError,
   newIdentity,
   noisePubFromKey,
+  onAccountRoomError,
+  onAccountRoomPresence,
+  onAccountRoomState,
   onSocketClose,
   onSocketMessage,
+  openSleepIngressEnvelope,
   openSocket,
   pair,
+  postSealedSleepEnvelope,
+  publishAccountRoomPresence,
+  pullSleepIngressFromRelay,
+  registerPushDevice,
+  restoreSleepIngress,
+  sealSleepEnvelope,
+  sealSleepEnvelopeSigned,
   sendText,
   setEnforceMachineSocketCap,
+  setSleepIngressRequireAuth,
+  signPubFromKey,
+  stopAccountRoom,
+  stopSleepIngress,
+  subscribeAccountRoom,
+  unregisterPushDevice,
+  updateAccountRoomNetworkState,
   upload,
 } from "./index";
-const options = { noiseKey: "A".repeat(43), nodeId: "node", noisePub: "A".repeat(43), relays: ["wss://relay"], service: "goat2", path: "/ws", timeoutMs: 1000, requestId: "r1" };
+const KEY32 = "A".repeat(43);
+// 65 bytes -> ceil(65 * 8 / 6) = 87 base64url chars; 65 % 3 === 2 so last char low 2 bits must be 0 ('A' === 0).
+const KEY65 = "A".repeat(87);
+const options = { noiseKey: KEY32, nodeId: "node", noisePub: KEY32, relays: ["wss://relay"], service: "goat2", path: "/ws", timeoutMs: 1000, requestId: "r1" };
 describe("Pen native wrapper", () => {
   it("returns the compiled native relay allowlist", async () => {
     await expect(allowedRelays()).resolves.toEqual(["wss://relay.example"]);
@@ -42,9 +118,11 @@ describe("Pen native wrapper", () => {
   });
   it("returns the native Noise identity and derives public keys", async () => {
     mock.noisePubFromKey.mockResolvedValueOnce("pub");
-    await expect(newIdentity()).resolves.toEqual({ noiseKey: "A".repeat(43), noisePub: "A".repeat(43) });
-    await expect(noisePubFromKey("A".repeat(43))).resolves.toBe("pub");
-    expect(mock.noisePubFromKey).toHaveBeenCalledWith("A".repeat(43));
+    await expect(newIdentity()).resolves.toEqual({ noiseKey: KEY32, noisePub: KEY32 });
+    await expect(noisePubFromKey(KEY32)).resolves.toBe("pub");
+    await expect(signPubFromKey(KEY32)).resolves.toBe("S".repeat(43));
+    expect(mock.noisePubFromKey).toHaveBeenCalledWith(KEY32);
+    expect(mock.signPubFromKey).toHaveBeenCalledWith(KEY32);
   });
   it("checks canonical base64url keys and invite length", () => {
     expect(() => noisePubFromKey("bad=" )).toThrow();
@@ -230,6 +308,8 @@ describe("Pen native wrapper", () => {
     expect(() => fetchToSink({ ...options, requestId: "f-bad-3", path: "/ok", sinkPath: "" })).toThrow(TypeError);
     expect(() => fetchToSink({ ...options, requestId: "f-bad-4", path: "/ok", sinkPath: "/tmp/a", maxBytes: 0 })).toThrow(RangeError);
     expect(() => fetchToSink({ ...options, requestId: "f-bad-5", path: "/ok", sinkPath: "/tmp/a", headers: { Host: "spoof" } })).toThrow(TypeError);
+    expect(() => fetchToSink({ ...options, requestId: "f-bad-5b", path: "/ok", sinkPath: "/tmp/a", headers: { Origin: "https://evil.example" } })).toThrow(TypeError);
+    expect(() => fetchToSink({ ...options, requestId: "f-bad-5c", path: "/ok", sinkPath: "/tmp/a", headers: { Cookie: "sid=1" } })).toThrow(TypeError);
     expect(() => fetchToSink({ ...options, requestId: "f-bad-6", path: "/ok", sinkPath: "/tmp/a", headers: { "X-Ok": "a\nb" } })).toThrow(TypeError);
   });
   it("validates upload options, rejects conflicting payload sources, and tracks in-flight requestId", async () => {
@@ -305,5 +385,317 @@ describe("Pen native wrapper", () => {
     } finally {
       mock.sendText.mockReset().mockResolvedValue(undefined);
     }
+  });
+
+  it("delivers batched onSocketMessages frames in order and stops mid-batch if socket closes", () => {
+    const received: string[] = [];
+    const sub = onSocketMessage("batch-sock", (event) => {
+      received.push(event.text);
+      if (event.text === "stop") {
+        mock.listeners.get("onSocketClose")!({
+          socketId: "batch-sock",
+          code: 1000,
+          reason: "done",
+          clean: true,
+        });
+      }
+    });
+    mock.listeners.get("onSocketMessages")!({
+      socketId: "batch-sock",
+      texts: ["f1", "stop", "after-close"],
+    });
+    expect(received).toEqual(["f1", "stop"]);
+    sub.remove();
+  });
+
+  it("bounds closed socket history size so long-lived sessions never leak memory", () => {
+    for (let i = 0; i < 320; i++) {
+      mock.listeners.get("onSocketClose")!({
+        socketId: `bounded-close-${i}`,
+        code: 1000,
+        reason: "",
+        clean: true,
+      });
+    }
+    expect(closedSocketHistorySize()).toBeLessThanOrEqual(256);
+  });
+
+  it("propagates ERR_PEN_OVER_CAP (4430) and ERR_PEN_REFUSED (4401) cleanly and releases in-flight socket slot", async () => {
+    const overCapErr = Object.assign(
+      new Error("ERR_PEN_OVER_CAP: relay metered allowance reached (4430): reconnect after backoff or use a control session"),
+      { code: ERR_PEN_OVER_CAP },
+    );
+    mock.openSocket.mockRejectedValueOnce(overCapErr);
+    await expect(openSocket({ ...options, requestId: "overcap-1" })).rejects.toBe(overCapErr);
+    expect(activeSocketCount()).toBe(0);
+    expect(isPenOverCapError(overCapErr)).toBe(true);
+    expect(isPenRefusedError(overCapErr)).toBe(false);
+    expect(getPenErrorCloseCode(overCapErr)).toBe(PEN_CLOSE_CODE_OVER_CAP);
+    expect(PEN_CLOSE_CODE_OVER_CAP).toBe(4430);
+
+    const refusedErr = Object.assign(new Error("ERR_PEN_REFUSED: refused"), { code: ERR_PEN_REFUSED });
+    expect(isPenRefusedError(refusedErr)).toBe(true);
+    expect(getPenErrorCloseCode(refusedErr)).toBe(PEN_CLOSE_CODE_NOT_ADMITTED);
+    expect(getPenErrorCloseCode(new Error("the node is offline (4404)"))).toBe(PEN_CLOSE_CODE_OFFLINE);
+    expect(getPenErrorCloseCode(new Error("unrelated error"))).toBeNull();
+
+    // Mid-stream 4430 close event and raw closed:4430 / closed 4430 errors are recognized cleanly.
+    const midStreamClose = { socketId: "s-live", code: 4430, reason: "ERR_PEN_OVER_CAP", clean: true };
+    expect(isPenOverCapError(midStreamClose)).toBe(true);
+    expect(getPenErrorCloseCode(midStreamClose)).toBe(4430);
+    expect(isPenOverCapError(new Error("closed:4430:ERR_PEN_OVER_CAP"))).toBe(true);
+    expect(getPenErrorCloseCode(new Error("broken: closed 4430"))).toBe(4430);
+  });
+
+  it("bridges account room subscription, buffered events, presence publish, network state, snapshot, and stop", async () => {
+    expect(() => subscribeAccountRoom({ noiseKey: "bad", accountId: "acct_1", roomKey: KEY32, relayUrl: "wss://relay.example" })).toThrow(TypeError);
+    expect(() => subscribeAccountRoom({ noiseKey: KEY32, accountId: "../bad", roomKey: KEY32, relayUrl: "wss://relay.example" })).toThrow(TypeError);
+    expect(() => updateAccountRoomNetworkState("room-1", "satellite" as never)).toThrow(TypeError);
+
+    const roomId = await subscribeAccountRoom({
+      noiseKey: KEY32,
+      accountId: "acct_1",
+      roomKey: KEY32,
+      relayUrl: "wss://relay.example",
+      entitlement: "jwt-token",
+    });
+    expect(roomId).toBe("room-1");
+    expect(mock.subscribeAccountRoom).toHaveBeenCalledWith({
+      noiseKey: KEY32,
+      accountId: "acct_1",
+      roomKey: KEY32,
+      relayUrl: "wss://relay.example",
+      entitlement: "jwt-token",
+    });
+
+    // Early native events arriving before JS listener registration are buffered and replayed.
+    mock.listeners.get("onAccountRoomState")?.({ roomId, state: "connected" });
+    mock.listeners.get("onAccountRoomPresence")?.({ roomId, snapshotJson: JSON.stringify({ accountId: "acct_1", nodes: [{ nodeId: "n1", online: true, lastSeenMs: 42 }] }) });
+    mock.listeners.get("onAccountRoomError")?.({ roomId, message: "transient" });
+
+    const onState = vi.fn();
+    const onPresence = vi.fn();
+    const onError = vi.fn();
+    const s1 = onAccountRoomState(roomId, onState);
+    const s2 = onAccountRoomPresence(roomId, onPresence);
+    const s3 = onAccountRoomError(roomId, onError);
+
+    expect(onState).toHaveBeenCalledWith({ roomId, state: "connected" });
+    expect(onPresence).toHaveBeenCalledWith(expect.objectContaining({
+      roomId,
+      snapshot: { accountId: "acct_1", nodes: [{ nodeId: "n1", online: true, lastSeenMs: 42 }] },
+    }));
+    expect(onError).toHaveBeenCalledWith({ roomId, message: "transient" });
+
+    await publishAccountRoomPresence(roomId, "n1", "mac", true, "wss://relay.example");
+    expect(mock.publishAccountRoomPresence).toHaveBeenCalledWith(roomId, "n1", "mac", true, "wss://relay.example");
+
+    await updateAccountRoomNetworkState(roomId, "cellular");
+    expect(mock.updateAccountRoomNetworkState).toHaveBeenCalledWith(roomId, "cellular");
+
+    await expect(accountRoomSnapshot(roomId)).resolves.toEqual({
+      accountId: "acct_1",
+      nodes: [{ nodeId: "n1", online: true, lastSeenMs: 123 }],
+    });
+
+    await stopAccountRoom(roomId);
+    expect(mock.stopAccountRoom).toHaveBeenCalledWith(roomId);
+    s1.remove(); s2.remove(); s3.remove();
+
+    // Late native events after stopAccountRoom must be dropped and never leak into pending buffers.
+    mock.listeners.get("onAccountRoomState")?.({ roomId, state: "stopped" });
+    mock.listeners.get("onAccountRoomPresence")?.({ roomId, snapshotJson: JSON.stringify({ accountId: "acct_1", nodes: [] }) });
+    mock.listeners.get("onAccountRoomError")?.({ roomId, message: "late error" });
+    const lateState = vi.fn();
+    const latePresence = vi.fn();
+    const lateError = vi.fn();
+    const ls1 = onAccountRoomState(roomId, lateState);
+    const ls2 = onAccountRoomPresence(roomId, latePresence);
+    const ls3 = onAccountRoomError(roomId, lateError);
+    expect(lateState).not.toHaveBeenCalled();
+    expect(latePresence).not.toHaveBeenCalled();
+    expect(lateError).not.toHaveBeenCalled();
+    ls1.remove(); ls2.remove(); ls3.remove();
+  });
+
+  it("bridges push device registration, unregistration, and silent badge sync with URL and input validation", async () => {
+    expect(() => registerPushDevice({
+      noiseKey: KEY32,
+      baseUrl: "http://push.example.com",
+      accountId: "acct_1",
+      deviceId: "dev-1",
+      platform: "ios",
+      pushToken: "tok",
+    })).toThrow(TypeError);
+    expect(() => unregisterPushDevice({
+      noiseKey: KEY32,
+      baseUrl: "http://push.example.com",
+      accountId: "acct_1",
+      deviceId: "dev-1",
+    })).toThrow(TypeError);
+
+    const reg = await registerPushDevice({
+      noiseKey: KEY32,
+      baseUrl: "https://push.example.com",
+      accountId: "acct_1",
+      deviceId: "dev-1",
+      platform: "ios",
+      pushToken: "apns-tok-123",
+    });
+    expect(reg).toEqual({ deviceId: "dev-1", statusCode: 201, registered: true, registeredAtMs: 1700000000000 });
+    expect(mock.registerPushDevice).toHaveBeenCalledWith({
+      noiseKey: KEY32,
+      baseUrl: "https://push.example.com",
+      accountId: "acct_1",
+      deviceId: "dev-1",
+      platform: "ios",
+      pushToken: "apns-tok-123",
+      environment: "production",
+      timeoutMs: 15000,
+    });
+
+    await unregisterPushDevice({
+      noiseKey: KEY32,
+      baseUrl: "http://127.0.0.1:8080",
+      accountId: "acct_1",
+      deviceId: "dev-1",
+      timeoutMs: 5000,
+    });
+    expect(mock.unregisterPushDevice).toHaveBeenCalledWith({
+      noiseKey: KEY32,
+      baseUrl: "http://127.0.0.1:8080",
+      accountId: "acct_1",
+      deviceId: "dev-1",
+      timeoutMs: 5000,
+    });
+
+    const encoded = await encodeSilentBadgeSync({ accountId: "acct_1", unreadCount: 2, needsYouCount: 1, seq: 5, sentAtMs: 1700000000000 });
+    expect(encoded).toContain('"silent":true');
+    const decoded = await decodeSilentBadgeSync(encoded);
+    expect(decoded).toMatchObject({ accountId: "acct_1", unreadCount: 2, needsYouCount: 1, totalCount: 3, silent: true });
+    expect(() => encodeSilentBadgeSync({ accountId: "acct_1", unreadCount: -1, needsYouCount: 0, seq: 1, sentAtMs: 1000 })).toThrow(RangeError);
+  });
+
+  it("bridges sleep ingress key lifecycle, direct open, relay pull/ack/post, and sealing helpers", async () => {
+    expect(() => createSleepIngress(0, 1024)).toThrow(RangeError);
+    expect(() => restoreSleepIngress("bad-key")).toThrow(TypeError);
+    expect(() => pullSleepIngressFromRelay({
+      handleId: "sleep-1",
+      noiseKey: KEY32,
+      baseUrl: "http://relay.example.com",
+      accountId: "acct_1",
+      deviceId: "dev-1",
+    })).toThrow(TypeError);
+    expect(() => ackSleepIngressRelay({
+      noiseKey: KEY32,
+      baseUrl: "https://relay.example.com",
+      accountId: "acct_1",
+      deviceId: "dev-1",
+      ackIds: [],
+    })).toThrow(RangeError);
+
+    const created = await createSleepIngress(32, 8192);
+    expect(created).toEqual({ handleId: "sleep-1", publicKey: KEY65, privateKey: KEY32 });
+
+    const restored = await restoreSleepIngress(KEY32, 32, 8192);
+    expect(restored).toEqual({ handleId: "sleep-2", publicKey: KEY65 });
+
+    await addSleepIngressTrustedSender(created.handleId, KEY32);
+    await setSleepIngressRequireAuth(created.handleId, true);
+
+    const sealed = await sealSleepEnvelope(KEY65, "aGVsbG8");
+    expect(sealed).toBe("c2VhbGVk");
+    const signed = await sealSleepEnvelopeSigned(KEY65, KEY32, "aGVsbG8");
+    expect(signed).toBe("c2lnbmVk");
+
+    const postRes = await postSealedSleepEnvelope({
+      noiseKey: KEY32,
+      baseUrl: "https://relay.example.com",
+      accountId: "acct_1",
+      deviceId: "dev-1",
+      envelope: signed,
+      timeoutMs: 5000,
+    });
+    expect(postRes).toEqual({ envelopeId: "env_1", statusCode: 201, queuedAtMs: 1700000000000 });
+
+    const opened = await openSleepIngressEnvelope(created.handleId, signed);
+    expect(opened).toBe("aGVsbG8");
+
+    await enqueueSleepIngressEnvelope(created.handleId, signed);
+    await expect(drainSleepIngress(created.handleId)).resolves.toEqual({ items: ["aGVsbG8"], rejectedCount: 1, lastError: "bad tag" });
+
+    // Default autoAck is false for at-least-once delivery; senderPub & envelopeDigest are propagated.
+    const pulled = await pullSleepIngressFromRelay({
+      handleId: created.handleId,
+      noiseKey: KEY32,
+      baseUrl: "https://relay.example.com",
+      accountId: "acct_1",
+      deviceId: "dev-1",
+      cursor: "cur_1",
+      limit: 16,
+      timeoutMs: 8000,
+    });
+    expect(pulled).toEqual({
+      items: [{ id: "env_1", payload: "aGVsbG8", senderPub: "S".repeat(43), envelopeDigest: "D".repeat(43) }],
+      rejectedIds: ["env_bad"],
+      rejectedCount: 1,
+      lastError: "untrusted sender",
+      nextCursor: "cur_2",
+      hasMore: true,
+      ackedCount: 0,
+      ackError: "",
+    });
+    expect(mock.pullSleepIngressFromRelay).toHaveBeenCalledWith({
+      handleId: created.handleId,
+      noiseKey: KEY32,
+      baseUrl: "https://relay.example.com",
+      accountId: "acct_1",
+      deviceId: "dev-1",
+      cursor: "cur_1",
+      limit: 16,
+      autoAck: false,
+      timeoutMs: 8000,
+    });
+
+    // Explicit opt-in autoAck: true is forwarded cleanly.
+    await pullSleepIngressFromRelay({
+      handleId: created.handleId,
+      noiseKey: KEY32,
+      baseUrl: "https://relay.example.com",
+      accountId: "acct_1",
+      deviceId: "dev-1",
+      autoAck: true,
+    });
+    expect(mock.pullSleepIngressFromRelay).toHaveBeenLastCalledWith({
+      handleId: created.handleId,
+      noiseKey: KEY32,
+      baseUrl: "https://relay.example.com",
+      accountId: "acct_1",
+      deviceId: "dev-1",
+      cursor: "",
+      limit: 64,
+      autoAck: true,
+      timeoutMs: 15000,
+    });
+
+    await ackSleepIngressRelay({
+      noiseKey: KEY32,
+      baseUrl: "https://relay.example.com",
+      accountId: "acct_1",
+      deviceId: "dev-1",
+      ackIds: ["env_1", "env_2"],
+      timeoutMs: 5000,
+    });
+    expect(mock.ackSleepIngressRelay).toHaveBeenCalledWith({
+      noiseKey: KEY32,
+      baseUrl: "https://relay.example.com",
+      accountId: "acct_1",
+      deviceId: "dev-1",
+      ackIdsCsv: "env_1,env_2",
+      timeoutMs: 5000,
+    });
+
+    await stopSleepIngress(created.handleId);
+    expect(mock.stopSleepIngress).toHaveBeenCalledWith(created.handleId);
   });
 });

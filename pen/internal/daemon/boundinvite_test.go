@@ -781,3 +781,93 @@ func TestAWaitHearsBurnedForAnOutcomeWithoutAMember(t *testing.T) {
 		t.Fatalf("the waiting caller got %s (%v); want exactly {\"t\":\"burned\"}", raw, err)
 	}
 }
+
+// On a zero-relay daemon, a bound invite fails cleanly before minting or storing anything,
+// so no live invite is created and the mintId is not consumed.
+func TestBoundInviteOnZeroRelayFailsCleanlyWithoutConsumingMintID(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	st := shortDir(t)
+	id, err := ident.Generate(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.WriteJSON("identity.json", map[string]string{
+		"signSeed":  ident.B64.EncodeToString(id.SignPriv.Seed()),
+		"noisePriv": ident.B64.EncodeToString(id.NoisePriv),
+	}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveConfig(state.Config{Name: "zero"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mesh.FoundWithOwner(st, id, "zero", "Zero Owner", time.Now().UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+
+	ready := make(chan struct{})
+	d, err := New(Options{
+		Store:          st,
+		Logf:           t.Logf,
+		HostKeyGlob:    "none",
+		KnownHosts:     "none",
+		SSHUser:        "none",
+		DirectListen:   "127.0.0.1:0",
+		DirectAddrs:    []string{"127.0.0.1"},
+		InterfaceAddrs: noInterfaces,
+		Ready:          func() { close(ready) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- d.Run(ctx) }()
+	<-ready
+	t.Cleanup(func() {
+		d.Stop()
+		if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
+			t.Errorf("daemon stop: %v", err)
+		}
+	})
+
+	jid := newIdentity(t)
+	mintID := "mint_zero_relay_01"
+	expiresAt := time.Now().Add(time.Hour).UnixMilli()
+	line := fmt.Sprintf(`{"op":"invite","mintId":%q,"expiresAt":%d,"subject":%s}`, mintID, expiresAt, subjectLine(jid, "j"))
+
+	var reply InviteReply
+	err = rawCall(t, st, line, &reply)
+	if err == nil || !strings.Contains(err.Error(), "no relay configured") {
+		t.Fatalf("bound invite on zero-relay daemon = (%+v, %v), want no relay configured error", reply, err)
+	}
+
+	// No invite was persisted.
+	var offers []mesh.Invite
+	if _, err := st.ReadJSON("offers.json", &offers); err != nil || len(offers) != 0 {
+		t.Fatalf("offers.json holds %d invite(s) (%v); want 0", len(offers), err)
+	}
+
+	// mintId is still absent (not consumed or fenced).
+	var status mesh.InviteStatus
+	if err := rawCall(t, st, fmt.Sprintf(`{"op":"invite.status","mintId":%q}`, mintID), &status); err != nil {
+		t.Fatalf("invite.status: %v", err)
+	}
+	if status.State != "absent" {
+		t.Fatalf("invite.status after zero-relay refusal = %+v, want state absent", status)
+	}
+
+	// Once a relay is added, the exact same mintId succeeds and yields a valid token.
+	rs := relaytest.New()
+	defer rs.Close()
+	var ds Status
+	if err := Call(st, Request{Op: "relays", Relays: []string{rs.URL}}, &ds); err != nil {
+		t.Fatalf("set relays: %v", err)
+	}
+	if err := rawCall(t, st, line, &reply); err != nil {
+		t.Fatalf("bound invite after adding relay failed: %v", err)
+	}
+	if _, err := mesh.ParseToken(reply.Token); err != nil || reply.ID == "" || reply.MintID != mintID {
+		t.Fatalf("bound invite reply after adding relay = %+v (parse err: %v)", reply, err)
+	}
+}

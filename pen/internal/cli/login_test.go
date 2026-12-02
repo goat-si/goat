@@ -78,6 +78,13 @@ func TestLoginFoundsAndBindsThenAMachineJoinsAndALockedMeshQueuesUntilApproved(t
 	if meshID == "" || len(nodes) != 1 || !strings.Contains(out.String(), "is bound to me@example.com") {
 		t.Fatalf("after the first login: registry %q %v; output:\n%s", meshID, nodes, out.String())
 	}
+	if !lsOf(t, a).Locked {
+		t.Fatal("newly founded mesh via login should start fail-closed locked")
+	}
+	var lr map[string]any
+	if err := daemon.Call(a, daemon.Request{Op: "lock", On: false}, &lr); err != nil {
+		t.Fatal(err)
+	}
 
 	// b already runs a mesh of its own, so its daemon adopts the joined mesh.
 	b := tmpStore(t)
@@ -97,7 +104,6 @@ func TestLoginFoundsAndBindsThenAMachineJoinsAndALockedMeshQueuesUntilApproved(t
 		t.Fatal("a and b do not both list 2 members")
 	}
 
-	var lr map[string]any
 	if err := daemon.Call(a, daemon.Request{Op: "lock", On: true}, &lr); err != nil {
 		t.Fatal(err)
 	}

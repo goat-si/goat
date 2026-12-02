@@ -206,6 +206,10 @@ pub struct CursorSyncOutcome {
     pub motion_ok: bool,
     pub badge_ok: bool,
     pub enabled_ok: bool,
+    /// True when the driver explicitly settled with `facility_unavailable` for
+    /// `macos_cursor_overlay` (e.g. `cua-driver mcp --direct --embedded` on macOS, where no native
+    /// agent cursor overlay can exist in the process).
+    pub overlay_unavailable: bool,
     pub transport_lost: bool,
 }
 
@@ -213,6 +217,25 @@ impl CursorSyncOutcome {
     pub fn all_ok(self) -> bool {
         self.theme_ok && self.motion_ok && self.badge_ok && self.enabled_ok && !self.transport_lost
     }
+
+    /// True when the cursor state is settled for this driver generation (either applied cleanly
+    /// or proven unavailable for the lifetime of this driver process) so callers should cache it
+    /// instead of re-sending failing cursor RPCs on every call.
+    pub fn settled_for_cache(self) -> bool {
+        (self.enabled_ok || self.overlay_unavailable) && !self.transport_lost
+    }
+}
+
+/// Classification of the driver's response to `set_agent_cursor_enabled(false)` before a screenshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CursorHideConfirmation {
+    /// Driver settled cleanly and positively confirmed `SetAgentCursorEnabledOutput { enabled: false }`.
+    Hidden,
+    /// Driver settled with explicit refusal `facility_unavailable` for `macos_cursor_overlay`,
+    /// proving no native agent cursor overlay exists or can be drawn by this driver process.
+    OverlayUnavailable,
+    /// Any timeout, transport loss, local refusal, other error, malformed payload, or `enabled: true`.
+    Unconfirmed,
 }
 
 /// Result of a screenshot capture guarded by explicit native cursor hide/restore.
@@ -265,23 +288,114 @@ pub fn is_settled_ok(envelope: &Value) -> bool {
             .is_some_and(|result| result.get("isError") != Some(&Value::Bool(true)))
 }
 
-/// True ONLY when the driver positively confirmed that the agent cursor overlay is disabled,
-/// verified by deserializing `structuredContent` into `SetAgentCursorEnabledOutput`.
+/// Extracts the JSON object payload from `result.structuredContent`, falling back to a single
+/// JSON object serialized in `result.content[*].text` only when `structuredContent` is absent.
+fn extract_result_json_object(result: &serde_json::Map<String, Value>) -> Option<Value> {
+    if let Some(structured) = result.get("structuredContent")
+        && structured.is_object()
+    {
+        return Some(structured.clone());
+    }
+    let content = result.get("content").and_then(Value::as_array)?;
+    let mut parsed: Option<Value> = None;
+    for item in content {
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        if obj.get("type").and_then(Value::as_str) != Some("text") {
+            continue;
+        }
+        let Some(text) = obj.get("text").and_then(Value::as_str) else {
+            continue;
+        };
+        let trimmed = text.trim();
+        if !trimmed.starts_with('{') {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+        if !value.is_object() {
+            continue;
+        }
+        if parsed.is_some() {
+            // Multiple JSON objects in content is ambiguous: fail closed.
+            return None;
+        }
+        parsed = Some(value);
+    }
+    parsed
+}
+
+/// True ONLY when the driver settled cleanly with an explicit refusal proving the native macOS
+/// cursor overlay facility is absent in this driver process (`status == "settled"`,
+/// `result.isError == true`, `status == "refused"`, `refusal.code == "facility_unavailable"`,
+/// `refusal.facility == "macos_cursor_overlay"`).
 ///
-/// Any timeout (`unknown_outcome`), refused start (`not_started`), error reply (`isError: true`),
-/// malformed `structuredContent`, or `enabled: true` returns `false` so capture fails closed.
-pub fn is_cursor_hide_confirmed(envelope: &Value) -> bool {
-    if !is_settled_ok(envelope) {
+/// Any timeout, transport loss, local `not_started` refusal, other facility, or generic error
+/// returns `false` so screenshot capture fails closed.
+pub fn is_cursor_overlay_facility_unavailable(envelope: &Value) -> bool {
+    if envelope.get("status").and_then(Value::as_str) != Some("settled") {
         return false;
     }
-    let Some(structured) = envelope
-        .get("result")
-        .and_then(|r| r.get("structuredContent"))
-    else {
+    let Some(result) = envelope.get("result").and_then(Value::as_object) else {
         return false;
     };
-    serde_json::from_value::<SetAgentCursorEnabledOutput>(structured.clone())
-        .is_ok_and(|output| !output.enabled)
+    if result.get("isError") != Some(&Value::Bool(true)) {
+        return false;
+    }
+    let Some(payload) = extract_result_json_object(result) else {
+        return false;
+    };
+    if payload.get("status").and_then(Value::as_str) != Some("refused") {
+        return false;
+    }
+    let Some(refusal) = payload.get("refusal").and_then(Value::as_object) else {
+        return false;
+    };
+    refusal.get("code").and_then(Value::as_str) == Some("facility_unavailable")
+        && refusal.get("facility").and_then(Value::as_str) == Some("macos_cursor_overlay")
+}
+
+/// Classifies the driver's response to `set_agent_cursor_enabled(false)`.
+///
+/// Returns:
+/// - `Hidden` when the driver settled cleanly and positively confirmed `enabled: false` via
+///   `SetAgentCursorEnabledOutput` (from `structuredContent` or a single JSON `content[*].text`).
+/// - `OverlayUnavailable` when the driver settled with `facility_unavailable` for
+///   `macos_cursor_overlay`, proving no native cursor overlay exists in this driver process.
+/// - `Unconfirmed` on any timeout (`unknown_outcome`), refused start (`not_started`), other error
+///   reply (`isError: true`), malformed payload, or `enabled: true` so capture fails closed.
+pub fn classify_cursor_hide(envelope: &Value) -> CursorHideConfirmation {
+    if is_settled_ok(envelope) {
+        let Some(result) = envelope.get("result").and_then(Value::as_object) else {
+            return CursorHideConfirmation::Unconfirmed;
+        };
+        let Some(payload) = extract_result_json_object(result) else {
+            return CursorHideConfirmation::Unconfirmed;
+        };
+        return if serde_json::from_value::<SetAgentCursorEnabledOutput>(payload)
+            .is_ok_and(|output| !output.enabled)
+        {
+            CursorHideConfirmation::Hidden
+        } else {
+            CursorHideConfirmation::Unconfirmed
+        };
+    }
+    if is_cursor_overlay_facility_unavailable(envelope) {
+        CursorHideConfirmation::OverlayUnavailable
+    } else {
+        CursorHideConfirmation::Unconfirmed
+    }
+}
+
+/// True ONLY when the driver positively confirmed that no native agent cursor overlay is visible
+/// (either `Hidden` or `OverlayUnavailable`).
+pub fn is_cursor_hide_confirmed(envelope: &Value) -> bool {
+    !matches!(
+        classify_cursor_hide(envelope),
+        CursorHideConfirmation::Unconfirmed
+    )
 }
 
 /// Static fail-closed error returned whenever hiding the native cursor before a screenshot
@@ -332,7 +446,18 @@ pub async fn sync_driver_cursor(
             motion_ok: false,
             badge_ok: false,
             enabled_ok: false,
+            overlay_unavailable: false,
             transport_lost: true,
+        };
+    }
+    if is_cursor_overlay_facility_unavailable(&theme.envelope) {
+        return CursorSyncOutcome {
+            theme_ok: false,
+            motion_ok: false,
+            badge_ok: false,
+            enabled_ok: false,
+            overlay_unavailable: true,
+            transport_lost: false,
         };
     }
 
@@ -347,7 +472,18 @@ pub async fn sync_driver_cursor(
             motion_ok: false,
             badge_ok: false,
             enabled_ok: false,
+            overlay_unavailable: false,
             transport_lost: true,
+        };
+    }
+    if is_cursor_overlay_facility_unavailable(&motion.envelope) {
+        return CursorSyncOutcome {
+            theme_ok: is_settled_ok(&theme.envelope),
+            motion_ok: false,
+            badge_ok: false,
+            enabled_ok: false,
+            overlay_unavailable: true,
+            transport_lost: false,
         };
     }
 
@@ -362,7 +498,18 @@ pub async fn sync_driver_cursor(
             motion_ok: is_settled_ok(&motion.envelope),
             badge_ok: false,
             enabled_ok: false,
+            overlay_unavailable: false,
             transport_lost: true,
+        };
+    }
+    if is_cursor_overlay_facility_unavailable(&badge.envelope) {
+        return CursorSyncOutcome {
+            theme_ok: is_settled_ok(&theme.envelope),
+            motion_ok: is_settled_ok(&motion.envelope),
+            badge_ok: false,
+            enabled_ok: false,
+            overlay_unavailable: true,
+            transport_lost: false,
         };
     }
 
@@ -381,6 +528,7 @@ pub async fn sync_driver_cursor(
         motion_ok: is_settled_ok(&motion.envelope),
         badge_ok: is_settled_ok(&badge.envelope),
         enabled_ok: is_settled_ok(&enabled.envelope),
+        overlay_unavailable: is_cursor_overlay_facility_unavailable(&enabled.envelope),
         transport_lost,
     }
 }
@@ -390,32 +538,60 @@ pub async fn sync_driver_cursor(
 pub async fn confirm_cursor_hidden(
     port: &dyn DriverCursorPort,
     deadline: tokio::time::Instant,
-) -> Result<(), CursorCaptureError> {
+) -> Result<CursorHideConfirmation, CursorCaptureError> {
     let args = serde_json::to_value(cursor_enabled_input(false))
         .expect("SetAgentCursorEnabledInput serializes to JSON");
     let reply = port
         .call_cursor_tool(SetAgentCursorEnabledInput::TOOL_NAME, args, deadline)
         .await;
-    if is_cursor_hide_confirmed(&reply.envelope) {
-        Ok(())
-    } else {
-        let transport_lost = is_driver_connection_lost(&reply.envelope);
-        tracing::warn!(
-            target: "goat2_host::cua::cursor_sync",
-            transport_lost,
-            "refusing screenshot capture: native agent cursor hide was not confirmed"
-        );
-        Err(CursorCaptureError {
-            error: cursor_hide_unconfirmed_error(),
-            transport_lost,
-            restore_ok: true,
-        })
+    match classify_cursor_hide(&reply.envelope) {
+        state @ (CursorHideConfirmation::Hidden | CursorHideConfirmation::OverlayUnavailable) => {
+            Ok(state)
+        }
+        CursorHideConfirmation::Unconfirmed => {
+            let transport_lost = is_driver_connection_lost(&reply.envelope);
+            let status = reply
+                .envelope
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("missing");
+            let is_error = reply
+                .envelope
+                .get("result")
+                .and_then(|r| r.get("isError"))
+                .and_then(Value::as_bool);
+            let payload = reply
+                .envelope
+                .get("result")
+                .and_then(Value::as_object)
+                .and_then(extract_result_json_object);
+            let refusal = payload.as_ref().and_then(|s| s.get("refusal"));
+            let refusal_code = refusal.and_then(|r| r.get("code")).and_then(Value::as_str);
+            let refusal_facility = refusal
+                .and_then(|r| r.get("facility"))
+                .and_then(Value::as_str);
+            tracing::warn!(
+                target: "goat2_host::cua::cursor_sync",
+                transport_lost,
+                status,
+                ?is_error,
+                ?refusal_code,
+                ?refusal_facility,
+                "refusing screenshot capture: native agent cursor hide was not confirmed"
+            );
+            Err(CursorCaptureError {
+                error: cursor_hide_unconfirmed_error(),
+                transport_lost,
+                restore_ok: true,
+            })
+        }
     }
 }
 
-/// Runs `capture_fn` ONLY after the driver confirms the native agent cursor is hidden.
-/// If `restore_enabled` is true, restores `set_agent_cursor_enabled(true)` after `capture_fn`
-/// completes (whether capture succeeded or failed), strictly bounded to `CURSOR_RESTORE_TIMEOUT`.
+/// Runs `capture_fn` ONLY after the driver confirms no native agent cursor is visible.
+/// If `restore_enabled` is true and a native cursor overlay was actually hidden (not unavailable),
+/// restores `set_agent_cursor_enabled(true)` after `capture_fn` completes (whether capture
+/// succeeded or failed), strictly bounded to `CURSOR_RESTORE_TIMEOUT`.
 pub async fn capture_with_hidden_cursor<T, F, Fut>(
     port: &dyn DriverCursorPort,
     restore_enabled: bool,
@@ -426,11 +602,11 @@ where
     F: FnOnce() -> Fut,
     Fut: Future<Output = Result<T, AppError>>,
 {
-    confirm_cursor_hidden(port, deadline).await?;
+    let hide_state = confirm_cursor_hidden(port, deadline).await?;
     let outcome = capture_fn().await;
     let mut restore_transport_lost = false;
     let mut restore_ok = true;
-    if restore_enabled {
+    if restore_enabled && hide_state == CursorHideConfirmation::Hidden {
         let restore_deadline = tokio::time::Instant::now() + CURSOR_RESTORE_TIMEOUT;
         let args = serde_json::to_value(cursor_enabled_input(true))
             .expect("SetAgentCursorEnabledInput serializes to JSON");
@@ -653,6 +829,104 @@ mod tests {
             (settled(json!({"session": HOST_CURSOR_SESSION})), false),
             // Driver settled without required session field on SetAgentCursorEnabledOutput.
             (settled(json!({"enabled": false})), false),
+            // facility_unavailable for a DIFFERENT facility must still fail closed.
+            (
+                json!({
+                    "status": "settled",
+                    "result": {
+                        "isError": true,
+                        "structuredContent": {
+                            "status": "refused",
+                            "refusal": {
+                                "code": "facility_unavailable",
+                                "facility": "screen_capture"
+                            }
+                        }
+                    }
+                }),
+                false,
+            ),
+            // facility_unavailable without facility field must fail closed.
+            (
+                json!({
+                    "status": "settled",
+                    "result": {
+                        "isError": true,
+                        "structuredContent": {
+                            "status": "refused",
+                            "refusal": {"code": "facility_unavailable"}
+                        }
+                    }
+                }),
+                false,
+            ),
+            // facility_unavailable with status != "refused" must fail closed.
+            (
+                json!({
+                    "status": "settled",
+                    "result": {
+                        "isError": true,
+                        "structuredContent": {
+                            "status": "error",
+                            "refusal": {
+                                "code": "facility_unavailable",
+                                "facility": "macos_cursor_overlay"
+                            }
+                        }
+                    }
+                }),
+                false,
+            ),
+            // Local not_started refusal must fail closed even if payload mentions macos_cursor_overlay.
+            (
+                json!({
+                    "status": "not_started",
+                    "result": {
+                        "isError": true,
+                        "structuredContent": {
+                            "status": "refused",
+                            "refusal": {
+                                "code": "facility_unavailable",
+                                "facility": "macos_cursor_overlay"
+                            }
+                        }
+                    }
+                }),
+                false,
+            ),
+            // Freeform text content without structured JSON must fail closed.
+            (
+                json!({
+                    "status": "settled",
+                    "result": {
+                        "isError": false,
+                        "content": [{"type": "text", "text": "Agent cursor disabled."}]
+                    }
+                }),
+                false,
+            ),
+            // Text JSON content confirming enabled: true must fail closed.
+            (
+                json!({
+                    "status": "settled",
+                    "result": {
+                        "isError": false,
+                        "content": [{"type": "text", "text": "{\"session\":\"goat-host\",\"enabled\":true}"}]
+                    }
+                }),
+                false,
+            ),
+            // Text JSON content with unrelated {ok: true} must fail closed.
+            (
+                json!({
+                    "status": "settled",
+                    "result": {
+                        "isError": false,
+                        "content": [{"type": "text", "text": "{\"ok\":true}"}]
+                    }
+                }),
+                false,
+            ),
         ];
 
         for (reply, expect_lost) in cases {
@@ -955,5 +1229,130 @@ mod tests {
         );
         assert_eq!(with_cursor_session(json!(null)), json!(null));
         assert_eq!(with_cursor_session(json!([1, 2])), json!([1, 2]));
+    }
+
+    #[tokio::test]
+    async fn capture_proceeds_without_restore_when_macos_cursor_overlay_facility_unavailable() {
+        let refusal = json!({
+            "status": "settled",
+            "result": {
+                "content": [{
+                    "type": "text",
+                    "text": "macOS agent cursor overlay is unavailable: this runtime owner has no certified AppKit main-thread host adapter"
+                }],
+                "isError": true,
+                "structuredContent": {
+                    "status": "refused",
+                    "refusal": {
+                        "code": "facility_unavailable",
+                        "facility": "macos_cursor_overlay",
+                        "message": "macOS agent cursor overlay is unavailable"
+                    },
+                    "safety": {
+                        "possibleCommit": false,
+                        "retryClass": "none",
+                        "writeStatus": "refused",
+                        "code": "facility_unavailable"
+                    }
+                }
+            }
+        });
+        let port = FakeCursorPort::new(vec![refusal]);
+        let captured = AtomicUsize::new(0);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+
+        let result = capture_with_hidden_cursor(&port, true, deadline, || async {
+            captured.fetch_add(1, Ordering::SeqCst);
+            Ok("frame-ok")
+        })
+        .await
+        .expect("macos_cursor_overlay facility_unavailable proves no native cursor exists");
+
+        assert_eq!(result.value, "frame-ok");
+        assert!(result.restore_ok);
+        assert!(!result.restore_transport_lost);
+        assert_eq!(captured.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            port.recorded(),
+            vec![(
+                "set_agent_cursor_enabled".to_owned(),
+                json!({"session": HOST_CURSOR_SESSION, "enabled": false})
+            )],
+            "must skip redundant restore when overlay facility is unavailable"
+        );
+    }
+
+    #[test]
+    fn classify_cursor_hide_supports_content_text_json_and_mark_unverified_safety_field() {
+        let with_safety = settled(json!({
+            "session": HOST_CURSOR_SESSION,
+            "enabled": false,
+            "safety": {"possibleCommit": false, "writeStatus": "settled"}
+        }));
+        assert_eq!(
+            classify_cursor_hide(&with_safety),
+            CursorHideConfirmation::Hidden
+        );
+        assert!(is_cursor_hide_confirmed(&with_safety));
+
+        let content_json_hidden = json!({
+            "status": "settled",
+            "result": {
+                "isError": false,
+                "content": [{
+                    "type": "text",
+                    "text": "{\"session\":\"goat-host\",\"enabled\":false}"
+                }]
+            }
+        });
+        assert_eq!(
+            classify_cursor_hide(&content_json_hidden),
+            CursorHideConfirmation::Hidden
+        );
+
+        let content_json_unavail = json!({
+            "status": "settled",
+            "result": {
+                "isError": true,
+                "content": [{
+                    "type": "text",
+                    "text": "{\"status\":\"refused\",\"refusal\":{\"code\":\"facility_unavailable\",\"facility\":\"macos_cursor_overlay\"}}"
+                }]
+            }
+        });
+        assert_eq!(
+            classify_cursor_hide(&content_json_unavail),
+            CursorHideConfirmation::OverlayUnavailable
+        );
+    }
+
+    #[tokio::test]
+    async fn sync_driver_cursor_short_circuits_on_macos_cursor_overlay_unavailable() {
+        let refusal = json!({
+            "status": "settled",
+            "result": {
+                "isError": true,
+                "structuredContent": {
+                    "status": "refused",
+                    "refusal": {
+                        "code": "facility_unavailable",
+                        "facility": "macos_cursor_overlay"
+                    }
+                }
+            }
+        });
+        let port = FakeCursorPort::new(vec![refusal]);
+        let config = HostCursorConfig::default();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+
+        let out = sync_driver_cursor(&port, &config, deadline).await;
+        assert!(out.overlay_unavailable);
+        assert!(!out.transport_lost);
+        assert!(out.settled_for_cache());
+        assert_eq!(
+            port.recorded().len(),
+            1,
+            "must short-circuit after theme refusal instead of sending 3 redundant failing RPCs"
+        );
     }
 }

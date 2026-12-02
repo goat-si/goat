@@ -6,7 +6,7 @@ import { knownRuntimeMode } from "../../runtimeMode.ts";
 
 // Adapted from v2/sessionRules.ts and v2/mcpNames.ts at 916b5ccc1b.
 export type Rule = PermissionRule;
-export type RulesPolicy = { runtimeMode: RuntimeMode; interactionMode?: "plan" | "default" };
+export type RulesPolicy = { runtimeMode: RuntimeMode; interactionMode?: "plan" | "default" | null | undefined };
 export type McpServerNames = { readonly goat: string; readonly cua: string | null };
 // permissionRules.ts:12-44: classify by native permission or the tool that requested it.
 export function permissionKind(action: string, tool?: string): "file-change" | "file-read" | "command" {
@@ -25,12 +25,44 @@ export const cuaMcpServerName = (threadId: string): string => `cua-driver-${dige
 
 export function sessionRules(policy: RulesPolicy, paths: ReadonlyArray<Rule>, grants: ReadonlyArray<Rule>, names: McpServerNames | null, subagentsOff: boolean): Rule[] {
   const mode = knownRuntimeMode(policy.runtimeMode);
+  const inPlan = policy.interactionMode === "plan";
+  const mcpRules: Rule[] =
+    names === null
+      ? [rule("cua-driver-*", "deny")]
+      : inPlan
+        ? [
+            rule("t3-code-*", "deny"),
+            rule("goat-*", "deny"),
+            rule(`${names.goat}_*`, "ask"),
+            rule(`${names.goat}_goat_screen_run`, "deny"),
+            rule(`${names.goat}_goat_describe`, "allow"),
+            rule("cua-driver-*", "deny"),
+          ]
+        : mode === "full-access"
+          ? [
+              rule("t3-code-*", "deny"),
+              rule("goat-*", "deny"),
+              rule(`${names.goat}_*`, "allow"),
+              rule("cua-driver-*", "deny"),
+              ...(names.cua === null ? [] : [rule(`${names.cua}_*`, "allow")]),
+            ]
+          : [
+              rule("t3-code-*", "deny"),
+              rule("goat-*", "deny"),
+              rule(`${names.goat}_*`, "ask"),
+              rule(`${names.goat}_goat_describe`, "allow"),
+              ...(mode === "auto" || mode === "auto-accept-edits"
+                ? [rule(`${names.goat}_goat_run`, "allow"), rule(`${names.goat}_goat_code_run`, "allow")]
+                : []),
+              rule("cua-driver-*", "deny"),
+              ...(names.cua === null ? [] : [rule(`${names.cua}_*`, "ask")]),
+            ];
   return [
     ...(mode === "full-access" ? [rule("*", "allow")] : [rule("shell", "ask"), rule("edit", mode === "auto-accept-edits" ? "allow" : "ask"), rule("external_directory", "ask")]),
     ...grants,
-    ...(policy.interactionMode === "plan" ? [rule("edit", "deny")] : []),
+    ...(inPlan ? [rule("edit", "deny")] : []),
     ...paths,
-    ...(names === null ? [rule("cua-driver-*", "deny")] : [rule("t3-code-*", "deny"), rule("goat-*", "deny"), rule(`${names.goat}_*`, "allow"), rule("cua-driver-*", "deny"), ...(names.cua === null ? [] : [rule(`${names.cua}_*`, "allow")])]),
+    ...mcpRules,
     ...(subagentsOff ? [rule("subagent", "deny")] : []),
   ];
 }

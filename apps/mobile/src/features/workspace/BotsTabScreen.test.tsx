@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, type ReactNode } from "react";
+import { act, createContext, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -99,14 +99,21 @@ vi.mock("@react-navigation/native", () => ({
 vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 34, left: 0 }),
 }));
-vi.mock("@effect/atom-react", () => ({
-  useAtomValue: (atom: symbol) => {
+vi.mock("@effect/atom-react", () => {
+  const resolveMockAtom = (atom: symbol) => {
     if (atom === mocks.inboxAtom) return { items: mocks.inboxItems };
     if (atom === mocks.inboxSummaryAtom) return { count: mocks.inboxItems.length, refs: [] };
     if (atom === mocks.threadsAtom || atom === mocks.allThreadShellsAtom) return mocks.threads;
     return [];
-  },
-}));
+  };
+  return {
+    useAtomValue: resolveMockAtom,
+    RegistryContext: createContext({
+      get: resolveMockAtom,
+      subscribe: () => () => undefined,
+    }),
+  };
+});
 vi.mock("../../components/ui/AppSymbol", () => ({
   SymbolView: (props: { name: string }) => <span data-symbol={props.name} />,
 }));
@@ -130,7 +137,10 @@ vi.mock("../../lib/clock", () => ({
 }));
 vi.mock("../../state/threads", () => ({
   decisionInbox: { itemsAtom: mocks.inboxAtom, summaryAtom: mocks.inboxSummaryAtom },
-  environmentThreadShells: { threadShellsAtom: mocks.allThreadShellsAtom },
+  environmentThreadShells: {
+    threadShellsAtom: mocks.allThreadShellsAtom,
+    quietThreadShellsAtom: mocks.allThreadShellsAtom,
+  },
   steadyNavigationThreadShellsAtom: mocks.threadsAtom,
 }));
 vi.mock("../../state/workspace", () => ({

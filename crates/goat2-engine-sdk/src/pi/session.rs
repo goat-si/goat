@@ -1179,6 +1179,46 @@ pub(super) fn spawn(
         inbound,
     ))
 }
+fn mode_key_is_plan(text: &str) -> bool {
+    let key: String = text
+        .trim()
+        .rsplit(['#', '/'])
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    key == "plan" || key.starts_with("plan") || key.ends_with("plan") || key.contains("planmode")
+}
+
+fn is_plan_mode_option_id(id: &str) -> bool {
+    let key: String = id
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    matches!(
+        key.as_str(),
+        "mode" | "interactionmode" | "permissionmode" | "collaborationmode"
+    )
+}
+
+fn is_plan_engine_config(engine: &goat2_contracts::EngineConfig) -> bool {
+    if matches!(&engine.runtime_mode, RuntimeMode::Unknown(m) if mode_key_is_plan(m)) {
+        return true;
+    }
+    engine.model_selection.options.as_ref().is_some_and(|opts| {
+        opts.iter().any(|opt| {
+            is_plan_mode_option_id(&opt.id)
+                && matches!(
+                    &opt.value,
+                    ProviderOptionSelectionValue::Text(v) if mode_key_is_plan(v)
+                )
+        })
+    })
+}
+
 pub(super) fn base_launch(binary: PathBuf, profile: PiProfile) -> Launch {
     let mut launch = Launch::new(binary).without_host_identity();
     if profile == PiProfile::Omo {
@@ -1243,6 +1283,7 @@ impl EngineFactory for PiFactory {
         launch
             .env_remove
             .push("GOAT_EXTERNAL_MCP_SERVERS_FILE".into());
+        launch.env_remove.push("GOAT_PI_INTERACTION_MODE".into());
         launch.args.extend(["--mode".into(), "rpc".into()]);
         if let Some(reference) = &spec.resume {
             if reference.driver != self.profile.driver() {
@@ -1302,6 +1343,11 @@ impl EngineFactory for PiFactory {
                 subagent_gate.path().as_os_str().to_owned(),
             ),
         ]);
+        if is_plan_engine_config(&spec.engine) {
+            launch
+                .env_set
+                .push(("GOAT_PI_INTERACTION_MODE".into(), "plan".into()));
+        }
         if let Some(ref external_mcp) = external_mcp_config {
             launch.env_set.push((
                 "GOAT_EXTERNAL_MCP_SERVERS_FILE".into(),
@@ -3457,5 +3503,81 @@ mod dialog_lifecycle_tests {
             assert!(killed(&mut outbound).await, "{cached}: Pi was not stopped");
             session.shutdown().await;
         }
+    }
+
+    #[test]
+    fn detects_plan_mode_from_runtime_mode_or_model_options() {
+        let base =
+            |runtime_mode: RuntimeMode,
+             options: Option<Vec<goat2_contracts::ProviderOptionSelection>>| {
+                goat2_contracts::EngineConfig {
+                    provider_instance_id: goat2_contracts::ProviderInstanceId::from("pi"),
+                    model_selection: goat2_contracts::ModelSelection {
+                        instance_id: goat2_contracts::ProviderInstanceId::from("pi"),
+                        model: "default".into(),
+                        options,
+                    },
+                    runtime_mode,
+                    cwd: "/tmp".into(),
+                }
+            };
+
+        assert!(!is_plan_engine_config(&base(RuntimeMode::FullAccess, None)));
+        assert!(!is_plan_engine_config(&base(
+            RuntimeMode::ApprovalRequired,
+            None
+        )));
+        assert!(is_plan_engine_config(&base(
+            RuntimeMode::Unknown("plan".into()),
+            None
+        )));
+        assert!(is_plan_engine_config(&base(
+            RuntimeMode::Unknown("session/planMode".into()),
+            None
+        )));
+        assert!(!is_plan_engine_config(&base(
+            RuntimeMode::Unknown("default".into()),
+            None
+        )));
+
+        for key in [
+            "mode",
+            "interactionMode",
+            "permissionMode",
+            "collaborationMode",
+        ] {
+            let cfg = base(
+                RuntimeMode::FullAccess,
+                Some(vec![goat2_contracts::ProviderOptionSelection {
+                    id: key.into(),
+                    value: ProviderOptionSelectionValue::Text("plan".into()),
+                }]),
+            );
+            assert!(
+                is_plan_engine_config(&cfg),
+                "expected plan for option {key}"
+            );
+
+            let non_plan = base(
+                RuntimeMode::FullAccess,
+                Some(vec![goat2_contracts::ProviderOptionSelection {
+                    id: key.into(),
+                    value: ProviderOptionSelectionValue::Text("default".into()),
+                }]),
+            );
+            assert!(
+                !is_plan_engine_config(&non_plan),
+                "expected non-plan for option {key}"
+            );
+        }
+
+        let unrelated = base(
+            RuntimeMode::FullAccess,
+            Some(vec![goat2_contracts::ProviderOptionSelection {
+                id: "thinking".into(),
+                value: ProviderOptionSelectionValue::Text("plan".into()),
+            }]),
+        );
+        assert!(!is_plan_engine_config(&unrelated));
     }
 }

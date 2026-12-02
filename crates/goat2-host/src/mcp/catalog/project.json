@@ -2,16 +2,16 @@
   {
     "path": "project.list",
     "name": "goat_project_list",
-    "summary": "List registered projects in this environment.",
-    "description": "Read a page of registered projects in this environment. Pages may shift between calls.",
-    "guide": "Pages use the current project snapshot rather than a snapshot pinned across calls.",
+    "summary": "List registered projects in this environment with budget-aware pagination.",
+    "description": "Read a budget-packed page of registered projects in this environment. Defaults to compact detail:\"summary\" records; pass detail:\"full\" for scripts and complete metadata. Pages stay strictly under the 8 KB MCP reply limit with a working nextCursor.",
+    "guide": "Pages use the current project snapshot rather than a snapshot pinned across calls. Defaults to detail:\"summary\" (id, title, workspaceRoot, defaultModel, scriptCount, pinnedAt, archivedAt, updatedAt); pass detail:\"full\" for complete project records on smaller pages. Follow nextCursor while hasMore is true.",
     "effect": "read",
     "requires": "either",
     "hostRoutable": false,
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
-      "description": "`project.list` parameters (tools.ts:74-78).",
+      "description": "`project.list` parameters (tools.ts:74-78) plus optional detail level.",
       "properties": {
         "cursor": {
           "description": "Offset into the current project snapshot (v1 NonNegativeInt).",
@@ -20,7 +20,16 @@
           "minimum": 0,
           "type": "integer"
         },
+        "detail": {
+          "description": "Item detail level: \"summary\" (default) for compact records, or \"full\" for complete project objects including scripts.",
+          "enum": [
+            "summary",
+            "full"
+          ],
+          "type": "string"
+        },
         "limit": {
+          "description": "Maximum projects to return on this page (default 20, max 100). Pages stop cleanly under the 8 KB MCP reply budget with nextCursor and truncatedByBudget.",
           "format": "uint32",
           "maximum": 100,
           "minimum": 1,
@@ -545,6 +554,16 @@
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "description": "`project.list` success (tools.ts:79-83).",
       "properties": {
+        "detail": {
+          "enum": [
+            "summary",
+            "full"
+          ],
+          "type": "string"
+        },
+        "hasMore": {
+          "type": "boolean"
+        },
         "nextCursor": {
           "description": "Required, `null` on the last page (v1 `Schema.NullOr(NonNegativeInt)`).",
           "format": "uint64",
@@ -557,9 +576,20 @@
         },
         "projects": {
           "items": {
-            "$ref": "#/$defs/Project"
+            "type": "object"
           },
           "type": "array"
+        },
+        "returned": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "truncatedByBudget": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -574,7 +604,8 @@
         "title": "List registered projects in this environment.",
         "args": {
           "cursor": 0,
-          "limit": 20
+          "limit": 20,
+          "detail": "summary"
         }
       }
     ],

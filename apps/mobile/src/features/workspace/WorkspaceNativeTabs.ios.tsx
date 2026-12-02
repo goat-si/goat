@@ -4,6 +4,7 @@ import {
   useEnabledNavigationTabs,
 } from "./navigation-tabs";
 import {
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -32,7 +33,7 @@ import {
   WorkspaceSlotOptionsContext,
 } from "../../native/v5-workspace-context";
 import { useCompactWorkspaceTabs, useSystemWorkspaceTabBar } from "./useSystemWorkspaceTabBar";
-import { RenderErrorBoundary } from "../../components/RenderErrorBoundary";
+import { RenderErrorBoundary, RenderFailureView } from "../../components/RenderErrorBoundary";
 import { useControlTheme } from "../../components/ui/useControlTheme";
 import { useDeviceType } from "../../native/native-layout-metrics";
 import { WorkspaceSidebarTabs } from "./WorkspaceSidebarTabs";
@@ -43,13 +44,13 @@ type SlotWorkspace = NonNullable<ReturnType<typeof useWorkspaceTabs>>;
 type TabDestination = WorkspaceTab | "settings";
 type RenderTab = (workspace: SlotWorkspace, prewarming: boolean) => ReactNode;
 
-function RetainedWorkspaceTabBody(props: {
+const TabRenderSlot = memo(function TabRenderSlot(props: {
+  readonly render: RenderTab;
   readonly workspace: SlotWorkspace;
   readonly prewarming: boolean;
-  readonly render: RenderTab;
 }) {
-  return props.render(props.workspace, props.prewarming);
-}
+  return <>{props.render(props.workspace, props.prewarming)}</>;
+});
 
 /** Retain each native controller tree; removing its root can leave RNS's stack empty. */
 function RetainedWorkspaceTab(props: {
@@ -64,27 +65,56 @@ function RetainedWorkspaceTab(props: {
 }) {
   const workspace = useWorkspaceTabs()!;
   const { active, children, destination, identity, immediate, prewarm, ready, setReady } = props;
-  const [content, setContent] = useState(
+  const [retained, setRetained] = useState<{
+    readonly source: SlotWorkspace;
+    readonly workspace: SlotWorkspace;
+    readonly children: RenderTab;
+    readonly prewarming: boolean;
+  } | null>(() =>
     active ? { source: workspace, workspace, children, prewarming: false } : null,
   );
-  const stale = content?.source !== workspace || content.children !== children;
-  if (active && (stale || content?.prewarming)) {
-    setContent({ source: workspace, workspace, children, prewarming: false });
-  } else if (!active && prewarm && (!content || (content.prewarming && stale))) {
-    setContent({
-      source: workspace,
-      workspace: {
-        ...workspace,
-        settingsOpen: destination === "settings",
-        state:
-          destination === "settings"
-            ? workspace.state
-            : { ...workspace.state, selectedTab: destination },
-      },
-      children,
-      prewarming: true,
-    });
-  }
+  // Active tabs render the latest workspace/children directly without synchronous render-time
+  // setState churn; layout effect snapshots the active tree so switching away retains UIKit stacks.
+  // oxlint-disable-next-line goat/react-effect-budget -- captures latest tab content for retention without render-time setState churn
+  useLayoutEffect(() => {
+    if (active) {
+      setRetained((current) =>
+        current !== null &&
+        !current.prewarming &&
+        current.source === workspace &&
+        current.children === children
+          ? current
+          : { source: workspace, workspace, children, prewarming: false },
+      );
+      return;
+    }
+    if (prewarm) {
+      setRetained((current) => {
+        if (
+          current !== null &&
+          (!current.prewarming || (current.source === workspace && current.children === children))
+        ) {
+          return current;
+        }
+        return {
+          source: workspace,
+          workspace: {
+            ...workspace,
+            settingsOpen: destination === "settings",
+            state:
+              destination === "settings"
+                ? workspace.state
+                : { ...workspace.state, selectedTab: destination },
+          },
+          children,
+          prewarming: true,
+        };
+      });
+    }
+  }, [active, prewarm, workspace, children, destination]);
+  const content = active
+    ? { source: workspace, workspace, children, prewarming: false }
+    : retained;
   // Whether this slot is the visible one, read by cleanups after the switch has committed.
   const activeRef = useRef(props.active);
   useLayoutEffect(() => {
@@ -112,26 +142,29 @@ function RetainedWorkspaceTab(props: {
     () => ({ byRoute: optionsByRoute, set: setRouteOptions }),
     [optionsByRoute, setRouteOptions],
   );
-  // oxlint-disable-next-line goat/react-effect-budget -- keeps the outgoing tab visible until native options settle
+  // oxlint-disable-next-line goat/react-effect-budget -- keeps the outgoing tab visible for one frame while the incoming tab commits
   useLayoutEffect(() => {
     if (immediate || !active || ready) return;
     const frame = requestAnimationFrame(() => setReady(identity, true));
     return () => cancelAnimationFrame(frame);
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- new header options re-arm the frame
-  }, [immediate, active, ready, identity, optionsByRoute, setReady]);
+  }, [immediate, active, ready, identity, setReady]);
 
   // oxlint-disable-next-line goat/react-effect-budget -- a removed or reassigned slot must mount again
   useLayoutEffect(() => () => setReady(identity, false), [identity, setReady]);
-  // Built apart from the providers: a header option write re-renders their readers, not the tab.
+  // Built inside TabRenderSlot under RenderErrorBoundary so both render-prop and screen throws
+  // are contained without aborting the tab switch or blocking `setReady(identity, true)`.
   return content ? (
     <NativeWorkspaceTabActivityContext value={activity}>
       <WorkspaceSlotOptionsContext value={slotOptions}>
         <WorkspaceTabsContext value={content.workspace}>
-          <RenderErrorBoundary resetKeys={[identity]}>
-            <RetainedWorkspaceTabBody
+          <RenderErrorBoundary
+            resetKeys={[identity, destination, active]}
+            renderFallback={(failureProps) => <RenderFailureView {...failureProps} />}
+          >
+            <TabRenderSlot
+              render={content.children}
               workspace={content.workspace}
               prewarming={content.prewarming}
-              render={content.children}
             />
           </RenderErrorBoundary>
         </WorkspaceTabsContext>

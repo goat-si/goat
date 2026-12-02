@@ -12,7 +12,7 @@ import {
   subscribeMentionUsageStore,
 } from "../../../composer/mentionUsageStore.ts";
 import { HostClient } from "../../../host/client.ts";
-import { DEFAULT_FAKE_DESKTOP_APPS } from "../../../host/composerCatalogRpc.ts";
+import { DEFAULT_FAKE_DESKTOP_APPS, parseComputerUseTargets } from "../../../host/composerCatalogRpc.ts";
 import { demoWorld } from "../../../host/demoWorld.ts";
 import { FakeHost } from "../../../host/fakeHost.ts";
 import { memoryStorage } from "../../../host/outbox.ts";
@@ -715,6 +715,76 @@ describe("HostClient + FakeHost catalog RPC integration", () => {
     } finally {
       client.close();
       host.close();
+    }
+  });
+
+  it("preserves bundlePath and iconUrl on CuApp from list_desktop_apps and serves native_app_icon_url via FakeHost", async () => {
+    const parsed = parseComputerUseTargets({
+      desktopApps: {
+        platform: "macos",
+        computerUseEnabled: true,
+        windowTitlesAvailable: true,
+        apps: [
+          {
+            id: "com.apple.Safari",
+            name: "Safari",
+            bundleId: "com.apple.Safari",
+            path: "/Applications/Safari.app",
+            iconUrl: "/api/assets/abc123/native-app-icon.png",
+            running: true,
+            frontmost: true,
+            installed: true,
+            alwaysAllowed: false,
+          },
+          {
+            id: "com.apple.Notes",
+            name: "Notes",
+            bundleId: "com.apple.Notes",
+            path: "/System/Applications/Notes.app",
+            iconDataUrl: "data:image/png;base64,iVBORw0KGgo=",
+            running: false,
+            frontmost: false,
+            installed: true,
+            alwaysAllowed: false,
+          },
+        ],
+      },
+    });
+    expect(parsed?.status).toBe("available");
+    expect(parsed?.apps[0]?.bundlePath).toBe("/Applications/Safari.app");
+    expect(parsed?.apps[0]?.iconUrl).toBe("/api/assets/abc123/native-app-icon.png");
+    expect(parsed?.apps[1]?.bundlePath).toBe("/System/Applications/Notes.app");
+    expect(parsed?.apps[1]?.iconUrl).toBe("data:image/png;base64,iVBORw0KGgo=");
+
+    const fake = new FakeHost(demoWorld());
+    fake.enableComposerCatalogScene();
+    const client = makeClient(fake);
+    try {
+      await waitForOpen(fake);
+      const okRes = await client.command({
+        type: "native_app_icon_url",
+        app: { _tag: "bundle-id", bundleId: "com.apple.Notes" },
+      });
+      expect(okRes.ok).toBe(true);
+      if (okRes.ok) {
+        const assetUrl = (okRes.value as { assetUrl?: { relativeUrl?: string } } | undefined)?.assetUrl;
+        expect(assetUrl?.relativeUrl).toMatch(/^data:image\/png;base64,/);
+      }
+
+      const pathRes = await client.command({
+        type: "native_app_icon_url",
+        app: { _tag: "app-path", path: "/Applications/Google Chrome.app" },
+      });
+      expect(pathRes.ok).toBe(true);
+
+      const badRes = await client.command({
+        type: "native_app_icon_url",
+        app: { _tag: "app-path", path: "/Applications/../etc/passwd.app" },
+      });
+      expect(badRes.ok).toBe(false);
+    } finally {
+      client.close();
+      fake.close();
     }
   });
 });

@@ -40,6 +40,7 @@ func TestARunningPlainlyRevokedListedMachineDoesNotFailAGoogleJoin(t *testing.T)
 	a := founder(t, ctx, rs, "a", nil)
 	y := joiner(t, ctx, rs, a.invite(t, time.Minute), "y")
 	bindTo(t, a, f, f.Key())
+	unlockMesh(t, a)
 	var r map[string]any
 	if err := Call(a.st, Request{Op: "revoke", Subject: ident.B64.EncodeToString(y.id.SignPub)}, &r); err != nil {
 		t.Fatal(err)
@@ -71,6 +72,7 @@ func TestAListedMemberNobodyHeardOfYetDoesNotFailAGoogleJoin(t *testing.T) {
 	f := loginFake(t)
 	a := founder(t, ctx, rs, "a", nil)
 	bindTo(t, a, f, f.Key())
+	unlockMesh(t, a)
 	z := joiner(t, ctx, rs, a.invite(t, time.Minute), "z")
 	stop(t, a)
 	y := joiner(t, ctx, rs, z.invite(t, time.Minute), "y")
@@ -109,6 +111,7 @@ func TestAListedNodeTakesAJoinerWhoseAdmitterWasItselfAdmittedByAPlainlyRevokedK
 	f := loginFake(t)
 	a := founder(t, ctx, rs, "a", nil)
 	bindTo(t, a, f, f.Key())
+	unlockMesh(t, a)
 	x := joiner(t, ctx, rs, a.invite(t, time.Minute), "x")
 	b := joiner(t, ctx, rs, x.invite(t, time.Minute), "b")
 	y := joiner(t, ctx, rs, a.invite(t, time.Minute), "y")
@@ -145,6 +148,7 @@ func TestAListedNodeThatDoesNotAnswerTakesNoPartInTheJoin(t *testing.T) {
 	f := loginFake(t)
 	a := founder(t, ctx, rs, "a", nil)
 	bindTo(t, a, f, f.Key())
+	unlockMesh(t, a)
 	y := joiner(t, ctx, rs, a.invite(t, time.Minute), "y")
 	var r map[string]any
 	if err := Call(a.st, Request{Op: "revoke", Subject: ident.B64.EncodeToString(y.id.SignPub)}, &r); err != nil {
@@ -334,6 +338,7 @@ func TestAListedNodeChecksAJoinerInASharedEpochMesh(t *testing.T) {
 	}
 	a := start(t, ctx, rs, st, nil)
 	bindTo(t, a, f, f.Key())
+	unlockMesh(t, a)
 	x := joiner(t, ctx, rs, a.invite(t, time.Minute), "x")
 	b := joiner(t, ctx, rs, x.invite(t, time.Minute), "b")
 	y := joiner(t, ctx, rs, a.invite(t, time.Minute), "y")

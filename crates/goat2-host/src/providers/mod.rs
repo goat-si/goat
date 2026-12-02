@@ -1626,6 +1626,7 @@ impl Providers {
     ) {
         // Stale is the host's to say (C5-17): a driver cannot make a live session's usage look
         // ended. Recorded as absent, logged once.
+        usage.status_detail = sanitize_usage_status_detail(usage.status_detail);
         if usage.status == Some(goat2_contracts::ProviderUsageStatus::Stale) {
             static LOGGED: std::sync::atomic::AtomicBool =
                 std::sync::atomic::AtomicBool::new(false);
@@ -1633,6 +1634,7 @@ impl Providers {
                 tracing::warn!("a driver sent rate limits marked stale; recorded as current");
             }
             usage.status = None;
+            usage.status_detail = None;
         }
         if session_instance != Some(&usage.provider_instance_id) {
             tracing::debug!("rate limits for another provider instance than the session's dropped");
@@ -1676,6 +1678,7 @@ impl Providers {
         mut usage: goat2_contracts::ProviderUsageSnapshot,
     ) {
         use goat2_contracts::ProviderUsageStatus;
+        usage.status_detail = sanitize_usage_status_detail(usage.status_detail);
         if usage.status == Some(ProviderUsageStatus::Stale) {
             static LOGGED: std::sync::atomic::AtomicBool =
                 std::sync::atomic::AtomicBool::new(false);
@@ -1683,6 +1686,7 @@ impl Providers {
                 tracing::warn!("a driver sent rate limits marked stale; recorded as current");
             }
             usage.status = None;
+            usage.status_detail = None;
         }
         let instance_id = usage.provider_instance_id.clone();
         let incoming_unavailable = usage.status == Some(ProviderUsageStatus::Unavailable);
@@ -1786,6 +1790,7 @@ impl Providers {
                     && usage.status != Some(goat2_contracts::ProviderUsageStatus::Stale)
                 {
                     usage.status = Some(goat2_contracts::ProviderUsageStatus::Stale);
+                    usage.status_detail = None;
                     changed = true;
                 }
             }
@@ -2064,6 +2069,11 @@ fn forget_usage(state: &mut State, instance_id: &str) {
         .or_default() += 1;
 }
 
+fn sanitize_usage_status_detail(detail: Option<String>) -> Option<String> {
+    let redacted = detail.map(|d| goat2_secret_redaction::redact_diagnostic(&d));
+    goat2_contracts::usage::sanitize_usage_status_detail(redacted)
+}
+
 /// The rate limits recorded last for this instance (any account), account id cleared.
 fn latest_usage_in(
     state: &State,
@@ -2309,6 +2319,62 @@ impl Providers {
             server_password,
         })
     }
+
+    /// Whether the provider instance's configured `launchArgs` fold to a read-only Plan
+    /// permission mode (matching Claude's `--permission-mode` / `--dangerously-skip-permissions`
+    /// launch-arg folding).
+    pub(crate) fn instance_launch_args_is_plan_mode(
+        &self,
+        instance_id: &ProviderInstanceId,
+    ) -> bool {
+        let raw = {
+            let state = self.state.lock().expect("providers");
+            state
+                .instances
+                .iter()
+                .find(|i| i.instance_id == instance_id.as_str())
+                .and_then(|i| i.config.get(settings::LAUNCH_ARGS))
+                .cloned()
+        };
+        let Some(raw) = raw else {
+            return false;
+        };
+        launch_args_is_plan_mode(&settings::tokenize_launch_args(&raw))
+    }
+}
+
+pub(crate) fn launch_args_is_plan_mode(args: &[String]) -> bool {
+    let mut is_plan = false;
+    let mut index = 0;
+    while index < args.len() {
+        let word = &args[index];
+        index += 1;
+        let Some(flag) = word.strip_prefix("--") else {
+            continue;
+        };
+        let (name, value) = if let Some((n, v)) = flag.split_once('=') {
+            (n, Some(v))
+        } else {
+            let takes_value = index < args.len() && !args[index].starts_with("--");
+            if takes_value && flag != "dangerously-skip-permissions" {
+                let v = args[index].as_str();
+                index += 1;
+                (flag, Some(v))
+            } else {
+                (flag, None)
+            }
+        };
+        match name {
+            "permission-mode" => {
+                is_plan = value.is_some_and(crate::core::mcp_ops::is_plan_mode_key);
+            }
+            "dangerously-skip-permissions" if value.is_none() || value == Some("true") => {
+                is_plan = false;
+            }
+            _ => {}
+        }
+    }
+    is_plan
 }
 
 pub(crate) fn secret_config_storage_key(key: &str) -> String {
@@ -3011,6 +3077,108 @@ mod usage_tests {
         assert!(!wire.contains("acct-secret"), "no account id on the wire");
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn usage_status_detail_propagates_redacts_truncates_and_clears_on_stale() {
+        use goat2_contracts::{MAX_USAGE_STATUS_DETAIL_CHARS, ProviderUsageStatus};
+        let dir = crate::server::test_support::private_tempdir();
+        let path = dir.path().to_path_buf();
+        let opts = HostOptions {
+            memory_sample: Duration::from_secs(3600),
+            ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
+        };
+        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
+        let stall = crate::stall::StallRecorder::open(&path).unwrap();
+        let fake = FakeEngine::new(FakeScript::default());
+        let host = Host::open(opts, Arc::new(store), Arc::new(fake.clone()), stall).unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        let _rx = host.watch_providers();
+        let start = Instant::now();
+        while host.current_providers().is_none() {
+            assert!(start.elapsed() < Duration::from_secs(5), "no first list");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let providers = &host.inner.providers;
+        let codex = ProviderInstanceId::new("codex".to_owned());
+        let wire_usage = |host: &Host| {
+            host.current_providers()
+                .unwrap()
+                .into_iter()
+                .find(|e| e.instance_id.as_str() == "codex")
+                .unwrap()
+                .usage
+                .unwrap()
+        };
+
+        // 1. status_detail propagates to ServerProviderEntry.usage.status_detail.
+        let producer = super::UsageProducer::new("thread_detail".into(), 1);
+        let mut unavailable = snapshot("2026-11-30T00:00:01Z");
+        unavailable.status = Some(ProviderUsageStatus::Unavailable);
+        unavailable.status_detail = Some("agy 1.5.19 < 1.5.20 — run agy update".into());
+        providers.record_usage(
+            &host,
+            Some(&codex),
+            providers.usage_epoch("codex"),
+            producer.clone(),
+            unavailable,
+        );
+        let u1 = wire_usage(&host);
+        assert_eq!(u1.status, Some(ProviderUsageStatus::Unavailable));
+        assert_eq!(
+            u1.status_detail.as_deref(),
+            Some("agy 1.5.19 < 1.5.20 — run agy update")
+        );
+
+        // 2. usage_session_ended clears status_detail when transitioning to Stale.
+        providers.usage_session_ended(&host, &producer);
+        let u2 = wire_usage(&host);
+        assert_eq!(u2.status, Some(ProviderUsageStatus::Stale));
+        assert_eq!(u2.status_detail, None);
+
+        // 3. Secrets are redacted and >256-char details are truncated via record_probe_usage.
+        //    Clear the stale snapshot first: an unavailable probe never replaces an existing
+        //    non-unavailable snapshot (transient-unavailable guard).
+        providers.clear_probe_usage(&host, "codex", providers.usage_epoch("codex"));
+        let mut leaky = snapshot("2026-11-30T00:00:02Z");
+        leaky.status = Some(ProviderUsageStatus::Unavailable);
+        leaky.status_detail = Some(format!(
+            "auth failed\nwith Bearer sk-secret-token-12345678901234567890 and {}",
+            "x".repeat(300)
+        ));
+        providers.record_probe_usage(&host, providers.usage_epoch("codex"), leaky);
+        let u3 = wire_usage(&host);
+        let detail = u3
+            .status_detail
+            .as_deref()
+            .expect("redacted status_detail present");
+        assert!(
+            !detail.contains("sk-secret-token-12345678901234567890"),
+            "secret must be redacted: {detail}"
+        );
+        assert!(
+            detail.chars().count() <= MAX_USAGE_STATUS_DETAIL_CHARS,
+            "detail must be bounded to <= 256 chars, got {}",
+            detail.chars().count()
+        );
+        assert!(detail.ends_with('…'));
+        assert!(!detail.contains('\n'));
+
+        // 4. Driver-sent Stale strips status_detail too.
+        let mut driver_stale = snapshot("2026-11-30T00:00:03Z");
+        driver_stale.status = Some(ProviderUsageStatus::Stale);
+        driver_stale.status_detail = Some("stale detail should be dropped".into());
+        providers.record_usage(
+            &host,
+            Some(&codex),
+            providers.usage_epoch("codex"),
+            super::UsageProducer::new("thread_detail".into(), 2),
+            driver_stale,
+        );
+        let u4 = wire_usage(&host);
+        assert_eq!(u4.status, None);
+        assert_eq!(u4.status_detail, None);
+    }
+
     /// The providers list carries the instance's latest rate limits without the account id, and
     /// drops them when the account may have changed: a sign-in environment write or removal, a
     /// finished sign-in, a sign-out (lane E read of 9514279a23d, P2).
@@ -3656,6 +3824,7 @@ mod acp_local_and_antigravity_settings_tests {
             checked_at: at.into(),
             windows: vec![],
             status: None,
+            status_detail: None,
         };
         let ep = providers.usage_epoch("mcode-1");
         providers.record_probe_usage(&host, ep.wrapping_add(99), snap("2026-11-30T00:00:01Z"));
@@ -3797,6 +3966,7 @@ mod probe_full_usage_tests {
                 observed_at: None,
             }],
             status: None,
+            status_detail: None,
         }
     }
 
@@ -3853,6 +4023,7 @@ mod probe_full_usage_tests {
             checked_at: "2026-11-30T01:05:00Z".into(),
             windows: Vec::new(),
             status: Some(goat2_contracts::ProviderUsageStatus::Unavailable),
+            status_detail: None,
         }));
         providers.refresh(&host, Some("codex")).await.unwrap();
         let u2b = wire_usage(&host).expect("unavailable probe must keep existing good usage");
@@ -3873,6 +4044,7 @@ mod probe_full_usage_tests {
                 checked_at: "2026-11-30T01:30:00Z".into(),
                 windows: usage_snap("2026-11-30T01:30:00Z", 67.0).windows,
                 status: None,
+                status_detail: None,
             },
         );
         factory.set_usage(ProbeUsageUpdate::Snapshot(usage_snap(

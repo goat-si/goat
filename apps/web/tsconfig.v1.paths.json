@@ -432,7 +432,7 @@
         "./src/v1/packages/shared/src/goatMark.ts"
       ],
       "@goat/shared/goatMcpToolPresentation": [
-        "./src/v1/packages/shared/src/goatMcpToolPresentation.ts"
+        "./src/v1/seam/packages/shared/src/goatMcpToolPresentation.ts"
       ],
       "@goat/shared/hostClassification": [
         "./src/v1/packages/shared/src/hostClassification.ts"

@@ -1,8 +1,9 @@
 import { deriveGoatBotModelSettings } from "@goat/client-runtime/goatBot";
 import type { EnvironmentId, ModelSelection, ProviderOptionDescriptor } from "@goat/contracts";
-import { Pressable, Text, View } from "react-native";
+import { Pressable, View } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
+import { AppText as Text } from "../../components/ui/AppText";
 import { useSafeGT } from "../../i18n/safeGT";
 import { cn } from "../../lib/cn";
 import {
@@ -165,7 +166,11 @@ export function MobileNewBotModel(props: {
     effortChoices[0]?.id;
   return (
     <View className="gap-3.5">
-      <View className="gap-2.5">
+      <View
+        accessibilityRole="radiogroup"
+        accessibilityLabel={gt("Model")}
+        className="gap-2.5"
+      >
         <Text className="text-sm font-goat-medium text-foreground">{gt("Model")}</Text>
         {showDefaultOption ? (
           <View className="overflow-hidden rounded-xl border border-border-subtle bg-grouped-card">
@@ -201,7 +206,11 @@ export function MobileNewBotModel(props: {
           <Text className="text-sm font-goat-medium text-foreground">
             {effortDescriptor.label || gt("Effort")}
           </Text>
-          <View className="flex-row flex-wrap gap-2">
+          <View
+            accessibilityRole="radiogroup"
+            accessibilityLabel={effortDescriptor.label || gt("Effort")}
+            className="flex-row flex-wrap gap-2"
+          >
             {effortChoices.map((choice) => {
               const isSelected = choice.id === activeEffort;
               return (

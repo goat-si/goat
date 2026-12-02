@@ -13,6 +13,11 @@ use crate::api::{SurfaceResult, envelope::extract_paging_metadata};
 pub(super) const DEFAULT_MCP_RESULT_MAX_BYTES: usize = 32 * 1024;
 /// Tighter outbound byte cap for Antigravity callers to protect their tool context.
 pub(super) const ANTIGRAVITY_MCP_RESULT_MAX_BYTES: usize = 8 * 1024;
+/// Safe per-page serialized JSON budget for MCP list/search tool payloads (`thread.list`,
+/// `project.list`, `thread.search`) so every page fits strictly below
+/// `ANTIGRAVITY_MCP_RESULT_MAX_BYTES` (8,192 bytes) even after the outer `SurfaceResult::Ok`
+/// envelope is wrapped, returning clean JSON with working cursors instead of hitting truncation.
+pub(crate) const MCP_LIST_PAGE_MAX_BYTES: usize = 7_200;
 /// Hard safety ceiling even for write receipts so runaway multi-megabyte payloads cannot blow up
 /// a transport while normal write receipts remain untruncated.
 pub(super) const WRITE_RECEIPT_HARD_MAX_BYTES: usize = 256 * 1024;
@@ -322,7 +327,7 @@ pub(super) fn tool_result(result: SurfaceResult) -> Result<CallToolResult, Error
 
 /// The MCP tool result for a surface result using a custom read cap.
 #[cfg_attr(not(test), allow(dead_code))]
-pub(super) fn tool_result_with_cap(
+pub(crate) fn tool_result_with_cap(
     result: SurfaceResult,
     max_bytes: usize,
 ) -> Result<CallToolResult, ErrorData> {
@@ -393,6 +398,12 @@ mod tests {
             ANTIGRAVITY_MCP_RESULT_MAX_BYTES
         );
         assert_eq!(mcp_result_max_bytes(Some("antigravity")), 8 * 1024);
+        const {
+            assert!(
+                MCP_LIST_PAGE_MAX_BYTES + 256 < ANTIGRAVITY_MCP_RESULT_MAX_BYTES,
+                "list/search page budget must stay strictly below Antigravity 8 KiB cap"
+            );
+        }
         for driver in [
             Some("grok"),
             Some("fx"),

@@ -128,7 +128,14 @@ export function eventFrame(threadKey: string, event: AutomationEvent): Record<st
  * Serves one screen_tab_request through the thread's port. Exported for tests; the relay calls it per frame.
  * deadline is the frame's arrival time plus its budgetMs.
  */
-export async function serveRequest(port: AutomationPort, id: string, request: Record<string, unknown>, deadline: number, now: () => number): Promise<Outcome> {
+export async function serveRequest(
+  port: AutomationPort,
+  id: string,
+  request: Record<string, unknown>,
+  deadline: number,
+  now: () => number,
+  log?: (message: string) => void,
+): Promise<Outcome> {
   const op = request["op"];
   const tabRef = request["tabRef"];
   const url = request["url"];
@@ -198,8 +205,9 @@ export async function serveRequest(port: AutomationPort, id: string, request: Re
           maxReplyBytes: SCREEN_RELAY_VALUE_MAX_BYTES,
         });
     }
-  } catch {
+  } catch (error) {
     // Dispatch may have begun: an effect may have landed; a read changed nothing.
+    log?.(`screen relay op=${op} threw error=${error instanceof Error ? error.name : "Error"}`);
     return effecting ? { kind: "unknown", reason: "lost_channel" } : refused("unavailable");
   }
 }
@@ -349,7 +357,7 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
       reply(refused("expired"));
       return;
     }
-    void serveRequest(portFor(own, threadKey), id, request as Record<string, unknown>, deadline, monotonic).then((outcome) => {
+    void serveRequest(portFor(own, threadKey), id, request as Record<string, unknown>, deadline, monotonic, deps.log).then((outcome) => {
       if (outcome.kind === "refused" && outcome.reason === "expired") rememberExpired(id);
       reply(outcome);
     });

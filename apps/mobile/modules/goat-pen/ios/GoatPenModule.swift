@@ -14,10 +14,18 @@ private func encodeKey(_ value: Data) -> String {
 }
 private func makeIdentity(_ secret: Data) throws -> MobileIdentity {
   var error: NSError?
-  guard let id = PenbridgeMakeIdentity(secret, &error) else { throw error ?? failed() }
+  let id: MobileIdentity?
+  if secret.count == 64 {
+    id = PenbridgeMakeIdentityFromSecret(secret, &error)
+  } else {
+    id = PenbridgeMakeIdentity(secret, &error)
+  }
+  guard let id else { throw error ?? failed() }
   return id
 }
-private func failed() -> NSError { NSError(domain: "GoatPen", code: 1, userInfo: [NSLocalizedDescriptionKey: "invalid native Pen result"]) }
+private func failed(_ message: String = "invalid native Pen result") -> NSError {
+  NSError(domain: "GoatPen", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
+}
 // penbridge.RefusedCode (4401) and penbridge.OverCapCode (4430) start the message of those open failures.
 private func openFailure(_ error: Error) -> (String, String) {
   let message = error.localizedDescription
@@ -47,12 +55,77 @@ private func decodeHeadersJSON(_ json: String) -> [String: String] {
   return parsed
 }
 
+private final class AccountRoomBridgeListener: NSObject, PenbridgeAccountRoomListenerProtocol {
+  private weak var module: GoatPenModule?
+  private let roomId: String
+
+  init(module: GoatPenModule, roomId: String) {
+    self.module = module
+    self.roomId = roomId
+  }
+
+  func onPresence(_ snapshotJSON: String?) {
+    module?.emitAccountRoomEvent("onAccountRoomPresence", payload: ["roomId": roomId, "snapshotJson": snapshotJSON ?? "{}"])
+  }
+
+  func onState(_ state: String?) {
+    module?.emitAccountRoomEvent("onAccountRoomState", payload: ["roomId": roomId, "state": state ?? ""])
+  }
+
+  func onError(_ message: String?) {
+    module?.emitAccountRoomEvent("onAccountRoomError", payload: ["roomId": roomId, "message": message ?? ""])
+  }
+}
+
 public class GoatPenModule: Module {
+  private static let batchWindowNs: UInt64 = 8_000_000
+  private static let maxBatchFrames = 64
+  private static let maxBatchBytes = 256 * 1024
+
   private let lock = NSLock()
+  private let ioQueue = DispatchQueue(label: "si.goat.mobile.pen.io", qos: .utility, attributes: .concurrent)
+  private let batchQueue = DispatchQueue(label: "si.goat.mobile.pen.batch", qos: .utility)
   private var sockets: [String: PenbridgeSocket] = [:]
+  private var sendQueues: [String: DispatchQueue] = [:]
   private var pairings: [String: PenbridgePairing] = [:]
   private var opens: [String: PenbridgeOp] = [:]
+  private var accountRooms: [String: PenbridgeAccountRoom] = [:]
+  private var sleepIngresses: [String: PenbridgeSleepIngress] = [:]
   private var destroyed = false
+
+  // Inbound frame coalescing state; only accessed on `batchQueue`.
+  private var pendingTextsById: [String: [String]] = [:]
+  private var pendingBytesById: [String: Int] = [:]
+  private var flushWorkById: [String: DispatchWorkItem] = [:]
+  private var lastEmitNsById: [String: UInt64] = [:]
+
+  private func isDestroyed() -> Bool {
+    lock.lock(); defer { lock.unlock() }
+    return destroyed
+  }
+
+  fileprivate func emitAccountRoomEvent(_ name: String, payload: [String: Any]) {
+    lock.lock()
+    let dead = destroyed
+    lock.unlock()
+    if !dead {
+      sendEvent(name, payload)
+    }
+  }
+
+  private func intOption(_ options: [String: Any], _ key: String, defaultValue: Int? = nil) throws -> Int {
+    if let n = options[key] as? Int { return n }
+    if let n = options[key] as? NSNumber { return n.intValue }
+    if let d = defaultValue { return d }
+    throw failed("missing integer option \(key)")
+  }
+
+  private func int64Option(_ options: [String: Any], _ key: String) throws -> Int64 {
+    if let n = options[key] as? Int64 { return n }
+    if let n = options[key] as? Int { return Int64(n) }
+    if let n = options[key] as? NSNumber { return n.int64Value }
+    throw failed("missing int64 option \(key)")
+  }
 
   private func node(_ options: [String: Any]) throws -> (MobileIdentity, MobileNode, String, Int) {
     guard let secret = options["noiseKey"] as? String, let nodeId = options["nodeId"] as? String,
@@ -66,7 +139,7 @@ public class GoatPenModule: Module {
 
   public func definition() -> ModuleDefinition {
     Name("GoatPen")
-    Events("onSocketMessage", "onSocketClose")
+    Events("onSocketMessage", "onSocketMessages", "onSocketClose", "onAccountRoomPresence", "onAccountRoomState", "onAccountRoomError")
     AsyncFunction("allowedRelays") { () -> [String] in
       MobileAllowedRelays().split(separator: "\n").map(String.init)
     }
@@ -79,6 +152,9 @@ public class GoatPenModule: Module {
     AsyncFunction("noisePubFromKey") { (key: String) throws -> String in
       try makeIdentity(decodeKey(key)).noisePub()
     }
+    AsyncFunction("signPubFromKey") { (key: String) throws -> String in
+      try makeIdentity(decodeKey(key)).signPub()
+    }
     AsyncFunction("cancelOpen") { (requestId: String) in
       self.lock.lock(); let op = self.opens[requestId]; self.lock.unlock(); op?.cancel()
     }
@@ -88,7 +164,7 @@ public class GoatPenModule: Module {
       self.lock.lock(); let refused = self.destroyed || self.opens[requestId] != nil
       if !refused { self.opens[requestId] = op }; self.lock.unlock()
       if refused { promise.reject(failed()); return }
-      DispatchQueue.global(qos: .utility).async {
+      self.ioQueue.async {
         defer { self.lock.lock(); if self.opens[requestId] === op { self.opens.removeValue(forKey: requestId) }; self.lock.unlock() }
         do {
           let (identity, target, service, timeout) = try self.node(options)
@@ -108,15 +184,29 @@ public class GoatPenModule: Module {
         }
       }
     }
-    AsyncFunction("pairRequest") { (id: String, method: String, path: String, body: String, timeout: Int) throws -> [String: Any] in
+    AsyncFunction("pairRequest") { (id: String, method: String, path: String, body: String, timeout: Int, promise: Promise) in
       self.lock.lock(); let pairing = self.pairings[id]; self.lock.unlock()
-      guard let pairing else { throw failed() }
-      let response = try pairing.request(method, path: path, jsonBody: body, timeoutMs: timeout)
-      return ["status": response.status(), "body": response.body()]
+      guard let pairing else { promise.reject(failed()); return }
+      self.ioQueue.async {
+        do {
+          let response = try pairing.request(method, path: path, jsonBody: body, timeoutMs: timeout)
+          promise.resolve(["status": response.status(), "body": response.body()])
+        } catch {
+          promise.reject("ERR_PEN_PAIR_REQUEST", error.localizedDescription)
+        }
+      }
     }
-    AsyncFunction("closePairing") { (id: String) throws in
+    AsyncFunction("closePairing") { (id: String, promise: Promise) in
       self.lock.lock(); let stream = self.pairings.removeValue(forKey: id); self.lock.unlock()
-      if let stream { try stream.close() }
+      guard let stream else { promise.resolve(nil); return }
+      self.ioQueue.async {
+        do {
+          try stream.close()
+          promise.resolve(nil)
+        } catch {
+          promise.reject("ERR_PEN_CLOSE_PAIRING", error.localizedDescription)
+        }
+      }
     }
     AsyncFunction("openSocket") { (options: [String: Any], promise: Promise) in
       guard let requestId = options["requestId"] as? String, !requestId.isEmpty else { promise.reject(failed()); return }
@@ -124,16 +214,28 @@ public class GoatPenModule: Module {
       self.lock.lock(); let refused = self.destroyed || self.opens[requestId] != nil
       if !refused { self.opens[requestId] = op }; self.lock.unlock()
       if refused { promise.reject(failed()); return }
-      DispatchQueue.global(qos: .utility).async {
+      self.ioQueue.async {
         defer { self.lock.lock(); if self.opens[requestId] === op { self.opens.removeValue(forKey: requestId) }; self.lock.unlock() }
         do {
           let (identity, target, service, timeout) = try self.node(options)
           guard let path = options["path"] as? String else { throw failed() }
           let socket = try op.openSocket(identity, node: target, service: service, path: path, timeoutMs: timeout)
           let id = UUID().uuidString
-          self.lock.lock(); let dead = self.destroyed; if !dead { self.sockets[id] = socket }; self.lock.unlock()
+          let sendQueue = DispatchQueue(label: "si.goat.mobile.pen.send.\(id)", qos: .utility)
+          self.lock.lock(); let dead = self.destroyed
+          if !dead {
+            self.sockets[id] = socket
+            self.sendQueues[id] = sendQueue
+          }
+          self.lock.unlock()
           if dead { try? socket.close(1000, reason: "destroyed"); throw failed() }
-          DispatchQueue.global(qos: .utility).async { self.read(socket, id: id) }
+          // Dedicated OS thread so blocking recvText loops never park GCD cooperative pool threads.
+          let reader = Thread { [weak self] in
+            self?.read(socket, id: id)
+          }
+          reader.name = "si.goat.mobile.pen.read.\(id)"
+          reader.qualityOfService = .utility
+          reader.start()
           self.lock.lock(); if self.opens[requestId] === op { self.opens.removeValue(forKey: requestId) }; self.lock.unlock()
           promise.resolve(id)
         } catch {
@@ -144,19 +246,33 @@ public class GoatPenModule: Module {
       }
     }
     AsyncFunction("sendText") { (id: String, text: String, promise: Promise) in
-      self.lock.lock(); let socket = self.sockets[id]; self.lock.unlock()
-      guard let socket else { promise.reject(failed()); return }
-      DispatchQueue.global(qos: .utility).async {
-        do { try socket.sendText(text); promise.resolve(nil) }
-        catch { promise.reject("ERR_PEN_SEND", error.localizedDescription) }
+      self.lock.lock()
+      let socket = self.sockets[id]
+      let sendQueue = self.sendQueues[id]
+      self.lock.unlock()
+      guard let socket, let sendQueue else { promise.reject(failed()); return }
+      sendQueue.async {
+        do {
+          try socket.sendText(text)
+          promise.resolve(nil)
+        } catch {
+          promise.reject("ERR_PEN_SEND", error.localizedDescription)
+        }
       }
     }
     AsyncFunction("closeSocket") { (id: String, code: Int, reason: String, promise: Promise) in
-      self.lock.lock(); let socket = self.sockets[id]; self.lock.unlock()
+      self.lock.lock()
+      let socket = self.sockets.removeValue(forKey: id)
+      self.sendQueues.removeValue(forKey: id)
+      self.lock.unlock()
       guard let socket else { promise.resolve(nil); return }
-      DispatchQueue.global(qos: .utility).async {
-        do { try socket.close(code, reason: reason); promise.resolve(nil) }
-        catch { promise.reject("ERR_PEN_CLOSE", error.localizedDescription) }
+      self.ioQueue.async {
+        do {
+          try socket.close(code, reason: reason)
+          promise.resolve(nil)
+        } catch {
+          promise.reject("ERR_PEN_CLOSE", error.localizedDescription)
+        }
       }
     }
     AsyncFunction("fetchToSink") { (options: [String: Any], promise: Promise) in
@@ -165,7 +281,7 @@ public class GoatPenModule: Module {
       self.lock.lock(); let refused = self.destroyed || self.opens[requestId] != nil
       if !refused { self.opens[requestId] = op }; self.lock.unlock()
       if refused { promise.reject(failed()); return }
-      DispatchQueue.global(qos: .utility).async {
+      self.ioQueue.async {
         defer { self.lock.lock(); if self.opens[requestId] === op { self.opens.removeValue(forKey: requestId) }; self.lock.unlock() }
         do {
           let (identity, target, service, timeout) = try self.node(options)
@@ -195,7 +311,7 @@ public class GoatPenModule: Module {
       self.lock.lock(); let refused = self.destroyed || self.opens[requestId] != nil
       if !refused { self.opens[requestId] = op }; self.lock.unlock()
       if refused { promise.reject(failed()); return }
-      DispatchQueue.global(qos: .utility).async {
+      self.ioQueue.async {
         defer { self.lock.lock(); if self.opens[requestId] === op { self.opens.removeValue(forKey: requestId) }; self.lock.unlock() }
         do {
           let (identity, target, service, timeout) = try self.node(options)
@@ -232,30 +348,385 @@ public class GoatPenModule: Module {
         }
       }
     }
+
+    // Account Room
+    AsyncFunction("subscribeAccountRoom") { (options: [String: Any]) throws -> String in
+      guard let noiseKey = options["noiseKey"] as? String,
+        let accountId = options["accountId"] as? String,
+        let roomKeyStr = options["roomKey"] as? String,
+        let relayUrl = options["relayUrl"] as? String else { throw failed("missing account room options") }
+      let entitlement = (options["entitlement"] as? String) ?? ""
+      let identity = try makeIdentity(decodeKey(noiseKey))
+      let roomKey = try decodeKey(roomKeyStr)
+      let roomId = UUID().uuidString
+      let listener = AccountRoomBridgeListener(module: self, roomId: roomId)
+      var error: NSError?
+      guard let room = PenbridgeSubscribeAccountRoom(identity, accountId, roomKey, relayUrl, entitlement, listener, &error) else {
+        throw error ?? failed("failed to subscribe account room")
+      }
+      self.lock.lock()
+      let dead = self.destroyed
+      if !dead { self.accountRooms[roomId] = room }
+      self.lock.unlock()
+      if dead {
+        room.stop()
+        throw failed("module destroyed")
+      }
+      return roomId
+    }
+    AsyncFunction("publishAccountRoomPresence") { (roomId: String, nodeId: String, name: String, online: Bool, relay: String, promise: Promise) in
+      self.lock.lock(); let room = self.accountRooms[roomId]; self.lock.unlock()
+      guard let room else { promise.reject("ERR_PEN_ACCOUNT_ROOM", "unknown account room"); return }
+      self.ioQueue.async {
+        do {
+          try room.publishPresence(nodeId, name: name, online: online, relay: relay)
+          promise.resolve(nil)
+        } catch {
+          promise.reject("ERR_PEN_ACCOUNT_ROOM", error.localizedDescription)
+        }
+      }
+    }
+    AsyncFunction("updateAccountRoomNetworkState") { (roomId: String, state: String) throws in
+      self.lock.lock(); let room = self.accountRooms[roomId]; self.lock.unlock()
+      guard let room else { throw failed("unknown account room") }
+      try room.updateNetworkState(state)
+    }
+    AsyncFunction("accountRoomSnapshot") { (roomId: String) throws -> String in
+      self.lock.lock(); let room = self.accountRooms[roomId]; self.lock.unlock()
+      guard let room else { throw failed("unknown account room") }
+      return room.snapshotJSON()
+    }
+    AsyncFunction("stopAccountRoom") { (roomId: String) in
+      self.lock.lock(); let room = self.accountRooms.removeValue(forKey: roomId); self.lock.unlock()
+      room?.stop()
+    }
+
+    // Push Registration & Silent Badge Sync
+    AsyncFunction("registerPushDevice") { (options: [String: Any], promise: Promise) in
+      self.ioQueue.async {
+        do {
+          guard let noiseKey = options["noiseKey"] as? String,
+            let baseUrl = options["baseUrl"] as? String,
+            let accountId = options["accountId"] as? String,
+            let deviceId = options["deviceId"] as? String,
+            let platform = options["platform"] as? String,
+            let pushToken = options["pushToken"] as? String else { throw failed("missing push register options") }
+          let environment = (options["environment"] as? String) ?? ""
+          let timeoutMs = try self.intOption(options, "timeoutMs", defaultValue: 15000)
+          let identity = try makeIdentity(decodeKey(noiseKey))
+          var error: NSError?
+          guard let reg = PenbridgeRegisterPushDevice(identity, baseUrl, accountId, deviceId, platform, pushToken, environment, timeoutMs, &error) else {
+            throw error ?? failed("push registration failed")
+          }
+          promise.resolve([
+            "deviceId": reg.deviceID(),
+            "statusCode": reg.statusCode(),
+            "registered": reg.registered(),
+            "registeredAtMs": reg.registeredAtMs(),
+          ])
+        } catch {
+          promise.reject("ERR_PEN_PUSH", error.localizedDescription)
+        }
+      }
+    }
+    AsyncFunction("unregisterPushDevice") { (options: [String: Any], promise: Promise) in
+      self.ioQueue.async {
+        do {
+          guard let noiseKey = options["noiseKey"] as? String,
+            let baseUrl = options["baseUrl"] as? String,
+            let accountId = options["accountId"] as? String,
+            let deviceId = options["deviceId"] as? String else { throw failed("missing push unregister options") }
+          let timeoutMs = try self.intOption(options, "timeoutMs", defaultValue: 15000)
+          let identity = try makeIdentity(decodeKey(noiseKey))
+          var error: NSError?
+          if !PenbridgeUnregisterPushDevice(identity, baseUrl, accountId, deviceId, timeoutMs, &error) {
+            throw error ?? failed("push unregistration failed")
+          }
+          promise.resolve(nil)
+        } catch {
+          promise.reject("ERR_PEN_PUSH", error.localizedDescription)
+        }
+      }
+    }
+    AsyncFunction("encodeSilentBadgeSync") { (options: [String: Any]) throws -> String in
+      guard let accountId = options["accountId"] as? String else { throw failed("missing accountId") }
+      let unreadCount = try self.intOption(options, "unreadCount")
+      let needsYouCount = try self.intOption(options, "needsYouCount")
+      let seq = try self.int64Option(options, "seq")
+      let sentAtMs = try self.int64Option(options, "sentAtMs")
+      var error: NSError?
+      let encoded = PenbridgeEncodeSilentBadgeSync(accountId, unreadCount, needsYouCount, seq, sentAtMs, &error)
+      if let error { throw error }
+      return encoded
+    }
+    AsyncFunction("decodeSilentBadgeSync") { (rawJson: String) throws -> [String: Any] in
+      var error: NSError?
+      guard let badge = PenbridgeDecodeSilentBadgeSync(rawJson, &error) else {
+        throw error ?? failed("invalid silent badge sync")
+      }
+      return [
+        "accountId": badge.accountID(),
+        "unreadCount": badge.unreadCount(),
+        "needsYouCount": badge.needsYouCount(),
+        "totalCount": badge.totalCount(),
+        "seq": badge.seq(),
+        "sentAtMs": badge.sentAtMs(),
+        "silent": badge.silent(),
+      ]
+    }
+
+    // Sleep Ingress (P-256 + Relay-Hosted Sealed Queue)
+    AsyncFunction("createSleepIngress") { (maxDepth: Int, maxPayload: Int) throws -> [String: String] in
+      var error: NSError?
+      guard let ingress = PenbridgeCreateSleepIngress(maxDepth, maxPayload, &error) else {
+        throw error ?? failed("failed to create sleep ingress")
+      }
+      guard let privKey = ingress.privateKey() else {
+        ingress.stop()
+        throw failed("missing sleep ingress private key")
+      }
+      let publicKey = ingress.publicKeyBase64()
+      let handleId = UUID().uuidString
+      self.lock.lock()
+      let dead = self.destroyed
+      if !dead { self.sleepIngresses[handleId] = ingress }
+      self.lock.unlock()
+      if dead {
+        ingress.stop()
+        throw failed("module destroyed")
+      }
+      return ["handleId": handleId, "publicKey": publicKey, "privateKey": encodeKey(privKey)]
+    }
+    AsyncFunction("restoreSleepIngress") { (privateKey: String, maxDepth: Int, maxPayload: Int) throws -> [String: String] in
+      let privData = try decodeKey(privateKey)
+      var error: NSError?
+      guard let ingress = PenbridgeRestoreSleepIngress(privData, maxDepth, maxPayload, &error) else {
+        throw error ?? failed("failed to restore sleep ingress")
+      }
+      let publicKey = ingress.publicKeyBase64()
+      let handleId = UUID().uuidString
+      self.lock.lock()
+      let dead = self.destroyed
+      if !dead { self.sleepIngresses[handleId] = ingress }
+      self.lock.unlock()
+      if dead {
+        ingress.stop()
+        throw failed("module destroyed")
+      }
+      return ["handleId": handleId, "publicKey": publicKey]
+    }
+    AsyncFunction("addSleepIngressTrustedSender") { (handleId: String, ed25519Pub: String) throws in
+      self.lock.lock(); let ingress = self.sleepIngresses[handleId]; self.lock.unlock()
+      guard let ingress else { throw failed("unknown sleep ingress handle") }
+      try ingress.addTrustedSender(try decodeKey(ed25519Pub))
+    }
+    AsyncFunction("setSleepIngressRequireAuth") { (handleId: String, require: Bool) throws in
+      self.lock.lock(); let ingress = self.sleepIngresses[handleId]; self.lock.unlock()
+      guard let ingress else { throw failed("unknown sleep ingress handle") }
+      try ingress.setRequireAuth(require)
+    }
+    AsyncFunction("enqueueSleepIngressEnvelope") { (handleId: String, envelope: String) throws in
+      self.lock.lock(); let ingress = self.sleepIngresses[handleId]; self.lock.unlock()
+      guard let ingress else { throw failed("unknown sleep ingress handle") }
+      try ingress.enqueueEncrypted(try decodeKey(envelope))
+    }
+    AsyncFunction("openSleepIngressEnvelope") { (handleId: String, envelope: String) throws -> String in
+      self.lock.lock(); let ingress = self.sleepIngresses[handleId]; self.lock.unlock()
+      guard let ingress else { throw failed("unknown sleep ingress handle") }
+      let plaintext = try ingress.openEnvelopeBase64(envelope)
+      return encodeKey(plaintext)
+    }
+    AsyncFunction("drainSleepIngress") { (handleId: String) throws -> String in
+      self.lock.lock(); let ingress = self.sleepIngresses[handleId]; self.lock.unlock()
+      guard let ingress else { throw failed("unknown sleep ingress handle") }
+      var error: NSError?
+      let raw = ingress.drainJSON(&error)
+      if let error { throw error }
+      return raw
+    }
+    AsyncFunction("pullSleepIngressFromRelay") { (options: [String: Any], promise: Promise) in
+      self.ioQueue.async {
+        do {
+          guard let handleId = options["handleId"] as? String,
+            let noiseKey = options["noiseKey"] as? String,
+            let baseUrl = options["baseUrl"] as? String,
+            let accountId = options["accountId"] as? String,
+            let deviceId = options["deviceId"] as? String else { throw failed("missing sleep ingress pull options") }
+          self.lock.lock(); let ingress = self.sleepIngresses[handleId]; self.lock.unlock()
+          guard let ingress else { throw failed("unknown sleep ingress handle") }
+          let cursor = (options["cursor"] as? String) ?? ""
+          let limit = try self.intOption(options, "limit", defaultValue: 0)
+          let autoAck = (options["autoAck"] as? Bool) ?? false
+          let timeoutMs = try self.intOption(options, "timeoutMs", defaultValue: 15000)
+          let identity = try makeIdentity(decodeKey(noiseKey))
+          var error: NSError?
+          let raw = PenbridgePullSleepIngressFromRelayJSON(ingress, identity, baseUrl, accountId, deviceId, cursor, limit, autoAck, timeoutMs, &error)
+          if let error { throw error }
+          promise.resolve(raw)
+        } catch {
+          promise.reject("ERR_PEN_SLEEP_INGRESS", error.localizedDescription)
+        }
+      }
+    }
+    AsyncFunction("ackSleepIngressRelay") { (options: [String: Any], promise: Promise) in
+      self.ioQueue.async {
+        do {
+          guard let noiseKey = options["noiseKey"] as? String,
+            let baseUrl = options["baseUrl"] as? String,
+            let accountId = options["accountId"] as? String,
+            let deviceId = options["deviceId"] as? String,
+            let ackIdsCsv = options["ackIdsCsv"] as? String else { throw failed("missing sleep ingress ack options") }
+          let timeoutMs = try self.intOption(options, "timeoutMs", defaultValue: 15000)
+          let identity = try makeIdentity(decodeKey(noiseKey))
+          var error: NSError?
+          if !PenbridgeAckSleepIngressRelay(identity, baseUrl, accountId, deviceId, ackIdsCsv, timeoutMs, &error) {
+            throw error ?? failed("sleep ingress ack failed")
+          }
+          promise.resolve(nil)
+        } catch {
+          promise.reject("ERR_PEN_SLEEP_INGRESS", error.localizedDescription)
+        }
+      }
+    }
+    AsyncFunction("postSealedSleepEnvelope") { (options: [String: Any], promise: Promise) in
+      self.ioQueue.async {
+        do {
+          guard let noiseKey = options["noiseKey"] as? String,
+            let baseUrl = options["baseUrl"] as? String,
+            let accountId = options["accountId"] as? String,
+            let deviceId = options["deviceId"] as? String,
+            let envelope = options["envelope"] as? String else { throw failed("missing sleep ingress post options") }
+          let timeoutMs = try self.intOption(options, "timeoutMs", defaultValue: 15000)
+          let identity = try makeIdentity(decodeKey(noiseKey))
+          let envData = try decodeKey(envelope)
+          var error: NSError?
+          let raw = PenbridgePostSealedSleepEnvelopeJSON(identity, baseUrl, accountId, deviceId, envData, timeoutMs, &error)
+          if let error { throw error }
+          promise.resolve(raw)
+        } catch {
+          promise.reject("ERR_PEN_SLEEP_INGRESS", error.localizedDescription)
+        }
+      }
+    }
+    AsyncFunction("sealSleepEnvelope") { (recipientPub: String, plaintext: String) throws -> String in
+      var error: NSError?
+      guard let sealed = PenbridgeSealSleepEnvelope(try decodeKey(recipientPub), try decodeKey(plaintext), &error) else {
+        throw error ?? failed("failed to seal sleep envelope")
+      }
+      return encodeKey(sealed)
+    }
+    AsyncFunction("sealSleepEnvelopeSigned") { (recipientPub: String, noiseKey: String, plaintext: String) throws -> String in
+      let sender = try makeIdentity(decodeKey(noiseKey))
+      var error: NSError?
+      guard let sealed = PenbridgeSealSleepEnvelopeSigned(try decodeKey(recipientPub), sender, try decodeKey(plaintext), &error) else {
+        throw error ?? failed("failed to seal signed sleep envelope")
+      }
+      return encodeKey(sealed)
+    }
+    AsyncFunction("stopSleepIngress") { (handleId: String) in
+      self.lock.lock(); let ingress = self.sleepIngresses.removeValue(forKey: handleId); self.lock.unlock()
+      ingress?.stop()
+    }
+
     OnDestroy {
-      self.lock.lock(); self.destroyed = true; let opens = Array(self.opens.values); self.opens.removeAll(); let sockets = Array(self.sockets.values); let pairings = Array(self.pairings.values); self.sockets.removeAll(); self.pairings.removeAll(); self.lock.unlock()
+      self.lock.lock()
+      self.destroyed = true
+      let opens = Array(self.opens.values); self.opens.removeAll()
+      let sockets = Array(self.sockets.values); self.sockets.removeAll()
+      self.sendQueues.removeAll()
+      let pairings = Array(self.pairings.values); self.pairings.removeAll()
+      let rooms = Array(self.accountRooms.values); self.accountRooms.removeAll()
+      let ingresses = Array(self.sleepIngresses.values); self.sleepIngresses.removeAll()
+      self.lock.unlock()
+      self.batchQueue.async {
+        for work in self.flushWorkById.values { work.cancel() }
+        self.flushWorkById.removeAll()
+        self.pendingTextsById.removeAll()
+        self.pendingBytesById.removeAll()
+        self.lastEmitNsById.removeAll()
+      }
       for op in opens { op.cancel() }
-      DispatchQueue.global(qos: .utility).async {
+      self.ioQueue.async {
         for socket in sockets { try? socket.close(1001, reason: "module destroyed") }
         for stream in pairings { try? stream.close() }
+        for room in rooms { room.stop() }
+        for ingress in ingresses { ingress.stop() }
       }
     }
   }
+
+  // Coalesces rapid inbound bursts within 8ms / 64 frames / 256 KiB; single idle frames pass through immediately.
+  private func enqueueMessage(id: String, text: String) {
+    let byteCount = text.utf8.count
+    batchQueue.async { [weak self] in
+      guard let self, !self.isDestroyed() else { return }
+      let nowNs = DispatchTime.now().uptimeNanoseconds
+      let lastNs = self.lastEmitNsById[id] ?? 0
+      if self.pendingTextsById[id] == nil && (lastNs == 0 || nowNs - lastNs >= Self.batchWindowNs) {
+        self.lastEmitNsById[id] = nowNs
+        self.sendEvent("onSocketMessage", ["socketId": id, "text": text])
+        return
+      }
+      var texts = self.pendingTextsById[id] ?? []
+      texts.append(text)
+      let nextBytes = (self.pendingBytesById[id] ?? 0) + byteCount
+      self.pendingTextsById[id] = texts
+      self.pendingBytesById[id] = nextBytes
+      if texts.count >= Self.maxBatchFrames || nextBytes >= Self.maxBatchBytes {
+        self.flushPendingLocked(id: id)
+        return
+      }
+      if self.flushWorkById[id] == nil {
+        let work = DispatchWorkItem { [weak self] in
+          self?.flushPendingLocked(id: id)
+        }
+        self.flushWorkById[id] = work
+        self.batchQueue.asyncAfter(deadline: .now() + .milliseconds(8), execute: work)
+      }
+    }
+  }
+
+  // Must be called on `batchQueue`.
+  private func flushPendingLocked(id: String) {
+    flushWorkById.removeValue(forKey: id)?.cancel()
+    pendingBytesById.removeValue(forKey: id)
+    guard let texts = pendingTextsById.removeValue(forKey: id), !texts.isEmpty else { return }
+    guard !isDestroyed() else { return }
+    lastEmitNsById[id] = DispatchTime.now().uptimeNanoseconds
+    if texts.count == 1, let single = texts.first {
+      sendEvent("onSocketMessage", ["socketId": id, "text": single])
+    } else {
+      sendEvent("onSocketMessages", ["socketId": id, "texts": texts])
+    }
+  }
+
+  private func flushAndClearBatch(id: String) {
+    batchQueue.sync {
+      self.flushPendingLocked(id: id)
+      self.lastEmitNsById.removeValue(forKey: id)
+    }
+  }
+
   private func read(_ socket: PenbridgeSocket, id: String) {
     do {
       while true {
         var error: NSError?
         let text = socket.recvText(&error)
         if let error { throw error }
-        sendEvent("onSocketMessage", ["socketId": id, "text": text])
+        enqueueMessage(id: id, text: text)
       }
     } catch {
+      flushAndClearBatch(id: id)
       let message = error.localizedDescription
       let fields = message.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
       let clean = fields.count == 3 && fields[0] == "closed" && Int(fields[1]) != nil
       var event: [String: Any] = ["socketId": id, "code": clean ? Int(fields[1])! : 1006, "reason": clean ? String(fields[2]) : "", "clean": clean]
       if !clean { event["error"] = message }
-      lock.lock(); sockets.removeValue(forKey: id); let dead = destroyed; lock.unlock()
+      lock.lock()
+      sockets.removeValue(forKey: id)
+      sendQueues.removeValue(forKey: id)
+      let dead = destroyed
+      lock.unlock()
       if !dead { sendEvent("onSocketClose", event) }
     }
   }

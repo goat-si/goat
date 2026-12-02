@@ -271,6 +271,50 @@ pub struct SshHostStatusArgs {
     pub host: String,
 }
 
+/// `ssh.host_prepare` arguments.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SshHostPrepareArgs {
+    pub host: String,
+    #[serde(default)]
+    pub archive: Option<String>,
+    #[serde(default)]
+    pub binary: Option<String>,
+    #[serde(default)]
+    pub sha256: Option<String>,
+    #[serde(default)]
+    pub base_url: Option<String>,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub data_dir: Option<String>,
+    #[serde(default)]
+    pub join_code: Option<String>,
+    #[serde(default)]
+    pub port: Option<u16>,
+    #[serde(default)]
+    pub force_upgrade: Option<bool>,
+    pub client_request_id: String,
+}
+
+impl std::fmt::Debug for SshHostPrepareArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SshHostPrepareArgs")
+            .field("host", &self.host)
+            .field("archive", &self.archive)
+            .field("binary", &self.binary)
+            .field("sha256", &self.sha256)
+            .field("base_url", &self.base_url)
+            .field("version", &self.version)
+            .field("data_dir", &self.data_dir)
+            .field("join_code", &self.join_code.as_ref().map(|_| "[REDACTED]"))
+            .field("port", &self.port)
+            .field("force_upgrade", &self.force_upgrade)
+            .field("client_request_id", &self.client_request_id)
+            .finish()
+    }
+}
+
 /// `remote_update.status` arguments.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -356,6 +400,7 @@ pub(super) fn validate(path: &str, args: &Value) -> Option<Result<(), serde_json
         "ssh.thread_launch" => Some(check_decode::<SshThreadLaunchArgs>(args)),
         "ssh.host_list" => Some(check_decode::<SshHostListArgs>(args)),
         "ssh.host_status" => Some(check_decode::<SshHostStatusArgs>(args)),
+        "ssh.host_prepare" => Some(check_decode::<SshHostPrepareArgs>(args)),
         // Docs and environment inspection
         "docs.search" => Some(check_decode::<super::docs::DocsSearchArgs>(args)),
         "docs.read" => Some(check_decode::<super::docs::DocsReadArgs>(args)),
@@ -438,6 +483,7 @@ pub(super) async fn dispatch(
         | "ssh.thread_launch"
         | "ssh.host_list"
         | "ssh.host_status"
+        | "ssh.host_prepare"
         | "docs.search"
         | "docs.read"
         | "environment.read"
@@ -495,6 +541,7 @@ pub(crate) async fn handle_host(
         "ssh.thread_launch" => Some(handle_ssh_thread_launch(host, caller, args).await),
         "ssh.host_list" => Some(handle_ssh_host_list(host, caller, args).await),
         "ssh.host_status" => Some(handle_ssh_host_status(host, caller, args).await),
+        "ssh.host_prepare" => Some(handle_ssh_host_prepare(host, caller, args).await),
         "docs.search" => Some(super::docs::handle_search(host, caller, args).await),
         "docs.read" => Some(super::docs::handle_read(host, caller, args).await),
         "environment.read" => Some(super::environment::handle_read(host, caller, args).await),
@@ -523,6 +570,7 @@ pub(crate) fn is_approval_gated_write_path(path: &str) -> bool {
             | "queue.resume"
             | "review_findings.record"
             | "task.cancel"
+            | "ssh.host_prepare"
     )
 }
 
@@ -574,6 +622,15 @@ impl ExtraWritePolicy {
                 detail: "The agent wants to run review_findings.record to record review findings on a review task."
                     .to_owned(),
                 handoff_title: "This needs a person's review_findings.record approval for review_findings.record. GOAT asked them on the needs-you card; call again once they answer."
+                    .to_owned(),
+            }),
+            "ssh.host_prepare" => Some(Self {
+                scope: "threads.remote".to_owned(),
+                allow_session: false,
+                summary: "Allow this agent to bootstrap a remote SSH host?".to_owned(),
+                detail: "The agent wants to run ssh.host_prepare to install or start goat2-host over key-only SSH."
+                    .to_owned(),
+                handoff_title: "This needs a person's threads.remote approval for ssh.host_prepare. GOAT asked them on the needs-you card; call again once they answer."
                     .to_owned(),
             }),
             _ => None,
@@ -3894,6 +3951,55 @@ async fn handle_ssh_host_status(host: &Host, caller: &Caller, args: Value) -> Su
     direct
 }
 
+async fn handle_ssh_host_prepare(host: &Host, caller: &Caller, args: Value) -> SurfaceResult {
+    let args: SshHostPrepareArgs = match serde_json::from_value(args) {
+        Ok(v) => v,
+        Err(err) => return invalid_params(err.to_string()),
+    };
+    if args.client_request_id.trim().is_empty() {
+        return invalid_params("clientRequestId is required.");
+    }
+    if let Err(msg) = crate::ssh::host_prepare::validate_ssh_host_alias(&args.host) {
+        return invalid_params(msg);
+    }
+    let ru_caller = mcp_remote_update_caller(host, caller);
+    if let Err(err) = crate::remote_update::authorize_remote_update(
+        &ru_caller,
+        crate::remote_update::RemoteUpdateAction::PreStage,
+    ) {
+        return remote_update_response_to_surface(
+            crate::remote_update_dispatch::RemoteUpdateResponse::from_error(None, err),
+        );
+    }
+    let _fenced = match host.fence(caller).await {
+        Ok(guard) => guard,
+        Err(e) => return *e,
+    };
+    let req = crate::ssh::host_prepare::SshHostPrepareRequest {
+        host: args.host,
+        archive: args.archive.map(PathBuf::from),
+        binary: args.binary.map(PathBuf::from),
+        sha256: args.sha256,
+        base_url: args.base_url,
+        version: args.version,
+        data_dir: args.data_dir,
+        join_code: args.join_code,
+        port: args.port,
+        force_upgrade: args.force_upgrade.unwrap_or(false),
+    };
+    let transport = host.ssh_transport();
+    let result = crate::ssh::host_prepare::prepare_host(transport.as_ref(), &req).await;
+    match serde_json::to_value(&result) {
+        Ok(val) => SurfaceResult::ok(val),
+        Err(err) => SurfaceResult::err(
+            ErrorCode::Internal,
+            "serialize_failed",
+            format!("failed to serialize ssh.host_prepare result: {err}"),
+            false,
+        ),
+    }
+}
+
 // ------------------------------------------------------------------ Remote Update
 
 fn mcp_remote_update_caller(
@@ -5939,6 +6045,138 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ssh_host_prepare_mcp_enforces_validation_auth_and_runs_transport() {
+        use crate::ssh::host_prepare::{SshExecOutput, SshTransport, SshTransportError};
+        use std::path::Path;
+
+        struct ReadyTransport;
+
+        #[async_trait::async_trait]
+        impl SshTransport for ReadyTransport {
+            async fn exec(
+                &self,
+                _host: &str,
+                remote_cmd: &str,
+                _timeout: Duration,
+            ) -> Result<SshExecOutput, SshTransportError> {
+                if remote_cmd.contains("uname -s") {
+                    return Ok(SshExecOutput {
+                        exit_code: 0,
+                        stdout: [
+                            "OS=Linux",
+                            "ARCH=x86_64",
+                            "BIN=/home/ubuntu/.local/bin/goat2-host",
+                            "VERSION=0.2.0",
+                            "HEALTHY=yes",
+                            "WRITABLE=yes",
+                        ]
+                        .join("\n"),
+                        stderr: String::new(),
+                    });
+                }
+                Ok(SshExecOutput {
+                    exit_code: 0,
+                    stdout: "PROVIDER\tcodex\t1\t/usr/local/bin/codex\t1\t0.167.2\nPROVIDER\tocx\t1\t/usr/local/bin/ocx\t1\t2.98.0\n".into(),
+                    stderr: String::new(),
+                })
+            }
+
+            async fn upload_file(
+                &self,
+                _host: &str,
+                _local_path: &Path,
+                _remote_path: &str,
+                _timeout: Duration,
+            ) -> Result<(), SshTransportError> {
+                Ok(())
+            }
+        }
+
+        // Verify Debug redacts joinCode.
+        let dbg = format!(
+            "{:?}",
+            SshHostPrepareArgs {
+                host: "build-1".into(),
+                archive: None,
+                binary: None,
+                sha256: None,
+                base_url: None,
+                version: None,
+                data_dir: None,
+                join_code: Some("super-secret-join-code".into()),
+                port: None,
+                force_upgrade: None,
+                client_request_id: "req-1".into(),
+            }
+        );
+        assert!(!dbg.contains("super-secret-join-code"));
+        assert!(dbg.contains("[REDACTED]"));
+
+        let (host, codex, dir) = make_host().await;
+        host.set_ssh_transport(Arc::new(ReadyTransport));
+        let cwd = dir.path().display().to_string();
+        let (_, owner_caller) = start_thread(&host, &codex, "ssh-prepare-owner", &cwd).await;
+
+        // 1. Metacharacter host is rejected fail-closed.
+        let bad = handle_host(
+            &host,
+            &owner_caller,
+            "ssh.host_prepare",
+            json!({
+                "host": "evil;rm -rf /",
+                "clientRequestId": "ssh-prep-bad"
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(bad, SurfaceResult::Error { .. }), "{bad:?}");
+
+        // 2. Worker/child caller is refused fail-closed.
+        let mut worker_caller = owner_caller.clone();
+        worker_caller.kind = ThreadKind::Worker;
+        let denied = handle_host(
+            &host,
+            &worker_caller,
+            "ssh.host_prepare",
+            json!({
+                "host": "build-1",
+                "clientRequestId": "ssh-prep-worker"
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(
+                denied,
+                SurfaceResult::Error { ref error, .. }
+                    if error.code == ErrorCode::PermissionDenied
+            ),
+            "worker caller must be denied: {denied:?}"
+        );
+
+        // 3. Top-level owner thread succeeds with structured result.
+        let ok = handle_host(
+            &host,
+            &owner_caller,
+            "ssh.host_prepare",
+            json!({
+                "host": "build-1",
+                "port": 3773,
+                "clientRequestId": "ssh-prep-ok"
+            }),
+        )
+        .await
+        .unwrap();
+        let SurfaceResult::Ok { value, .. } = ok else {
+            panic!("expected ok ssh.host_prepare: {ok:?}");
+        };
+        assert_eq!(value["host"], json!("build-1"));
+        assert_eq!(value["status"], json!("ready"));
+        assert_eq!(value["stage"], json!("complete"));
+        assert_eq!(value["serverHealthy"], json!(true));
+    }
+
+    #[tokio::test]
     async fn docs_search_and_docs_read_work_through_host_and_block_traversal() {
         let (host, codex, _host_dir) = make_host().await;
         // Keep the workspace outside host's private data_dir so PrivateData allows workspace docs.
@@ -7634,16 +7872,25 @@ mod tests {
             "goat_run CUA approval must disallow AcceptForSession option: {decisions:?}"
         );
 
-        // Even if a legacy/malicious client resolves the request with AcceptForSession,
-        // it must NEVER escalate to session-wide AlwaysAllow or authorize the call.
-        resolve_approval(
-            &host,
-            &tid,
-            &h0.handoff_id,
-            RequestOutcome::AcceptForSession,
-            "cua-sess-esc",
-        )
-        .await;
+        // Even if a legacy/malicious client resolves the request with AcceptForSession, the
+        // host refuses the outcome for a code-cell card; it must NEVER escalate to session-wide
+        // AlwaysAllow or authorize the call.
+        let escalation = host
+            .command(ClientFrame::ResolveRequest {
+                req_id: "req-cua-sess-esc".to_owned(),
+                client_request_id: "ckey-cua-sess-esc".to_owned(),
+                thread_id: tid.clone(),
+                request_id: RequestId::new(&h0.handoff_id),
+                outcome: RequestOutcome::AcceptForSession,
+                text: None,
+                answers: None,
+                option_id: None,
+            })
+            .await;
+        assert!(
+            escalation.is_err(),
+            "AcceptForSession on a goat_run code-cell approval must be refused, got {escalation:?}"
+        );
         assert!(
             desk.always_allowed_apps(&tid).unwrap().is_empty(),
             "goat_run CUA approval must never populate always_allowed_apps"
@@ -7674,9 +7921,11 @@ mod tests {
                 },
             )
             .await;
+        // The refused outcome leaves the card open, so the retry still needs a person (the
+        // still-open card or a fresh one); it is never authorized.
         assert!(
-            matches!(retry, SurfaceResult::NeedsHuman { ref handoff, .. } if handoff.handoff_id != h0.handoff_id),
-            "disallowed AcceptForSession must force a fresh approval attempt, got {retry:?}"
+            matches!(retry, SurfaceResult::NeedsHuman { ref handoff, .. } if handoff.kind == "approval"),
+            "disallowed AcceptForSession must leave the call needing approval, got {retry:?}"
         );
     }
 

@@ -48,6 +48,7 @@ vi.mock("../../state/atom-registry", () => ({
 vi.mock("../../state/entities", () => ({
   useProjects: mocks.projects,
   useThreadShells: () => [],
+  useQuietThreadShells: () => [],
   useEnvironmentServerConfig: () => null,
   useServerConfigs: () => new Map(),
 }));

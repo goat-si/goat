@@ -3,6 +3,7 @@
 // javascript:, file:, vbscript:, or path traversal can never be rendered in <img>/<video> or lightbox previews.
 // v1: AssetAccess createUrl through the environment (state/assets.ts @916b5ccc1b2) and resolveAssetUrl.
 import type { AssetResource } from "@goat/contracts";
+import type { NativeAppIconRef } from "@goat2/contracts-rs";
 import type { HostClient } from "../../../../host/client.ts";
 import { hostHttpBase } from "../../../../host/hostHttpBase.ts";
 export { hostHttpBase } from "../../../../host/hostHttpBase.ts";
@@ -181,6 +182,46 @@ export async function mintWorkspaceAssetUrl(
   return { url, expiresAt: minted.expiresAt, sourcePath: relativePath };
 }
 
+/** Resolves and sanitizes a host-minted relative `/api/assets/...` URL or safe image `data:` URL for display. */
+export function resolveAssetDisplayUrl(rawUrl: string): string | null {
+  return resolveMintedUrl(rawUrl, false);
+}
+
+/** One fresh URL for a native desktop app icon PNG, or null when unavailable/refused. */
+export async function mintNativeAppIconUrl(
+  client: HostClient,
+  app: NativeAppIconRef,
+): Promise<MintedAssetUrl | null> {
+  const result = await client.command({ type: "native_app_icon_url", app });
+  if (!result.ok) return null;
+  const minted = (result.value as { assetUrl?: { relativeUrl?: unknown; expiresAt?: unknown } } | undefined)?.assetUrl;
+  if (typeof minted?.relativeUrl !== "string" || typeof minted.expiresAt !== "number") return null;
+  const url = resolveMintedUrl(minted.relativeUrl, false);
+  if (!url) return null;
+  return { url, expiresAt: minted.expiresAt };
+}
+
+function normalizeNativeAppIconRef(app: Extract<AssetResource, { _tag: "native-app-icon" }>["app"] | NativeAppIconRef): NativeAppIconRef | null {
+  switch (app._tag) {
+    case "app-path": {
+      const path = app.path.trim();
+      return path ? { _tag: "app-path", path } : null;
+    }
+    case "app-id": {
+      const appId = app.appId.trim();
+      return appId ? { _tag: "app-id", appId } : null;
+    }
+    case "bundle-id": {
+      const bundleId = app.bundleId.trim();
+      return bundleId ? { _tag: "bundle-id", bundleId } : null;
+    }
+    case "display-name": {
+      const displayName = app.displayName.trim();
+      return displayName ? { _tag: "display-name", displayName } : null;
+    }
+  }
+}
+
 /** Resolves any supported v1 AssetResource through GOAT 2's host asset RPCs. */
 export async function mintAssetResourceUrl(
   client: HostClient,
@@ -201,6 +242,11 @@ export async function mintAssetResourceUrl(
     const cwd = resource.cwd || ctx.cwd || null;
     if (!cwd) return null;
     return mintWorkspaceAssetUrl(client, cwd, resource.path);
+  }
+  if (resource._tag === "native-app-icon") {
+    const ref = normalizeNativeAppIconRef(resource.app);
+    if (!ref) return null;
+    return mintNativeAppIconUrl(client, ref);
   }
   return null;
 }

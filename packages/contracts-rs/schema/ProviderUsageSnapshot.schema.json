@@ -121,6 +121,10 @@
       "$ref": "#/$defs/ProviderUsageStatus",
       "description": "Absent-only (null invalid); older snapshots read as absent."
     },
+    "statusDetail": {
+      "description": "Concise, secret-free diagnostic detail (for example why `status` is `unavailable`);\nabsent-only (null invalid); older snapshots read as absent.",
+      "type": "string"
+    },
     "windows": {
       "items": {
         "$ref": "#/$defs/ProviderUsageWindow"

@@ -257,9 +257,13 @@ function parseDesktopApp(value: unknown): CuApp | null {
   const lastUsedAt = parseTimestampMs(value.lastUsedAt);
   const useCount =
     typeof value.useCount === "number" && Number.isFinite(value.useCount) ? value.useCount : undefined;
+  const bundlePath = nonEmptyString(value.path);
+  const iconUrl = nonEmptyString(value.iconUrl) ?? nonEmptyString(value.iconDataUrl);
   return {
     bundleId: id,
     name,
+    ...(bundlePath !== undefined ? { bundlePath } : {}),
+    ...(iconUrl !== undefined ? { iconUrl } : {}),
     ...(aliases.length > 0 ? { aliases } : {}),
     running: value.running === true,
     ...(value.frontmost === true ? { frontmostBeforeGoat: true } : {}),
@@ -480,6 +484,7 @@ export const DEFAULT_FAKE_DESKTOP_APPS: DesktopAppsListing = {
       id: "com.microsoft.VSCode",
       name: "Visual Studio Code",
       bundleId: "com.microsoft.VSCode",
+      path: "/Applications/Visual Studio Code.app",
       aliases: ["Visual Studio Code", "VSCode", "Code", "com.microsoft.VSCode"],
       running: true,
       frontmost: true,
@@ -488,11 +493,12 @@ export const DEFAULT_FAKE_DESKTOP_APPS: DesktopAppsListing = {
       useCount: 48,
       windows: [{ windowId: 101, title: "goat2 — mentionRanking.ts" }],
     },
-    { id: "com.vscodium", name: "VSCodium", bundleId: "com.vscodium", running: false, frontmost: false, installed: true, alwaysAllowed: false, useCount: 2 },
+    { id: "com.vscodium", name: "VSCodium", bundleId: "com.vscodium", path: "/Applications/VSCodium.app", running: false, frontmost: false, installed: true, alwaysAllowed: false, useCount: 2 },
     {
       id: "com.google.Chrome",
       name: "Google Chrome",
       bundleId: "com.google.Chrome",
+      path: "/Applications/Google Chrome.app",
       aliases: ["Google Chrome", "Chrome", "com.google.Chrome"],
       running: true,
       frontmost: false,
@@ -505,11 +511,12 @@ export const DEFAULT_FAKE_DESKTOP_APPS: DesktopAppsListing = {
         { windowId: 202, title: "GOAT 2 PRD — Unified Composer" },
       ],
     },
-    { id: "org.chromium.Chromium", name: "Chromium", bundleId: "org.chromium.Chromium", running: false, frontmost: false, installed: true, alwaysAllowed: false, useCount: 1 },
+    { id: "org.chromium.Chromium", name: "Chromium", bundleId: "org.chromium.Chromium", path: "/Applications/Chromium.app", running: false, frontmost: false, installed: true, alwaysAllowed: false, useCount: 1 },
     {
       id: "com.apple.Notes",
       name: "메모",
       bundleId: "com.apple.Notes",
+      path: "/System/Applications/Notes.app",
       aliases: ["메모", "Notes", "com.apple.Notes"],
       running: false,
       frontmost: false,
@@ -517,7 +524,7 @@ export const DEFAULT_FAKE_DESKTOP_APPS: DesktopAppsListing = {
       alwaysAllowed: false,
       useCount: 18,
     },
-    { id: "com.apple.iCal", name: "Calendar", bundleId: "com.apple.iCal", running: false, frontmost: false, installed: true, alwaysAllowed: false, useCount: 12 },
-    { id: "com.apple.calculator", name: "Calculator", bundleId: "com.apple.calculator", running: false, frontmost: false, installed: true, alwaysAllowed: false, useCount: 10 },
+    { id: "com.apple.iCal", name: "Calendar", bundleId: "com.apple.iCal", path: "/System/Applications/Calendar.app", running: false, frontmost: false, installed: true, alwaysAllowed: false, useCount: 12 },
+    { id: "com.apple.calculator", name: "Calculator", bundleId: "com.apple.calculator", path: "/System/Applications/Calculator.app", running: false, frontmost: false, installed: true, alwaysAllowed: false, useCount: 10 },
   ],
 };

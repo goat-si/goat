@@ -842,6 +842,10 @@ fn dedupe_args(frame: &Command) -> Value {
         }
         // External MCP server upserts carry write-only env/header secrets: digest only.
         Command::UpsertMcpServer { .. } => true,
+        // SSH host prepare may carry a Pen 2 join code secret: digest only.
+        Command::SshHostPrepare {
+            join_code: Some(_), ..
+        } => true,
         _ => false,
     };
     if secret { digest_of(&args) } else { args }
@@ -939,6 +943,7 @@ fn is_reserved_read_command(frame: &Command) -> bool {
         Command::ListWorktrees { .. }
             | Command::ListComputerUseApps { .. }
             | Command::ListDesktopApps { .. }
+            | Command::NativeAppIconUrl { .. }
             | Command::GetThreadWorkspaceStatus { .. }
     ) || (matches!(frame, Command::ComputerUsePermissions { .. }) && crate::cua::status::serves())
 }
@@ -998,6 +1003,10 @@ async fn handle_read_command(host: &Host, key: String, frame: Command) -> Comman
         crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;
         return Box::pin(list_desktop_apps(host, thread_id.clone())).await;
     }
+    if let Command::NativeAppIconUrl { app, .. } = &frame {
+        crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;
+        return Box::pin(native_app_icon_url(host, app.clone())).await;
+    }
     if let Command::GetThreadWorkspaceStatus { thread_id, .. } = &frame {
         crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;
         let status = crate::worktree::restore::get_thread_workspace_status(host, thread_id).await;
@@ -1008,16 +1017,7 @@ async fn handle_read_command(host: &Host, key: String, frame: Command) -> Comman
     }
     if matches!(frame, Command::ComputerUsePermissions { .. }) && crate::cua::status::serves() {
         crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;
-        let enabled = host.inner.settings.get().computer_use_enabled;
-        let busy = crate::cua::driver::is_helper_busy();
-        let (launch, diagnostic) =
-            crate::cua::status::resolve_launch_for(&host.inner.opts.data_dir, busy).await;
-        let mut perms = crate::cua::status::read_with_meta(launch, enabled, diagnostic).await;
-        let app_diag = host.screen_app_diagnostic(&ThreadId::new("_host")).await;
-        if perms.diagnostic_reason.is_none() && !app_diag.available && !app_diag.message.is_empty()
-        {
-            perms.diagnostic_reason = Some(app_diag.message);
-        }
+        let perms = host.read_computer_use_permissions().await;
         return Ok(CommandValue {
             computer_use_permissions: Some(perms),
             ..CommandValue::default()
@@ -2410,6 +2410,7 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::SearchAcpRegistry { .. } => 7,
         Command::ChangeThreadWorkspace { .. }
         | Command::CreateAssetUrl { .. }
+        | Command::NativeAppIconUrl { .. }
         | Command::CreateProject { .. }
         | Command::DeleteProject { .. }
         | Command::GetTurnItem { .. }
@@ -2504,6 +2505,10 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::UpdateScheduledTask { .. }
         | Command::DeleteScheduledTask { .. }
         | Command::RunScheduledTask { .. } => 12,
+        Command::SshHostPrepare { .. }
+        | Command::FleetUpdateCheck { .. }
+        | Command::FleetUpdateApply { .. }
+        | Command::OpencodexSync { .. } => 13,
     }
 }
 
@@ -2530,6 +2535,7 @@ fn execute_boxed<'a>(
         9 => Box::pin(execute_9(host, frame, arrived)),
         11 => Box::pin(execute_11(host, frame)),
         12 => Box::pin(execute_12(host, frame)),
+        13 => Box::pin(execute_13(host, frame)),
         _ => Box::pin(execute_10(host, frame, arrived)),
     }
 }
@@ -2879,6 +2885,79 @@ async fn execute_12(host: &Host, frame: Command) -> Executed {
             })
         }
         _ => Err(command_error(Reason::InvalidRequest, "unexpected scheduled task command").into()),
+    }
+}
+
+async fn execute_13(host: &Host, frame: Command) -> Executed {
+    match frame {
+        Command::SshHostPrepare {
+            host: ssh_host,
+            archive,
+            binary,
+            sha256,
+            base_url,
+            version,
+            data_dir,
+            join_code,
+            port,
+            force_upgrade,
+            ..
+        } => {
+            if let Err(msg) = crate::ssh::host_prepare::validate_ssh_host_alias(&ssh_host) {
+                return Err(command_error(Reason::InvalidRequest, msg).into());
+            }
+            let req = crate::ssh::host_prepare::SshHostPrepareRequest {
+                host: ssh_host,
+                archive: archive.map(std::path::PathBuf::from),
+                binary: binary.map(std::path::PathBuf::from),
+                sha256,
+                base_url,
+                version,
+                data_dir,
+                join_code,
+                port,
+                force_upgrade: force_upgrade.unwrap_or(false),
+            };
+            let transport = host.ssh_transport();
+            let result = crate::ssh::host_prepare::prepare_host(transport.as_ref(), &req).await;
+            Ok(CommandValue {
+                ssh_host_prepare: Some(Box::new(result)),
+                ..CommandValue::default()
+            })
+        }
+        Command::FleetUpdateCheck {
+            include_runtimes,
+            hosts,
+            ..
+        } => {
+            let updater = host.fleet_updater();
+            let result = updater.check(include_runtimes.unwrap_or(true), hosts).await;
+            Ok(CommandValue {
+                fleet_update_check: Some(Box::new(result)),
+                ..CommandValue::default()
+            })
+        }
+        Command::FleetUpdateApply {
+            server_ids,
+            runtime_ids,
+            ..
+        } => {
+            let updater = host.fleet_updater();
+            let result = updater.apply(server_ids, runtime_ids).await;
+            Ok(CommandValue {
+                fleet_update_apply: Some(Box::new(result)),
+                ..CommandValue::default()
+            })
+        }
+        Command::OpencodexSync { hosts, .. } => {
+            let updater = host.fleet_updater();
+            let result = updater.opencodex_sync(hosts).await;
+            Ok(CommandValue {
+                opencodex_sync: Some(Box::new(result)),
+                ..CommandValue::default()
+            })
+        }
+        _ => Err(command_error(Reason::InvalidRequest, "unexpected fleet updater command").into()),
     }
 }
 
@@ -3770,6 +3849,10 @@ async fn execute_2(host: &Host, frame: Command, arrived: tokio::time::Instant) -
         Command::ListDesktopApps { .. } => Err(Refused::passing(
             Reason::NotAvailable,
             "desktop apps listing is not available on this host",
+        )),
+        Command::NativeAppIconUrl { .. } => Err(Refused::passing(
+            Reason::NotAvailable,
+            "native app icons are not available on this host",
         )),
         Command::RevokeComputerUseApp { thread_id, app, .. } => {
             Box::pin(revoke_computer_use_app(host, thread_id, app)).await
@@ -6516,6 +6599,10 @@ impl WsHost for Host {
         Some(self.inner.assets.clone())
     }
 
+    fn uploads(&self) -> Option<Arc<crate::assets::uploads::AttachmentUploads>> {
+        Some(self.inner.uploads.clone())
+    }
+
     fn cards_caught_up(&self) {
         // The search backfill of an incomplete index waits for the first cards frame (owner
         // 2026-11-29); started once.
@@ -6644,6 +6731,7 @@ async fn list_desktop_apps(host: &Host, thread_id: Option<ThreadId>) -> CommandR
     let has_app_engine = host.inner.opts.app_engine.is_some();
     let computer_use_enabled = has_app_engine && !computer_use_disabled_by_setting;
     let home_dir = host.inner.opts.skills_home_dir.clone();
+    let assets = host.inner.assets.clone();
 
     let listing = tokio::task::spawn_blocking(move || {
         let always_allowed = match (&desk, &thread_id) {
@@ -6658,7 +6746,9 @@ async fn list_desktop_apps(host: &Host, thread_id: Option<ThreadId>) -> CommandR
             has_app_engine,
             home_dir: home_dir.as_deref(),
         };
-        crate::cua::desktop_apps::list_desktop_apps(&ctx, provider.as_deref())
+        let mut listing = crate::cua::desktop_apps::list_desktop_apps(&ctx, provider.as_deref());
+        crate::cua::desktop_apps::enrich_desktop_app_icons(&mut listing.apps, &assets);
+        listing
     })
     .await
     .map_err(|_| command_error(Reason::Internal, "could not list desktop apps"))?;
@@ -6667,6 +6757,45 @@ async fn list_desktop_apps(host: &Host, thread_id: Option<ThreadId>) -> CommandR
         desktop_apps: Some(listing),
         ..CommandValue::default()
     })
+}
+
+/// Lane CM-5: resolves a native desktop app icon (`.app` path, bundle/app id, or display name)
+/// without triggering OS permission prompts, caches bounded 64x64 PNGs under
+/// `<dataDir>/cache/native-app-icons/`, and mints a `/api/assets/{token}/native-app-icon.png` URL.
+async fn native_app_icon_url(host: &Host, app: goat2_contracts::NativeAppIconRef) -> CommandReply {
+    let assets = host.inner.assets.clone();
+    let provider = host.desktop_apps_provider().cloned();
+    let home_dir = host.inner.opts.skills_home_dir.clone();
+
+    let minted = tokio::task::spawn_blocking(move || {
+        let bundle_path = crate::cua::desktop_apps::find_app_bundle_path(
+            &app,
+            home_dir.as_deref(),
+            provider.as_deref(),
+        )
+        .ok_or(crate::assets::AssetError::NotFound)?;
+        assets.mint_native_app_icon_for_bundle(&bundle_path, true)
+    })
+    .await
+    .map_err(|_| command_error(Reason::Internal, "native app icon lookup did not finish"))?;
+
+    match minted {
+        Ok(url) => Ok(CommandValue {
+            asset_url: Some(url),
+            ..CommandValue::default()
+        }),
+        Err(crate::assets::AssetError::Outside | crate::assets::AssetError::InvalidId) => Err(
+            command_error(Reason::InvalidRequest, "invalid native app bundle path"),
+        ),
+        Err(crate::assets::AssetError::NotFound) => Err(command_error(
+            Reason::AttachmentNotFound,
+            "native app icon was not found",
+        )),
+        Err(_) => Err(command_error(
+            Reason::Internal,
+            "could not resolve native app icon",
+        )),
+    }
 }
 
 /// `handoff_take_over`: the thread, an open request and its kind are checked here; the take over
@@ -6747,6 +6876,72 @@ impl Host {
         };
         let _ = self.inner.computer_use_state.send_replace(state);
         resumed
+    }
+
+    /// Notifies the computer-use engine of OS session lock/unlock transitions.
+    pub async fn on_computer_use_session_lock(&self, locked: bool, reasons: &[String]) {
+        if let Some(engine) = self.inner.opts.app_engine.as_ref() {
+            engine.on_session_lock(locked, reasons).await;
+        }
+    }
+
+    /// Invalidates any cached computer-use readiness answer so the next check probes live.
+    pub fn invalidate_computer_use_readiness(&self) {
+        if let Some(engine) = self.inner.opts.app_engine.as_ref() {
+            engine.invalidate_readiness();
+        }
+    }
+
+    /// Live computer-use activity and safety state snapshot.
+    pub fn cua_activity_state(&self) -> crate::screen::app_port::CuaActivityState {
+        if let Some(engine) = self.inner.opts.app_engine.as_ref() {
+            return engine.cua_activity_state();
+        }
+        let emergency_stopped = self.inner.computer_use_state.borrow().emergency_stopped;
+        crate::screen::app_port::CuaActivityState {
+            active: false,
+            emergency_stopped,
+            session_locked: false,
+            escape_tap_available: crate::cua::permissions::input_monitoring_granted(),
+        }
+    }
+
+    /// Subscribes to live computer-use activity and safety state transitions.
+    pub fn watch_cua_activity(
+        &self,
+    ) -> Option<tokio::sync::watch::Receiver<crate::screen::app_port::CuaActivityState>> {
+        self.inner
+            .opts
+            .app_engine
+            .as_ref()
+            .and_then(|engine| engine.watch_cua_activity())
+    }
+
+    /// Probes live computer-use permissions through the cryptographically verified helper/driver
+    /// and syncs the probed Input Monitoring status back into the engine's live activity state.
+    pub async fn read_computer_use_permissions(&self) -> goat2_contracts::ComputerUsePermissions {
+        let enabled = self.inner.settings.get().computer_use_enabled;
+        let busy = crate::cua::driver::is_helper_busy();
+        let (launch, diagnostic) =
+            crate::cua::status::resolve_launch_for(&self.inner.opts.data_dir, busy).await;
+        let has_helper = launch.as_ref().is_some_and(|l| l.helper.is_some());
+        let probed =
+            crate::cua::status::read_with_meta_and_input_monitoring(launch, enabled, diagnostic)
+                .await;
+        if let Some(engine) = self.inner.opts.app_engine.as_ref() {
+            if let Some(avail) = probed.input_monitoring {
+                engine.update_escape_tap_available(avail);
+            } else if has_helper {
+                engine.update_escape_tap_available(false);
+            }
+        }
+        let mut perms = probed.permissions;
+        let app_diag = self.screen_app_diagnostic(&ThreadId::new("_host")).await;
+        if perms.diagnostic_reason.is_none() && !app_diag.available && !app_diag.message.is_empty()
+        {
+            perms.diagnostic_reason = Some(app_diag.message);
+        }
+        perms
     }
 
     /// Structured diagnostic explaining why `screen.app()` is or is not available on this host.

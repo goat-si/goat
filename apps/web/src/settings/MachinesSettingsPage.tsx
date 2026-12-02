@@ -2,6 +2,7 @@
 // host-wired machine controls, capability-gated device pairing, and live diagnostics disclosure.
 import { useEffect, useRef, useState } from "react";
 import type { FleetAlert, FleetMachine, FleetSnapshot } from "@goat2/contracts-rs";
+import { ProviderUpdatesAction, V1Boundary } from "@v1/surfaces";
 import { useFleetFeed } from "../fleet/useFleetFeed.ts";
 import {
   commandMessage,
@@ -632,6 +633,9 @@ function MachineList(props: {
           </>
         ) : null}
       </div>
+      <V1Boundary style={{ marginBottom: 6 }}>
+        <ProviderUpdatesAction variant="machines" className="w-full justify-center" />
+      </V1Boundary>
       <button
         type="button"
         disabled

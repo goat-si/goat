@@ -225,6 +225,163 @@ pub struct ToolOutputSettle {
     pub extra: BTreeMap<String, serde_json::Value>,
 }
 
+/// One inner GOAT tool invocation recorded inside a Universal Code Mode (`goat_run`) cell.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CodeRunInnerCall {
+    pub path: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub args_summary: Option<String>,
+    pub status: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nonnull"
+    )]
+    #[ts(optional, type = "number")]
+    #[schemars(with = "f64")]
+    pub duration_ms: Option<serde_json::Number>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub summary: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub error_code: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "bool")]
+    pub parallel: Option<bool>,
+    /// Keys from a newer build, kept as written (they count toward the 8 KiB bound).
+    #[serde(flatten)]
+    #[ts(skip)]
+    pub extra: BTreeMap<String, serde_json::Value>,
+}
+
+/// Safe bound target display label for a `goat_screen_run` cell (GOAT 1 `ScreenTargetLabel`
+/// parity): desktop app name + optional bundle id, or browser tab hostname only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ScreenTargetLabel {
+    pub kind: String,
+    pub label: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub bundle_id: Option<String>,
+    /// Keys from a newer build, kept as written (they count toward the 8 KiB bound).
+    #[serde(flatten)]
+    #[ts(skip)]
+    pub extra: BTreeMap<String, serde_json::Value>,
+}
+
+/// Safe whitelisted metadata preserved on a `goat_screen_run` row (GOAT 1 parity: one-line cell
+/// title, bound app/tab target labels, fixed-vocabulary step verbs, action count, status and
+/// duration; never raw JS source, DOM text, typed values, or secrets).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ScreenRunMeta {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub cell_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub title: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub status: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub action: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nonnull"
+    )]
+    #[ts(optional, type = "number")]
+    #[schemars(with = "f64")]
+    pub action_count: Option<serde_json::Number>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nonnull"
+    )]
+    #[ts(optional, type = "number")]
+    #[schemars(with = "f64")]
+    pub duration_ms: Option<serde_json::Number>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Vec<String>")]
+    pub steps: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Vec<ScreenTargetLabel>")]
+    pub targets: Option<Vec<ScreenTargetLabel>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub error_code: Option<String>,
+    /// Keys from a newer build, kept as written (they count toward the 8 KiB bound).
+    #[serde(flatten)]
+    #[ts(skip)]
+    pub extra: BTreeMap<String, serde_json::Value>,
+}
+
 /// v1 `CompactToolOutput`. Built by the engines from a raw tool result (lane B's port of
 /// `compactDynamicToolOutput`); at most [COMPACT_TOOL_OUTPUT_MAX_BYTES] as compact JSON.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
@@ -336,6 +493,34 @@ pub struct CompactToolOutput {
     #[ts(optional)]
     #[schemars(with = "ToolOutputSettle")]
     pub settle: Option<ToolOutputSettle>,
+    /// Decomposed inner GOAT tool calls executed inside a Universal Code Mode (`goat_run`) cell.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Vec<CodeRunInnerCall>")]
+    pub inner_calls: Option<Vec<CodeRunInnerCall>>,
+    /// Total inner calls executed in a `goat_run` cell when `innerCalls` was truncated to fit
+    /// [COMPACT_TOOL_OUTPUT_MAX_BYTES].
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nonnull"
+    )]
+    #[ts(optional, type = "number")]
+    #[schemars(with = "f64")]
+    pub inner_calls_total: Option<serde_json::Number>,
+    /// Safe whitelisted metadata for a `goat_screen_run` cell (never raw code/DOM/secrets).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "ScreenRunMeta")]
+    pub screen_run: Option<ScreenRunMeta>,
     /// Keys from a newer build, kept as written. Writers (lane B's port of v1
     /// `compactDynamicToolOutput`) emit only v1's keys, so extras appear only from a newer build;
     /// they count toward the 8 KiB bound, and one that repeats a typed key is refused on write.
@@ -393,6 +578,18 @@ pub fn compact_tool_output_is_writable(value: &CompactToolOutput) -> bool {
         .settle
         .as_ref()
         .is_none_or(|s| clear(&s.extra, keys::SETTLE));
+    let inner_calls = value
+        .inner_calls
+        .iter()
+        .flatten()
+        .all(|c| clear(&c.extra, keys::INNER_CALL));
+    let screen_run = value.screen_run.as_ref().is_none_or(|s| {
+        clear(&s.extra, keys::SCREEN_RUN)
+            && s.targets
+                .iter()
+                .flatten()
+                .all(|t| clear(&t.extra, keys::SCREEN_TARGET))
+    });
     clear(&value.extra, keys::TOP)
         && canonical(&value.status)
         && html
@@ -400,7 +597,44 @@ pub fn compact_tool_output_is_writable(value: &CompactToolOutput) -> bool {
         && thread
         && threads
         && settle
+        && inner_calls
+        && screen_run
         && compact_tool_output_bytes(value) <= COMPACT_TOOL_OUTPUT_MAX_BYTES
+}
+
+/// Trim variable-length code/screen metadata fields in place until
+/// [compact_tool_output_is_writable] holds (or only non-cell fields remain). Shared by host
+/// recovery, live approval redaction, and thread-store sealing so all layers enforce the same
+/// 8 KiB fallback order.
+pub fn fit_compact_tool_output(meta: &mut CompactToolOutput) {
+    if compact_tool_output_is_writable(meta) {
+        return;
+    }
+    if let Some(calls) = meta.inner_calls.as_mut() {
+        for call in calls.iter_mut() {
+            call.args_summary = None;
+            call.summary = None;
+        }
+    }
+    while !compact_tool_output_is_writable(meta) {
+        let Some(calls) = meta.inner_calls.as_mut() else {
+            break;
+        };
+        if calls.pop().is_none() {
+            meta.inner_calls = None;
+            break;
+        }
+        if calls.is_empty() {
+            meta.inner_calls = None;
+        }
+    }
+    if !compact_tool_output_is_writable(meta) {
+        meta.inner_calls = None;
+        meta.inner_calls_total = None;
+    }
+    if !compact_tool_output_is_writable(meta) {
+        meta.screen_run = None;
+    }
 }
 
 /// The typed key names of each object, which its `extra` may not use. A test serializes every
@@ -420,6 +654,9 @@ mod keys {
         "linkedCount",
         "unlinkedCount",
         "settle",
+        "innerCalls",
+        "innerCallsTotal",
+        "screenRun",
     ];
     pub const HTML: &[&str] = &["attachmentId", "title", "height", "heights"];
     pub const APP: &[&str] = &[
@@ -441,6 +678,27 @@ mod keys {
     pub const THREAD: &[&str] = &["threadId"];
     pub const ENTRY: &[&str] = &["threadId", "status"];
     pub const SETTLE: &[&str] = &["outcome", "reason"];
+    pub const INNER_CALL: &[&str] = &[
+        "path",
+        "argsSummary",
+        "status",
+        "durationMs",
+        "summary",
+        "errorCode",
+        "parallel",
+    ];
+    pub const SCREEN_TARGET: &[&str] = &["kind", "label", "bundleId"];
+    pub const SCREEN_RUN: &[&str] = &[
+        "cellId",
+        "title",
+        "status",
+        "action",
+        "actionCount",
+        "durationMs",
+        "steps",
+        "targets",
+        "errorCode",
+    ];
 }
 
 /// A JSON value read with every object key at most once (serde_json's `Value` keeps the last of
@@ -633,6 +891,34 @@ mod tests {
             reason: "r".into(),
             extra: BTreeMap::new(),
         };
+        let inner_call = CodeRunInnerCall {
+            path: "project.list".into(),
+            args_summary: Some("{}".into()),
+            status: "completed".into(),
+            duration_ms: Some(12.into()),
+            summary: Some("ok".into()),
+            error_code: Some("none".into()),
+            parallel: Some(false),
+            extra: BTreeMap::new(),
+        };
+        let screen_target = ScreenTargetLabel {
+            kind: "app".into(),
+            label: "Calculator".into(),
+            bundle_id: Some("com.apple.calculator".into()),
+            extra: BTreeMap::new(),
+        };
+        let screen_run = ScreenRunMeta {
+            cell_id: Some("cell_1".into()),
+            title: Some("Calculator: 1 + 1".into()),
+            status: Some("completed".into()),
+            action: Some("input".into()),
+            action_count: Some(2.into()),
+            duration_ms: Some(100.into()),
+            steps: Some(vec!["bindApp".into(), "click".into()]),
+            targets: Some(vec![screen_target.clone()]),
+            error_code: Some("none".into()),
+            extra: BTreeMap::new(),
+        };
         let top = CompactToolOutput {
             is_error: Some(true),
             thread_id: Some("t".into()),
@@ -647,6 +933,9 @@ mod tests {
             linked_count: Some(1.into()),
             unlinked_count: Some(1.into()),
             settle: Some(settle.clone()),
+            inner_calls: Some(vec![inner_call.clone()]),
+            inner_calls_total: Some(1.into()),
+            screen_run: Some(screen_run.clone()),
             extra: BTreeMap::new(),
         };
         assert_eq!(names(&top), sorted(keys::TOP));
@@ -657,6 +946,9 @@ mod tests {
         assert_eq!(names(&thread), sorted(keys::THREAD));
         assert_eq!(names(&entry), sorted(keys::ENTRY));
         assert_eq!(names(&settle), sorted(keys::SETTLE));
+        assert_eq!(names(&inner_call), sorted(keys::INNER_CALL));
+        assert_eq!(names(&screen_target), sorted(keys::SCREEN_TARGET));
+        assert_eq!(names(&screen_run), sorted(keys::SCREEN_RUN));
         assert!(compact_tool_output_is_writable(&top));
 
         // A status built as Unknown with a known wire name is refused (it would read back known).

@@ -434,6 +434,12 @@ pub fn log_route_label(path: &str) -> &'static str {
         "/lifecycle/stop" => "/lifecycle/stop",
         "/lifecycle/stop-if-owned" => "/lifecycle/stop-if-owned",
         "/lifecycle/stop-if-idle" => "/lifecycle/stop-if-idle",
+        "/lifecycle/cua/session-lock" => "/lifecycle/cua/session-lock",
+        "/lifecycle/cua/invalidate-readiness" => "/lifecycle/cua/invalidate-readiness",
+        "/lifecycle/cua/emergency-stop" => "/lifecycle/cua/emergency-stop",
+        "/lifecycle/cua/status" => "/lifecycle/cua/status",
+        "/lifecycle/cua/events" => "/lifecycle/cua/events",
+        "/lifecycle/cua/permissions" => "/lifecycle/cua/permissions",
         "/debug/mesh" => "/debug/mesh",
         "/debug/overflow" => "/debug/overflow",
         "/debug/mesh/remove" => "/debug/mesh/remove",
@@ -1937,5 +1943,19 @@ mod tests {
             guard.check_request(&Method::GET, &speech_uri, &speech_no_origin),
             Err(GuardRejection::CrossSiteRejected)
         );
+    }
+
+    #[test]
+    fn log_route_label_recognizes_lifecycle_cua_routes() {
+        for path in [
+            "/lifecycle/cua/session-lock",
+            "/lifecycle/cua/invalidate-readiness",
+            "/lifecycle/cua/emergency-stop",
+            "/lifecycle/cua/status",
+            "/lifecycle/cua/events",
+            "/lifecycle/cua/permissions",
+        ] {
+            assert_eq!(log_route_label(path), path);
+        }
     }
 }

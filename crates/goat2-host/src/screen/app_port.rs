@@ -381,6 +381,16 @@ impl AppAvailabilityDiagnostic {
     }
 }
 
+/// Live computer-use activity and safety state exposed to the desktop shell and lifecycle routes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CuaActivityState {
+    pub active: bool,
+    pub emergency_stopped: bool,
+    pub session_locked: bool,
+    pub escape_tap_available: bool,
+}
+
 #[async_trait]
 pub trait AppEngine: Send + Sync {
     /// Cheap and side-effect free. Asked before a cell's first app call and for screen_run's
@@ -456,6 +466,25 @@ pub trait AppEngine: Send + Sync {
 
     /// Hide and forget any app-engine-tracked cursor targets belonging to `thread_id`.
     fn clear_thread_cursors(&self, _thread_id: &str) {}
+
+    /// Notifies the engine of OS session lock/unlock (or wake / user-did-become-active) transitions.
+    async fn on_session_lock(&self, _locked: bool, _reasons: &[String]) {}
+
+    /// Invalidates any cached readiness probe result so the next check re-probes live.
+    fn invalidate_readiness(&self) {}
+
+    /// Live snapshot of computer-use activity and safety state.
+    fn cua_activity_state(&self) -> CuaActivityState {
+        CuaActivityState::default()
+    }
+
+    /// Subscribes to live computer-use activity and safety state transitions.
+    fn watch_cua_activity(&self) -> Option<tokio::sync::watch::Receiver<CuaActivityState>> {
+        None
+    }
+
+    /// Updates whether the active helper/host has Input Monitoring for physical Esc emergency stop.
+    fn update_escape_tap_available(&self, _available: bool) {}
 }
 
 /// Scripted app engine for P3-S dispatcher tests. Not used by production code.

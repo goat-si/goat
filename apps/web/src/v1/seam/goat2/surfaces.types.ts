@@ -3,8 +3,8 @@
 // surfaces.ts, and tsconfig.v1.json checks that surfaces.ts implements exactly these declarations. Declarations only,
 // valid under both compiler setups.
 import type { ComponentType, HTMLAttributes, KeyboardEvent as ReactKeyboardEvent, ReactNode, SVGProps } from "react";
-export type ComposerUploadItem = { id: string; type: "image" | "file"; name: string; mimeType: string; sizeBytes: number; previewUrl?: string; status: "uploading" | "ready" | "failed"; progress?: number; reason?: string; retryable?: boolean };
-export type ComposerUploads = { available: boolean; add: (files: File[]) => void; remove: (id: string) => void; retry: (id: string) => void; clearSent: (sentAttachmentIds?: ReadonlyArray<string>) => void; items: ComposerUploadItem[]; attachments: import("@goat2/contracts-rs").ChatAttachmentInput[]; pending: boolean; hasFailed: boolean };
+export type ComposerUploadItem = { id: string; type: "image" | "file"; name: string; mimeType: string; sizeBytes: number; previewUrl?: string; status: "uploading" | "ready" | "failed"; progress?: number; reason?: string; retryable?: boolean; snapShotContext?: import("../../../env.d.ts").DesktopSnapShotContext };
+export type ComposerUploads = { available: boolean; add: (files: File[]) => void; addSnapShot?: (result: Extract<import("../../../env.d.ts").DesktopSnapShotCaptureResult, { readonly ok: true }>) => void; remove: (id: string) => void; retry: (id: string) => void; clearSent: (sentAttachmentIds?: ReadonlyArray<string>) => void; items: ComposerUploadItem[]; attachments: import("@goat2/contracts-rs").ChatAttachmentInput[]; pending: boolean; hasFailed: boolean };
 export declare function useComposerAttachmentUploads(input: { threadId: string | null }): ComposerUploads;
 export declare function projectTitleNeedsUpdate(title: string, custom: boolean, next: string, edited: boolean): boolean;
 export declare function projectSettingsToast(type: "error" | "warning", title: string, description?: string): void;
@@ -878,6 +878,12 @@ export declare function createV1ThreadChipInsertion(
   title: string,
 ): V1ComposerChipInsertion;
 
+/** Expands composer capability markdown chips into GOAT 1 `<goat_context version="1">` payloads. */
+export declare function expandV1CapabilityChipsForSend(text: string): string;
+
+/** Collapses projected capability payloads back into editable composer capability markdown chips. */
+export declare function collapseV1CapabilityContextForDraft(text: string): string;
+
 /** Collapsed >= 32KB pasted text pill stored alongside a composer draft (W5-S1). */
 export interface V1LargePasteChip {
   readonly id: string;
@@ -923,7 +929,8 @@ export type V1ComposerChipInsertion =
   | { readonly type: "composer-model"; readonly attrs: { readonly instanceId: string; readonly model: string; readonly label: string; readonly source: string } }
   | { readonly type: "composer-tab"; readonly attrs: { readonly tabId: string; readonly title: string; readonly url: string; readonly source: string } }
   | { readonly type: "composer-thread"; readonly attrs: { readonly threadId: string; readonly title: string; readonly source: string } }
-  | { readonly type: "composer-app"; readonly attrs: { readonly bundleId: string; readonly name: string; readonly windowId: string; readonly windowTitle: string; readonly label: string; readonly source: string } };
+  | { readonly type: "composer-app"; readonly attrs: { readonly bundleId: string; readonly name: string; readonly bundlePath?: string | undefined; readonly iconUrl?: string | undefined; readonly windowId: string; readonly windowTitle: string; readonly label: string; readonly source: string } }
+  | { readonly type: "composer-capability"; readonly attrs: { readonly capability: "browser" | "computer-use"; readonly contextId: "capability_browser" | "capability_computer-use"; readonly label: "Browser" | "Computer"; readonly source: string } };
 
 /** 7-source unified composer skill catalog classification (G37 + D-2026-12-01-Q). */
 export type V1ComposerSkillSourceKind =
@@ -968,12 +975,13 @@ export interface V1ProviderSlashCommand {
 
 /** Suggestion item rendered by V1ComposerTriggerMenu (W5-S2 + Web-S2/S3 + G37). */
 export type V1ComposerTriggerItem =
+  | { readonly id: "capability_browser" | "capability_computer-use"; readonly kind: "capability"; readonly category: "Capabilities" | "Recent"; readonly capability: "browser" | "computer-use"; readonly label: "Browser" | "Computer"; readonly description: string }
   | { readonly id: string; readonly kind: "path"; readonly category: "Files & folders" | "Recent"; readonly path: string; readonly pathKind: "file" | "directory"; readonly label: string; readonly description: string }
   | { readonly id: string; readonly kind: "tab"; readonly category: "Open tabs" | "Recent"; readonly tabId: string; readonly title: string; readonly url: string; readonly label: string; readonly description: string }
   | { readonly id: string; readonly kind: "thread"; readonly category: "Threads" | "Recent"; readonly threadId: string; readonly title: string; readonly label: string; readonly description: string }
   | { readonly id: string; readonly kind: "model"; readonly category: "Models" | "Recent"; readonly instanceId: string; readonly model: string; readonly driver: string; readonly label: string; readonly description: string }
-  | { readonly id: string; readonly kind: "app"; readonly category: "Apps" | "Recent"; readonly bundleId: string; readonly name: string; readonly localizedName?: string | undefined; readonly running: boolean; readonly frontmostBeforeGoat?: boolean | undefined; readonly alwaysAllowed?: boolean | undefined; readonly label: string; readonly description: string }
-  | { readonly id: string; readonly kind: "window"; readonly category: "Apps" | "Windows"; readonly bundleId: string; readonly appName: string; readonly windowId: string; readonly windowTitle: string; readonly nested: boolean; readonly running: boolean; readonly label: string; readonly description: string }
+  | { readonly id: string; readonly kind: "app"; readonly category: "Apps" | "Recent"; readonly bundleId: string; readonly name: string; readonly bundlePath?: string | undefined; readonly iconUrl?: string | undefined; readonly localizedName?: string | undefined; readonly running: boolean; readonly frontmostBeforeGoat?: boolean | undefined; readonly alwaysAllowed?: boolean | undefined; readonly label: string; readonly description: string }
+  | { readonly id: string; readonly kind: "window"; readonly category: "Apps" | "Windows"; readonly bundleId: string; readonly appName: string; readonly bundlePath?: string | undefined; readonly iconUrl?: string | undefined; readonly windowId: string; readonly windowTitle: string; readonly nested: boolean; readonly running: boolean; readonly label: string; readonly description: string }
   | { readonly id: string; readonly kind: "category"; readonly category: "Categories"; readonly prefix: "@skill:" | "@app:" | "@file:" | "@thread:" | "@tab:"; readonly label: string; readonly description: string }
   | { readonly id: string; readonly kind: "cua-notice"; readonly category: "Apps"; readonly reason: string; readonly settingsAction?: string | undefined; readonly label: string; readonly description: string }
   | { readonly id: string; readonly kind: "skill"; readonly category: "Skills" | "Global & Workspace" | "Antigravity" | "Codex" | "Claude" | "Built-in" | "Other harnesses" | "Global skills" | "Provider skills" | "Built-in skills" | "Recent"; readonly name: string; readonly displayName: string; readonly sourceKind: V1ProviderSkillSourceKind; readonly catalogSource?: V1ComposerSkillSourceKind | undefined; readonly shadowed?: ReadonlyArray<V1ComposerSkillSourceKind> | undefined; readonly zone?: "available" | "other" | undefined; readonly pluginName?: string | undefined; readonly label: string; readonly description: string }
@@ -1519,3 +1527,28 @@ export interface V1SoftDeletedThreadsShelfProps {
   readonly onDeletePermanently: (threadId: string) => void;
 }
 export declare const V1SoftDeletedThreadsShelf: ComponentType<V1SoftDeletedThreadsShelfProps>;
+
+/** GOAT 1 parity Fleet Update modal trigger and dialog (`App & servers` | `Runtimes`). */
+export type FleetUpdateTab = "app_and_servers" | "runtimes";
+export interface ProviderUpdatesActionProps {
+  readonly variant?: "button" | "sidebar" | "machines" | "settingsRow";
+  readonly autoCheck?: boolean;
+  readonly initialTab?: FleetUpdateTab;
+  readonly defaultOpen?: boolean;
+  readonly onOpenChange?: (open: boolean) => void;
+  readonly className?: string;
+}
+export interface UpdateEverythingDialogProps {
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+  readonly initialTab?: FleetUpdateTab;
+  readonly initialCheck?: import("../../../host/fleetUpdateRpc.ts").FleetUpdateCheckResult | null;
+  readonly onSnapshotChange?: (
+    snapshot: import("../../../host/fleetUpdateRpc.ts").FleetUpdateCheckResult,
+    counts: { readonly appAndServers: number; readonly runtimes: number; readonly total: number },
+  ) => void;
+  readonly checkingMorePollMs?: number;
+  readonly maxCheckingMorePolls?: number;
+}
+export declare const ProviderUpdatesAction: ComponentType<ProviderUpdatesActionProps>;
+export declare const UpdateEverythingDialog: ComponentType<UpdateEverythingDialogProps>;

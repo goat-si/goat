@@ -17,6 +17,7 @@ checks=(
   "OverlayOrder.swift:OverlayOrderTests.swift"
   "OverlayOrder.swift:OverlayFollowTests.swift"
   "HelperSafety.swift:HelperSafetyTests.swift"
+  "FrameScale.swift:FrameScaleTests.swift"
 )
 failed=0
 for pair in "${checks[@]}"; do

@@ -1,0 +1,3904 @@
+//! Fleet-wide auto-updater backend (`fleet_update_check`, `fleet_update_apply`, `opencodex_sync`).
+//!
+//! Ports GOAT 1's `UpdateEverything` backend semantics (`App & servers`, `Runtimes`,
+//! `OpenCodex` Home-before-Children ordering, and `Sync OpenCodex`) with:
+//! - Canonical machine deduplication across Pen and SSH aliases via [`crate::remote_update::normalize_alias`].
+//! - Bounded-concurrency parallel scanning with per-host timeouts and non-blocking soft-budget
+//!   partial progress (`checking_more = true`, `timed_out_hosts`).
+//! - Short-held `std::sync::Mutex` snapshot cache (never held across `.await`).
+//! - Strict fail-closed OpenCodex ordering: Home ALWAYS updates/syncs and completes before ANY
+//!   Child starts; if Home fails, all Children are skipped without executing.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use goat2_contracts::fleet_update::{
+    FleetApplyItemResult, FleetApplyItemStatus, FleetHostError, FleetRuntimeKind,
+    FleetRuntimeUpdateEntry, FleetServerKind, FleetServerUpdateEntry, FleetUpdateApplyResult,
+    FleetUpdateCheckResult, OpenCodexHostSyncFailure, OpenCodexRole, OpenCodexSyncResult,
+};
+use tokio::process::Command;
+use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
+
+use crate::remote_update::normalize_alias;
+
+/// Provider CLI runtimes scanned and updated in-place across fleet machines.
+pub const PROVIDER_CLI_RUNTIMES: &[&str] = &["codex", "claude", "agy", "cursor", "opencode", "pi"];
+
+/// Canonical runtime name for OpenCodex (`ocx`).
+pub const OPENCODEX_RUNTIME: &str = "opencodex";
+
+/// Callback returning dynamic remote fleet peers (for example, Pen-linked machines).
+pub type RemotePeersFn = Arc<dyn Fn() -> Vec<FleetTarget> + Send + Sync>;
+
+/// Configuration controlling concurrency and timeouts for [`FleetUpdater`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FleetUpdaterConfig {
+    /// Maximum number of concurrent host probes / apply operations (clamped to `>= 1`).
+    pub max_concurrency: usize,
+    /// Per-host timeout for probing server & runtimes.
+    pub per_host_timeout: Duration,
+    /// Soft wall-clock budget for `check()`: if exceeded while some hosts are still running,
+    /// completed hosts are returned immediately with `checking_more = true` and unfinished hosts
+    /// listed in `timed_out_hosts`.
+    pub check_soft_budget: Duration,
+    /// Per-item timeout for `apply_server_update` and `apply_runtime_update`.
+    pub apply_timeout: Duration,
+    /// Per-host timeout for `sync_opencodex`.
+    pub sync_timeout: Duration,
+}
+
+impl Default for FleetUpdaterConfig {
+    fn default() -> Self {
+        Self {
+            max_concurrency: 4,
+            per_host_timeout: Duration::from_secs(10),
+            check_soft_budget: Duration::from_secs(15),
+            apply_timeout: Duration::from_secs(300),
+            sync_timeout: Duration::from_secs(30),
+        }
+    }
+}
+
+impl FleetUpdaterConfig {
+    /// Returns `max_concurrency` clamped to at least 1.
+    #[must_use]
+    pub fn effective_max_concurrency(&self) -> usize {
+        self.max_concurrency.max(1)
+    }
+}
+
+/// Discovered local or remote machine eligible for fleet update operations.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FleetTarget {
+    /// Canonical identifier (e.g. `"local"`, peer device/node id, or normalized SSH alias).
+    pub id: String,
+    /// Address or SSH alias (`"local"` for this machine).
+    pub host: String,
+    /// Human-readable machine label.
+    pub machine_label: String,
+    /// Whether this target represents the local machine.
+    pub is_local: bool,
+    /// Platform tag (e.g. `"linux-x64"`, `"darwin-arm64"`, `"unknown"`).
+    pub platform: String,
+    /// Known aliases (Pen node ids, FQDNs, SSH aliases) used to deduplicate machines.
+    pub aliases: Vec<String>,
+}
+
+/// Probe result for a single desktop app or `goat2-host` server on a target machine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerProbeSnapshot {
+    pub kind: FleetServerKind,
+    pub platform: String,
+    pub current_version: Option<String>,
+    pub available_version: Option<String>,
+    pub selectable: bool,
+    pub reason: Option<String>,
+}
+
+/// Probe result for a single provider CLI or OpenCodex runtime on a target machine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuntimeProbeSnapshot {
+    pub runtime: String,
+    pub kind: FleetRuntimeKind,
+    pub open_codex_role: Option<OpenCodexRole>,
+    pub current_version: Option<String>,
+    pub available_version: Option<String>,
+    pub selectable: bool,
+    pub reason: Option<String>,
+}
+
+/// Outcome returned by a backend after applying one server or runtime update step.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApplyStepOutcome {
+    pub status: FleetApplyItemStatus,
+    pub from_version: Option<String>,
+    pub to_version: Option<String>,
+}
+
+/// Pluggable host/transport backend used by [`FleetUpdater`].
+#[async_trait]
+pub trait FleetBackend: Send + Sync + 'static {
+    /// Discovers local and remote machines, optionally narrowed by `hosts_filter`.
+    async fn discover_targets(&self, hosts_filter: Option<&[String]>) -> Vec<FleetTarget>;
+
+    /// Probes the desktop app (if present locally) and/or `goat2-host` server on `target`.
+    async fn probe_server(&self, target: &FleetTarget) -> Result<Vec<ServerProbeSnapshot>, String>;
+
+    /// Probes installed provider CLIs and OpenCodex on `target`.
+    async fn probe_runtimes(
+        &self,
+        target: &FleetTarget,
+    ) -> Result<Vec<RuntimeProbeSnapshot>, String>;
+
+    /// Applies a single server/app update on `target`.
+    async fn apply_server_update(
+        &self,
+        target: &FleetTarget,
+        entry: &FleetServerUpdateEntry,
+    ) -> Result<ApplyStepOutcome, String>;
+
+    /// Applies a single provider CLI or OpenCodex runtime update on `target`.
+    async fn apply_runtime_update(
+        &self,
+        target: &FleetTarget,
+        entry: &FleetRuntimeUpdateEntry,
+    ) -> Result<ApplyStepOutcome, String>;
+
+    /// Runs OpenCodex model sync into Codex config on `target`, returning the number of models
+    /// loaded.
+    async fn sync_opencodex(
+        &self,
+        target: &FleetTarget,
+        role: OpenCodexRole,
+    ) -> Result<u32, String>;
+}
+
+#[derive(Debug, Clone)]
+struct CachedFleetSnapshot {
+    check_result: FleetUpdateCheckResult,
+    server_targets: HashMap<String, FleetTarget>,
+    runtime_targets: HashMap<String, FleetTarget>,
+}
+
+enum TargetProbeOutcome {
+    Completed {
+        target: FleetTarget,
+        servers: Vec<FleetServerUpdateEntry>,
+        runtimes: Vec<FleetRuntimeUpdateEntry>,
+        errors: Vec<FleetHostError>,
+    },
+    TimedOut {
+        target: FleetTarget,
+    },
+    Error {
+        target: FleetTarget,
+        error: String,
+    },
+}
+
+/// Coordinator for fleet-wide update checks, ordered applies, and OpenCodex model sync.
+pub struct FleetUpdater {
+    backend: Arc<dyn FleetBackend>,
+    config: FleetUpdaterConfig,
+    /// Short-held snapshot cache; NEVER locked across `.await`.
+    cache: Mutex<Option<CachedFleetSnapshot>>,
+}
+
+impl FleetUpdater {
+    /// Creates a new [`FleetUpdater`] with [`FleetUpdaterConfig::default()`].
+    #[must_use]
+    pub fn new(backend: Arc<dyn FleetBackend>) -> Self {
+        Self::with_config(backend, FleetUpdaterConfig::default())
+    }
+
+    /// Creates a new [`FleetUpdater`] with explicit configuration.
+    #[must_use]
+    pub fn with_config(backend: Arc<dyn FleetBackend>, config: FleetUpdaterConfig) -> Self {
+        Self {
+            backend,
+            config,
+            cache: Mutex::new(None),
+        }
+    }
+
+    /// Returns the active updater configuration.
+    #[must_use]
+    pub fn config(&self) -> &FleetUpdaterConfig {
+        &self.config
+    }
+
+    /// Returns the most recently cached [`FleetUpdateCheckResult`], if any.
+    #[must_use]
+    pub fn last_check(&self) -> Option<FleetUpdateCheckResult> {
+        self.read_cache().map(|snap| snap.check_result)
+    }
+
+    fn read_cache(&self) -> Option<CachedFleetSnapshot> {
+        let guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        guard.clone()
+    }
+
+    fn write_cache(&self, snapshot: CachedFleetSnapshot) {
+        let mut guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = Some(snapshot);
+    }
+
+    /// Scans local and remote fleet machines in parallel with bounded concurrency and
+    /// non-blocking soft-budget partial progress.
+    pub async fn check(
+        &self,
+        include_runtimes: bool,
+        hosts: Option<Vec<String>>,
+    ) -> FleetUpdateCheckResult {
+        let filter_slice = hosts.as_deref().filter(|h| !h.is_empty());
+        let discovered = self.backend.discover_targets(filter_slice).await;
+        let targets = filter_targets(deduplicate_targets(discovered), filter_slice);
+
+        let checked_at = crate::util::now_rfc3339();
+        let sem = Arc::new(Semaphore::new(self.config.effective_max_concurrency()));
+        let soft_deadline = tokio::time::Instant::now() + self.config.check_soft_budget;
+
+        let mut join_set: JoinSet<TargetProbeOutcome> = JoinSet::new();
+        for target in targets.clone() {
+            let backend = Arc::clone(&self.backend);
+            let sem = Arc::clone(&sem);
+            let per_host_timeout = self.config.per_host_timeout;
+            join_set.spawn(async move {
+                let Ok(_permit) = sem.acquire_owned().await else {
+                    return TargetProbeOutcome::Error {
+                        target,
+                        error: "fleet probe concurrency limiter closed".to_string(),
+                    };
+                };
+                match tokio::time::timeout(
+                    per_host_timeout,
+                    probe_single_target(backend.as_ref(), &target, include_runtimes),
+                )
+                .await
+                {
+                    Ok(outcome) => outcome,
+                    Err(_) => TargetProbeOutcome::TimedOut { target },
+                }
+            });
+        }
+
+        let mut completed_ids: HashSet<String> = HashSet::new();
+        let mut checking_more = false;
+        let mut timed_out_hosts: Vec<String> = Vec::new();
+        let mut errors: Vec<FleetHostError> = Vec::new();
+        let mut app_and_servers: Vec<FleetServerUpdateEntry> = Vec::new();
+        let mut runtimes: Vec<FleetRuntimeUpdateEntry> = Vec::new();
+        let mut server_targets: HashMap<String, FleetTarget> = HashMap::new();
+        let mut runtime_targets: HashMap<String, FleetTarget> = HashMap::new();
+
+        while !join_set.is_empty() {
+            match tokio::time::timeout_at(soft_deadline, join_set.join_next()).await {
+                Ok(Some(Ok(outcome))) => match outcome {
+                    TargetProbeOutcome::Completed {
+                        target,
+                        servers,
+                        runtimes: target_runtimes,
+                        errors: target_errors,
+                    } => {
+                        completed_ids.insert(target.id.clone());
+                        for entry in &servers {
+                            server_targets.insert(entry.id.clone(), target.clone());
+                        }
+                        for entry in &target_runtimes {
+                            runtime_targets.insert(entry.id.clone(), target.clone());
+                        }
+                        app_and_servers.extend(servers);
+                        runtimes.extend(target_runtimes);
+                        errors.extend(target_errors);
+                    }
+                    TargetProbeOutcome::TimedOut { target } => {
+                        completed_ids.insert(target.id.clone());
+                        checking_more = true;
+                        timed_out_hosts.push(target.host);
+                    }
+                    TargetProbeOutcome::Error { target, error } => {
+                        completed_ids.insert(target.id.clone());
+                        errors.push(FleetHostError {
+                            host: target.host,
+                            error,
+                        });
+                    }
+                },
+                Ok(Some(Err(join_err))) => {
+                    errors.push(FleetHostError {
+                        host: "fleet".to_string(),
+                        error: format!("probe task aborted: {join_err}"),
+                    });
+                }
+                Ok(None) => break,
+                Err(_) => {
+                    checking_more = true;
+                    join_set.abort_all();
+                    break;
+                }
+            }
+        }
+
+        for target in &targets {
+            if !completed_ids.contains(&target.id) {
+                checking_more = true;
+                timed_out_hosts.push(target.host.clone());
+            }
+        }
+
+        // Deterministic sorting: local machine first, then alphabetical by machine_label / id.
+        let local_hosts: HashSet<String> = targets
+            .iter()
+            .filter(|t| t.is_local)
+            .map(|t| t.host.clone())
+            .collect();
+
+        app_and_servers.sort_by(|a, b| {
+            b.is_local
+                .cmp(&a.is_local)
+                .then_with(|| {
+                    a.machine_label
+                        .to_ascii_lowercase()
+                        .cmp(&b.machine_label.to_ascii_lowercase())
+                })
+                .then_with(|| server_kind_rank(a.kind).cmp(&server_kind_rank(b.kind)))
+                .then_with(|| a.id.to_ascii_lowercase().cmp(&b.id.to_ascii_lowercase()))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+
+        runtimes.sort_by(|a, b| {
+            let a_local = local_hosts.contains(&a.host);
+            let b_local = local_hosts.contains(&b.host);
+            b_local
+                .cmp(&a_local)
+                .then_with(|| {
+                    a.machine_label
+                        .to_ascii_lowercase()
+                        .cmp(&b.machine_label.to_ascii_lowercase())
+                })
+                .then_with(|| {
+                    a.runtime
+                        .to_ascii_lowercase()
+                        .cmp(&b.runtime.to_ascii_lowercase())
+                })
+                .then_with(|| a.id.to_ascii_lowercase().cmp(&b.id.to_ascii_lowercase()))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+
+        timed_out_hosts.sort();
+        timed_out_hosts.dedup();
+        errors.sort_by(|a, b| a.host.cmp(&b.host).then_with(|| a.error.cmp(&b.error)));
+
+        let result = FleetUpdateCheckResult {
+            checked_at,
+            checking_more,
+            app_and_servers,
+            runtimes,
+            timed_out_hosts,
+            errors,
+        };
+
+        self.write_cache(CachedFleetSnapshot {
+            check_result: result.clone(),
+            server_targets,
+            runtime_targets,
+        });
+
+        result
+    }
+
+    /// Applies selected server and runtime updates across the fleet.
+    ///
+    /// Always enforces the OpenCodex Home-before-Children invariant (`open_codex_order_enforced =
+    /// true`): all selected OpenCodex Home instances update and finish strictly before any
+    /// OpenCodex Child starts. If any Home fails, all selected Children are skipped fail-closed
+    /// without invoking the backend.
+    pub async fn apply(
+        &self,
+        server_ids: Vec<String>,
+        runtime_ids: Vec<String>,
+    ) -> FleetUpdateApplyResult {
+        let server_ids = dedup_preserve_order(server_ids);
+        let runtime_ids = dedup_preserve_order(runtime_ids);
+
+        let snapshot = self
+            .ensure_snapshot_for_ids(&server_ids, &runtime_ids)
+            .await;
+
+        let mut resolved_servers: Vec<(usize, FleetServerUpdateEntry, FleetTarget)> = Vec::new();
+        let mut server_results: Vec<(usize, FleetApplyItemResult)> = Vec::new();
+        for (idx, req_id) in server_ids.iter().enumerate() {
+            if let Some((entry, target)) = resolve_server_entry(&snapshot, req_id) {
+                if let Some(short_circuit) = check_server_entry_actionable(entry) {
+                    server_results.push((idx, short_circuit));
+                } else {
+                    resolved_servers.push((idx, entry.clone(), target.clone()));
+                }
+            } else {
+                server_results.push((idx, unknown_target_result(req_id)));
+            }
+        }
+
+        let mut provider_clis: Vec<(usize, FleetRuntimeUpdateEntry, FleetTarget)> = Vec::new();
+        let mut pre_failed_runtimes: Vec<FleetApplyItemResult> = Vec::new();
+        let mut opencodex_homes: Vec<(FleetRuntimeUpdateEntry, FleetTarget)> = Vec::new();
+        let mut opencodex_children: Vec<(FleetRuntimeUpdateEntry, FleetTarget)> = Vec::new();
+        let mut opencodex_standalone: Vec<(FleetRuntimeUpdateEntry, FleetTarget)> = Vec::new();
+        let mut unknown_runtime_results: Vec<FleetApplyItemResult> = Vec::new();
+
+        for (idx, req_id) in runtime_ids.iter().enumerate() {
+            if let Some((entry, target)) = resolve_runtime_entry(&snapshot, req_id) {
+                match entry.kind {
+                    FleetRuntimeKind::ProviderCli => {
+                        if let Some(short_circuit) = check_runtime_entry_actionable(entry) {
+                            pre_failed_runtimes.push(short_circuit);
+                        } else {
+                            provider_clis.push((idx, entry.clone(), target.clone()));
+                        }
+                    }
+                    FleetRuntimeKind::Opencodex => match entry.open_codex_role {
+                        Some(OpenCodexRole::Home) => {
+                            opencodex_homes.push((entry.clone(), target.clone()));
+                        }
+                        Some(OpenCodexRole::Child) => {
+                            opencodex_children.push((entry.clone(), target.clone()));
+                        }
+                        None => {
+                            if let Some(short_circuit) = check_runtime_entry_actionable(entry) {
+                                pre_failed_runtimes.push(short_circuit);
+                            } else {
+                                opencodex_standalone.push((entry.clone(), target.clone()));
+                            }
+                        }
+                    },
+                }
+            } else {
+                unknown_runtime_results.push(unknown_target_result(req_id));
+            }
+        }
+
+        // 1. Apply selected servers with bounded concurrency.
+        let executed_servers = self.run_server_applies(resolved_servers).await;
+        server_results.extend(executed_servers);
+        server_results.sort_by_key(|(idx, _)| *idx);
+        let servers: Vec<FleetApplyItemResult> =
+            server_results.into_iter().map(|(_, item)| item).collect();
+
+        // 2. Apply selected provider CLIs in place with bounded concurrency.
+        let mut provider_results = self.run_runtime_applies_indexed(provider_clis).await;
+        provider_results.sort_by_key(|(idx, _)| *idx);
+        let mut runtimes: Vec<FleetApplyItemResult> =
+            provider_results.into_iter().map(|(_, item)| item).collect();
+        runtimes.extend(pre_failed_runtimes);
+
+        // 3. Apply selected OpenCodex runtimes with strict Home-before-Children ordering.
+        opencodex_homes.sort_by(|a, b| a.0.id.cmp(&b.0.id));
+        opencodex_children.sort_by(|a, b| a.0.id.cmp(&b.0.id));
+        opencodex_standalone.sort_by(|a, b| a.0.id.cmp(&b.0.id));
+
+        let mut home_failure: Option<String> = None;
+        let had_selected_home = !opencodex_homes.is_empty();
+        for (entry, target) in opencodex_homes {
+            let outcome = if let Some(short_circuit) = check_runtime_entry_actionable(&entry) {
+                short_circuit
+            } else {
+                self.execute_single_runtime_apply(&target, &entry).await
+            };
+            if outcome.status == FleetApplyItemStatus::Failed && home_failure.is_none() {
+                home_failure = Some(
+                    outcome
+                        .error
+                        .clone()
+                        .unwrap_or_else(|| format!("OpenCodex Home '{}' failed", entry.host)),
+                );
+            }
+            runtimes.push(outcome);
+        }
+
+        // Fail-closed: if Children are selected without a selected Home, verify a Home is
+        // confirmed present and already up to date in the fleet snapshot before updating Children.
+        if !had_selected_home && !opencodex_children.is_empty() {
+            let known_homes: Vec<&FleetRuntimeUpdateEntry> = snapshot
+                .check_result
+                .runtimes
+                .iter()
+                .filter(|r| {
+                    r.kind == FleetRuntimeKind::Opencodex
+                        && r.open_codex_role == Some(OpenCodexRole::Home)
+                })
+                .collect();
+            if known_homes.is_empty() {
+                home_failure = Some(
+                    "OpenCodex Home is missing or unreachable in fleet snapshot; refusing to update Children ahead of Home"
+                        .to_string(),
+                );
+            } else if let Some(outdated_home) = known_homes
+                .iter()
+                .find(|h| h.update_available || h.available_version.is_none())
+            {
+                home_failure = Some(format!(
+                    "OpenCodex Home '{}' is not confirmed up to date and must update before Children",
+                    outdated_home.host
+                ));
+            }
+        }
+
+        if let Some(ref err) = home_failure {
+            // Fail-closed: never update any OpenCodex Child when Home failed, is missing, or is outdated.
+            for (entry, _target) in opencodex_children {
+                runtimes.push(FleetApplyItemResult {
+                    id: entry.id,
+                    host: entry.host,
+                    target: entry.runtime,
+                    status: FleetApplyItemStatus::Skipped,
+                    from_version: entry.current_version,
+                    to_version: None,
+                    open_codex_role: Some(OpenCodexRole::Child),
+                    error: Some(format!(
+                        "skipped OpenCodex Child update because Home failed: {err}"
+                    )),
+                });
+            }
+        } else if !opencodex_children.is_empty() {
+            let mut actionable_children = Vec::new();
+            for (idx, (entry, target)) in opencodex_children.into_iter().enumerate() {
+                if let Some(short_circuit) = check_runtime_entry_actionable(&entry) {
+                    runtimes.push(short_circuit);
+                } else {
+                    actionable_children.push((idx, entry, target));
+                }
+            }
+            let mut child_results = self.run_runtime_applies_indexed(actionable_children).await;
+            child_results.sort_by_key(|(idx, _)| *idx);
+            runtimes.extend(child_results.into_iter().map(|(_, item)| item));
+        }
+
+        if !opencodex_standalone.is_empty() {
+            let indexed_standalone: Vec<(usize, FleetRuntimeUpdateEntry, FleetTarget)> =
+                opencodex_standalone
+                    .into_iter()
+                    .enumerate()
+                    .map(|(idx, (entry, target))| (idx, entry, target))
+                    .collect();
+            let mut standalone_results = self.run_runtime_applies_indexed(indexed_standalone).await;
+            standalone_results.sort_by_key(|(idx, _)| *idx);
+            runtimes.extend(standalone_results.into_iter().map(|(_, item)| item));
+        }
+
+        runtimes.extend(unknown_runtime_results);
+
+        let mut succeeded: u32 = 0;
+        let mut failed: u32 = 0;
+        let mut skipped: u32 = 0;
+        for item in servers.iter().chain(runtimes.iter()) {
+            match item.status {
+                FleetApplyItemStatus::Updated | FleetApplyItemStatus::AlreadyCurrent => {
+                    succeeded = succeeded.saturating_add(1);
+                }
+                FleetApplyItemStatus::Failed => {
+                    failed = failed.saturating_add(1);
+                }
+                FleetApplyItemStatus::Skipped => {
+                    skipped = skipped.saturating_add(1);
+                }
+            }
+        }
+
+        FleetUpdateApplyResult {
+            // Policy invariant: the coordinator always enforces Home-before-Children ordering.
+            open_codex_order_enforced: true,
+            servers,
+            runtimes,
+            succeeded,
+            failed,
+            skipped,
+        }
+    }
+
+    /// Synchronizes OpenCodex's current model catalog into Codex config on the Home machine
+    /// first and then on each Child machine.
+    ///
+    /// Fail-closed: if the Home sync fails, Child machines are NOT synced with stale models and
+    /// are recorded in `failed_hosts` with an explicit error referencing the Home failure.
+    /// `models_loaded` reports the peak catalog size loaded across synced hosts (avoiding
+    /// double-counting the same catalog across Home and Children).
+    pub async fn opencodex_sync(&self, hosts: Option<Vec<String>>) -> OpenCodexSyncResult {
+        let filter_slice = hosts.as_deref().filter(|h| !h.is_empty());
+        let discovered = self.backend.discover_targets(filter_slice).await;
+        let targets = filter_targets(deduplicate_targets(discovered), filter_slice);
+
+        let sem = Arc::new(Semaphore::new(self.config.effective_max_concurrency()));
+        let mut probe_set: JoinSet<(FleetTarget, Result<Vec<RuntimeProbeSnapshot>, String>)> =
+            JoinSet::new();
+
+        for target in targets {
+            let backend = Arc::clone(&self.backend);
+            let sem = Arc::clone(&sem);
+            let per_host_timeout = self.config.per_host_timeout;
+            probe_set.spawn(async move {
+                let Ok(_permit) = sem.acquire_owned().await else {
+                    return (
+                        target,
+                        Err("fleet sync concurrency limiter closed".to_string()),
+                    );
+                };
+                let probed =
+                    match tokio::time::timeout(per_host_timeout, backend.probe_runtimes(&target))
+                        .await
+                    {
+                        Ok(res) => res,
+                        Err(_) => Err(format!(
+                            "runtime probe timed out after {}s",
+                            per_host_timeout.as_secs()
+                        )),
+                    };
+                (target, probed)
+            });
+        }
+
+        let mut homes: Vec<FleetTarget> = Vec::new();
+        let mut children: Vec<FleetTarget> = Vec::new();
+        let mut probe_failures: Vec<OpenCodexHostSyncFailure> = Vec::new();
+
+        while let Some(joined) = probe_set.join_next().await {
+            match joined {
+                Ok((target, Ok(snapshots))) => {
+                    let role = snapshots
+                        .iter()
+                        .find(|s| {
+                            s.kind == FleetRuntimeKind::Opencodex
+                                || s.runtime.eq_ignore_ascii_case(OPENCODEX_RUNTIME)
+                        })
+                        .and_then(|s| s.open_codex_role);
+                    match role {
+                        Some(OpenCodexRole::Home) => homes.push(target),
+                        Some(OpenCodexRole::Child) => children.push(target),
+                        None => {}
+                    }
+                }
+                Ok((target, Err(err))) => {
+                    tracing::warn!(
+                        host = %target.host,
+                        error = %err,
+                        "opencodex_sync failed probing target"
+                    );
+                    probe_failures.push(OpenCodexHostSyncFailure {
+                        host: target.host,
+                        role: None,
+                        error: format!("runtime probe failed: {err}"),
+                    });
+                }
+                Err(join_err) => {
+                    tracing::warn!(
+                        error = %join_err,
+                        "opencodex_sync runtime probe task aborted"
+                    );
+                }
+            }
+        }
+
+        sort_targets_deterministically(&mut homes);
+        sort_targets_deterministically(&mut children);
+
+        if homes.is_empty() && children.is_empty() {
+            probe_failures.sort_by(|a, b| a.host.cmp(&b.host));
+            return OpenCodexSyncResult {
+                home_host: None,
+                synced_hosts: Vec::new(),
+                failed_hosts: probe_failures,
+                models_loaded: 0,
+            };
+        }
+
+        let home_host = homes.first().map(|t| t.host.clone());
+        let mut synced_hosts: Vec<String> = Vec::new();
+        let mut failed_hosts: Vec<OpenCodexHostSyncFailure> = probe_failures;
+        let mut models_loaded: u32 = 0;
+        let mut home_failure: Option<String> = None;
+
+        // 1. Sync Home strictly BEFORE any Child starts.
+        // Fail-closed: if Children exist without a confirmed reachable Home, refuse to sync
+        // Children with potentially stale models.
+        if homes.is_empty() && !children.is_empty() {
+            let detail = if failed_hosts.is_empty() {
+                "OpenCodex Home is missing or unreachable".to_string()
+            } else {
+                let probe_summary: Vec<String> = failed_hosts
+                    .iter()
+                    .map(|f| format!("{}: {}", f.host, f.error))
+                    .collect();
+                format!(
+                    "OpenCodex Home could not be confirmed ({})",
+                    probe_summary.join("; ")
+                )
+            };
+            home_failure = Some(detail);
+        }
+
+        for home in homes {
+            let outcome = tokio::time::timeout(
+                self.config.sync_timeout,
+                self.backend.sync_opencodex(&home, OpenCodexRole::Home),
+            )
+            .await;
+            match outcome {
+                Ok(Ok(count)) => {
+                    synced_hosts.push(home.host);
+                    models_loaded = models_loaded.max(count);
+                }
+                Ok(Err(err)) => {
+                    if home_failure.is_none() {
+                        home_failure = Some(err.clone());
+                    }
+                    failed_hosts.push(OpenCodexHostSyncFailure {
+                        host: home.host,
+                        role: Some(OpenCodexRole::Home),
+                        error: err,
+                    });
+                }
+                Err(_) => {
+                    let err = format!(
+                        "OpenCodex Home sync timed out after {}s",
+                        self.config.sync_timeout.as_secs()
+                    );
+                    if home_failure.is_none() {
+                        home_failure = Some(err.clone());
+                    }
+                    failed_hosts.push(OpenCodexHostSyncFailure {
+                        host: home.host,
+                        role: Some(OpenCodexRole::Home),
+                        error: err,
+                    });
+                }
+            }
+        }
+
+        // 2. Fail-closed if Home failed; otherwise sync Children with bounded concurrency.
+        if let Some(ref err) = home_failure {
+            for child in children {
+                failed_hosts.push(OpenCodexHostSyncFailure {
+                    host: child.host,
+                    role: Some(OpenCodexRole::Child),
+                    error: format!("skipped because OpenCodex Home sync failed: {err}"),
+                });
+            }
+        } else if !children.is_empty() {
+            let sync_sem = Arc::new(Semaphore::new(self.config.effective_max_concurrency()));
+            let mut child_set: JoinSet<(usize, String, Result<u32, String>)> = JoinSet::new();
+            for (idx, child) in children.into_iter().enumerate() {
+                let backend = Arc::clone(&self.backend);
+                let sync_sem = Arc::clone(&sync_sem);
+                let sync_timeout = self.config.sync_timeout;
+                child_set.spawn(async move {
+                    let Ok(_permit) = sync_sem.acquire_owned().await else {
+                        return (
+                            idx,
+                            child.host,
+                            Err("fleet sync concurrency limiter closed".to_string()),
+                        );
+                    };
+                    let res = match tokio::time::timeout(
+                        sync_timeout,
+                        backend.sync_opencodex(&child, OpenCodexRole::Child),
+                    )
+                    .await
+                    {
+                        Ok(inner) => inner,
+                        Err(_) => Err(format!(
+                            "OpenCodex Child sync timed out after {}s",
+                            sync_timeout.as_secs()
+                        )),
+                    };
+                    (idx, child.host, res)
+                });
+            }
+
+            let mut child_outcomes: Vec<(usize, String, Result<u32, String>)> = Vec::new();
+            while let Some(joined) = child_set.join_next().await {
+                match joined {
+                    Ok(item) => child_outcomes.push(item),
+                    Err(join_err) => {
+                        failed_hosts.push(OpenCodexHostSyncFailure {
+                            host: "child".to_string(),
+                            role: Some(OpenCodexRole::Child),
+                            error: format!("child sync task aborted: {join_err}"),
+                        });
+                    }
+                }
+            }
+            child_outcomes.sort_by_key(|(idx, _, _)| *idx);
+
+            for (_, host, res) in child_outcomes {
+                match res {
+                    Ok(count) => {
+                        synced_hosts.push(host);
+                        models_loaded = models_loaded.max(count);
+                    }
+                    Err(err) => {
+                        failed_hosts.push(OpenCodexHostSyncFailure {
+                            host,
+                            role: Some(OpenCodexRole::Child),
+                            error: err,
+                        });
+                    }
+                }
+            }
+        }
+
+        OpenCodexSyncResult {
+            home_host,
+            synced_hosts,
+            failed_hosts,
+            models_loaded,
+        }
+    }
+
+    async fn ensure_snapshot_for_ids(
+        &self,
+        server_ids: &[String],
+        runtime_ids: &[String],
+    ) -> CachedFleetSnapshot {
+        if let Some(cached) = self.read_cache() {
+            let all_servers_known = server_ids
+                .iter()
+                .all(|id| resolve_server_entry(&cached, id).is_some());
+            let all_runtimes_known = runtime_ids
+                .iter()
+                .all(|id| resolve_runtime_entry(&cached, id).is_some());
+            if all_servers_known && all_runtimes_known {
+                return cached;
+            }
+        }
+
+        let _ = self.check(true, None).await;
+        self.read_cache().unwrap_or_else(|| CachedFleetSnapshot {
+            check_result: FleetUpdateCheckResult {
+                checked_at: crate::util::now_rfc3339(),
+                checking_more: false,
+                app_and_servers: Vec::new(),
+                runtimes: Vec::new(),
+                timed_out_hosts: Vec::new(),
+                errors: Vec::new(),
+            },
+            server_targets: HashMap::new(),
+            runtime_targets: HashMap::new(),
+        })
+    }
+
+    async fn run_server_applies(
+        &self,
+        items: Vec<(usize, FleetServerUpdateEntry, FleetTarget)>,
+    ) -> Vec<(usize, FleetApplyItemResult)> {
+        if items.is_empty() {
+            return Vec::new();
+        }
+        let sem = Arc::new(Semaphore::new(self.config.effective_max_concurrency()));
+        let mut join_set: JoinSet<(usize, FleetApplyItemResult)> = JoinSet::new();
+
+        for (idx, entry, target) in items {
+            let backend = Arc::clone(&self.backend);
+            let sem = Arc::clone(&sem);
+            let apply_timeout = self.config.apply_timeout;
+            join_set.spawn(async move {
+                let Ok(_permit) = sem.acquire_owned().await else {
+                    return (
+                        idx,
+                        failed_server_result(&entry, "fleet apply limiter closed".to_string()),
+                    );
+                };
+                let result = match tokio::time::timeout(
+                    apply_timeout,
+                    backend.apply_server_update(&target, &entry),
+                )
+                .await
+                {
+                    Ok(Ok(outcome)) => server_outcome_to_result(&entry, outcome),
+                    Ok(Err(err)) => failed_server_result(&entry, err),
+                    Err(_) => failed_server_result(
+                        &entry,
+                        format!("server update timed out after {}s", apply_timeout.as_secs()),
+                    ),
+                };
+                (idx, result)
+            });
+        }
+
+        let mut out = Vec::new();
+        while let Some(joined) = join_set.join_next().await {
+            match joined {
+                Ok(item) => out.push(item),
+                Err(join_err) => {
+                    out.push((
+                        usize::MAX,
+                        FleetApplyItemResult {
+                            id: "server-task".to_string(),
+                            host: "fleet".to_string(),
+                            target: "server".to_string(),
+                            status: FleetApplyItemStatus::Failed,
+                            from_version: None,
+                            to_version: None,
+                            open_codex_role: None,
+                            error: Some(format!("server apply task aborted: {join_err}")),
+                        },
+                    ));
+                }
+            }
+        }
+        out
+    }
+
+    async fn run_runtime_applies_indexed(
+        &self,
+        items: Vec<(usize, FleetRuntimeUpdateEntry, FleetTarget)>,
+    ) -> Vec<(usize, FleetApplyItemResult)> {
+        if items.is_empty() {
+            return Vec::new();
+        }
+        let sem = Arc::new(Semaphore::new(self.config.effective_max_concurrency()));
+        let mut join_set: JoinSet<(usize, FleetApplyItemResult)> = JoinSet::new();
+
+        for (idx, entry, target) in items {
+            let backend = Arc::clone(&self.backend);
+            let sem = Arc::clone(&sem);
+            let apply_timeout = self.config.apply_timeout;
+            join_set.spawn(async move {
+                let Ok(_permit) = sem.acquire_owned().await else {
+                    return (
+                        idx,
+                        failed_runtime_result(&entry, "fleet apply limiter closed".to_string()),
+                    );
+                };
+                let result = execute_runtime_apply_with_timeout(
+                    backend.as_ref(),
+                    &target,
+                    &entry,
+                    apply_timeout,
+                )
+                .await;
+                (idx, result)
+            });
+        }
+
+        let mut out = Vec::new();
+        while let Some(joined) = join_set.join_next().await {
+            match joined {
+                Ok(item) => out.push(item),
+                Err(join_err) => {
+                    out.push((
+                        usize::MAX,
+                        FleetApplyItemResult {
+                            id: "runtime-task".to_string(),
+                            host: "fleet".to_string(),
+                            target: "runtime".to_string(),
+                            status: FleetApplyItemStatus::Failed,
+                            from_version: None,
+                            to_version: None,
+                            open_codex_role: None,
+                            error: Some(format!("runtime apply task aborted: {join_err}")),
+                        },
+                    ));
+                }
+            }
+        }
+        out
+    }
+
+    async fn execute_single_runtime_apply(
+        &self,
+        target: &FleetTarget,
+        entry: &FleetRuntimeUpdateEntry,
+    ) -> FleetApplyItemResult {
+        execute_runtime_apply_with_timeout(
+            self.backend.as_ref(),
+            target,
+            entry,
+            self.config.apply_timeout,
+        )
+        .await
+    }
+}
+
+async fn execute_runtime_apply_with_timeout(
+    backend: &dyn FleetBackend,
+    target: &FleetTarget,
+    entry: &FleetRuntimeUpdateEntry,
+    apply_timeout: Duration,
+) -> FleetApplyItemResult {
+    match tokio::time::timeout(apply_timeout, backend.apply_runtime_update(target, entry)).await {
+        Ok(Ok(outcome)) => runtime_outcome_to_result(entry, outcome),
+        Ok(Err(err)) => failed_runtime_result(entry, err),
+        Err(_) => failed_runtime_result(
+            entry,
+            format!(
+                "runtime update timed out after {}s",
+                apply_timeout.as_secs()
+            ),
+        ),
+    }
+}
+
+async fn probe_single_target(
+    backend: &dyn FleetBackend,
+    target: &FleetTarget,
+    include_runtimes: bool,
+) -> TargetProbeOutcome {
+    let mut errors = Vec::new();
+    let mut servers = Vec::new();
+    let mut runtimes = Vec::new();
+
+    if include_runtimes {
+        let (server_res, runtime_res) =
+            tokio::join!(backend.probe_server(target), backend.probe_runtimes(target));
+        match server_res {
+            Ok(snaps) => {
+                for snap in snaps {
+                    servers.push(build_server_entry(target, snap));
+                }
+            }
+            Err(err) => errors.push(FleetHostError {
+                host: target.host.clone(),
+                error: err,
+            }),
+        }
+        match runtime_res {
+            Ok(snaps) => {
+                for snap in snaps {
+                    runtimes.push(build_runtime_entry(target, snap));
+                }
+            }
+            Err(err) => errors.push(FleetHostError {
+                host: target.host.clone(),
+                error: err,
+            }),
+        }
+    } else {
+        match backend.probe_server(target).await {
+            Ok(snaps) => {
+                for snap in snaps {
+                    servers.push(build_server_entry(target, snap));
+                }
+            }
+            Err(err) => errors.push(FleetHostError {
+                host: target.host.clone(),
+                error: err,
+            }),
+        }
+    }
+
+    TargetProbeOutcome::Completed {
+        target: target.clone(),
+        servers,
+        runtimes,
+        errors,
+    }
+}
+
+fn build_server_entry(target: &FleetTarget, snap: ServerProbeSnapshot) -> FleetServerUpdateEntry {
+    let id = server_entry_id(target, snap.kind);
+    let platform = if snap.platform.trim().is_empty() {
+        target.platform.clone()
+    } else {
+        snap.platform
+    };
+    let update_available = is_update_available(
+        snap.current_version.as_deref(),
+        snap.available_version.as_deref(),
+    );
+    FleetServerUpdateEntry {
+        id,
+        host: target.host.clone(),
+        machine_label: target.machine_label.clone(),
+        platform,
+        is_local: target.is_local,
+        kind: snap.kind,
+        current_version: snap.current_version,
+        available_version: snap.available_version,
+        update_available,
+        selectable: snap.selectable,
+        reason: snap.reason,
+    }
+}
+
+fn build_runtime_entry(
+    target: &FleetTarget,
+    snap: RuntimeProbeSnapshot,
+) -> FleetRuntimeUpdateEntry {
+    let id = format!("{}:{}", target.id, snap.runtime);
+    let update_available = is_update_available(
+        snap.current_version.as_deref(),
+        snap.available_version.as_deref(),
+    );
+    FleetRuntimeUpdateEntry {
+        id,
+        host: target.host.clone(),
+        machine_label: target.machine_label.clone(),
+        runtime: snap.runtime,
+        kind: snap.kind,
+        open_codex_role: snap.open_codex_role,
+        current_version: snap.current_version,
+        available_version: snap.available_version,
+        update_available,
+        selectable: snap.selectable,
+        reason: snap.reason,
+    }
+}
+
+fn server_entry_id(target: &FleetTarget, kind: FleetServerKind) -> String {
+    let prefix = if target.is_local {
+        "local"
+    } else {
+        target.id.as_str()
+    };
+    match kind {
+        FleetServerKind::DesktopApp => format!("{prefix}:desktop"),
+        FleetServerKind::HostServer => format!("{prefix}:server"),
+    }
+}
+
+fn server_kind_rank(kind: FleetServerKind) -> u8 {
+    match kind {
+        FleetServerKind::DesktopApp => 0,
+        FleetServerKind::HostServer => 1,
+    }
+}
+
+fn server_kind_target_name(kind: FleetServerKind) -> &'static str {
+    match kind {
+        FleetServerKind::DesktopApp => "desktop",
+        FleetServerKind::HostServer => "server",
+    }
+}
+
+fn is_update_available(current: Option<&str>, available: Option<&str>) -> bool {
+    let Some(avail) = available.and_then(normalize_version_tag) else {
+        return false;
+    };
+    match current.and_then(normalize_version_tag) {
+        Some(curr) => curr != avail,
+        None => true,
+    }
+}
+
+fn normalize_version_tag(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(trimmed.strip_prefix('v').unwrap_or(trimmed))
+}
+
+fn check_server_entry_actionable(entry: &FleetServerUpdateEntry) -> Option<FleetApplyItemResult> {
+    if !entry.selectable {
+        if entry.available_version.is_some()
+            && !entry.update_available
+            && entry.reason.as_deref() == Some("up_to_date")
+        {
+            return Some(server_outcome_to_result(
+                entry,
+                ApplyStepOutcome {
+                    status: FleetApplyItemStatus::AlreadyCurrent,
+                    from_version: entry.current_version.clone(),
+                    to_version: entry.current_version.clone(),
+                },
+            ));
+        }
+        return Some(failed_server_result(
+            entry,
+            entry
+                .reason
+                .clone()
+                .unwrap_or_else(|| "update target is not selectable".to_string()),
+        ));
+    }
+    if entry.available_version.is_none() {
+        return Some(failed_server_result(
+            entry,
+            "latest server release version is unknown; cannot apply update".to_string(),
+        ));
+    }
+    None
+}
+
+fn check_runtime_entry_actionable(entry: &FleetRuntimeUpdateEntry) -> Option<FleetApplyItemResult> {
+    if !entry.selectable {
+        if entry.available_version.is_some()
+            && !entry.update_available
+            && entry.reason.as_deref() == Some("up_to_date")
+        {
+            return Some(runtime_outcome_to_result(
+                entry,
+                ApplyStepOutcome {
+                    status: FleetApplyItemStatus::AlreadyCurrent,
+                    from_version: entry.current_version.clone(),
+                    to_version: entry.current_version.clone(),
+                },
+            ));
+        }
+        return Some(failed_runtime_result(
+            entry,
+            entry
+                .reason
+                .clone()
+                .unwrap_or_else(|| "runtime target is not selectable".to_string()),
+        ));
+    }
+    if entry.available_version.is_none() {
+        return Some(failed_runtime_result(
+            entry,
+            format!(
+                "latest version for `{}` is unknown; cannot apply update",
+                entry.runtime
+            ),
+        ));
+    }
+    None
+}
+
+fn server_outcome_to_result(
+    entry: &FleetServerUpdateEntry,
+    outcome: ApplyStepOutcome,
+) -> FleetApplyItemResult {
+    let to_version = outcome.to_version.or_else(|| match outcome.status {
+        FleetApplyItemStatus::Updated => entry.available_version.clone(),
+        FleetApplyItemStatus::AlreadyCurrent => entry.current_version.clone(),
+        FleetApplyItemStatus::Skipped | FleetApplyItemStatus::Failed => None,
+    });
+    FleetApplyItemResult {
+        id: entry.id.clone(),
+        host: entry.host.clone(),
+        target: server_kind_target_name(entry.kind).to_string(),
+        status: outcome.status,
+        from_version: outcome
+            .from_version
+            .or_else(|| entry.current_version.clone()),
+        to_version,
+        open_codex_role: None,
+        error: None,
+    }
+}
+
+fn runtime_outcome_to_result(
+    entry: &FleetRuntimeUpdateEntry,
+    outcome: ApplyStepOutcome,
+) -> FleetApplyItemResult {
+    let to_version = outcome.to_version.or_else(|| match outcome.status {
+        FleetApplyItemStatus::Updated => entry.available_version.clone(),
+        FleetApplyItemStatus::AlreadyCurrent => entry.current_version.clone(),
+        FleetApplyItemStatus::Skipped | FleetApplyItemStatus::Failed => None,
+    });
+    FleetApplyItemResult {
+        id: entry.id.clone(),
+        host: entry.host.clone(),
+        target: entry.runtime.clone(),
+        status: outcome.status,
+        from_version: outcome
+            .from_version
+            .or_else(|| entry.current_version.clone()),
+        to_version,
+        open_codex_role: entry.open_codex_role,
+        error: None,
+    }
+}
+
+fn failed_server_result(entry: &FleetServerUpdateEntry, error: String) -> FleetApplyItemResult {
+    FleetApplyItemResult {
+        id: entry.id.clone(),
+        host: entry.host.clone(),
+        target: server_kind_target_name(entry.kind).to_string(),
+        status: FleetApplyItemStatus::Failed,
+        from_version: entry.current_version.clone(),
+        to_version: None,
+        open_codex_role: None,
+        error: Some(error),
+    }
+}
+
+fn failed_runtime_result(entry: &FleetRuntimeUpdateEntry, error: String) -> FleetApplyItemResult {
+    FleetApplyItemResult {
+        id: entry.id.clone(),
+        host: entry.host.clone(),
+        target: entry.runtime.clone(),
+        status: FleetApplyItemStatus::Failed,
+        from_version: entry.current_version.clone(),
+        to_version: None,
+        open_codex_role: entry.open_codex_role,
+        error: Some(error),
+    }
+}
+
+fn unknown_target_result(requested_id: &str) -> FleetApplyItemResult {
+    FleetApplyItemResult {
+        id: requested_id.to_string(),
+        host: requested_id.to_string(),
+        target: requested_id.to_string(),
+        status: FleetApplyItemStatus::Failed,
+        from_version: None,
+        to_version: None,
+        open_codex_role: None,
+        error: Some(format!("unknown update target: {requested_id}")),
+    }
+}
+
+fn resolve_server_entry<'a>(
+    snapshot: &'a CachedFleetSnapshot,
+    requested_id: &str,
+) -> Option<(&'a FleetServerUpdateEntry, &'a FleetTarget)> {
+    // 1. Exact ID match (e.g. "local:desktop", "local:server", "<id>:server").
+    if let Some(entry) = snapshot
+        .check_result
+        .app_and_servers
+        .iter()
+        .find(|e| e.id == requested_id)
+        && let Some(target) = snapshot.server_targets.get(&entry.id)
+    {
+        return Some((entry, target));
+    }
+
+    // 2. Case-insensitive ID match.
+    let trimmed = requested_id.trim();
+    if let Some(entry) = snapshot
+        .check_result
+        .app_and_servers
+        .iter()
+        .find(|e| e.id.eq_ignore_ascii_case(trimmed))
+        && let Some(target) = snapshot.server_targets.get(&entry.id)
+    {
+        return Some((entry, target));
+    }
+
+    // 3. Ergonomic bare `<target.id>`, `<target.host>`, or known alias match (prefer HostServer).
+    let req_norm = normalize_alias(trimmed)?;
+    let mut fallback: Option<(&FleetServerUpdateEntry, &FleetTarget)> = None;
+    for entry in &snapshot.check_result.app_and_servers {
+        let Some(target) = snapshot.server_targets.get(&entry.id) else {
+            continue;
+        };
+        if target_alias_keys(target).contains(&req_norm) {
+            if entry.kind == FleetServerKind::HostServer {
+                return Some((entry, target));
+            }
+            if fallback.is_none() {
+                fallback = Some((entry, target));
+            }
+        }
+    }
+    fallback
+}
+
+fn resolve_runtime_entry<'a>(
+    snapshot: &'a CachedFleetSnapshot,
+    requested_id: &str,
+) -> Option<(&'a FleetRuntimeUpdateEntry, &'a FleetTarget)> {
+    // 1. Exact ID match (e.g. "<target.id>:<runtime>").
+    if let Some(entry) = snapshot
+        .check_result
+        .runtimes
+        .iter()
+        .find(|e| e.id == requested_id)
+        && let Some(target) = snapshot.runtime_targets.get(&entry.id)
+    {
+        return Some((entry, target));
+    }
+
+    // 2. Case-insensitive ID match.
+    let trimmed = requested_id.trim();
+    if let Some(entry) = snapshot
+        .check_result
+        .runtimes
+        .iter()
+        .find(|e| e.id.eq_ignore_ascii_case(trimmed))
+        && let Some(target) = snapshot.runtime_targets.get(&entry.id)
+    {
+        return Some((entry, target));
+    }
+
+    // 3. Alias-qualified `<host_or_alias>:<runtime>` fallback.
+    let (host_part, runtime_part) = trimmed.rsplit_once(':')?;
+    let host_norm = normalize_alias(host_part)?;
+    let runtime_trimmed = runtime_part.trim();
+    for entry in &snapshot.check_result.runtimes {
+        if !entry.runtime.eq_ignore_ascii_case(runtime_trimmed) {
+            continue;
+        }
+        let Some(target) = snapshot.runtime_targets.get(&entry.id) else {
+            continue;
+        };
+        if target_alias_keys(target).contains(&host_norm) {
+            return Some((entry, target));
+        }
+    }
+    None
+}
+
+fn dedup_preserve_order(items: Vec<String>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        if seen.insert(item.clone()) {
+            out.push(item);
+        }
+    }
+    out
+}
+
+/// Collects all normalized identity aliases for a [`FleetTarget`], expanding `pen-<name>` variants
+/// so a machine known through both Pen and SSH deduplicates cleanly.
+fn target_alias_keys(target: &FleetTarget) -> BTreeSet<String> {
+    let mut keys = BTreeSet::new();
+    let raw_iter = [target.id.as_str(), target.host.as_str()]
+        .into_iter()
+        .chain(target.aliases.iter().map(String::as_str));
+    for raw in raw_iter {
+        if let Some(norm) = normalize_alias(raw) {
+            if let Some(stripped) = norm.strip_prefix("pen-")
+                && !stripped.is_empty()
+            {
+                keys.insert(stripped.to_owned());
+            }
+            keys.insert(norm);
+        }
+    }
+    keys
+}
+
+fn merge_target_into(dst: &mut FleetTarget, src: FleetTarget) {
+    if src.is_local && !dst.is_local {
+        dst.is_local = true;
+    }
+    if (dst.platform.trim().is_empty() || dst.platform.eq_ignore_ascii_case("unknown"))
+        && !src.platform.trim().is_empty()
+        && !src.platform.eq_ignore_ascii_case("unknown")
+    {
+        dst.platform = src.platform;
+    }
+    if dst.machine_label.trim().is_empty() && !src.machine_label.trim().is_empty() {
+        dst.machine_label = src.machine_label;
+    }
+
+    let mut alias_set: BTreeSet<String> = dst.aliases.iter().cloned().collect();
+    alias_set.insert(src.id);
+    alias_set.insert(src.host);
+    for alias in src.aliases {
+        if !alias.trim().is_empty() {
+            alias_set.insert(alias);
+        }
+    }
+    dst.aliases = alias_set.into_iter().collect();
+}
+
+fn sort_targets_deterministically(targets: &mut [FleetTarget]) {
+    targets.sort_by(|a, b| {
+        b.is_local
+            .cmp(&a.is_local)
+            .then_with(|| {
+                a.machine_label
+                    .to_ascii_lowercase()
+                    .cmp(&b.machine_label.to_ascii_lowercase())
+            })
+            .then_with(|| a.id.to_ascii_lowercase().cmp(&b.id.to_ascii_lowercase()))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+}
+
+/// Deduplicates machines across Pen and SSH aliases using [`crate::remote_update::normalize_alias`]
+/// across `id`, `host`, and `aliases`, returning local targets first followed by a deterministic
+/// alphabetical ordering.
+#[must_use]
+pub fn deduplicate_targets(targets: Vec<FleetTarget>) -> Vec<FleetTarget> {
+    // Process local targets first so local identity always wins when aliases overlap.
+    let mut ordered = targets;
+    ordered.sort_by_key(|t| !t.is_local);
+
+    let mut merged: Vec<Option<FleetTarget>> = Vec::with_capacity(ordered.len());
+    let mut alias_to_slot: HashMap<String, usize> = HashMap::new();
+
+    for target in ordered {
+        let keys = target_alias_keys(&target);
+        if keys.is_empty() {
+            continue;
+        }
+        let mut matched_slots: BTreeSet<usize> = BTreeSet::new();
+        for key in &keys {
+            if let Some(&slot) = alias_to_slot.get(key) {
+                matched_slots.insert(slot);
+            }
+        }
+
+        if let Some(&primary_slot) = matched_slots.first() {
+            // Merge any additional transitively-matched slots into `primary_slot`.
+            for &extra_slot in matched_slots.iter().skip(1) {
+                if let Some(extra_target) = merged[extra_slot].take() {
+                    let extra_keys = target_alias_keys(&extra_target);
+                    if let Some(primary) = merged[primary_slot].as_mut() {
+                        merge_target_into(primary, extra_target);
+                    }
+                    for key in extra_keys {
+                        alias_to_slot.insert(key, primary_slot);
+                    }
+                }
+            }
+            if let Some(primary) = merged[primary_slot].as_mut() {
+                merge_target_into(primary, target);
+            }
+            for key in keys {
+                alias_to_slot.insert(key, primary_slot);
+            }
+        } else {
+            let slot = merged.len();
+            merged.push(Some(target));
+            for key in keys {
+                alias_to_slot.insert(key, slot);
+            }
+        }
+    }
+
+    let mut result: Vec<FleetTarget> = merged.into_iter().flatten().collect();
+    sort_targets_deterministically(&mut result);
+    result
+}
+
+fn filter_targets(targets: Vec<FleetTarget>, hosts_filter: Option<&[String]>) -> Vec<FleetTarget> {
+    let Some(filter) = hosts_filter else {
+        return targets;
+    };
+    if filter.is_empty() {
+        return targets;
+    }
+    let normalized_filter: HashSet<String> = filter
+        .iter()
+        .filter_map(|raw| normalize_alias(raw))
+        .flat_map(|norm| {
+            let mut out = vec![norm.clone()];
+            if let Some(stripped) = norm.strip_prefix("pen-")
+                && !stripped.is_empty()
+            {
+                out.push(stripped.to_owned());
+            }
+            out
+        })
+        .collect();
+    if normalized_filter.is_empty() {
+        return Vec::new();
+    }
+    targets
+        .into_iter()
+        .filter(|target| {
+            target_alias_keys(target)
+                .iter()
+                .any(|key| normalized_filter.contains(key))
+        })
+        .collect()
+}
+
+// ============================================================================
+// Live host-backed implementation (`LiveFleetBackend`)
+// ============================================================================
+
+/// Validates an SSH host alias before passing it to `ssh`.
+///
+/// Rejects empty strings, leading `-` (SSH option injection), wildcards, whitespace, and shell
+/// metacharacters.
+#[must_use]
+pub fn is_valid_ssh_host_alias(alias: &str) -> bool {
+    if alias.is_empty() || alias.len() > 255 || alias.starts_with('-') {
+        return false;
+    }
+    alias
+        .bytes()
+        .all(|b| matches!(b, b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-' | b':' | b'@' | b'%'))
+}
+
+/// Extracts concrete SSH host aliases from `~/.ssh/config` content, skipping wildcard patterns
+/// (`*`, `?`, `!`) and any alias failing [`is_valid_ssh_host_alias`].
+#[must_use]
+pub fn parse_ssh_config_hosts(contents: &str) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for raw_line in contents.lines() {
+        let line = raw_line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Some((keyword, rest)) = split_ssh_config_directive(line) else {
+            continue;
+        };
+        if !keyword.eq_ignore_ascii_case("host") {
+            continue;
+        }
+        for token in rest.split_whitespace() {
+            let candidate = token.trim_matches('"');
+            if candidate.contains('*') || candidate.contains('?') || candidate.starts_with('!') {
+                continue;
+            }
+            if !is_valid_ssh_host_alias(candidate) {
+                continue;
+            }
+            if let Some(norm) = normalize_alias(candidate)
+                && seen.insert(norm)
+            {
+                out.push(candidate.to_owned());
+            }
+        }
+    }
+    out
+}
+
+fn split_ssh_config_directive(line: &str) -> Option<(&str, &str)> {
+    let split_idx = line.find(|c: char| c.is_ascii_whitespace() || c == '=')?;
+    let keyword = line[..split_idx].trim();
+    let rest = line[split_idx + 1..].trim_start_matches([' ', '\t', '=']);
+    if keyword.is_empty() || rest.is_empty() {
+        return None;
+    }
+    Some((keyword, rest))
+}
+
+/// Parses an [`OpenCodexRole`] from JSON output of `ocx link status --json` or `ocx status --json`.
+#[must_use]
+pub fn parse_opencodex_role_from_json(raw: &str) -> Option<OpenCodexRole> {
+    let value: serde_json::Value = serde_json::from_str(raw.trim()).ok()?;
+    let role_str = value
+        .get("link")
+        .and_then(|link| link.get("role"))
+        .and_then(serde_json::Value::as_str)
+        .or_else(|| value.get("role").and_then(serde_json::Value::as_str))
+        .or_else(|| {
+            value
+                .get("runtime")
+                .and_then(|rt| rt.get("role"))
+                .and_then(serde_json::Value::as_str)
+        })?;
+    match role_str.trim().to_ascii_lowercase().as_str() {
+        "home" | "hub" => Some(OpenCodexRole::Home),
+        "child" | "client" => Some(OpenCodexRole::Child),
+        _ => None,
+    }
+}
+
+/// Parses the number of loaded models from `ocx sync --json` or plain-text `ocx sync` output.
+#[must_use]
+pub fn parse_opencodex_sync_models_count(raw: &str) -> u32 {
+    let trimmed = raw.trim();
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) {
+        if let Some(n) = value
+            .get("modelsLoaded")
+            .or_else(|| value.get("models_loaded"))
+            .or_else(|| value.get("count"))
+            .and_then(serde_json::Value::as_u64)
+        {
+            return u32::try_from(n).unwrap_or(u32::MAX);
+        }
+        if let Some(arr) = value.get("models").and_then(serde_json::Value::as_array) {
+            return u32::try_from(arr.len()).unwrap_or(u32::MAX);
+        }
+    }
+    // Fallback text scan: look for `<number> model(s)`.
+    let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+    for window in tokens.windows(2) {
+        let word = window[1]
+            .trim_matches(|c: char| !c.is_ascii_alphanumeric())
+            .to_ascii_lowercase();
+        if (word == "model" || word == "models")
+            && let Ok(n) = window[0].parse::<u32>()
+        {
+            return n;
+        }
+    }
+    0
+}
+
+fn current_platform_string() -> String {
+    let os = match std::env::consts::OS {
+        "macos" => "darwin",
+        other => other,
+    };
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "x64",
+        "aarch64" => "arm64",
+        other => other,
+    };
+    format!("{os}-{arch}")
+}
+
+fn normalize_uname_platform(uname_s: &str, uname_m: &str) -> String {
+    let os_norm = uname_s.trim().to_ascii_lowercase();
+    let os = match os_norm.as_str() {
+        "darwin" => "darwin",
+        "linux" => "linux",
+        "windows" | "mingw64_nt" | "msys_nt" => "windows",
+        "" => return "unknown".to_string(),
+        other => return format!("{other}-unknown"),
+    };
+    let arch_norm = uname_m.trim().to_ascii_lowercase();
+    let arch = match arch_norm.as_str() {
+        "x86_64" | "amd64" => "x64",
+        "arm64" | "aarch64" => "arm64",
+        "" => "unknown",
+        other => other,
+    };
+    format!("{os}-{arch}")
+}
+
+fn extract_version_token(raw: &str) -> Option<String> {
+    let first_line = raw.lines().find(|l| !l.trim().is_empty())?.trim();
+    if let Ok(json) = serde_json::from_str::<serde_json::Value>(first_line)
+        && let Some(v) = json.get("version").and_then(serde_json::Value::as_str)
+    {
+        let trimmed = v.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_owned());
+        }
+    }
+    for token in first_line.split_whitespace() {
+        let cleaned = token.trim_matches([',', ';', '(', ')']);
+        let stripped = cleaned.strip_prefix('v').unwrap_or(cleaned);
+        if stripped.chars().next().is_some_and(|c| c.is_ascii_digit()) && stripped.contains('.') {
+            return Some(stripped.to_owned());
+        }
+    }
+    Some(first_line.to_owned())
+}
+
+fn runtime_binary_name(runtime: &str) -> Option<&'static str> {
+    match runtime {
+        "codex" => Some("codex"),
+        "claude" => Some("claude"),
+        "agy" => Some("agy"),
+        "cursor" => Some("cursor"),
+        "opencode" => Some("opencode"),
+        "pi" => Some("pi"),
+        OPENCODEX_RUNTIME => Some("ocx"),
+        _ => None,
+    }
+}
+
+fn runtime_update_shell_command(runtime: &str) -> Option<&'static str> {
+    match runtime {
+        "codex" => Some("npm install -g @openai/codex@latest"),
+        "claude" => Some("claude update"),
+        "agy" => Some("agy update"),
+        "cursor" => Some("cursor update"),
+        "opencode" => Some("opencode upgrade"),
+        "pi" => Some("npm install -g @mariozechner/pi-coding-agent@latest"),
+        OPENCODEX_RUNTIME => Some("ocx update"),
+        _ => None,
+    }
+}
+
+const DEFAULT_NPM_REGISTRY_BASE_URL: &str = "https://registry.npmjs.org";
+const VERSION_FETCH_TIMEOUT: Duration = Duration::from_secs(4);
+const VERSION_CACHE_TTL: Duration = Duration::from_secs(60);
+const MAX_VERSION_RESPONSE_BYTES: usize = 64 * 1024;
+
+fn npm_package_for_runtime(runtime: &str) -> Option<&'static str> {
+    match runtime {
+        "codex" => Some("@openai/codex"),
+        "claude" => Some("@anthropic-ai/claude-code"),
+        "opencode" => Some("opencode-ai"),
+        "pi" => Some("@mariozechner/pi-coding-agent"),
+        _ => None,
+    }
+}
+
+fn build_remote_runtimes_probe_command() -> String {
+    let cli_list = PROVIDER_CLI_RUNTIMES.join(" ");
+    format!(
+        "PATH=\"$HOME/.local/bin:$HOME/.bun/bin:/usr/local/bin:/opt/homebrew/bin:$PATH\"\n\
+for cli in {cli_list}; do\n\
+  p=$(command -v \"$cli\" 2>/dev/null || true)\n\
+  if [ -n \"$p\" ]; then\n\
+    v=$(\"$p\" --version </dev/null 2>&1 | head -n 1 | tr '\\t\\r\\n' '   ') || v=\"\"\n\
+    printf 'RUNTIME\\t%s\\t%s\\n' \"$cli\" \"$v\"\n\
+  fi\n\
+done\n\
+ocx_bin=$(command -v ocx 2>/dev/null || true)\n\
+if [ -n \"$ocx_bin\" ]; then\n\
+  v=$(\"$ocx_bin\" --version </dev/null 2>&1 | head -n 1 | tr '\\t\\r\\n' '   ') || v=\"\"\n\
+  printf 'RUNTIME\\topencodex\\t%s\\n' \"$v\"\n\
+  role_json=$(\"$ocx_bin\" link status --json </dev/null 2>/dev/null || \"$ocx_bin\" status --json </dev/null 2>/dev/null || true)\n\
+  role_one=$(printf '%s' \"$role_json\" | tr '\\t\\r\\n' '   ')\n\
+  printf 'OCX_ROLE\\t%s\\n' \"$role_one\"\n\
+fi"
+    )
+}
+
+/// Parses the output of [`build_remote_runtimes_probe_command`] into installed `(runtime, version)`
+/// entries and an optional detected [`OpenCodexRole`].
+pub fn parse_combined_remote_runtimes_output(
+    stdout: &str,
+) -> (Vec<(String, String)>, Option<OpenCodexRole>) {
+    let mut versions: Vec<(String, String)> = Vec::new();
+    let mut role: Option<OpenCodexRole> = None;
+    for line in stdout.lines() {
+        if let Some(rest) = line.strip_prefix("RUNTIME\t")
+            && let Some((name, raw_ver)) = rest.split_once('\t')
+        {
+            let name = name.trim();
+            if !name.is_empty()
+                && let Some(ver) = extract_version_token(raw_ver)
+            {
+                versions.push((name.to_owned(), ver));
+            }
+        } else if let Some(rest) = line.strip_prefix("OCX_ROLE\t")
+            && role.is_none()
+        {
+            role = parse_opencodex_role_from_json(rest);
+        }
+    }
+    (versions, role)
+}
+
+fn is_valid_version_string(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    !trimmed.is_empty()
+        && trimmed != "."
+        && trimmed != ".."
+        && trimmed.len() <= 128
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
+}
+
+fn extract_json_version_field(value: &serde_json::Value) -> Option<String> {
+    for key in [
+        "latestVersion",
+        "targetVersion",
+        "availableVersion",
+        "version",
+        "latest",
+        "tag",
+    ] {
+        if let Some(raw) = value.get(key).and_then(serde_json::Value::as_str) {
+            let trimmed = raw.trim();
+            if is_valid_version_string(trimmed) {
+                return Some(trimmed.to_owned());
+            }
+        }
+    }
+    None
+}
+
+async fn fetch_bounded_text(url: &url::Url, timeout: Duration) -> Option<(u16, Vec<u8>)> {
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+    let client = reqwest::Client::builder()
+        .timeout(timeout)
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent("goat2-host-fleet-updater")
+        .build()
+        .ok()?;
+    let mut resp = client.get(url.clone()).send().await.ok()?;
+    let status = resp.status().as_u16();
+    if let Some(len) = resp.content_length()
+        && len > MAX_VERSION_RESPONSE_BYTES as u64
+    {
+        return None;
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = resp.chunk().await.ok()? {
+        if body.len().saturating_add(chunk.len()) > MAX_VERSION_RESPONSE_BYTES {
+            return None;
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Some((status, body))
+}
+
+/// Real host-backed [`FleetBackend`] probing local binaries, Pen peers, and key-only SSH hosts.
+pub struct LiveFleetBackend {
+    local_host_label: String,
+    local_version: String,
+    release_base_url: Option<String>,
+    npm_registry_base_url: String,
+    remote_peers: RemotePeersFn,
+    ssh_config_path: Option<PathBuf>,
+    command_timeout: Duration,
+    /// Short-held cache for resolved upstream latest versions (NEVER locked across `.await`).
+    version_cache: Mutex<HashMap<String, (std::time::Instant, Option<String>)>>,
+}
+
+impl LiveFleetBackend {
+    /// Creates a new [`LiveFleetBackend`].
+    #[must_use]
+    pub fn new(
+        local_host_label: impl Into<String>,
+        local_version: impl Into<String>,
+        release_base_url: Option<String>,
+        remote_peers: RemotePeersFn,
+    ) -> Self {
+        let ssh_config_path = crate::config::home_dir().map(|h| h.join(".ssh").join("config"));
+        Self {
+            local_host_label: local_host_label.into(),
+            local_version: local_version.into(),
+            release_base_url: release_base_url.filter(|s| !s.trim().is_empty()),
+            npm_registry_base_url: DEFAULT_NPM_REGISTRY_BASE_URL.to_string(),
+            remote_peers,
+            ssh_config_path,
+            command_timeout: Duration::from_secs(10),
+            version_cache: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Overrides the `~/.ssh/config` path read during target discovery (pass `None` to disable).
+    #[must_use]
+    pub fn with_ssh_config_path(mut self, path: Option<PathBuf>) -> Self {
+        self.ssh_config_path = path;
+        self
+    }
+
+    /// Overrides the timeout used for individual local and SSH subprocess commands.
+    #[must_use]
+    pub fn with_command_timeout(mut self, timeout: Duration) -> Self {
+        self.command_timeout = timeout;
+        self
+    }
+
+    /// Overrides the npm registry base URL used to check latest provider CLI versions (useful for
+    /// deterministic loopback tests).
+    #[must_use]
+    pub fn with_npm_registry_base_url(mut self, base_url: impl Into<String>) -> Self {
+        self.npm_registry_base_url = base_url.into();
+        self
+    }
+
+    fn cached_version(&self, cache_key: &str) -> Option<Option<String>> {
+        let guard = self.version_cache.lock().unwrap_or_else(|e| e.into_inner());
+        let (ts, val) = guard.get(cache_key)?;
+        if ts.elapsed() < VERSION_CACHE_TTL {
+            Some(val.clone())
+        } else {
+            None
+        }
+    }
+
+    fn store_cached_version(&self, cache_key: String, value: Option<String>) {
+        let mut guard = self.version_cache.lock().unwrap_or_else(|e| e.into_inner());
+        guard.insert(cache_key, (std::time::Instant::now(), value));
+    }
+
+    /// Fetches the latest `goat2-host` server version from `release_base_url` (`latest`,
+    /// `manifest.json`, or `latest.json`).
+    pub async fn fetch_latest_server_version(&self) -> Option<String> {
+        let base_raw = self.release_base_url.as_deref()?;
+        let cache_key = format!("server:{base_raw}");
+        if let Some(hit) = self.cached_version(&cache_key) {
+            return hit;
+        }
+        let mut base = crate::update::validate_release_base_url(base_raw).ok()?;
+        if !base.path().ends_with('/') {
+            let with_slash = format!("{}/", base.path());
+            base.set_path(&with_slash);
+        }
+
+        let mut resolved = None;
+        for candidate in ["latest", "manifest.json", "latest.json"] {
+            let Ok(url) = base.join(candidate) else {
+                continue;
+            };
+            let Some((200, body)) = fetch_bounded_text(&url, VERSION_FETCH_TIMEOUT).await else {
+                continue;
+            };
+            if candidate == "latest" {
+                let text = String::from_utf8_lossy(&body);
+                let line = text.lines().next().unwrap_or("").trim();
+                if is_valid_version_string(line) {
+                    resolved = Some(line.to_owned());
+                    break;
+                }
+            } else if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&body)
+                && let Some(ver) = extract_json_version_field(&json)
+            {
+                resolved = Some(ver);
+                break;
+            }
+        }
+
+        self.store_cached_version(cache_key, resolved.clone());
+        resolved
+    }
+
+    /// Resolves the latest available version for a provider CLI or OpenCodex runtime.
+    pub async fn fetch_latest_runtime_version(&self, runtime: &str) -> Option<String> {
+        let cache_key = format!("runtime:{runtime}");
+        if let Some(hit) = self.cached_version(&cache_key) {
+            return hit;
+        }
+
+        let resolved = if let Some(pkg) = npm_package_for_runtime(runtime) {
+            let base_trimmed = self.npm_registry_base_url.trim_end_matches('/');
+            let encoded_pkg = pkg.replace('/', "%2f");
+            let url_str = format!("{base_trimmed}/{encoded_pkg}/latest");
+            if let Ok(url) = url::Url::parse(&url_str)
+                && let Some((200, body)) = fetch_bounded_text(&url, VERSION_FETCH_TIMEOUT).await
+                && let Ok(json) = serde_json::from_slice::<serde_json::Value>(&body)
+            {
+                extract_json_version_field(&json)
+            } else {
+                None
+            }
+        } else if runtime == OPENCODEX_RUNTIME {
+            match self
+                .run_local_command(
+                    "ocx",
+                    &["update", "--check", "--json"],
+                    VERSION_FETCH_TIMEOUT,
+                )
+                .await
+            {
+                Ok((true, stdout, _)) => serde_json::from_str::<serde_json::Value>(stdout.trim())
+                    .ok()
+                    .and_then(|v| extract_json_version_field(&v)),
+                _ => None,
+            }
+        } else {
+            None
+        };
+
+        self.store_cached_version(cache_key, resolved.clone());
+        resolved
+    }
+
+    async fn run_local_command(
+        &self,
+        program: &str,
+        args: &[&str],
+        timeout: Duration,
+    ) -> Result<(bool, String, String), String> {
+        let mut cmd = Command::new(program);
+        cmd.args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let output = tokio::time::timeout(timeout, cmd.output())
+            .await
+            .map_err(|_| format!("command `{program}` timed out after {}s", timeout.as_secs()))?
+            .map_err(|e| format!("failed to execute `{program}`: {e}"))?;
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        Ok((output.status.success(), stdout, stderr))
+    }
+
+    async fn run_ssh_command(
+        &self,
+        host: &str,
+        remote_cmd: &str,
+        timeout: Duration,
+    ) -> Result<(bool, String, String), String> {
+        if !is_valid_ssh_host_alias(host) {
+            return Err(format!("invalid SSH host alias: {host}"));
+        }
+        let mut cmd = Command::new("ssh");
+        cmd.args([
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "PasswordAuthentication=no",
+            "-o",
+            "KbdInteractiveAuthentication=no",
+            "-o",
+            "ConnectTimeout=10",
+            "--",
+            host,
+            remote_cmd,
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+        let output = tokio::time::timeout(timeout, cmd.output())
+            .await
+            .map_err(|_| {
+                format!(
+                    "SSH command to `{host}` timed out after {}s",
+                    timeout.as_secs()
+                )
+            })?
+            .map_err(|e| format!("failed to invoke ssh for `{host}`: {e}"))?;
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        Ok((output.status.success(), stdout, stderr))
+    }
+
+    async fn probe_local_cli_version(&self, bin: &str) -> Option<String> {
+        let (ok, stdout, stderr) = self
+            .run_local_command(bin, &["--version"], self.command_timeout)
+            .await
+            .ok()?;
+        if !ok {
+            return None;
+        }
+        extract_version_token(&stdout).or_else(|| extract_version_token(&stderr))
+    }
+
+    async fn probe_local_opencodex_role(&self) -> Option<OpenCodexRole> {
+        for args in [&["link", "status", "--json"][..], &["status", "--json"][..]] {
+            if let Ok((true, stdout, _)) = self
+                .run_local_command("ocx", args, self.command_timeout)
+                .await
+                && let Some(role) = parse_opencodex_role_from_json(&stdout)
+            {
+                return Some(role);
+            }
+        }
+        None
+    }
+
+    async fn probe_remote_cli_version(
+        &self,
+        host: &str,
+        bin: &str,
+    ) -> Result<Option<String>, String> {
+        let cmd =
+            format!("command -v {bin} >/dev/null 2>&1 && {bin} --version 2>/dev/null || true");
+        let (ok, stdout, stderr) = self
+            .run_ssh_command(host, &cmd, self.command_timeout)
+            .await?;
+        if !ok {
+            return Err(format!(
+                "remote CLI probe for `{bin}` on `{host}` failed: {}",
+                stderr.trim()
+            ));
+        }
+        Ok(extract_version_token(&stdout))
+    }
+
+    async fn probe_remote_runtimes_combined(
+        &self,
+        host: &str,
+    ) -> Result<(Vec<(String, String)>, Option<OpenCodexRole>), String> {
+        let cmd = build_remote_runtimes_probe_command();
+        let (ok, stdout, stderr) = self
+            .run_ssh_command(host, &cmd, self.command_timeout)
+            .await?;
+        if !ok {
+            let detail = stderr.trim();
+            return Err(if detail.is_empty() {
+                format!("remote runtime probe failed on `{host}`")
+            } else {
+                format!("remote runtime probe failed on `{host}`: {detail}")
+            });
+        }
+        Ok(parse_combined_remote_runtimes_output(&stdout))
+    }
+}
+
+#[async_trait]
+impl FleetBackend for LiveFleetBackend {
+    async fn discover_targets(&self, hosts_filter: Option<&[String]>) -> Vec<FleetTarget> {
+        let mut targets = vec![FleetTarget {
+            id: "local".to_string(),
+            host: "local".to_string(),
+            machine_label: self.local_host_label.clone(),
+            is_local: true,
+            platform: current_platform_string(),
+            aliases: vec![
+                "local".to_string(),
+                "localhost".to_string(),
+                self.local_host_label.clone(),
+            ],
+        }];
+
+        targets.extend((self.remote_peers)());
+
+        if let Some(ref ssh_config_path) = self.ssh_config_path
+            && let Ok(contents) = tokio::fs::read_to_string(ssh_config_path).await
+        {
+            for alias in parse_ssh_config_hosts(&contents) {
+                targets.push(FleetTarget {
+                    id: alias.clone(),
+                    host: alias.clone(),
+                    machine_label: alias.clone(),
+                    is_local: false,
+                    platform: "unknown".to_string(),
+                    aliases: vec![alias],
+                });
+            }
+        }
+
+        filter_targets(deduplicate_targets(targets), hosts_filter)
+    }
+
+    async fn probe_server(&self, target: &FleetTarget) -> Result<Vec<ServerProbeSnapshot>, String> {
+        if target.is_local {
+            let platform = current_platform_string();
+            let mut snapshots = Vec::new();
+
+            // Report local DesktopApp if present on macOS or declared via env.
+            let desktop_version = std::env::var("GOAT_DESKTOP_APP_VERSION")
+                .ok()
+                .map(|v| v.trim().to_owned())
+                .filter(|v| !v.is_empty());
+            let has_macos_app = cfg!(target_os = "macos")
+                && tokio::fs::try_exists("/Applications/GOAT.app")
+                    .await
+                    .unwrap_or(false);
+            if desktop_version.is_some() || has_macos_app {
+                snapshots.push(ServerProbeSnapshot {
+                    kind: FleetServerKind::DesktopApp,
+                    platform: platform.clone(),
+                    current_version: desktop_version,
+                    available_version: None,
+                    selectable: false,
+                    reason: Some("managed by desktop app updater".to_string()),
+                });
+            }
+
+            let available_version = self.fetch_latest_server_version().await;
+            let update_avail = is_update_available(
+                Some(self.local_version.as_str()),
+                available_version.as_deref(),
+            );
+            let (selectable, reason) = if self.release_base_url.is_none() {
+                (false, Some("release base URL not configured".to_string()))
+            } else if available_version.is_none() {
+                (
+                    false,
+                    Some("unable to determine latest release version".to_string()),
+                )
+            } else if !update_avail {
+                (false, Some("up_to_date".to_string()))
+            } else {
+                (true, None)
+            };
+
+            snapshots.push(ServerProbeSnapshot {
+                kind: FleetServerKind::HostServer,
+                platform,
+                current_version: Some(self.local_version.clone()),
+                available_version,
+                selectable,
+                reason,
+            });
+            return Ok(snapshots);
+        }
+
+        let probe_cmd = "printf '%s\\n%s\\n' \"$(uname -s 2>/dev/null || true)\" \"$(uname -m 2>/dev/null || true)\"; \
+                         goat2-host version 2>/dev/null || ~/.local/bin/goat2-host version 2>/dev/null || true";
+        let (ok, stdout, stderr) = self
+            .run_ssh_command(&target.host, probe_cmd, self.command_timeout)
+            .await?;
+        if !ok {
+            let detail = stderr.trim();
+            return Err(if detail.is_empty() {
+                format!("remote server probe failed on `{}`", target.host)
+            } else {
+                format!("remote server probe failed on `{}`: {detail}", target.host)
+            });
+        }
+
+        let mut lines = stdout.lines();
+        let uname_s = lines.next().unwrap_or("");
+        let uname_m = lines.next().unwrap_or("");
+        let version_raw: String = lines.collect::<Vec<_>>().join("\n");
+        let platform = normalize_uname_platform(uname_s, uname_m);
+        let current_version = extract_version_token(&version_raw);
+        let available_version = self.fetch_latest_server_version().await;
+        let update_avail =
+            is_update_available(current_version.as_deref(), available_version.as_deref());
+        let (selectable, reason) = if self.release_base_url.is_none() {
+            (false, Some("release base URL not configured".to_string()))
+        } else if available_version.is_none() {
+            (
+                false,
+                Some("unable to determine latest release version".to_string()),
+            )
+        } else if !update_avail {
+            (false, Some("up_to_date".to_string()))
+        } else {
+            (true, None)
+        };
+
+        Ok(vec![ServerProbeSnapshot {
+            kind: FleetServerKind::HostServer,
+            platform,
+            current_version,
+            available_version,
+            selectable,
+            reason,
+        }])
+    }
+
+    async fn probe_runtimes(
+        &self,
+        target: &FleetTarget,
+    ) -> Result<Vec<RuntimeProbeSnapshot>, String> {
+        let (installed, ocx_role): (Vec<(String, String)>, Option<OpenCodexRole>) =
+            if target.is_local {
+                let mut found = Vec::new();
+                for &runtime in PROVIDER_CLI_RUNTIMES {
+                    let Some(bin) = runtime_binary_name(runtime) else {
+                        continue;
+                    };
+                    if let Some(version) = self.probe_local_cli_version(bin).await {
+                        found.push((runtime.to_string(), version));
+                    }
+                }
+                let role = if let Some(version) = self.probe_local_cli_version("ocx").await {
+                    found.push((OPENCODEX_RUNTIME.to_string(), version));
+                    self.probe_local_opencodex_role().await
+                } else {
+                    None
+                };
+                (found, role)
+            } else {
+                // Single combined SSH round-trip; surfaces SSH failures as Err instead of swallowing them.
+                self.probe_remote_runtimes_combined(&target.host).await?
+            };
+
+        let mut snapshots = Vec::new();
+        for (runtime, version) in installed {
+            let is_ocx = runtime == OPENCODEX_RUNTIME;
+            let available_version = self.fetch_latest_runtime_version(&runtime).await;
+            let update_avail =
+                is_update_available(Some(version.as_str()), available_version.as_deref());
+            let (selectable, reason) = if available_version.is_none() {
+                (false, Some("latest_version_unknown".to_string()))
+            } else if !update_avail {
+                (false, Some("up_to_date".to_string()))
+            } else {
+                (true, None)
+            };
+            snapshots.push(RuntimeProbeSnapshot {
+                runtime,
+                kind: if is_ocx {
+                    FleetRuntimeKind::Opencodex
+                } else {
+                    FleetRuntimeKind::ProviderCli
+                },
+                open_codex_role: if is_ocx { ocx_role } else { None },
+                current_version: Some(version),
+                available_version,
+                selectable,
+                reason,
+            });
+        }
+
+        Ok(snapshots)
+    }
+
+    async fn apply_server_update(
+        &self,
+        target: &FleetTarget,
+        entry: &FleetServerUpdateEntry,
+    ) -> Result<ApplyStepOutcome, String> {
+        if entry.available_version.is_none() {
+            return Err(
+                "latest server release version is unknown; cannot apply update".to_string(),
+            );
+        }
+        if !entry.update_available {
+            return Ok(ApplyStepOutcome {
+                status: FleetApplyItemStatus::AlreadyCurrent,
+                from_version: entry.current_version.clone(),
+                to_version: entry.current_version.clone(),
+            });
+        }
+        if entry.kind == FleetServerKind::DesktopApp {
+            return Err(
+                "desktop app updates must be applied by the desktop app updater".to_string(),
+            );
+        }
+
+        let Some(ref base_url) = self.release_base_url else {
+            return Err("release base URL is not configured".to_string());
+        };
+        crate::update::validate_release_base_url(base_url)?;
+
+        let version_arg = entry
+            .available_version
+            .as_deref()
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or("latest");
+
+        let apply_timeout = Duration::from_secs(120);
+        if target.is_local {
+            let (ok, _stdout, stderr) = self
+                .run_local_command(
+                    "goat2-host",
+                    &[
+                        "update",
+                        "--yes",
+                        "--base-url",
+                        base_url,
+                        "--version",
+                        version_arg,
+                    ],
+                    apply_timeout,
+                )
+                .await?;
+            if !ok {
+                return Err(format!("local server update failed: {}", stderr.trim()));
+            }
+        } else {
+            let prep_req = crate::ssh::host_prepare::SshHostPrepareRequest {
+                host: target.host.clone(),
+                base_url: Some(base_url.clone()),
+                version: Some(version_arg.to_owned()),
+                force_upgrade: true,
+                ..Default::default()
+            };
+            // Keep inner timeouts strictly bounded below FleetUpdaterConfig::apply_timeout (300s).
+            let prep_cfg = crate::ssh::host_prepare::SshHostPrepareConfig {
+                command_timeout: Duration::from_secs(20),
+                transfer_timeout: Duration::from_secs(90),
+                install_timeout: Duration::from_secs(90),
+                health_wait_timeout: Duration::from_secs(20),
+                ..Default::default()
+            };
+            let prep_res = crate::ssh::host_prepare::prepare_host_with_config(
+                &crate::ssh::host_prepare::ProcessSshTransport,
+                &prep_req,
+                &prep_cfg,
+            )
+            .await;
+            if prep_res.status != goat2_contracts::SshHostPrepareStatus::Ready {
+                return Err(format!(
+                    "remote server update failed on `{}` ({:?}): {}",
+                    target.host,
+                    prep_res.stage,
+                    prep_res
+                        .error
+                        .unwrap_or_else(|| "host prepare did not reach ready state".to_owned())
+                ));
+            }
+        }
+
+        Ok(ApplyStepOutcome {
+            status: FleetApplyItemStatus::Updated,
+            from_version: entry.current_version.clone(),
+            to_version: entry.available_version.clone(),
+        })
+    }
+
+    async fn apply_runtime_update(
+        &self,
+        target: &FleetTarget,
+        entry: &FleetRuntimeUpdateEntry,
+    ) -> Result<ApplyStepOutcome, String> {
+        let Some(update_cmd) = runtime_update_shell_command(&entry.runtime) else {
+            return Err(format!("unsupported runtime for update: {}", entry.runtime));
+        };
+        if entry.available_version.is_none() {
+            return Err(format!(
+                "latest version for `{}` is unknown; cannot apply update",
+                entry.runtime
+            ));
+        }
+        if !entry.update_available {
+            return Ok(ApplyStepOutcome {
+                status: FleetApplyItemStatus::AlreadyCurrent,
+                from_version: entry.current_version.clone(),
+                to_version: entry.current_version.clone(),
+            });
+        }
+
+        let apply_timeout = Duration::from_secs(120);
+        if target.is_local {
+            let (ok, _stdout, stderr) = self
+                .run_local_command("sh", &["-c", update_cmd], apply_timeout)
+                .await?;
+            if !ok {
+                return Err(format!(
+                    "local update for `{}` failed: {}",
+                    entry.runtime,
+                    stderr.trim()
+                ));
+            }
+        } else {
+            let (ok, _stdout, stderr) = self
+                .run_ssh_command(&target.host, update_cmd, apply_timeout)
+                .await?;
+            if !ok {
+                return Err(format!(
+                    "remote update for `{}` on `{}` failed: {}",
+                    entry.runtime,
+                    target.host,
+                    stderr.trim()
+                ));
+            }
+        }
+
+        let to_version = if let Some(bin) = runtime_binary_name(&entry.runtime) {
+            if target.is_local {
+                self.probe_local_cli_version(bin).await
+            } else {
+                self.probe_remote_cli_version(&target.host, bin)
+                    .await
+                    .ok()
+                    .flatten()
+            }
+        } else {
+            None
+        }
+        .or_else(|| entry.available_version.clone());
+
+        Ok(ApplyStepOutcome {
+            status: FleetApplyItemStatus::Updated,
+            from_version: entry.current_version.clone(),
+            to_version,
+        })
+    }
+
+    async fn sync_opencodex(
+        &self,
+        target: &FleetTarget,
+        _role: OpenCodexRole,
+    ) -> Result<u32, String> {
+        let sync_timeout = Duration::from_secs(30);
+        if target.is_local {
+            let (ok, stdout, stderr) = self
+                .run_local_command("ocx", &["sync", "--json"], sync_timeout)
+                .await?;
+            if ok {
+                return Ok(parse_opencodex_sync_models_count(&stdout));
+            }
+            // Fall back to plain `ocx sync` when older ocx binaries do not recognize `--json`.
+            let (fallback_ok, fallback_out, fallback_err) = self
+                .run_local_command("ocx", &["sync"], sync_timeout)
+                .await?;
+            if fallback_ok {
+                return Ok(parse_opencodex_sync_models_count(&fallback_out));
+            }
+            let detail = if fallback_err.trim().is_empty() {
+                stderr.trim()
+            } else {
+                fallback_err.trim()
+            };
+            Err(format!("local ocx sync failed: {detail}"))
+        } else {
+            let cmd = "ocx sync --json 2>/dev/null || ocx sync";
+            let (ok, stdout, stderr) = self
+                .run_ssh_command(&target.host, cmd, sync_timeout)
+                .await?;
+            if !ok {
+                return Err(format!(
+                    "remote ocx sync failed on `{}`: {}",
+                    target.host,
+                    stderr.trim()
+                ));
+            }
+            Ok(parse_opencodex_sync_models_count(&stdout))
+        }
+    }
+}
+
+// ============================================================================
+// Deterministic unit tests
+// ============================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Clone)]
+    struct MockTargetBehavior {
+        target: FleetTarget,
+        servers: Result<Vec<ServerProbeSnapshot>, String>,
+        runtimes: Result<Vec<RuntimeProbeSnapshot>, String>,
+        probe_delay: Option<Duration>,
+        hang_probe: bool,
+    }
+
+    struct MockFleetBackend {
+        behaviors: Vec<MockTargetBehavior>,
+        active_probes: Arc<AtomicUsize>,
+        peak_probes: Arc<AtomicUsize>,
+        probe_counts: Mutex<HashMap<String, usize>>,
+        trace: Mutex<Vec<String>>,
+        apply_server_outcomes: Mutex<HashMap<String, Result<ApplyStepOutcome, String>>>,
+        apply_runtime_outcomes: Mutex<HashMap<String, Result<ApplyStepOutcome, String>>>,
+        apply_runtime_delays: Mutex<HashMap<String, Duration>>,
+        sync_outcomes: Mutex<HashMap<String, Result<u32, String>>>,
+        sync_delays: Mutex<HashMap<String, Duration>>,
+    }
+
+    impl MockFleetBackend {
+        fn new(behaviors: Vec<MockTargetBehavior>) -> Self {
+            Self {
+                behaviors,
+                active_probes: Arc::new(AtomicUsize::new(0)),
+                peak_probes: Arc::new(AtomicUsize::new(0)),
+                probe_counts: Mutex::new(HashMap::new()),
+                trace: Mutex::new(Vec::new()),
+                apply_server_outcomes: Mutex::new(HashMap::new()),
+                apply_runtime_outcomes: Mutex::new(HashMap::new()),
+                apply_runtime_delays: Mutex::new(HashMap::new()),
+                sync_outcomes: Mutex::new(HashMap::new()),
+                sync_delays: Mutex::new(HashMap::new()),
+            }
+        }
+
+        fn set_server_outcome(&self, entry_id: &str, outcome: Result<ApplyStepOutcome, String>) {
+            self.apply_server_outcomes
+                .lock()
+                .unwrap()
+                .insert(entry_id.to_string(), outcome);
+        }
+
+        fn set_runtime_outcome(&self, entry_id: &str, outcome: Result<ApplyStepOutcome, String>) {
+            self.apply_runtime_outcomes
+                .lock()
+                .unwrap()
+                .insert(entry_id.to_string(), outcome);
+        }
+
+        fn set_runtime_delay(&self, entry_id: &str, delay: Duration) {
+            self.apply_runtime_delays
+                .lock()
+                .unwrap()
+                .insert(entry_id.to_string(), delay);
+        }
+
+        fn set_sync_outcome(&self, host: &str, outcome: Result<u32, String>) {
+            self.sync_outcomes
+                .lock()
+                .unwrap()
+                .insert(host.to_string(), outcome);
+        }
+
+        fn set_sync_delay(&self, host: &str, delay: Duration) {
+            self.sync_delays
+                .lock()
+                .unwrap()
+                .insert(host.to_string(), delay);
+        }
+
+        fn record_trace(&self, event: String) {
+            self.trace.lock().unwrap().push(event);
+        }
+
+        fn trace(&self) -> Vec<String> {
+            self.trace.lock().unwrap().clone()
+        }
+
+        fn probe_count(&self, target_id: &str) -> usize {
+            *self
+                .probe_counts
+                .lock()
+                .unwrap()
+                .get(target_id)
+                .unwrap_or(&0)
+        }
+
+        fn behavior_for(&self, target: &FleetTarget) -> Option<MockTargetBehavior> {
+            self.behaviors
+                .iter()
+                .find(|b| b.target.id == target.id)
+                .cloned()
+        }
+    }
+
+    #[async_trait]
+    impl FleetBackend for MockFleetBackend {
+        async fn discover_targets(&self, _hosts_filter: Option<&[String]>) -> Vec<FleetTarget> {
+            self.behaviors.iter().map(|b| b.target.clone()).collect()
+        }
+
+        async fn probe_server(
+            &self,
+            target: &FleetTarget,
+        ) -> Result<Vec<ServerProbeSnapshot>, String> {
+            let active = self.active_probes.fetch_add(1, Ordering::SeqCst) + 1;
+            self.peak_probes.fetch_max(active, Ordering::SeqCst);
+            {
+                let mut counts = self.probe_counts.lock().unwrap();
+                *counts.entry(target.id.clone()).or_insert(0) += 1;
+            }
+
+            let behavior = self.behavior_for(target);
+            if behavior.as_ref().is_some_and(|b| b.hang_probe) {
+                struct ActiveDropGuard(Arc<AtomicUsize>);
+                impl Drop for ActiveDropGuard {
+                    fn drop(&mut self) {
+                        self.0.fetch_sub(1, Ordering::SeqCst);
+                    }
+                }
+                let _guard = ActiveDropGuard(Arc::clone(&self.active_probes));
+                std::future::pending::<()>().await;
+            }
+            if let Some(delay) = behavior.as_ref().and_then(|b| b.probe_delay) {
+                tokio::time::sleep(delay).await;
+            }
+
+            self.active_probes.fetch_sub(1, Ordering::SeqCst);
+            behavior
+                .map(|b| b.servers)
+                .unwrap_or_else(|| Err(format!("unknown target {}", target.id)))
+        }
+
+        async fn probe_runtimes(
+            &self,
+            target: &FleetTarget,
+        ) -> Result<Vec<RuntimeProbeSnapshot>, String> {
+            let behavior = self.behavior_for(target);
+            if behavior.as_ref().is_some_and(|b| b.hang_probe) {
+                std::future::pending::<()>().await;
+            }
+            behavior
+                .map(|b| b.runtimes)
+                .unwrap_or_else(|| Err(format!("unknown target {}", target.id)))
+        }
+
+        async fn apply_server_update(
+            &self,
+            _target: &FleetTarget,
+            entry: &FleetServerUpdateEntry,
+        ) -> Result<ApplyStepOutcome, String> {
+            self.record_trace(format!("server:{}", entry.id));
+            let configured = self
+                .apply_server_outcomes
+                .lock()
+                .unwrap()
+                .get(&entry.id)
+                .cloned();
+            configured.unwrap_or_else(|| {
+                Ok(ApplyStepOutcome {
+                    status: FleetApplyItemStatus::Updated,
+                    from_version: entry.current_version.clone(),
+                    to_version: entry.available_version.clone(),
+                })
+            })
+        }
+
+        async fn apply_runtime_update(
+            &self,
+            _target: &FleetTarget,
+            entry: &FleetRuntimeUpdateEntry,
+        ) -> Result<ApplyStepOutcome, String> {
+            self.record_trace(format!("start:{}", entry.id));
+            let delay = self
+                .apply_runtime_delays
+                .lock()
+                .unwrap()
+                .get(&entry.id)
+                .copied();
+            if let Some(d) = delay {
+                tokio::time::sleep(d).await;
+            }
+            let configured = self
+                .apply_runtime_outcomes
+                .lock()
+                .unwrap()
+                .get(&entry.id)
+                .cloned();
+            self.record_trace(format!("finish:{}", entry.id));
+            configured.unwrap_or_else(|| {
+                Ok(ApplyStepOutcome {
+                    status: FleetApplyItemStatus::Updated,
+                    from_version: entry.current_version.clone(),
+                    to_version: entry.available_version.clone(),
+                })
+            })
+        }
+
+        async fn sync_opencodex(
+            &self,
+            target: &FleetTarget,
+            role: OpenCodexRole,
+        ) -> Result<u32, String> {
+            let role_tag = match role {
+                OpenCodexRole::Home => "home",
+                OpenCodexRole::Child => "child",
+            };
+            self.record_trace(format!("start:{}:{role_tag}", target.host));
+            let delay = self.sync_delays.lock().unwrap().get(&target.host).copied();
+            if let Some(d) = delay {
+                tokio::time::sleep(d).await;
+            }
+            let configured = self
+                .sync_outcomes
+                .lock()
+                .unwrap()
+                .get(&target.host)
+                .cloned();
+            self.record_trace(format!("finish:{}:{role_tag}", target.host));
+            configured.unwrap_or(Ok(0))
+        }
+    }
+
+    fn mk_target(
+        id: &str,
+        host: &str,
+        label: &str,
+        is_local: bool,
+        aliases: &[&str],
+    ) -> FleetTarget {
+        FleetTarget {
+            id: id.to_string(),
+            host: host.to_string(),
+            machine_label: label.to_string(),
+            is_local,
+            platform: "linux-x64".to_string(),
+            aliases: aliases.iter().map(|s| (*s).to_string()).collect(),
+        }
+    }
+
+    fn mk_server(kind: FleetServerKind, current: &str, available: &str) -> ServerProbeSnapshot {
+        ServerProbeSnapshot {
+            kind,
+            platform: "linux-x64".to_string(),
+            current_version: Some(current.to_string()),
+            available_version: Some(available.to_string()),
+            selectable: true,
+            reason: None,
+        }
+    }
+
+    fn mk_cli(runtime: &str, current: &str, available: &str) -> RuntimeProbeSnapshot {
+        RuntimeProbeSnapshot {
+            runtime: runtime.to_string(),
+            kind: FleetRuntimeKind::ProviderCli,
+            open_codex_role: None,
+            current_version: Some(current.to_string()),
+            available_version: Some(available.to_string()),
+            selectable: true,
+            reason: None,
+        }
+    }
+
+    fn mk_opencodex(
+        role: Option<OpenCodexRole>,
+        current: &str,
+        available: &str,
+    ) -> RuntimeProbeSnapshot {
+        RuntimeProbeSnapshot {
+            runtime: OPENCODEX_RUNTIME.to_string(),
+            kind: FleetRuntimeKind::Opencodex,
+            open_codex_role: role,
+            current_version: Some(current.to_string()),
+            available_version: Some(available.to_string()),
+            selectable: true,
+            reason: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn fleet_check_scans_local_and_remotes_in_parallel_with_bounded_concurrency() {
+        let behaviors = vec![
+            MockTargetBehavior {
+                target: mk_target("local", "local", "This Machine", true, &["localhost"]),
+                servers: Ok(vec![
+                    mk_server(FleetServerKind::DesktopApp, "1.0.0", "1.1.0"),
+                    mk_server(FleetServerKind::HostServer, "1.0.0", "1.1.0"),
+                ]),
+                runtimes: Ok(vec![
+                    mk_cli("codex", "0.5.0", "0.6.0"),
+                    mk_opencodex(Some(OpenCodexRole::Home), "0.9.0", "0.10.0"),
+                ]),
+                probe_delay: Some(Duration::from_millis(25)),
+                hang_probe: false,
+            },
+            MockTargetBehavior {
+                target: mk_target("alpha", "alpha", "Alpha", false, &[]),
+                servers: Ok(vec![mk_server(
+                    FleetServerKind::HostServer,
+                    "1.0.0",
+                    "1.1.0",
+                )]),
+                runtimes: Ok(vec![
+                    mk_cli("claude", "2.0.0", "2.1.0"),
+                    mk_opencodex(Some(OpenCodexRole::Child), "0.9.0", "0.10.0"),
+                ]),
+                probe_delay: Some(Duration::from_millis(25)),
+                hang_probe: false,
+            },
+            MockTargetBehavior {
+                target: mk_target("beta", "beta", "Beta", false, &[]),
+                servers: Ok(vec![mk_server(
+                    FleetServerKind::HostServer,
+                    "1.1.0",
+                    "1.1.0",
+                )]),
+                runtimes: Ok(vec![mk_cli("agy", "1.0.0", "1.2.0")]),
+                probe_delay: Some(Duration::from_millis(25)),
+                hang_probe: false,
+            },
+            MockTargetBehavior {
+                target: mk_target("gamma", "gamma", "Gamma", false, &[]),
+                servers: Ok(vec![mk_server(
+                    FleetServerKind::HostServer,
+                    "1.0.0",
+                    "1.1.0",
+                )]),
+                runtimes: Ok(vec![mk_cli("cursor", "0.1.0", "0.2.0")]),
+                probe_delay: Some(Duration::from_millis(25)),
+                hang_probe: false,
+            },
+            MockTargetBehavior {
+                target: mk_target("delta", "delta", "Delta", false, &[]),
+                servers: Ok(vec![mk_server(
+                    FleetServerKind::HostServer,
+                    "1.0.0",
+                    "1.1.0",
+                )]),
+                runtimes: Ok(vec![mk_cli("opencode", "0.3.0", "0.4.0")]),
+                probe_delay: Some(Duration::from_millis(25)),
+                hang_probe: false,
+            },
+        ];
+
+        let backend = Arc::new(MockFleetBackend::new(behaviors));
+        let updater = FleetUpdater::with_config(
+            Arc::clone(&backend) as Arc<dyn FleetBackend>,
+            FleetUpdaterConfig {
+                max_concurrency: 2,
+                per_host_timeout: Duration::from_secs(5),
+                check_soft_budget: Duration::from_secs(5),
+                ..FleetUpdaterConfig::default()
+            },
+        );
+
+        let result = updater.check(true, None).await;
+
+        assert!(!result.checking_more);
+        assert!(result.timed_out_hosts.is_empty());
+        assert!(result.errors.is_empty());
+
+        let peak = backend.peak_probes.load(Ordering::SeqCst);
+        assert!(
+            peak <= 2,
+            "expected peak concurrent probes <= 2, observed {peak}"
+        );
+        assert!(peak >= 1);
+
+        // Local entries must appear first (DesktopApp then HostServer), followed by remotes alphabetically.
+        let server_ids: Vec<&str> = result
+            .app_and_servers
+            .iter()
+            .map(|e| e.id.as_str())
+            .collect();
+        assert_eq!(
+            server_ids,
+            vec![
+                "local:desktop",
+                "local:server",
+                "alpha:server",
+                "beta:server",
+                "delta:server",
+                "gamma:server",
+            ]
+        );
+        assert!(result.app_and_servers[0].is_local);
+        assert_eq!(result.app_and_servers[0].kind, FleetServerKind::DesktopApp);
+        assert!(result.app_and_servers[1].is_local);
+        assert_eq!(result.app_and_servers[1].kind, FleetServerKind::HostServer);
+        // Beta is already at 1.1.0 -> update_available == false.
+        let beta = result
+            .app_and_servers
+            .iter()
+            .find(|e| e.id == "beta:server")
+            .unwrap();
+        assert!(!beta.update_available);
+
+        // Verify provider CLIs and OpenCodex roles are present.
+        let local_ocx = result
+            .runtimes
+            .iter()
+            .find(|r| r.id == "local:opencodex")
+            .unwrap();
+        assert_eq!(local_ocx.kind, FleetRuntimeKind::Opencodex);
+        assert_eq!(local_ocx.open_codex_role, Some(OpenCodexRole::Home));
+
+        let alpha_ocx = result
+            .runtimes
+            .iter()
+            .find(|r| r.id == "alpha:opencodex")
+            .unwrap();
+        assert_eq!(alpha_ocx.kind, FleetRuntimeKind::Opencodex);
+        assert_eq!(alpha_ocx.open_codex_role, Some(OpenCodexRole::Child));
+
+        assert!(result.runtimes.iter().any(|r| {
+            r.id == "local:codex" && r.kind == FleetRuntimeKind::ProviderCli && r.update_available
+        }));
+    }
+
+    #[tokio::test]
+    async fn fleet_check_partial_progress_on_slow_host_sets_checking_more() {
+        let behaviors = vec![
+            MockTargetBehavior {
+                target: mk_target("local", "local", "Local", true, &[]),
+                servers: Ok(vec![mk_server(
+                    FleetServerKind::HostServer,
+                    "1.0.0",
+                    "1.1.0",
+                )]),
+                runtimes: Ok(vec![mk_cli("codex", "0.5.0", "0.6.0")]),
+                probe_delay: None,
+                hang_probe: false,
+            },
+            MockTargetBehavior {
+                target: mk_target("slow-box", "slow-box", "Slow Box", false, &[]),
+                servers: Ok(vec![mk_server(
+                    FleetServerKind::HostServer,
+                    "1.0.0",
+                    "1.1.0",
+                )]),
+                runtimes: Ok(vec![]),
+                probe_delay: None,
+                hang_probe: true,
+            },
+        ];
+
+        // Case 1: per-host timeout triggers before soft budget.
+        let backend = Arc::new(MockFleetBackend::new(behaviors.clone()));
+        let updater = FleetUpdater::with_config(
+            Arc::clone(&backend) as Arc<dyn FleetBackend>,
+            FleetUpdaterConfig {
+                max_concurrency: 4,
+                per_host_timeout: Duration::from_millis(60),
+                check_soft_budget: Duration::from_secs(5),
+                ..FleetUpdaterConfig::default()
+            },
+        );
+
+        let result = updater.check(true, None).await;
+        assert!(result.checking_more);
+        assert_eq!(result.timed_out_hosts, vec!["slow-box"]);
+        assert!(
+            result
+                .app_and_servers
+                .iter()
+                .any(|s| s.id == "local:server")
+        );
+        assert!(result.runtimes.iter().any(|r| r.id == "local:codex"));
+
+        // Case 2: overall check_soft_budget fires before per_host_timeout.
+        let backend_budget = Arc::new(MockFleetBackend::new(behaviors));
+        let updater_budget = FleetUpdater::with_config(
+            Arc::clone(&backend_budget) as Arc<dyn FleetBackend>,
+            FleetUpdaterConfig {
+                max_concurrency: 4,
+                per_host_timeout: Duration::from_secs(10),
+                check_soft_budget: Duration::from_millis(60),
+                ..FleetUpdaterConfig::default()
+            },
+        );
+        let budget_result = updater_budget.check(true, None).await;
+        assert!(budget_result.checking_more);
+        assert_eq!(budget_result.timed_out_hosts, vec!["slow-box"]);
+        assert!(
+            budget_result
+                .app_and_servers
+                .iter()
+                .any(|s| s.id == "local:server")
+        );
+    }
+
+    #[tokio::test]
+    async fn fleet_check_deduplicates_aliases_across_pen_and_ssh() {
+        let behaviors = vec![
+            MockTargetBehavior {
+                target: mk_target("local", "local", "Local", true, &["localhost"]),
+                servers: Ok(vec![mk_server(
+                    FleetServerKind::HostServer,
+                    "1.0.0",
+                    "1.1.0",
+                )]),
+                runtimes: Ok(vec![]),
+                probe_delay: None,
+                hang_probe: false,
+            },
+            MockTargetBehavior {
+                target: mk_target(
+                    "pen-mac-studio",
+                    "pen-mac-studio",
+                    "Mac Studio",
+                    false,
+                    &["mac-studio", "mac-studio.ts.net"],
+                ),
+                servers: Ok(vec![mk_server(
+                    FleetServerKind::HostServer,
+                    "1.0.0",
+                    "1.1.0",
+                )]),
+                runtimes: Ok(vec![]),
+                probe_delay: None,
+                hang_probe: false,
+            },
+            MockTargetBehavior {
+                target: mk_target(
+                    "mac-studio",
+                    "mac-studio",
+                    "mac-studio",
+                    false,
+                    &["MAC-STUDIO."],
+                ),
+                servers: Ok(vec![mk_server(
+                    FleetServerKind::HostServer,
+                    "1.0.0",
+                    "1.1.0",
+                )]),
+                runtimes: Ok(vec![]),
+                probe_delay: None,
+                hang_probe: false,
+            },
+        ];
+
+        let backend = Arc::new(MockFleetBackend::new(behaviors));
+        let updater = FleetUpdater::new(Arc::clone(&backend) as Arc<dyn FleetBackend>);
+        let result = updater.check(false, None).await;
+
+        assert_eq!(result.app_and_servers.len(), 2);
+        assert_eq!(backend.probe_count("local"), 1);
+        assert_eq!(
+            backend.probe_count("pen-mac-studio") + backend.probe_count("mac-studio"),
+            1,
+            "Pen and SSH aliases for the same machine must be probed exactly once"
+        );
+    }
+
+    #[tokio::test]
+    async fn fleet_apply_enforces_opencodex_home_before_children_even_when_reversed() {
+        let behaviors = vec![
+            MockTargetBehavior {
+                target: mk_target("home-box", "home-box", "Home Box", true, &[]),
+                servers: Ok(vec![]),
+                runtimes: Ok(vec![mk_opencodex(
+                    Some(OpenCodexRole::Home),
+                    "0.9.0",
+                    "0.10.0",
+                )]),
+                probe_delay: None,
+                hang_probe: false,
+            },
+            MockTargetBehavior {
+                target: mk_target("child-a", "child-a", "Child A", false, &[]),
+                servers: Ok(vec![]),
+                runtimes: Ok(vec![mk_opencodex(
+                    Some(OpenCodexRole::Child),
+                    "0.9.0",
+                    "0.10.0",
+                )]),
+                probe_delay: None,
+                hang_probe: false,
+            },
+            MockTargetBehavior {
+                target: mk_target("child-b", "child-b", "Child B", false, &[]),
+                servers: Ok(vec![]),
+                runtimes: Ok(vec![mk_opencodex(
+                    Some(OpenCodexRole::Child),
+                    "0.9.0",
+                    "0.10.0",
+                )]),
+                probe_delay: None,
+                hang_probe: false,
+            },
+        ];
+
+        let backend = Arc::new(MockFleetBackend::new(behaviors));
+        // Add a delay to Home so any premature concurrent Child start would interleave in the trace.
+        backend.set_runtime_delay("home-box:opencodex", Duration::from_millis(30));
+
+        let updater = FleetUpdater::new(Arc::clone(&backend) as Arc<dyn FleetBackend>);
+
+        // Pass children BEFORE home to verify strict reordering.
+        let result = updater
+            .apply(
+                vec![],
+                vec![
+                    "child-b:opencodex".to_string(),
+                    "child-a:opencodex".to_string(),
+                    "home-box:opencodex".to_string(),
+                ],
+            )
+            .await;
+
+        assert!(result.open_codex_order_enforced);
+        assert_eq!(result.succeeded, 3);
+        assert_eq!(result.failed, 0);
+        assert_eq!(result.skipped, 0);
+
+        let trace = backend.trace();
+        assert_eq!(trace.len(), 6);
+        assert_eq!(trace[0], "start:home-box:opencodex");
+        assert_eq!(trace[1], "finish:home-box:opencodex");
+        let child_events = &trace[2..];
+        assert!(child_events.contains(&"start:child-a:opencodex".to_string()));
+        assert!(child_events.contains(&"finish:child-a:opencodex".to_string()));
+        assert!(child_events.contains(&"start:child-b:opencodex".to_string()));
+        assert!(child_events.contains(&"finish:child-b:opencodex".to_string()));
+    }
+
+    #[tokio::test]
+    async fn fleet_apply_home_failure_fail_closed_skips_all_children() {
+        let behaviors = vec![
+            MockTargetBehavior {
+                target: mk_target("home-box", "home-box", "Home Box", true, &[]),
+                servers: Ok(vec![]),
+                runtimes: Ok(vec![mk_opencodex(
+                    Some(OpenCodexRole::Home),
+                    "0.9.0",
+                    "0.10.0",
+                )]),
+                probe_delay: None,
+                hang_probe: false,
+            },
+            MockTargetBehavior {
+                target: mk_target("child-a", "child-a", "Child A", false, &[]),
+                servers: Ok(vec![]),
+                runtimes: Ok(vec![mk_opencodex(
+                    Some(OpenCodexRole::Child),
+                    "0.9.0",
+                    "0.10.0",
+                )]),
+                probe_delay: None,
+                hang_probe: false,
+            },
+            MockTargetBehavior {
+                target: mk_target("child-b", "child-b", "Child B", false, &[]),
+                servers: Ok(vec![]),
+                runtimes: Ok(vec![mk_opencodex(
+                    Some(OpenCodexRole::Child),
+                    "0.9.0",
+                    "0.10.0",
+                )]),
+                probe_delay: None,
+                hang_probe: false,
+            },
+        ];
+
+        let backend = Arc::new(MockFleetBackend::new(behaviors));
+        backend.set_runtime_outcome(
+            "home-box:opencodex",
+            Err("checksum mismatch on home binary".to_string()),
+        );
+
+        let updater = FleetUpdater::new(Arc::clone(&backend) as Arc<dyn FleetBackend>);
+        let result = updater
+            .apply(
+                vec![],
+                vec![
+                    "child-b:opencodex".to_string(),
+                    "home-box:opencodex".to_string(),
+                    "child-a:opencodex".to_string(),
+                ],
+            )
+            .await;
+
+        assert!(result.open_codex_order_enforced);
+        assert_eq!(result.failed, 1);
+        assert_eq!(result.skipped, 2);
+        assert_eq!(result.succeeded, 0);
+
+        // Zero Child apply calls may have been executed.
+        let trace = backend.trace();
+        assert_eq!(
+            trace,
+            vec!["start:home-box:opencodex", "finish:home-box:opencodex"]
+        );
+
+        let home_item = result
+            .runtimes
+            .iter()
+            .find(|r| r.id == "home-box:opencodex")
+            .unwrap();
+        assert_eq!(home_item.status, FleetApplyItemStatus::Failed);
+        assert_eq!(home_item.open_codex_role, Some(OpenCodexRole::Home));
+
+        for child_id in ["child-a:opencodex", "child-b:opencodex"] {
+            let item = result.runtimes.iter().find(|r| r.id == child_id).unwrap();
+            assert_eq!(item.status, FleetApplyItemStatus::Skipped);
+            assert_eq!(item.open_codex_role, Some(OpenCodexRole::Child));
+            let err = item.error.as_deref().unwrap_or("");
+            assert!(
+                err.contains("Home failed") && err.contains("checksum mismatch"),
+                "expected skip reason referencing Home failure, got: {err}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn fleet_apply_updates_servers_and_provider_clis_in_place() {
+        let behaviors = vec![
+            MockTargetBehavior {
+                target: mk_target("local", "local", "Local", true, &[]),
+                servers: Ok(vec![mk_server(
+                    FleetServerKind::HostServer,
+                    "1.0.0",
+                    "1.1.0",
+                )]),
+                runtimes: Ok(vec![mk_cli("codex", "0.5.0", "0.6.0")]),
+                probe_delay: None,
+                hang_probe: false,
+            },
+            MockTargetBehavior {
+                target: mk_target("remote-1", "remote-1", "Remote 1", false, &[]),
+                servers: Ok(vec![mk_server(
+                    FleetServerKind::HostServer,
+                    "1.1.0",
+                    "1.1.0",
+                )]),
+                runtimes: Ok(vec![mk_cli("claude", "2.0.0", "2.1.0")]),
+                probe_delay: None,
+                hang_probe: false,
+            },
+        ];
+
+        let backend = Arc::new(MockFleetBackend::new(behaviors));
+        backend.set_server_outcome(
+            "remote-1:server",
+            Ok(ApplyStepOutcome {
+                status: FleetApplyItemStatus::AlreadyCurrent,
+                from_version: Some("1.1.0".to_string()),
+                to_version: Some("1.1.0".to_string()),
+            }),
+        );
+
+        let updater = FleetUpdater::new(Arc::clone(&backend) as Arc<dyn FleetBackend>);
+        // Deliberately test bare `<target.id>` ("remote-1") resolution AND unknown target handling.
+        let result = updater
+            .apply(
+                vec![
+                    "local:server".to_string(),
+                    "remote-1".to_string(),
+                    "ghost:server".to_string(),
+                ],
+                vec!["local:codex".to_string(), "remote-1:claude".to_string()],
+            )
+            .await;
+
+        assert!(result.open_codex_order_enforced);
+        assert_eq!(result.servers.len(), 3);
+        assert_eq!(result.servers[0].id, "local:server");
+        assert_eq!(result.servers[0].status, FleetApplyItemStatus::Updated);
+        assert_eq!(result.servers[0].to_version.as_deref(), Some("1.1.0"));
+
+        assert_eq!(result.servers[1].id, "remote-1:server");
+        assert_eq!(
+            result.servers[1].status,
+            FleetApplyItemStatus::AlreadyCurrent
+        );
+
+        assert_eq!(result.servers[2].id, "ghost:server");
+        assert_eq!(result.servers[2].status, FleetApplyItemStatus::Failed);
+        assert!(
+            result.servers[2]
+                .error
+                .as_deref()
+                .unwrap_or("")
+                .contains("unknown update target")
+        );
+
+        assert_eq!(result.runtimes.len(), 2);
+        assert_eq!(result.runtimes[0].id, "local:codex");
+        assert_eq!(result.runtimes[0].status, FleetApplyItemStatus::Updated);
+        assert_eq!(result.runtimes[1].id, "remote-1:claude");
+        assert_eq!(result.runtimes[1].status, FleetApplyItemStatus::Updated);
+
+        assert_eq!(result.succeeded, 4);
+        assert_eq!(result.failed, 1);
+        assert_eq!(result.skipped, 0);
+    }
+
+    #[tokio::test]
+    async fn opencodex_sync_syncs_home_then_children_and_reports_models_loaded() {
+        let behaviors = vec![
+            MockTargetBehavior {
+                target: mk_target("home-box", "home-box", "Home Box", true, &[]),
+                servers: Ok(vec![]),
+                runtimes: Ok(vec![mk_opencodex(
+                    Some(OpenCodexRole::Home),
+                    "0.10.0",
+                    "0.10.0",
+                )]),
+                probe_delay: None,
+                hang_probe: false,
+            },
+            MockTargetBehavior {
+                target: mk_target("child-a", "child-a", "Child A", false, &[]),
+                servers: Ok(vec![]),
+                runtimes: Ok(vec![mk_opencodex(
+                    Some(OpenCodexRole::Child),
+                    "0.10.0",
+                    "0.10.0",
+                )]),
+                probe_delay: None,
+                hang_probe: false,
+            },
+            MockTargetBehavior {
+                target: mk_target("child-b", "child-b", "Child B", false, &[]),
+                servers: Ok(vec![]),
+                runtimes: Ok(vec![mk_opencodex(
+                    Some(OpenCodexRole::Child),
+                    "0.10.0",
+                    "0.10.0",
+                )]),
+                probe_delay: None,
+                hang_probe: false,
+            },
+            MockTargetBehavior {
+                target: mk_target("plain-box", "plain-box", "Plain Box", false, &[]),
+                servers: Ok(vec![]),
+                runtimes: Ok(vec![mk_cli("codex", "0.6.0", "0.6.0")]),
+                probe_delay: None,
+                hang_probe: false,
+            },
+        ];
+
+        let backend = Arc::new(MockFleetBackend::new(behaviors));
+        backend.set_sync_delay("home-box", Duration::from_millis(30));
+        backend.set_sync_outcome("home-box", Ok(14));
+        backend.set_sync_outcome("child-a", Ok(14));
+        backend.set_sync_outcome("child-b", Ok(14));
+
+        let updater = FleetUpdater::new(Arc::clone(&backend) as Arc<dyn FleetBackend>);
+        let result = updater.opencodex_sync(None).await;
+
+        assert_eq!(result.home_host.as_deref(), Some("home-box"));
+        assert_eq!(result.synced_hosts, vec!["home-box", "child-a", "child-b"]);
+        assert!(result.failed_hosts.is_empty());
+        assert_eq!(result.models_loaded, 14);
+
+        let trace = backend.trace();
+        assert_eq!(trace.len(), 6);
+        assert_eq!(trace[0], "start:home-box:home");
+        assert_eq!(trace[1], "finish:home-box:home");
+        assert!(trace[2..].contains(&"start:child-a:child".to_string()));
+        assert!(trace[2..].contains(&"start:child-b:child".to_string()));
+    }
+
+    #[tokio::test]
+    async fn opencodex_sync_home_failure_fail_closed_skips_children() {
+        let behaviors = vec![
+            MockTargetBehavior {
+                target: mk_target("home-box", "home-box", "Home Box", true, &[]),
+                servers: Ok(vec![]),
+                runtimes: Ok(vec![mk_opencodex(
+                    Some(OpenCodexRole::Home),
+                    "0.10.0",
+                    "0.10.0",
+                )]),
+                probe_delay: None,
+                hang_probe: false,
+            },
+            MockTargetBehavior {
+                target: mk_target("child-a", "child-a", "Child A", false, &[]),
+                servers: Ok(vec![]),
+                runtimes: Ok(vec![mk_opencodex(
+                    Some(OpenCodexRole::Child),
+                    "0.10.0",
+                    "0.10.0",
+                )]),
+                probe_delay: None,
+                hang_probe: false,
+            },
+            MockTargetBehavior {
+                target: mk_target("child-b", "child-b", "Child B", false, &[]),
+                servers: Ok(vec![]),
+                runtimes: Ok(vec![mk_opencodex(
+                    Some(OpenCodexRole::Child),
+                    "0.10.0",
+                    "0.10.0",
+                )]),
+                probe_delay: None,
+                hang_probe: false,
+            },
+        ];
+
+        let backend = Arc::new(MockFleetBackend::new(behaviors));
+        backend.set_sync_outcome("home-box", Err("ocx daemon unreachable".to_string()));
+        backend.set_sync_outcome("child-a", Ok(14));
+        backend.set_sync_outcome("child-b", Ok(14));
+
+        let updater = FleetUpdater::new(Arc::clone(&backend) as Arc<dyn FleetBackend>);
+        let result = updater.opencodex_sync(None).await;
+
+        assert_eq!(result.home_host.as_deref(), Some("home-box"));
+        assert!(result.synced_hosts.is_empty());
+        assert_eq!(result.models_loaded, 0);
+        assert_eq!(result.failed_hosts.len(), 3);
+
+        // Zero Child sync calls may have run.
+        let trace = backend.trace();
+        assert_eq!(trace, vec!["start:home-box:home", "finish:home-box:home"]);
+
+        assert_eq!(result.failed_hosts[0].host, "home-box");
+        assert_eq!(result.failed_hosts[0].role, Some(OpenCodexRole::Home));
+        for child_failure in &result.failed_hosts[1..] {
+            assert_eq!(child_failure.role, Some(OpenCodexRole::Child));
+            assert!(
+                child_failure
+                    .error
+                    .contains("skipped because OpenCodex Home sync failed")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn opencodex_sync_partial_child_failure_reports_failed_host() {
+        let behaviors = vec![
+            MockTargetBehavior {
+                target: mk_target("home-box", "home-box", "Home Box", true, &[]),
+                servers: Ok(vec![]),
+                runtimes: Ok(vec![mk_opencodex(
+                    Some(OpenCodexRole::Home),
+                    "0.10.0",
+                    "0.10.0",
+                )]),
+                probe_delay: None,
+                hang_probe: false,
+            },
+            MockTargetBehavior {
+                target: mk_target("child-a", "child-a", "Child A", false, &[]),
+                servers: Ok(vec![]),
+                runtimes: Ok(vec![mk_opencodex(
+                    Some(OpenCodexRole::Child),
+                    "0.10.0",
+                    "0.10.0",
+                )]),
+                probe_delay: None,
+                hang_probe: false,
+            },
+            MockTargetBehavior {
+                target: mk_target("child-b", "child-b", "Child B", false, &[]),
+                servers: Ok(vec![]),
+                runtimes: Ok(vec![mk_opencodex(
+                    Some(OpenCodexRole::Child),
+                    "0.10.0",
+                    "0.10.0",
+                )]),
+                probe_delay: None,
+                hang_probe: false,
+            },
+        ];
+
+        let backend = Arc::new(MockFleetBackend::new(behaviors));
+        backend.set_sync_outcome("home-box", Ok(10));
+        backend.set_sync_outcome("child-a", Err("ssh connection reset".to_string()));
+        backend.set_sync_outcome("child-b", Ok(10));
+
+        let updater = FleetUpdater::new(Arc::clone(&backend) as Arc<dyn FleetBackend>);
+        let result = updater.opencodex_sync(None).await;
+
+        assert_eq!(result.home_host.as_deref(), Some("home-box"));
+        assert_eq!(result.synced_hosts, vec!["home-box", "child-b"]);
+        assert_eq!(result.models_loaded, 10);
+        assert_eq!(result.failed_hosts.len(), 1);
+        assert_eq!(result.failed_hosts[0].host, "child-a");
+        assert_eq!(result.failed_hosts[0].role, Some(OpenCodexRole::Child));
+        assert!(
+            result.failed_hosts[0]
+                .error
+                .contains("ssh connection reset")
+        );
+    }
+
+    #[test]
+    fn ssh_host_validation_and_parsers_work_fail_closed() {
+        assert!(is_valid_ssh_host_alias("mac-studio"));
+        assert!(is_valid_ssh_host_alias("ubuntu@10.0.0.5"));
+        assert!(!is_valid_ssh_host_alias(""));
+        assert!(!is_valid_ssh_host_alias("-oProxyCommand=id"));
+        assert!(!is_valid_ssh_host_alias("box;rm -rf /"));
+        assert!(!is_valid_ssh_host_alias("host with space"));
+
+        let cfg = r"
+# Comment line
+Host *
+  ServerAliveInterval 60
+Host mac-studio lidge-01 *.internal !excluded -bad
+  User ubuntu
+Host=gpu-box
+  HostName 10.0.0.9
+";
+        assert_eq!(
+            parse_ssh_config_hosts(cfg),
+            vec!["mac-studio", "lidge-01", "gpu-box"]
+        );
+
+        assert_eq!(
+            parse_opencodex_role_from_json(r#"{"link":{"role":"home"}}"#),
+            Some(OpenCodexRole::Home)
+        );
+        assert_eq!(
+            parse_opencodex_role_from_json(r#"{"link":{"role":"child"}}"#),
+            Some(OpenCodexRole::Child)
+        );
+        assert_eq!(
+            parse_opencodex_role_from_json(r#"{"link":{"role":"none"}}"#),
+            None
+        );
+
+        assert_eq!(
+            parse_opencodex_sync_models_count(r#"{"modelsLoaded":12}"#),
+            12
+        );
+        assert_eq!(
+            parse_opencodex_sync_models_count(r#"{"models":["a","b","c"]}"#),
+            3
+        );
+        assert_eq!(
+            parse_opencodex_sync_models_count("Loaded 7 models into Codex"),
+            7
+        );
+
+        let combined = "\
+RUNTIME\tcodex\tcodex-cli 0.167.2\n\
+RUNTIME\tclaude\t2.1.0 (Claude Code)\n\
+RUNTIME\topencodex\tocx 2.98.0\n\
+OCX_ROLE\t{\"link\":{\"role\":\"child\"}}\n";
+        let (versions, role) = parse_combined_remote_runtimes_output(combined);
+        assert_eq!(
+            versions,
+            vec![
+                ("codex".to_string(), "0.167.2".to_string()),
+                ("claude".to_string(), "2.1.0".to_string()),
+                ("opencodex".to_string(), "2.98.0".to_string()),
+            ]
+        );
+        assert_eq!(role, Some(OpenCodexRole::Child));
+    }
+
+    #[tokio::test]
+    async fn fleet_apply_refuses_unknown_version_or_unselectable_instead_of_faking_already_current()
+    {
+        let backend = Arc::new(MockFleetBackend::new(vec![MockTargetBehavior {
+            target: mk_target("local", "local", "Home", true, &["local"]),
+            servers: Ok(vec![ServerProbeSnapshot {
+                kind: FleetServerKind::HostServer,
+                platform: "linux-x64".into(),
+                current_version: Some("0.1.0".into()),
+                available_version: None,
+                selectable: false,
+                reason: Some("unable to determine latest release version".into()),
+            }]),
+            runtimes: Ok(vec![RuntimeProbeSnapshot {
+                runtime: "codex".into(),
+                kind: FleetRuntimeKind::ProviderCli,
+                open_codex_role: None,
+                current_version: Some("0.167.0".into()),
+                available_version: None,
+                selectable: false,
+                reason: Some("latest_version_unknown".into()),
+            }]),
+            probe_delay: None,
+            hang_probe: false,
+        }]));
+        let updater = FleetUpdater::new(backend.clone());
+        let check = updater.check(true, None).await;
+        assert!(!check.app_and_servers[0].selectable);
+        assert!(!check.runtimes[0].selectable);
+
+        let res = updater
+            .apply(vec!["local:server".into()], vec!["local:codex".into()])
+            .await;
+        assert_eq!(res.succeeded, 0, "unknown version must never fake success");
+        assert_eq!(res.failed, 2);
+        assert_eq!(res.servers[0].status, FleetApplyItemStatus::Failed);
+        assert_eq!(res.runtimes[0].status, FleetApplyItemStatus::Failed);
+        assert!(
+            backend.trace().is_empty(),
+            "non-selectable unknown targets must not invoke apply"
+        );
+    }
+
+    #[tokio::test]
+    async fn fleet_apply_child_only_fails_closed_when_home_missing_or_outdated_and_allows_when_home_current()
+     {
+        // Case 1: Home is missing/unreachable -> Child-only apply MUST skip Child fail-closed.
+        let missing_home_backend = Arc::new(MockFleetBackend::new(vec![MockTargetBehavior {
+            target: mk_target("child-1", "child-1", "Child 1", false, &["child-1"]),
+            servers: Ok(vec![]),
+            runtimes: Ok(vec![mk_opencodex(
+                Some(OpenCodexRole::Child),
+                "2.97.0",
+                "2.98.0",
+            )]),
+            probe_delay: None,
+            hang_probe: false,
+        }]));
+        let updater1 = FleetUpdater::new(missing_home_backend.clone());
+        let res1 = updater1
+            .apply(vec![], vec!["child-1:opencodex".into()])
+            .await;
+        assert!(res1.open_codex_order_enforced);
+        assert_eq!(res1.skipped, 1);
+        assert_eq!(res1.succeeded, 0);
+        assert_eq!(res1.runtimes[0].status, FleetApplyItemStatus::Skipped);
+        assert!(
+            missing_home_backend.trace().is_empty(),
+            "Child must not execute when Home is missing"
+        );
+
+        // Case 2: Home exists in fleet but is outdated and NOT selected -> Child-only apply skips fail-closed.
+        let outdated_home_backend = Arc::new(MockFleetBackend::new(vec![
+            MockTargetBehavior {
+                target: mk_target("local", "local", "Home", true, &["local"]),
+                servers: Ok(vec![]),
+                runtimes: Ok(vec![mk_opencodex(
+                    Some(OpenCodexRole::Home),
+                    "2.97.0",
+                    "2.98.0",
+                )]),
+                probe_delay: None,
+                hang_probe: false,
+            },
+            MockTargetBehavior {
+                target: mk_target("child-1", "child-1", "Child 1", false, &["child-1"]),
+                servers: Ok(vec![]),
+                runtimes: Ok(vec![mk_opencodex(
+                    Some(OpenCodexRole::Child),
+                    "2.97.0",
+                    "2.98.0",
+                )]),
+                probe_delay: None,
+                hang_probe: false,
+            },
+        ]));
+        let updater2 = FleetUpdater::new(outdated_home_backend.clone());
+        let res2 = updater2
+            .apply(vec![], vec!["child-1:opencodex".into()])
+            .await;
+        assert_eq!(res2.skipped, 1);
+        assert_eq!(res2.succeeded, 0);
+        assert!(
+            outdated_home_backend.trace().is_empty(),
+            "Child must not execute ahead of an outdated Home"
+        );
+
+        // Case 3: Home is confirmed present AND already up to date -> Child-only apply succeeds.
+        let current_home_backend = Arc::new(MockFleetBackend::new(vec![
+            MockTargetBehavior {
+                target: mk_target("local", "local", "Home", true, &["local"]),
+                servers: Ok(vec![]),
+                runtimes: Ok(vec![mk_opencodex(
+                    Some(OpenCodexRole::Home),
+                    "2.98.0",
+                    "2.98.0",
+                )]),
+                probe_delay: None,
+                hang_probe: false,
+            },
+            MockTargetBehavior {
+                target: mk_target("child-1", "child-1", "Child 1", false, &["child-1"]),
+                servers: Ok(vec![]),
+                runtimes: Ok(vec![mk_opencodex(
+                    Some(OpenCodexRole::Child),
+                    "2.97.0",
+                    "2.98.0",
+                )]),
+                probe_delay: None,
+                hang_probe: false,
+            },
+        ]));
+        let updater3 = FleetUpdater::new(current_home_backend.clone());
+        let res3 = updater3
+            .apply(vec![], vec!["child-1:opencodex".into()])
+            .await;
+        assert_eq!(res3.succeeded, 1);
+        assert_eq!(res3.skipped, 0);
+        assert_eq!(res3.runtimes[0].status, FleetApplyItemStatus::Updated);
+    }
+
+    #[tokio::test]
+    async fn opencodex_sync_missing_or_probe_failed_home_fails_closed_without_syncing_children() {
+        let backend = Arc::new(MockFleetBackend::new(vec![
+            MockTargetBehavior {
+                target: mk_target("home-box", "home-box", "Home Box", false, &["home-box"]),
+                servers: Ok(vec![]),
+                runtimes: Err("ssh connection refused".into()),
+                probe_delay: None,
+                hang_probe: false,
+            },
+            MockTargetBehavior {
+                target: mk_target("child-1", "child-1", "Child 1", false, &["child-1"]),
+                servers: Ok(vec![]),
+                runtimes: Ok(vec![mk_opencodex(
+                    Some(OpenCodexRole::Child),
+                    "2.98.0",
+                    "2.98.0",
+                )]),
+                probe_delay: None,
+                hang_probe: false,
+            },
+        ]));
+        let updater = FleetUpdater::new(backend.clone());
+        let res = updater.opencodex_sync(None).await;
+        assert_eq!(res.home_host, None);
+        assert!(
+            res.synced_hosts.is_empty(),
+            "Children must not sync without confirmed Home"
+        );
+        assert_eq!(res.models_loaded, 0);
+        assert!(
+            backend.trace().is_empty(),
+            "sync_opencodex must never be called on Children when Home probe failed"
+        );
+        assert!(
+            res.failed_hosts
+                .iter()
+                .any(|f| f.host == "child-1" && f.role == Some(OpenCodexRole::Child))
+        );
+        assert!(res.failed_hosts.iter().any(|f| f.host == "home-box"));
+    }
+
+    #[tokio::test]
+    async fn live_backend_resolves_real_server_and_runtime_versions_from_http_and_fails_closed_when_unknown()
+     {
+        use axum::{Router, routing::get};
+
+        let app = Router::new()
+            .route("/latest", get(|| async { "0.9.5\n" }))
+            .route(
+                "/{pkg}/latest",
+                get(
+                    |axum::extract::Path(pkg): axum::extract::Path<String>| async move {
+                        if pkg == "@openai/codex" || pkg == "@openai%2fcodex" {
+                            (
+                                axum::http::StatusCode::OK,
+                                r#"{"name":"@openai/codex","version":"0.170.0"}"#,
+                            )
+                        } else {
+                            (
+                                axum::http::StatusCode::NOT_FOUND,
+                                r#"{"error":"not found"}"#,
+                            )
+                        }
+                    },
+                ),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let base = format!("http://{addr}");
+        let backend =
+            LiveFleetBackend::new("Local Box", "0.9.0", Some(base.clone()), Arc::new(Vec::new))
+                .with_ssh_config_path(None)
+                .with_npm_registry_base_url(base);
+
+        // Server probe resolves real latest version 0.9.5 vs current 0.9.0 -> selectable = true.
+        let local_target = mk_target("local", "local", "Local Box", true, &["local"]);
+        let server_snaps = backend.probe_server(&local_target).await.unwrap();
+        let host_snap = server_snaps
+            .iter()
+            .find(|s| s.kind == FleetServerKind::HostServer)
+            .expect("host server snap");
+        assert_eq!(host_snap.available_version.as_deref(), Some("0.9.5"));
+        assert!(host_snap.selectable);
+        assert_eq!(host_snap.reason, None);
+
+        // Runtime lookup resolves real npm version for codex and returns None for unknown 404 package.
+        assert_eq!(
+            backend
+                .fetch_latest_runtime_version("codex")
+                .await
+                .as_deref(),
+            Some("0.170.0")
+        );
+        assert_eq!(backend.fetch_latest_runtime_version("claude").await, None);
+
+        // Apply on unknown-version entry fails closed instead of returning AlreadyCurrent.
+        let unknown_entry = FleetRuntimeUpdateEntry {
+            id: "local:claude".into(),
+            host: "local".into(),
+            machine_label: "Local Box".into(),
+            runtime: "claude".into(),
+            kind: FleetRuntimeKind::ProviderCli,
+            open_codex_role: None,
+            current_version: Some("1.0.0".into()),
+            available_version: None,
+            update_available: false,
+            selectable: false,
+            reason: Some("latest_version_unknown".into()),
+        };
+        let err = backend
+            .apply_runtime_update(&local_target, &unknown_entry)
+            .await
+            .unwrap_err();
+        assert!(err.contains("unknown"), "unexpected error: {err}");
+
+        server_handle.abort();
+    }
+}

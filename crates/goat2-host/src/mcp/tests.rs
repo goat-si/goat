@@ -436,11 +436,7 @@ impl McpHost for Fake {
         SurfaceResult::ok(json!({}))
     }
 
-    async fn project_list(
-        &self,
-        _: &api::Caller,
-        _: goat2_contracts::ProjectListInput,
-    ) -> SurfaceResult {
+    async fn project_list(&self, _: &api::Caller, _: api::ProjectListArgs) -> SurfaceResult {
         self.routes.lock().unwrap().push("project.list");
         SurfaceResult::ok(json!({}))
     }
@@ -1053,6 +1049,7 @@ impl McpHost for Fake {
             "ssh.thread_launch" => "ssh.thread_launch",
             "ssh.host_list" => "ssh.host_list",
             "ssh.host_status" => "ssh.host_status",
+            "ssh.host_prepare" => "ssh.host_prepare",
             "docs.search" => "docs.search",
             "docs.read" => "docs.read",
             "environment.read" => "environment.read",
@@ -1744,9 +1741,7 @@ fn registry_examples_decode() {
                     serde_json::from_value::<api::WorkspaceWriteArgs>(a).map(|_| ())
                 }
                 "workspace.read" => serde_json::from_value::<api::WorkspaceReadArgs>(a).map(|_| ()),
-                "project.list" => {
-                    serde_json::from_value::<goat2_contracts::ProjectListInput>(a).map(|_| ())
-                }
+                "project.list" => serde_json::from_value::<api::ProjectListArgs>(a).map(|_| ()),
                 "provider.list" => serde_json::from_value::<api::ProviderListArgs>(a).map(|_| ()),
                 "terminal.list" => serde_json::from_value::<api::TerminalListArgs>(a).map(|_| ()),
                 "terminal.read" => serde_json::from_value::<api::TerminalReadArgs>(a).map(|_| ()),
@@ -1936,6 +1931,9 @@ fn registry_examples_decode() {
                 "ssh.host_status" => {
                     serde_json::from_value::<extra_dispatch::SshHostStatusArgs>(a).map(|_| ())
                 }
+                "ssh.host_prepare" => {
+                    serde_json::from_value::<extra_dispatch::SshHostPrepareArgs>(a).map(|_| ())
+                }
                 "appearance.theme_read" => {
                     serde_json::from_value::<api::AppearanceThemeReadArgs>(a).map(|_| ())
                 }
@@ -2049,7 +2047,10 @@ async fn project_reads_refuse_host_and_bad_pages_before_dispatch() {
         ),
         ("project.list", json!({"limit": 0})),
         ("project.list", json!({"limit": 101})),
+        ("project.list", json!({"detail": "bogus"})),
         ("project.list", json!({"bogus": 1})),
+        ("thread.list", json!({"detail": "bogus"})),
+        ("thread.search", json!({"query": "x", "detail": "bogus"})),
         ("project.read", json!({})),
     ] {
         let before = host.routes.lock().unwrap().len();
@@ -2179,7 +2180,7 @@ fn registry_schema_fields_match_structs() {
             "workspace.write" => fields::<api::WorkspaceWriteArgs>(e),
             "workspace.read" => fields::<api::WorkspaceReadArgs>(e),
             "workspace.search" => fields::<api::WorkspaceSearchArgs>(e),
-            "project.list" => fields::<goat2_contracts::ProjectListInput>(e),
+            "project.list" => fields::<api::ProjectListArgs>(e),
             "provider.list" => fields::<api::ProviderListArgs>(e),
             "terminal.list" => fields::<api::TerminalListArgs>(e),
             "terminal.read" => fields::<api::TerminalReadArgs>(e),
@@ -2355,6 +2356,23 @@ fn registry_schema_fields_match_structs() {
             "ssh.thread_launch" => fields::<extra_dispatch::SshThreadLaunchArgs>(e),
             "ssh.host_list" => fields::<extra_dispatch::SshHostListArgs>(e),
             "ssh.host_status" => fields::<extra_dispatch::SshHostStatusArgs>(e),
+            "ssh.host_prepare" => {
+                let mut full = e.clone();
+                full["examples"][0]["args"] = json!({
+                    "host": "build-linux-1",
+                    "archive": "/tmp/goat2-host.tar.gz",
+                    "binary": "/tmp/goat2-host",
+                    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "baseUrl": "https://releases.example.com",
+                    "version": "1.2.0",
+                    "dataDir": "~/.goat2",
+                    "joinCode": "join-example",
+                    "port": 3773,
+                    "forceUpgrade": true,
+                    "clientRequestId": "ssh-prepare-1"
+                });
+                fields::<extra_dispatch::SshHostPrepareArgs>(&full);
+            }
             "docs.search" => fields::<docs::DocsSearchArgs>(e),
             "docs.read" => {
                 let mut full = e.clone();
@@ -2606,6 +2624,7 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "ssh.thread_launch"
                 | "ssh.host_list"
                 | "ssh.host_status"
+                | "ssh.host_prepare"
                 | "docs.search"
                 | "docs.read"
                 | "environment.read"

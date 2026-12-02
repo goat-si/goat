@@ -1,0 +1,62 @@
+import type { ScheduledTask } from "@goat/contracts";
+import type { SafeGTFn } from "../../i18n/safeGT";
+
+const GOAT2_PEN_CONNECTION_TAG = "Goat2PenConnectionTarget";
+
+export interface TargetLike {
+  readonly _tag?: string;
+}
+
+export interface TargetPresentationLike {
+  readonly entry?: {
+    readonly target?: TargetLike;
+  };
+}
+
+export function isGoat2PairedPhoneTarget(target: TargetLike | null | undefined): boolean {
+  return target?._tag === GOAT2_PEN_CONNECTION_TAG;
+}
+
+export function isGoat2PairedPhonePresentation(
+  presentation: TargetPresentationLike | null | undefined,
+): boolean {
+  return isGoat2PairedPhoneTarget(presentation?.entry?.target);
+}
+
+/**
+ * Creating routines on mobile is only available for environments whose transport supports
+ * structural scheduled-task mutations; paired GOAT 2 phone sessions are operational-only.
+ */
+export function canCreateRoutinesInTargets(
+  targets: ReadonlyArray<TargetPresentationLike>,
+): boolean {
+  return targets.some((target) => !isGoat2PairedPhonePresentation(target));
+}
+
+export interface RoutineRunConfirmationCopy {
+  readonly title: string;
+  readonly message: string;
+  readonly confirmText: string;
+  readonly cancelText: string;
+}
+
+export function buildRoutineRunConfirmationCopy(input: {
+  readonly routineTitle: string;
+  readonly machineLabel: string;
+  readonly gt: SafeGTFn;
+}): RoutineRunConfirmationCopy {
+  const { routineTitle, machineLabel, gt } = input;
+  return {
+    title: gt("Run routine on {machine}?", { machine: machineLabel }),
+    message: gt("Start “{title}” now on {machine}?", {
+      title: routineTitle,
+      machine: machineLabel,
+    }),
+    confirmText: gt("Run on {machine}", { machine: machineLabel }),
+    cancelText: gt("Cancel"),
+  };
+}
+
+export function routineStatusLabel(task: Pick<ScheduledTask, "enabled">, gt: SafeGTFn): string {
+  return task.enabled ? gt("Active") : gt("Paused");
+}

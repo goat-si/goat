@@ -384,7 +384,7 @@ The type's own members follow (section "Mesh records"). Signers emit exactly thi
 **Checks every record passes** (contract of `Record.Verify`):
 
 1. Body at most 2048 bytes and valid UTF-8; signature 64 bytes.
-2. Member names: a duplicate name, or a name that differs from a known name only by letter case, makes the record invalid. Known names are `v mesh type by n prev at card subjects compromised subject name keys user addrs loginUrl loginKey sub on via email assertion ownerName lamport updatedAt`.
+2. Member names: a duplicate name, or a name that differs from a known name only by letter case, makes the record invalid. Known names are `v mesh type by n prev at card subjects compromised subject name keys user addrs loginUrl loginKey sub accountId provider on via email assertion ownerName avatar lamport updatedAt`.
 3. `v` is 1 or 2, `n` is at least 1, `prev` is present, every `prev` entry is a valid 43-character hash, and no entry repeats.
 4. A `found` has `mesh` `"-"`, an empty `prev` and `n` 1. Any other record has a `mesh` other than `"-"` and 1 to 64 `prev` entries.
 5. The signature verifies under `by`.
@@ -416,10 +416,10 @@ The card signature is `Ed25519-sign(member, P + "-mesh/1 card" || SHA-256(cardBo
 | `revoke` | `subjects`, `compromised` | 1 to 16 distinct keys (b64); `compromised` boolean, required | the subjects stop being members (section "View") |
 | `name` | `subject`, `name` | a key and a valid node name | the subject member's name |
 | `hostkeys` | `keys`, optionally `user` | 0 to 8 lines (`keys` present, may be empty), each 1 to 1024 bytes, no CR, LF or NUL, at least two space-separated fields, the first starting with `ssh-`, `ecdsa-` or `sk-`; `user` matches `[a-z_][a-z0-9_.-]{0,31}` | the signer's SSH host keys and login name |
-| `account` | `loginUrl`, `loginKey`, `sub`; or `sub` alone as `null` | `sub` a string of 1 to 255 bytes; `loginUrl` at most 256 bytes, `https` (or `http` to a loopback host), no path beyond `/`, no query, fragment or user info; `loginKey` is `{"kid","pub"}` with `kid = Kid(pub)` (section "Login service"). `{"sub":null}` with no other type member unbinds | the mesh's account binding |
+| `account` | `loginUrl`, `loginKey`, `sub`, optionally `accountId`, `provider`; or `sub` alone as `null` | `sub` a string of 1 to 255 bytes; `loginUrl` at most 256 bytes, `https` (or `http` to a loopback host), no path beyond `/`, no query, fragment or user info; `loginKey` is `{"kid","pub"}` with `kid = Kid(pub)` (section "Login service"); optional `accountId` (canonical 1 to 128 ASCII chars `[A-Za-z0-9][A-Za-z0-9._:-]*`, no `..`, never `null`) and `provider` (one of `google`, `github`, or `apple`, never `null`). `{"sub":null}` with no other type member unbinds | the mesh's account binding |
 | `lock` | `on` | boolean | lock mode |
 | `addrs` | `addrs` | a list (never `null`) of 0 to 8 distinct canonical `ip:port` texts (section "Direct listener") | the signer's direct addresses |
-| `owner` | `ownerName`, `lamport`, `updatedAt` | Pen 2 (`v: 2`, shared-epoch) only; `ownerName` 1 to 64 Unicode characters (runes), valid UTF-8, not empty or whitespace-only, no ASCII/Unicode control (`Cc`), format (`Cf`), or line/paragraph separator (`Zl`, `Zp`) characters; `lamport` integer >= 1; `updatedAt` integer >= 0 (Unix ms) | the mesh's owner metadata |
+| `owner` | `ownerName`, optionally `accountId`, `avatar`, `lamport`, `updatedAt` | Pen 2 (`v: 2`, shared-epoch) only; `ownerName` 1 to 64 Unicode characters (runes), valid UTF-8, not empty or whitespace-only, no ASCII/Unicode control (`Cc`), format (`Cf`), or line/paragraph separator (`Zl`, `Zp`) characters; optional `accountId` 1 to 255 bytes UTF-8, non-empty, no whitespace, control (`Cc`), format (`Cf`), or separator (`Zl`, `Zp`) characters (never `null` or `""`); optional `avatar` up to 512 bytes UTF-8 (never `null` or `""`), either a safe `https://` URL (non-empty hostname, no userinfo, no whitespace/control/`Cf`/`Zl`/`Zp`) or a non-URI token/emoji (1 to 64 runes, no `:`, `/`, `\`, whitespace, control/`Zl`/`Zp`, and no `Cf` except ZWJ U+200D, with at least one visible rune other than ZWJ/U+FE0F); `lamport` integer >= 1; `updatedAt` integer >= 0 (Unix ms) | the mesh's owner metadata |
 
 Signers emit a hostkeys record as `"keys":[...]` with `"user"` only when set, an addrs record always with its list, an admit with `via`/`email`/`assertion` only for Google admits, and an unbind as exactly `"sub":null`. A signer refuses to sign an `email` or `sub` containing a C0 control character or DEL; records signed by older nodes with such text are still accepted.
 
@@ -464,7 +464,7 @@ Replay walks the records in canonical order, skipping forks, records that break 
 After the walk:
 
 - **Account binding**: the last collected `account` record (in canonical order) whose signer is not marked compromised; `{"sub":null}` means unbound.
-- **Lock mode**: locked when any `lock` with `on: true` took effect, unless some `lock` with `on: false` by a signer not marked compromised has every effective lock-on record in its past. A compromised signer's lock-on records keep their effect; only its unlocks are dropped.
+- **Lock mode**: locked (fail-closed) by default; unlocked only when a `lock` record with `on: false` by a signer not marked compromised has every effective `lock` record with `on: true` in its past. A compromised signer's lock-on records keep their effect; only its unlocks are dropped.
 - **Owner**: the winning effective `owner` record (only when `v` is 2) whose signer is not marked compromised, chosen by highest `(lamport, updatedAt, signerNodeId)` where `signerNodeId = nodeId(by)` (with signer counter `n`, then raw SHA-256 hash as final total-order fallback if one signer produced two records with the same tuple).
 
 ### Shared epoch
@@ -888,7 +888,7 @@ A relay may meter traffic per account. Until accounts exist at the relay, each n
 
 **Accounts table.** The relay keeps at most 2^20 accounts; idle accounts (nothing metered this month, a full control bucket, no open sockets) are pruned at most once a minute when it is full. A metered session for a node that gets no account closes with 4429; control sessions still open. Month and day counters only roll forward, so a clock set back never resets a cap.
 
-**Persistence.** `--meter-state <file>` (with a cap) saves the counts every minute when they changed and at shutdown, and restores them at start: `{"v":2,"accounts":[{"id","month":"YYYY-MM","day":<UTC days since 1970>,"used","toNode","fromNode","controlFree","controlOver","tokens","refilledMs"}...]}`. A file that does not parse, has another `v`, more than 2^20 accounts, a bad id, a duplicate, a month or day more than one day ahead of now, a negative allowance or a count above 2^62 is refused, so the relay never starts with silently zeroed counts.
+**Persistence.** `--meter-state <file>` (with a cap) saves the counts every minute when they changed and at shutdown, and restores them at start: `{"v":2,"accounts":[{"id","month":"YYYY-MM","day":<UTC days since 1970>,"used","toNode","fromNode","controlFree","controlOver","tokens","refilledMs"}...]}`. Persisted keys are namespaced as `acct:<accountId>` (1 to 128 ASCII chars `[A-Za-z0-9][A-Za-z0-9._:-]*`, no `..`) or `node:<nodeId>`; on restore, legacy unprefixed `<nodeId>` and `<accountId>` (length >= 3) keys are normalized to `node:<nodeId>` and `acct:<accountId>` respectively. A file that does not parse, has another `v`, more than 2^20 accounts, a bad id, a duplicate (after normalization), a month or day more than one day ahead of now, a negative allowance or a count above 2^62 is refused, so the relay never starts with silently zeroed counts.
 
 ## Relay allowlist
 
@@ -903,6 +903,7 @@ Each build carries the list of relays its clients may dial (`pen/internal/relays
 | `session.json` | IK (kind 1) and IKpsk2 (kind 3) transcripts with fixed ephemerals, handshake hash, key confirmation, records, join psk and invite id |
 | `stream.json` | stream records and refusal cases |
 | `mesh.json` | identities, a founder card and found record with exact bytes, mesh id, a replay with a fork and a compromised revoke |
+| `owner.json` | Pen 2 (`v: 2`) signed owner records, `(lamport, updatedAt, signerNodeId)` tie-breaking, singleton compaction, and `accountId` / `avatar` accept and reject cases |
 | `token.json` | version 1 and 2 invite tokens, valid and invalid |
 | `login.json` | login proofs, an assertion and check cases |
 | `service.json` | the three local delivery lines for member, client and pairing callers, and refusal cases |

@@ -38,6 +38,7 @@ type CacheEntry =
   | { readonly kind: "failed" };
 
 const assetUrlCache = new Map<string, CacheEntry>();
+const inFlightMints = new Map<string, Promise<MintedAssetUrl | null>>();
 const cacheListeners = new Set<() => void>();
 let cacheVersion = 0;
 let cacheEpoch = 0;
@@ -62,6 +63,7 @@ function getCacheVersion(): number {
 /** Clears cached asset URLs and advances the cache epoch so stale in-flight mints cannot repopulate it. */
 export function clearAssetUrlCache(): void {
   cacheEpoch += 1;
+  inFlightMints.clear();
   const hadEntries = assetUrlCache.size > 0;
   assetUrlCache.clear();
   if (hadEntries) {
@@ -81,6 +83,10 @@ function resourceCacheKey(
   cwd: string | null,
   revision?: string | null,
 ): string {
+  // Native app icons are machine-global, not scoped to a single thread or workspace folder.
+  if (resource._tag === "native-app-icon") {
+    return JSON.stringify([environmentId, "", "", revision ?? "", resource]);
+  }
   return JSON.stringify([environmentId, threadId ?? "", cwd ?? "", revision ?? "", resource]);
 }
 
@@ -89,7 +95,8 @@ function isSupportedResource(resource: AssetResource): boolean {
     resource._tag === "attachment" ||
     resource._tag === "workspace-file" ||
     resource._tag === "media-file" ||
-    resource._tag === "draft-workspace-file"
+    resource._tag === "draft-workspace-file" ||
+    resource._tag === "native-app-icon"
   );
 }
 
@@ -191,26 +198,25 @@ export function useAssetUrlState(
     if (!needsMint || key === null || client === null || resource === null) {
       return;
     }
-    let cancelled = false;
     const epoch = cacheEpoch;
-    void mintAssetResourceUrl(client, resource, { threadId, cwd }).then(
-      (minted) => {
-        if (cancelled || epoch !== cacheEpoch) return;
-        if (minted !== null) {
-          writeCached(key, minted, epoch);
-        } else {
-          writeFailed(key, epoch);
-        }
-      },
-      () => {
-        if (cancelled || epoch !== cacheEpoch) return;
-        writeFailed(key, epoch);
-      },
-    );
-    return () => {
-      cancelled = true;
-    };
-  }, [needsMint, key, client, resource, threadId, cwd]);
+    let pending = inFlightMints.get(key);
+    if (!pending) {
+      pending = mintAssetResourceUrl(client, resource, { threadId, cwd })
+        .catch(() => null)
+        .then((minted) => {
+          inFlightMints.delete(key);
+          if (epoch !== cacheEpoch) return null;
+          if (minted !== null) {
+            writeCached(key, minted, epoch);
+          } else {
+            writeFailed(key, epoch);
+          }
+          return minted;
+        });
+      inFlightMints.set(key, pending);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- resource is serialized into key and deduplicated via inFlightMints
+  }, [needsMint, key, client, threadId, cwd]);
 
   if (key === null || client === null) return UNAVAILABLE;
   if (entry?.kind === "ok" && isFresh(entry.value)) {

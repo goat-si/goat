@@ -1,0 +1,310 @@
+// Pure selection, ordering, counting, and display formatting logic for the Update Everything surface.
+import type {
+  FleetAppOrServerUpdateItem,
+  FleetRuntimeUpdateItem,
+  FleetUpdateApplyInput,
+  FleetUpdateApplyTarget,
+  FleetUpdateCheckResult,
+} from "../../../../host/fleetUpdateRpc.ts";
+
+export type FleetUpdateTab = "app_and_servers" | "runtimes";
+
+export type RowProgressStatus =
+  | "idle"
+  | "updating"
+  | "succeeded"
+  | "failed"
+  | "skipped"
+  | "unknown_outcome";
+
+export interface RowProgressState {
+  readonly status: RowProgressStatus;
+  readonly error?: string | null;
+  readonly stage?: string | null;
+  readonly version?: string | null;
+}
+
+export type RowProgressMap = Readonly<Record<string, RowProgressState>>;
+
+function compareAlpha(a: string, b: string): number {
+  return a.localeCompare(b, undefined, { sensitivity: "base", numeric: true });
+}
+
+export function formatMachineDisplayName(hostName: string, hostSubtitle?: string): string {
+  const name = hostName.trim();
+  const subtitle = hostSubtitle?.trim() ?? "";
+  if (subtitle.length === 0) return name;
+  if (name.length === 0) return subtitle;
+  if (name.toLowerCase().includes(subtitle.toLowerCase())) {
+    return name;
+  }
+  return `${name} (${subtitle})`;
+}
+
+export function formatVersionDelta(
+  currentVersion?: string | null,
+  targetVersion?: string | null,
+): string {
+  const current = currentVersion?.trim() ?? "";
+  const target = targetVersion?.trim() ?? "";
+  if (current.length > 0 && target.length > 0) {
+    return `${current} \u2192 ${target}`;
+  }
+  if (target.length > 0) {
+    return `\u2192 ${target}`;
+  }
+  if (current.length > 0) {
+    return current;
+  }
+  return "";
+}
+
+export function isNeedsPrepareItem(item: FleetAppOrServerUpdateItem): boolean {
+  return item.needsPrepare === true || item.status === "needs_prepare";
+}
+
+function isTerminalOrUnknownProgress(progress?: RowProgressState): boolean {
+  return (
+    progress?.status === "succeeded" ||
+    progress?.status === "skipped" ||
+    progress?.status === "unknown_outcome"
+  );
+}
+
+export function isSelectableAppServerItem(
+  item: FleetAppOrServerUpdateItem,
+  progress?: RowProgressState,
+): boolean {
+  return (
+    item.status === "update_available" &&
+    !isNeedsPrepareItem(item) &&
+    !isTerminalOrUnknownProgress(progress)
+  );
+}
+
+export function isSelectableRuntimeItem(
+  item: FleetRuntimeUpdateItem,
+  progress?: RowProgressState,
+): boolean {
+  return (
+    item.status !== "up_to_date" &&
+    item.status !== "error" &&
+    !isTerminalOrUnknownProgress(progress)
+  );
+}
+
+export function isOpenCodexRuntime(item: FleetRuntimeUpdateItem): boolean {
+  return item.runtime.toLowerCase() === "opencodex";
+}
+
+function appServerDisplayBucket(item: FleetAppOrServerUpdateItem): number {
+  if (isNeedsPrepareItem(item)) return 2;
+  if (item.status === "up_to_date") return 3;
+  if (item.kind === "app") return 0;
+  if (item.status === "update_available") return 1;
+  return 3;
+}
+
+export function sortAppServerItemsForDisplay(
+  items: ReadonlyArray<FleetAppOrServerUpdateItem>,
+): ReadonlyArray<FleetAppOrServerUpdateItem> {
+  return [...items].sort((a, b) => {
+    const bucketDiff = appServerDisplayBucket(a) - appServerDisplayBucket(b);
+    if (bucketDiff !== 0) return bucketDiff;
+
+    if (a.kind !== b.kind) {
+      return a.kind === "app" ? -1 : 1;
+    }
+
+    const aHome = a.isHome === true ? 0 : 1;
+    const bHome = b.isHome === true ? 0 : 1;
+    if (aHome !== bHome) return aHome - bHome;
+
+    const hostDiff = compareAlpha(a.hostName, b.hostName);
+    if (hostDiff !== 0) return hostDiff;
+
+    return compareAlpha(a.id, b.id);
+  });
+}
+
+function runtimeDisplayBucket(item: FleetRuntimeUpdateItem): number {
+  if (isOpenCodexRuntime(item)) {
+    return item.isHome === true ? 0 : 1;
+  }
+  return 2;
+}
+
+export function sortRuntimeItemsForDisplay(
+  items: ReadonlyArray<FleetRuntimeUpdateItem>,
+): ReadonlyArray<FleetRuntimeUpdateItem> {
+  return [...items].sort((a, b) => {
+    const bucketDiff = runtimeDisplayBucket(a) - runtimeDisplayBucket(b);
+    if (bucketDiff !== 0) return bucketDiff;
+
+    const machineDiff = compareAlpha(
+      formatMachineDisplayName(a.hostName, a.hostSubtitle),
+      formatMachineDisplayName(b.hostName, b.hostSubtitle),
+    );
+    if (machineDiff !== 0) return machineDiff;
+
+    const labelDiff = compareAlpha(a.runtimeLabel, b.runtimeLabel);
+    if (labelDiff !== 0) return labelDiff;
+
+    return compareAlpha(a.id, b.id);
+  });
+}
+
+export function orderSelectedTargetsForApply(
+  check: FleetUpdateCheckResult,
+  selectedIds: ReadonlySet<string>,
+  rowProgress?: RowProgressMap,
+): FleetUpdateApplyInput {
+  const targets: FleetUpdateApplyTarget[] = [];
+  const seen = new Set<string>();
+
+  for (const item of sortAppServerItemsForDisplay(check.appAndServers)) {
+    if (!selectedIds.has(item.id) || seen.has(item.id)) continue;
+    if (!isSelectableAppServerItem(item, rowProgress?.[item.id])) continue;
+    seen.add(item.id);
+    targets.push({
+      id: item.id,
+      category: "app_and_servers",
+      kind: item.kind,
+      hostId: item.hostId,
+      ...(item.targetVersion !== undefined ? { targetVersion: item.targetVersion } : {}),
+    });
+  }
+
+  for (const item of sortRuntimeItemsForDisplay(check.runtimes)) {
+    if (!selectedIds.has(item.id) || seen.has(item.id)) continue;
+    if (!isSelectableRuntimeItem(item, rowProgress?.[item.id])) continue;
+    seen.add(item.id);
+    targets.push({
+      id: item.id,
+      category: "runtimes",
+      kind: "runtime",
+      hostId: item.hostId,
+      runtime: item.runtime,
+      ...(item.targetVersion !== undefined ? { targetVersion: item.targetVersion } : {}),
+    });
+  }
+
+  return {
+    itemIds: targets.map((target) => target.id),
+    targets,
+  };
+}
+
+export function mergeFleetUpdateCheckSelection(
+  prevCheck: FleetUpdateCheckResult | null,
+  nextCheck: FleetUpdateCheckResult,
+  prevSelected: ReadonlySet<string>,
+  rowProgress: RowProgressMap,
+): Set<string> {
+  const prevSeenSelectable = new Set<string>();
+  if (prevCheck) {
+    for (const item of prevCheck.appAndServers) {
+      if (isSelectableAppServerItem(item)) {
+        prevSeenSelectable.add(item.id);
+      }
+    }
+    for (const item of prevCheck.runtimes) {
+      if (isSelectableRuntimeItem(item)) {
+        prevSeenSelectable.add(item.id);
+      }
+    }
+  }
+
+  const nextSelected = new Set<string>();
+  for (const item of nextCheck.appAndServers) {
+    if (!isSelectableAppServerItem(item, rowProgress[item.id])) continue;
+    if (!prevSeenSelectable.has(item.id) || prevSelected.has(item.id)) {
+      nextSelected.add(item.id);
+    }
+  }
+
+  for (const item of nextCheck.runtimes) {
+    if (!isSelectableRuntimeItem(item, rowProgress[item.id])) continue;
+    if (!prevSeenSelectable.has(item.id) || prevSelected.has(item.id)) {
+      nextSelected.add(item.id);
+    }
+  }
+
+  return nextSelected;
+}
+
+export function countFleetUpdateTabs(
+  check: FleetUpdateCheckResult | null,
+  rowProgress: RowProgressMap,
+): { readonly appAndServers: number; readonly runtimes: number; readonly total: number } {
+  if (!check) {
+    return { appAndServers: 0, runtimes: 0, total: 0 };
+  }
+
+  let appAndServers = 0;
+  for (const item of check.appAndServers) {
+    const progress = rowProgress[item.id];
+    if (
+      (item.status === "update_available" || isNeedsPrepareItem(item)) &&
+      progress?.status !== "succeeded" &&
+      progress?.status !== "skipped"
+    ) {
+      appAndServers += 1;
+    }
+  }
+
+  let runtimes = 0;
+  for (const item of check.runtimes) {
+    const progress = rowProgress[item.id];
+    if (
+      item.status !== "up_to_date" &&
+      item.status !== "error" &&
+      progress?.status !== "succeeded" &&
+      progress?.status !== "skipped"
+    ) {
+      runtimes += 1;
+    }
+  }
+
+  return {
+    appAndServers,
+    runtimes,
+    total: appAndServers + runtimes,
+  };
+}
+
+export function countSelectedActionable(
+  check: FleetUpdateCheckResult | null,
+  selectedIds: ReadonlySet<string>,
+  rowProgress: RowProgressMap,
+): number {
+  if (!check || selectedIds.size === 0) return 0;
+  const counted = new Set<string>();
+
+  for (const item of check.appAndServers) {
+    if (!selectedIds.has(item.id) || counted.has(item.id)) continue;
+    if (isSelectableAppServerItem(item, rowProgress[item.id])) {
+      counted.add(item.id);
+    }
+  }
+
+  for (const item of check.runtimes) {
+    if (!selectedIds.has(item.id) || counted.has(item.id)) continue;
+    if (isSelectableRuntimeItem(item, rowProgress[item.id])) {
+      counted.add(item.id);
+    }
+  }
+
+  return counted.size;
+}
+
+export function resolveDefaultActiveTab(
+  check: FleetUpdateCheckResult | null,
+  rowProgress: RowProgressMap,
+): FleetUpdateTab {
+  const counts = countFleetUpdateTabs(check, rowProgress);
+  if (counts.appAndServers > 0 || counts.total === 0) {
+    return "app_and_servers";
+  }
+  return "runtimes";
+}

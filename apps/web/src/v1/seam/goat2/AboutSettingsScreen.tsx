@@ -19,6 +19,7 @@ import { ChevronLeftIcon } from "../../components/solar";
 import { WorkspacePageContainer } from "../../components/WorkspacePageContainer";
 import { Button } from "../../components/ui/button";
 import { readGoat2BuildStamp, type Goat2BuildStamp } from "../branding";
+import { ProviderUpdatesAction } from "../components/ProviderUpdatesAction.tsx";
 import type { AboutUpdateInstallPolicy, AboutUpdateStatusProps } from "./surfaces.types.ts";
 import { FallbackToastProviders } from "./V1AppRootOverlay";
 
@@ -115,6 +116,7 @@ export function AboutSettingsScreen({ updateStatus }: { readonly updateStatus?: 
             description={updatesDescription}
             {...(updatesControl !== undefined ? { control: updatesControl } : {})}
           />
+          <ProviderUpdatesAction variant="settingsRow" />
           {updateStatus?.installPolicy !== undefined ? (
             <SettingsRow
               id="app-update-install-policy"

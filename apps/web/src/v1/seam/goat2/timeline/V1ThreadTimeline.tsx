@@ -32,10 +32,16 @@ import { ExpandedImageDialog } from "../../components/chat/ExpandedImageDialog.t
 import type { ExpandedImagePreview } from "../../components/chat/ExpandedImagePreview.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { ScreenCellImagesContext, screenCellImagesByToolItem } from "./screenCellThumbnails.tsx";
+import { ToolRowDecorationsContext, cachedToolRowDecorations } from "./toolRowDecorations.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { useMainComposer } from "../../../../threads/mainComposer.ts";
 import { useWebT } from "../../../../i18n/index.ts";
 import { useProviderEntries } from "../../../../providers/context.tsx";
+import { upgradeLegacyContextMessage } from "../../../packages/shared/src/composerContextLegacy.ts";
+import {
+  collapseCapabilityContextForDraft,
+  extractCapabilityContextForDisplay,
+} from "../composer/composerCapabilityContext.ts";
 import { runProjectScriptInDrawer, setProjectScriptRunError } from "../terminal/projectScriptRun.ts";
 import { useChildCardsForThread } from "./childSubagentRows.ts";
 import { installTimelineHost } from "./hostItems.ts";
@@ -419,6 +425,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
   // 60fps, no task over 50 ms).
   const projectedLines = useMemo(() => projectGoat2Lines(threadId, lines, childCards), [threadId, lines, childCards]);
   const screenCellImages = cachedScreenCellImagesByToolItem(lines);
+  const toolRowDecorations = cachedToolRowDecorations(lines, running);
   let latestEscStopAttachmentId: string | null = null;
   for (const [attachmentId, entry] of projectedLines.computerUseHistoryByAttachmentId) {
     if (entry.kind === "esc_stop") {
@@ -658,7 +665,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     for (const projectedItem of projected.visibleTurnItems) {
       const item = projectedItem.item;
       if (item.type === "user_message" && (item.messageId === messageId || String(item.id) === String(messageId))) {
-        messageText = item.text;
+        messageText = collapseCapabilityContextForDraft(item.text);
         break;
       }
     }
@@ -759,7 +766,35 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
   const optimisticMessages = useMemo<ReadonlyArray<ChatMessage>>(
     () =>
       pending && pending.length > 0
-        ? pending.map((m) => ({ id: MessageId.make(m.id), role: "user", text: m.text, runId: null, streaming: false, createdAt: m.createdAt, updatedAt: m.createdAt }))
+        ? pending.map((m) => {
+            const extracted = extractCapabilityContextForDisplay(m.text);
+            if (extracted) {
+              const upgradedLegacy = upgradeLegacyContextMessage(extracted.text);
+              const records =
+                upgradedLegacy.records.length > 0
+                  ? [...extracted.records, ...upgradedLegacy.records]
+                  : [...extracted.records];
+              return {
+                id: MessageId.make(m.id),
+                role: "user",
+                text: upgradedLegacy.records.length > 0 ? upgradedLegacy.text : extracted.text,
+                context: { version: 1 as const, records },
+                runId: null,
+                streaming: false,
+                createdAt: m.createdAt,
+                updatedAt: m.createdAt,
+              };
+            }
+            return {
+              id: MessageId.make(m.id),
+              role: "user",
+              text: m.text,
+              runId: null,
+              streaming: false,
+              createdAt: m.createdAt,
+              updatedAt: m.createdAt,
+            };
+          })
         : NO_OPTIMISTIC_MESSAGES,
     [pending],
   );
@@ -795,6 +830,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
         <TimelineProjectedItemsContext.Provider value={projectedItemsById}>
         <TimelineConversationLinkContext.Provider value={conversationLinkContext}>
         <ScreenCellImagesContext value={screenCellImages}>
+        <ToolRowDecorationsContext value={toolRowDecorations}>
         <ComposerHandleContext.Provider value={composerHandleRef}>
         <div
           ref={rootRef}
@@ -946,6 +982,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
           />
         </div>
         </ComposerHandleContext.Provider>
+        </ToolRowDecorationsContext>
         </ScreenCellImagesContext>
         </TimelineConversationLinkContext.Provider>
         </TimelineProjectedItemsContext.Provider>

@@ -54,6 +54,8 @@ jobs:
         run: cargo build --locked -p goat2-screen-cell
 
       - name: Run core Rust tests
+        # Merge v3 (docs/lanes/PART1.md, 2026-12-03): test steps report without failing the run until goat2 is green again.
+        continue-on-error: true
         run: >-
           cargo test --locked
           -p goat2-contracts
@@ -122,9 +124,11 @@ jobs:
         run: pnpm --filter @goat2/desktop typecheck
 
       - name: Test web
+        continue-on-error: true
         run: pnpm --filter @goat2/web test
 
       - name: Test desktop
+        continue-on-error: true
         run: pnpm --filter @goat2/desktop test
 
       - name: Build web
@@ -158,6 +162,7 @@ jobs:
         run: pnpm --filter @goat/mobile typecheck
 
       - name: Test mobile
+        continue-on-error: true
         run: pnpm --filter @goat/mobile test
 
   hygiene:

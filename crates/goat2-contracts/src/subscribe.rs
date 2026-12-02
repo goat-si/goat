@@ -2291,6 +2291,23 @@ pub enum ClientFrame {
         #[schemars(with = "crate::workspace_files::WorkspaceTextFormat")]
         text_format: Option<crate::workspace_files::WorkspaceTextFormat>,
     },
+    /// Mint a capability URL for a native desktop application icon PNG (GOAT 1 `native-app-icon`
+    /// parity). Resolves `.app` bundle icons without triggering OS permission prompts, caches
+    /// bounded 64x64 PNGs under `<dataDir>/cache/native-app-icons/`, and serves them through the
+    /// host's `/api/assets/{token}/native-app-icon.png` route. Answer: `command_result` with
+    /// `assetUrl`, or `not_found` / `not_available` when unavailable. A read: answered afresh,
+    /// never replayed.
+    #[serde(deserialize_with = "closed_native_app_icon_url")]
+    #[schemars(extend("additionalProperties" = false))]
+    NativeAppIconUrl {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        app: crate::desktop_apps::NativeAppIconRef,
+    },
     /// Mint a URL for a workspace file (images, PDF, media; v1 FilePreviewPanel.tsx:1015 minted one
     /// with `assetEnvironment.createUrl`). Paths as `workspace_read_file`. Answer: `command_result`
     /// with `assetUrl`, the same shape and rules as `create_asset_url` (the host's one asset service,
@@ -3788,6 +3805,101 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         scheduled_task_id: String,
     },
+    /// Auto-bootstrap or upgrade a remote headless `goat2-host` server over key-only SSH and
+    /// diagnose its provider CLIs.
+    #[serde(deserialize_with = "closed_ssh_host_prepare")]
+    #[schemars(extend("additionalProperties" = false))]
+    SshHostPrepare {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        #[schemars(length(min = 1, max = 256))]
+        host: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(length(min = 1, max = 1024))]
+        archive: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(length(min = 1, max = 1024))]
+        binary: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(length(min = 64, max = 64))]
+        sha256: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(length(min = 1, max = 1024))]
+        base_url: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(length(min = 1, max = 128))]
+        version: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(length(min = 1, max = 512))]
+        data_dir: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(length(min = 1, max = 512))]
+        join_code: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(range(min = 1, max = 65535))]
+        port: Option<u16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        force_upgrade: Option<bool>,
+    },
+    /// Check local and remote fleet machines for `goat2-host`, provider CLI, and OpenCodex updates.
+    #[serde(deserialize_with = "closed_fleet_update_check")]
+    #[schemars(extend("additionalProperties" = false))]
+    FleetUpdateCheck {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        include_runtimes: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        hosts: Option<Vec<String>>,
+    },
+    /// Apply selected server and runtime updates across the fleet (OpenCodex Home before Children).
+    #[serde(deserialize_with = "closed_fleet_update_apply")]
+    #[schemars(extend("additionalProperties" = false))]
+    FleetUpdateApply {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        #[serde(default)]
+        server_ids: Vec<String>,
+        #[serde(default)]
+        runtime_ids: Vec<String>,
+    },
+    /// Sync OpenCodex's current models into Codex config on the Home machine and each Child.
+    #[serde(deserialize_with = "closed_opencodex_sync")]
+    #[schemars(extend("additionalProperties" = false))]
+    OpencodexSync {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        hosts: Option<Vec<String>>,
+    },
 }
 
 impl ClientFrame {
@@ -4085,6 +4197,9 @@ impl ClientFrame {
             | Self::WorkspaceAssetUrl {
                 client_request_id, ..
             }
+            | Self::NativeAppIconUrl {
+                client_request_id, ..
+            }
             | Self::WorkspaceGitStatus {
                 client_request_id, ..
             }
@@ -4194,6 +4309,18 @@ impl ClientFrame {
                 client_request_id, ..
             }
             | Self::RunScheduledTask {
+                client_request_id, ..
+            }
+            | Self::SshHostPrepare {
+                client_request_id, ..
+            }
+            | Self::FleetUpdateCheck {
+                client_request_id, ..
+            }
+            | Self::FleetUpdateApply {
+                client_request_id, ..
+            }
+            | Self::OpencodexSync {
                 client_request_id, ..
             } => Some(client_request_id),
             _ => None,
@@ -4713,6 +4840,42 @@ pub struct CommandValue {
     #[ts(optional)]
     #[schemars(with = "String")]
     pub revoked_secret_id: Option<Box<String>>,
+    /// Result of `ssh_host_prepare`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::SshHostPrepareResult")]
+    pub ssh_host_prepare: Option<Box<crate::SshHostPrepareResult>>,
+    /// Result of `fleet_update_check`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::FleetUpdateCheckResult")]
+    pub fleet_update_check: Option<Box<crate::FleetUpdateCheckResult>>,
+    /// Result of `fleet_update_apply`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::FleetUpdateApplyResult")]
+    pub fleet_update_apply: Option<Box<crate::FleetUpdateApplyResult>>,
+    /// Result of `opencodex_sync`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::OpenCodexSyncResult")]
+    pub opencodex_sync: Option<Box<crate::OpenCodexSyncResult>>,
 }
 
 /// Failure class, v1 `AgentSurfaceErrorCode` (`agentSurface/envelope.ts`). The domain cause goes in
@@ -6046,6 +6209,85 @@ closed_frame!(closed_run_scheduled_task, (String, String, String), {
     scheduled_task_id: String
 }, |r: Raw| (r.req_id, r.client_request_id, r.scheduled_task_id));
 
+type SshHostPrepareFields = (
+    String,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<u16>,
+    Option<bool>,
+);
+closed_frame!(
+    closed_ssh_host_prepare,
+    SshHostPrepareFields,
+    {
+        #[serde(deserialize_with = "client_frame_id")] req_id: String,
+        #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+        host: String,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] archive: Option<String>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] binary: Option<String>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] sha256: Option<String>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] base_url: Option<String>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] version: Option<String>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] data_dir: Option<String>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] join_code: Option<String>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] port: Option<u16>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] force_upgrade: Option<bool>,
+    },
+    |r: Raw| (
+        r.req_id,
+        r.client_request_id,
+        r.host,
+        r.archive,
+        r.binary,
+        r.sha256,
+        r.base_url,
+        r.version,
+        r.data_dir,
+        r.join_code,
+        r.port,
+        r.force_upgrade,
+    )
+);
+closed_frame!(
+    closed_fleet_update_check,
+    (String, String, Option<bool>, Option<Vec<String>>),
+    {
+        #[serde(deserialize_with = "client_frame_id")] req_id: String,
+        #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] include_runtimes: Option<bool>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] hosts: Option<Vec<String>>,
+    },
+    |r: Raw| (r.req_id, r.client_request_id, r.include_runtimes, r.hosts)
+);
+closed_frame!(
+    closed_fleet_update_apply,
+    (String, String, Vec<String>, Vec<String>),
+    {
+        #[serde(deserialize_with = "client_frame_id")] req_id: String,
+        #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+        #[serde(default)] server_ids: Vec<String>,
+        #[serde(default)] runtime_ids: Vec<String>,
+    },
+    |r: Raw| (r.req_id, r.client_request_id, r.server_ids, r.runtime_ids)
+);
+closed_frame!(
+    closed_opencodex_sync,
+    (String, String, Option<Vec<String>>),
+    {
+        #[serde(deserialize_with = "client_frame_id")] req_id: String,
+        #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] hosts: Option<Vec<String>>,
+    },
+    |r: Raw| (r.req_id, r.client_request_id, r.hosts)
+);
+
 #[allow(clippy::too_many_arguments)]
 fn write_remove_worktree<S: serde::Serializer>(
     req_id: &String,
@@ -6169,6 +6411,11 @@ closed_frame!(closed_list_desktop_apps, (String, String, Option<ThreadId>), {
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] thread_id: Option<ThreadId>
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id));
+closed_frame!(closed_native_app_icon_url, (String, String, crate::desktop_apps::NativeAppIconRef), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String,
+    #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
+    app: crate::desktop_apps::NativeAppIconRef
+}, |r: Raw| (r.req_id, r.client_request_id, r.app));
 closed_frame!(closed_revoke_computer_use_app, (String, String, ThreadId, String), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,

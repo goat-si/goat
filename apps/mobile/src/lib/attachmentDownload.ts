@@ -185,7 +185,7 @@ async function downloadRemoteAttachmentToFile(input: {
   if (isPenHttpUrl(input.url)) {
     const target = await resolvePenTarget(input.environmentId);
     if (target === null) {
-      throw new Error("The Pen environment is not connected.");
+      throw new Error("This computer isn't connected.");
     }
     const result = await fetchPenToSink({
       target,
@@ -194,6 +194,11 @@ async function downloadRemoteAttachmentToFile(input: {
       signal: input.signal,
     });
     if (result.status < 200 || result.status >= 300) {
+      try {
+        if (input.destination.exists) input.destination.delete();
+      } catch {
+        // Best-effort cleanup of error body written to sink.
+      }
       throw new Error(`Attachment download failed (${result.status}).`);
     }
     return;

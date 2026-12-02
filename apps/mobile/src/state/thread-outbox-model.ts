@@ -47,6 +47,18 @@ const QueuedThreadCreationSchema = Schema.Struct({
   pullRequestReference: Schema.optional(Schema.String),
 });
 
+export const ThreadOutboxItemStateSchema = Schema.Literals(["queued", "sending", "conflict"]);
+export type ThreadOutboxItemState = typeof ThreadOutboxItemStateSchema.Type;
+
+export const ThreadOutboxConflictSchema = Schema.Struct({
+  reason: Schema.String,
+  detectedAt: IsoDateTime,
+  code: Schema.optional(Schema.String),
+});
+export type ThreadOutboxConflict = typeof ThreadOutboxConflictSchema.Type;
+
+export type ThreadOutboxConflictResolution = "retry" | "discard";
+
 export const QueuedThreadMessageSchema = Schema.Struct({
   schemaVersion: Schema.Literals([1, 2, THREAD_OUTBOX_SCHEMA_VERSION, 4]),
   environmentId: EnvironmentId,
@@ -62,6 +74,8 @@ export const QueuedThreadMessageSchema = Schema.Struct({
   runtimeMode: Schema.optional(RuntimeMode),
   interactionMode: Schema.optional(ProviderInteractionMode),
   creation: Schema.optional(QueuedThreadCreationSchema),
+  outboxState: Schema.optional(ThreadOutboxItemStateSchema),
+  conflict: Schema.optional(ThreadOutboxConflictSchema),
   createdAt: IsoDateTime,
 });
 
@@ -94,7 +108,45 @@ export interface QueuedThreadMessage {
   readonly dispatchMode?: ComposerDispatchMode;
   readonly compactBeforeSend?: boolean;
   readonly creation?: QueuedThreadCreation;
+  readonly outboxState?: ThreadOutboxItemState;
+  readonly conflict?: ThreadOutboxConflict;
   readonly createdAt: string;
+}
+
+export function isQueuedMessageInConflict(message: QueuedThreadMessage): boolean {
+  return message.outboxState === "conflict" || message.conflict !== undefined;
+}
+
+export function resolveQueuedMessageState(
+  message: QueuedThreadMessage,
+  options?: { readonly sending?: boolean },
+): ThreadOutboxItemState {
+  if (isQueuedMessageInConflict(message)) return "conflict";
+  if (options?.sending === true || message.outboxState === "sending") return "sending";
+  return "queued";
+}
+
+export function markQueuedMessageConflict(
+  message: QueuedThreadMessage,
+  conflict: ThreadOutboxConflict,
+): QueuedThreadMessage {
+  return {
+    ...message,
+    outboxState: "conflict",
+    conflict,
+  };
+}
+
+export function clearQueuedMessageConflict(
+  message: QueuedThreadMessage,
+  nextCommandId?: CommandId,
+): QueuedThreadMessage {
+  const { conflict: _removedConflict, ...rest } = message;
+  return {
+    ...rest,
+    ...(nextCommandId !== undefined ? { commandId: nextCommandId } : {}),
+    outboxState: "queued",
+  };
 }
 
 export interface ThreadSettingsSnapshot {
@@ -305,8 +357,42 @@ export function shouldRetryThreadOutboxDelivery(error: unknown): boolean {
   return isTransportConnectionErrorMessage(errorMessage(error));
 }
 
+const CONFLICT_REASONS: ReadonlySet<string> = new Set([
+  "idempotency_conflict",
+  "unknown_outcome",
+  "sequence_conflict",
+  "stale_revision",
+  "conflict",
+]);
+
+/** Extracts a normalized conflict code when a failed send is a conflict/unknown-outcome error. */
+export function extractThreadOutboxConflictCode(error: unknown): string | undefined {
+  if (typeof error !== "object" || error === null) return undefined;
+  const rec = error as {
+    readonly _tag?: unknown;
+    readonly code?: unknown;
+    readonly reason?: unknown;
+    readonly detail?: unknown;
+    readonly cause?: unknown;
+  };
+  if (rec._tag === "Goat2ResultUnknownError") return "unknown_outcome";
+  if (typeof rec.reason === "string" && CONFLICT_REASONS.has(rec.reason)) return rec.reason;
+  if (typeof rec.detail === "string" && CONFLICT_REASONS.has(rec.detail)) return rec.detail;
+  if (rec.cause !== undefined && rec.cause !== error) {
+    const nested = extractThreadOutboxConflictCode(rec.cause);
+    if (nested !== undefined) return nested;
+  }
+  if (typeof rec.code === "string" && rec.code === "conflict") return "conflict";
+  return undefined;
+}
+
+/** True when a failed send may have conflicted or left host state uncertain and needs user review. */
+export function isThreadOutboxConflictError(error: unknown): boolean {
+  return extractThreadOutboxConflictCode(error) !== undefined;
+}
+
 export type ThreadOutboxCommandStage = "settings-sync" | "start-turn";
-export type ThreadOutboxFailureAction = "retry" | "restore" | "uncertain";
+export type ThreadOutboxFailureAction = "retry" | "restore" | "uncertain" | "conflict";
 
 export function resolveThreadOutboxFailureAction(input: {
   readonly stage: ThreadOutboxCommandStage;
@@ -315,6 +401,13 @@ export function resolveThreadOutboxFailureAction(input: {
 }): ThreadOutboxFailureAction {
   if (input.stage === "start-turn" && isResultUnknownOutboxError(input.error)) {
     return "uncertain";
+  }
+  if (
+    input.stage === "start-turn" &&
+    !input.interrupted &&
+    isThreadOutboxConflictError(input.error)
+  ) {
+    return "conflict";
   }
   if (
     input.stage === "settings-sync" ||

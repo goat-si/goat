@@ -36,3 +36,27 @@ func TestV1ConfigWithOneRelayMigratesToRelaysAndKeepsWritingRelay(t *testing.T) 
 		t.Fatalf("saved %s", b)
 	}
 }
+
+func TestLoadConfigFoundReportsPresence(t *testing.T) {
+	st, err := OpenDir(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, found, err := st.LoadConfigFound()
+	if err != nil {
+		t.Fatalf("LoadConfigFound missing: %v", err)
+	}
+	if found || len(cfg.RelayList()) != 0 {
+		t.Fatalf("LoadConfigFound missing = (%+v, %v), want zero value and found=false", cfg, found)
+	}
+	if err := st.SaveConfig(Config{Name: "zero-relay"}); err != nil {
+		t.Fatal(err)
+	}
+	cfg, found, err = st.LoadConfigFound()
+	if err != nil {
+		t.Fatalf("LoadConfigFound present: %v", err)
+	}
+	if !found || cfg.Name != "zero-relay" || len(cfg.RelayList()) != 0 {
+		t.Fatalf("LoadConfigFound present = (%+v, %v), want Name=zero-relay, empty relays, found=true", cfg, found)
+	}
+}

@@ -224,6 +224,15 @@ pub fn router(host: Host, lifecycle: Arc<Lifecycle>) -> Router {
         .route("/lifecycle/stop", post(stop))
         .route("/lifecycle/stop-if-owned", post(stop_if_owned))
         .route("/lifecycle/stop-if-idle", post(stop_if_idle))
+        .route("/lifecycle/cua/session-lock", post(cua_session_lock))
+        .route(
+            "/lifecycle/cua/invalidate-readiness",
+            post(cua_invalidate_readiness),
+        )
+        .route("/lifecycle/cua/emergency-stop", post(cua_emergency_stop))
+        .route("/lifecycle/cua/status", get(cua_status))
+        .route("/lifecycle/cua/events", get(cua_events))
+        .route("/lifecycle/cua/permissions", get(cua_permissions))
         .with_state(App { host, lifecycle })
 }
 
@@ -303,6 +312,150 @@ async fn stop_if_idle(State(app): State<App>, headers: HeaderMap) -> Response {
         Err(Refused::Failed(err)) => (StatusCode::INTERNAL_SERVER_ERROR, err).into_response(),
     }
 }
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CuaSessionLockBody {
+    locked: bool,
+    #[serde(default)]
+    reasons: Vec<String>,
+    #[serde(default)]
+    invalidate_readiness: bool,
+}
+
+async fn cua_session_lock(
+    State(app): State<App>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    if !authorized(&app, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let Ok(payload) = serde_json::from_slice::<CuaSessionLockBody>(&body) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            axum::Json(json!({ "error": "invalid_json" })),
+        )
+            .into_response();
+    };
+    app.host
+        .on_computer_use_session_lock(payload.locked, &payload.reasons)
+        .await;
+    if payload.invalidate_readiness {
+        app.host.invalidate_computer_use_readiness();
+    }
+    let state = app.host.cua_activity_state();
+    axum::Json(json!({
+        "ok": true,
+        "locked": payload.locked,
+        "active": state.active,
+    }))
+    .into_response()
+}
+
+async fn cua_invalidate_readiness(State(app): State<App>, headers: HeaderMap) -> Response {
+    if !authorized(&app, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    app.host.invalidate_computer_use_readiness();
+    axum::Json(json!({ "ok": true })).into_response()
+}
+
+#[derive(serde::Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct CuaEmergencyStopBody {
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+async fn cua_emergency_stop(
+    State(app): State<App>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    if !authorized(&app, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let parsed = if body.iter().all(u8::is_ascii_whitespace) {
+        CuaEmergencyStopBody::default()
+    } else {
+        match serde_json::from_slice::<CuaEmergencyStopBody>(&body) {
+            Ok(body) => body,
+            Err(_) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    axum::Json(json!({ "error": "invalid_json" })),
+                )
+                    .into_response();
+            }
+        }
+    };
+    let reason = parsed
+        .reason
+        .as_deref()
+        .unwrap_or(crate::cua::leases::EMERGENCY_STOP_ESC_REASON);
+    let halted_threads = app.host.emergency_stop_computer_use(reason).await;
+    axum::Json(json!({
+        "ok": true,
+        "emergencyStopped": true,
+        "haltedThreads": halted_threads,
+    }))
+    .into_response()
+}
+
+async fn cua_status(State(app): State<App>, headers: HeaderMap) -> Response {
+    if !authorized(&app, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    axum::Json(app.host.cua_activity_state()).into_response()
+}
+
+async fn cua_permissions(State(app): State<App>, headers: HeaderMap) -> Response {
+    if !authorized(&app, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    axum::Json(app.host.read_computer_use_permissions().await).into_response()
+}
+
+async fn cua_events(State(app): State<App>, headers: HeaderMap) -> Response {
+    if !authorized(&app, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let mut rx = app.host.watch_cua_activity();
+    let initial = rx
+        .as_mut()
+        .map(|r| *r.borrow_and_update())
+        .unwrap_or_else(|| app.host.cua_activity_state());
+    let stream = futures_util::stream::unfold((Some(initial), rx), |(pending, rx)| async move {
+        if let Some(state) = pending {
+            let line = format!(
+                "{}\n",
+                serde_json::to_string(&state).unwrap_or_else(|_| "{}".to_owned())
+            );
+            return Some((Ok::<_, std::convert::Infallible>(line), (None, rx)));
+        }
+        let mut rx = rx?;
+        rx.changed().await.ok()?;
+        let state = *rx.borrow_and_update();
+        let line = format!(
+            "{}\n",
+            serde_json::to_string(&state).unwrap_or_else(|_| "{}".to_owned())
+        );
+        Some((Ok::<_, std::convert::Infallible>(line), (None, Some(rx))))
+    });
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(
+            axum::http::header::CONTENT_TYPE,
+            axum::http::HeaderValue::from_static("application/x-ndjson"),
+        )
+        .header(
+            axum::http::header::CACHE_CONTROL,
+            axum::http::HeaderValue::from_static("no-store"),
+        )
+        .body(axum::body::Body::from_stream(stream))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -346,5 +499,201 @@ mod tests {
         l.stop_if_owned_and_idle(|| 0).unwrap();
         assert_eq!(l.detach(), Err(Refused::Stopping));
         assert_eq!(l.stop_if_owned_and_idle(|| 0), Err(Refused::Stopping));
+    }
+
+    #[tokio::test]
+    async fn lifecycle_cua_routes_enforce_auth_mutate_state_and_stream_ndjson_events() {
+        use crate::core::HostOptions;
+        use crate::cua::engine::{ApprovalDesk, CuaAppEngine};
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::screen::app_port::{AppEngine, AppReadiness, CuaActivityState};
+        use crate::stall::StallRecorder;
+        use crate::store::LaneAStore;
+        use futures_util::StreamExt;
+        use goat2_contracts::{RunId, ThreadId};
+
+        struct NoopDesk;
+        #[async_trait::async_trait]
+        impl ApprovalDesk for NoopDesk {
+            async fn ask(&self, _: &ThreadId, _: &RunId, _: &str) -> Result<(), ()> {
+                Ok(())
+            }
+            async fn answer(
+                &self,
+                _: &ThreadId,
+                _: &RunId,
+                _: &str,
+            ) -> Option<crate::cua::approvals::AppAnswer> {
+                None
+            }
+        }
+
+        let dir = crate::server::test_support::private_tempdir();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let cua = Arc::new(CuaAppEngine::new(None, None, Arc::new(NoopDesk)));
+        let mut opts = HostOptions::new(
+            dir.path().to_path_buf(),
+            1,
+            "secret-ui-token".into(),
+            dir.path().to_string_lossy().into_owned(),
+        );
+        opts.app_engine = Some(cua.clone());
+        let host = Host::open(
+            opts,
+            Arc::new(store),
+            Arc::new(FakeEngine::new(FakeScript::default())),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        let lc = lifecycle(dir.path());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, router(host, lc)).await;
+        });
+
+        let client = reqwest::Client::new();
+        let base = format!("http://{addr}");
+        let auth = "Bearer secret-ui-token";
+
+        // 1. All 6 routes reject missing Bearer auth with 401.
+        for (method, path) in [
+            (reqwest::Method::POST, "/lifecycle/cua/session-lock"),
+            (reqwest::Method::POST, "/lifecycle/cua/invalidate-readiness"),
+            (reqwest::Method::POST, "/lifecycle/cua/emergency-stop"),
+            (reqwest::Method::GET, "/lifecycle/cua/status"),
+            (reqwest::Method::GET, "/lifecycle/cua/events"),
+            (reqwest::Method::GET, "/lifecycle/cua/permissions"),
+        ] {
+            let resp = client
+                .request(method, format!("{base}{path}"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), reqwest::StatusCode::UNAUTHORIZED, "{path}");
+        }
+
+        // 1b. GET /lifecycle/cua/permissions returns valid ComputerUsePermissions JSON with auth.
+        let perms_resp = client
+            .get(format!("{base}/lifecycle/cua/permissions"))
+            .header("Authorization", auth)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(perms_resp.status(), reqwest::StatusCode::OK);
+        let perms_body: goat2_contracts::ComputerUsePermissions = perms_resp.json().await.unwrap();
+        assert!(perms_body.checked_at > 0);
+
+        // 2. GET /lifecycle/cua/status returns initial CuaActivityState.
+        let status_body: CuaActivityState = client
+            .get(format!("{base}/lifecycle/cua/status"))
+            .header("Authorization", auth)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(!status_body.active);
+        assert!(!status_body.session_locked);
+        assert!(!status_body.emergency_stopped);
+
+        // 3. Open GET /lifecycle/cua/events NDJSON stream and verify initial snapshot + live update.
+        let events_resp = client
+            .get(format!("{base}/lifecycle/cua/events"))
+            .header("Authorization", auth)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(events_resp.status(), reqwest::StatusCode::OK);
+        assert_eq!(
+            events_resp
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("application/x-ndjson")
+        );
+        let mut stream = events_resp.bytes_stream();
+        let first_chunk = tokio::time::timeout(std::time::Duration::from_secs(5), stream.next())
+            .await
+            .expect("initial NDJSON event")
+            .unwrap()
+            .unwrap();
+        let first_state: CuaActivityState =
+            serde_json::from_str(std::str::from_utf8(&first_chunk).unwrap().trim()).unwrap();
+        assert!(!first_state.session_locked);
+
+        // 4. POST /lifecycle/cua/session-lock locked=true updates state and pushes NDJSON event.
+        let lock_resp: serde_json::Value = client
+            .post(format!("{base}/lifecycle/cua/session-lock"))
+            .header("Authorization", auth)
+            .json(&json!({
+                "locked": true,
+                "reasons": ["screen_locked"],
+                "invalidateReadiness": true
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(lock_resp["ok"], json!(true));
+        assert_eq!(lock_resp["locked"], json!(true));
+        assert_eq!(lock_resp["active"], json!(false));
+        assert_eq!(
+            cua.readiness(&ThreadId::new("t")).await,
+            AppReadiness::NotReady {
+                code: "screen_locked",
+                next_step: "The screen is locked. Ask the person to unlock the screen, then observe and call again.",
+            }
+        );
+
+        let next_chunk = tokio::time::timeout(std::time::Duration::from_secs(5), stream.next())
+            .await
+            .expect("session lock NDJSON update")
+            .unwrap()
+            .unwrap();
+        let locked_state: CuaActivityState =
+            serde_json::from_str(std::str::from_utf8(&next_chunk).unwrap().trim()).unwrap();
+        assert!(locked_state.session_locked);
+
+        // 5. POST /lifecycle/cua/invalidate-readiness returns 200 ok.
+        let inv_resp: serde_json::Value = client
+            .post(format!("{base}/lifecycle/cua/invalidate-readiness"))
+            .header("Authorization", auth)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(inv_resp["ok"], json!(true));
+
+        // 6. POST /lifecycle/cua/emergency-stop triggers emergency stop and streams update.
+        let estop_resp: serde_json::Value = client
+            .post(format!("{base}/lifecycle/cua/emergency-stop"))
+            .header("Authorization", auth)
+            .json(&json!({ "reason": "global shortcut" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(estop_resp["ok"], json!(true));
+        assert_eq!(estop_resp["emergencyStopped"], json!(true));
+        assert!(cua.is_emergency_stopped());
+
+        let estop_chunk = tokio::time::timeout(std::time::Duration::from_secs(5), stream.next())
+            .await
+            .expect("emergency stop NDJSON update")
+            .unwrap()
+            .unwrap();
+        let estop_state: CuaActivityState =
+            serde_json::from_str(std::str::from_utf8(&estop_chunk).unwrap().trim()).unwrap();
+        assert!(estop_state.emergency_stopped);
+
+        server_task.abort();
     }
 }

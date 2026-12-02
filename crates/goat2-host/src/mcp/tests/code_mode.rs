@@ -39,9 +39,14 @@ struct CodeModeMockHost {
     provider_update_started: tokio::sync::Notify,
     sandbox_gate: std::sync::Mutex<Option<String>>,
     live_disabled: AtomicBool,
+    plan_mode: AtomicBool,
     attached_approvals: std::sync::Mutex<Vec<(String, goat2_contracts::CodeCellApprovalMeta)>>,
     recorded_items: std::sync::Mutex<Vec<(String, goat2_contracts::ScreenRunStatus)>>,
+    progress_updates: std::sync::Mutex<Vec<RecordedProgress>>,
+    finished_progress: std::sync::Mutex<Vec<RecordedProgress>>,
 }
+
+type RecordedProgress = (Option<String>, Vec<goat2_contracts::CodeRunInnerCall>, u32);
 
 impl CodeModeMockHost {
     fn new() -> Arc<Self> {
@@ -182,8 +187,11 @@ impl CodeModeMockHost {
             provider_update_started: tokio::sync::Notify::new(),
             sandbox_gate: std::sync::Mutex::new(None),
             live_disabled: AtomicBool::new(false),
+            plan_mode: AtomicBool::new(false),
             attached_approvals: std::sync::Mutex::new(Vec::new()),
             recorded_items: std::sync::Mutex::new(Vec::new()),
+            progress_updates: std::sync::Mutex::new(Vec::new()),
+            finished_progress: std::sync::Mutex::new(Vec::new()),
         })
     }
 
@@ -211,6 +219,10 @@ impl McpHost for CodeModeMockHost {
             process_generation: grant.process_generation,
             kind: ThreadKind::User,
         })
+    }
+
+    async fn caller_in_plan_mode(&self, _caller: &api::Caller) -> bool {
+        self.plan_mode.load(Ordering::SeqCst)
     }
 
     async fn resolve_code_mode_exposed(&self, grant: &McpGrant) -> bool {
@@ -284,6 +296,34 @@ impl McpHost for CodeModeMockHost {
             .lock()
             .unwrap()
             .push((request_id.to_owned(), meta));
+    }
+
+    async fn update_code_run_progress(
+        &self,
+        _caller: &api::Caller,
+        _cell_id: &str,
+        title: Option<String>,
+        inner_calls: Vec<goat2_contracts::CodeRunInnerCall>,
+        total: u32,
+    ) {
+        self.progress_updates
+            .lock()
+            .unwrap()
+            .push((title, inner_calls, total));
+    }
+
+    async fn finish_code_run_progress(
+        &self,
+        _caller: &api::Caller,
+        _cell_id: &str,
+        title: Option<String>,
+        inner_calls: Vec<goat2_contracts::CodeRunInnerCall>,
+        total: u32,
+    ) {
+        self.finished_progress
+            .lock()
+            .unwrap()
+            .push((title, inner_calls, total));
     }
 
     async fn authorize_control_write(
@@ -457,11 +497,7 @@ impl McpHost for CodeModeMockHost {
     ) -> SurfaceResult {
         SurfaceResult::ok(json!({}))
     }
-    async fn project_list(
-        &self,
-        _: &api::Caller,
-        _: goat2_contracts::ProjectListInput,
-    ) -> SurfaceResult {
+    async fn project_list(&self, _: &api::Caller, _: api::ProjectListArgs) -> SurfaceResult {
         SurfaceResult::ok(json!({}))
     }
     async fn provider_list(&self, _: &api::Caller, _: api::ProviderListArgs) -> SurfaceResult {
@@ -1054,8 +1090,29 @@ async fn tools_list_and_describe_follow_two_layer_probe_and_freeze() {
             .collect::<Vec<_>>()
     };
 
-    // Claude Auto -> exposes goat_run; frozen even after late probe says native=true.
-    let claude_tools = list_names("claude", client.clone(), url.clone()).await;
+    // Claude Auto -> exposes goat_run with `_meta["anthropic/alwaysLoad"] == true`;
+    // frozen even after late probe says native=true.
+    let claude_list_resp = post_mcp(
+        &client,
+        &url,
+        "claude",
+        json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
+    )
+    .await;
+    let claude_tool_entries = claude_list_resp["result"]["tools"].as_array().unwrap();
+    let goat_run_tool = claude_tool_entries
+        .iter()
+        .find(|t| t["name"].as_str() == Some("goat_run"))
+        .expect("expected goat_run in claude tools/list");
+    assert_eq!(
+        goat_run_tool["_meta"]["anthropic/alwaysLoad"],
+        json!(true),
+        "goat_run must carry _meta[\"anthropic/alwaysLoad\"] == true (S3-05): {goat_run_tool}"
+    );
+    let claude_tools: Vec<String> = claude_tool_entries
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_owned())
+        .collect();
     assert!(
         claude_tools.contains(&"goat_run".to_owned()),
         "{claude_tools:?}"
@@ -1774,4 +1831,418 @@ try {
         other => panic!("expected direct call to observe circuit_open, got {other:?}"),
     }
     assert_eq!(host.thread_list_calls.load(Ordering::SeqCst), 4);
+}
+
+#[tokio::test]
+async fn code_run_records_inner_calls_emits_progress_and_redacts_secrets() {
+    let host = CodeModeMockHost::new();
+    let svc = host.service();
+    let breaker = crate::mcp::circuit_breaker::McpCircuitBreaker::with_default_config();
+    let grant = host.grant("claude").unwrap();
+
+    let script = r#"
+const desc = await goat.describe("thread");
+const list = await goat.call("thread.list", {});
+const [readRes, searchRes] = await goat.parallel([
+  { path: "thread.read", args: { threadId: "thr_alpha" } },
+  { path: "memory.search", args: { query: "Authorization: Bearer abcdefgh12345678" } }
+]);
+const taskRes = await goat.task({ task: "Check Authorization: Bearer abcdefgh12345678" });
+return {
+  described: Boolean(desc),
+  listed: list.threads.length,
+  readTitle: readRes.title,
+  hits: searchRes.hits.length,
+  taskId: taskRes.taskId
+};
+"#;
+
+    let res = svc
+        .call(
+            &breaker,
+            grant,
+            "code.run",
+            json!({
+                "title": "Inspect workspace",
+                "code": script
+            }),
+        )
+        .await;
+    let SurfaceResult::Ok { value, .. } = res else {
+        panic!("expected Ok result, got {res:?}");
+    };
+    assert_eq!(value["status"], "completed", "{value}");
+    assert_eq!(value["title"], "Inspect workspace", "{value}");
+    assert_eq!(value["innerCallsTotal"], 5, "{value}");
+    // Model-facing MCP result intentionally omits the full `innerCalls` array to protect the
+    // Antigravity 8 KiB outbound cap; the UI receives full `innerCalls` via Host progress/CellRecovery.
+    assert!(
+        value.get("innerCalls").is_none(),
+        "model-facing result must not bloat outbound payload with innerCalls: {value}"
+    );
+
+    let progress = host.progress_updates.lock().unwrap();
+    assert!(
+        progress.len() >= 10,
+        "expected start + completion progress updates for 5 inner calls, got {}",
+        progress.len()
+    );
+    assert!(
+        progress
+            .iter()
+            .any(|(_, cs, _)| cs.iter().any(|c| c.status == "running")),
+        "expected at least one live running progress snapshot"
+    );
+    assert!(
+        progress.iter().all(|(title, cs, _)| {
+            title.as_deref() == Some("Inspect workspace")
+                && cs.iter().all(|c| {
+                    c.args_summary
+                        .as_deref()
+                        .is_none_or(|s| !s.contains("abcdefgh12345678"))
+                        && c.summary
+                            .as_deref()
+                            .is_none_or(|s| !s.contains("abcdefgh12345678"))
+                })
+        }),
+        "all live progress updates must preserve title and redact secrets"
+    );
+
+    let finished = host.finished_progress.lock().unwrap();
+    assert_eq!(finished.len(), 1);
+    assert_eq!(finished[0].0.as_deref(), Some("Inspect workspace"));
+    assert_eq!(finished[0].1.len(), 5);
+    assert_eq!(finished[0].2, 5);
+
+    let calls = &finished[0].1;
+    let paths: Vec<&str> = calls.iter().map(|c| c.path.as_str()).collect();
+    assert!(paths.contains(&"goat.describe"), "{paths:?}");
+    assert!(paths.contains(&"thread.list"), "{paths:?}");
+    assert!(paths.contains(&"thread.read"), "{paths:?}");
+    assert!(paths.contains(&"memory.search"), "{paths:?}");
+    assert!(paths.contains(&"task.create"), "{paths:?}");
+
+    for call in calls {
+        assert_eq!(call.status, "completed", "{call:?}");
+        assert!(call.duration_ms.is_some(), "{call:?}");
+        if matches!(call.path.as_str(), "thread.read" | "memory.search") {
+            assert_eq!(call.parallel, Some(true), "parallel flag missing: {call:?}");
+        }
+        if let Some(args_sum) = call.args_summary.as_deref() {
+            assert!(
+                !args_sum.contains("abcdefgh12345678"),
+                "secret leaked in argsSummary: {args_sum}"
+            );
+        }
+        if let Some(sum) = call.summary.as_deref() {
+            assert!(
+                !sum.contains("abcdefgh12345678"),
+                "secret leaked in summary: {sum}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn code_run_with_45_inner_calls_stays_under_antigravity_8kib_cap() {
+    let host = CodeModeMockHost::new();
+    let svc = host.service();
+    let breaker = crate::mcp::circuit_breaker::McpCircuitBreaker::with_default_config();
+    let grant = host.grant("antigravity").unwrap();
+
+    let script = r#"
+let count = 0;
+for (let i = 0; i < 15; i++) {
+  const r1 = await goat.call("thread.read", { threadId: "thr_alpha" });
+  const r2 = await goat.call("thread.list", {});
+  const r3 = await goat.call("memory.search", { query: "q" + i });
+  if (r1 && r2 && r3) count += 3;
+}
+return { ok: true, count };
+"#;
+    let res = svc
+        .call(
+            &breaker,
+            grant,
+            "code.run",
+            json!({ "title": "Forty-five reads", "code": script }),
+        )
+        .await;
+    let SurfaceResult::Ok { value, .. } = res else {
+        panic!("expected Ok result, got {res:?}");
+    };
+    assert_eq!(value["status"], "completed", "{value}");
+    assert_eq!(value["value"], json!({ "ok": true, "count": 45 }));
+    assert_eq!(value["innerCallsTotal"], 45);
+    assert!(value.get("innerCalls").is_none());
+
+    let serialized_len = serde_json::to_vec(&value).unwrap().len();
+    let max_bytes = crate::mcp::mcp_result_max_bytes(Some("antigravity"));
+    assert!(
+        serialized_len < max_bytes,
+        "45-call model-facing result ({serialized_len} bytes) must stay below Antigravity cap ({max_bytes} bytes)"
+    );
+
+    let finished = host.finished_progress.lock().unwrap();
+    assert_eq!(finished.len(), 1);
+    assert_eq!(finished[0].1.len(), 45);
+    assert_eq!(finished[0].2, 45);
+}
+
+#[tokio::test]
+async fn plan_mode_blocks_mutating_mcp_calls_via_goat_call_and_goat_run_while_allowing_reads() {
+    let host = CodeModeMockHost::new();
+    host.plan_mode.store(true, Ordering::SeqCst);
+    let svc = host.service();
+    let breaker = crate::mcp::circuit_breaker::McpCircuitBreaker::default();
+    let grant = host.grant("claude").unwrap();
+
+    // Non-control-plane mutating MCP paths that MUST all be blocked in Plan mode.
+    let blocked_calls: Vec<(&str, Value)> = vec![
+        (
+            "memory.remember",
+            json!({
+                "scope": "user",
+                "text": "Should not persist in plan mode",
+                "clientRequestId": "plan-mem-remember-1"
+            }),
+        ),
+        (
+            "memory.forget",
+            json!({
+                "memoryId": "mem-1",
+                "clientRequestId": "plan-mem-forget-1"
+            }),
+        ),
+        (
+            "thread.send",
+            json!({
+                "threadId": "thr_child_1",
+                "text": "Should not send in plan mode",
+                "clientRequestId": "plan-thread-send-1"
+            }),
+        ),
+        (
+            "thread.launch",
+            json!({
+                "title": "Blocked launch",
+                "clientRequestId": "plan-thread-launch-1"
+            }),
+        ),
+        (
+            "thread.organize",
+            json!({
+                "action": "snooze",
+                "threadId": "thr_child_1",
+                "snoozedUntil": "2030-01-01T00:00:00Z",
+                "clientRequestId": "plan-thread-organize-1"
+            }),
+        ),
+        (
+            "thread.stop",
+            json!({
+                "threadId": "thr_child_1"
+            }),
+        ),
+        (
+            "thread.fork",
+            json!({
+                "threadId": "thr_child_1",
+                "sourcePoint": { "type": "latest_stable" },
+                "clientRequestId": "plan-thread-fork-1"
+            }),
+        ),
+        (
+            "task.create",
+            json!({
+                "task": "Blocked task",
+                "clientRequestId": "plan-task-create-1"
+            }),
+        ),
+        (
+            "worktree.handoff",
+            json!({
+                "clientRequestId": "plan-worktree-handoff-1"
+            }),
+        ),
+        (
+            "decision.request",
+            json!({
+                "title": "Blocked decision",
+                "context": "Plan mode must block decision.request",
+                "options": [
+                    { "id": "a", "label": "A", "consequence": "A" },
+                    { "id": "b", "label": "B", "consequence": "B" }
+                ],
+                "clientRequestId": "plan-decision-1"
+            }),
+        ),
+        (
+            "review_findings.record",
+            json!({
+                "taskId": "task_1",
+                "entries": [{
+                    "kind": "decision",
+                    "findingId": "f-1",
+                    "severity": "high",
+                    "cites": "src/lib.rs:1",
+                    "summary": "Blocked finding",
+                    "decision": "accepted",
+                    "evidence": { "kind": "location", "ref": "src/lib.rs:1" }
+                }],
+                "clientRequestId": "plan-review-1"
+            }),
+        ),
+    ];
+
+    // 1. Direct `goat_call` (`Service::call`) MUST block every mutating tool with
+    //    `ErrorCode::PermissionDenied` / `"plan_mode_read_only"`.
+    for (path, args) in &blocked_calls {
+        let res = svc.call(&breaker, grant.clone(), path, args.clone()).await;
+        match res {
+            SurfaceResult::Error { error } => {
+                assert_eq!(
+                    error.code,
+                    ErrorCode::PermissionDenied,
+                    "direct {path} must return PermissionDenied in plan mode, got {error:?}"
+                );
+                assert_eq!(
+                    error.reason, "plan_mode_read_only",
+                    "direct {path} must return plan_mode_read_only in plan mode, got {error:?}"
+                );
+            }
+            other => panic!("direct {path} must fail in plan mode, got {other:?}"),
+        }
+    }
+
+    // 2. Inside `goat_run`, read-only calls (`thread.read`, `memory.search`, `goat.describe`)
+    //    MUST succeed, while EVERY mutating call MUST fail with `plan_mode_read_only`!
+    let cases_json = serde_json::to_string(
+        &blocked_calls
+            .iter()
+            .map(|(p, a)| json!({ "path": p, "args": a }))
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    let script = format!(
+        r#"
+const readRes = await goat.call("thread.read", {{ threadId: "thr_child_1" }});
+const memRes = await goat.call("memory.search", {{ query: "plan" }});
+const descRes = await goat.describe({{ path: "thread.read" }});
+const blockedCases = {cases_json};
+const blockedResults = [];
+for (const c of blockedCases) {{
+  try {{
+    await goat.call(c.path, c.args);
+    blockedResults.push({{ path: c.path, ok: true }});
+  }} catch (e) {{
+    blockedResults.push({{ path: c.path, ok: false, code: e.code, reason: e.reason }});
+  }}
+}}
+return {{
+  readTitle: readRes.title,
+  memHits: memRes.hits.length,
+  describedPath: descRes.entry.path,
+  blockedResults,
+}};
+"#
+    );
+    let cell_res = svc
+        .call(&breaker, grant, "code.run", json!({ "code": script }))
+        .await;
+    let SurfaceResult::Ok { value, .. } = cell_res else {
+        panic!(
+            "expected Ok code.run cell with caught plan_mode_read_only errors, got {cell_res:?}"
+        );
+    };
+    assert_eq!(value["status"], "completed", "{value}");
+    assert_eq!(value["value"]["readTitle"], "Title for thr_child_1");
+    assert_eq!(value["value"]["memHits"], 1);
+    assert_eq!(value["value"]["describedPath"], "thread.read");
+    for entry in value["value"]["blockedResults"].as_array().unwrap() {
+        let path = entry["path"].as_str().unwrap();
+        assert_eq!(
+            entry["ok"], false,
+            "goat_run {path} must be blocked in plan mode: {entry}"
+        );
+        assert_eq!(
+            entry["reason"], "plan_mode_read_only",
+            "goat_run {path} must return plan_mode_read_only: {entry}"
+        );
+    }
+    assert_eq!(host.task_create_calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn plan_mode_key_and_launch_args_folding_cases() {
+    use crate::core::mcp_ops::is_plan_mode_key;
+    use crate::providers::launch_args_is_plan_mode;
+
+    for positive in [
+        "plan",
+        "Plan",
+        "plan_mode",
+        "plan-mode",
+        "architect/plan",
+        "mode#plan",
+        "readonly_plan",
+        "custom_plan_mode_v2",
+    ] {
+        assert!(
+            is_plan_mode_key(positive),
+            "expected is_plan_mode_key({positive:?}) == true"
+        );
+    }
+    for negative in [
+        "",
+        "default",
+        "auto",
+        "acceptEdits",
+        "explanation",
+        "airplane",
+    ] {
+        assert!(
+            !is_plan_mode_key(negative),
+            "expected is_plan_mode_key({negative:?}) == false"
+        );
+    }
+
+    let to_vec = |xs: &[&str]| xs.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    assert!(launch_args_is_plan_mode(&to_vec(&[
+        "--permission-mode",
+        "plan"
+    ])));
+    assert!(launch_args_is_plan_mode(&to_vec(&[
+        "--permission-mode=plan"
+    ])));
+    assert!(launch_args_is_plan_mode(&to_vec(&[
+        "--permission-mode=architect/plan"
+    ])));
+    assert!(launch_args_is_plan_mode(&to_vec(&[
+        "--permission-mode",
+        "acceptEdits",
+        "--permission-mode",
+        "plan",
+    ])));
+    assert!(launch_args_is_plan_mode(&to_vec(&[
+        "--dangerously-skip-permissions",
+        "--permission-mode",
+        "plan",
+    ])));
+    assert!(!launch_args_is_plan_mode(&to_vec(&[
+        "--permission-mode",
+        "plan",
+        "--permission-mode",
+        "acceptEdits",
+    ])));
+    assert!(!launch_args_is_plan_mode(&to_vec(&[
+        "--permission-mode",
+        "plan",
+        "--dangerously-skip-permissions",
+    ])));
+    assert!(!launch_args_is_plan_mode(&to_vec(&[
+        "--permission-mode",
+        "default",
+    ])));
+    assert!(!launch_args_is_plan_mode(&to_vec(&[])));
 }

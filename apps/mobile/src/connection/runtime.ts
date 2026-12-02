@@ -34,6 +34,11 @@ import {
 import { appAtomRegistry } from "../state/atom-registry";
 import * as BackgroundActivity from "./background-activity";
 import {
+  defaultCoalescedCursorKvStore,
+  flushGoat2CursorPersistenceAsync,
+  flushGoat2CursorPersistenceSync,
+} from "./cursor-persistence";
+import {
   MOBILE_HYBRID_SOCKET_CAP_ENABLED,
   isMobileHybridSocketCapEnabled,
   mobileSocketGovernor,
@@ -53,6 +58,8 @@ export const MOBILE_PING_INTERVAL = "45 seconds" as const;
 export {
   MAX_ACTIVE_MOBILE_SOCKETS,
   MOBILE_HYBRID_SOCKET_CAP_ENABLED,
+  flushGoat2CursorPersistenceAsync,
+  flushGoat2CursorPersistenceSync,
   isMobileHybridSocketCapEnabled,
   mobileSocketGovernor,
   resolveMobileMaxConcurrentConnections,
@@ -442,7 +449,7 @@ export function createMobileGoat2CursorPersistence(kv: HotShellKvStore = default
 export const {
   shell: mobileGoat2ShellCursorPersistence,
   thread: mobileGoat2ThreadCursorPersistence,
-} = createMobileGoat2CursorPersistence(defaultHotShellKvStore);
+} = createMobileGoat2CursorPersistence(defaultCoalescedCursorKvStore);
 
 setDefaultGoat2ShellCursorPersistence(mobileGoat2ShellCursorPersistence);
 setDefaultGoat2ThreadCursorPersistence(mobileGoat2ThreadCursorPersistence);

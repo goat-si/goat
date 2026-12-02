@@ -1,0 +1,246 @@
+// @vitest-environment jsdom
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+import {
+  EnvironmentId,
+  ProjectId,
+  ProviderInstanceId,
+  ScheduledTaskId,
+  ThreadId,
+  type ScheduledTask,
+} from "@goat/contracts";
+import { AsyncResult } from "effect/reactivity";
+import React, { act, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import type { ConfirmDialogRequest } from "../../components/ui/Dialog.types";
+import { MOBILE_CHECK_IN_DRAFT } from "../goat-bot/mobileCheckInDraft";
+
+const state = vi.hoisted(() => ({
+  confirmRequests: [] as ConfirmDialogRequest[],
+  runAtomCommand: vi.fn(),
+  presentations: new Map<string, unknown>(),
+}));
+
+vi.mock("react-native", () => ({
+  Platform: { OS: "ios" },
+  View: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  Text: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
+  Pressable: ({
+    children,
+    onPress,
+    disabled,
+    accessibilityLabel,
+  }: {
+    children?: ReactNode;
+    onPress?: () => void;
+    disabled?: boolean;
+    accessibilityLabel?: string;
+  }) => (
+    <button onClick={onPress} disabled={disabled} aria-label={accessibilityLabel}>
+      {children}
+    </button>
+  ),
+}));
+
+vi.mock("../../components/ui/ThemedSwitch", () => ({
+  ThemedSwitch: ({
+    value,
+    disabled,
+    accessibilityLabel,
+    onValueChange,
+  }: {
+    value?: boolean;
+    disabled?: boolean;
+    accessibilityLabel?: string;
+    onValueChange?: (next: boolean) => void;
+  }) => (
+    <input
+      type="checkbox"
+      role="switch"
+      aria-label={accessibilityLabel}
+      checked={Boolean(value)}
+      disabled={disabled}
+      onChange={() => onValueChange?.(!value)}
+    />
+  ),
+}));
+
+vi.mock("../../components/ui/Dialog", () => ({
+  confirm: (request: ConfirmDialogRequest) => {
+    state.confirmRequests.push(request);
+  },
+  alert: vi.fn(),
+}));
+
+vi.mock("@effect/atom-react", () => ({
+  useAtomValue: () => true,
+}));
+
+vi.mock("@goat/client-runtime/state/runtime", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@goat/client-runtime/state/runtime")>();
+  return {
+    ...actual,
+    runAtomCommand: (...args: unknown[]) => state.runAtomCommand(...args),
+  };
+});
+
+vi.mock("../../state/atom-registry", () => ({
+  appAtomRegistry: {},
+}));
+
+vi.mock("../../state/server", () => ({
+  serverEnvironment: {
+    setScheduledTaskEnabled: { id: "set-enabled", permissionAtom: () => "perm" },
+    runScheduledTaskNow: { id: "run-now", permissionAtom: () => "perm" },
+    botTriggerSettingsPermissionAtom: () => "perm",
+  },
+}));
+
+vi.mock("../../state/environments", () => ({
+  useEnvironments: () => ({
+    presentationById: state.presentations,
+  }),
+}));
+
+vi.mock("../goat-bot/MobileBotCheckInForm", () => ({
+  MobileBotCheckInForm: () => <div data-testid="check-in-form">Check-in form</div>,
+}));
+
+vi.mock("../goat-bot/MobileRoutineRunStrip", () => ({
+  MobileRoutineRunStrip: () => null,
+}));
+
+import { MobileBotRoutines } from "../goat-bot/MobileBotRoutines";
+
+const ENV_ID = EnvironmentId.make("mac-studio-1");
+const BOT_THREAD_ID = ThreadId.make("thr-bot");
+
+const TASK: ScheduledTask = {
+  id: ScheduledTaskId.make("routine-1"),
+  title: "Evening digest",
+  prompt: "Summarize day",
+  enabled: true,
+  schedule: { type: "fixed_time", timeOfDay: "18:00", weekdays: [1, 2, 3, 4, 5] },
+  projectId: ProjectId.make("proj-1"),
+  threadId: BOT_THREAD_ID,
+  workspaceStrategy: { type: "root" },
+  modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "default" },
+  runtimeMode: "full-access",
+  interactionMode: "default",
+  createdBy: "user",
+  creationSource: "server",
+  createdAt: "2026-12-01T00:00:00.000Z",
+  updatedAt: "2026-12-01T00:00:00.000Z",
+  nextRunAt: "2026-12-03T18:00:00.000Z",
+  lastRunAt: "2026-12-02T18:00:00.000Z",
+  lastRunStatus: "succeeded",
+  lastRunError: null,
+  runCount: 2,
+};
+
+describe("MobileBotRoutines on paired GOAT 2 phone target", () => {
+  let container: HTMLDivElement;
+  let root: ReturnType<typeof createRoot>;
+
+  beforeEach(() => {
+    state.confirmRequests = [];
+    state.runAtomCommand.mockReset();
+    state.runAtomCommand.mockResolvedValue(AsyncResult.success({ task: TASK }));
+    state.presentations = new Map([
+      [
+        "mac-studio-1",
+        {
+          entry: {
+            target: {
+              _tag: "Goat2PenConnectionTarget",
+              label: "Mac Studio",
+            },
+          },
+          serverConfig: {
+            environment: {
+              label: "Mac Studio",
+            },
+          },
+        },
+      ],
+    ]);
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => {
+      root.unmount();
+    });
+    container.remove();
+  });
+
+  it("hides creation form, shows desktop-only note, and confirms machine on Run now", async () => {
+    await act(async () => {
+      root.render(
+        <MobileBotRoutines
+          environmentId={ENV_ID}
+          connected
+          botThreadId={BOT_THREAD_ID}
+          botName="GOAT Bot"
+          tasks={[TASK]}
+          error={false}
+          onRetry={vi.fn()}
+          showAll={false}
+          onShowAllChange={vi.fn()}
+          onNewRoutine={vi.fn()}
+          checkInDraft={MOBILE_CHECK_IN_DRAFT}
+          onCheckInDraftChange={vi.fn()}
+        />,
+      );
+    });
+
+    expect(container.querySelector('[data-testid="check-in-form"]')).toBeNull();
+    expect(container.textContent).not.toContain("New routine");
+    expect(container.textContent).toContain("Create, edit, or delete routines on desktop.");
+
+    const runBtn = [...container.querySelectorAll("button")].find(
+      (btn) => btn.textContent === "Run now",
+    );
+    expect(runBtn).toBeDefined();
+    await act(async () => {
+      runBtn?.click();
+    });
+    expect(state.runAtomCommand).not.toHaveBeenCalled();
+    expect(state.confirmRequests).toHaveLength(1);
+    expect(state.confirmRequests[0]?.message).toContain("Evening digest");
+    expect(state.confirmRequests[0]?.message).toContain("Mac Studio");
+
+    await act(async () => {
+      state.confirmRequests[0]?.onConfirm();
+    });
+    expect(state.runAtomCommand).toHaveBeenCalledOnce();
+  });
+
+  it("does not flash creation controls before environment presentation resolves", async () => {
+    state.presentations = new Map();
+    await act(async () => {
+      root.render(
+        <MobileBotRoutines
+          environmentId={ENV_ID}
+          connected
+          botThreadId={BOT_THREAD_ID}
+          botName="GOAT Bot"
+          tasks={[TASK]}
+          error={false}
+          onRetry={vi.fn()}
+          showAll={false}
+          onShowAllChange={vi.fn()}
+          onNewRoutine={vi.fn()}
+          checkInDraft={MOBILE_CHECK_IN_DRAFT}
+          onCheckInDraftChange={vi.fn()}
+        />,
+      );
+    });
+
+    expect(container.querySelector('[data-testid="check-in-form"]')).toBeNull();
+    expect(container.textContent).not.toContain("New routine");
+    expect(container.textContent).not.toContain("Create, edit, or delete routines on desktop.");
+  });
+});

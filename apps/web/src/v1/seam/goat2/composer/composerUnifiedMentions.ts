@@ -40,6 +40,15 @@ import {
   type ComposerSkillTriggerItem,
 } from "./composerSkillSlashSources.ts";
 
+export interface UnifiedCapabilityItem {
+  readonly id: "capability_browser" | "capability_computer-use";
+  readonly kind: "capability";
+  readonly category: "Capabilities" | "Recent";
+  readonly capability: "browser" | "computer-use";
+  readonly label: "Browser" | "Computer";
+  readonly description: string;
+}
+
 export interface UnifiedPathItem {
   readonly id: string;
   readonly kind: "path";
@@ -88,6 +97,8 @@ export interface UnifiedAppItem {
   readonly category: "Apps" | "Recent";
   readonly bundleId: string;
   readonly name: string;
+  readonly bundlePath?: string | undefined;
+  readonly iconUrl?: string | undefined;
   readonly localizedName?: string | undefined;
   readonly running: boolean;
   readonly frontmostBeforeGoat?: boolean | undefined;
@@ -102,6 +113,8 @@ export interface UnifiedWindowItem {
   readonly category: "Apps" | "Windows";
   readonly bundleId: string;
   readonly appName: string;
+  readonly bundlePath?: string | undefined;
+  readonly iconUrl?: string | undefined;
   readonly windowId: string;
   readonly windowTitle: string;
   readonly nested: boolean;
@@ -134,6 +147,7 @@ export type UnifiedAtSkillItem = Omit<ComposerSkillTriggerItem, "category"> & {
 };
 
 export type UnifiedMentionItem =
+  | UnifiedCapabilityItem
   | UnifiedPathItem
   | UnifiedTabItem
   | UnifiedThreadItem
@@ -145,12 +159,41 @@ export type UnifiedMentionItem =
   | UnifiedAtSkillItem;
 
 type CandidatePayload =
+  | { readonly itemType: "capability"; readonly item: UnifiedCapabilityItem }
   | { readonly itemType: "path"; readonly item: UnifiedPathItem }
   | { readonly itemType: "tab"; readonly item: UnifiedTabItem }
   | { readonly itemType: "thread"; readonly item: UnifiedThreadItem }
   | { readonly itemType: "model"; readonly item: UnifiedModelItem }
   | { readonly itemType: "skill"; readonly item: UnifiedAtSkillItem }
   | CuApp;
+
+const UNIFIED_CAPABILITY_CANDIDATES: ReadonlyArray<{
+  readonly item: UnifiedCapabilityItem;
+  readonly aliases: ReadonlyArray<string>;
+}> = [
+  {
+    item: {
+      id: "capability_browser",
+      kind: "capability",
+      category: "Capabilities",
+      capability: "browser",
+      label: "Browser",
+      description: "Use GOAT's built-in browser for this turn",
+    },
+    aliases: ["browser", "web", "preview"],
+  },
+  {
+    item: {
+      id: "capability_computer-use",
+      kind: "capability",
+      category: "Capabilities",
+      capability: "computer-use",
+      label: "Computer",
+      description: "Use computer use to see and operate apps for this turn",
+    },
+    aliases: ["computer", "computer-use", "desktop", "cua", "screen"],
+  },
+];
 
 export interface BuildUnifiedAtMentionItemsInput {
   readonly rawQuery: string;
@@ -210,6 +253,8 @@ function appItemFromCuApp(app: CuApp, category: "Apps" | "Recent"): UnifiedAppIt
     category,
     bundleId: app.bundleId,
     name: displayName,
+    ...(app.bundlePath ? { bundlePath: app.bundlePath } : {}),
+    ...(app.iconUrl ? { iconUrl: app.iconUrl } : {}),
     ...(app.localizedName ? { localizedName: app.localizedName } : {}),
     running: app.running,
     ...(app.frontmostBeforeGoat ? { frontmostBeforeGoat: true } : {}),
@@ -230,6 +275,8 @@ function windowItemFromPayload(
     category: nested ? "Apps" : "Windows",
     bundleId: payload.app.bundleId,
     appName,
+    ...(payload.app.bundlePath ? { bundlePath: payload.app.bundlePath } : {}),
+    ...(payload.app.iconUrl ? { iconUrl: payload.app.iconUrl } : {}),
     windowId: payload.window.windowId,
     windowTitle: payload.window.title,
     nested,
@@ -247,6 +294,25 @@ export function buildUnifiedAtMentionItems(
 ): ReadonlyArray<UnifiedMentionItem> {
   const parsed = parseMentionQuery(input.rawQuery);
   const candidates: RankingCandidate<CandidatePayload>[] = [];
+
+  // 0. Turn capabilities (@Browser / @Computer) — always available in unified `@` mentions
+  for (const { item, aliases } of UNIFIED_CAPABILITY_CANDIDATES) {
+    candidates.push({
+      id: item.id,
+      kind: "capability",
+      primary: item.label,
+      aliases,
+      secondary: [
+        {
+          text: item.description,
+          weight: SECONDARY_WEIGHT_DESCRIPTION,
+          kind: "description",
+        },
+      ],
+      label: item.label,
+      data: { itemType: "capability", item },
+    });
+  }
 
   // 1. Skills (from full catalog merged with providerSkills when available, else legacy fallback)
   const trimmedMentionQuery = parsed.query.trim();
@@ -527,6 +593,12 @@ export function buildUnifiedAtMentionItems(
         continue;
       }
       switch (payload.itemType) {
+        case "capability":
+          out.push({
+            ...payload.item,
+            category: isRecent ? "Recent" : "Capabilities",
+          });
+          break;
         case "path":
           out.push({
             ...payload.item,

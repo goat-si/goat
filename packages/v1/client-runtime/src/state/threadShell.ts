@@ -546,17 +546,14 @@ export function createEnvironmentThreadShellAtoms(input: {
   let previousNavigationShells: ReadonlyArray<EnvironmentThreadShell> = [];
   const navigationThreadShellsAtom = Atom.make((get) => {
     const next: EnvironmentThreadShell[] = [];
-    for (const environmentId of enabledEnvironmentIds(get(input.catalogValueAtom))) {
-      const subagentRequests = get(pendingSubagentRequestsAtom(environmentId));
-      for (const thread of get(environmentThreadsAtom(environmentId))) {
-        if (
-          thread.archivedAt !== null ||
-          thread.lineage.relationshipToParent === "subagent" ||
-          isSideChatThread(thread)
-        )
-          continue;
-        next.push(scopedThread(environmentId, thread, subagentRequests));
-      }
+    for (const thread of get(quietThreadShellsAtom)) {
+      if (
+        thread.archivedAt !== null ||
+        thread.lineage.relationshipToParent === "subagent" ||
+        isSideChatThread(thread)
+      )
+        continue;
+      next.push(thread);
     }
     if (arrayElementsEqual(previousNavigationShells, next)) return previousNavigationShells;
     previousNavigationShells = next;

@@ -14,19 +14,26 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
+use axum::body::Body;
 use axum::extract::ws::{Message, WebSocket};
-use axum::extract::{ConnectInfo, State, WebSocketUpgrade};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, State, WebSocketUpgrade};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
+use base64::Engine as _;
 use futures_util::SinkExt;
 use goat2_contracts::{
     AgentSurfaceErrorCode, ClientFrame, CommandError, HostFrame, MeshHello, limits,
 };
 use goat2_mesh::pen::{LiveStream, ServiceClient};
+use serde::Deserialize;
+use serde_json::json;
 use tokio::sync::{mpsc, watch};
 
 use crate::api::WsHost;
+use crate::assets::AssetService;
+use crate::assets::uploads::AttachmentUploads;
 use crate::phones::{PhoneConnectionGuard, Phones};
+use crate::speech::{SPEECH_WS_PATH, SpeechService, SpeechSessionConfig};
 use crate::ws::peer::{PeerIo, peer_io};
 use crate::ws::{InboxWires, Tx, WsOptions, connection, error, phone_app, send};
 
@@ -34,10 +41,28 @@ use crate::ws::{InboxWires, Tx, WsOptions, connection, error, phone_app, send};
 /// (`apps/mobile/src/connection/penSocket.ts:79`).
 pub const PHONE_WS_PATH: &str = "/ws";
 
+/// HTTP voice prewarm path mounted on the paired-phone Pen router.
+pub const PHONE_VOICE_PREWARM_PATH: &str = "/api/voice/prewarm";
+
+/// HTTP voice transcription path mounted on the paired-phone Pen router.
+pub const PHONE_VOICE_TRANSCRIBE_PATH: &str = "/api/voice/transcribe";
+
+/// Hard request body size cap for `POST /api/voice/transcribe` (22 MiB, matching GOAT 1
+/// `VOICE_TRANSCRIPTION_MAX_REQUEST_BYTES` in `packages/v1/contracts/src/voice.ts:14`).
+pub const VOICE_TRANSCRIBE_MAX_BODY_BYTES: usize = 22 * 1024 * 1024;
+
 /// The phone wire protocol range this host speaks (`phone_hello.hello.protocolVersion`,
 /// `minProtocolVersion`), matching `ws/peer.rs` (`MESH_PROTOCOL` / `MESH_MIN_PROTOCOL`).
 pub const PHONE_PROTOCOL: u32 = crate::ws::peer::MESH_PROTOCOL;
 pub const PHONE_MIN_PROTOCOL: u32 = crate::ws::peer::MESH_MIN_PROTOCOL;
+
+/// Optional host HTTP/WS services mounted alongside `/ws` on the paired-phone router.
+#[derive(Clone, Default)]
+pub struct PhoneServices {
+    pub assets: Option<Arc<AssetService>>,
+    pub uploads: Option<Arc<AttachmentUploads>>,
+    pub speech: Option<Arc<SpeechService>>,
+}
 
 /// This host's [MeshHello] carried inside [HostFrame::PhoneHello].
 pub fn phone_mesh_hello() -> MeshHello {
@@ -46,6 +71,43 @@ pub fn phone_mesh_hello() -> MeshHello {
         min_protocol_version: PHONE_MIN_PROTOCOL,
         capabilities: Vec::new(),
         host_version: crate::server::version(),
+    }
+}
+
+/// Builds [MeshHello] advertising the tunnel/media/command capabilities mounted on this phone router.
+pub fn phone_mesh_hello_for(services: &PhoneServices) -> MeshHello {
+    let mut capabilities = vec![
+        "secret_requests".to_owned(),
+        "computer_use_stop".to_owned(),
+        "host_memory".to_owned(),
+        "usage_ledger".to_owned(),
+    ];
+    if services.assets.is_some() || services.uploads.is_some() || services.speech.is_some() {
+        capabilities.push("http_tunnel".to_owned());
+    }
+    if services.assets.is_some() && services.uploads.is_some() {
+        capabilities.push("attachments".to_owned());
+    }
+    if services
+        .speech
+        .as_ref()
+        .is_some_and(|speech| speech.is_backend_attached())
+    {
+        capabilities.push("speech".to_owned());
+    }
+    MeshHello {
+        protocol_version: PHONE_PROTOCOL,
+        min_protocol_version: PHONE_MIN_PROTOCOL,
+        capabilities,
+        host_version: crate::server::version(),
+    }
+}
+
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 
@@ -138,30 +200,106 @@ impl axum::serve::Listener for PhoneListener {
 }
 
 #[derive(Clone)]
+struct PhoneAuth {
+    phones: Arc<Phones>,
+    gate: PhoneGate,
+}
+
+#[derive(Clone)]
 struct PhoneApp {
     host: Arc<dyn WsHost>,
     phones: Arc<Phones>,
     gate: PhoneGate,
     options: WsOptions,
     inbox_wires: Arc<InboxWires>,
+    services: PhoneServices,
 }
 
-/// The phone WebSocket router (only ever served by [serve_phones]).
+/// The phone router (only ever served by [serve_phones]), using the host's own assets and uploads
+/// services.
 pub fn phone_router(
     host: Arc<dyn WsHost>,
     phones: Arc<Phones>,
     gate: PhoneGate,
     options: WsOptions,
 ) -> Router {
-    Router::new()
+    let services = PhoneServices {
+        assets: host.assets(),
+        uploads: host.uploads(),
+        speech: None,
+    };
+    phone_router_with_services(host, phones, gate, options, services)
+}
+
+/// The phone router (only ever served by [serve_phones]), mounting `/ws`, `/api/assets/{token}/{name}`,
+/// `/api/attachments/upload/{token}`, `/ws/speech/{session_id}`, `/api/voice/prewarm`, and
+/// `/api/voice/transcribe` — all gated strictly by paired-phone Pen Noise identity + [Phones::lists]
+/// + [PhoneGate] (never UI bearer tokens).
+pub fn phone_router_with_services(
+    host: Arc<dyn WsHost>,
+    phones: Arc<Phones>,
+    gate: PhoneGate,
+    options: WsOptions,
+    services: PhoneServices,
+) -> Router {
+    let auth = PhoneAuth {
+        phones: phones.clone(),
+        gate: gate.clone(),
+    };
+    let assets_router = services.assets.clone().map(crate::assets::router);
+    let uploads_router = services.uploads.clone().map(crate::assets::upload_router);
+    let app = PhoneApp {
+        host,
+        phones,
+        gate,
+        options,
+        inbox_wires: Arc::default(),
+        services,
+    };
+    let transcribe_route = Router::new()
+        .route(
+            PHONE_VOICE_TRANSCRIBE_PATH,
+            axum::routing::post(phone_voice_transcribe),
+        )
+        .layer(DefaultBodyLimit::max(VOICE_TRANSCRIBE_MAX_BODY_BYTES))
+        .with_state(app.clone());
+    let mut router = Router::new()
         .route(PHONE_WS_PATH, axum::routing::get(upgrade))
-        .with_state(PhoneApp {
-            host,
-            phones,
-            gate,
-            options,
-            inbox_wires: Arc::default(),
-        })
+        .route(SPEECH_WS_PATH, axum::routing::get(phone_speech_upgrade))
+        .route(
+            PHONE_VOICE_PREWARM_PATH,
+            axum::routing::post(phone_voice_prewarm),
+        )
+        .with_state(app)
+        .merge(transcribe_route);
+    if let Some(assets) = assets_router {
+        router = router.merge(assets);
+    }
+    if let Some(uploads) = uploads_router {
+        router = router.merge(uploads);
+    }
+    router.layer(axum::middleware::from_fn_with_state(
+        auth,
+        require_paired_phone,
+    ))
+}
+
+async fn require_paired_phone(
+    State(auth): State<PhoneAuth>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    if auth.gate.is_closed() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let Some(ConnectInfo(PhoneAddr(client))) = req.extensions().get::<ConnectInfo<PhoneAddr>>()
+    else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    if !auth.phones.lists(&client.id, &client.noise_pub) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    next.run(req).await
 }
 
 /// Serves paired phone streams (Pen `ServiceFrom::Client` deliveries) with [phone_router] until
@@ -284,7 +422,7 @@ async fn phone_connection(
         _guard: guard,
     };
     let hello = HostFrame::PhoneHello {
-        hello: phone_mesh_hello(),
+        hello: phone_mesh_hello_for(&app.services),
         environment_id,
         label,
         phone_id: client.id.clone(),
@@ -311,6 +449,308 @@ async fn phone_connection(
         Some(session),
     )
     .await;
+}
+
+fn voice_json_error(status: StatusCode, message: impl Into<String>) -> Response {
+    (status, axum::Json(json!({ "message": message.into() }))).into_response()
+}
+
+/// Spawns a watcher that flips the returned `watch::Receiver<bool>` to `true` as soon as
+/// `PhoneGate` closes or `client` is removed/replaced in `Phones`.
+fn spawn_phone_cancel_watcher(
+    phones: Arc<Phones>,
+    gate: &PhoneGate,
+    client: Arc<ServiceClient>,
+) -> (watch::Receiver<bool>, tokio::task::JoinHandle<()>) {
+    let mut gate_rx = gate.subscribe();
+    let mut membership_rx = phones.watch_membership();
+    let initially_cancelled = *gate_rx.borrow() || !phones.lists(&client.id, &client.noise_pub);
+    let (cancel_tx, cancel_rx) = watch::channel(initially_cancelled);
+    let task = tokio::spawn(async move {
+        if initially_cancelled {
+            return;
+        }
+        loop {
+            tokio::select! {
+                res = gate_rx.changed() => {
+                    if res.is_err() || *gate_rx.borrow() {
+                        let _ = cancel_tx.send(true);
+                        return;
+                    }
+                }
+                res = membership_rx.changed() => {
+                    if res.is_err() || !phones.lists(&client.id, &client.noise_pub) {
+                        let _ = cancel_tx.send(true);
+                        return;
+                    }
+                }
+            }
+        }
+    });
+    (cancel_rx, task)
+}
+
+async fn phone_speech_upgrade(
+    State(app): State<PhoneApp>,
+    ConnectInfo(PhoneAddr(client)): ConnectInfo<PhoneAddr>,
+    Path(session_id): Path<String>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    if app.gate.is_closed() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    if !app.phones.lists(&client.id, &client.noise_pub) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if !crate::speech::is_valid_session_id(&session_id) {
+        return (StatusCode::BAD_REQUEST, "invalid speech session_id").into_response();
+    }
+    let Some(service) = app.services.speech.clone() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "speech transcription backend is not available",
+        )
+            .into_response();
+    };
+    if !service.is_backend_attached() {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "speech transcription backend is not available",
+        )
+            .into_response();
+    }
+    if service.is_shutting_down() {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "speech service is shutting down",
+        )
+            .into_response();
+    }
+    let Some(session_guard) = service.try_register_session(session_id.clone()) else {
+        return (StatusCode::CONFLICT, "speech session_id is already active").into_response();
+    };
+    let phones = app.phones.clone();
+    let gate = app.gate.clone();
+    ws.max_message_size(crate::speech::relay::MAX_WS_FRAME_BYTES)
+        .max_frame_size(crate::speech::relay::MAX_WS_FRAME_BYTES)
+        .on_upgrade(move |mut socket| async move {
+            let (cancel_rx, watcher) =
+                spawn_phone_cancel_watcher(phones.clone(), &gate, client.clone());
+            let _watcher_guard = AbortOnDrop(watcher);
+            if *cancel_rx.borrow() {
+                let _ = tokio::time::timeout(Duration::from_secs(1), socket.close()).await;
+                return;
+            }
+            let Some(_phone_guard) = phones.connect(&client.id, &client.noise_pub) else {
+                let _ = tokio::time::timeout(Duration::from_secs(1), socket.close()).await;
+                return;
+            };
+            let Some(backend) = service.current_backend() else {
+                let _ = tokio::time::timeout(Duration::from_secs(1), socket.close()).await;
+                return;
+            };
+            crate::speech::relay::run_session_with_cancel(
+                socket,
+                service,
+                backend,
+                session_id,
+                session_guard,
+                Some(cancel_rx),
+            )
+            .await;
+        })
+}
+
+async fn phone_voice_prewarm(State(app): State<PhoneApp>) -> Response {
+    let Some(service) = app.services.speech.as_ref() else {
+        return voice_json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Speech transcription backend is not available.",
+        );
+    };
+    if !service.is_backend_attached() || service.is_shutting_down() {
+        return voice_json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Speech transcription backend is not available.",
+        );
+    }
+    (
+        StatusCode::OK,
+        axum::Json(json!({ "ok": true, "ready": true })),
+    )
+        .into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VoiceTranscribeRequest {
+    audio_base64: String,
+    #[serde(default)]
+    mime_type: Option<String>,
+    #[serde(default)]
+    sample_rate_hz: Option<u32>,
+    #[serde(default)]
+    duration_ms: Option<f64>,
+    #[serde(default)]
+    locale: Option<String>,
+}
+
+async fn phone_voice_transcribe(
+    State(app): State<PhoneApp>,
+    ConnectInfo(PhoneAddr(client)): ConnectInfo<PhoneAddr>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    if let Some(content_length) = headers
+        .get(axum::http::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        && content_length > VOICE_TRANSCRIBE_MAX_BODY_BYTES
+    {
+        return voice_json_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Voice transcription payload exceeds the 16 MiB limit.",
+        );
+    }
+    let bytes = match axum::body::to_bytes(body, VOICE_TRANSCRIBE_MAX_BODY_BYTES).await {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            return voice_json_error(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "Voice transcription payload exceeds the 16 MiB limit.",
+            );
+        }
+    };
+    let Some(service) = app.services.speech.clone() else {
+        return voice_json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Speech transcription backend is not available.",
+        );
+    };
+    if !service.is_backend_attached() || service.is_shutting_down() {
+        return voice_json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Speech transcription backend is not available.",
+        );
+    }
+    let payload: VoiceTranscribeRequest = match serde_json::from_slice(&bytes) {
+        Ok(parsed) => parsed,
+        Err(_) => {
+            return voice_json_error(
+                StatusCode::BAD_REQUEST,
+                "Invalid voice transcription JSON request.",
+            );
+        }
+    };
+    if let Some(mime) = payload.mime_type.as_deref() {
+        let base = mime.split(';').next().unwrap_or("").trim();
+        if !base.eq_ignore_ascii_case("audio/wav")
+            && !base.eq_ignore_ascii_case("audio/x-wav")
+            && !base.eq_ignore_ascii_case("audio/wave")
+        {
+            return voice_json_error(
+                StatusCode::BAD_REQUEST,
+                "Voice transcription only accepts audio/wav payloads.",
+            );
+        }
+    }
+    if let Some(duration_ms) = payload.duration_ms
+        && (!duration_ms.is_finite() || duration_ms <= 0.0)
+    {
+        return voice_json_error(
+            StatusCode::BAD_REQUEST,
+            "durationMs must be a positive finite number.",
+        );
+    }
+    let locale = match payload.locale {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() || trimmed.len() > 64 {
+                return voice_json_error(
+                    StatusCode::BAD_REQUEST,
+                    "locale must be between 1 and 64 characters.",
+                );
+            }
+            Some(trimmed.to_owned())
+        }
+        None => None,
+    };
+    let normalized_b64: String = payload
+        .audio_base64
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace())
+        .collect();
+    if normalized_b64.is_empty() {
+        return voice_json_error(StatusCode::BAD_REQUEST, "audioBase64 must not be empty.");
+    }
+    let wav_bytes = match base64::engine::general_purpose::STANDARD
+        .decode(normalized_b64.as_bytes())
+    {
+        Ok(decoded) => decoded,
+        Err(_) => {
+            return voice_json_error(StatusCode::BAD_REQUEST, "audioBase64 is not valid base64.");
+        }
+    };
+    let (wav_sample_rate, pcm16) = match crate::speech::relay::parse_pcm16_wav(&wav_bytes) {
+        Ok(parsed) => parsed,
+        Err(reason) => return voice_json_error(StatusCode::BAD_REQUEST, reason),
+    };
+    if let Some(declared_rate) = payload.sample_rate_hz {
+        if !(crate::speech::relay::MIN_SAMPLE_RATE_HZ..=crate::speech::relay::MAX_SAMPLE_RATE_HZ)
+            .contains(&declared_rate)
+        {
+            return voice_json_error(
+                StatusCode::BAD_REQUEST,
+                "sampleRateHz must be between 8000 and 48000 Hz.",
+            );
+        }
+        if declared_rate != wav_sample_rate {
+            return voice_json_error(
+                StatusCode::BAD_REQUEST,
+                "Declared sampleRateHz does not match WAV header sample rate.",
+            );
+        }
+    }
+
+    let (cancel_rx, watcher) =
+        spawn_phone_cancel_watcher(app.phones.clone(), &app.gate, client.clone());
+    let _watcher_guard = AbortOnDrop(watcher);
+    if *cancel_rx.borrow() {
+        return voice_json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Phone session is no longer active.",
+        );
+    }
+    let session_id = format!("phone-http-{}", uuid::Uuid::new_v4().simple());
+    let Some(_session_guard) = service.try_register_session(session_id.clone()) else {
+        return voice_json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Speech transcription backend is not available.",
+        );
+    };
+    let config = SpeechSessionConfig {
+        sample_rate_hz: wav_sample_rate,
+        locale,
+    };
+    let outcome = crate::speech::relay::transcribe_pcm16_oneshot(
+        &service,
+        &session_id,
+        &config,
+        pcm16,
+        Some(cancel_rx),
+    )
+    .await;
+
+    match outcome {
+        Ok(text) => (StatusCode::OK, axum::Json(json!({ "text": text }))).into_response(),
+        Err(crate::speech::relay::OneshotTranscribeError::Cancelled) => voice_json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Speech transcription was cancelled.",
+        ),
+        Err(crate::speech::relay::OneshotTranscribeError::Failed(msg)) => {
+            voice_json_error(StatusCode::BAD_GATEWAY, msg)
+        }
+    }
 }
 
 /// Exhaustive allow/deny policy for every [ClientFrame] variant on a phone WebSocket connection.
@@ -408,20 +848,52 @@ pub fn phone_frame_allowed(frame: &ClientFrame) -> bool {
         | ClientFrame::WorkspaceListEntries { .. }
         | ClientFrame::BrowseDirectory { .. }
         | ClientFrame::WorkspaceReadFile { .. }
+        | ClientFrame::WorkspaceWriteFile { .. }
+        | ClientFrame::WorkspaceAssetUrl { .. }
         | ClientFrame::WorkspaceGitStatus { .. }
         | ClientFrame::WorkspaceSearchEntries { .. }
         | ClientFrame::WorkspaceSearchContents { .. }
         | ClientFrame::SubscribeWorkspace { .. }
+        | ClientFrame::CreateAssetUrl { .. }
+        | ClientFrame::CreateAttachmentUploadUrl { .. }
+        | ClientFrame::AnswerSecretRequest { .. }
         | ClientFrame::CreateProject { .. }
         | ClientFrame::UpdateProject { .. }
         | ClientFrame::DeleteProject { .. }
+        | ClientFrame::OpenProjectFolder { .. }
         | ClientFrame::ListWorktrees { .. }
         | ClientFrame::RemoveWorktree { .. }
         | ClientFrame::GetThreadWorkspaceStatus { .. }
         | ClientFrame::RestoreThreadWorkspace { .. }
         | ClientFrame::McpAppRequest { .. }
+        | ClientFrame::ListScheduledTasks { .. }
+        | ClientFrame::RunScheduledTask { .. }
         // Allowed: emergency computer-use stop from a paired phone (resume stays desktop-only)
         | ClientFrame::StopComputerUse { .. } => true,
+
+        // Allowed on phone socket ONLY when toggling `enabled` and leaving every other mutable
+        // field omitted. Destructure every field explicitly (no `..`) so any newly added field
+        // requires an explicit security decision before compiling.
+        ClientFrame::UpdateScheduledTask {
+            req_id: _,
+            client_request_id: _,
+            scheduled_task_id: _,
+            title,
+            prompt,
+            schedule,
+            notification_policy,
+            enabled,
+            bound_thread_id,
+            fresh_session,
+        } => {
+            enabled.is_some()
+                && title.is_none()
+                && prompt.is_none()
+                && schedule.is_none()
+                && notification_policy.is_none()
+                && bound_thread_id.is_none()
+                && fresh_session.is_none()
+        }
 
         // Denied: desktop screen relay
         ClientFrame::DesktopScreenAttach { .. }
@@ -434,18 +906,14 @@ pub fn phone_frame_allowed(frame: &ClientFrame) -> bool {
         | ClientFrame::AnswerPhonePairing { .. }
         | ClientFrame::CancelPhoneInvite { .. }
         | ClientFrame::RemovePhones { .. }
-        // Denied: direct workspace file mutation & asset/upload URL minting
-        | ClientFrame::WorkspaceWriteFile { .. }
-        | ClientFrame::WorkspaceAssetUrl { .. }
-        | ClientFrame::CreateAssetUrl { .. }
-        | ClientFrame::CreateAttachmentUploadUrl { .. }
-        // Denied: host-local settings, MCP, global skills, secrets
+        // Denied: host-local native app icon URL minting (desktop-only)
+        | ClientFrame::NativeAppIconUrl { .. }
+        // Denied: host-local settings, MCP, global skills
         | ClientFrame::UpdateSettings { .. }
         | ClientFrame::UpsertMcpServer { .. }
         | ClientFrame::RemoveMcpServer { .. }
         | ClientFrame::RescanGlobalSkills { .. }
         | ClientFrame::RemoveGlobalSkill { .. }
-        | ClientFrame::AnswerSecretRequest { .. }
         | ClientFrame::ListSecrets { .. }
         | ClientFrame::CreateSecret { .. }
         | ClientFrame::RotateSecret { .. }
@@ -462,8 +930,7 @@ pub fn phone_frame_allowed(frame: &ClientFrame) -> bool {
         | ClientFrame::PrepareAcpRegistryAgent { .. }
         | ClientFrame::SetProviderInstance { .. }
         | ClientFrame::DeleteProviderInstance { .. }
-        // Denied: host-local folder open, storage cleanup, machine trust/admin, computer use
-        | ClientFrame::OpenProjectFolder { .. }
+        // Denied: storage cleanup, machine trust/admin, computer use
         | ClientFrame::RunStorageCleanup { .. }
         | ClientFrame::RespondWorktreeCleanupPreview { .. }
         | ClientFrame::SubscribeStorageCleanup { .. }
@@ -492,15 +959,19 @@ pub fn phone_frame_allowed(frame: &ClientFrame) -> bool {
         | ClientFrame::GitDeleteBranch { .. }
         // Denied: checkpoint file revert/undo (no phone consumer yet; rewrites workspace files)
         | ClientFrame::RevertCheckpoint { .. }
-        // Denied: host-local scheduled task management (no phone consumer yet)
-        | ClientFrame::ListScheduledTasks { .. }
+        // Denied: desktop-only scheduled task creation and permanent deletion (paired phones may
+        // list, pause/resume via enabled-only update, and run-now)
         | ClientFrame::CreateScheduledTask { .. }
-        | ClientFrame::UpdateScheduledTask { .. }
         | ClientFrame::DeleteScheduledTask { .. }
-        | ClientFrame::RunScheduledTask { .. }
         // Denied: permanent bot deletion (destructive removal of bot profile, notes, routines,
         // and session thread is local-UI-only; mobile uses reversible archive_bot / restore_bot)
-        | ClientFrame::DeleteBot { .. } => false,
+        | ClientFrame::DeleteBot { .. }
+        // Denied: SSH host auto-bootstrap, fleet-wide update check/apply, and OpenCodex sync
+        // (privileged host-owner administration operations; local UI socket only)
+        | ClientFrame::SshHostPrepare { .. }
+        | ClientFrame::FleetUpdateCheck { .. }
+        | ClientFrame::FleetUpdateApply { .. }
+        | ClientFrame::OpencodexSync { .. } => false,
     }
 }
 
@@ -562,7 +1033,23 @@ pub(super) fn deny_frame(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use async_trait::async_trait;
+    use futures_util::StreamExt as _;
+    use goat2_contracts::attachment_upload::{AttachmentImageMimeType, AttachmentUploadRequest};
+    use goat2_contracts::{
+        EngineConfig, FollowUpMode, ModelSelection, RuntimeMode, ThreadCreated, ThreadId,
+        ThreadKind,
+    };
     use serde_json::json;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    use crate::assets::AssetSource;
+    use crate::assets::uploads::AttachmentUploads;
+    use crate::speech::{
+        AccelerationPreference, AccelerationStateMachine, ActiveAccelerator, SpeechBackend,
+        SpeechBackendError, SpeechServerEvent, SpeechSessionConfig,
+    };
+    use crate::store::{LaneAStore, ThreadStore as _};
 
     #[test]
     fn phone_hello_serializes_with_exact_wire_rules() {
@@ -656,6 +1143,55 @@ mod tests {
             json!({"type": "archive_bot", "reqId": "r9", "clientRequestId": "c9", "botId": "bot-1"}),
             json!({"type": "restore_bot", "reqId": "r10", "clientRequestId": "c10", "botId": "bot-1"}),
             json!({"type": "stop_computer_use", "reqId": "cua-stop-1", "clientRequestId": "cid-stop-1", "reason": "phone_emergency_stop"}),
+            // CORE-P9 newly unblocked phone commands:
+            json!({
+                "type": "workspace_write_file",
+                "reqId": "r20",
+                "clientRequestId": "c20",
+                "cwd": "/tmp/repo",
+                "relativePath": "README.md",
+                "contents": "hello"
+            }),
+            json!({
+                "type": "workspace_asset_url",
+                "reqId": "r21",
+                "clientRequestId": "c21",
+                "cwd": "/tmp/repo",
+                "relativePath": "logo.png"
+            }),
+            json!({
+                "type": "create_asset_url",
+                "reqId": "r22",
+                "clientRequestId": "c22",
+                "threadId": "th-1",
+                "attachmentId": "att-1"
+            }),
+            json!({
+                "type": "create_attachment_upload_url",
+                "reqId": "r23",
+                "clientRequestId": "c23",
+                "threadId": "th-1",
+                "attachment": {
+                    "type": "image",
+                    "name": "photo.png",
+                    "mimeType": "image/png",
+                    "sizeBytes": 128
+                }
+            }),
+            json!({
+                "type": "answer_secret_request",
+                "reqId": "r24",
+                "clientRequestId": "c24",
+                "threadId": "th-1",
+                "requestId": "req-1",
+                "answer": { "type": "decline" }
+            }),
+            json!({
+                "type": "open_project_folder",
+                "reqId": "r25",
+                "clientRequestId": "c25",
+                "workspaceRoot": "/tmp/repo"
+            }),
         ];
         for sample in allowed_samples {
             let frame: ClientFrame = serde_json::from_value(sample.clone())
@@ -708,6 +1244,7 @@ mod tests {
                 "penNodeId": "aaaaaaaaaaaaaaaaaaaaaaaaaa",
                 "deviceId": "node-1"
             }),
+            json!({"type": "update_settings", "reqId": "r12", "clientRequestId": "c12"}),
             json!({"type": "delete_provider_instance", "reqId": "r5", "clientRequestId": "c5", "instanceId": "codex"}),
             json!({"type": "computer_use_permissions", "reqId": "r6", "clientRequestId": "c6"}),
             json!({"type": "list_desktop_apps", "reqId": "r7", "clientRequestId": "c7"}),
@@ -738,6 +1275,143 @@ mod tests {
                 "reqId": "sec-4",
                 "clientRequestId": "cid-sec-4",
                 "id": "sec_0123456789abcdef0123456789abcdef"
+            }),
+        ];
+        for sample in denied_samples {
+            let frame: ClientFrame = serde_json::from_value(sample.clone())
+                .unwrap_or_else(|e| panic!("failed to decode denied sample {sample}: {e}"));
+            assert!(!phone_frame_allowed(&frame), "expected denied for {sample}");
+        }
+    }
+
+    #[test]
+    fn phone_frame_policy_allows_operational_scheduled_tasks_and_denies_mutations() {
+        let allowed_samples = [
+            json!({
+                "type": "list_scheduled_tasks",
+                "reqId": "r-list-1",
+                "clientRequestId": "c-list-1"
+            }),
+            json!({
+                "type": "list_scheduled_tasks",
+                "reqId": "r-list-2",
+                "clientRequestId": "c-list-2",
+                "projectId": "proj-1"
+            }),
+            json!({
+                "type": "run_scheduled_task",
+                "reqId": "r-run-1",
+                "clientRequestId": "c-run-1",
+                "scheduledTaskId": "task-1"
+            }),
+            json!({
+                "type": "update_scheduled_task",
+                "reqId": "r-upd-1",
+                "clientRequestId": "c-upd-1",
+                "scheduledTaskId": "task-1",
+                "enabled": true
+            }),
+            json!({
+                "type": "update_scheduled_task",
+                "reqId": "r-upd-2",
+                "clientRequestId": "c-upd-2",
+                "scheduledTaskId": "task-1",
+                "enabled": false
+            }),
+        ];
+        for sample in allowed_samples {
+            let frame: ClientFrame = serde_json::from_value(sample.clone())
+                .unwrap_or_else(|e| panic!("failed to decode allowed sample {sample}: {e}"));
+            assert!(phone_frame_allowed(&frame), "expected allowed for {sample}");
+        }
+
+        let denied_samples = [
+            // Create and delete remain strictly desktop-only
+            json!({
+                "type": "create_scheduled_task",
+                "reqId": "r-create-1",
+                "clientRequestId": "c-create-1",
+                "title": "Morning check",
+                "prompt": "Check build status",
+                "schedule": { "type": "interval", "everyMs": 60_000 }
+            }),
+            json!({
+                "type": "delete_scheduled_task",
+                "reqId": "r-del-1",
+                "clientRequestId": "c-del-1",
+                "scheduledTaskId": "task-1"
+            }),
+            // Update without `enabled` is denied
+            json!({
+                "type": "update_scheduled_task",
+                "reqId": "r-upd-noop",
+                "clientRequestId": "c-upd-noop",
+                "scheduledTaskId": "task-1"
+            }),
+            // Update with `enabled` plus ANY other mutable field is denied
+            json!({
+                "type": "update_scheduled_task",
+                "reqId": "r-upd-title",
+                "clientRequestId": "c-upd-title",
+                "scheduledTaskId": "task-1",
+                "enabled": false,
+                "title": "Renamed from phone"
+            }),
+            json!({
+                "type": "update_scheduled_task",
+                "reqId": "r-upd-prompt",
+                "clientRequestId": "c-upd-prompt",
+                "scheduledTaskId": "task-1",
+                "enabled": false,
+                "prompt": "Altered prompt"
+            }),
+            json!({
+                "type": "update_scheduled_task",
+                "reqId": "r-upd-schedule",
+                "clientRequestId": "c-upd-schedule",
+                "scheduledTaskId": "task-1",
+                "enabled": false,
+                "schedule": { "type": "interval", "everyMs": 120_000 }
+            }),
+            json!({
+                "type": "update_scheduled_task",
+                "reqId": "r-upd-notify",
+                "clientRequestId": "c-upd-notify",
+                "scheduledTaskId": "task-1",
+                "enabled": false,
+                "notificationPolicy": "failed_runs_only"
+            }),
+            json!({
+                "type": "update_scheduled_task",
+                "reqId": "r-upd-bound",
+                "clientRequestId": "c-upd-bound",
+                "scheduledTaskId": "task-1",
+                "enabled": false,
+                "boundThreadId": "th-1"
+            }),
+            json!({
+                "type": "update_scheduled_task",
+                "reqId": "r-upd-unbind",
+                "clientRequestId": "c-upd-unbind",
+                "scheduledTaskId": "task-1",
+                "enabled": false,
+                "boundThreadId": null
+            }),
+            json!({
+                "type": "update_scheduled_task",
+                "reqId": "r-upd-fresh-false",
+                "clientRequestId": "c-upd-fresh-false",
+                "scheduledTaskId": "task-1",
+                "enabled": false,
+                "freshSession": false
+            }),
+            json!({
+                "type": "update_scheduled_task",
+                "reqId": "r-upd-fresh-true",
+                "clientRequestId": "c-upd-fresh-true",
+                "scheduledTaskId": "task-1",
+                "enabled": true,
+                "freshSession": true
             }),
         ];
         for sample in denied_samples {
@@ -965,5 +1639,737 @@ mod tests {
 
         gate.close_all();
         server.abort();
+    }
+
+    struct EchoSpeechBackend;
+
+    #[async_trait]
+    impl SpeechBackend for EchoSpeechBackend {
+        async fn transcribe_chunk(
+            &self,
+            _session_id: &str,
+            _config: &SpeechSessionConfig,
+            _pcm16: &[u8],
+            _accelerator: &ActiveAccelerator,
+        ) -> Result<Option<String>, SpeechBackendError> {
+            Ok(Some("partial".to_owned()))
+        }
+
+        async fn finish_session(
+            &self,
+            _session_id: &str,
+            config: &SpeechSessionConfig,
+            total_bytes: u64,
+            _accelerator: &ActiveAccelerator,
+        ) -> Result<String, SpeechBackendError> {
+            Ok(format!("ok:{total_bytes}@{}", config.sample_rate_hz))
+        }
+    }
+
+    fn make_test_wav(sample_rate_hz: u32, pcm_bytes: &[u8]) -> Vec<u8> {
+        let data_len = pcm_bytes.len() as u32;
+        let riff_size = 36 + data_len;
+        let byte_rate = sample_rate_hz * 2;
+        let mut out = Vec::with_capacity(44 + pcm_bytes.len());
+        out.extend_from_slice(b"RIFF");
+        out.extend_from_slice(&riff_size.to_le_bytes());
+        out.extend_from_slice(b"WAVE");
+        out.extend_from_slice(b"fmt ");
+        out.extend_from_slice(&16u32.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        out.extend_from_slice(&1u16.to_le_bytes()); // mono
+        out.extend_from_slice(&sample_rate_hz.to_le_bytes());
+        out.extend_from_slice(&byte_rate.to_le_bytes());
+        out.extend_from_slice(&2u16.to_le_bytes()); // block align
+        out.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
+        out.extend_from_slice(b"data");
+        out.extend_from_slice(&data_len.to_le_bytes());
+        out.extend_from_slice(pcm_bytes);
+        out
+    }
+
+    async fn send_raw_http(
+        streams: &mpsc::Sender<(PeerIo, ServiceClient)>,
+        client: &ServiceClient,
+        method: &str,
+        path: &str,
+        extra_headers: &[(&str, &str)],
+        body: &[u8],
+    ) -> (u16, String, Vec<u8>) {
+        let (mut client_io, server_io) = tokio::io::duplex(1 << 16);
+        streams
+            .send((peer_io(Vec::new(), server_io), client.clone()))
+            .await
+            .unwrap();
+        let mut req =
+            format!("{method} {path} HTTP/1.1\r\nHost: pen.invalid\r\nConnection: close\r\n");
+        for (k, v) in extra_headers {
+            req.push_str(&format!("{k}: {v}\r\n"));
+        }
+        if !extra_headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+        {
+            req.push_str(&format!("Content-Length: {}\r\n", body.len()));
+        }
+        req.push_str("\r\n");
+        let body_owned = body.to_vec();
+        let write_task = tokio::spawn(async move {
+            let _ = client_io.write_all(req.as_bytes()).await;
+            let _ = client_io.write_all(&body_owned).await;
+            let _ = client_io.flush().await;
+            let mut resp = Vec::new();
+            let _ = client_io.read_to_end(&mut resp).await;
+            resp
+        });
+        let raw = tokio::time::timeout(Duration::from_secs(5), write_task)
+            .await
+            .expect("http response within 5s")
+            .expect("http task joined");
+        let split = raw
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .expect("HTTP header separator");
+        let head = String::from_utf8_lossy(&raw[..split]).into_owned();
+        let status: u16 = head
+            .lines()
+            .next()
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        let body_bytes = raw[split + 4..].to_vec();
+        (status, head, body_bytes)
+    }
+
+    struct PhoneTestHarness {
+        _dir: tempfile::TempDir,
+        streams: mpsc::Sender<(PeerIo, ServiceClient)>,
+        phones: Arc<Phones>,
+        gate: PhoneGate,
+        assets: Arc<AssetService>,
+        uploads: Arc<AttachmentUploads>,
+        thread_id: ThreadId,
+        paired: ServiceClient,
+        unlisted: ServiceClient,
+        server_task: tokio::task::JoinHandle<()>,
+    }
+
+    impl Drop for PhoneTestHarness {
+        fn drop(&mut self) {
+            self.gate.close_all();
+            self.server_task.abort();
+        }
+    }
+
+    async fn start_phone_harness(speech_attached: bool) -> PhoneTestHarness {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().to_path_buf();
+        let (store, _) = LaneAStore::open_unsynced(&data).unwrap();
+        let store = Arc::new(store);
+        let thread_id = ThreadId::from("th-phone-test");
+        store
+            .create(
+                &thread_id,
+                ThreadCreated {
+                    kind: ThreadKind::User,
+                    title: "Phone test".into(),
+                    project_id: None,
+                    bot_id: None,
+                    parent: None,
+                    side_chat_of: None,
+                    forked_from: None,
+                    launched_by: None,
+                    engine_ref: None,
+                    client_request_id: None,
+                    request_hash: None,
+                    engine: EngineConfig {
+                        provider_instance_id: "codex".into(),
+                        model_selection: ModelSelection {
+                            instance_id: "codex".into(),
+                            model: "gpt-5".into(),
+                            options: None,
+                        },
+                        runtime_mode: RuntimeMode::FullAccess,
+                        cwd: data.display().to_string(),
+                    },
+                    follow_up_mode: FollowUpMode::Steer,
+                    workspace: None,
+                },
+            )
+            .unwrap();
+        let host = Arc::new(
+            crate::core::Host::open(
+                crate::core::HostOptions::new(
+                    data.clone(),
+                    1,
+                    "secret-ui-token".into(),
+                    data.display().to_string(),
+                ),
+                store.clone(),
+                Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+                crate::stall::StallRecorder::open(&data).unwrap(),
+            )
+            .unwrap(),
+        );
+        let assets = host.inner.assets.clone();
+        let uploads = host.inner.uploads.clone();
+        let speech = if speech_attached {
+            SpeechService::with_components(
+                data.clone(),
+                "secret-ui-token".into(),
+                Arc::new(EchoSpeechBackend),
+                AccelerationStateMachine::new(AccelerationPreference::Cpu, false, "cpu"),
+            )
+        } else {
+            SpeechService::new(data.clone(), "secret-ui-token".into())
+        };
+        let phones = Arc::new(Phones::in_memory());
+        let paired = ServiceClient {
+            id: "aaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+            noise_pub: "ZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmY".into(),
+        };
+        let unlisted = ServiceClient {
+            id: "bbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
+            noise_pub: "YmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmI".into(),
+        };
+        phones.add_phone_for_test(&paired.id, &paired.noise_pub);
+        let gate = PhoneGate::new();
+        let router = phone_router_with_services(
+            host,
+            phones.clone(),
+            gate.clone(),
+            WsOptions::default(),
+            PhoneServices {
+                assets: Some(assets.clone()),
+                uploads: Some(uploads.clone()),
+                speech: Some(speech),
+            },
+        );
+        let (tx, rx) = mpsc::channel(32);
+        let server_task = tokio::spawn(serve_phones(rx, router));
+        PhoneTestHarness {
+            _dir: dir,
+            streams: tx,
+            phones,
+            gate,
+            assets,
+            uploads,
+            thread_id,
+            paired,
+            unlisted,
+            server_task,
+        }
+    }
+
+    #[tokio::test]
+    async fn phone_router_serves_assets_uploads_voice_and_speech_and_enforces_auth_and_gate() {
+        let h = start_phone_harness(true).await;
+
+        // 1. Assets: GET / HEAD valid token -> 200, traversal / unknown token -> 400 / 404.
+        let png_bytes = b"\x89PNG\r\n\x1a\nphone-asset-body";
+        h.assets
+            .put_thread_blob(&h.thread_id, "img-1", "image/png", png_bytes)
+            .unwrap();
+        let minted = h
+            .assets
+            .mint(AssetSource::ThreadBlob {
+                thread_id: h.thread_id.clone(),
+                attachment_id: "img-1".into(),
+            })
+            .unwrap();
+        let (status, _, body) =
+            send_raw_http(&h.streams, &h.paired, "GET", &minted.relative_url, &[], &[]).await;
+        assert_eq!(status, 200);
+        assert_eq!(body, png_bytes);
+
+        let (status, _, body) = send_raw_http(
+            &h.streams,
+            &h.paired,
+            "HEAD",
+            &minted.relative_url,
+            &[],
+            &[],
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert!(body.is_empty());
+
+        let token = minted
+            .relative_url
+            .split('/')
+            .nth(3)
+            .expect("asset token in relative url");
+        let (status, _, _) = send_raw_http(
+            &h.streams,
+            &h.paired,
+            "GET",
+            &format!("/api/assets/{token}/%2e%2e%2fsecret.txt"),
+            &[],
+            &[],
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "encoded traversal in asset name must fail closed"
+        );
+
+        let (status, _, _) = send_raw_http(
+            &h.streams,
+            &h.paired,
+            "GET",
+            "/api/assets/unknown-token/file.png",
+            &[],
+            &[],
+        )
+        .await;
+        assert_eq!(status, 404);
+
+        // 2. Attachment uploads: PUT and POST valid token -> 200 ChatAttachment JSON; invalid -> 404.
+        let upload_payload = b"\x89PNG\r\n\x1a\nupload-put-bytes";
+        let upload_req = AttachmentUploadRequest::Image {
+            name: "shot.png".into(),
+            mime_type: AttachmentImageMimeType::Png,
+            size_bytes: upload_payload.len() as u64,
+        };
+        let upload_url_put = h
+            .uploads
+            .create(Some(&h.thread_id), "req-put-1", upload_req.clone())
+            .unwrap();
+        let (status, _, body) = send_raw_http(
+            &h.streams,
+            &h.paired,
+            "PUT",
+            &upload_url_put.relative_url,
+            &[],
+            upload_payload,
+        )
+        .await;
+        assert_eq!(status, 200);
+        let parsed: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(parsed["id"], upload_url_put.attachment_id);
+        assert_eq!(parsed["mimeType"], "image/png");
+
+        let upload_url_post = h
+            .uploads
+            .create(Some(&h.thread_id), "req-post-1", upload_req)
+            .unwrap();
+        let (status, _, body) = send_raw_http(
+            &h.streams,
+            &h.paired,
+            "POST",
+            &upload_url_post.relative_url,
+            &[],
+            upload_payload,
+        )
+        .await;
+        assert_eq!(status, 200);
+        let parsed_post: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(parsed_post["id"], upload_url_post.attachment_id);
+
+        let (status, _, _) = send_raw_http(
+            &h.streams,
+            &h.paired,
+            "PUT",
+            "/api/attachments/upload/invalid-token",
+            &[],
+            b"abc",
+        )
+        .await;
+        assert_eq!(status, 404);
+
+        // 3. Voice prewarm & transcribe (200 on valid WAV, 400 on bad base64/WAV/odd PCM16, 413 on oversize).
+        let (status, _, body) = send_raw_http(
+            &h.streams,
+            &h.paired,
+            "POST",
+            PHONE_VOICE_PREWARM_PATH,
+            &[("Content-Type", "application/json")],
+            b"{}",
+        )
+        .await;
+        assert_eq!(status, 200);
+        let prewarm_json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(prewarm_json["ok"], true);
+
+        let wav = make_test_wav(24_000, &[1, 0, 2, 0, 3, 0, 4, 0]);
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&wav);
+        let req_body = serde_json::to_vec(&json!({
+            "audioBase64": b64,
+            "mimeType": "audio/wav",
+            "sampleRateHz": 24_000,
+            "durationMs": 100,
+            "locale": "en-US"
+        }))
+        .unwrap();
+        let (status, _, body) = send_raw_http(
+            &h.streams,
+            &h.paired,
+            "POST",
+            PHONE_VOICE_TRANSCRIBE_PATH,
+            &[("Content-Type", "application/json")],
+            &req_body,
+        )
+        .await;
+        assert_eq!(status, 200);
+        let transcribe_json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(transcribe_json["text"], "ok:8@24000");
+
+        // Bad base64 -> 400 JSON with message
+        let bad_b64 = serde_json::to_vec(&json!({ "audioBase64": "%%%not-base64%%%" })).unwrap();
+        let (status, _, body) = send_raw_http(
+            &h.streams,
+            &h.paired,
+            "POST",
+            PHONE_VOICE_TRANSCRIBE_PATH,
+            &[("Content-Type", "application/json")],
+            &bad_b64,
+        )
+        .await;
+        assert_eq!(status, 400);
+        let err_json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert!(err_json["message"].as_str().is_some_and(|m| !m.is_empty()));
+
+        // Odd-byte PCM16 WAV -> 400 JSON with message
+        let odd_wav = make_test_wav(16_000, &[1, 2, 3]);
+        let odd_req = serde_json::to_vec(&json!({
+            "audioBase64": base64::engine::general_purpose::STANDARD.encode(&odd_wav),
+        }))
+        .unwrap();
+        let (status, _, _) = send_raw_http(
+            &h.streams,
+            &h.paired,
+            "POST",
+            PHONE_VOICE_TRANSCRIBE_PATH,
+            &[("Content-Type", "application/json")],
+            &odd_req,
+        )
+        .await;
+        assert_eq!(status, 400);
+
+        // Oversized Content-Length -> 413 JSON with message
+        let huge_len = (VOICE_TRANSCRIBE_MAX_BODY_BYTES + 1).to_string();
+        let (status, _, body) = send_raw_http(
+            &h.streams,
+            &h.paired,
+            "POST",
+            PHONE_VOICE_TRANSCRIBE_PATH,
+            &[
+                ("Content-Type", "application/json"),
+                ("Content-Length", &huge_len),
+            ],
+            b"{}",
+        )
+        .await;
+        assert_eq!(status, 413);
+        let too_large_json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert!(
+            too_large_json["message"]
+                .as_str()
+                .is_some_and(|m| !m.is_empty())
+        );
+
+        // 4. Speech WS relay: invalid session_id -> 400; valid -> WS upgrade without ui_token!
+        let (status, _, _) = send_raw_http(
+            &h.streams,
+            &h.paired,
+            "GET",
+            "/ws/speech/bad%20id!",
+            &[
+                ("Connection", "Upgrade"),
+                ("Upgrade", "websocket"),
+                ("Sec-WebSocket-Version", "13"),
+                ("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ=="),
+            ],
+            &[],
+        )
+        .await;
+        assert_eq!(status, 400);
+
+        let (client_io, server_io) = tokio::io::duplex(1 << 16);
+        h.streams
+            .send((peer_io(Vec::new(), server_io), h.paired.clone()))
+            .await
+            .unwrap();
+        let (mut ws, _) =
+            tokio_tungstenite::client_async("ws://pen.invalid/ws/speech/sess-phone-1", client_io)
+                .await
+                .expect("paired phone must upgrade /ws/speech without ui_token");
+        ws.send(tokio_tungstenite::tungstenite::Message::Text(
+            json!({"type": "start", "sampleRateHz": 16_000})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+        let ready_msg = tokio::time::timeout(Duration::from_secs(5), ws.next())
+            .await
+            .expect("ready within 5s")
+            .expect("ws frame")
+            .unwrap();
+        let ready_evt: SpeechServerEvent =
+            serde_json::from_str(ready_msg.to_text().unwrap()).unwrap();
+        assert!(matches!(ready_evt, SpeechServerEvent::Ready { .. }));
+        ws.send(tokio_tungstenite::tungstenite::Message::Binary(
+            vec![1, 0, 2, 0].into(),
+        ))
+        .await
+        .unwrap();
+        ws.send(tokio_tungstenite::tungstenite::Message::Text(
+            json!({"type": "finish"}).to_string().into(),
+        ))
+        .await
+        .unwrap();
+        let mut saw_final = false;
+        while let Ok(Some(Ok(msg))) = tokio::time::timeout(Duration::from_secs(5), ws.next()).await
+        {
+            if let Ok(text) = msg.to_text()
+                && let Ok(SpeechServerEvent::Final { text, .. }) = serde_json::from_str(text)
+            {
+                assert_eq!(text, "ok:4@16000");
+                saw_final = true;
+                break;
+            }
+        }
+        assert!(saw_final, "expected Final event over phone /ws/speech");
+
+        // 5. Unlisted phone -> 403 Forbidden on ALL routes (even with Authorization: Bearer secret-ui-token!)
+        let auth_hdr = [("Authorization", "Bearer secret-ui-token")];
+        for (method, path) in [
+            ("GET", PHONE_WS_PATH),
+            ("GET", minted.relative_url.as_str()),
+            ("PUT", upload_url_put.relative_url.as_str()),
+            ("POST", PHONE_VOICE_PREWARM_PATH),
+            ("POST", PHONE_VOICE_TRANSCRIBE_PATH),
+            ("GET", "/ws/speech/sess-unlisted"),
+        ] {
+            let (status, _, _) =
+                send_raw_http(&h.streams, &h.unlisted, method, path, &auth_hdr, &[]).await;
+            assert_eq!(
+                status, 403,
+                "unlisted phone must get 403 on {method} {path}"
+            );
+        }
+
+        // 6. Revoked phone -> 403 Forbidden on ALL routes.
+        h.phones
+            .remove(std::slice::from_ref(&h.paired.id))
+            .await
+            .unwrap();
+        for (method, path) in [
+            ("GET", PHONE_WS_PATH),
+            ("GET", minted.relative_url.as_str()),
+            ("PUT", upload_url_put.relative_url.as_str()),
+            ("POST", PHONE_VOICE_PREWARM_PATH),
+            ("POST", PHONE_VOICE_TRANSCRIBE_PATH),
+            ("GET", "/ws/speech/sess-revoked"),
+        ] {
+            let (status, _, _) = send_raw_http(&h.streams, &h.paired, method, path, &[], &[]).await;
+            assert_eq!(status, 403, "revoked phone must get 403 on {method} {path}");
+        }
+
+        // 7. Closed PhoneGate -> 503 Service Unavailable on ALL routes.
+        h.phones
+            .add_phone_for_test(&h.paired.id, &h.paired.noise_pub);
+        h.gate.close_all();
+        for (method, path) in [
+            ("GET", PHONE_WS_PATH),
+            ("GET", minted.relative_url.as_str()),
+            ("PUT", upload_url_put.relative_url.as_str()),
+            ("POST", PHONE_VOICE_PREWARM_PATH),
+            ("POST", PHONE_VOICE_TRANSCRIBE_PATH),
+            ("GET", "/ws/speech/sess-closed"),
+        ] {
+            let (status, _, _) = send_raw_http(&h.streams, &h.paired, method, path, &[], &[]).await;
+            assert_eq!(
+                status, 503,
+                "closed gate must return 503 on {method} {path}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn phone_voice_routes_return_503_json_when_backend_unattached() {
+        let h = start_phone_harness(false).await;
+        let (status, _, body) = send_raw_http(
+            &h.streams,
+            &h.paired,
+            "POST",
+            PHONE_VOICE_PREWARM_PATH,
+            &[("Content-Type", "application/json")],
+            b"{}",
+        )
+        .await;
+        assert_eq!(status, 503);
+        let prewarm: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            prewarm["message"],
+            "Speech transcription backend is not available."
+        );
+
+        let wav = make_test_wav(16_000, &[1, 0, 2, 0]);
+        let req = serde_json::to_vec(&json!({
+            "audioBase64": base64::engine::general_purpose::STANDARD.encode(&wav),
+        }))
+        .unwrap();
+        let (status, _, body) = send_raw_http(
+            &h.streams,
+            &h.paired,
+            "POST",
+            PHONE_VOICE_TRANSCRIBE_PATH,
+            &[("Content-Type", "application/json")],
+            &req,
+        )
+        .await;
+        assert_eq!(status, 503);
+        let transcribe: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            transcribe["message"],
+            "Speech transcription backend is not available."
+        );
+    }
+
+    #[tokio::test]
+    async fn phone_mesh_hello_for_advertises_secret_requests_and_gates_speech_on_attached_backend()
+    {
+        let h_unattached = start_phone_harness(false).await;
+        let unattached_speech =
+            SpeechService::new(h_unattached._dir.path().to_path_buf(), "t".into());
+        let hello_unattached = phone_mesh_hello_for(&PhoneServices {
+            assets: Some(h_unattached.assets.clone()),
+            uploads: Some(h_unattached.uploads.clone()),
+            speech: Some(unattached_speech),
+        });
+        assert!(
+            hello_unattached
+                .capabilities
+                .contains(&"secret_requests".to_owned()),
+            "paired phones must advertise secret_requests"
+        );
+        assert!(
+            hello_unattached
+                .capabilities
+                .contains(&"computer_use_stop".to_owned()),
+            "paired phones must advertise computer_use_stop"
+        );
+        assert!(
+            hello_unattached
+                .capabilities
+                .contains(&"host_memory".to_owned()),
+            "paired phones must advertise host_memory"
+        );
+        assert!(
+            hello_unattached
+                .capabilities
+                .contains(&"usage_ledger".to_owned()),
+            "paired phones must advertise usage_ledger"
+        );
+        assert!(
+            hello_unattached
+                .capabilities
+                .contains(&"http_tunnel".to_owned())
+        );
+        assert!(
+            hello_unattached
+                .capabilities
+                .contains(&"attachments".to_owned())
+        );
+        assert!(
+            !hello_unattached.capabilities.contains(&"speech".to_owned()),
+            "speech capability must not be advertised when backend is unattached"
+        );
+
+        let attached_speech = SpeechService::with_components(
+            h_unattached._dir.path().to_path_buf(),
+            "t".into(),
+            Arc::new(crate::speech::LocalRelaySpeechBackend),
+            AccelerationStateMachine::new(AccelerationPreference::Cpu, false, "cpu"),
+        );
+        let hello_attached = phone_mesh_hello_for(&PhoneServices {
+            assets: Some(h_unattached.assets.clone()),
+            uploads: Some(h_unattached.uploads.clone()),
+            speech: Some(attached_speech),
+        });
+        assert!(
+            hello_attached
+                .capabilities
+                .contains(&"secret_requests".to_owned())
+        );
+        assert!(hello_attached.capabilities.contains(&"speech".to_owned()));
+    }
+
+    #[tokio::test]
+    async fn dropping_oneshot_transcribe_future_cancels_backend_session() {
+        struct SlowCancelBackend {
+            started: Arc<tokio::sync::Notify>,
+            cancelled: Arc<tokio::sync::Notify>,
+        }
+
+        #[async_trait::async_trait]
+        impl SpeechBackend for SlowCancelBackend {
+            async fn transcribe_chunk(
+                &self,
+                _session_id: &str,
+                _config: &SpeechSessionConfig,
+                _pcm16: &[u8],
+                _accelerator: &ActiveAccelerator,
+            ) -> Result<Option<String>, SpeechBackendError> {
+                self.started.notify_one();
+                std::future::pending::<()>().await;
+                Ok(None)
+            }
+
+            async fn finish_session(
+                &self,
+                _session_id: &str,
+                _config: &SpeechSessionConfig,
+                _total_bytes: u64,
+                _accelerator: &ActiveAccelerator,
+            ) -> Result<String, SpeechBackendError> {
+                Ok(String::new())
+            }
+
+            async fn cancel_session(&self, _session_id: &str) {
+                self.cancelled.notify_one();
+            }
+        }
+
+        let started = Arc::new(tokio::sync::Notify::new());
+        let cancelled = Arc::new(tokio::sync::Notify::new());
+        let backend = Arc::new(SlowCancelBackend {
+            started: started.clone(),
+            cancelled: cancelled.clone(),
+        });
+        let tmp = tempfile::tempdir().unwrap();
+        let service = SpeechService::with_components(
+            tmp.path().to_path_buf(),
+            "tok".into(),
+            backend,
+            AccelerationStateMachine::new(AccelerationPreference::Cpu, false, "cpu"),
+        );
+        let config = SpeechSessionConfig {
+            sample_rate_hz: 16_000,
+            locale: None,
+        };
+        let handle = tokio::spawn({
+            let service = service.clone();
+            async move {
+                let _ = crate::speech::relay::transcribe_pcm16_oneshot(
+                    &service,
+                    "drop-sess-1",
+                    &config,
+                    &[1, 0, 2, 0],
+                    None,
+                )
+                .await;
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(5), started.notified())
+            .await
+            .expect("backend transcribe_chunk must start");
+        handle.abort();
+        let _ = handle.await;
+        tokio::time::timeout(Duration::from_secs(5), cancelled.notified())
+            .await
+            .expect("dropping transcribe_pcm16_oneshot must invoke cancel_session");
     }
 }

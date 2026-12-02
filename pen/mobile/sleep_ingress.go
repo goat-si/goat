@@ -1,6 +1,8 @@
 package mobile
 
 import (
+	"bytes"
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/ecdh"
@@ -8,12 +10,19 @@ import (
 	"crypto/hkdf"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/goat-si/goat/apps/pen/internal/ident"
+	"github.com/goat-si/goat/apps/pen/internal/strictjson"
 )
 
 const (
@@ -35,6 +44,12 @@ const (
 	sleepSignedOverhead             = 1 + ed25519.PublicKeySize + ed25519.SignatureSize + p256UncompressedLen + sleepGCMNonceLen + sleepGCMTagLen
 	sleepIngressHKDFInfo            = "pen-sleep-ingress-p256-v1"
 	sleepIngressSigPrefix           = "pen-sleep-ingress-sig-v2\x00"
+	maxSleepEnvelopeIDLen           = 128
+	maxSleepCursorLen               = 256
+	maxSleepRelayRespBytes          = 4 << 20
+	maxSleepPostRespBytes           = 64 << 10
+	maxSleepErrBodyBytes            = 512
+	maxSleepSeenDigests             = 4096
 )
 
 var (
@@ -47,6 +62,11 @@ var (
 	// ErrSleepEnvelopeUntrusted is returned when sender authentication is required and the envelope
 	// is unsigned, signed by an untrusted key, or fails Ed25519 verification.
 	ErrSleepEnvelopeUntrusted = errors.New("mobile: untrusted sleep ingress sender")
+	// ErrSleepAuthNotConfigured is returned by PullFromRelay when no trusted Ed25519 sender has been
+	// registered on the queue (relay pulls require authenticated senders by default).
+	ErrSleepAuthNotConfigured = fmt.Errorf("%w: no trusted sender configured for relay pull", ErrSleepEnvelopeUntrusted)
+	// ErrSleepEnvelopeReplay is returned when a relay re-serves an already-decrypted envelope digest.
+	ErrSleepEnvelopeReplay = errors.New("mobile: replayed sleep ingress envelope")
 )
 
 // SleepDrainResult holds decrypted messages drained from a SleepIngressQueue along with per-item
@@ -90,21 +110,28 @@ func (r *SleepDrainResult) LastError() string {
 	return r.lastErr
 }
 
-// SleepIngressQueue holds a P-256 keypair and a bounded FIFO queue of encrypted envelopes received
-// while the phone is asleep or backgrounded. Envelopes are decrypted on wake via Drain / DrainNext.
-// Stop clears queued buffers and performs best-effort zeroing of our raw key byte slices (note
-// that Go's standard crypto/ecdh.PrivateKey retains an internal scalar copy until GC).
+// SleepIngressQueue holds a P-256 keypair for decrypting and verifying sealed sleep-ingress
+// envelopes pulled from a relay-hosted sealed queue (via PullFromRelay / SleepIngressClient),
+// delivered directly (via OpenSealedEnvelope / OpenSealedEnvelopeBase64), or buffered locally
+// in its bounded FIFO queue (via EnqueueEncrypted / Drain / DrainNext).
+// Stop cancels in-flight relay pulls, clears queued buffers, and performs best-effort zeroing of
+// our raw key byte slices (note that Go's standard crypto/ecdh.PrivateKey retains an internal
+// scalar copy until GC).
 type SleepIngressQueue struct {
-	mu             sync.Mutex
-	priv           *ecdh.PrivateKey
-	privBytes      []byte
-	pubBytes       []byte
-	maxDepth       int
-	maxPayload     int
-	queue          [][]byte
-	trustedSenders map[string]struct{}
-	requireAuth    bool
-	stopped        bool
+	mu              sync.Mutex
+	ctx             context.Context
+	cancel          context.CancelFunc
+	priv            *ecdh.PrivateKey
+	privBytes       []byte
+	pubBytes        []byte
+	maxDepth        int
+	maxPayload      int
+	queue           [][]byte
+	trustedSenders  map[string]struct{}
+	requireAuth     bool
+	seenDigests     map[[sha256.Size]byte]struct{}
+	seenDigestOrder [][sha256.Size]byte
+	stopped         bool
 }
 
 func clampSleepLimits(maxDepth, maxPayload int) (int, int) {
@@ -128,7 +155,10 @@ func NewSleepIngressQueue(maxDepth, maxPayload int) (*SleepIngressQueue, error) 
 		return nil, err
 	}
 	depth, capBytes := clampSleepLimits(maxDepth, maxPayload)
+	ctx, cancel := context.WithCancel(context.Background())
 	return &SleepIngressQueue{
+		ctx:        ctx,
+		cancel:     cancel,
 		priv:       priv,
 		privBytes:  priv.Bytes(),
 		pubBytes:   priv.PublicKey().Bytes(),
@@ -146,7 +176,10 @@ func SleepIngressQueueFromPrivateKey(privRaw []byte, maxDepth, maxPayload int) (
 		return nil, fmt.Errorf("mobile: invalid P-256 private key: %w", err)
 	}
 	depth, capBytes := clampSleepLimits(maxDepth, maxPayload)
+	ctx, cancel := context.WithCancel(context.Background())
 	return &SleepIngressQueue{
+		ctx:        ctx,
+		cancel:     cancel,
 		priv:       priv,
 		privBytes:  privCopy,
 		pubBytes:   priv.PublicKey().Bytes(),
@@ -198,6 +231,16 @@ func (q *SleepIngressQueue) PublicKeyBase64() string {
 		return ""
 	}
 	return ident.B64.EncodeToString(pub)
+}
+
+// PrivateKey returns a copy of the 32-byte P-256 private scalar for keychain persistence (nil after Stop).
+func (q *SleepIngressQueue) PrivateKey() []byte {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.stopped || len(q.privBytes) == 0 {
+		return nil
+	}
+	return append([]byte(nil), q.privBytes...)
 }
 
 // PendingCount returns the number of encrypted envelopes currently queued.
@@ -430,53 +473,81 @@ func (q *SleepIngressQueue) EnqueueEncrypted(envelope []byte) error {
 	return nil
 }
 
-func (q *SleepIngressQueue) openEnvelopeLocked(envelope []byte) ([]byte, error) {
+func (q *SleepIngressQueue) openEnvelopeLocked(envelope []byte) (plaintext []byte, senderPub []byte, err error) {
 	if q.stopped || q.priv == nil {
-		return nil, ErrSleepQueueStopped
+		return nil, nil, ErrSleepQueueStopped
 	}
-	ver, senderPub, ephPubBytes, nonce, ct, err := q.validateEnvelopeLocked(envelope)
+	ver, verifiedSender, ephPubBytes, nonce, ct, err := q.validateEnvelopeLocked(envelope)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	ephPub, err := ecdh.P256().NewPublicKey(ephPubBytes)
 	if err != nil {
-		return nil, fmt.Errorf("%w: invalid ephemeral key", ErrSleepEnvelopeInvalid)
+		return nil, nil, fmt.Errorf("%w: invalid ephemeral key", ErrSleepEnvelopeInvalid)
 	}
 	shared, err := q.priv.ECDH(ephPub)
 	if err != nil {
-		return nil, fmt.Errorf("%w: ecdh failed", ErrSleepEnvelopeInvalid)
+		return nil, nil, fmt.Errorf("%w: ecdh failed", ErrSleepEnvelopeInvalid)
 	}
 	defer zeroBytes(shared)
 
 	aesKey, err := deriveSleepAEADKey(shared, ephPubBytes, q.pubBytes)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer zeroBytes(aesKey)
 
 	block, err := aes.NewCipher(aesKey)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	gcm, err := cipher.NewGCM(block)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var aad []byte
 	if ver == sleepEnvelopeVersionSigned {
-		aad = sleepSignedEnvelopeAAD(senderPub, ephPubBytes, q.pubBytes)
+		aad = sleepSignedEnvelopeAAD(verifiedSender, ephPubBytes, q.pubBytes)
 	} else {
 		aad = sleepEnvelopeAAD(ephPubBytes, q.pubBytes)
 	}
 	pt, err := gcm.Open(nil, nonce, ct, aad)
 	if err != nil {
-		return nil, fmt.Errorf("%w: authentication failed", ErrSleepEnvelopeInvalid)
+		return nil, nil, fmt.Errorf("%w: authentication failed", ErrSleepEnvelopeInvalid)
 	}
 	if len(pt) > q.maxPayload {
 		zeroBytes(pt)
-		return nil, fmt.Errorf("%w: plaintext exceeds payload cap", ErrSleepEnvelopeInvalid)
+		return nil, nil, fmt.Errorf("%w: plaintext exceeds payload cap", ErrSleepEnvelopeInvalid)
 	}
-	return pt, nil
+	if len(verifiedSender) > 0 {
+		senderPub = append([]byte(nil), verifiedSender...)
+	}
+	return pt, senderPub, nil
+}
+
+func (q *SleepIngressQueue) isDigestSeenLocked(digest [sha256.Size]byte) bool {
+	if q.seenDigests == nil {
+		return false
+	}
+	_, ok := q.seenDigests[digest]
+	return ok
+}
+
+func (q *SleepIngressQueue) recordDigestLocked(digest [sha256.Size]byte) {
+	if q.seenDigests == nil {
+		q.seenDigests = make(map[[sha256.Size]byte]struct{}, 64)
+	}
+	if _, exists := q.seenDigests[digest]; exists {
+		return
+	}
+	if len(q.seenDigestOrder) >= maxSleepSeenDigests {
+		oldest := q.seenDigestOrder[0]
+		copy(q.seenDigestOrder, q.seenDigestOrder[1:])
+		q.seenDigestOrder = q.seenDigestOrder[:len(q.seenDigestOrder)-1]
+		delete(q.seenDigests, oldest)
+	}
+	q.seenDigests[digest] = struct{}{}
+	q.seenDigestOrder = append(q.seenDigestOrder, digest)
 }
 
 // DrainNext pops and decrypts the next queued envelope, returning io.EOF when empty.
@@ -493,7 +564,8 @@ func (q *SleepIngressQueue) DrainNext() ([]byte, error) {
 	q.queue[0] = nil
 	q.queue = q.queue[1:]
 	defer zeroBytes(env)
-	return q.openEnvelopeLocked(env)
+	pt, _, err := q.openEnvelopeLocked(env)
+	return pt, err
 }
 
 // Drain pops and decrypts every queued envelope independently in FIFO order. Any malformed, forged,
@@ -520,7 +592,7 @@ func (q *SleepIngressQueue) Drain() (*SleepDrainResult, error) {
 		items: make([][]byte, 0, len(batch)),
 	}
 	for _, env := range batch {
-		pt, err := q.openEnvelopeLocked(env)
+		pt, _, err := q.openEnvelopeLocked(env)
 		if err != nil {
 			res.rejected++
 			res.lastErr = err.Error()
@@ -531,21 +603,792 @@ func (q *SleepIngressQueue) Drain() (*SleepDrainResult, error) {
 	return res, nil
 }
 
-// Stop performs best-effort zeroing of raw P-256 key byte slices and all queued envelopes,
-// preventing future use. Note: Go's standard crypto/ecdh.PrivateKey retains an internal scalar copy
-// until garbage-collected, so priv is nil'd and our raw slices are zeroed immediately.
-func (q *SleepIngressQueue) Stop() {
+// OpenSealedEnvelope verifies (including Ed25519 sender authentication when configured) and
+// decrypts a single sealed P-256 envelope directly without using the local FIFO buffer.
+func (q *SleepIngressQueue) OpenSealedEnvelope(envelope []byte) ([]byte, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	pt, _, err := q.openEnvelopeLocked(envelope)
+	return pt, err
+}
+
+// OpenSealedEnvelopeBase64 decodes an unpadded base64url sealed envelope and opens it via
+// OpenSealedEnvelope. Ideal for single envelopes delivered over silent push or relay HTTP APIs.
+func (q *SleepIngressQueue) OpenSealedEnvelopeBase64(envelopeB64 string) ([]byte, error) {
+	if envelopeB64 == "" {
+		return nil, fmt.Errorf("%w: empty base64url envelope", ErrSleepEnvelopeInvalid)
+	}
+	q.mu.Lock()
+	if q.stopped {
+		q.mu.Unlock()
+		return nil, ErrSleepQueueStopped
+	}
+	maxEncoded := ident.B64.EncodedLen(sleepSignedOverhead + q.maxPayload)
+	q.mu.Unlock()
+	if len(envelopeB64) > maxEncoded {
+		return nil, fmt.Errorf("%w: base64url envelope length %d exceeds cap", ErrSleepEnvelopeInvalid, len(envelopeB64))
+	}
+	raw, err := ident.B64.DecodeString(envelopeB64)
+	if err != nil {
+		return nil, fmt.Errorf("%w: invalid base64url encoding", ErrSleepEnvelopeInvalid)
+	}
+	defer zeroBytes(raw)
+	return q.OpenSealedEnvelope(raw)
+}
+
+// Stop cancels any in-flight relay pulls and performs best-effort zeroing of raw P-256 key byte
+// slices and all queued envelopes, preventing future use. Note: Go's standard crypto/ecdh.PrivateKey
+// retains an internal scalar copy until garbage-collected, so priv is nil'd and our raw slices are
+// zeroed immediately.
+func (q *SleepIngressQueue) Stop() {
+	q.mu.Lock()
+	cancel := q.cancel
 	q.stopped = true
 	zeroBytes(q.privBytes)
 	zeroBytes(q.pubBytes)
 	q.priv = nil
 	clear(q.trustedSenders)
 	q.trustedSenders = nil
+	clear(q.seenDigests)
+	q.seenDigests = nil
+	clear(q.seenDigestOrder)
+	q.seenDigestOrder = nil
 	for i := range q.queue {
 		zeroBytes(q.queue[i])
 		q.queue[i] = nil
 	}
 	q.queue = nil
+	q.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func validSleepEnvelopeID(id string) bool {
+	if len(id) < 1 || len(id) > maxSleepEnvelopeIDLen || strings.Contains(id, "..") {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		ok := isASCIIAlphaNum(c) || c == '_' || c == '-' || c == '.' || c == ':'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func validSleepCursor(cursor string) bool {
+	if len(cursor) > maxSleepCursorLen {
+		return false
+	}
+	for i := 0; i < len(cursor); i++ {
+		c := cursor[i]
+		if c < 0x21 || c > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
+func validSleepIngressBaseURL(raw string) (string, error) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return "", fmt.Errorf("mobile: invalid sleep ingress base url: %w", err)
+	}
+	if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return "", errors.New("mobile: sleep ingress base url must not contain credentials, query, or fragment")
+	}
+	return validPushBaseURL(raw)
+}
+
+func parseSleepAckIDs(ackIDsCSV string) ([]string, error) {
+	if strings.TrimSpace(ackIDsCSV) == "" {
+		return nil, errors.New("mobile: at least one envelope id is required to ack")
+	}
+	parts := strings.Split(ackIDsCSV, ",")
+	if len(parts) > HardSleepQueueMaxDepth {
+		return nil, fmt.Errorf("mobile: ack batch exceeds %d ids", HardSleepQueueMaxDepth)
+	}
+	seen := make(map[string]struct{}, len(parts))
+	ids := make([]string, 0, len(parts))
+	for _, part := range parts {
+		id := strings.TrimSpace(part)
+		if !validSleepEnvelopeID(id) {
+			return nil, fmt.Errorf("mobile: invalid sleep envelope id %q", id)
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return nil, errors.New("mobile: at least one envelope id is required to ack")
+	}
+	return ids, nil
+}
+
+// SleepIngressPostMessage returns the canonical byte string signed by Ed25519 for
+// POST /v1/sleep-ingress/{deviceId}.
+func SleepIngressPostMessage(deviceID, accountID, envelopeSHA256B64 string, tsMs int64) []byte {
+	var b strings.Builder
+	b.WriteString("pen-sleep-ingress/1 post\x00")
+	b.WriteString(deviceID)
+	b.WriteByte(0)
+	b.WriteString(accountID)
+	b.WriteByte(0)
+	b.WriteString(envelopeSHA256B64)
+	b.WriteByte(0)
+	b.WriteString(strconv.FormatInt(tsMs, 10))
+	return []byte(b.String())
+}
+
+// SleepIngressPullMessage returns the canonical byte string signed by Ed25519 for
+// GET /v1/sleep-ingress/{deviceId}.
+func SleepIngressPullMessage(deviceID, accountID, cursor string, limit int, tsMs int64) []byte {
+	var b strings.Builder
+	b.WriteString("pen-sleep-ingress/1 pull\x00")
+	b.WriteString(deviceID)
+	b.WriteByte(0)
+	b.WriteString(accountID)
+	b.WriteByte(0)
+	b.WriteString(cursor)
+	b.WriteByte(0)
+	b.WriteString(strconv.Itoa(limit))
+	b.WriteByte(0)
+	b.WriteString(strconv.FormatInt(tsMs, 10))
+	return []byte(b.String())
+}
+
+// SleepIngressAckMessage returns the canonical byte string signed by Ed25519 for
+// POST /v1/sleep-ingress/{deviceId}/ack.
+func SleepIngressAckMessage(deviceID, accountID, ackIDsCSV string, tsMs int64) []byte {
+	var b strings.Builder
+	b.WriteString("pen-sleep-ingress/1 ack\x00")
+	b.WriteString(deviceID)
+	b.WriteByte(0)
+	b.WriteString(accountID)
+	b.WriteByte(0)
+	b.WriteString(ackIDsCSV)
+	b.WriteByte(0)
+	b.WriteString(strconv.FormatInt(tsMs, 10))
+	return []byte(b.String())
+}
+
+// SleepPostResult holds the relay response after posting a sealed envelope to the relay-hosted queue.
+// All fields are gomobile-compatible.
+type SleepPostResult struct {
+	EnvelopeID string
+	StatusCode int
+	QueuedAtMs int64
+}
+
+// SleepRelayPullResult holds decrypted payloads pulled from a relay-hosted sealed sleep-ingress
+// queue along with envelope IDs, verified sender public keys, envelope SHA-256 digests, pagination
+// metadata, ack telemetry, and per-item rejection stats.
+// All methods are gomobile-compatible.
+type SleepRelayPullResult struct {
+	items           [][]byte
+	envelopeIDs     []string
+	senderPubs      []string
+	envelopeDigests []string
+	rejectedIDs     []string
+	rejected        int
+	lastErr         string
+	nextCursor      string
+	hasMore         bool
+	ackedCount      int
+	ackErr          string
+}
+
+// Count returns the number of valid decrypted payloads pulled from the relay.
+func (r *SleepRelayPullResult) Count() int {
+	if r == nil {
+		return 0
+	}
+	return len(r.items)
+}
+
+// Item returns a copy of the decrypted payload at index, or nil if out of range.
+func (r *SleepRelayPullResult) Item(index int) []byte {
+	if r == nil || index < 0 || index >= len(r.items) {
+		return nil
+	}
+	return append([]byte(nil), r.items[index]...)
+}
+
+// EnvelopeID returns the relay envelope ID for the valid decrypted item at index, or "" if out of range.
+func (r *SleepRelayPullResult) EnvelopeID(index int) string {
+	if r == nil || index < 0 || index >= len(r.envelopeIDs) {
+		return ""
+	}
+	return r.envelopeIDs[index]
+}
+
+// SenderPub returns the unpadded base64url Ed25519 public key of the verified sender for the valid
+// decrypted item at index, or "" if out of range.
+func (r *SleepRelayPullResult) SenderPub(index int) string {
+	if r == nil || index < 0 || index >= len(r.senderPubs) {
+		return ""
+	}
+	return r.senderPubs[index]
+}
+
+// EnvelopeDigest returns the unpadded base64url SHA-256 digest of the raw sealed envelope bytes for
+// the valid decrypted item at index, or "" if out of range.
+func (r *SleepRelayPullResult) EnvelopeDigest(index int) string {
+	if r == nil || index < 0 || index >= len(r.envelopeDigests) {
+		return ""
+	}
+	return r.envelopeDigests[index]
+}
+
+// RejectedCount returns the number of pulled envelopes that failed verification or decryption.
+func (r *SleepRelayPullResult) RejectedCount() int {
+	if r == nil {
+		return 0
+	}
+	return r.rejected
+}
+
+// RejectedID returns the relay envelope ID for the rejected item at index, or "" if out of range.
+func (r *SleepRelayPullResult) RejectedID(index int) string {
+	if r == nil || index < 0 || index >= len(r.rejectedIDs) {
+		return ""
+	}
+	return r.rejectedIDs[index]
+}
+
+// LastError returns the error message of the last rejected envelope in the pulled batch ("" if none).
+func (r *SleepRelayPullResult) LastError() string {
+	if r == nil {
+		return ""
+	}
+	return r.lastErr
+}
+
+// NextCursor returns the opaque pagination cursor reported by the relay ("" if none).
+func (r *SleepRelayPullResult) NextCursor() string {
+	if r == nil {
+		return ""
+	}
+	return r.nextCursor
+}
+
+// HasMore reports whether the relay indicated additional sealed envelopes remain queued.
+func (r *SleepRelayPullResult) HasMore() bool {
+	if r == nil {
+		return false
+	}
+	return r.hasMore
+}
+
+// AckedCount returns the number of verified envelopes acknowledged back to the relay during pull.
+func (r *SleepRelayPullResult) AckedCount() int {
+	if r == nil {
+		return 0
+	}
+	return r.ackedCount
+}
+
+// AckError returns the error string if automatic acknowledgement failed after decryption ("" on success).
+func (r *SleepRelayPullResult) AckError() string {
+	if r == nil {
+		return ""
+	}
+	return r.ackErr
+}
+
+type sleepPostRequest struct {
+	AccountID string `json:"accountId"`
+	DeviceID  string `json:"deviceId"`
+	Envelope  string `json:"envelope"`
+	SignPub   string `json:"signPub"`
+	TS        int64  `json:"ts"`
+	Proof     string `json:"proof"`
+}
+
+type sleepPostResponse struct {
+	ID         string `json:"id"`
+	QueuedAtMs int64  `json:"queuedAtMs"`
+}
+
+type sleepRelayEnvelopeWire struct {
+	ID           string `json:"id"`
+	Envelope     string `json:"envelope"`
+	ReceivedAtMs int64  `json:"receivedAtMs,omitempty"`
+}
+
+type sleepRelayPullResponse struct {
+	Envelopes  []sleepRelayEnvelopeWire `json:"envelopes"`
+	NextCursor string                   `json:"nextCursor,omitempty"`
+	HasMore    bool                     `json:"hasMore,omitempty"`
+}
+
+type sleepAckRequest struct {
+	AccountID string   `json:"accountId"`
+	DeviceID  string   `json:"deviceId"`
+	AckIDs    []string `json:"ackIds"`
+	SignPub   string   `json:"signPub"`
+	TS        int64    `json:"ts"`
+	Proof     string   `json:"proof"`
+}
+
+func newSleepIngressHTTPClient(timeoutMs int) *http.Client {
+	return &http.Client{
+		Timeout: time.Duration(timeoutMs) * time.Millisecond,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return errors.New("mobile: sleep ingress relay redirects are refused")
+		},
+	}
+}
+
+func truncateSleepErrBody(body []byte) string {
+	s := strings.TrimSpace(string(body))
+	if len(s) > maxSleepErrBodyBytes {
+		return s[:maxSleepErrBodyBytes] + "...(truncated)"
+	}
+	return s
+}
+
+// PostSealedSleepEnvelope submits a sealed P-256 sleep-ingress envelope to the relay-hosted sealed
+// queue at POST /v1/sleep-ingress/{deviceId}, authenticated with id's Ed25519 key.
+func PostSealedSleepEnvelope(id *Identity, baseURL, accountID, deviceID string, envelope []byte, timeoutMs int) (*SleepPostResult, error) {
+	if id == nil || id.id == nil {
+		return nil, errors.New("mobile: identity is required")
+	}
+	base, err := validSleepIngressBaseURL(baseURL)
+	if err != nil {
+		return nil, err
+	}
+	if !validAccountID(accountID) {
+		return nil, errors.New("mobile: invalid account id")
+	}
+	if !validPushDeviceID(deviceID) {
+		return nil, errors.New("mobile: invalid sleep ingress device id")
+	}
+	if len(envelope) < sleepEnvelopeOverhead || len(envelope) > sleepSignedOverhead+HardSleepPayloadCap {
+		return nil, fmt.Errorf("%w: envelope length %d out of bounds", ErrSleepEnvelopeInvalid, len(envelope))
+	}
+	if timeoutMs <= 0 {
+		timeoutMs = 15000
+	}
+
+	tsMs := time.Now().UnixMilli()
+	digest := sha256.Sum256(envelope)
+	digestB64 := ident.B64.EncodeToString(digest[:])
+	sig := ed25519.Sign(id.id.SignPriv, SleepIngressPostMessage(deviceID, accountID, digestB64, tsMs))
+	sigB64 := ident.B64.EncodeToString(sig)
+	signPubB64 := ident.B64.EncodeToString(id.id.SignPub)
+
+	bodyBytes, err := json.Marshal(sleepPostRequest{
+		AccountID: accountID,
+		DeviceID:  deviceID,
+		Envelope:  ident.B64.EncodeToString(envelope),
+		SignPub:   signPubB64,
+		TS:        tsMs,
+		Proof:     sigB64,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutMs)*time.Millisecond)
+	defer cancel()
+	endpoint := base + "/v1/sleep-ingress/" + url.PathEscape(deviceID)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Pen-Account-Id", accountID)
+	req.Header.Set("X-Pen-Timestamp", strconv.FormatInt(tsMs, 10))
+	req.Header.Set("X-Pen-Signature", sigB64)
+	req.Header.Set("X-Pen-Sign-Pub", signPubB64)
+
+	hc := newSleepIngressHTTPClient(timeoutMs)
+	resp, err := hc.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxSleepPostRespBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(respBody) > maxSleepPostRespBytes {
+		return nil, errors.New("mobile: sleep ingress post response exceeds size bound")
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("mobile: sleep ingress post answered %d: %s", resp.StatusCode, truncateSleepErrBody(respBody))
+	}
+	res := &SleepPostResult{
+		StatusCode: resp.StatusCode,
+		QueuedAtMs: tsMs,
+	}
+	if trimmed := bytes.TrimSpace(respBody); len(trimmed) > 0 {
+		var parsed sleepPostResponse
+		if err := strictjson.Unmarshal(trimmed, &parsed); err != nil {
+			return nil, fmt.Errorf("mobile: malformed sleep ingress post response: %w", err)
+		}
+		if parsed.ID != "" && !validSleepEnvelopeID(parsed.ID) {
+			return nil, errors.New("mobile: relay returned invalid sleep envelope id")
+		}
+		res.EnvelopeID = parsed.ID
+		if parsed.QueuedAtMs > 0 {
+			res.QueuedAtMs = parsed.QueuedAtMs
+		}
+	}
+	return res, nil
+}
+
+// AckRelaySleepEnvelopes acknowledges comma-separated envelope IDs at
+// POST /v1/sleep-ingress/{deviceId}/ack using an Ed25519-signed request.
+func AckRelaySleepEnvelopes(id *Identity, baseURL, accountID, deviceID, ackIDsCSV string, timeoutMs int) error {
+	if id == nil || id.id == nil {
+		return errors.New("mobile: identity is required")
+	}
+	base, err := validSleepIngressBaseURL(baseURL)
+	if err != nil {
+		return err
+	}
+	if !validAccountID(accountID) {
+		return errors.New("mobile: invalid account id")
+	}
+	if !validPushDeviceID(deviceID) {
+		return errors.New("mobile: invalid sleep ingress device id")
+	}
+	ids, err := parseSleepAckIDs(ackIDsCSV)
+	if err != nil {
+		return err
+	}
+	return ackRelaySleepEnvelopesCtx(context.Background(), id, base, accountID, deviceID, ids, timeoutMs)
+}
+
+func ackRelaySleepEnvelopesCtx(parent context.Context, id *Identity, base, accountID, deviceID string, ids []string, timeoutMs int) error {
+	if timeoutMs <= 0 {
+		timeoutMs = 15000
+	}
+	if parent == nil {
+		parent = context.Background()
+	}
+	tsMs := time.Now().UnixMilli()
+	canonicalCSV := strings.Join(ids, ",")
+	sig := ed25519.Sign(id.id.SignPriv, SleepIngressAckMessage(deviceID, accountID, canonicalCSV, tsMs))
+	sigB64 := ident.B64.EncodeToString(sig)
+	signPubB64 := ident.B64.EncodeToString(id.id.SignPub)
+
+	bodyBytes, err := json.Marshal(sleepAckRequest{
+		AccountID: accountID,
+		DeviceID:  deviceID,
+		AckIDs:    ids,
+		SignPub:   signPubB64,
+		TS:        tsMs,
+		Proof:     sigB64,
+	})
+	if err != nil {
+		return err
+	}
+
+	ctx, cancel := context.WithTimeout(parent, time.Duration(timeoutMs)*time.Millisecond)
+	defer cancel()
+	endpoint := base + "/v1/sleep-ingress/" + url.PathEscape(deviceID) + "/ack"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Pen-Account-Id", accountID)
+	req.Header.Set("X-Pen-Timestamp", strconv.FormatInt(tsMs, 10))
+	req.Header.Set("X-Pen-Signature", sigB64)
+	req.Header.Set("X-Pen-Sign-Pub", signPubB64)
+
+	hc := newSleepIngressHTTPClient(timeoutMs)
+	resp, err := hc.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxSleepPostRespBytes+1))
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusNoContent {
+		return nil
+	}
+	return fmt.Errorf("mobile: sleep ingress ack answered %d: %s", resp.StatusCode, truncateSleepErrBody(respBody))
+}
+
+// PullFromRelay fetches a bounded batch of sealed envelopes from the relay-hosted sealed sleep-ingress
+// queue at GET /v1/sleep-ingress/{deviceId}, independently verifies and decrypts each envelope with q's
+// P-256 keypair and configured trusted Ed25519 senders (refusing to run unless at least one trusted
+// sender is configured), rejects replayed envelope digests, and optionally acknowledges only the
+// verified envelope IDs when autoAck is true. Callers should pass autoAck=false by default for
+// at-least-once delivery and call AckRelaySleepEnvelopes explicitly after persisting decrypted items.
+// A single malformed, tampered, replayed, or untrusted envelope never drops valid items. If autoAck
+// fails after decryption succeeds, the decrypted items are still returned and AckError() carries the
+// acknowledgement failure so callers never lose decrypted data and can retry acking.
+func (q *SleepIngressQueue) PullFromRelay(id *Identity, baseURL, accountID, deviceID, cursor string, limit int, autoAck bool, timeoutMs int) (*SleepRelayPullResult, error) {
+	if id == nil || id.id == nil {
+		return nil, errors.New("mobile: identity is required")
+	}
+	base, err := validSleepIngressBaseURL(baseURL)
+	if err != nil {
+		return nil, err
+	}
+	if !validAccountID(accountID) {
+		return nil, errors.New("mobile: invalid account id")
+	}
+	if !validPushDeviceID(deviceID) {
+		return nil, errors.New("mobile: invalid sleep ingress device id")
+	}
+	if !validSleepCursor(cursor) {
+		return nil, errors.New("mobile: invalid sleep ingress cursor")
+	}
+	if timeoutMs <= 0 {
+		timeoutMs = 15000
+	}
+
+	q.mu.Lock()
+	if q.stopped {
+		q.mu.Unlock()
+		return nil, ErrSleepQueueStopped
+	}
+	if !q.authRequiredLocked() || len(q.trustedSenders) == 0 {
+		q.mu.Unlock()
+		return nil, ErrSleepAuthNotConfigured
+	}
+	qCtx := q.ctx
+	maxDepth := q.maxDepth
+	maxPayload := q.maxPayload
+	q.mu.Unlock()
+	if qCtx == nil {
+		qCtx = context.Background()
+	}
+
+	if limit <= 0 || limit > maxDepth {
+		limit = maxDepth
+	}
+	if limit > HardSleepQueueMaxDepth {
+		limit = HardSleepQueueMaxDepth
+	}
+
+	tsMs := time.Now().UnixMilli()
+	sig := ed25519.Sign(id.id.SignPriv, SleepIngressPullMessage(deviceID, accountID, cursor, limit, tsMs))
+	sigB64 := ident.B64.EncodeToString(sig)
+	signPubB64 := ident.B64.EncodeToString(id.id.SignPub)
+
+	query := url.Values{}
+	query.Set("limit", strconv.Itoa(limit))
+	if cursor != "" {
+		query.Set("cursor", cursor)
+	}
+	endpoint := base + "/v1/sleep-ingress/" + url.PathEscape(deviceID) + "?" + query.Encode()
+
+	reqCtx, cancel := context.WithTimeout(qCtx, time.Duration(timeoutMs)*time.Millisecond)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("X-Pen-Account-Id", accountID)
+	req.Header.Set("X-Pen-Timestamp", strconv.FormatInt(tsMs, 10))
+	req.Header.Set("X-Pen-Signature", sigB64)
+	req.Header.Set("X-Pen-Sign-Pub", signPubB64)
+
+	hc := newSleepIngressHTTPClient(timeoutMs)
+	resp, err := hc.Do(req)
+	if err != nil {
+		if q.isStopped() {
+			return nil, ErrSleepQueueStopped
+		}
+		return nil, err
+	}
+	defer resp.Body.Close()
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxSleepRelayRespBytes+1))
+	if err != nil {
+		if q.isStopped() {
+			return nil, ErrSleepQueueStopped
+		}
+		return nil, err
+	}
+	if len(respBody) > maxSleepRelayRespBytes {
+		return nil, errors.New("mobile: sleep ingress relay response exceeds size bound")
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("mobile: sleep ingress pull answered %d: %s", resp.StatusCode, truncateSleepErrBody(respBody))
+	}
+
+	var parsed sleepRelayPullResponse
+	if err := strictjson.Unmarshal(respBody, &parsed); err != nil {
+		return nil, fmt.Errorf("mobile: malformed sleep ingress pull response: %w", err)
+	}
+	if len(parsed.Envelopes) > limit {
+		return nil, fmt.Errorf("mobile: relay returned %d envelopes exceeding requested limit %d", len(parsed.Envelopes), limit)
+	}
+
+	res := &SleepRelayPullResult{
+		items:           make([][]byte, 0, len(parsed.Envelopes)),
+		envelopeIDs:     make([]string, 0, len(parsed.Envelopes)),
+		senderPubs:      make([]string, 0, len(parsed.Envelopes)),
+		envelopeDigests: make([]string, 0, len(parsed.Envelopes)),
+		nextCursor:      parsed.NextCursor,
+		hasMore:         parsed.HasMore,
+	}
+	maxEncodedLen := ident.B64.EncodedLen(sleepSignedOverhead + maxPayload)
+	seenIDs := make(map[string]struct{}, len(parsed.Envelopes))
+
+	for _, wireEnv := range parsed.Envelopes {
+		if !validSleepEnvelopeID(wireEnv.ID) {
+			res.rejected++
+			res.lastErr = "mobile: invalid relay envelope id"
+			continue
+		}
+		if _, dup := seenIDs[wireEnv.ID]; dup {
+			res.rejected++
+			res.rejectedIDs = append(res.rejectedIDs, wireEnv.ID)
+			res.lastErr = "mobile: duplicate relay envelope id"
+			continue
+		}
+		seenIDs[wireEnv.ID] = struct{}{}
+
+		if wireEnv.Envelope == "" || len(wireEnv.Envelope) > maxEncodedLen {
+			res.rejected++
+			res.rejectedIDs = append(res.rejectedIDs, wireEnv.ID)
+			res.lastErr = fmt.Sprintf("%s: encoded envelope size out of bounds", ErrSleepEnvelopeInvalid.Error())
+			continue
+		}
+		raw, err := ident.B64.DecodeString(wireEnv.Envelope)
+		if err != nil {
+			res.rejected++
+			res.rejectedIDs = append(res.rejectedIDs, wireEnv.ID)
+			res.lastErr = fmt.Sprintf("%s: invalid base64url encoding", ErrSleepEnvelopeInvalid.Error())
+			continue
+		}
+		digest := sha256.Sum256(raw)
+
+		q.mu.Lock()
+		if q.stopped {
+			q.mu.Unlock()
+			zeroBytes(raw)
+			for i := range res.items {
+				zeroBytes(res.items[i])
+			}
+			return nil, ErrSleepQueueStopped
+		}
+		if q.isDigestSeenLocked(digest) {
+			q.mu.Unlock()
+			zeroBytes(raw)
+			res.rejected++
+			res.rejectedIDs = append(res.rejectedIDs, wireEnv.ID)
+			res.lastErr = ErrSleepEnvelopeReplay.Error()
+			continue
+		}
+		pt, senderPub, openErr := q.openEnvelopeLocked(raw)
+		if openErr == nil {
+			q.recordDigestLocked(digest)
+		}
+		q.mu.Unlock()
+		zeroBytes(raw)
+
+		if openErr != nil {
+			res.rejected++
+			res.rejectedIDs = append(res.rejectedIDs, wireEnv.ID)
+			res.lastErr = openErr.Error()
+			continue
+		}
+		res.items = append(res.items, pt)
+		res.envelopeIDs = append(res.envelopeIDs, wireEnv.ID)
+		res.senderPubs = append(res.senderPubs, ident.B64.EncodeToString(senderPub))
+		res.envelopeDigests = append(res.envelopeDigests, ident.B64.EncodeToString(digest[:]))
+	}
+
+	if autoAck && len(res.envelopeIDs) > 0 {
+		if q.isStopped() {
+			for i := range res.items {
+				zeroBytes(res.items[i])
+			}
+			return nil, ErrSleepQueueStopped
+		}
+		if err := ackRelaySleepEnvelopesCtx(qCtx, id, base, accountID, deviceID, res.envelopeIDs, timeoutMs); err != nil {
+			if q.isStopped() {
+				for i := range res.items {
+					zeroBytes(res.items[i])
+				}
+				return nil, ErrSleepQueueStopped
+			}
+			res.ackErr = err.Error()
+		} else {
+			res.ackedCount = len(res.envelopeIDs)
+		}
+	}
+	return res, nil
+}
+
+func (q *SleepIngressQueue) isStopped() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.stopped
+}
+
+// SleepIngressClient binds a relay base URL, account ID, device ID, and timeout for repeated
+// relay-hosted sealed sleep-ingress queue operations (PostEnvelope, Pull, Ack).
+// All methods are gomobile-compatible.
+type SleepIngressClient struct {
+	baseURL   string
+	accountID string
+	deviceID  string
+	timeoutMs int
+}
+
+// NewSleepIngressClient validates relay parameters and returns a reusable SleepIngressClient.
+func NewSleepIngressClient(baseURL, accountID, deviceID string, timeoutMs int) (*SleepIngressClient, error) {
+	base, err := validSleepIngressBaseURL(baseURL)
+	if err != nil {
+		return nil, err
+	}
+	if !validAccountID(accountID) {
+		return nil, errors.New("mobile: invalid account id")
+	}
+	if !validPushDeviceID(deviceID) {
+		return nil, errors.New("mobile: invalid sleep ingress device id")
+	}
+	if timeoutMs <= 0 {
+		timeoutMs = 15000
+	}
+	return &SleepIngressClient{
+		baseURL:   base,
+		accountID: accountID,
+		deviceID:  deviceID,
+		timeoutMs: timeoutMs,
+	}, nil
+}
+
+// PostEnvelope submits a sealed P-256 envelope to this client's relay-hosted sleep-ingress queue.
+func (c *SleepIngressClient) PostEnvelope(id *Identity, envelope []byte) (*SleepPostResult, error) {
+	if c == nil {
+		return nil, errors.New("mobile: nil sleep ingress client")
+	}
+	return PostSealedSleepEnvelope(id, c.baseURL, c.accountID, c.deviceID, envelope, c.timeoutMs)
+}
+
+// Pull fetches, verifies, decrypts, and optionally acknowledges sealed envelopes using q's P-256 keypair.
+func (c *SleepIngressClient) Pull(id *Identity, q *SleepIngressQueue, cursor string, limit int, autoAck bool) (*SleepRelayPullResult, error) {
+	if c == nil {
+		return nil, errors.New("mobile: nil sleep ingress client")
+	}
+	if q == nil {
+		return nil, errors.New("mobile: sleep ingress queue is required")
+	}
+	return q.PullFromRelay(id, c.baseURL, c.accountID, c.deviceID, cursor, limit, autoAck, c.timeoutMs)
+}
+
+// Ack acknowledges comma-separated envelope IDs on the relay-hosted sealed queue.
+func (c *SleepIngressClient) Ack(id *Identity, ackIDsCSV string) error {
+	if c == nil {
+		return errors.New("mobile: nil sleep ingress client")
+	}
+	return AckRelaySleepEnvelopes(id, c.baseURL, c.accountID, c.deviceID, ackIDsCSV, c.timeoutMs)
 }

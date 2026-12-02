@@ -202,6 +202,24 @@ impl GatePolicy {
     }
 }
 
+/// Strict single-call scope for an approval requested from inside a `goat_run` code cell.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CodeCellGateScope {
+    pub lineage_id: String,
+    pub step_index: u32,
+    pub fingerprint: String,
+}
+
+impl CodeCellGateScope {
+    pub(crate) fn from_active(active: &crate::api::ActiveCodeCellCall) -> Self {
+        Self {
+            lineage_id: active.lineage_id.clone(),
+            step_index: active.step_index,
+            fingerprint: active.fingerprint.clone(),
+        }
+    }
+}
+
 /// Request id for one policy scope in one thread and run; retries after a non-decisive close
 /// append `_<attempt>`.
 pub(crate) fn request_id_for_scope(thread: &ThreadId, run: &RunId, scope: &str) -> RequestId {
@@ -209,6 +227,40 @@ pub(crate) fn request_id_for_scope(thread: &ThreadId, run: &RunId, scope: &str) 
         "{PREFIX}{}",
         crate::util::stable_id(&[thread.as_str(), "grant", scope, run.as_str()])
     ))
+}
+
+/// Request id for one single `goat_run` code-cell call `(lineage_id, step_index, fingerprint)`
+/// within one thread, run, and policy scope. Structured `stable_id` parts avoid delimiter
+/// collisions and keep code-cell grants completely disjoint from session/run grants.
+pub(crate) fn request_id_for_code_cell_scope(
+    thread: &ThreadId,
+    run: &RunId,
+    base_scope: &str,
+    cell: &CodeCellGateScope,
+) -> RequestId {
+    let step = cell.step_index.to_string();
+    RequestId::new(format!(
+        "{PREFIX}{}",
+        crate::util::stable_id(&[
+            thread.as_str(),
+            "grant",
+            base_scope,
+            "codecell",
+            cell.lineage_id.as_str(),
+            step.as_str(),
+            cell.fingerprint.as_str(),
+            run.as_str(),
+        ])
+    ))
+}
+
+pub(crate) fn plan_mode_read_only(path: &str) -> SurfaceResult {
+    SurfaceResult::err(
+        ErrorCode::PermissionDenied,
+        "plan_mode_read_only",
+        format!("Tool '{path}' is blocked because this thread is in Plan mode (read-only)."),
+        false,
+    )
 }
 
 fn attempt_of(base: &RequestId, id: &RequestId) -> Option<u32> {
@@ -265,7 +317,58 @@ fn standing_in(
     thread: &ThreadId,
     run: &RunId,
     policy: &GatePolicy,
+    cell_scope: Option<&CodeCellGateScope>,
 ) -> Standing {
+    if let Some(cell) = cell_scope {
+        let base = request_id_for_code_cell_scope(thread, run, &policy.scope, cell);
+        let mut requests: HashSet<RequestId> = HashSet::new();
+        let mut resolved_ids: HashSet<RequestId> = HashSet::new();
+        let mut latest: Option<(u32, Standing)> = None;
+
+        for event in events {
+            match event {
+                LogEvent::RequestOpened(opened)
+                    if opened.origin == Some(RequestOrigin::Engine)
+                        && opened.kind == RequestKind::Approval
+                        && crate::grants::is_grant_request(&opened.request_id) =>
+                {
+                    if resolved_ids.contains(&opened.request_id) {
+                        continue;
+                    }
+                    if let Some(n) = attempt_of(&base, &opened.request_id) {
+                        requests.insert(opened.request_id.clone());
+                        if latest.as_ref().is_none_or(|(m, _)| n > *m) {
+                            latest = Some((n, Standing::Pending(opened.request_id.clone())));
+                        }
+                    }
+                }
+                LogEvent::RequestResolved(resolved) => {
+                    if !requests.remove(&resolved.request_id) {
+                        continue;
+                    }
+                    resolved_ids.insert(resolved.request_id.clone());
+                    if let Some(n) = attempt_of(&base, &resolved.request_id)
+                        && latest.as_ref().is_some_and(|(m, _)| *m == n)
+                    {
+                        // Strictly 1-call only (`allow_session = false`): only `Accept` allows.
+                        let state = match resolved.outcome {
+                            RequestOutcome::Accept => Standing::Allowed,
+                            RequestOutcome::Decline => Standing::Declined,
+                            _ => Standing::Ask(attempt_id(&base, n.saturating_add(1))),
+                        };
+                        latest = Some((n, state));
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        return match latest {
+            Some((_, state)) => state,
+            None => Standing::Ask(base),
+        };
+    }
+
     let person = person_runs(events.iter().copied());
     let mut requests: HashMap<RequestId, RunId> = HashMap::new();
     let mut resolved_ids: HashSet<RequestId> = HashSet::new();
@@ -388,14 +491,16 @@ fn standing_or_open(
 ) -> Result<Standing, ()> {
     let lines = host.inner.store.read_after(thread, 0).map_err(|_| ())?;
     let events: Vec<&LogEvent> = lines.iter().map(|l| &l.event).collect();
-    let standing = standing_in(&events, thread, run, policy);
+    let cell_scope = active_code_cell.map(CodeCellGateScope::from_active);
+    let standing = standing_in(&events, thread, run, policy, cell_scope.as_ref());
     let Standing::Ask(id) = standing else {
         return Ok(standing);
     };
     let code_cell_approval =
         active_code_cell.map(|ctx| Box::new(host.code_cell_approval_for_request(thread, &id, ctx)));
     // Inside a goat_run code cell, approval is strictly 1-call only (never AcceptForSession).
-    let offer_session = code_cell_approval.is_none()
+    let offer_session = active_code_cell.is_none()
+        && code_cell_approval.is_none()
         && policy.allow_session
         && person_runs(events.iter().copied()).contains(run);
     let choices = if offer_session {
@@ -483,18 +588,15 @@ pub(crate) async fn fence_and_authorize_write(
 ) -> Result<OwnedMutexGuard<()>, SurfaceResult> {
     // Capture task-local Code Mode call context BEFORE spawning blocking work so concurrent outer
     // calls on the same thread never inherit it, and scope approvals strictly to this single call
-    // `(lineage_id, step_index, fingerprint)` with `allow_session = false`.
+    // `(lineage_id, step_index, fingerprint)` with `allow_session = false` without mutating
+    // `policy.scope`.
     let active_code_cell = crate::mcp::code_run::current_active_code_cell();
-    let mut policy = GatePolicy::for_call(path, target)?;
-    if let Some(ref ctx) = active_code_cell {
-        policy.scope = format!(
-            "{}:codecell:{}:{}:{}",
-            policy.scope, ctx.lineage_id, ctx.step_index, ctx.fingerprint
-        );
-        policy.allow_session = false;
-    }
+    let policy = GatePolicy::for_call(path, target)?;
     let fenced = host.fence_lock(&caller.thread_id).lock_owned().await;
     let runtime_mode = check_preconditions(host, caller)?;
+    if host.is_thread_in_plan_mode(&caller.thread_id) {
+        return Err(plan_mode_read_only(path));
+    }
     if policy.full_access_bypass && matches!(runtime_mode, RuntimeMode::FullAccess) {
         return Ok(fenced);
     }

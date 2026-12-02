@@ -1,0 +1,451 @@
+import type { EnvironmentId } from "@goat/contracts";
+import * as Cause from "effect/Cause";
+import { AsyncResult } from "effect/reactivity";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Pressable, View } from "react-native";
+
+import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
+import { SymbolView } from "../../components/ui/AppSymbol";
+import { AppText as Text } from "../../components/ui/AppText";
+import { useSafeGT } from "../../i18n/safeGT";
+import { useAtomCommand } from "../../state/use-atom-command";
+import {
+  formatMemoryBytes,
+  groupHostMemoryEntries,
+  loadHostMemorySnapshotCommand,
+  readHostMemoryFileCommand,
+  type HostMemoryFileDocument,
+  type HostMemoryFileEntry,
+  type HostMemoryStatusSnapshot,
+} from "./hostMemoryClient";
+
+export interface HostMemoryBrowserProps {
+  readonly environmentId: EnvironmentId;
+  readonly machineLabel: string;
+  readonly connected: boolean;
+  /** When explicitly false, shows the unavailable card without sending any host memory frames. */
+  readonly supported?: boolean;
+  readonly searchQuery: string;
+  readonly onBrowseFiles?: () => void;
+}
+
+type BrowserState =
+  | { readonly phase: "loading" }
+  | { readonly phase: "error"; readonly message: string }
+  | {
+      readonly phase: "ready";
+      readonly available: boolean;
+      readonly status: HostMemoryStatusSnapshot | null;
+      readonly files: ReadonlyArray<HostMemoryFileEntry>;
+    };
+
+type ReaderState =
+  | { readonly phase: "idle" }
+  | { readonly phase: "loading"; readonly path: string }
+  | { readonly phase: "error"; readonly path: string; readonly message: string }
+  | { readonly phase: "ready"; readonly document: HostMemoryFileDocument };
+
+function extractFailureMessage(cause: Cause.Cause<unknown>, fallback: string): string {
+  const err = Cause.squash(cause);
+  if (err instanceof Error && err.message.trim().length > 0) return err.message.trim();
+  return fallback;
+}
+
+export function HostMemoryBrowser(props: HostMemoryBrowserProps) {
+  const gt = useSafeGT();
+  const loadErrorFallback = gt("Could not load memory files.");
+  const openErrorFallback = gt("Could not open memory file.");
+  const fallbackRef = useRef({ loadErrorFallback, openErrorFallback });
+  const loadSnapshot = useAtomCommand(loadHostMemorySnapshotCommand, { reportFailure: false });
+  const readFile = useAtomCommand(readHostMemoryFileCommand, { reportFailure: false });
+  const loadSnapshotRef = useRef(loadSnapshot);
+  const readFileRef = useRef(readFile);
+  useLayoutEffect(() => {
+    fallbackRef.current = { loadErrorFallback, openErrorFallback };
+    loadSnapshotRef.current = loadSnapshot;
+    readFileRef.current = readFile;
+  });
+
+  const [state, setState] = useState<BrowserState>({ phase: "loading" });
+  const [activeFolder, setActiveFolder] = useState<string | null>(null);
+  const [reader, setReader] = useState<ReaderState>({ phase: "idle" });
+  const requestSeqRef = useRef(0);
+  const readSeqRef = useRef(0);
+
+  const load = useCallback(async () => {
+    if (!props.connected || props.supported === false) return;
+    const seq = ++requestSeqRef.current;
+    setState({ phase: "loading" });
+    const result = await loadSnapshotRef.current({
+      environmentId: props.environmentId,
+      input: { includeConflicts: true },
+    });
+    if (requestSeqRef.current !== seq) return;
+    if (AsyncResult.isSuccess(result)) {
+      setState({
+        phase: "ready",
+        available: result.value.available,
+        status: result.value.status,
+        files: result.value.files,
+      });
+    } else if (AsyncResult.isFailure(result)) {
+      setState({
+        phase: "error",
+        message: extractFailureMessage(result.cause, fallbackRef.current.loadErrorFallback),
+      });
+    }
+  }, [props.connected, props.environmentId, props.supported]);
+
+  useEffect(() => {
+    setActiveFolder(null);
+    setReader({ phase: "idle" });
+    if (props.supported === false) {
+      setState({ phase: "ready", available: false, status: null, files: [] });
+      return;
+    }
+    if (props.connected) {
+      void load();
+    }
+  }, [props.environmentId, props.connected, props.supported, load]);
+
+  const openFile = useCallback(
+    async (path: string) => {
+      const seq = ++readSeqRef.current;
+      setReader({ phase: "loading", path });
+      const result = await readFileRef.current({
+        environmentId: props.environmentId,
+        input: { path },
+      });
+      if (readSeqRef.current !== seq) return;
+      if (AsyncResult.isSuccess(result)) {
+        setReader({ phase: "ready", document: result.value });
+      } else if (AsyncResult.isFailure(result)) {
+        setReader({
+          phase: "error",
+          path,
+          message: extractFailureMessage(result.cause, fallbackRef.current.openErrorFallback),
+        });
+      }
+    },
+    [props.environmentId],
+  );
+
+  const rows = useMemo(
+    () =>
+      state.phase === "ready"
+        ? groupHostMemoryEntries(state.files, activeFolder, props.searchQuery)
+        : [],
+    [state, activeFolder, props.searchQuery],
+  );
+
+  if (!props.connected) {
+    return (
+      <View className="gap-2 rounded-[20px] border border-border bg-card p-5">
+        <Text className="font-goat-semibold text-[15px] text-foreground">
+          {gt("Connect to {machine} to browse memory", { machine: props.machineLabel })}
+        </Text>
+        <Text className="text-sm text-foreground-muted">
+          {gt("Memory files in ~/.goat2/memory become available once this machine reconnects.")}
+        </Text>
+      </View>
+    );
+  }
+
+  if (props.supported === false || (state.phase === "ready" && !state.available)) {
+    return (
+      <View
+        testID="host-memory-unavailable"
+        className="gap-3 rounded-[20px] border border-border bg-card p-5"
+      >
+        <Text className="font-goat-semibold text-[15px] text-foreground">
+          {gt("Memory is managed on {machine}", { machine: props.machineLabel })}
+        </Text>
+        <Text className="text-sm text-foreground-muted">
+          {gt("Remote memory browsing is not enabled on this host. Switch to Files to inspect workspace folders.")}
+        </Text>
+        <View className="flex-row gap-2">
+          {props.onBrowseFiles ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={gt("Browse files")}
+              onPress={props.onBrowseFiles}
+              className="min-h-[40px] items-center justify-center rounded-full border border-border bg-grouped-card px-4 py-2 active:opacity-80"
+            >
+              <Text className="font-goat-medium text-sm text-foreground">
+                {gt("Browse files")}
+              </Text>
+            </Pressable>
+          ) : null}
+          {props.supported !== false ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={gt("Retry loading memory")}
+              onPress={() => void load()}
+              className="min-h-[40px] items-center justify-center rounded-full border border-border bg-grouped-card px-4 py-2 active:opacity-80"
+            >
+              <Text className="font-goat-medium text-sm text-foreground">{gt("Retry")}</Text>
+            </Pressable>
+          ) : null}
+        </View>
+      </View>
+    );
+  }
+
+  if (state.phase === "loading") {
+    return (
+      <View
+        testID="host-memory-loading"
+        className="flex-row items-center gap-3 rounded-[20px] border border-border bg-card p-5"
+      >
+        <AppActivityIndicator size="small" />
+        <Text className="text-sm text-foreground-muted">{gt("Loading host memory...")}</Text>
+      </View>
+    );
+  }
+
+  if (state.phase === "error") {
+    return (
+      <View
+        testID="host-memory-error"
+        className="gap-3 rounded-[20px] border border-border bg-card p-5"
+      >
+        <Text className="font-goat-semibold text-[15px] text-foreground">
+          {gt("Could not load memory")}
+        </Text>
+        <Text className="text-sm text-foreground-muted">{state.message}</Text>
+        <View className="flex-row gap-2">
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={gt("Retry loading memory")}
+            onPress={() => void load()}
+            className="min-h-[40px] items-center justify-center rounded-full bg-primary px-4 py-2 active:opacity-80"
+          >
+            <Text className="font-goat-semibold text-sm text-primary-foreground">
+              {gt("Retry")}
+            </Text>
+          </Pressable>
+          {props.onBrowseFiles ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={gt("Browse files")}
+              onPress={props.onBrowseFiles}
+              className="min-h-[40px] items-center justify-center rounded-full border border-border bg-grouped-card px-4 py-2 active:opacity-80"
+            >
+              <Text className="font-goat-medium text-sm text-foreground">
+                {gt("Browse files")}
+              </Text>
+            </Pressable>
+          ) : null}
+        </View>
+      </View>
+    );
+  }
+
+  if (reader.phase !== "idle") {
+    return (
+      <View
+        testID="host-memory-reader"
+        className="gap-3 rounded-[20px] border border-border bg-card p-4"
+      >
+        <View className="flex-row items-center justify-between gap-2 border-b border-border pb-2.5">
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={gt("Back to memory list")}
+            onPress={() => setReader({ phase: "idle" })}
+            className="flex-row items-center gap-1.5 py-1 active:opacity-75"
+          >
+            <SymbolView name="chevron.left" size={14} tintColorClassName="accent-icon" />
+            <Text className="font-goat-medium text-sm text-foreground">{gt("Memory")}</Text>
+          </Pressable>
+          <Text numberOfLines={1} className="min-w-0 flex-1 text-right text-xs text-foreground-muted">
+            {reader.phase === "ready" ? reader.document.path : reader.path}
+          </Text>
+        </View>
+        {reader.phase === "loading" ? (
+          <View className="flex-row items-center gap-2 py-6">
+            <AppActivityIndicator size="small" />
+            <Text className="text-sm text-foreground-muted">{gt("Opening file...")}</Text>
+          </View>
+        ) : reader.phase === "error" ? (
+          <View className="gap-3 py-2">
+            <Text className="text-sm text-foreground-muted">{reader.message}</Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={gt("Retry opening memory file")}
+              onPress={() => void openFile(reader.path)}
+              className="min-h-[40px] self-start rounded-full bg-primary px-4 py-2 active:opacity-80"
+            >
+              <Text className="font-goat-semibold text-sm text-primary-foreground">
+                {gt("Retry")}
+              </Text>
+            </Pressable>
+          </View>
+        ) : (
+          <View className="gap-2">
+            <Text className="text-xs text-foreground-muted">
+              {formatMemoryBytes(reader.document.bytes)}
+            </Text>
+            <Text selectable className="text-sm leading-[20px] text-foreground">
+              {reader.document.content.trim().length > 0
+                ? reader.document.content
+                : gt("This memory file is empty.")}
+            </Text>
+          </View>
+        )}
+      </View>
+    );
+  }
+
+  const totalFiles = state.status?.fileCount ?? state.files.length;
+  const conflictCount = state.status?.conflictCount ?? 0;
+
+  return (
+    <View testID="host-memory-browser" className="gap-3">
+      {/* Status bar */}
+      <View className="flex-row items-center justify-between gap-2 rounded-2xl border border-border bg-grouped-card px-3.5 py-2.5">
+        <View className="min-w-0 flex-1 flex-row flex-wrap items-center gap-2">
+          <Text tabular className="text-xs font-goat-medium text-foreground">
+            {totalFiles === 1
+              ? gt("1 memory file")
+              : gt("{count} memory files", { count: totalFiles })}
+          </Text>
+          {state.status?.syncEnabled ? (
+            <Text className="text-xs text-foreground-muted">{gt("Sync on")}</Text>
+          ) : null}
+          {conflictCount > 0 ? (
+            <Text className="text-xs font-goat-medium text-warning-foreground">
+              {conflictCount === 1
+                ? gt("1 conflict")
+                : gt("{count} conflicts", { count: conflictCount })}
+            </Text>
+          ) : null}
+        </View>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={gt("Refresh memory")}
+          onPress={() => void load()}
+          hitSlop={8}
+          className="p-1 active:opacity-75"
+        >
+          <SymbolView name="arrow.clockwise" size={14} tintColorClassName="accent-icon-muted" />
+        </Pressable>
+      </View>
+
+      {activeFolder !== null && props.searchQuery.trim().length === 0 ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={gt("Back to all memory folders")}
+          onPress={() => setActiveFolder(null)}
+          className="flex-row items-center gap-1.5 self-start py-1 active:opacity-75"
+        >
+          <SymbolView name="chevron.left" size={14} tintColorClassName="accent-icon" />
+          <Text className="font-goat-medium text-sm text-foreground">
+            {gt("All memory")} · {activeFolder}
+          </Text>
+        </Pressable>
+      ) : null}
+
+      {rows.length > 0 ? (
+        <View>
+          {rows.map((row) =>
+            row.kind === "folder" ? (
+              <Pressable
+                key={`folder:${row.name}`}
+                accessibilityRole="button"
+                accessibilityLabel={row.name}
+                onPress={() => setActiveFolder(row.name)}
+                className="min-h-[54px] flex-row items-center gap-3.5 border-b border-border py-2.5 active:bg-row-hover"
+              >
+                <SymbolView name="folder.fill" size={18} tintColorClassName="accent-icon" />
+                <View className="min-w-0 flex-1">
+                  <Text numberOfLines={1} className="font-goat-medium text-[16px] text-foreground">
+                    {row.name}
+                  </Text>
+                  <Text tabular numberOfLines={1} className="text-[12px] text-foreground-muted">
+                    {row.fileCount === 1
+                      ? gt("1 file")
+                      : gt("{count} files", { count: row.fileCount })}
+                  </Text>
+                </View>
+                <SymbolView
+                  name="chevron.right"
+                  size={12}
+                  tintColorClassName="accent-icon-muted"
+                />
+              </Pressable>
+            ) : (
+              <Pressable
+                key={`file:${row.entry.path}`}
+                accessibilityRole="button"
+                accessibilityLabel={row.entry.path}
+                onPress={() => void openFile(row.entry.path)}
+                className="min-h-[54px] flex-row items-center gap-3.5 border-b border-border py-2.5 active:bg-row-hover"
+              >
+                <SymbolView name="doc.text" size={18} tintColorClassName="accent-icon" />
+                <View className="min-w-0 flex-1">
+                  <Text numberOfLines={1} className="font-goat-medium text-[16px] text-foreground">
+                    {row.displayName}
+                  </Text>
+                  <Text tabular numberOfLines={1} className="text-[12px] text-foreground-muted">
+                    {formatMemoryBytes(row.entry.bytes)}
+                    {row.entry.hasConflict ? ` · ${gt("Conflict")}` : ""}
+                  </Text>
+                </View>
+                <SymbolView
+                  name="chevron.right"
+                  size={12}
+                  tintColorClassName="accent-icon-muted"
+                />
+              </Pressable>
+            ),
+          )}
+        </View>
+      ) : props.searchQuery.trim().length > 0 ? (
+        <View className="rounded-[20px] border border-border bg-card p-5">
+          <Text className="font-goat-semibold text-[15px] text-foreground">
+            {gt("No matching memory files")}
+          </Text>
+          <Text className="mt-1 text-sm text-foreground-muted">
+            {gt("No memory entries match \"{query}\".", { query: props.searchQuery.trim() })}
+          </Text>
+        </View>
+      ) : (
+        <View
+          testID="host-memory-empty"
+          className="gap-3 rounded-[20px] border border-border bg-card p-5"
+        >
+          <Text className="font-goat-semibold text-[15px] text-foreground">
+            {gt("No memory files yet")}
+          </Text>
+          <Text className="text-sm text-foreground-muted">
+            {gt("Memories saved on {machine} in ~/.goat2/memory will appear here.", {
+              machine: props.machineLabel,
+            })}
+          </Text>
+          <View className="flex-row gap-2">
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={gt("Refresh memory")}
+              onPress={() => void load()}
+              className="min-h-[40px] items-center justify-center rounded-full border border-border bg-grouped-card px-4 py-2 active:opacity-80"
+            >
+              <Text className="font-goat-medium text-sm text-foreground">{gt("Refresh")}</Text>
+            </Pressable>
+            {props.onBrowseFiles ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={gt("Browse files")}
+                onPress={props.onBrowseFiles}
+                className="min-h-[40px] items-center justify-center rounded-full border border-border bg-grouped-card px-4 py-2 active:opacity-80"
+              >
+                <Text className="font-goat-medium text-sm text-foreground">
+                  {gt("Browse files")}
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
+        </View>
+      )}
+    </View>
+  );
+}

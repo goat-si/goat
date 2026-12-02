@@ -25,6 +25,7 @@ import {
 } from "../../../components/solar";
 import { serializeComposerFileLink } from "../../../packages/shared/src/composerTrigger.ts";
 import { cn } from "../../../lib/utils";
+import { buildNativeAppIconRef, NativeAppLogo } from "../../assets/NativeAppLogo.tsx";
 
 export const COMPOSER_CHIP_NODE_NAMES = [
   "composer-mention",
@@ -33,6 +34,7 @@ export const COMPOSER_CHIP_NODE_NAMES = [
   "composer-tab",
   "composer-thread",
   "composer-app",
+  "composer-capability",
 ] as const;
 
 export type ComposerChipNodeName = (typeof COMPOSER_CHIP_NODE_NAMES)[number];
@@ -110,9 +112,20 @@ export interface ThreadChipAttrs {
 export interface AppChipAttrs {
   readonly bundleId: string;
   readonly name: string;
+  readonly bundlePath?: string | undefined;
+  readonly iconUrl?: string | undefined;
   readonly windowId: string;
   readonly windowTitle: string;
   readonly label: string;
+  readonly source: string;
+}
+
+export type ComposerCapabilitySlug = "browser" | "computer-use";
+
+export interface CapabilityChipAttrs {
+  readonly capability: ComposerCapabilitySlug;
+  readonly contextId: "capability_browser" | "capability_computer-use";
+  readonly label: "Browser" | "Computer";
   readonly source: string;
 }
 
@@ -122,7 +135,8 @@ export type ComposerChipInsertion =
   | { readonly type: "composer-model"; readonly attrs: ModelChipAttrs }
   | { readonly type: "composer-tab"; readonly attrs: TabChipAttrs }
   | { readonly type: "composer-thread"; readonly attrs: ThreadChipAttrs }
-  | { readonly type: "composer-app"; readonly attrs: AppChipAttrs };
+  | { readonly type: "composer-app"; readonly attrs: AppChipAttrs }
+  | { readonly type: "composer-capability"; readonly attrs: CapabilityChipAttrs };
 
 export function createMentionChipAttrs(
   rawPath: string,
@@ -214,19 +228,48 @@ export function createAppChipAttrs(
   bundleId: string,
   name: string,
   window?: { readonly windowId: string; readonly title: string } | null,
+  icon?: { readonly bundlePath?: string | undefined; readonly iconUrl?: string | undefined } | null,
 ): AppChipAttrs {
   const cleanName = name.trim() || bundleId.trim();
   const windowId = window?.windowId?.trim() ?? "";
   const windowTitle = window?.title?.trim() ?? "";
   const label = windowId && windowTitle ? `${cleanName} · ${windowTitle}` : cleanName;
+  const bundlePath = icon?.bundlePath?.trim() || undefined;
+  const iconUrl = icon?.iconUrl?.trim() || undefined;
   return {
     bundleId: bundleId.trim(),
     name: cleanName,
+    ...(bundlePath !== undefined ? { bundlePath } : {}),
+    ...(iconUrl !== undefined ? { iconUrl } : {}),
     windowId,
     windowTitle,
     label,
     source: formatAppChipMarkdown(bundleId, cleanName, window),
   };
+}
+
+export function formatCapabilityChipMarkdown(capability: ComposerCapabilitySlug): string {
+  return capability === "browser"
+    ? "[@Browser](capability:browser)"
+    : "[@Computer](capability:computer-use)";
+}
+
+export function createCapabilityChipAttrs(
+  capability: ComposerCapabilitySlug,
+): CapabilityChipAttrs {
+  return capability === "browser"
+    ? {
+        capability: "browser",
+        contextId: "capability_browser",
+        label: "Browser",
+        source: formatCapabilityChipMarkdown("browser"),
+      }
+    : {
+        capability: "computer-use",
+        contextId: "capability_computer-use",
+        label: "Computer",
+        source: formatCapabilityChipMarkdown("computer-use"),
+      };
 }
 
 const CHIP_WRAPPER_CLASS = "inline-flex align-baseline mx-0.5 select-none";
@@ -375,6 +418,8 @@ function ComposerThreadNodeView({ node, selected }: NodeViewProps) {
 function ComposerAppNodeView({ node, selected }: NodeViewProps) {
   const bundleId = String(node.attrs.bundleId ?? "");
   const name = String(node.attrs.name ?? "") || bundleId;
+  const bundlePath = String(node.attrs.bundlePath ?? "") || undefined;
+  const iconUrl = String(node.attrs.iconUrl ?? "") || undefined;
   const windowTitle = String(node.attrs.windowTitle ?? "");
   const label = String(node.attrs.label ?? "") || (windowTitle ? `${name} · ${windowTitle}` : name);
   const source = String(node.attrs.source ?? "");
@@ -393,8 +438,48 @@ function ComposerAppNodeView({ node, selected }: NodeViewProps) {
         data-composer-app-chip="true"
         data-app-bundle-id={bundleId}
       >
-        <MonitorIcon aria-hidden="true" />
+        <NativeAppLogo
+          app={buildNativeAppIconRef({ bundlePath, bundleId, name })}
+          iconUrl={iconUrl}
+          className="size-3.5"
+          fallback={<MonitorIcon aria-hidden="true" />}
+        />
         <ContextChipLabel>{label}</ContextChipLabel>
+      </ContextChip>
+    </NodeViewWrapper>
+  );
+}
+
+function ComposerCapabilityNodeView({ node, selected }: NodeViewProps) {
+  const capability: ComposerCapabilitySlug =
+    node.attrs.capability === "computer-use" ? "computer-use" : "browser";
+  const contextId =
+    String(node.attrs.contextId ?? "") ||
+    (capability === "browser" ? "capability_browser" : "capability_computer-use");
+  const label =
+    String(node.attrs.label ?? "") || (capability === "browser" ? "Browser" : "Computer");
+  const source = String(node.attrs.source ?? "") || formatCapabilityChipMarkdown(capability);
+  return (
+    <NodeViewWrapper
+      as="span"
+      contentEditable={false}
+      className={cn(CHIP_WRAPPER_CLASS, selected && CHIP_SELECTED_CLASS)}
+      data-composer-chip="capability"
+      data-composer-chip-source={source}
+    >
+      <ContextChip
+        kind="capability"
+        dir="ltr"
+        spellCheck={false}
+        data-composer-capability-chip="true"
+        data-capability-id={contextId}
+      >
+        {capability === "browser" ? (
+          <GlobeIcon aria-hidden="true" />
+        ) : (
+          <MonitorIcon aria-hidden="true" />
+        )}
+        <ContextChipLabel>@{label}</ContextChipLabel>
       </ContextChip>
     </NodeViewWrapper>
   );
@@ -548,6 +633,9 @@ export const ComposerAppExtension = Node.create({
     return {
       bundleId: { default: "" },
       name: { default: "" },
+      // Never hydrate host paths or icon URLs from pasted HTML.
+      bundlePath: { default: "", parseHTML: () => "" },
+      iconUrl: { default: "", parseHTML: () => "" },
       windowId: { default: "" },
       windowTitle: { default: "" },
       label: { default: "" },
@@ -565,6 +653,34 @@ export const ComposerAppExtension = Node.create({
   },
   addNodeView() {
     return ReactNodeViewRenderer(ComposerAppNodeView);
+  },
+});
+
+export const ComposerCapabilityExtension = Node.create({
+  name: "composer-capability",
+  group: "inline",
+  inline: true,
+  atom: true,
+  selectable: true,
+  addAttributes() {
+    return {
+      capability: { default: "browser" },
+      contextId: { default: "capability_browser" },
+      label: { default: "Browser" },
+      source: { default: "[@Browser](capability:browser)" },
+    };
+  },
+  parseHTML() {
+    return [{ tag: "span[data-composer-capability]" }];
+  },
+  renderHTML({ HTMLAttributes }) {
+    return ["span", { "data-composer-capability": "", ...HTMLAttributes }];
+  },
+  renderText({ node }) {
+    return String(node.attrs.source ?? "");
+  },
+  addNodeView() {
+    return ReactNodeViewRenderer(ComposerCapabilityNodeView);
   },
 });
 
@@ -605,5 +721,6 @@ export const COMPOSER_CHIP_EXTENSIONS: ReadonlyArray<AnyExtension> = [
   ComposerTabExtension,
   ComposerThreadExtension,
   ComposerAppExtension,
+  ComposerCapabilityExtension,
   ComposerChipKeymapExtension,
 ];

@@ -10,10 +10,17 @@ import { Atom } from "effect/reactivity";
 import { useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 
+import * as Dialog from "../../components/ui/Dialog";
 import { ThemedSwitch } from "../../components/ui/ThemedSwitch";
+import { useSafeGT } from "../../i18n/safeGT";
 import { useNowMinuteMs } from "../../lib/clock";
 import { appAtomRegistry } from "../../state/atom-registry";
+import { useEnvironments } from "../../state/environments";
 import { serverEnvironment } from "../../state/server";
+import {
+  buildRoutineRunConfirmationCopy,
+  isGoat2PairedPhonePresentation,
+} from "../routines/operationalRoutines";
 import { MobileBotCheckInForm } from "./MobileBotCheckInForm";
 import type { MobileCheckInDraft, MobileCheckInDraftUpdate } from "./mobileCheckInDraft";
 import { MobileBotPanelEmpty } from "./MobileBotPanelEmpty";
@@ -40,23 +47,35 @@ export function MobileBotRoutines(props: {
   readonly onCheckInDraftChange: MobileCheckInDraftUpdate;
 }) {
   const { environmentId, botName } = props;
+  const gt = useSafeGT();
+  const { presentationById } = useEnvironments();
+  const environmentPresentation = environmentId ? presentationById?.get(environmentId) : undefined;
+  const isGoat2Phone = isGoat2PairedPhonePresentation(environmentPresentation);
+  // Avoid flashing desktop-only creation controls before the environment presentation loads.
+  const hideMobileCreation =
+    isGoat2Phone || (environmentId !== null && environmentPresentation === undefined);
+  const machineLabel =
+    environmentPresentation?.entry?.target?.label ??
+    environmentPresentation?.serverConfig?.environment?.label ??
+    botName;
   // The card keeps its own clock for "Next run in …", so a minute re-renders it alone, not Home.
   const now = useNowMinuteMs();
   const rows =
     props.tasks && props.botThreadId ? botRoutineRows(props.tasks, props.botThreadId, now) : [];
   // Asking the bot for a routine needs no list, so the entry point never waits on it.
-  const newRoutine = props.onNewRoutine ? (
-    <Pressable
-      accessibilityRole="button"
-      onPress={props.onNewRoutine}
-      className="min-h-[44px] justify-center self-start"
-    >
-      <Text className="text-foreground underline">New routine</Text>
-    </Pressable>
-  ) : null;
+  const newRoutine =
+    !hideMobileCreation && props.onNewRoutine ? (
+      <Pressable
+        accessibilityRole="button"
+        onPress={props.onNewRoutine}
+        className="min-h-[44px] justify-center self-start"
+      >
+        <Text className="text-foreground underline">New routine</Text>
+      </Pressable>
+    ) : null;
   return (
     <>
-      {props.connected && props.tasks && environmentId && props.botThreadId ? (
+      {!hideMobileCreation && props.connected && props.tasks && environmentId && props.botThreadId ? (
         <MobileBotCheckInForm
           environmentId={environmentId}
           botThreadId={props.botThreadId}
@@ -88,6 +107,8 @@ export function MobileBotRoutines(props: {
             row={routine}
             task={props.tasks?.find((task) => task.id === routine.id)}
             botName={botName}
+            machineLabel={machineLabel}
+            confirmRunOnMachine={isGoat2Phone}
             onLayout={
               routine.id === props.focusRoutineId && props.onFocusedRowLayout
                 ? (y) => props.onFocusedRowLayout?.(y)
@@ -99,9 +120,11 @@ export function MobileBotRoutines(props: {
         <MobileBotPanelEmpty
           title="No routines yet"
           next={
-            newRoutine
-              ? `Ask ${botName} in chat to set up a routine, or start with New routine.`
-              : `Ask ${botName} in chat to set up a routine.`
+            isGoat2Phone
+              ? gt("Create, edit, or delete routines on desktop.")
+              : newRoutine
+                ? `Ask ${botName} in chat to set up a routine, or start with New routine.`
+                : `Ask ${botName} in chat to set up a routine.`
           }
         />
       )}
@@ -113,6 +136,11 @@ export function MobileBotRoutines(props: {
         >
           <Text className="text-foreground">{props.showAll ? "Show less" : "Show more"}</Text>
         </Pressable>
+      ) : null}
+      {isGoat2Phone && rows.length > 0 ? (
+        <Text className="pt-1 text-sm text-foreground-muted">
+          {gt("Create, edit, or delete routines on desktop.")}
+        </Text>
       ) : null}
     </>
   );
@@ -126,9 +154,12 @@ function MobileRoutineRow(props: {
   /** The routine as listed, whose recent runs draw under its first line. */
   readonly task: ScheduledTask | undefined;
   readonly botName: string;
+  readonly machineLabel: string;
+  readonly confirmRunOnMachine: boolean;
   readonly onLayout?: ((y: number) => void) | undefined;
 }) {
-  const { environmentId, row } = props;
+  const { environmentId, row, machineLabel, confirmRunOnMachine } = props;
+  const gt = useSafeGT();
   const canOperate = useAtomValue(
     serverEnvironment.setScheduledTaskEnabled.permissionAtom(environmentId),
   );
@@ -165,6 +196,27 @@ function MobileRoutineRow(props: {
       const failure = squashAtomCommandFailure(result);
       setRunError(failure instanceof Error ? failure.message : String(failure));
     }
+  };
+  const requestRunNow = () => {
+    if (!showRun || runInFlight.current) return;
+    if (!confirmRunOnMachine) {
+      void runNow();
+      return;
+    }
+    const copy = buildRoutineRunConfirmationCopy({
+      routineTitle: row.title,
+      machineLabel,
+      gt,
+    });
+    Dialog.confirm({
+      title: copy.title,
+      message: copy.message,
+      confirmText: copy.confirmText,
+      cancelText: copy.cancelText,
+      onConfirm: () => {
+        void runNow();
+      },
+    });
   };
   const toggle = async (enabled: boolean) => {
     if (busy) return;
@@ -235,7 +287,7 @@ function MobileRoutineRow(props: {
           accessibilityRole="button"
           accessibilityState={{ disabled: running }}
           disabled={running}
-          onPress={() => void runNow()}
+          onPress={requestRunNow}
           className="min-h-[44px] self-start justify-center"
         >
           <Text className="text-foreground">Run now</Text>

@@ -42,7 +42,9 @@ vi.mock("@react-navigation/native", () => ({
   useNavigation: () => ({ navigate: vi.fn() }),
 }));
 vi.mock("../../components/ui/AppText", () => ({
-  AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
+  AppText: ({ children, className }: { children?: ReactNode; className?: string }) => (
+    <span className={className}>{children}</span>
+  ),
 }));
 vi.mock("../../components/ui/AppSymbol", () => ({
   SymbolView: () => null,
@@ -139,6 +141,7 @@ async function renderDiff(row: OrchestrationV2ProjectedTurnItem) {
     root.render(<FileChangeInlineDiff environmentId={ENV_ID} row={row} />),
   );
   return {
+    container,
     text: container.textContent ?? "",
     unmount: () => act(async () => root.unmount()),
   };
@@ -153,6 +156,11 @@ describe("FileChangeInlineDiff", () => {
       expect(view.text).toContain("+const a = 2;");
       expect(harness.turnItemDetailCalls).toEqual([null]);
       expect(harness.checkpointDiffCalls[0]).toMatchObject({ environmentId: null, threadId: null });
+      const diffSpan = [...view.container.querySelectorAll("span")].find((el) =>
+        el.textContent?.includes("+const a = 2;"),
+      );
+      expect(diffSpan?.className).toContain("text-xs");
+      expect(diffSpan?.className).not.toContain("text-2xs");
     } finally {
       await view.unmount();
     }
@@ -165,6 +173,11 @@ describe("FileChangeInlineDiff", () => {
       expect(view.text).toContain("src/app.ts");
       expect(view.text).toContain("+new");
       expect(harness.turnItemDetailCalls).toEqual([null]);
+      const rawDiffSpan = [...view.container.querySelectorAll("span")].find((el) =>
+        el.textContent?.includes("+new"),
+      );
+      expect(rawDiffSpan?.className).toContain("text-xs");
+      expect(rawDiffSpan?.className).not.toContain("text-2xs");
     } finally {
       await view.unmount();
     }

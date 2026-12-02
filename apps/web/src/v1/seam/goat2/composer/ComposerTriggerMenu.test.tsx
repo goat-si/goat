@@ -256,9 +256,13 @@ describe("ComposerTriggerMenu + ComposerPromptEditor (W5-S2 integration)", () =>
       ),
     ).toBeNull();
 
-    // ArrowDown must move highlight WITHOUT triggering prompt history!
+    // ArrowDown/ArrowUp must move highlight WITHOUT triggering prompt history! (`@App` also
+    // matches the @Computer capability by description, so step down and back to App.tsx.)
     act(() => {
       textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+    });
+    act(() => {
+      textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }));
     });
     expect(historyCalls).toEqual([]);
 

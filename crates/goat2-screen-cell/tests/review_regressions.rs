@@ -1524,3 +1524,54 @@ fn empty_target_guard_accepts_both_realms_and_null_prototype() {
         assert!(ctx.eval::<bool, _>(code).unwrap());
     });
 }
+
+#[test]
+fn screen_app_and_press_normalize_camel_case_aliases() {
+    let mut p = ChildProcess::new();
+    p.cell(
+        "camel-app-bind",
+        r#"return await (async () => {
+          const app = await screen.app({ bundleId: 'com.apple.ActivityMonitor', windowId: 701 });
+          await app.press('Enter', { deliveryMode: 'foreground' });
+          let conflict = false;
+          try {
+            await app.press('Enter', { delivery_mode: 'background', deliveryMode: 'foreground' });
+          } catch (e) {
+            conflict = e.code === 'invalid_argument' && e.nothingSent === true;
+          }
+          let bundleConflict = false;
+          try {
+            await screen.app({ bundle_id: 'a', bundleId: 'b', window_id: 1 });
+          } catch (e) {
+            bundleConflict = e.code === 'invalid_argument' && e.nothingSent === true;
+          }
+          return { windowId: app.windowId, conflict, bundleConflict };
+        })()"#,
+    );
+    let bind = p.next_work();
+    assert_eq!(bind["method"], "bind_app", "{bind}");
+    assert_eq!(
+        bind["args"],
+        json!([{"bundle_id": "com.apple.ActivityMonitor", "window_id": 701}]),
+        "camelCase bundleId/windowId must normalize to snake_case on wire: {bind}"
+    );
+    let reference = json!({"id":"app-1","kind":"app","environmentId":"env","runId":"run","turnId":"turn","generation":1});
+    p.send(json!({"t":"reply","cellId":"camel-app-bind","callId":bind["callId"],"result":{"v":{"targetRef":reference,"windowId":701}}}));
+    let press = p.next_work();
+    assert_eq!(press["method"], "press_key", "{press}");
+    assert_eq!(
+        press["args"][0]["delivery_mode"],
+        json!("foreground"),
+        "{press}"
+    );
+    assert!(press["args"][0].get("deliveryMode").is_none(), "{press}");
+    p.send(
+        json!({"t":"reply","cellId":"camel-app-bind","callId":press["callId"],"result":{"v":{}}}),
+    );
+    let result = p.next_work();
+    assert_eq!(result["t"], "result", "{result}");
+    assert_eq!(
+        result["value"],
+        json!({"windowId": 701, "conflict": true, "bundleConflict": true})
+    );
+}

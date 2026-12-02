@@ -24,6 +24,7 @@ import {
   ProviderInstanceId,
   ThreadId,
   ORCHESTRATION_V2_WS_METHODS,
+  type OrchestrationV2ShellSnapshot,
   type OrchestrationV2ThreadDetailSnapshot,
 } from "@goat/contracts";
 import { describe, expect, it } from "@effect/vitest";
@@ -36,7 +37,10 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { vi } from "vite-plus/test";
 
-import { v2Projection } from "../../../../packages/v1/client-runtime/src/state/orchestrationV2TestFixtures";
+import {
+  v2Projection,
+  v2ShellSnapshot,
+} from "../../../../packages/v1/client-runtime/src/state/orchestrationV2TestFixtures";
 import type { WsRpcProtocolClient } from "../../../../packages/v1/client-runtime/src/rpc/protocol";
 import type { RpcSession } from "@goat/client-runtime/rpc/session";
 import { threadRouteIsHydrating } from "../features/threads/thread-route-hydration";
@@ -209,6 +213,9 @@ const snapshot: OrchestrationV2ThreadDetailSnapshot = {
 
 const setup = Effect.fn("MobileThreadTest.setup")(function* (options?: {
   readonly cacheRead?: Effect.Effect<Option.Option<OrchestrationV2ThreadDetailSnapshot>>;
+  readonly shellCacheRead?: (
+    id: EnvironmentId,
+  ) => Effect.Effect<Option.Option<OrchestrationV2ShellSnapshot>>;
   readonly database?: MobileDatabase.MobileDatabase["Service"];
 }) {
   vi.resetModules();
@@ -288,7 +295,7 @@ const setup = Effect.fn("MobileThreadTest.setup")(function* (options?: {
       Persistence.EnvironmentCacheStore.of({
         loadShellMeta: () => Effect.succeedNone,
         saveShellMeta: () => Effect.void,
-        loadShell: () => Effect.succeedNone,
+        loadShell: (id) => options?.shellCacheRead?.(id) ?? Effect.succeedNone,
         saveShell: () => Effect.void,
         loadThread: () => options?.cacheRead ?? Effect.succeedNone,
         saveThread: () => Effect.void,
@@ -589,6 +596,41 @@ describe("environmentThreadDetails", () => {
         expect(bootstrap.persistedCursor).toEqual({ epoch: "epoch-t1", seq: 21 });
         expect(bootstrap.cachedUpdatedAt).toBe(1_700_000_000_555);
         expect(bootstrap.cachedSnapshot?.projection.thread.id).toBe(threadId);
+      }),
+  );
+
+  it.effect(
+    "cachedShellSnapshotAtom loads sleeping machine L2 shell snapshots once and retains them across unsubscribe/resubscribe without flashing null",
+    () =>
+      Effect.gen(function* () {
+        const sleepingEnv = EnvironmentId.make("sleeping-peer-17");
+        const loadedIds: EnvironmentId[] = [];
+        const h = yield* setup({
+          shellCacheRead: (id) =>
+            Effect.sync(() => {
+              loadedIds.push(id);
+              return id === sleepingEnv ? Option.some(v2ShellSnapshot) : Option.none();
+            }),
+        });
+        const atom = h.threads.cachedShellSnapshotAtom(sleepingEnv);
+        const unmount = h.registry.mount(atom);
+        yield* settle;
+        expect(loadedIds).toEqual([sleepingEnv]);
+        expect(h.registry.get(atom)).toEqual(v2ShellSnapshot);
+
+        // Simulate leaving Home/Bots (useAtomValueWhileVisible drops the last subscriber) and
+        // letting AtomRegistry's idle removal task run.
+        unmount();
+        yield* settle;
+        yield* settle;
+
+        // Returning to Home/Bots must immediately read the retained snapshot (never null) with no
+        // redundant SQLite re-read.
+        const remount = h.registry.mount(atom);
+        yield* Effect.addFinalizer(() => Effect.sync(remount));
+        expect(h.registry.get(atom)).toEqual(v2ShellSnapshot);
+        yield* settle;
+        expect(loadedIds).toEqual([sleepingEnv]);
       }),
   );
 });

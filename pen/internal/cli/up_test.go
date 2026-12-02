@@ -188,16 +188,38 @@ func TestUpClearsTheDownRecordAlsoWithoutTheService(t *testing.T) {
 }
 
 // A person or another supervisor running goat2-pen up --foreground must not read a refused start as success.
-func TestUpForegroundWithARefusedOrMissingRelayListFails(t *testing.T) {
+func TestUpForegroundWithARefusedRelayListFails(t *testing.T) {
 	t.Setenv("SYSTEMD_EXEC_PID", "")
 	t.Setenv("XPC_SERVICE_NAME", "")
-	for _, relay := range []string{"http://relay.example.com", ""} {
+	for _, relay := range []string{"http://relay.example.com", "ftp://relay.example.com"} {
 		st := storeWithRelay(t, relay)
 		t.Setenv("GOAT2_PEN_HOME", st.Dir)
 		var out, errOut bytes.Buffer
 		if code := RunUp([]string{"--foreground"}, &out, &errOut); code == 0 {
 			t.Fatalf("relay %q: exit 0 (%q); want a failure", relay, errOut.String())
 		}
+	}
+}
+
+func TestUpStartsCleanlyWithZeroRelays(t *testing.T) {
+	st := tmpStore(t)
+	t.Setenv("GOAT2_PEN_TEST_MAIN", "1")
+	t.Setenv("GOAT2_PEN_HOME", st.Dir)
+	t.Setenv("GOAT2_PEN_SERVICE", "none")
+	t.Setenv("GOAT2_PEN_HOSTKEYS", "none")
+	t.Setenv("GOAT2_PEN_SSH_DIR", filepath.Join(st.Dir, "ssh"))
+	t.Cleanup(func() { RunDown(nil, io.Discard, io.Discard) })
+
+	var out, errOut bytes.Buffer
+	if code := RunUp([]string{"--no-service", "--name", "direct-only"}, &out, &errOut); code != 0 {
+		t.Fatalf("goat2-pen up without relay exit %d: %s", code, errOut.String())
+	}
+	var s daemon.Status
+	if err := daemon.Call(st, daemon.Request{Op: "status"}, &s); err != nil {
+		t.Fatalf("status on zero-relay daemon: %v", err)
+	}
+	if s.Name != "direct-only" || s.Relay != "" || len(s.Relays) != 0 {
+		t.Fatalf("zero-relay status = %+v, want name direct-only and empty relays", s)
 	}
 }
 

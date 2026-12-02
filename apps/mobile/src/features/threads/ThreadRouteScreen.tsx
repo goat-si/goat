@@ -51,8 +51,7 @@ import { scopedThreadKey } from "../../lib/scopedEntities";
 import { NATIVE_LIQUID_GLASS_SUPPORTED } from "../../native/native-glass";
 import { connectionTone } from "../connection/connectionTone";
 import {
-  useRemoteConnections,
-  useRemoteConnectionStatus,
+  useReconnectEnvironment,
   useRemoteEnvironmentRuntime,
 } from "../../state/use-remote-environment-registry";
 import { useKnownTerminalSessions } from "../../state/use-terminal-session";
@@ -142,7 +141,6 @@ export function ThreadRouteScreen(props: ThreadRouteScreenProps) {
 function LiveThreadRouteController(props: ThreadRouteScreenProps) {
   useAndroidWorkspaceBack();
   const connectionsReady = useConnectionsReady();
-  const { connectionState } = useRemoteConnectionStatus();
   const { selectedThread, selectedThreadRef, selectedThreadCreation } = useThreadSelection();
   const params = props.route.params ?? {};
   const environmentIdRaw = firstRouteParam(params.environmentId);
@@ -163,7 +161,7 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
   }, [environmentId]);
   const routeEnvironmentRuntime = useRemoteEnvironmentRuntime(environmentId);
   const routeEnvironmentShellState = useEnvironmentShellReadiness(environmentId);
-  const { onReconnectEnvironment } = useRemoteConnections();
+  const onReconnectEnvironment = useReconnectEnvironment();
   const navigation = useNavigation();
   const routeName = useRoute().name;
   const resolvedCreationThreadId =
@@ -201,8 +199,7 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
     redirectedCreationRef.current = transitionKey;
     replaceWithResolvedThread(selectedThreadRef.environmentId, resolvedCreationThreadId);
   }, [props.inspectorPresentation, resolvedCreationThreadId, routeName, selectedThreadRef]);
-  const routeConnectionState =
-    routeEnvironmentRuntime?.connectionState ?? (environmentId ? "available" : connectionState);
+  const routeConnectionState = routeEnvironmentRuntime?.connectionState ?? "available";
   const routeThreadKey = routeThreadIdentity(environmentId, threadIdRaw);
   const selectedThreadKey =
     selectedThread === null
@@ -314,8 +311,7 @@ function ThreadRouteContent(
   const headerColor = themeVariables["--color-header"];
   const { fileInspector, layout, panes, showAuxiliaryPane, toggleAuxiliaryPane } =
     useAdaptiveWorkspaceLayout();
-  const { connectionState } = useRemoteConnectionStatus();
-  const { onReconnectEnvironment } = useRemoteConnections();
+  const onReconnectEnvironment = useReconnectEnvironment();
   const {
     selectedThread,
     selectedThreadCreation,
@@ -480,8 +476,7 @@ function ThreadRouteContent(
     if (previewTarget) revealPreview();
   }, [previewTarget]);
   const routeEnvironmentRuntime = useRemoteEnvironmentRuntime(environmentId);
-  const routeConnectionState =
-    routeEnvironmentRuntime?.connectionState ?? (environmentId ? "available" : connectionState);
+  const routeConnectionState = routeEnvironmentRuntime?.connectionState ?? "available";
   const routeConnectionError = routeEnvironmentRuntime?.connectionError ?? null;
   const selectedThreadWithDraftSettings = selectedThread
     ? {

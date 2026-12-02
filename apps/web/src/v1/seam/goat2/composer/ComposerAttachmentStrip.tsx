@@ -2,8 +2,9 @@
 // Adapted from GOAT v1 apps/web/src/components/chat/ComposerAttachmentStrip.tsx (:110-308 image row, :406-500 file list).
 import { useState } from "react";
 import { formatAttachmentSize } from "@goat/client-runtime/state/attachments";
-import { CircleAlertIcon, XIcon } from "../../../components/solar";
+import { CircleAlertIcon, TextIcon, XIcon } from "../../../components/solar";
 import { Button } from "../../../components/ui/button";
+import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "../../../components/ui/popover";
 import { RefreshIcon } from "../../../components/ui/refresh-icon";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
 import { PierreEntryIcon } from "../../../components/chat/PierreEntryIcon";
@@ -55,13 +56,23 @@ export function ComposerAttachmentStrip(props: {
         >
           {images.map((image) => {
             const safePreviewUrl = sanitizeMediaUrl(image.previewUrl, "image");
+            const snapShotContext = image.snapShotContext;
+            const snapShotLabel =
+              snapShotContext?.appName?.trim() ||
+              snapShotContext?.windowTitle?.trim() ||
+              null;
             return (
             <div
               key={image.id}
               data-composer-attachment={image.id}
               data-attachment-type="image"
               data-attachment-status={image.status}
-              className="group/attachment relative h-16 w-16 shrink-0 overflow-hidden rounded-lg border border-border/80 bg-background"
+              data-snapshot-attachment={snapShotContext ? "true" : undefined}
+              className={
+                snapShotContext
+                  ? "group/attachment relative h-16 w-36 shrink-0 overflow-hidden rounded-lg border border-border/80 bg-background"
+                  : "group/attachment relative h-16 w-16 shrink-0 overflow-hidden rounded-lg border border-border/80 bg-background"
+              }
             >
               {safePreviewUrl ? (
                 <button
@@ -81,6 +92,68 @@ export function ComposerAttachmentStrip(props: {
                   {image.name}
                 </div>
               )}
+              {snapShotContext && image.status !== "uploading" ? (
+                <div
+                  data-snapshot-context-badge="true"
+                  className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-between gap-1 bg-linear-to-t from-black/85 via-black/60 to-transparent px-1.5 pb-1 pt-3 text-white"
+                >
+                  <div className="min-w-0 flex-1">
+                    {snapShotLabel ? (
+                      <div className="truncate text-3xs font-medium leading-3">{snapShotLabel}</div>
+                    ) : null}
+                    {snapShotContext.windowTitle &&
+                    snapShotContext.windowTitle.trim() !== snapShotLabel ? (
+                      <div className="truncate text-[9px] leading-3 text-white/75">
+                        {snapShotContext.windowTitle.trim()}
+                      </div>
+                    ) : null}
+                  </div>
+                  {snapShotContext.accessibilitySummary?.trim() ? (
+                    <Popover>
+                      <Tooltip>
+                        <TooltipTrigger
+                          render={
+                            <PopoverTrigger
+                              render={
+                                <Button
+                                  type="button"
+                                  variant="overlay"
+                                  size="icon-micro"
+                                  data-snapshot-context-trigger="true"
+                                  className="pointer-events-auto shrink-0"
+                                  aria-label="View snapshot accessibility context"
+                                  onClick={(event) => event.stopPropagation()}
+                                />
+                              }
+                            />
+                          }
+                        >
+                          <TextIcon className="size-3" aria-hidden="true" />
+                        </TooltipTrigger>
+                        <TooltipPopup side="top">Snapshot context</TooltipPopup>
+                      </Tooltip>
+                      <PopoverPopup side="top" align="center" width="md">
+                        <div className="max-h-64 space-y-1.5 overflow-y-auto text-xs">
+                          <PopoverTitle>Snapshot context</PopoverTitle>
+                          {snapShotContext.appName ? (
+                            <div className="text-secondary-label">
+                              App: <span className="text-foreground">{snapShotContext.appName}</span>
+                            </div>
+                          ) : null}
+                          {snapShotContext.windowTitle ? (
+                            <div className="text-secondary-label">
+                              Window: <span className="text-foreground">{snapShotContext.windowTitle}</span>
+                            </div>
+                          ) : null}
+                          <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded border border-border/70 bg-muted/45 p-2 font-mono text-2xs leading-4 text-foreground">
+                            {snapShotContext.accessibilitySummary}
+                          </pre>
+                        </div>
+                      </PopoverPopup>
+                    </Popover>
+                  ) : null}
+                </div>
+              ) : null}
               {image.status === "uploading" ? (
                 <span className="pointer-events-none absolute inset-x-0 bottom-0 bg-background/85 px-1 text-center text-3xs text-foreground">
                   {formatAttachmentUploadProgress(image.progress ?? 0)}

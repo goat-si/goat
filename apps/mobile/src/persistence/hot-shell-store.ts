@@ -65,12 +65,22 @@ export interface HotShellKvStore {
   readonly setStringSync: (key: string, value: string) => void;
   readonly deleteKeySync: (key: string) => void;
   readonly clearAllSync: () => void;
+  readonly flushBatchAsync?: (
+    entries: ReadonlyArray<readonly [key: string, value: string | null]>,
+  ) => Promise<void>;
 }
 
 export interface SyncSqliteDatabaseLike {
   readonly execSync: (sql: string) => void;
   readonly getFirstSync: <T>(sql: string, ...params: ReadonlyArray<string | number>) => T | null;
   readonly runSync: (sql: string, ...params: ReadonlyArray<string | number>) => unknown;
+  readonly runAsync?: (sql: string, ...params: ReadonlyArray<string | number>) => Promise<unknown>;
+  readonly withTransactionAsync?: (task: () => Promise<void>) => Promise<void>;
+  readonly withExclusiveTransactionAsync?: (
+    task: (transaction: {
+      readonly runAsync: (sql: string, ...params: ReadonlyArray<string | number>) => Promise<unknown>;
+    }) => Promise<void>,
+  ) => Promise<void>;
 }
 
 export interface HotShellWriteResult {
@@ -120,12 +130,25 @@ export function createMemoryKvBackend(): HotShellKvStore {
 export function createSqliteSyncKvBackend(database: SyncSqliteDatabaseLike): HotShellKvStore {
   database.execSync(
     `PRAGMA journal_mode = WAL;
+     PRAGMA synchronous = NORMAL;
+     PRAGMA busy_timeout = 5000;
+     PRAGMA temp_store = MEMORY;
      CREATE TABLE IF NOT EXISTS hot_shell_kv (
        key TEXT PRIMARY KEY NOT NULL,
        value TEXT NOT NULL,
        updated_at INTEGER NOT NULL
      ) WITHOUT ROWID;`,
   );
+
+  const upsertSql = `INSERT INTO hot_shell_kv (key, value, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT (key) DO UPDATE SET
+           value = excluded.value,
+           updated_at = excluded.updated_at`;
+
+  const runAsync = database.runAsync;
+  const maxUpsertsPerStatement = 300;
+  const maxDeletesPerStatement = 500;
 
   return {
     getStringSync: (key) => {
@@ -136,16 +159,7 @@ export function createSqliteSyncKvBackend(database: SyncSqliteDatabaseLike): Hot
       return row?.value ?? null;
     },
     setStringSync: (key, value) => {
-      database.runSync(
-        `INSERT INTO hot_shell_kv (key, value, updated_at)
-         VALUES (?, ?, ?)
-         ON CONFLICT (key) DO UPDATE SET
-           value = excluded.value,
-           updated_at = excluded.updated_at`,
-        key,
-        value,
-        Date.now(),
-      );
+      database.runSync(upsertSql, key, value, Date.now());
     },
     deleteKeySync: (key) => {
       database.runSync("DELETE FROM hot_shell_kv WHERE key = ?", key);
@@ -153,6 +167,51 @@ export function createSqliteSyncKvBackend(database: SyncSqliteDatabaseLike): Hot
     clearAllSync: () => {
       database.runSync("DELETE FROM hot_shell_kv");
     },
+    ...(typeof runAsync === "function"
+      ? {
+          // Run single-statement multi-row upserts/deletes directly on the configured connection
+          // so WAL + synchronous=NORMAL + busy_timeout=5000 stay in effect (expo-sqlite's
+          // withExclusiveTransactionAsync opens a fresh connection without those pragmas).
+          flushBatchAsync: async (
+            entries: ReadonlyArray<readonly [key: string, value: string | null]>,
+          ) => {
+            if (entries.length === 0) return;
+            const upserts: Array<readonly [string, string]> = [];
+            const deletes: Array<string> = [];
+            for (const [key, value] of entries) {
+              if (value === null) deletes.push(key);
+              else upserts.push([key, value]);
+            }
+            const now = Date.now();
+            for (let i = 0; i < upserts.length; i += maxUpsertsPerStatement) {
+              const chunk = upserts.slice(i, i + maxUpsertsPerStatement);
+              const placeholders = chunk.map(() => "(?, ?, ?)").join(", ");
+              const params: Array<string | number> = [];
+              for (const [key, value] of chunk) {
+                params.push(key, value, now);
+              }
+              await runAsync.call(
+                database,
+                `INSERT INTO hot_shell_kv (key, value, updated_at)
+                 VALUES ${placeholders}
+                 ON CONFLICT (key) DO UPDATE SET
+                   value = excluded.value,
+                   updated_at = excluded.updated_at`,
+                ...params,
+              );
+            }
+            for (let i = 0; i < deletes.length; i += maxDeletesPerStatement) {
+              const chunk = deletes.slice(i, i + maxDeletesPerStatement);
+              const placeholders = chunk.map(() => "?").join(", ");
+              await runAsync.call(
+                database,
+                `DELETE FROM hot_shell_kv WHERE key IN (${placeholders})`,
+                ...chunk,
+              );
+            }
+          },
+        }
+      : {}),
   };
 }
 
@@ -389,6 +448,17 @@ export const defaultHotShellKvStore: HotShellKvStore = {
   setStringSync: (key, value) => getDefaultHotShellStore().kv.setStringSync(key, value),
   deleteKeySync: (key) => getDefaultHotShellStore().kv.deleteKeySync(key),
   clearAllSync: () => getDefaultHotShellStore().kv.clearAllSync(),
+  flushBatchAsync: async (entries) => {
+    const kv = getDefaultHotShellStore().kv;
+    if (kv.flushBatchAsync !== undefined) {
+      await kv.flushBatchAsync(entries);
+      return;
+    }
+    for (const [key, value] of entries) {
+      if (value === null) kv.deleteKeySync(key);
+      else kv.setStringSync(key, value);
+    }
+  },
 };
 
 /**
@@ -475,11 +545,27 @@ export function clearHotShellSnapshotSync(): void {
   getDefaultHotShellStore().clearHotShellSnapshotSync();
 }
 
+const hotShellStoreResetHooks = new Set<() => void>();
+
+export function registerHotShellStoreResetHook(hook: () => void): () => void {
+  hotShellStoreResetHooks.add(hook);
+  return () => {
+    hotShellStoreResetHooks.delete(hook);
+  };
+}
+
 export function resetHotShellStoreForTests(
   kv?: HotShellKvStore,
   options?: { readonly durable?: boolean },
 ): HotShellStore {
   singletonDurable = options?.durable ?? false;
   singletonStore = createHotShellStore(kv ?? createMemoryKvBackend());
+  for (const hook of hotShellStoreResetHooks) {
+    try {
+      hook();
+    } catch {
+      // Best-effort test reset hook.
+    }
+  }
   return singletonStore;
 }

@@ -117,14 +117,28 @@ async fn cli_version(
 const SESSION_WINDOW_MINS: u64 = 5 * 60;
 const WEEKLY_WINDOW_MINS: u64 = 7 * 24 * 60;
 
-fn unavailable(instance_id: &ProviderInstanceId) -> ProbeUsageUpdate {
+fn unavailable(instance_id: &ProviderInstanceId, detail: impl Into<String>) -> ProbeUsageUpdate {
     ProbeUsageUpdate::Snapshot(ProviderUsageSnapshot {
         provider_instance_id: instance_id.clone(),
         account_id: None,
         checked_at: rfc3339_ms(now_ms()),
         windows: Vec::new(),
         status: Some(ProviderUsageStatus::Unavailable),
+        status_detail: Some(detail.into()),
     })
+}
+
+fn unsupported_version_detail(version: Option<(u64, u64, u64)>) -> String {
+    match version {
+        Some((maj, min, patch)) => format!(
+            "agy {maj}.{min}.{patch} < {}.{}.{} — run agy update",
+            MIN_USAGE_VERSION.0, MIN_USAGE_VERSION.1, MIN_USAGE_VERSION.2
+        ),
+        None => format!(
+            "agy CLI < {}.{}.{} — run agy update",
+            MIN_USAGE_VERSION.0, MIN_USAGE_VERSION.1, MIN_USAGE_VERSION.2
+        ),
+    }
 }
 
 fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
@@ -206,7 +220,7 @@ pub fn usage_windows(output: &Value) -> Option<Vec<ProviderUsageWindow>> {
 pub enum UsageRun {
     Windows(Vec<ProviderUsageWindow>),
     /// The CLI is older than [MIN_USAGE_VERSION] or its version is unknown: not run.
-    UnsupportedVersion,
+    UnsupportedVersion(Option<(u64, u64, u64)>),
     /// Timed out, failed, or answered with something other than the usage command.
     Failed,
 }
@@ -236,7 +250,7 @@ async fn run_usage_with(
         // as an old CLI).
         Err(()) => return UsageRun::Failed,
         Ok(version) if version.is_none_or(|v| v < MIN_USAGE_VERSION) => {
-            return UsageRun::UnsupportedVersion;
+            return UsageRun::UnsupportedVersion(version);
         }
         Ok(_) => {}
     }
@@ -285,11 +299,14 @@ pub async fn probe_antigravity_usage(
     }
     let Ok((runtime, command)) = crate::probe::antigravity::runtime_and_command(factory, config)
     else {
-        return unavailable(instance_id);
+        return unavailable(instance_id, "Could not resolve agy CLI runtime for /usage");
     };
     // The managed agy_acp_server serves ACP only; it has no usage command.
     if runtime.managed {
-        return unavailable(instance_id);
+        return unavailable(
+            instance_id,
+            "Managed ACP server does not support /usage; install the agy CLI",
+        );
     }
     let (_, env) = crate::probe::support::command_environments(&command);
     let profile = factory.flavor().account_profile();
@@ -301,8 +318,12 @@ pub async fn probe_antigravity_usage(
             checked_at: rfc3339_ms(now_ms()),
             windows,
             status: None,
+            status_detail: None,
         }),
-        UsageRun::UnsupportedVersion | UsageRun::Failed => unavailable(instance_id),
+        UsageRun::UnsupportedVersion(version) => {
+            unavailable(instance_id, unsupported_version_detail(version))
+        }
+        UsageRun::Failed => unavailable(instance_id, "agy usage check failed or timed out"),
     }
 }
 
@@ -503,7 +524,10 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn an_old_or_unknown_cli_never_gets_the_usage_command() {
-        for version in ["1.5.19", "agy (unknown)"] {
+        for (version, expected) in [
+            ("1.5.19", UsageRun::UnsupportedVersion(Some((1, 5, 19)))),
+            ("agy (unknown)", UsageRun::UnsupportedVersion(None)),
+        ] {
             let dir = tempfile::tempdir().unwrap();
             let agy = fake_agy(dir.path(), version, "echo '{}'");
             let run = run_usage_with(
@@ -514,11 +538,36 @@ mod tests {
                 Duration::from_secs(30),
             )
             .await;
-            assert_eq!(run, UsageRun::UnsupportedVersion, "{version}");
+            assert_eq!(run, expected, "{version}");
             assert!(
                 !dir.path().join("args.log").exists(),
                 "{version}: usage ran"
             );
+        }
+    }
+
+    #[test]
+    fn unsupported_version_detail_and_unavailable_snapshots_carry_concise_reasons() {
+        assert_eq!(
+            unsupported_version_detail(Some((1, 5, 19))),
+            "agy 1.5.19 < 1.5.20 — run agy update"
+        );
+        assert_eq!(
+            unsupported_version_detail(None),
+            "agy CLI < 1.5.20 — run agy update"
+        );
+        let id = ProviderInstanceId::new("antigravity");
+        match unavailable(&id, unsupported_version_detail(Some((1, 5, 19)))) {
+            ProbeUsageUpdate::Snapshot(snap) => {
+                assert_eq!(snap.provider_instance_id, id);
+                assert_eq!(snap.status, Some(ProviderUsageStatus::Unavailable));
+                assert_eq!(
+                    snap.status_detail.as_deref(),
+                    Some("agy 1.5.19 < 1.5.20 — run agy update")
+                );
+                assert!(snap.windows.is_empty());
+            }
+            other => panic!("expected unavailable snapshot, got {other:?}"),
         }
     }
 

@@ -266,4 +266,40 @@ describe("MobileSocketGovernor", () => {
 
     gov.dispose();
   });
+
+  it("coalesces idle touch() calls without clearing and re-creating setTimeout on every frame", () => {
+    const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
+    const clearTimeoutSpy = vi.spyOn(globalThis, "clearTimeout");
+    const closed: Array<string> = [];
+    const gov = createMobileSocketGovernor();
+    try {
+      gov.setHomeMachine("home-node");
+      const lease = gov.acquireSocket({
+        socketId: "direct-burst",
+        nodeId: "m-burst",
+        role: "direct",
+        routeKind: "relay",
+        close: () => closed.push("direct-burst"),
+      });
+
+      const setBefore = setTimeoutSpy.mock.calls.length;
+      const clearBefore = clearTimeoutSpy.mock.calls.length;
+      for (let i = 0; i < 100; i++) {
+        vi.advanceTimersByTime(100);
+        lease.touch();
+      }
+      expect(setTimeoutSpy.mock.calls.length - setBefore).toBe(0);
+      expect(clearTimeoutSpy.mock.calls.length - clearBefore).toBe(0);
+
+      // Idle deadline was extended to last touch (10s) + 60s = 70s total.
+      vi.advanceTimersByTime(59_999);
+      expect(closed).toEqual([]);
+      vi.advanceTimersByTime(1);
+      expect(closed).toEqual(["direct-burst"]);
+    } finally {
+      gov.dispose();
+      setTimeoutSpy.mockRestore();
+      clearTimeoutSpy.mockRestore();
+    }
+  });
 });

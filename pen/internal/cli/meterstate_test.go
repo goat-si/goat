@@ -256,3 +256,43 @@ func TestServeReportsBothAServeFailureAndAFailedFinalSave(t *testing.T) {
 		t.Fatalf("serve: %v, want the listener's error and the failed final save", err)
 	}
 }
+
+func TestMeterKeeperRestoresNonNodeAccountIDs(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "meter.json")
+	id, err := ident.Generate(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	acctID := "acct_owner_42"
+	snap := fmt.Sprintf(
+		`{"v":2,"accounts":[{"id":%q,"month":%q,"day":%d,"used":7,"tokens":5,"refilledMs":1},{"id":%q,"month":%q,"day":%d,"used":19,"tokens":11,"refilledMs":1}]}`,
+		id.NodeID(), now.Format("2006-01"), now.Unix()/86400,
+		acctID, now.Format("2006-01"), now.Unix()/86400,
+	)
+	if err := os.WriteFile(path, []byte(snap), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rs := meteredRelay()
+	save, err := meterKeeper(serveConfig{meterState: path}, rs)
+	if err != nil {
+		t.Fatalf("meterKeeper failed on valid non-NodeID accountId: %v", err)
+	}
+	if u, ok := rs.Usage(id.NodeID()); !ok || u.Used != 7 {
+		t.Fatalf("node usage = %+v (%v), want used=7", u, ok)
+	}
+	if u, ok := rs.Usage(acctID); !ok || u.Used != 19 {
+		t.Fatalf("account usage = %+v (%v), want used=19", u, ok)
+	}
+	if err := save(true); err != nil {
+		t.Fatalf("final save: %v", err)
+	}
+	rs2 := meteredRelay()
+	if _, err := meterKeeper(serveConfig{meterState: path}, rs2); err != nil {
+		t.Fatalf("second meterKeeper reload: %v", err)
+	}
+	if u, ok := rs2.Usage(acctID); !ok || u.Used != 19 {
+		t.Fatalf("reloaded account usage = %+v (%v), want used=19", u, ok)
+	}
+}

@@ -1,0 +1,815 @@
+// GOAT 1 parity Fleet Update modal (`App & servers` | `Runtimes` + `Sync OpenCodex` + `Update N` + SSH prepare).
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import type {
+  FleetAppOrServerUpdateItem,
+  FleetUpdateCheckResult,
+  OpenCodexSyncResult,
+} from "../../../../host/fleetUpdateRpc.ts";
+import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
+import { useWebT } from "../../../../i18n/index.ts";
+import { RefreshCwIcon, XIcon } from "../../../components/solar";
+import { Button } from "../../../components/ui/button";
+import {
+  Dialog,
+  DialogFooter,
+  DialogHeader,
+  DialogPanel,
+  DialogPopup,
+  DialogTitle,
+} from "../../../components/ui/dialog";
+import { Spinner } from "../../../components/ui/spinner";
+import { cn } from "../../../lib/utils";
+import { AppServerRow, RuntimeRow } from "./UpdateEverythingRows.tsx";
+import {
+  countFleetUpdateTabs,
+  countSelectedActionable,
+  mergeFleetUpdateCheckSelection,
+  orderSelectedTargetsForApply,
+  resolveDefaultActiveTab,
+  sortAppServerItemsForDisplay,
+  sortRuntimeItemsForDisplay,
+  type FleetUpdateTab,
+  type RowProgressMap,
+  type RowProgressState,
+} from "./updateEverything.logic.ts";
+
+export interface UpdateEverythingDialogProps {
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+  readonly initialTab?: FleetUpdateTab;
+  readonly initialCheck?: FleetUpdateCheckResult | null;
+  readonly onSnapshotChange?: (
+    snapshot: FleetUpdateCheckResult,
+    counts: { readonly appAndServers: number; readonly runtimes: number; readonly total: number },
+  ) => void;
+  /** Interval in ms for background polling while `checkingMore` is true (default 2500ms). */
+  readonly checkingMorePollMs?: number;
+  /** Maximum consecutive silent polls with `checkingMore: true` before stopping (default 20). */
+  readonly maxCheckingMorePolls?: number;
+}
+
+type OpenCodexSyncState =
+  | { readonly status: "idle" }
+  | { readonly status: "syncing" }
+  | { readonly status: "succeeded"; readonly result: OpenCodexSyncResult }
+  | { readonly status: "failed"; readonly message: string };
+
+const TAB_ORDER: ReadonlyArray<FleetUpdateTab> = ["app_and_servers", "runtimes"];
+const DEFAULT_CHECKING_MORE_POLL_MS = 2_500;
+const DEFAULT_MAX_CHECKING_MORE_POLLS = 20;
+
+export function UpdateEverythingDialog({
+  open,
+  onOpenChange,
+  initialTab,
+  initialCheck = null,
+  onSnapshotChange,
+  checkingMorePollMs = DEFAULT_CHECKING_MORE_POLL_MS,
+  maxCheckingMorePolls = DEFAULT_MAX_CHECKING_MORE_POLLS,
+}: UpdateEverythingDialogProps) {
+  const client = useOptionalHostClient();
+  const t = useWebT();
+
+  const [check, setCheck] = useState<FleetUpdateCheckResult | null>(initialCheck);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() =>
+    initialCheck ? mergeFleetUpdateCheckSelection(null, initialCheck, new Set(), {}) : new Set(),
+  );
+  const [rowProgress, setRowProgress] = useState<RowProgressMap>({});
+  const [activeTab, setActiveTab] = useState<FleetUpdateTab>(() =>
+    initialTab ?? resolveDefaultActiveTab(initialCheck, {}),
+  );
+  const [userPickedTab, setUserPickedTab] = useState<boolean>(initialTab !== undefined);
+  const [loadingCheck, setLoadingCheck] = useState<boolean>(false);
+  const [checkError, setCheckError] = useState<string | null>(null);
+  const [pollStopped, setPollStopped] = useState<boolean>(false);
+  const [pollTick, setPollTick] = useState<number>(0);
+  const [unsupported, setUnsupported] = useState<boolean>(false);
+  const [isApplying, setIsApplying] = useState<boolean>(false);
+  const [applyError, setApplyError] = useState<string | null>(null);
+  const [applyUnknownOutcome, setApplyUnknownOutcome] = useState<boolean>(false);
+  const [orderEnforced, setOrderEnforced] = useState<boolean>(false);
+  const [syncState, setSyncState] = useState<OpenCodexSyncState>({ status: "idle" });
+
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const checkSeqRef = useRef<number>(0);
+  const applyingRef = useRef<boolean>(false);
+  const consecutivePollsRef = useRef<number>(0);
+  const checkRef = useRef<FleetUpdateCheckResult | null>(check);
+  const rowProgressRef = useRef<RowProgressMap>(rowProgress);
+  const userPickedTabRef = useRef<boolean>(userPickedTab);
+  const onSnapshotChangeRef = useRef(onSnapshotChange);
+
+  checkRef.current = check;
+  rowProgressRef.current = rowProgress;
+  userPickedTabRef.current = userPickedTab;
+  onSnapshotChangeRef.current = onSnapshotChange;
+
+  const publishSnapshot = (nextCheck: FleetUpdateCheckResult, nextProgress: RowProgressMap) => {
+    onSnapshotChangeRef.current?.(nextCheck, countFleetUpdateTabs(nextCheck, nextProgress));
+  };
+
+  const runCheck = async (opts?: { readonly force?: boolean; readonly silent?: boolean }) => {
+    if (!client) return;
+    const seq = ++checkSeqRef.current;
+    if (!opts?.silent) {
+      consecutivePollsRef.current = 0;
+      setPollStopped(false);
+      setLoadingCheck(true);
+      setCheckError(null);
+      if (opts?.force) {
+        setApplyUnknownOutcome(false);
+        setApplyError(null);
+        // Clear unknown_outcome rows so fresh status from host replaces them cleanly.
+        const cleaned: Record<string, RowProgressState> = {};
+        for (const [id, entry] of Object.entries(rowProgressRef.current)) {
+          if (entry.status !== "unknown_outcome") {
+            cleaned[id] = entry;
+          }
+        }
+        rowProgressRef.current = cleaned;
+        setRowProgress(cleaned);
+      }
+    }
+    const answer = await client.fleetUpdateCheck(opts?.force ? { force: true } : undefined);
+    if (seq !== checkSeqRef.current) return;
+    setLoadingCheck(false);
+
+    if (!answer.ok) {
+      if (answer.unsupported) {
+        setUnsupported(true);
+        setCheckError(null);
+        setPollStopped(true);
+      } else {
+        setCheckError(
+          answer.error?.message ||
+            (opts?.silent
+              ? t("fleetUpdates.dialog.checkingMoreFailed")
+              : t("fleetUpdates.dialog.checkError")),
+        );
+        if (opts?.silent) {
+          setPollStopped(true);
+        }
+      }
+      return;
+    }
+
+    setUnsupported(false);
+    setCheckError(null);
+    const prevCheck = checkRef.current;
+    const nextCheck = answer.value;
+    checkRef.current = nextCheck;
+    setCheck(nextCheck);
+    setSelectedIds((prevSelected) =>
+      mergeFleetUpdateCheckSelection(prevCheck, nextCheck, prevSelected, rowProgressRef.current),
+    );
+    if (!userPickedTabRef.current) {
+      setActiveTab(resolveDefaultActiveTab(nextCheck, rowProgressRef.current));
+    }
+    if (nextCheck.checkingMore) {
+      if (opts?.silent) {
+        consecutivePollsRef.current += 1;
+        if (consecutivePollsRef.current >= maxCheckingMorePolls) {
+          setPollStopped(true);
+        } else {
+          setPollTick((tick) => tick + 1);
+        }
+      } else {
+        setPollStopped(false);
+        setPollTick((tick) => tick + 1);
+      }
+    } else {
+      consecutivePollsRef.current = 0;
+      setPollStopped(false);
+    }
+    publishSnapshot(nextCheck, rowProgressRef.current);
+  };
+
+  // ratchet-allow react-effect-hooks -- Synchronize fleet_update_check with host when modal opens
+  useEffect(() => {
+    if (!open || !client) return;
+    let active = true;
+    void (async () => {
+      if (!active) return;
+      await runCheck({ silent: checkRef.current !== null });
+    })();
+    return () => {
+      active = false;
+      checkSeqRef.current += 1;
+    };
+  }, [open, client]);
+
+  // ratchet-allow react-effect-hooks -- Poll fleet_update_check while checkingMore is true so streaming host results appear live
+  useEffect(() => {
+    if (!open || !client || !check?.checkingMore || pollStopped) return;
+    const timer = setTimeout(() => {
+      void runCheck({ silent: true });
+    }, checkingMorePollMs);
+    return () => clearTimeout(timer);
+  }, [open, client, check?.checkingMore, pollTick, pollStopped, checkingMorePollMs]);
+
+  const tabCounts = countFleetUpdateTabs(check, rowProgress);
+  const selectedCount = countSelectedActionable(check, selectedIds, rowProgress);
+  const sortedAppAndServers = sortAppServerItemsForDisplay(check?.appAndServers ?? []);
+  const sortedRuntimes = sortRuntimeItemsForDisplay(check?.runtimes ?? []);
+  const showCheckingMore = loadingCheck || (check?.checkingMore === true && !pollStopped);
+
+  const handleOpenChange = (nextOpen: boolean) => {
+    if (!nextOpen) {
+      setApplyError(null);
+    }
+    onOpenChange(nextOpen);
+  };
+
+  const handleSelectTab = (tab: FleetUpdateTab) => {
+    setUserPickedTab(true);
+    setActiveTab(tab);
+  };
+
+  const handleTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    const count = TAB_ORDER.length;
+    let nextIndex: number | null = null;
+    if (event.key === "ArrowRight") {
+      nextIndex = (index + 1) % count;
+    } else if (event.key === "ArrowLeft") {
+      nextIndex = (index - 1 + count) % count;
+    } else if (event.key === "Home") {
+      nextIndex = 0;
+    } else if (event.key === "End") {
+      nextIndex = count - 1;
+    }
+    if (nextIndex === null) return;
+    event.preventDefault();
+    const nextTab = TAB_ORDER[nextIndex];
+    if (!nextTab) return;
+    handleSelectTab(nextTab);
+    tabRefs.current[nextIndex]?.focus();
+  };
+
+  const handleToggleItem = (id: string, nextChecked: boolean) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (nextChecked) {
+        next.add(id);
+      } else {
+        next.delete(id);
+      }
+      return next;
+    });
+  };
+
+  const applyItemIds = async (idsToApply: ReadonlySet<string>) => {
+    const currentCheck = checkRef.current;
+    if (!client || !currentCheck || idsToApply.size === 0 || applyingRef.current) return;
+    const payload = orderSelectedTargetsForApply(currentCheck, idsToApply, rowProgressRef.current);
+    if (payload.itemIds.length === 0) return;
+
+    const includedOpenCodex = (payload.targets ?? []).some(
+      (target) => target.runtime?.toLowerCase() === "opencodex",
+    );
+
+    applyingRef.current = true;
+    setIsApplying(true);
+    setApplyError(null);
+    setApplyUnknownOutcome(false);
+    setOrderEnforced(false);
+    setRowProgress((prev) => {
+      const next: Record<string, RowProgressState> = { ...prev };
+      for (const id of payload.itemIds) {
+        next[id] = { status: "updating" };
+      }
+      rowProgressRef.current = next;
+      return next;
+    });
+
+    const answer = await client.fleetUpdateApply(payload);
+    applyingRef.current = false;
+    setIsApplying(false);
+
+    if (!answer.ok) {
+      if (answer.error?.code === "unknown_outcome") {
+        setApplyUnknownOutcome(true);
+        setApplyError(null);
+        setRowProgress((prev) => {
+          const next: Record<string, RowProgressState> = { ...prev };
+          for (const id of payload.itemIds) {
+            next[id] = { status: "unknown_outcome" };
+          }
+          rowProgressRef.current = next;
+          return next;
+        });
+        return;
+      }
+
+      const message = answer.error?.message || t("fleetUpdates.dialog.applyError");
+      setApplyError(message);
+      setRowProgress((prev) => {
+        const next: Record<string, RowProgressState> = { ...prev };
+        for (const id of payload.itemIds) {
+          next[id] = { status: "failed", error: message };
+        }
+        rowProgressRef.current = next;
+        return next;
+      });
+      return;
+    }
+
+    const resultById = new Map(answer.value.results.map((entry) => [entry.id, entry]));
+    const nextProgress: Record<string, RowProgressState> = { ...rowProgressRef.current };
+    const settledIds = new Set<string>();
+
+    for (const id of payload.itemIds) {
+      const entry = resultById.get(id);
+      if (!entry) {
+        nextProgress[id] = { status: "failed", error: t("fleetUpdates.dialog.applyError") };
+      } else if (entry.ok && entry.status === "succeeded") {
+        settledIds.add(id);
+        nextProgress[id] = {
+          status: "succeeded",
+          ...(entry.updatedVersion !== undefined ? { version: entry.updatedVersion } : {}),
+        };
+      } else if (entry.ok && entry.status === "skipped") {
+        settledIds.add(id);
+        nextProgress[id] = { status: "skipped" };
+      } else {
+        nextProgress[id] = {
+          status: "failed",
+          error: entry.error ?? t("fleetUpdates.dialog.applyError"),
+        };
+      }
+    }
+
+    rowProgressRef.current = nextProgress;
+    setRowProgress(nextProgress);
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      for (const id of settledIds) {
+        next.delete(id);
+      }
+      return next;
+    });
+    if (answer.value.openCodexOrderEnforced && includedOpenCodex) {
+      setOrderEnforced(true);
+    }
+    if (checkRef.current) {
+      publishSnapshot(checkRef.current, nextProgress);
+    }
+  };
+
+  const handleApplySelected = () => {
+    void applyItemIds(selectedIds);
+  };
+
+  const handleRetryRow = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
+    void applyItemIds(new Set([id]));
+  };
+
+  const handlePrepareSshHost = async (item: FleetAppOrServerUpdateItem) => {
+    if (!client || applyingRef.current) return;
+    setRowProgress((prev) => {
+      const next: RowProgressMap = {
+        ...prev,
+        [item.id]: { status: "updating", stage: t("fleetUpdates.dialog.preparingServer") },
+      };
+      rowProgressRef.current = next;
+      return next;
+    });
+
+    const answer = await client.sshHostPrepare({
+      host: item.sshHost ?? item.hostId,
+      hostId: item.hostId,
+    });
+
+    if (!answer.ok) {
+      const message = answer.error?.message || t("fleetUpdates.dialog.applyError");
+      setRowProgress((prev) => {
+        const next: RowProgressMap = {
+          ...prev,
+          [item.id]: { status: "failed", error: message },
+        };
+        rowProgressRef.current = next;
+        return next;
+      });
+      return;
+    }
+
+    const res = answer.value;
+    let nextEntry: RowProgressState;
+    if (res.status === "installing") {
+      nextEntry = {
+        status: "updating",
+        stage: res.stage || t("fleetUpdates.dialog.preparingServer"),
+      };
+    } else if (
+      (res.status === "ready" || res.status === "prepared") &&
+      res.serverHealthy &&
+      res.error === null
+    ) {
+      nextEntry = { status: "succeeded", stage: res.stage, version: res.version };
+    } else {
+      nextEntry = {
+        status: "failed",
+        stage: res.stage,
+        error: res.error ?? t("fleetUpdates.dialog.applyError"),
+      };
+    }
+
+    const nextProgress: RowProgressMap = {
+      ...rowProgressRef.current,
+      [item.id]: nextEntry,
+    };
+    rowProgressRef.current = nextProgress;
+    setRowProgress(nextProgress);
+
+    if (checkRef.current) {
+      publishSnapshot(checkRef.current, nextProgress);
+    }
+  };
+
+  const handleSyncOpenCodex = async () => {
+    if (!client || syncState.status === "syncing") return;
+    setSyncState({ status: "syncing" });
+    const answer = await client.openCodexSync();
+    if (!answer.ok) {
+      setSyncState({
+        status: "failed",
+        message: answer.error?.message || t("fleetUpdates.dialog.syncError"),
+      });
+      return;
+    }
+    setSyncState({ status: "succeeded", result: answer.value });
+  };
+
+  const renderSyncFeedback = () => {
+    if (syncState.status === "idle" || syncState.status === "syncing") return null;
+    if (syncState.status === "failed") {
+      return (
+        <p data-opencodex-sync-status="failed" role="alert" className="mt-1 text-xs text-error-foreground">
+          {syncState.message}
+        </p>
+      );
+    }
+    const { syncedHosts, failedHosts, modelsLoaded } = syncState.result;
+    if (failedHosts.length > 0) {
+      const partialMessage =
+        failedHosts.length === 1
+          ? t("fleetUpdates.dialog.syncPartialFailureOne", {
+              models: modelsLoaded,
+              failed: failedHosts.length,
+            })
+          : t("fleetUpdates.dialog.syncPartialFailureOther", {
+              models: modelsLoaded,
+              failed: failedHosts.length,
+            });
+      return (
+        <p data-opencodex-sync-status="partial" role="status" className="mt-1 text-xs text-warning-foreground">
+          {partialMessage}
+        </p>
+      );
+    }
+    const hostCount = syncedHosts.length;
+    const message =
+      hostCount === 1
+        ? t("fleetUpdates.dialog.syncSuccessOne", { models: modelsLoaded, hosts: hostCount })
+        : t("fleetUpdates.dialog.syncSuccessOther", { models: modelsLoaded, hosts: hostCount });
+    return (
+      <p data-opencodex-sync-status="succeeded" role="status" className="mt-1 text-xs text-success-foreground">
+        {message}
+      </p>
+    );
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={handleOpenChange}>
+      <DialogPopup
+        showCloseButton={false}
+        className="max-w-xl"
+        data-fleet-update-dialog=""
+        onKeyDown={(event) => {
+          if (event.key === "Escape") {
+            event.stopPropagation();
+            handleOpenChange(false);
+          }
+        }}
+      >
+        <DialogHeader className="gap-3 pb-3">
+          <div className="flex items-center justify-between gap-2">
+            <DialogTitle className="text-base font-semibold tracking-tight text-foreground">
+              {t("fleetUpdates.dialog.title")}
+            </DialogTitle>
+            <Button
+              type="button"
+              size="icon-xs"
+              variant="ghost-muted"
+              aria-label={t("fleetUpdates.dialog.close")}
+              onClick={() => handleOpenChange(false)}
+              data-fleet-update-close=""
+            >
+              <XIcon className="size-3.5" aria-hidden />
+            </Button>
+          </div>
+
+          <div
+            role="tablist"
+            aria-label={t("fleetUpdates.dialog.tabsAriaLabel")}
+            className="grid grid-cols-2 gap-1 rounded-lg border border-border/80 bg-muted/45 p-0.5"
+          >
+            {TAB_ORDER.map((tab, index) => {
+              const selected = activeTab === tab;
+              const label =
+                tab === "app_and_servers"
+                  ? t("fleetUpdates.dialog.tabAppAndServers")
+                  : t("fleetUpdates.dialog.tabRuntimes");
+              const count = tab === "app_and_servers" ? tabCounts.appAndServers : tabCounts.runtimes;
+              return (
+                <button
+                  key={tab}
+                  ref={(node) => {
+                    tabRefs.current[index] = node;
+                  }}
+                  id={`fleet-update-tab-${tab}`}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  {...(selected ? { "aria-controls": `fleet-update-panel-${tab}` } : {})}
+                  tabIndex={selected ? 0 : -1}
+                  data-fleet-tab={tab}
+                  onClick={() => handleSelectTab(tab)}
+                  onKeyDown={(event) => handleTabKeyDown(event, index)}
+                  className={cn(
+                    "inline-flex items-center justify-center gap-2 rounded-md px-3 py-1.5 text-xs font-medium transition-colors",
+                    "focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
+                    selected
+                      ? "bg-background text-foreground shadow-xs"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  <span>{label}</span>
+                  <span
+                    data-fleet-tab-count={tab}
+                    className={cn(
+                      "inline-flex min-w-5 items-center justify-center rounded-full px-1.5 py-0.25 text-[11px] font-medium tabular-nums",
+                      selected
+                        ? "bg-muted text-foreground"
+                        : "bg-background/60 text-muted-foreground",
+                    )}
+                  >
+                    {count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {showCheckingMore ? (
+            <div
+              role="status"
+              aria-live="polite"
+              data-fleet-checking-more=""
+              className="flex items-center gap-1.5 text-xs text-muted-foreground"
+            >
+              <Spinner size="xs" tone="muted" />
+              <span>
+                {check === null
+                  ? t("fleetUpdates.dialog.checkingInitial")
+                  : t("fleetUpdates.dialog.checkingMore")}
+              </span>
+            </div>
+          ) : null}
+        </DialogHeader>
+
+        <DialogPanel className="gap-3 pt-1">
+          {unsupported ? (
+            <div
+              data-fleet-unsupported=""
+              className="rounded-lg border border-border/75 bg-muted/30 px-4 py-6 text-center text-xs text-muted-foreground"
+            >
+              {t("fleetUpdates.dialog.unsupported")}
+            </div>
+          ) : checkError && check === null ? (
+            <div
+              role="alert"
+              data-fleet-check-error=""
+              className="flex items-center justify-between gap-3 rounded-lg border border-error/40 bg-error-surface px-3 py-2.5 text-xs text-error-foreground"
+            >
+              <span>{checkError}</span>
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                onClick={() => void runCheck({ force: true })}
+              >
+                <RefreshCwIcon className="size-3" aria-hidden />
+                {t("fleetUpdates.dialog.refresh")}
+              </Button>
+            </div>
+          ) : activeTab === "app_and_servers" ? (
+            <div
+              id="fleet-update-panel-app_and_servers"
+              role="tabpanel"
+              aria-labelledby="fleet-update-tab-app_and_servers"
+              data-fleet-panel="app_and_servers"
+              className="flex flex-col gap-3"
+            >
+              {sortedAppAndServers.length === 0 ? (
+                <div
+                  data-fleet-empty="app_and_servers"
+                  className="flex flex-col items-center gap-2 rounded-lg border border-border/70 bg-muted/20 px-4 py-6 text-center"
+                >
+                  <p className="text-xs text-muted-foreground">
+                    {t("fleetUpdates.dialog.emptyAppAndServers")}
+                  </p>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={loadingCheck}
+                    onClick={() => void runCheck({ force: true })}
+                  >
+                    <RefreshCwIcon className="size-3" aria-hidden />
+                    {t("fleetUpdates.dialog.refresh")}
+                  </Button>
+                </div>
+              ) : (
+                <div className="divide-y divide-border/65 overflow-hidden rounded-lg border border-border/75 bg-background">
+                  {sortedAppAndServers.map((item) => (
+                    <AppServerRow
+                      key={item.id}
+                      item={item}
+                      checked={selectedIds.has(item.id)}
+                      progress={rowProgress[item.id]}
+                      busyApplying={isApplying}
+                      onToggle={handleToggleItem}
+                      onPrepare={(target) => void handlePrepareSshHost(target)}
+                      onRetryApply={handleRetryRow}
+                      onCheckStatus={() => void runCheck({ force: true })}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div
+              id="fleet-update-panel-runtimes"
+              role="tabpanel"
+              aria-labelledby="fleet-update-tab-runtimes"
+              data-fleet-panel="runtimes"
+              className="flex flex-col gap-3"
+            >
+              {sortedRuntimes.length === 0 ? (
+                <div
+                  data-fleet-empty="runtimes"
+                  className="flex flex-col items-center gap-2 rounded-lg border border-border/70 bg-muted/20 px-4 py-6 text-center"
+                >
+                  <p className="text-xs text-muted-foreground">
+                    {t("fleetUpdates.dialog.emptyRuntimes")}
+                  </p>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={loadingCheck}
+                    onClick={() => void runCheck({ force: true })}
+                  >
+                    <RefreshCwIcon className="size-3" aria-hidden />
+                    {t("fleetUpdates.dialog.refresh")}
+                  </Button>
+                </div>
+              ) : (
+                <div className="divide-y divide-border/65 overflow-hidden rounded-lg border border-border/75 bg-background">
+                  {sortedRuntimes.map((item) => (
+                    <RuntimeRow
+                      key={item.id}
+                      item={item}
+                      checked={selectedIds.has(item.id)}
+                      progress={rowProgress[item.id]}
+                      busyApplying={isApplying}
+                      onToggle={handleToggleItem}
+                      onRetryApply={handleRetryRow}
+                      onCheckStatus={() => void runCheck({ force: true })}
+                    />
+                  ))}
+                </div>
+              )}
+
+              <div
+                data-opencodex-sync-strip=""
+                className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border/75 bg-muted/35 px-3 py-2.5"
+              >
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs text-muted-foreground">
+                    {t("fleetUpdates.dialog.openCodexSyncHelper")}
+                  </p>
+                  {renderSyncFeedback()}
+                </div>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  disabled={syncState.status === "syncing" || unsupported}
+                  onClick={() => void handleSyncOpenCodex()}
+                  data-opencodex-sync-btn=""
+                >
+                  {syncState.status === "syncing" ? (
+                    <>
+                      <Spinner size="xs" tone="current" />
+                      <span>{t("fleetUpdates.dialog.syncingOpenCodex")}</span>
+                    </>
+                  ) : (
+                    t("fleetUpdates.dialog.syncOpenCodex")
+                  )}
+                </Button>
+              </div>
+            </div>
+          )}
+
+          {checkError && check !== null ? (
+            <div
+              role="alert"
+              data-fleet-check-warning=""
+              className="flex items-center justify-between gap-3 rounded-lg border border-border/75 bg-muted/35 px-3 py-2 text-xs text-muted-foreground"
+            >
+              <span>{checkError}</span>
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={loadingCheck}
+                onClick={() => void runCheck({ force: true })}
+              >
+                <RefreshCwIcon className="size-3" aria-hidden />
+                {t("fleetUpdates.dialog.refresh")}
+              </Button>
+            </div>
+          ) : null}
+
+          {applyUnknownOutcome ? (
+            <div
+              role="status"
+              data-fleet-apply-unknown=""
+              className="flex items-center justify-between gap-3 rounded-lg border border-warning/40 bg-warning-surface px-3 py-2 text-xs text-warning-foreground"
+            >
+              <span>{t("fleetUpdates.dialog.applyUnknownOutcome")}</span>
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={loadingCheck}
+                onClick={() => void runCheck({ force: true })}
+              >
+                {t("fleetUpdates.dialog.checkStatus")}
+              </Button>
+            </div>
+          ) : applyError ? (
+            <p role="alert" data-fleet-apply-error="" className="text-xs text-error-foreground">
+              {applyError}
+            </p>
+          ) : orderEnforced ? (
+            <p role="status" data-fleet-order-enforced="" className="text-xs text-muted-foreground">
+              {t("fleetUpdates.dialog.orderEnforcedNote")}
+            </p>
+          ) : null}
+        </DialogPanel>
+
+        <DialogFooter className="flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <p className="text-xs leading-relaxed text-muted-foreground">
+            {t("fleetUpdates.dialog.footerNote")}
+          </p>
+          <div className="flex shrink-0 items-center justify-end gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => handleOpenChange(false)}
+              data-fleet-update-cancel=""
+            >
+              {t("fleetUpdates.dialog.cancel")}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="default"
+              data-slot="dialog-action"
+              data-fleet-update-apply=""
+              disabled={selectedCount === 0 || isApplying || unsupported}
+              onClick={handleApplySelected}
+            >
+              {isApplying ? (
+                <>
+                  <Spinner size="xs" tone="current" />
+                  <span>{t("fleetUpdates.dialog.updating")}</span>
+                </>
+              ) : (
+                t("fleetUpdates.dialog.updateCount", { count: selectedCount })
+              )}
+            </Button>
+          </div>
+        </DialogFooter>
+      </DialogPopup>
+    </Dialog>
+  );
+}

@@ -20,6 +20,7 @@ func TestAMemberThatMissedTheLockQueuesAfterSyncingWithAReachableMember(t *testi
 	a := founder(t, ctx, rs, "a", nil)
 	bindTo(t, a, f, f.Key())
 	b := joiner(t, ctx, rs, a.invite(t, time.Minute), "b")
+	unlockMesh(t, a)
 	// a turns the lock on in its own copy only, as if its push to b had been lost.
 	if _, err := a.d.mesh().Append(a.d.id, mesh.TypeLock, time.Now().UnixMilli(), mesh.Fields{On: true}); err != nil {
 		t.Fatal(err)

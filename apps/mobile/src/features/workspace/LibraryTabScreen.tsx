@@ -8,9 +8,13 @@ import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/AppText";
 import { GlassSurface } from "../../components/ui/GlassSurface";
 import { useSafeGT } from "../../i18n/safeGT";
-import { uuidv4 } from "../../lib/uuid";
 import { useProjects, useThreadShells } from "../../state/entities";
 import { useEnvironments } from "../../state/environments";
+import {
+  GOAT2_PHONE_CAPABILITY_HOST_MEMORY,
+  hasGoat2PhoneCapability,
+  useGoat2PhoneCapabilities,
+} from "../../state/goat2PhoneCapabilities";
 import { useWorkspaceState } from "../../state/workspace";
 import {
   computeFleetCounts,
@@ -24,6 +28,7 @@ import { useFleetMachines } from "../fleet/useFleetMachines";
 import { MobileBotLibrary } from "../goat-bot/MobileBotLibrary";
 import { MobileBotMemory } from "../goat-bot/MobileBotMemory";
 import type { MobileNoteWording, MobileNoteWordings } from "../goat-bot/mobileNoteWordings";
+import { HostMemoryBrowser } from "../library/HostMemoryBrowser";
 import { openSettings } from "../settings/settings-navigation";
 import {
   isMobilePreviewDemoAllowed,
@@ -102,6 +107,14 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
     ? presentationById.get(activeEnvironment.environmentId)?.serverConfig?.environment.capabilities
     : undefined;
   const activeConnected = activeEnvironment?.connectionState === "connected";
+  const phoneCapabilities = useGoat2PhoneCapabilities(
+    activeEnvironment?.environmentId ?? null,
+    activeConnected,
+  );
+  const supportsHostMemory = hasGoat2PhoneCapability(
+    phoneCapabilities.capabilities,
+    GOAT2_PHONE_CAPABILITY_HOST_MEMORY,
+  );
   const supportsBotLibrary = activeCapabilities?.goatBotLibrary === true;
   const supportsBotNotes = activeCapabilities?.goatBotNotes === true;
 
@@ -220,8 +233,14 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
         <View className="mx-4 mb-3 flex-row items-center gap-2 rounded-xl border border-input-border bg-input px-3 py-2">
           <SymbolView name="magnifyingglass" size={15} tintColorClassName="accent-icon-muted" />
           <TextInput
-            accessibilityLabel={gt("Search projects")}
-            placeholder={gt("Filter projects by name or path")}
+            accessibilityLabel={
+              segment === "memory" ? gt("Search memory") : gt("Search projects")
+            }
+            placeholder={
+              segment === "memory"
+                ? gt("Filter memory files")
+                : gt("Filter projects by name or path")
+            }
             value={searchQuery}
             onChangeText={setSearchQuery}
             autoCapitalize="none"
@@ -344,28 +363,18 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
                   );
                   const threadCount = activeProjectThreads.length;
                   const threadCountLabel = `${threadCount} ${threadCount === 1 ? "thread" : "threads"}`;
-                  const sampleThread = activeProjectThreads[0] ?? projectThreads[0];
                   return (
                     <Pressable
                       key={`${project.environmentId}:${project.id}`}
                       accessibilityRole="button"
                       accessibilityLabel={`Browse ${project.title}`}
                       onPress={() => {
-                        if (sampleThread) {
-                          navigation.navigate("ThreadFiles", {
-                            environmentId: String(sampleThread.environmentId),
-                            threadId: String(sampleThread.id),
-                          });
-                        } else {
-                          navigation.navigate("Thread", {
-                            draft: {
-                              requestId: uuidv4(),
-                              environmentId: String(project.environmentId),
-                              projectId: String(project.id),
-                              title: project.title,
-                            },
-                          });
-                        }
+                        navigation.navigate("ProjectFiles", {
+                          environmentId: String(project.environmentId),
+                          projectId: String(project.id),
+                          cwd: project.workspaceRoot,
+                          projectName: project.title,
+                        });
                       }}
                       className="min-h-[54px] flex-row items-center gap-3.5 border-b border-border py-2.5 active:bg-row-hover"
                     >
@@ -425,38 +434,57 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
           </View>
         ) : (
           <View className="gap-4 px-4 pt-1">
-            {activeEnvironment !== null && supportsBotNotes ? (
-              <MobileBotMemory
-                environmentId={activeEnvironment.environmentId}
-                connected={activeConnected}
-                supported={true}
-                member={false}
-                wordings={wordings}
-                onWordingChange={handleWordingChange}
-              />
-            ) : activeEnvironment !== null ? (
-              <View className="gap-3 rounded-[20px] border border-border bg-card p-5">
-                <Text className="font-goat-semibold text-[15px] text-foreground">
-                  {gt("Memory is managed on {machine}", {
-                    machine: activeEnvironment.environmentLabel,
-                  })}
-                </Text>
-                <Text className="text-sm text-foreground-muted">
-                  {gt(
-                    "Remote memory browsing is not enabled on this host. Switch to Files to inspect workspace folders.",
-                  )}
-                </Text>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={gt("Browse files")}
-                  onPress={() => setLocalSegment("files")}
-                  className="min-h-[40px] self-start rounded-full border border-border bg-grouped-card px-4 py-2 active:opacity-80"
-                >
-                  <Text className="font-goat-medium text-sm text-foreground">
-                    {gt("Browse files")}
-                  </Text>
-                </Pressable>
-              </View>
+            {activeEnvironment !== null ? (
+              <>
+                {!activeConnected || (phoneCapabilities.loaded && supportsHostMemory) ? (
+                  <HostMemoryBrowser
+                    environmentId={activeEnvironment.environmentId}
+                    machineLabel={activeEnvironment.environmentLabel}
+                    connected={activeConnected}
+                    supported={supportsHostMemory}
+                    searchQuery={searchQuery}
+                    onBrowseFiles={() => setLocalSegment("files")}
+                  />
+                ) : phoneCapabilities.loaded ? (
+                  <View
+                    testID="host-memory-unavailable"
+                    className="gap-3 rounded-[20px] border border-border bg-card p-5"
+                  >
+                    <Text className="font-goat-semibold text-[15px] text-foreground">
+                      {gt("Memory is managed on {machine}", {
+                        machine: activeEnvironment.environmentLabel,
+                      })}
+                    </Text>
+                    <Text className="text-sm text-foreground-muted">
+                      {gt(
+                        "Remote memory browsing is not enabled on this host. Switch to Files to inspect workspace folders.",
+                      )}
+                    </Text>
+                    <View className="flex-row gap-2">
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={gt("Browse files")}
+                        onPress={() => setLocalSegment("files")}
+                        className="min-h-[40px] items-center justify-center rounded-full border border-border bg-grouped-card px-4 py-2 active:opacity-80"
+                      >
+                        <Text className="font-goat-medium text-sm text-foreground">
+                          {gt("Browse files")}
+                        </Text>
+                      </Pressable>
+                    </View>
+                  </View>
+                ) : null}
+                {supportsBotNotes ? (
+                  <MobileBotMemory
+                    environmentId={activeEnvironment.environmentId}
+                    connected={activeConnected}
+                    supported={true}
+                    member={false}
+                    wordings={wordings}
+                    onWordingChange={handleWordingChange}
+                  />
+                ) : null}
+              </>
             ) : (
               renderPairMachineCard(
                 gt("Memory lives on your machine"),

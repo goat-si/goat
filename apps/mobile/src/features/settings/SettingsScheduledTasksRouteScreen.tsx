@@ -96,6 +96,11 @@ import {
   repeatLabel,
   timePickerValue,
 } from "./scheduledTaskPresentation";
+import { OperationalRoutinesSection } from "../routines/OperationalRoutinesSection";
+import {
+  canCreateRoutinesInTargets,
+  isGoat2PairedPhonePresentation,
+} from "../routines/operationalRoutines";
 
 const isNotificationPolicy = Schema.is(ScheduledTaskNotificationPolicy);
 
@@ -205,11 +210,12 @@ export function SettingsScheduledTasksRouteScreen() {
     selectedTargets,
     selectedProjectKey === null ? null : selectedGroup,
   );
+  const canCreate = canCreateRoutinesInTargets(visibleEnvironments);
   const { startEditor, resetEditor } = useScheduledTaskEditor();
   const navigation = useNavigation<NativeStackNavigationProp<ScheduledTaskRoutes>>();
   const insets = useSafeAreaInsets();
   const newTask = () => {
-    if (visibleEnvironments.length === 0) return;
+    if (!canCreate) return;
     resetEditor();
     navigation.navigate("SettingsScheduledTaskNew");
   };
@@ -217,32 +223,38 @@ export function SettingsScheduledTasksRouteScreen() {
   return (
     <>
       <SettingsEnvironmentFilterHeader
-        trailingItems={[
-          withNativeGlassHeaderItem({
-            type: "button",
-            label: "",
-            accessibilityLabel: "New task",
-            icon: { type: "sfSymbol", name: "plus" } as const,
-            disabled: visibleEnvironments.length === 0,
-            onPress: newTask,
-          }),
-        ]}
+        trailingItems={
+          canCreate
+            ? [
+                withNativeGlassHeaderItem({
+                  type: "button",
+                  label: "",
+                  accessibilityLabel: "New task",
+                  icon: { type: "sfSymbol", name: "plus" } as const,
+                  disabled: visibleEnvironments.length === 0,
+                  onPress: newTask,
+                }),
+              ]
+            : []
+        }
       />
       <SettingsScreen
         title="Scheduled Tasks"
         trailing={
           <View className="flex-row items-center">
             <AndroidSettingsEnvironmentFilter />
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="New task"
-              accessibilityState={{ disabled: visibleEnvironments.length === 0 }}
-              disabled={visibleEnvironments.length === 0}
-              onPress={newTask}
-              className="size-[44px] items-center justify-center rounded-full disabled:opacity-50"
-            >
-              <SymbolView name="plus" size={22} tintColorClassName="accent-icon" />
-            </Pressable>
+            {canCreate ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="New task"
+                accessibilityState={{ disabled: visibleEnvironments.length === 0 }}
+                disabled={visibleEnvironments.length === 0}
+                onPress={newTask}
+                className="size-[44px] items-center justify-center rounded-full disabled:opacity-50"
+              >
+                <SymbolView name="plus" size={22} tintColorClassName="accent-icon" />
+              </Pressable>
+            ) : null}
           </View>
         }
       >
@@ -256,30 +268,42 @@ export function SettingsScheduledTasksRouteScreen() {
           contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
         >
           {visibleEnvironments.length > 0 ? (
-            visibleEnvironments.map((environment) => (
-              <EnvironmentTasks
-                key={environment.environmentId}
-                environment={environment}
-                now={now}
-                projectIds={
-                  selectedProjectKey === null
-                    ? null
-                    : (selectedGroup?.members
-                        .filter(
-                          (member) => member.project.environmentId === environment.environmentId,
-                        )
-                        .map((member) => member.project.id) ?? [])
-                }
-                onEdit={(task) => {
-                  startEditor({
-                    environmentId: environment.environmentId,
-                    environmentLabel: environment.label,
-                    draft: editDraft(task),
-                  });
-                  navigation.navigate("SettingsScheduledTaskEdit");
-                }}
-              />
-            ))
+            visibleEnvironments.map((environment) => {
+              const projectIds =
+                selectedProjectKey === null
+                  ? null
+                  : (selectedGroup?.members
+                      .filter(
+                        (member) => member.project.environmentId === environment.environmentId,
+                      )
+                      .map((member) => member.project.id) ?? []);
+              if (isGoat2PairedPhonePresentation(environment)) {
+                return (
+                  <OperationalRoutinesSection
+                    key={environment.environmentId}
+                    environment={environment}
+                    now={now}
+                    projectIds={projectIds}
+                  />
+                );
+              }
+              return (
+                <EnvironmentTasks
+                  key={environment.environmentId}
+                  environment={environment}
+                  now={now}
+                  projectIds={projectIds}
+                  onEdit={(task) => {
+                    startEditor({
+                      environmentId: environment.environmentId,
+                      environmentLabel: environment.label,
+                      draft: editDraft(task),
+                    });
+                    navigation.navigate("SettingsScheduledTaskEdit");
+                  }}
+                />
+              );
+            })
           ) : (
             <Text className="px-2 text-base text-foreground-muted">
               {availableTargets.length === 0
@@ -307,7 +331,10 @@ function SettingsScheduledTaskEditorScreen({ title }: { readonly title: string }
   const taskEditor = useScheduledTaskEditor();
   const { editor, voiceOwnerKey, readEditor, setEditor, hasChanges, draftForEnvironment } =
     taskEditor;
-  const { availableTargets } = useSettingsEnvironmentFilter();
+  const { availableTargets: allTargets } = useSettingsEnvironmentFilter();
+  const availableTargets = allTargets.filter(
+    (target) => !isGoat2PairedPhonePresentation(target),
+  );
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
   // Set once the save lands, so the removal guard lets the editor close.
