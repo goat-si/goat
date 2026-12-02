@@ -20,10 +20,10 @@ import {
 } from "../../../../host/computerUseViewModel";
 import { handlePreviewFindShortcut, hasActiveBrowserPreview } from "../../../../ui-state/shortcuts";
 import { HostedBrowserWebview } from "../../../browser/HostedBrowserWebview";
+import { forgetWebviewDocumentScroll } from "../../../browser/webviewScrollRestore";
 import { readActiveBrowserRecordingTabIds, useActiveBrowserRecordingTabIds } from "../../../browser/browserRecording";
 import { useBrowserDefaults } from "../../../browser/browserDefaults";
 import { useBrowserSurfaceStore } from "../../../browser/browserSurfaceStore";
-import { previewRuntimeTabId } from "../../../browser/previewRuntimeTabId";
 import { type Goat2AgentTabRequest, previewBridge } from "../../../components/preview/previewBridge";
 import { createCaptureActivity, projectDesktopState } from "../../../components/preview/usePreviewBridge";
 import { isBrowserSurfaceFocused } from "../../../lib/previewFocus";
@@ -43,6 +43,9 @@ import { updateAgentCursorSettings } from "./agentCursorSettings";
 import { subscribeHostAgentCursorSettings } from "./agentCursorSettings";
 import { clearThreadAgentCursors, subscribeHostAgentCursors } from "./agentCursorStore";
 import { BROWSER_REQUEST_GRACE_MS, DEFAULT_BROWSER_IDLE_TTL_MS, selectWarmBrowserTabIds } from "./browserWarmSet";
+import { goat2RuntimeTabId } from "./browserRuntimeTabId";
+
+export { goat2RuntimeTabId } from "./browserRuntimeTabId";
 
 /** Runtime tab ids shown in this app session (their guest may start); app start = none. */
 const useShownBrowserTabs = create<{ readonly shown: ReadonlySet<string>; readonly requests: ReadonlyMap<string, { version: number; at: number }>; readonly hibernated: ReadonlySet<string> }>()(() => ({ shown: new Set<string>(), requests: new Map(), hibernated: new Set() }));
@@ -90,13 +93,8 @@ function forgetShown(runtimeTabIds: ReadonlyArray<string>): void {
   if (!runtimeTabIds.some((tabId) => shown.has(tabId))) return;
   const next = new Set(shown);
   const requests = new Map(useShownBrowserTabs.getState().requests), hibernated = new Set(useShownBrowserTabs.getState().hibernated);
-  for (const tabId of runtimeTabIds) { next.delete(tabId); requests.delete(tabId); hibernated.delete(tabId); agentOwnedTabs.delete(tabId); }
+  for (const tabId of runtimeTabIds) { next.delete(tabId); requests.delete(tabId); hibernated.delete(tabId); agentOwnedTabs.delete(tabId); forgetWebviewDocumentScroll(tabId); }
   useShownBrowserTabs.setState({ shown: next, requests, hibernated });
-}
-
-/** The runtime tab id GOAT 2 uses for a thread's Browser tab. */
-export function goat2RuntimeTabId(threadRef: ScopedThreadRef, tabId: string): string {
-  return previewRuntimeTabId(threadRef, null, tabId);
 }
 
 /** Preview resource ids of a thread's open Browser surfaces ("browser:<tabId>"). */
@@ -353,7 +351,7 @@ function Goat2BrowserHostContent() {
     const surface = surfaces[runtimeTabId];
     const updated = overlay?.updatedAt ? Date.parse(overlay.updatedAt) : NaN;
     const known = !!overlay && overlay.hasWebContents && overlay.captureKnown && overlay.responsivenessKnown && Number.isFinite(updated) && !!card && !card.machine && (card.status === "idle" || card.status === "failed") && !card.activeRunId;
-    return { runtimeTabId, requestVersion: request.version, requestedAt: request.at, lastActivityAt: Math.max(request.at, Number.isFinite(updated) ? updated : 0), readiness: known ? "knownIdle" as const : "unknown" as const, agentOwned: agentOwnedTabs.has(runtimeTabId), protected: surface === true || (activities[runtimeTabId] ?? 0) > 0 || recordings.has(runtimeTabId) || !!overlay && (overlay.loading || overlay.audible || overlay.pictureInPicture || overlay.unresponsive || overlay.capturing || overlay.controller !== "none") };
+    return { runtimeTabId, requestVersion: request.version, requestedAt: request.at, lastActivityAt: Math.max(request.at, Number.isFinite(updated) ? updated : 0), readiness: known ? "knownIdle" as const : "unknown" as const, agentOwned: agentOwnedTabs.has(runtimeTabId), protected: surface === true || (activities[runtimeTabId] ?? 0) > 0 || recordings.has(runtimeTabId) || !!overlay && (overlay.loading || overlay.audible || overlay.downloading === true || overlay.pictureInPicture || overlay.unresponsive || overlay.capturing || overlay.controller !== "none") };
   });
   const previousCards = useRef(cards);
   useEffect(() => {
@@ -395,7 +393,7 @@ function Goat2BrowserHostContent() {
             return currentRequest?.version === requestVersion && !agentOwnedTabs.has(runtimeTabId) &&
               !currentSurface.byTabId[runtimeTabId]?.visible && !(currentSurface.activityByTabId[runtimeTabId] ?? 0) &&
               !readActiveBrowserRecordingTabIds().has(runtimeTabId) && !!overlay && overlay.hasWebContents && overlay.captureKnown && overlay.responsivenessKnown &&
-              Number.isFinite(updated) && updated >= (currentRequest?.at ?? Number.POSITIVE_INFINITY) && !overlay.loading && !overlay.audible && !overlay.pictureInPicture &&
+              Number.isFinite(updated) && updated >= (currentRequest?.at ?? Number.POSITIVE_INFINITY) && !overlay.loading && !overlay.audible && overlay.downloading !== true && !overlay.pictureInPicture &&
               !overlay.unresponsive && !overlay.capturing && overlay.controller === "none" && !!card && !card.machine &&
               !card.activeRunId && (card.status === "idle" || card.status === "failed");
           };
@@ -406,7 +404,7 @@ function Goat2BrowserHostContent() {
             const card = client?.getSnapshot().state.cards[threadRef.threadId];
             return currentRequest?.version === requestVersion && !agentOwnedTabs.has(runtimeTabId) &&
               !currentSurface.byTabId[runtimeTabId]?.visible && !(currentSurface.activityByTabId[runtimeTabId] ?? 0) &&
-              !readActiveBrowserRecordingTabIds().has(runtimeTabId) && !!overlay && !overlay.loading && !overlay.audible &&
+              !readActiveBrowserRecordingTabIds().has(runtimeTabId) && !!overlay && !overlay.loading && !overlay.audible && overlay.downloading !== true &&
               !overlay.pictureInPicture && !overlay.capturing && !overlay.unresponsive && overlay.controller === "none" &&
               !!card && !card.machine && !card.activeRunId && (card.status === "idle" || card.status === "failed");
           };

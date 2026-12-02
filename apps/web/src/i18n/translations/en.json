@@ -40,6 +40,7 @@
   "app.demo": "Demo",
   "app.demoCommit": "Demo · {commit}",
   "app.demoTooltip": "No GOAT host is connected: this prototype runs a demo host in the page.",
+  "app.loading": "Loading…",
   "app.loadingBots": "Loading bots…",
   "app.disconnectedBots": "Not connected to GOAT host. Messages you send wait here until it connects.",
   "app.hostRefused": "The host did not take this.",

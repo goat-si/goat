@@ -40,6 +40,7 @@
   "app.demo": "데모",
   "app.demoCommit": "데모 · {commit}",
   "app.demoTooltip": "연결된 GOAT 호스트가 없어 페이지 내 데모 호스트로 실행 중이에요.",
+  "app.loading": "불러오는 중…",
   "app.loadingBots": "봇을 불러오는 중…",
   "app.disconnectedBots": "GOAT 호스트에 연결되지 않았어요. 보낸 메시지는 연결될 때까지 여기서 기다려요.",
   "app.hostRefused": "호스트가 이 요청을 처리하지 못했어요.",

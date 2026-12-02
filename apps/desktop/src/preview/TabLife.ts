@@ -139,6 +139,8 @@ export const createTabLife = (deps: {
   let disposing = false;
   // A guest can fail its first load before registerWebview installs its tab listeners.
   const guestLoadFailures = new Map<number, PreviewAutomationLoadError>();
+  const activeDownloadCounts = new Map<number, number>();
+  const downloadListeners = new Map<number, { readonly wc: Electron.WebContents; readonly listener: (event: Electron.Event, item: Electron.DownloadItem, downloadWebContents: Electron.WebContents) => void }>();
 
   const withTabLifecycleLock = async <A>(tabId: string, work: () => Promise<A>): Promise<A> => {
     const lifecycle = tabLifecycleLocks.get(tabId) ?? { lock: new AsyncLock(), users: 0 };
@@ -201,6 +203,15 @@ export const createTabLife = (deps: {
     store.emitIfCurrent(tabId, state);
   };
 
+  const syncTabDownloading = (tabId: string, wc: Electron.WebContents, downloading: boolean): void => {
+    if (wc.isDestroyed()) return;
+    const current = store.get().get(tabId);
+    if (!current || current.webContentsId !== wc.id || port.fromId(wc.id) !== wc || current.downloading === downloading) return;
+    const state: PreviewTabState = { ...current, downloading, updatedAt: store.nowIso() };
+    store.set(tabId, state);
+    store.emitIfCurrent(tabId, state);
+  };
+
   const requireWebContents = (tabId: string): Electron.WebContents => {
     const tab = store.get().get(tabId);
     if (!tab) throw new PreviewTabNotFoundError({ tabId });
@@ -211,6 +222,12 @@ export const createTabLife = (deps: {
   };
 
   const detachListeners = (webContentsId: number): void => {
+    const download = downloadListeners.get(webContentsId);
+    if (download) {
+      download.wc.session.off("will-download", download.listener);
+      downloadListeners.delete(webContentsId);
+      activeDownloadCounts.delete(webContentsId);
+    }
     const managed = attached.get(webContentsId);
     attached.delete(webContentsId);
     if (managed) {
@@ -490,6 +507,7 @@ export const createTabLife = (deps: {
         controller: "none",
         capturing: false,
         unresponsive: false,
+        downloading: false,
         updatedAt: store.nowIso(),
       };
       store.set(tabId, state);
@@ -525,6 +543,7 @@ export const createTabLife = (deps: {
       controller: "none",
       capturing: false,
       unresponsive: false,
+      downloading: false,
       updatedAt: store.nowIso(),
     };
     store.emit(tabId, closed);
@@ -543,7 +562,7 @@ export const createTabLife = (deps: {
       const tab = store.get().get(tabId);
       const wc = port.fromId(guest);
       if (disposing || !tab || tab.webContentsId !== guest || !wc || wc.isDestroyed() || closingTabIds.has(tabId) ||
-        tab.controller !== "none" || tab.audible || tab.pictureInPicture || tab.capturing ||
+        tab.controller !== "none" || tab.audible || tab.downloading === true || tab.pictureInPicture || tab.capturing ||
         tab.unresponsive !== false || tab.navStatus.kind === "Loading" || wc.isLoadingMainFrame() || wc.isCurrentlyAudible()) return null;
       const id = `${++reservationSequence}`;
       let settle!: () => void;
@@ -586,7 +605,7 @@ export const createTabLife = (deps: {
       const tab = store.get().get(tabId);
       const wc = r && port.fromId(r.guest);
       if (!r || !r.active || r.cancelPending || port.now() >= r.expires || !tab || tab.webContentsId !== r.guest ||
-        !wc || wc.isDestroyed() || wc.isCurrentlyAudible() || wc.isLoadingMainFrame() || tab.audible ||
+        !wc || wc.isDestroyed() || wc.isCurrentlyAudible() || wc.isLoadingMainFrame() || tab.audible || tab.downloading === true ||
         tab.controller !== "none" || tab.pictureInPicture || tab.capturing || tab.unresponsive !== false || tab.navStatus.kind === "Loading") return false;
       await closeTabUnlocked(tabId);
       clearReservation(tabId);
@@ -686,6 +705,7 @@ export const createTabLife = (deps: {
       canGoForward: wc.navigationHistory.canGoForward(),
       audible: attachedAudible,
       unresponsive: false,
+      downloading: (activeDownloadCounts.get(webContentsId) ?? 0) > 0,
       updatedAt: store.nowIso(),
     };
     store.set(tabId, registered);
@@ -748,6 +768,27 @@ export const createTabLife = (deps: {
   // URL tabs can paint before registerWebview; set the background at attach time.
   const prepareWebview = async (wc: Electron.WebContents): Promise<void> => {
     const webContentsId = wc.id;
+    const previousDownload = downloadListeners.get(webContentsId);
+    if (previousDownload) previousDownload.wc.session.off("will-download", previousDownload.listener);
+    const willDownload = (
+      _event: Electron.Event,
+      item: Electron.DownloadItem,
+      downloadWebContents: Electron.WebContents,
+    ) => {
+      if (downloadWebContents.id !== webContentsId) return;
+      const count = (activeDownloadCounts.get(webContentsId) ?? 0) + 1;
+      activeDownloadCounts.set(webContentsId, count);
+      const tabId = store.tabIdForWebContents(webContentsId);
+      if (tabId) syncTabDownloading(tabId, wc, true);
+      item.once("done", () => {
+        const next = Math.max(0, (activeDownloadCounts.get(webContentsId) ?? 1) - 1);
+        activeDownloadCounts.set(webContentsId, next);
+        const currentTabId = store.tabIdForWebContents(webContentsId);
+        if (currentTabId) syncTabDownloading(currentTabId, wc, next > 0);
+      });
+    };
+    downloadListeners.set(webContentsId, { wc, listener: willDownload });
+    wc.session.on("will-download", willDownload);
     wc.on("did-start-navigation", (event) => {
       if (event.isMainFrame && !event.isSameDocument) guestLoadFailures.delete(webContentsId);
     });
@@ -801,6 +842,7 @@ export const createTabLife = (deps: {
       controller: current?.controller ?? "none",
       capturing: current?.capturing ?? false,
       ...(current?.unresponsive !== undefined ? { unresponsive: current.unresponsive } : {}),
+      ...(current?.downloading !== undefined ? { downloading: current.downloading } : {}),
       ...(current?.favicon ? { favicon: current.favicon } : {}),
       updatedAt: store.nowIso(),
     };

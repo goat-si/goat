@@ -6,7 +6,7 @@ import { scopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environmen
 import { formatFilePathForClipboard } from "@goat/client-runtime/media-actions";
 import { ThreadId, type ScopedThreadRef } from "@goat/contracts";
 import { resolvePathLinkTarget } from "@goat/shared/fileLinks";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { PreviewSessionSnapshot } from "@goat/contracts";
 import type { PullRequestSummary } from "@goat2/contracts-rs";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
@@ -67,8 +67,7 @@ import {
   setGoat2BrowserTabViewport,
   useGoat2ThreadBrowser,
 } from "../../previewStateStore";
-import { V1BrowserTab, type Goat2BrowserAskPage } from "../browser/V1BrowserTab";
-import { goat2RuntimeTabId } from "../browser/Goat2BrowserHost";
+import { goat2RuntimeTabId } from "../browser/browserRuntimeTabId";
 import { PersistentThreadTerminalPanel } from "../../components/PersistentThreadTerminals";
 import { terminalLabelsOf, useThreadTerminals } from "../../state/threadTerminals";
 import { AppAtomRegistryProvider } from "../../../rpc/atomRegistry";
@@ -86,6 +85,9 @@ import {
 import { V1PullRequestsSurface } from "../forge/V1PullRequestsSurface";
 import { V1PullRequestDetailSurface } from "../forge/V1PullRequestDetailSurface";
 import { SpacesChip } from "../preview/SpacesChip";
+import type { Goat2BrowserAskPage } from "../browser/V1BrowserTab";
+
+const V1BrowserTab = lazy(() => import("../browser/V1BrowserTab").then((module) => ({ default: module.V1BrowserTab })));
 
 /** The thread whose panel this is; the new-thread page keeps its own panel (v1 keeps one for its draft thread too). */
 export function rightPanelThreadRef(threadId: string | null): ScopedThreadRef {
@@ -669,14 +671,16 @@ function PresentRightPanel(
       onAddTerminalContext={handleAddTerminalContext}
     /></AppAtomRegistryProvider>
   ) : activeSurface.kind === "preview" ? (
-    <V1BrowserTab
-      key={activeSurface.id}
-      threadRef={ref}
-      tabId={activeSurface.resourceId}
-      visible={open}
-      surfaces={state.surfaces}
-      onAsk={props.onAsk}
-    />
+    <Suspense fallback={null}>
+      <V1BrowserTab
+        key={activeSurface.id}
+        threadRef={ref}
+        tabId={activeSurface.resourceId}
+        visible={open}
+        surfaces={state.surfaces}
+        onAsk={props.onAsk}
+      />
+    </Suspense>
   ) : (activeSurface.kind === "files" || activeSurface.kind === "file") && hasWorkspace ? (
     // P3-F / Wave 2C: the Files tab (or a file tab opened via MarkdownFileLink) shows the file viewer on the left
     // and the tree on the right edge.

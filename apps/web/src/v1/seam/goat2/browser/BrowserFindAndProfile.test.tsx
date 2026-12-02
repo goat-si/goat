@@ -12,6 +12,7 @@ const stateListeners = new Set<(tabId: string, state: never) => void>();
 const agentListeners = new Set<(event: never) => void>();
 const bridgeCalls: Array<[string, ...unknown[]]> = [];
 let finishIdle: (() => void) | undefined;
+const finishIdleByTab = new Map<string, () => void>();
 let emitClosedStateOnFinish = false;
 let replyBeforeClosedState = false;
 let closedStateForFinish: unknown;
@@ -30,14 +31,14 @@ const fakePreview = Object.freeze({
   beginIdleTabCleanup: async () => true,
   requestIdleTabCloseCancel: recordCall("requestIdleTabCloseCancel"),
   cancelIdleTabClose: recordCall("cancelIdleTabClose"),
-  finishIdleTabClose: async (tabId) => new Promise<boolean>((resolve) => { finishIdle = () => {
+  finishIdleTabClose: async (tabId) => new Promise<boolean>((resolve) => { const finish = () => {
     const emitClosed = () => {
       if (emitClosedStateOnFinish) for (const listener of stateListeners) listener(tabId, closedStateForFinish as never);
     };
     if (!replyBeforeClosedState) emitClosed();
     resolve(true);
     if (replyBeforeClosedState) setTimeout(emitClosed, 0);
-  }; }),
+  }; finishIdle = finish; finishIdleByTab.set(tabId, finish); }),
   registerWebview: recordCall("registerWebview"),
   navigate: recordCall("navigate"),
   goBack: recordCall("goBack"),
@@ -137,6 +138,7 @@ afterEach(() => {
   removeGoat2BrowserTabs(`${ref.environmentId}:${ref.threadId}`, tabIds);
   bridgeCalls.length = 0;
   finishIdle = undefined;
+  finishIdleByTab.clear();
   emitClosedStateOnFinish = false;
   replyBeforeClosedState = false;
   closedStateForFinish = undefined;
@@ -320,6 +322,89 @@ describe("V1BrowserTab Cmd+F Find and Ask button", () => {
 });
 
 describe("Browser profileId wiring across previewStateStore, V1ThreadRightPanel, and Goat2BrowserHost", () => {
+  it("hibernates the least recently used guests above the twelve-webview cap", async () => {
+    vi.useFakeTimers();
+    const now = Date.now();
+    const snapshot = { state: { cards: { [THREAD]: { status: "idle", archivedAt: null } } } };
+    const client = {
+      getSnapshot: () => snapshot,
+      subscribe: () => () => undefined,
+      subscribeAgentCursor: () => () => undefined,
+      setDocumentHidden: () => undefined,
+      watchSettings: () => () => undefined,
+    };
+    const tabIds = Array.from({ length: 14 }, (_, index) => `cap-${String(index).padStart(2, "0")}`);
+    for (const tabId of tabIds) {
+      openGoat2BrowserTab(ref, tabId, `https://example.test/${tabId}`);
+      useRightPanelStore.getState().openBrowser(ref, tabId);
+    }
+    const row = document.createElement("div");
+    document.body.append(row);
+    const root = createRoot(row);
+    cleanups.push(() => { act(() => root.unmount()); row.remove(); vi.useRealTimers(); });
+    await act(async () => root.render(<HostProvider value={{ client: client as never, now: () => new Date(), desktop: true, build: null }}><V1Boundary><Goat2BrowserHost /></V1Boundary></HostProvider>));
+
+    const leases: Array<ReturnType<typeof acquireBrowserSurface>> = [];
+    for (const tabId of tabIds) {
+      const runtime = goat2RuntimeTabId(ref, tabId);
+      const lease = acquireBrowserSurface(runtime);
+      leases.push(lease);
+      await act(async () => {
+        lease.present({ x: 0, y: 0, width: 600, height: 400 }, true, 0, 30);
+        lease.present({ x: 0, y: 0, width: 600, height: 400 }, false, 0, 30);
+      });
+    }
+    cleanups.push(() => { for (const lease of leases) lease.release(); });
+    expect(row.querySelectorAll("webview")).toHaveLength(14);
+
+    for (const [index, tabId] of tabIds.entries()) {
+      const runtime = goat2RuntimeTabId(ref, tabId);
+      const guest = [...row.querySelectorAll("webview")].find((element) => element.getAttribute("data-preview-tab") === runtime)!;
+      Object.assign(guest, {
+        getWebContentsId: () => index + 1,
+        executeJavaScript: vi.fn(async (code: string) => {
+          if (code.startsWith("({ scrollLeft:")) return { scrollLeft: 0, scrollTop: 0 };
+          const match = code.match(/window\.scrollTo\((\d+), (\d+)\)/);
+          return match ? { scrollLeft: Number(match[1]), scrollTop: Number(match[2]) } : undefined;
+        }),
+      });
+      await act(async () => {
+        guest.dispatchEvent(new Event("dom-ready"));
+        for (const listener of stateListeners) listener(runtime, {
+          tabId: runtime,
+          webContentsId: index + 1,
+          navStatus: { kind: "Idle" },
+          canGoBack: false,
+          canGoForward: false,
+          zoomFactor: 1,
+          pictureInPicture: false,
+          colorScheme: "system",
+          audioMuted: false,
+          audible: false,
+          controller: "none",
+          capturing: false,
+          unresponsive: false,
+          updatedAt: new Date(now).toISOString(),
+        } as never);
+        await vi.advanceTimersByTimeAsync(0);
+      });
+    }
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    await vi.waitFor(() => expect(finishIdleByTab.size).toBe(2));
+    const evicted = [...finishIdleByTab.keys()];
+    await act(async () => {
+      for (const finish of finishIdleByTab.values()) finish();
+      await Promise.resolve();
+    });
+    await vi.waitFor(() => expect(row.querySelectorAll("webview")).toHaveLength(12));
+    for (const runtime of evicted) {
+      const tabId = tabIds.find((candidate) => goat2RuntimeTabId(ref, candidate) === runtime)!;
+      expect([...row.querySelectorAll("webview")].some((element) => element.getAttribute("data-preview-tab") === runtime)).toBe(false);
+      expect(readGoat2ThreadBrowser(ref).tabs[tabId]?.url).toBe(`https://example.test/${tabId}`);
+    }
+  });
+
   async function mountRaceGuest(overrides: Record<string, unknown> = {}) {
     const now = Date.now();
     const snapshot = { state: { cards: { [THREAD]: { status: "idle", archivedAt: null } } } };
@@ -336,7 +421,14 @@ describe("Browser profileId wiring across previewStateStore, V1ThreadRightPanel,
     let lease!: ReturnType<typeof acquireBrowserSurface>;
     await act(async () => { lease = acquireBrowserSurface(runtime); lease.present({ x: 0, y: 0, width: 600, height: 400 }, true, 0, 30); });
     const guest = row.querySelector("webview")!;
-    Object.assign(guest, { getWebContentsId: () => 42 });
+    Object.assign(guest, {
+      getWebContentsId: () => 42,
+      executeJavaScript: vi.fn(async (code: string) => {
+        if (code.startsWith("({ scrollLeft:")) return { scrollLeft: 0, scrollTop: 0 };
+        const match = code.match(/window\.scrollTo\((\d+), (\d+)\)/);
+        return match ? { scrollLeft: Number(match[1]), scrollTop: Number(match[2]) } : undefined;
+      }),
+    });
     await act(async () => { guest.dispatchEvent(new Event("dom-ready")); await vi.advanceTimersByTimeAsync(0); });
     await act(async () => { lease.present({ x: 0, y: 0, width: 600, height: 400 }, false, 0, 30); });
     const state = { tabId: runtime, webContentsId: 42, navStatus: { kind: "Idle" }, canGoBack: false, canGoForward: false,
@@ -400,6 +492,48 @@ describe("Browser profileId wiring across previewStateStore, V1ThreadRightPanel,
     expect(row.querySelector("webview")).not.toBeNull();
   });
 
+  it("restores the evicted guest URL and document scroll after remount", async () => {
+    vi.useFakeTimers();
+    const { guest, lease, row } = await mountRaceGuest();
+    Object.assign(guest, {
+      executeJavaScript: vi.fn(async (code: string) => code.startsWith("({ scrollLeft:") ? { scrollLeft: 18, scrollTop: 42 } : undefined),
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(600_000); });
+    await vi.waitFor(() => expect(finishIdle).toBeTypeOf("function"));
+    await act(async () => { finishIdle?.(); await Promise.resolve(); });
+    await vi.waitFor(() => expect(row.querySelector("webview")).toBeNull());
+
+    await act(async () => { lease.present({ x: 0, y: 0, width: 600, height: 400 }, true, 0, 30); });
+    await vi.waitFor(() => expect(row.querySelector("webview")).not.toBeNull());
+    const restored = row.querySelector("webview")!;
+    const executeJavaScript = vi.fn(async (code: string) => {
+      const match = code.match(/window\.scrollTo\((\d+), (\d+)\)/);
+      return match ? { scrollLeft: Number(match[1]), scrollTop: Number(match[2]) } : undefined;
+    });
+    Object.assign(restored, { getWebContentsId: () => 43, executeJavaScript });
+    expect(executeJavaScript.mock.calls.some(([code]) => code.includes("window.scrollTo(18, 42)"))).toBe(false);
+    await act(async () => { restored.dispatchEvent(new Event("dom-ready")); await vi.advanceTimersByTimeAsync(0); });
+    await vi.waitFor(() => expect(executeJavaScript.mock.calls.some(([code]) => code.includes("window.scrollTo(18, 42)"))).toBe(true));
+    expect(restored.getAttribute("src")).toBe("https://example.test/");
+  });
+
+  it("does not hibernate a guest while its download is progressing", async () => {
+    vi.useFakeTimers();
+    const { guest, row } = await mountRaceGuest({ downloading: true });
+    await act(async () => { await vi.advanceTimersByTimeAsync(600_000); });
+    expect(finishIdle).toBeUndefined();
+    expect(row.querySelector("webview")).toBe(guest);
+  });
+
+  it("keeps the guest live when document scroll capture fails", async () => {
+    vi.useFakeTimers();
+    const { guest, row } = await mountRaceGuest();
+    Object.assign(guest, { executeJavaScript: vi.fn(async () => { throw new Error("guest unavailable"); }) });
+    await act(async () => { await vi.advanceTimersByTimeAsync(600_000); });
+    expect(finishIdle).toBeUndefined();
+    expect(row.querySelector("webview")).toBe(guest);
+  });
+
   it("cancels hibernation when a real capture starts during mounted cleanup", async () => {
     vi.useFakeTimers();
     const recording = await import("../../../browser/browserRecording");
@@ -457,7 +591,10 @@ describe("Browser profileId wiring across previewStateStore, V1ThreadRightPanel,
     let lease!: ReturnType<typeof acquireBrowserSurface>;
     await act(async () => { lease = acquireBrowserSurface(runtime); lease.present({ x: 0, y: 0, width: 600, height: 400 }, true, 0, 30); });
     const guest = row.querySelector("webview")!;
-    Object.assign(guest, { getWebContentsId: () => 42 });
+    Object.assign(guest, {
+      getWebContentsId: () => 42,
+      executeJavaScript: vi.fn(async (code: string) => code.startsWith("({ scrollLeft:") ? { scrollLeft: 0, scrollTop: 0 } : undefined),
+    });
     await act(async () => { guest.dispatchEvent(new Event("dom-ready")); await vi.advanceTimersByTimeAsync(0); });
     expect(bridgeCalls).toContainEqual(["registerWebview", runtime, 42, false]);
     await act(async () => { lease.present({ x: 0, y: 0, width: 600, height: 400 }, false, 0, 30); });

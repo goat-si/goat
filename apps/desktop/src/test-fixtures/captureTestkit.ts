@@ -288,6 +288,7 @@ export const makeCaptureGuest = (options: {
     isCurrentlyAudible: () => false,
     isFocused: () => true,
     focusedFrame: {} as object | null,
+    session: { on: mock.fn(), off: mock.fn() },
     on: mock.fn(),
     off: mock.fn(),
     once: mock.fn(),

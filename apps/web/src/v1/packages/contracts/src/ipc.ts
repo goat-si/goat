@@ -691,6 +691,8 @@ export interface DesktopPreviewTabState {
   audioMuted: boolean;
   /** Chromium reports playback even when audioMuted is true. */
   audible: boolean;
+  /** A download owned by this guest is still progressing; absent on older hosts. */
+  downloading?: boolean;
   controller: "human" | "agent" | "none";
   /** A screenshot or stream of the guest is pending, so the client keeps it painting while hidden. */
   capturing: boolean;

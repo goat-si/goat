@@ -50,7 +50,7 @@ import {
 } from "../../previewStateStore";
 import { BrowserAgentCursorOverlay } from "./BrowserAgentCursorOverlay";
 import { BrowserFindBar } from "./BrowserFindBar";
-import { goat2RuntimeTabId } from "./Goat2BrowserHost";
+import { goat2RuntimeTabId } from "./browserRuntimeTabId";
 import { PreviewMoreMenu, type PreviewMoreMenuActions } from "./PreviewMoreMenu";
 import { PreviewUnreachable } from "./PreviewUnreachable";
 import { ZoomIndicator } from "./ZoomIndicator";

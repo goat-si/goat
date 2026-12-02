@@ -107,6 +107,7 @@ export const makeTestPreviewWebContents = (id = 42, hostWebContents: unknown = m
   isCurrentlyAudible: () => false,
   isFocused: () => true,
   focusedFrame: {} as object | null,
+  session: { on: mock.fn(), off: mock.fn() },
   on: mock.fn(),
   off: mock.fn(),
   once: mock.fn(),
@@ -233,7 +234,7 @@ export const makeFaviconWebContents = (options?: {
     off,
     ipc: { on: mock.fn(), off: mock.fn() },
     send: mock.fn(),
-    session: { fetch },
+    session: { fetch, on: mock.fn(), off: mock.fn() },
     navigationHistory: { canGoBack: () => false, canGoForward: () => false },
     isFocused: mock.fn(() => true),
     focusedFrame: {} as object | null,
@@ -301,6 +302,7 @@ export const makeAttachingGuest = (id: number) => {
     once: (event: string, listener: () => void) => {
       listeners.set(event, listener);
     },
+    session: { on: mock.fn(), off: mock.fn() },
     ipc: { on: mock.fn(), off: mock.fn() },
     send: mock.fn(),
     navigationHistory: { canGoBack: () => false, canGoForward: () => false },

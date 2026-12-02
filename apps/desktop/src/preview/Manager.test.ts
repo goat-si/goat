@@ -449,6 +449,41 @@ describe("PreviewManager", () => {
     assert.equal(states.at(-1)?.audible, true);
   });
 
+  it("keeps a downloading guest out of idle hibernation until the download finishes", async () => {
+    const { manager, setFromId } = makeTestManager();
+    const listened = makeListenedWebContents(42);
+    const guest = listened.webContents;
+    let willDownload: ((...args: never[]) => void) | undefined;
+    let done: (() => void) | undefined;
+    Object.assign(guest, {
+      session: {
+        on: mock.fn((event: string, listener: (...args: never[]) => void) => {
+          if (event === "will-download") willDownload = listener;
+        }),
+        off: mock.fn(),
+      },
+    });
+    setFromId(() => guest);
+    await manager.createTab("tab_downloading");
+    await manager.prepareWebview(guest as never);
+    const states = recordStates(manager);
+    const item = { once: mock.fn((event: string, listener: () => void) => { if (event === "done") done = listener; }) };
+    willDownload!({} as never, item as never, guest as never);
+    await manager.registerWebview("tab_downloading", 42);
+
+    assert.equal(states.at(-1)?.downloading, true);
+    assert.equal(await manager.reserveIdleTabClose("tab_downloading", 42, 1), null);
+    await manager.navigate("tab_downloading", "https://example.test/next");
+    assert.equal(states.at(-1)?.downloading, true);
+    listened.listeners.get("did-stop-loading")?.({} as never);
+    assert.notEqual(states.at(-1)?.navStatus.kind, "Loading");
+    assert.equal(states.at(-1)?.downloading, true);
+    assert.equal(await manager.reserveIdleTabClose("tab_downloading", 42, 1), null);
+    done!();
+    assert.equal(states.at(-1)?.downloading, false);
+    assert.equal(await manager.reserveIdleTabClose("tab_downloading", 42, 1) !== null, true);
+  });
+
   // v1 :1024.
   it("ignores audio state from a replaced guest", async () => {
     const { manager, setFromId } = makeTestManager();

@@ -28,6 +28,7 @@ export interface DesktopPreviewOverlay {
   colorScheme: DesktopPreviewColorScheme;
   audioMuted: boolean;
   audible: boolean;
+  downloading?: boolean;
   controller: "human" | "agent" | "none";
   favicon: DesktopPreviewFavicon | null;
 }
