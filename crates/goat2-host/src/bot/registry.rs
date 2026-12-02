@@ -760,6 +760,7 @@ mod tests {
         .await;
         host1
             .command(ClientFrame::RefreshProviders {
+                cwd: None,
                 req_id: "r".into(),
                 client_request_id: "rp-1".into(),
                 instance_id: None,
@@ -891,6 +892,7 @@ mod tests {
         .await;
         host1
             .command(ClientFrame::RefreshProviders {
+                cwd: None,
                 req_id: "r".into(),
                 client_request_id: "rp-dis".into(),
                 instance_id: None,

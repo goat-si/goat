@@ -2561,6 +2561,8 @@ for line in sys.stdin:
             server_password: None,
         };
         let base_provider = ProviderProbeResult {
+            slash_commands: None,
+            skills: None,
             installed: true,
             version: Some("1.0.0".into()),
             installed_version: None,

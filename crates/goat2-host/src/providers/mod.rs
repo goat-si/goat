@@ -171,6 +171,10 @@ pub enum ProviderRefusal {
 struct State {
     instances: Vec<ProviderInstance>,
     probes: HashMap<String, ProviderProbeResult>,
+    workspaces: HashMap<String, Vec<WorkspaceInventory>>,
+    workspace_generations: HashMap<(String, String), u64>,
+    workspace_epochs: HashMap<String, u64>,
+    workspace_sequence: u64,
     /// Latest sign-in state per instance (memory only: a flow does not survive a restart).
     auth: HashMap<String, ProviderAuthState>,
     /// Latest install state per driver kind.
@@ -207,6 +211,13 @@ struct State {
     /// Bumped by every applied settings write; a writer checks it did not move between its
     /// read and its apply (all writers hold `Providers::writer`, so it never does).
     settings_version: u64,
+}
+
+#[derive(Clone)]
+struct WorkspaceInventory {
+    snapshot: goat2_contracts::ServerProviderWorkspaceSnapshot,
+    commands_inherited: bool,
+    skills_inherited: bool,
 }
 
 pub struct Providers {
@@ -308,6 +319,10 @@ impl Providers {
             state: Mutex::new(State {
                 instances,
                 probes: HashMap::new(),
+                workspaces: HashMap::new(),
+                workspace_generations: HashMap::new(),
+                workspace_epochs: HashMap::new(),
+                workspace_sequence: 0,
                 auth: HashMap::new(),
                 installs: HashMap::new(),
                 usage: HashMap::new(),
@@ -638,6 +653,125 @@ impl Providers {
         self.probe_targets(host, targets, None, ProbeOptions::default())
             .await;
         Ok(())
+    }
+
+    /// Refresh one cwd without holding the command lock across the driver probe.
+    pub async fn refresh_workspace_for_command(
+        &self,
+        host: &Host,
+        instance_id: &str,
+        cwd: String,
+        deadline: tokio::time::Instant,
+        busy_deadline: tokio::time::Instant,
+    ) -> Result<(), ProviderRefusal> {
+        let ready = {
+            let Some(state) = self.state_until(deadline, busy_deadline).await? else {
+                return Ok(());
+            };
+            state.ready
+        };
+        if !ready {
+            self.refresh_for_command(host, None, ProbeOptions::default(), deadline, busy_deadline)
+                .await?;
+        }
+        let (instance, epoch, generation) = {
+            let Some(mut state) = self.state_until(deadline, busy_deadline).await? else {
+                return Ok(());
+            };
+            let instance = state
+                .instances
+                .iter()
+                .find(|i| i.instance_id == instance_id && self.listed(i))
+                .cloned()
+                .ok_or_else(|| {
+                    ProviderRefusal::NotFound(format!("No provider instance {instance_id}."))
+                })?;
+            if !instance.enabled {
+                return Err(ProviderRefusal::NotAvailable(
+                    "Provider is disabled.".into(),
+                ));
+            }
+            let epoch = *state.workspace_epochs.get(instance_id).unwrap_or(&0);
+            state.workspace_sequence += 1;
+            let generation = state.workspace_sequence;
+            state
+                .workspace_generations
+                .insert((instance_id.to_owned(), cwd.clone()), generation);
+            (instance, epoch, generation)
+        };
+        let factory = self.factory_of(&instance).ok_or_else(|| {
+            ProviderRefusal::DriverUnavailable("Provider driver unavailable.".into())
+        })?;
+        let target = match self.target_of(&instance) {
+            Ok(target) => target,
+            Err(error) => {
+                let mut state = self.state.lock().expect("providers");
+                let key = (instance_id.to_owned(), cwd.clone());
+                if state.workspace_generations.get(&key) == Some(&generation) {
+                    state.workspace_generations.remove(&key);
+                }
+                return Err(ProviderRefusal::Internal(error));
+            }
+        };
+        let host_for_task = host.clone();
+        let (reply, mut answer) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(async move {
+            let result = async move {
+                let host = host_for_task;
+                let result =
+                    tokio::time::timeout(PROBE_DEADLINE, factory.probe_workspace(&target, &cwd))
+                        .await;
+                let providers = &host.inner.providers;
+                let mut state = providers.state.lock().expect("providers");
+                let key = (instance.instance_id.clone(), cwd.clone());
+                if state
+                    .workspace_epochs
+                    .get(&instance.instance_id)
+                    .copied()
+                    .unwrap_or(0)
+                    != epoch
+                    || state.workspace_generations.get(&key) != Some(&generation)
+                {
+                    return Ok(());
+                }
+                state.workspace_generations.remove(&key);
+                let result = match result {
+                    Ok(Ok(result)) => result,
+                    Ok(Err(EngineError::Unsupported(_))) => return Ok(()),
+                    Ok(Err(_)) | Err(_) => {
+                        return Err(ProviderRefusal::Internal(
+                            "Provider workspace discovery failed.".into(),
+                        ));
+                    }
+                };
+                let Some(machine) = state.probes.get(&instance.instance_id).cloned() else {
+                    return Ok(());
+                };
+                let inventories = state.workspaces.entry(instance.instance_id).or_default();
+                let previous = inventories
+                    .iter()
+                    .position(|item| item.snapshot.cwd == cwd)
+                    .map(|index| inventories.remove(index));
+                inventories.push(merge_workspace(cwd, result, previous, &machine));
+                if inventories.len() > 16 {
+                    inventories.remove(0);
+                }
+                providers.publish_locked(&host, &state);
+                Ok(())
+            }
+            .await;
+            let _ = reply.send(result);
+        });
+        host.track(&task);
+        let margin =
+            ANSWER_MARGIN.min(deadline.saturating_duration_since(tokio::time::Instant::now()) / 10);
+        match tokio::time::timeout_at(deadline - margin, &mut answer).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => Err(ProviderRefusal::Internal(
+                "Provider workspace discovery stopped unexpectedly.".into(),
+            )),
+            Err(_) => Ok(()),
+        }
     }
 
     /// The instances a refresh probes, each with a new generation (a result from an older
@@ -1883,7 +2017,38 @@ impl Providers {
                     expires_at: None,
                 });
             }
+            let workspace_snapshots =
+                state
+                    .workspaces
+                    .get(&instance.instance_id)
+                    .map(|inventories| {
+                        inventories
+                            .iter()
+                            .map(|inventory| {
+                                let mut snapshot = inventory.snapshot.clone();
+                                if inventory.commands_inherited {
+                                    snapshot.slash_commands =
+                                        probe.slash_commands.clone().unwrap_or_default();
+                                }
+                                if inventory.skills_inherited {
+                                    snapshot.skills = probe.skills.clone().unwrap_or_default();
+                                }
+                                snapshot
+                            })
+                            .collect()
+                    });
+            let catalog_digest = {
+                use sha2::{Digest, Sha256};
+                let inventory = serde_json::to_vec(&(
+                    probe.slash_commands.as_deref().unwrap_or_default(),
+                    probe.skills.as_deref().unwrap_or_default(),
+                ))
+                .expect("provider inventories serialize");
+                Some(format!("{:x}", Sha256::digest(inventory)))
+            };
             out.push(ServerProviderEntry {
+                workspace_snapshots,
+                catalog_digest,
                 instance_id: ProviderInstanceId::new(instance.instance_id.clone()),
                 driver: instance.driver.clone(),
                 display_name: instance.display_name.clone(),
@@ -2001,6 +2166,8 @@ async fn probe(
 /// row does not know (v1 shows these as "needs attention").
 fn status_only(status: ServerProviderState, message: &str) -> ProviderProbeResult {
     ProviderProbeResult {
+        slash_commands: None,
+        skills: None,
         installed: true,
         version: None,
         installed_version: None,
@@ -2044,6 +2211,14 @@ impl Providers {
 /// started before it (from the old settings, also while the save ran) may replace the row, not
 /// even over a timed-out marker (item 3 review r5 P2; settings writer review P2).
 fn invalidate_probes(state: &mut State, instance_id: &str) {
+    *state
+        .workspace_epochs
+        .entry(instance_id.to_owned())
+        .or_default() += 1;
+    state.workspaces.remove(instance_id);
+    state
+        .workspace_generations
+        .retain(|(id, _), _| id != instance_id);
     let generation = {
         let generation = state.gens.entry(instance_id.to_owned()).or_default();
         *generation += 1;
@@ -2052,6 +2227,418 @@ fn invalidate_probes(state: &mut State, instance_id: &str) {
     state.row_gens.insert(instance_id.to_owned(), generation);
     // The rate limits were the old settings' account (another home, environment or sign-in).
     forget_usage(state, instance_id);
+}
+
+fn merge_workspace(
+    cwd: String,
+    result: goat2_engine_api::WorkspaceProbeResult,
+    previous: Option<WorkspaceInventory>,
+    machine: &ProviderProbeResult,
+) -> WorkspaceInventory {
+    let fallback_commands = || {
+        previous
+            .as_ref()
+            .map(|p| (p.snapshot.slash_commands.clone(), p.commands_inherited))
+            .unwrap_or_else(|| (machine.slash_commands.clone().unwrap_or_default(), true))
+    };
+    let (slash_commands, commands_inherited) = if result.slash_commands_pending {
+        previous
+            .as_ref()
+            .map(|p| (p.snapshot.slash_commands.clone(), p.commands_inherited))
+            .or_else(|| result.slash_commands.map(|commands| (commands, false)))
+            .unwrap_or_else(fallback_commands)
+    } else {
+        result
+            .slash_commands
+            .map(|commands| (commands, false))
+            .unwrap_or_else(fallback_commands)
+    };
+    let (skills, skills_inherited) =
+        result
+            .skills
+            .map(|skills| (skills, false))
+            .unwrap_or_else(|| {
+                previous
+                    .as_ref()
+                    .map(|p| (p.snapshot.skills.clone(), p.skills_inherited))
+                    .unwrap_or_else(|| (machine.skills.clone().unwrap_or_default(), true))
+            });
+    WorkspaceInventory {
+        snapshot: goat2_contracts::ServerProviderWorkspaceSnapshot {
+            cwd,
+            checked_at: result.checked_at,
+            slash_commands,
+            skills,
+            slash_commands_pending: result.slash_commands_pending.then_some(true),
+        },
+        commands_inherited,
+        skills_inherited,
+    }
+}
+
+#[cfg(test)]
+mod workspace_inventory_tests {
+    use super::*;
+    use goat2_contracts::{ServerProviderSkill, ServerProviderSlashCommand};
+    use goat2_engine_api::WorkspaceProbeResult;
+
+    fn command(name: &str) -> ServerProviderSlashCommand {
+        ServerProviderSlashCommand {
+            name: name.into(),
+            description: None,
+            input: None,
+        }
+    }
+    fn skill(name: &str) -> ServerProviderSkill {
+        ServerProviderSkill {
+            name: name.into(),
+            description: None,
+            path: format!("/{name}"),
+            scope: None,
+            enabled: true,
+            display_name: None,
+            short_description: None,
+            user_invocation_only: None,
+            user_invocable: None,
+        }
+    }
+    fn result(
+        commands: Option<Vec<ServerProviderSlashCommand>>,
+        pending: bool,
+        skills: Option<Vec<ServerProviderSkill>>,
+    ) -> WorkspaceProbeResult {
+        WorkspaceProbeResult {
+            slash_commands: commands,
+            slash_commands_pending: pending,
+            skills,
+            checked_at: "2026-12-02T00:00:00Z".into(),
+        }
+    }
+    #[test]
+    fn pending_keeps_previous_commands_while_skills_replace_and_empty_clears() {
+        let mut machine = status_only(ServerProviderState::Ready, "");
+        machine.slash_commands = Some(vec![command("machine")]);
+        machine.skills = Some(vec![skill("machine")]);
+        let first = merge_workspace(
+            "/one".into(),
+            result(Some(vec![command("local")]), false, None),
+            None,
+            &machine,
+        );
+        assert!(!first.commands_inherited && first.skills_inherited);
+        let pending = merge_workspace(
+            "/one".into(),
+            result(
+                Some(vec![command("partial")]),
+                true,
+                Some(vec![skill("local")]),
+            ),
+            Some(first),
+            &machine,
+        );
+        assert_eq!(pending.snapshot.slash_commands, vec![command("local")]);
+        assert_eq!(pending.snapshot.skills, vec![skill("local")]);
+        assert!(!pending.skills_inherited);
+        let cleared = merge_workspace(
+            "/one".into(),
+            result(Some(vec![]), false, None),
+            Some(pending),
+            &machine,
+        );
+        assert!(cleared.snapshot.slash_commands.is_empty());
+        assert_eq!(cleared.snapshot.skills, vec![skill("local")]);
+    }
+
+    struct WorkspaceFactory {
+        calls: std::sync::atomic::AtomicUsize,
+        fail: std::sync::atomic::AtomicBool,
+        machine: Mutex<(Vec<ServerProviderSlashCommand>, Vec<ServerProviderSkill>)>,
+        entered: tokio::sync::Notify,
+        release: tokio::sync::Notify,
+    }
+
+    #[async_trait::async_trait]
+    impl EngineFactory for WorkspaceFactory {
+        async fn start(
+            &self,
+            _: crate::engine::SessionSpec,
+        ) -> Result<crate::engine::EngineHandle, EngineError> {
+            Err(EngineError::Unavailable("test".into()))
+        }
+        fn capabilities(&self) -> goat2_contracts::ProviderCapabilities {
+            crate::engine::codex::codex_capabilities()
+        }
+        async fn probe_instance(
+            &self,
+            _: &ProviderTarget,
+        ) -> Result<ProviderProbeResult, EngineError> {
+            let mut machine = status_only(ServerProviderState::Ready, "");
+            let values = self.machine.lock().unwrap();
+            machine.slash_commands = Some(values.0.clone());
+            machine.skills = Some(values.1.clone());
+            Ok(machine)
+        }
+        async fn probe_workspace(
+            &self,
+            _: &ProviderTarget,
+            cwd: &str,
+        ) -> Result<WorkspaceProbeResult, EngineError> {
+            if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(EngineError::Unavailable("discovery failed".into()));
+            }
+            if cwd == "/skills" {
+                return Ok(result(None, false, Some(vec![skill("workspace")])));
+            }
+            let name = if cwd == "/race" {
+                if self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                    self.entered.notify_one();
+                    self.release.notified().await;
+                    "old"
+                } else {
+                    "new"
+                }
+            } else {
+                cwd
+            };
+            Ok(result(Some(vec![command(name)]), false, None))
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn workspace_late_result_cannot_replace_newer_and_snapshots_are_bounded() {
+        use crate::api::WsHost;
+        use std::sync::atomic::AtomicUsize;
+        let dir = crate::server::test_support::private_tempdir();
+        let path = dir.path().to_path_buf();
+        let opts = crate::core::HostOptions::new(path.clone(), 1, "test".into(), "/tmp".into());
+        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
+        let stall = crate::stall::StallRecorder::open(&path).unwrap();
+        let factory = Arc::new(WorkspaceFactory {
+            calls: AtomicUsize::new(0),
+            fail: std::sync::atomic::AtomicBool::new(false),
+            machine: Mutex::new((vec![command("machine")], vec![skill("machine")])),
+            entered: tokio::sync::Notify::new(),
+            release: tokio::sync::Notify::new(),
+        });
+        let host = Host::open(opts, Arc::new(store), factory.clone(), stall).unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        host.providers_ready(Duration::from_secs(10))
+            .await
+            .expect("initial provider list");
+        let earlier_host = host.clone();
+        let earlier = tokio::spawn(async move {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            earlier_host
+                .inner
+                .providers
+                .refresh_workspace_for_command(
+                    &earlier_host,
+                    "codex",
+                    "/race".into(),
+                    deadline,
+                    deadline,
+                )
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(10), factory.entered.notified())
+            .await
+            .expect("first probe entered");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        host.inner
+            .providers
+            .refresh_workspace_for_command(&host, "codex", "/race".into(), deadline, deadline)
+            .await
+            .unwrap();
+        factory.release.notify_one();
+        earlier.await.unwrap().unwrap();
+        let entry = host
+            .current_providers()
+            .unwrap()
+            .into_iter()
+            .find(|p| p.instance_id.as_str() == "codex")
+            .unwrap();
+        let initial_digest = entry.catalog_digest.clone();
+        assert_eq!(
+            entry.workspace_snapshots.unwrap()[0].slash_commands,
+            vec![command("new")]
+        );
+        for cwd in ["/skills", "/commands"] {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            host.inner
+                .providers
+                .refresh_workspace_for_command(&host, "codex", cwd.into(), deadline, deadline)
+                .await
+                .unwrap();
+        }
+        {
+            let providers = &host.inner.providers;
+            let mut state = providers.state.lock().unwrap();
+            let mut second = state
+                .instances
+                .iter()
+                .find(|i| i.instance_id == "codex")
+                .unwrap()
+                .clone();
+            second.instance_id = "codex-2".into();
+            let machine = state.probes.get("codex").unwrap().clone();
+            state.instances.push(second);
+            state.probes.insert("codex-2".into(), machine);
+            providers.publish_locked(&host, &state);
+        }
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        host.inner
+            .providers
+            .refresh_workspace_for_command(&host, "codex-2", "/skills".into(), deadline, deadline)
+            .await
+            .unwrap();
+        let second = host
+            .current_providers()
+            .unwrap()
+            .into_iter()
+            .find(|p| p.instance_id.as_str() == "codex-2")
+            .unwrap();
+        assert_eq!(second.workspace_snapshots.unwrap()[0].cwd, "/skills");
+        factory
+            .fail
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        assert!(
+            host.inner
+                .providers
+                .refresh_workspace_for_command(
+                    &host,
+                    "codex",
+                    "/commands".into(),
+                    deadline,
+                    deadline
+                )
+                .await
+                .is_err()
+        );
+        factory
+            .fail
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        *factory.machine.lock().unwrap() =
+            (vec![command("new-machine")], vec![skill("new-machine")]);
+        host.inner
+            .providers
+            .refresh(&host, Some("codex"))
+            .await
+            .unwrap();
+        let entry = host
+            .current_providers()
+            .unwrap()
+            .into_iter()
+            .find(|p| p.instance_id.as_str() == "codex")
+            .unwrap();
+        assert_ne!(entry.catalog_digest, initial_digest);
+        let snapshots = entry.workspace_snapshots.unwrap();
+        let skills = snapshots.iter().find(|s| s.cwd == "/skills").unwrap();
+        assert_eq!(skills.slash_commands, vec![command("new-machine")]);
+        assert_eq!(skills.skills, vec![skill("workspace")]);
+        let commands = snapshots.iter().find(|s| s.cwd == "/commands").unwrap();
+        assert_eq!(commands.slash_commands, vec![command("/commands")]);
+        assert_eq!(commands.skills, vec![skill("new-machine")]);
+        *factory.machine.lock().unwrap() = (vec![], vec![]);
+        host.inner
+            .providers
+            .refresh(&host, Some("codex"))
+            .await
+            .unwrap();
+        let entry = host
+            .current_providers()
+            .unwrap()
+            .into_iter()
+            .find(|p| p.instance_id.as_str() == "codex")
+            .unwrap();
+        let snapshots = entry.workspace_snapshots.unwrap();
+        assert!(
+            snapshots
+                .iter()
+                .find(|s| s.cwd == "/skills")
+                .unwrap()
+                .slash_commands
+                .is_empty()
+        );
+        assert!(
+            snapshots
+                .iter()
+                .find(|s| s.cwd == "/commands")
+                .unwrap()
+                .skills
+                .is_empty()
+        );
+        for n in 0..17 {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            host.inner
+                .providers
+                .refresh_workspace_for_command(
+                    &host,
+                    "codex",
+                    format!("/dir{n}"),
+                    deadline,
+                    deadline,
+                )
+                .await
+                .unwrap();
+        }
+        let entry = host
+            .current_providers()
+            .unwrap()
+            .into_iter()
+            .find(|p| p.instance_id.as_str() == "codex")
+            .unwrap();
+        let snapshots = entry.workspace_snapshots.unwrap();
+        assert_eq!(snapshots.len(), 16);
+        assert_eq!(snapshots.first().unwrap().cwd, "/dir1");
+        assert_eq!(snapshots.last().unwrap().cwd, "/dir16");
+
+        factory.calls.store(0, std::sync::atomic::Ordering::SeqCst);
+        let old_host = host.clone();
+        let old_probe = tokio::spawn(async move {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+            old_host
+                .inner
+                .providers
+                .refresh_workspace_for_command(
+                    &old_host,
+                    "codex",
+                    "/race".into(),
+                    deadline,
+                    deadline,
+                )
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(10), factory.entered.notified())
+            .await
+            .expect("old-settings probe entered");
+        {
+            let providers = &host.inner.providers;
+            let mut state = providers.state.lock().unwrap();
+            invalidate_probes(&mut state, "codex");
+            providers.publish_locked(&host, &state);
+        }
+        factory.release.notify_one();
+        old_probe.await.unwrap().unwrap();
+        let entries = host.current_providers().unwrap();
+        assert!(
+            entries
+                .iter()
+                .find(|p| p.instance_id.as_str() == "codex")
+                .unwrap()
+                .workspace_snapshots
+                .is_none()
+        );
+        assert!(
+            entries
+                .iter()
+                .find(|p| p.instance_id.as_str() == "codex-2")
+                .unwrap()
+                .workspace_snapshots
+                .is_some()
+        );
+    }
 }
 
 /// The engine session that reported rate limits: its thread and engine process generation.
@@ -2637,6 +3224,7 @@ mod settings_writer_tests {
         fake.set_probe_delay(Duration::from_millis(800));
         let refreshing = Instant::now();
         host.command(goat2_contracts::ClientFrame::RefreshProviders {
+            cwd: None,
             req_id: "r".into(),
             client_request_id: "during-save".into(),
             instance_id: None,
@@ -2751,6 +3339,7 @@ mod settings_writer_tests {
             let tasks_before = host.tracked_tasks();
             // The refresh's probe starts with the old environment while the save is parked.
             host.command(goat2_contracts::ClientFrame::RefreshProviders {
+                cwd: None,
                 req_id: "r".into(),
                 client_request_id: format!("during-{write}"),
                 instance_id: None,
@@ -2829,6 +3418,7 @@ mod busy_state_tests {
 
     fn refresh(key: &str) -> goat2_contracts::ClientFrame {
         goat2_contracts::ClientFrame::RefreshProviders {
+            cwd: None,
             req_id: "r".into(),
             client_request_id: key.into(),
             instance_id: None,
@@ -2902,6 +3492,8 @@ mod model_elsewhere_tests {
             .map(|m| serde_json::json!({ "slug": m, "name": m, "isCustom": false, "isDefault": false, "capabilities": null }))
             .collect();
         ServerProviderEntry {
+            workspace_snapshots: None,
+            catalog_digest: None,
             instance_id: id.into(),
             driver: driver.into(),
             display_name: None,

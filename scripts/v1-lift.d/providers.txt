@@ -30,7 +30,7 @@ apps/web/src/components/chat/modelPickerKeys.ts
 apps/web/src/components/chat/modelPickerSearch.ts
 apps/web/src/components/chat/modelPickerSetupOffer.ts
 apps/web/src/components/chat/providerIconUtils.ts
-apps/web/src/components/chat/useProviderWorkspaceSnapshotRefresh.ts
+adapted:apps/web/src/components/chat/useProviderWorkspaceSnapshotRefresh.ts 19ba656caa268c327f7b8bd3bb55039479666e39da579ef9edce08719c5971d4
 apps/web/src/components/Icons.tsx
 apps/web/src/providerInstances.ts
 apps/web/src/modelOrdering.ts
@@ -84,6 +84,7 @@ apps/web/src/notes/notesPageVisibility.ts
 apps/web/src/projectScripts.ts
 apps/web/src/components/chat/composerEventScope.ts
 pkg:@goat/client-runtime/providerSkills
+adapted:packages/client-runtime/src/providerSkills.ts a1af89b68b4df01fec1fce8f316c33f9b50c810016e2d4876f2ed8ff5aeacc5c
 packages/client-runtime/src/providerWorkspaceRefreshKey.ts
 
 # wp02 providers settings + wp03 registry dialog

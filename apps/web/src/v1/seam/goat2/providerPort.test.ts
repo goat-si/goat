@@ -5,12 +5,27 @@ import * as Schema from "effect/Schema";
 import { AcpRegistrySearchResult, DEFAULT_SERVER_SETTINGS, ProviderAuthState, ProviderInstallState } from "@goat/contracts";
 import { DEMO_REGISTRY, FakeProviders, demoProviderEntries } from "../../../host/fakeProviders.ts";
 import { toServerProvider, unservedPlaceholders, withHostInstances, type Goat2ProviderEntry } from "./providerPort";
+import { providerWorkspaceRefreshKey } from "../../packages/client-runtime/src/providerWorkspaceRefreshKey.ts";
 
 const AT = "2026-11-29T00:00:00.000Z";
 /** The demo scene with Codex as its implicit default slot (no account label), as a fresh host reports it. */
 const plainDemo = () => demoProviderEntries(AT).map((e) => { if (e.instanceId !== "codex") return e; const { displayName: _name, ...rest } = e; return rest; }) as unknown as Goat2ProviderEntry[];
 
 describe("provider seam: fake host data through v1 schemas", () => {
+  it("carries machine and cwd inventories and catalog changes through the seam", () => {
+    const base = plainDemo()[0]!;
+    const entry = {
+      ...base,
+      probe: { ...base.probe, slashCommands: [{ name: "compact" }], skills: [] },
+      workspaceSnapshots: [{ cwd: "/work", checkedAt: AT, slashCommands: [{ name: "review" }], skills: [] }],
+      catalogDigest: "one",
+    };
+    const provider = toServerProvider(entry);
+    expect(provider.slashCommands).toEqual([{ name: "compact" }]);
+    expect(provider.workspaceSnapshots).toEqual(entry.workspaceSnapshots);
+    expect(providerWorkspaceRefreshKey(provider)).not.toBe(providerWorkspaceRefreshKey(toServerProvider({ ...entry, catalogDigest: "two" })));
+    expect(toServerProvider(base).slashCommands).toEqual([]);
+  });
   it("every demo entry decodes as a v1 ServerProvider with the probe's state", () => {
     for (const entry of demoProviderEntries(AT)) {
       const p = toServerProvider(entry as unknown as Goat2ProviderEntry);

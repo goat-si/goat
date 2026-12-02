@@ -10,12 +10,18 @@ byte-identical, so the closer the wire stays to v1 the smaller the UI seam.
   driver kinds + installed ACP registry agents; small enough to resend whole)
 - ServerProviderEntry = v1 ServerProvider subset: {instanceId, driver (ProviderDriverKind string), displayName?, enabled,
   acpAgentId?, setup?: {canAuthenticate, canInstall, documentationUrl?}, capabilities: ProviderCapabilities,
-  probe: ProviderProbeResult (lane C, probe.rs), authFlow?: ProviderAuthState, install?: ProviderInstallState}
+  probe: ProviderProbeResult (lane C, probe.rs), workspaceSnapshots?: ServerProviderWorkspaceSnapshot[],
+  catalogDigest?: string, authFlow?: ProviderAuthState, install?: ProviderInstallState}
+
+`probe.slashCommands` and `probe.skills` are optional machine inventories; absence is compatible with older hosts.
+Each workspace snapshot carries `cwd`, `checkedAt`, `slashCommands`, `skills`, and optional
+`slashCommandsPending`. The host retains up to 16 snapshots per instance and resolves inherited inventories
+against the current machine probe. `catalogDigest` is an opaque digest of both machine inventories.
 
 ## Commands (ClientFrame, answered by command_result)
 | GOAT 2 frame | v1 method | payload | result value |
 |---|---|---|---|
-| refresh_providers | server.refreshProviders | {instanceId?, refreshModels?} | none; the refreshed list reaches every providers subscription of the connection before this command_result (at most 10 s; a check still running then shows "The status check timed out." and updates later). One exception: before the host has published any list, if a provider settings save holds the host's provider state, the answer waits for it up to 30 s and then fails with not_available "Provider settings are being saved. Try again in a moment." |
+| refresh_providers | server.refreshProviders | {instanceId?, cwd?, refreshModels?} | none; the refreshed list reaches every providers subscription of the connection before this command_result (at most 10 s; a machine check still running then shows "The status check timed out." and updates later). A cwd requires an instanceId and requests that workspace's inventory. Before the host has published any list, if a provider settings save holds the host's provider state, the answer waits for it up to 30 s and then fails with not_available "Provider settings are being saved. Try again in a moment." |
 | provider_install_start | providerInstall.start | {instanceId} | ProviderInstallState |
 | provider_install_cancel | providerInstall.cancel | {instanceId, operationId} | ProviderInstallState |
 | provider_auth_start | providerAuth.start | {instanceId, methodId?} | ProviderAuthState (authorizationUrl = the AuthRequired url) |

@@ -623,6 +623,7 @@ export interface UseComposerTriggerSourcesInput {
   readonly providerSkills?: ReadonlyArray<ServerProviderSkill> | null | undefined;
   /** Optional provider-discovered slash commands (Web-S2, deduplicated against visible skills & gated to rangeStart === 0). */
   readonly providerSlashCommands?: ReadonlyArray<ServerProviderSlashCommand> | null | undefined;
+  readonly compactSlashCommandAvailable?: boolean | undefined;
   /** Optional host-advertised delivered built-in skills (Web-S2). */
   readonly deliveredBuiltInSkills?: ReadonlyArray<string> | null | undefined;
   /** Optional pluggable workspace path search port (defaults to host `workspace_search_entries` RPC). */
@@ -692,6 +693,7 @@ export function useComposerTriggerSources(
     providerDriver,
     providerSkills,
     providerSlashCommands,
+    compactSlashCommandAvailable,
     deliveredBuiltInSkills,
     pathSearchPort,
     pullRequests,
@@ -914,6 +916,7 @@ export function useComposerTriggerSources(
           providerDriver,
           providerSkills,
           providerSlashCommands,
+          compactSlashCommandAvailable,
           deliveredBuiltInSkills,
         });
       case "pull-request":
@@ -937,6 +940,7 @@ export function useComposerTriggerSources(
     providerDriver,
     providerSkills,
     providerSlashCommands,
+    compactSlashCommandAvailable,
     deliveredBuiltInSkills,
     sideChatAvailable,
     canFork,

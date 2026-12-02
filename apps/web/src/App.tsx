@@ -5,6 +5,7 @@ import { PermissionsSettingsMain, SETTINGS_PERMISSIONS_PATH, permissionsAvailabl
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import { ProviderGlyph } from "@goat2/provider-icons";
+import { useV1ProviderCommands } from "@v1/surfaces";
 import * as P from "./paper/parts.tsx";
 import { useClient, useHostContext, useHostSelector, useThread, useThreadView } from "./host/HostProvider.tsx";
 import { useHostProjects } from "./host/useHostProjects.ts";
@@ -58,6 +59,7 @@ import { AboutSettingsMain, SETTINGS_ABOUT_PATH } from "./settings/AboutSettings
 import { ThreadNotifications } from "./notifications/ThreadNotifications.tsx";
 import { collapseV1CapabilityContextForDraft, connectAppearanceHost, connectSnoozeSettings, createV1ThreadChipInsertion, expandV1CapabilityChipsForSend, Goat2BrowserHost, installProviderPort, installDiskUsagePort, installCleanupPort, installStorageCleanupSettingsWrite, installWorkspaceRestorePort, WorkspaceRestoreBanner, V1WorktreeCleanupNotice, V1DiskPressureNotificationCoordinator, isGoat2RailCustomized, openCommandPalette, openThreadPullRequestsList, RailAccountMenu, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, SkillsMcpSettingsScreen, toggleThreadRightPanel, useComposerAttachmentUploads, useFollowUpBehavior, useForgeCapability, usePublishHostProjects, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadSidebarWidth, useV1ComposerTriggers, useV1InboxSummary, useV1ThreadComposerState, V1AppRootOverlay, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1CommandPalette, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1InboxScreen, V1ThreadComposer, V1ThreadTimeline, type Goat2RailDestinationId, type RailMoreDestinationEntry, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "@v1/surfaces";
 import { ContextUsageRing } from "./threads/ContextUsageRing.tsx";
+import { hasCompactableConversation } from "./threads/compactAvailability.ts";
 import { deriveStatusBanners, StatusBanners } from "./threads/StatusBanners.tsx";
 import { useProviderUsage } from "./agents/useProviderUsage.ts";
 import { FleetMode } from "./fleet/FleetMode.tsx";
@@ -1123,13 +1125,17 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
     suspended: editing !== null,
   });
   const modelSelection = bot.card?.engine.modelSelection ?? DEFAULT_SELECTION;
-  const activeProviderDriver =
-    providerEntries?.find((p) => p.instanceId === modelSelection.instanceId)?.driver ?? null;
+  const activeProvider = providerEntries?.find((p) => p.instanceId === modelSelection.instanceId);
+  const activeProviderDriver = activeProvider?.driver ?? null;
+  const providerCwd = bot.card?.engine.cwd ?? null;
+  const workspaceCommands = useV1ProviderCommands(activeProvider, providerCwd);
   const triggers = useV1ComposerTriggers({
-    cwd: bot.card?.engine.cwd ?? null,
+    cwd: providerCwd,
     threadId: bot.threadId,
     providers: providerEntries,
     providerDriver: activeProviderDriver,
+    providerSlashCommands: workspaceCommands.commands,
+    compactSlashCommandAvailable: Boolean(hasCompactableConversation(view, bot.card ?? null) && thread.openRequests.length === 0 && uploads.items.length === 0 && /^\s*\/\S*$/.test(draft)),
     sideChatAvailable: false,
     canFork: false,
     suspended: editing !== null || dock.active === "question" || dock.inputDisabled,
@@ -1402,7 +1408,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings, onShowTurn
               disabled={dock.inputDisabled}
               isRunning={running && editing === null && dock.active !== "question"}
               largePastes={editing !== null ? [] : composer.largePastes}
-              onChange={editing !== null ? setEditingDraft : dock.onInput}
+              onChange={editing !== null ? setEditingDraft : (text) => { dock.onInput(text); workspaceCommands.refresh(); }}
               onSubmit={(opts) => void send(opts)}
               onTriggerEvent={triggers.onTriggerEvent}
               onEditorKeyDown={triggers.onEditorKeyDown}

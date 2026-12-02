@@ -680,6 +680,16 @@ pub struct SubagentDetail {
     pub duration_ms: Option<u64>,
 }
 
+/// Inventories discovered for one provider instance in a working directory.
+/// `None` means the field was not requested, not an empty inventory.
+#[derive(Debug, Clone)]
+pub struct WorkspaceProbeResult {
+    pub slash_commands: Option<Vec<goat2_contracts::ServerProviderSlashCommand>>,
+    pub slash_commands_pending: bool,
+    pub skills: Option<Vec<goat2_contracts::ServerProviderSkill>>,
+    pub checked_at: String,
+}
+
 /// Starts engine processes. One process per thread.
 #[async_trait]
 pub trait EngineFactory: Send + Sync + 'static {
@@ -728,6 +738,15 @@ pub trait EngineFactory: Send + Sync + 'static {
     ) -> Result<ProviderProbeResult, EngineError> {
         let _ = target;
         self.probe().await
+    }
+    /// Discover cwd-specific inventories. Unsupported drivers retain machine inventories.
+    async fn probe_workspace(
+        &self,
+        target: &ProviderTarget,
+        cwd: &str,
+    ) -> Result<WorkspaceProbeResult, EngineError> {
+        let _ = (target, cwd);
+        Err(EngineError::Unsupported("probe_workspace".into()))
     }
     /// [Self::probe_instance] with what the person asked of this check ([ProbeOptions]). The
     /// host probes through this, so a driver that honours an option overrides it; one without

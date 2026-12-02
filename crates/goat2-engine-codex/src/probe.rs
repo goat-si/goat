@@ -13,8 +13,7 @@
 //!
 //! Usage limits are read via `account/rateLimits/read` during discovery for native-OpenAI ChatGPT
 //! accounts and returned alongside the probe result in [ProbeOutcome].
-//! Not carried: skills, slash commands and the OpenCodex route (GOAT 2's probe result has no field
-//! for them) and custom models (host settings).
+//! Not carried: skills, the OpenCodex route and custom models (host settings).
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -49,6 +48,36 @@ const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// v1 `PREFERRED_DEFAULT_CODEX_MODELS`: the first present in model/list is the default.
 const PREFERRED_DEFAULT_MODELS: [&str; 3] = ["gpt-6-astra", "gpt-5.6-sol", "gpt-5.6-terra"];
+
+fn codex_commands(managed: bool) -> Vec<goat2_contracts::ServerProviderSlashCommand> {
+    use goat2_contracts::{
+        ServerProviderSlashCommand as Command, ServerProviderSlashCommandInput as Input,
+    };
+    let mut commands = vec![
+        Command {
+            name: "compact".into(),
+            description: Some("Summarize the conversation and reduce context usage".into()),
+            input: None,
+        },
+        Command {
+            name: "goal".into(),
+            description: Some("Set a goal Codex keeps working toward until it is done".into()),
+            input: Some(Input {
+                hint: "Objective, or pause, resume, clear".into(),
+            }),
+        },
+    ];
+    if !managed {
+        commands.push(Command {
+            name: "feedback".into(),
+            description: Some("Send this thread and Codex logs to OpenAI".into()),
+            input: Some(Input {
+                hint: "Describe the issue (optional)".into(),
+            }),
+        });
+    }
+    commands
+}
 
 /// Probe the Codex this factory would start.
 pub async fn probe(options: &CodexEngineOptions) -> ProviderProbeResult {
@@ -975,6 +1004,10 @@ fn from_snapshot(
         (Some(_), None) => (status, None),
     };
     ProviderProbeResult {
+        // GOAT 2 currently constructs only the native Codex driver; v1's separate managed
+        // provider route, which removes feedback, is not exposed by ProviderTarget.
+        slash_commands: Some(codex_commands(false)),
+        skills: None,
         installed: true,
         version: snapshot.version,
         installed_version: None,
@@ -1813,6 +1846,8 @@ fn failed(
     message: String,
 ) -> ProviderProbeResult {
     ProviderProbeResult {
+        slash_commands: None,
+        skills: None,
         installed,
         version,
         installed_version: None,
@@ -1866,6 +1901,34 @@ pub use goat2_engine_api::rfc3339_ms as format_rfc3339_ms;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codex_commands_have_v1_copy_and_managed_filter() {
+        let normal = codex_commands(false);
+        assert_eq!(
+            serde_json::to_value(&normal).unwrap(),
+            json!([
+                {"name":"compact","description":"Summarize the conversation and reduce context usage"},
+                {"name":"goal","description":"Set a goal Codex keeps working toward until it is done","input":{"hint":"Objective, or pause, resume, clear"}},
+                {"name":"feedback","description":"Send this thread and Codex logs to OpenAI","input":{"hint":"Describe the issue (optional)"}}
+            ])
+        );
+        assert_eq!(
+            normal.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+            ["compact", "goal", "feedback"]
+        );
+        assert_eq!(
+            normal[1].input.as_ref().map(|v| v.hint.as_str()),
+            Some("Objective, or pause, resume, clear")
+        );
+        assert_eq!(
+            codex_commands(true)
+                .iter()
+                .map(|c| c.name.as_str())
+                .collect::<Vec<_>>(),
+            ["compact", "goal"]
+        );
+    }
 
     #[test]
     fn time_round_trips() {

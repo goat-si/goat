@@ -4,6 +4,67 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::fmt::Debug;
 
+#[test]
+fn provider_inventories_roundtrip() {
+    let entry = provider_entry_with_inventories();
+    let parsed: ServerProviderEntry = serde_json::from_value(entry.clone()).unwrap();
+    let actual = serde_json::to_value(parsed).unwrap();
+    assert_eq!(
+        actual["probe"]["slashCommands"],
+        entry["probe"]["slashCommands"]
+    );
+    assert_eq!(actual["probe"]["skills"], entry["probe"]["skills"]);
+    assert_eq!(actual["workspaceSnapshots"], entry["workspaceSnapshots"]);
+    assert_eq!(actual["catalogDigest"], entry["catalogDigest"]);
+}
+
+fn provider_entry_with_inventories() -> Value {
+    let mut entry: Value =
+        serde_json::from_str(include_str!("fixtures/server_provider_entry/codex.json")).unwrap();
+    entry["probe"]["slashCommands"] = json!([{ "name": "compact" }]);
+    entry["probe"]["skills"] = json!([]);
+    entry["workspaceSnapshots"] = json!([{ "cwd": "/work", "checkedAt": "2026-12-02T00:00:00Z", "slashCommands": [], "skills": [] }]);
+    entry["catalogDigest"] = json!("digest");
+    entry
+}
+
+#[test]
+fn frozen_provider_schemas_accept_additive_inventories() {
+    let entry = provider_entry_with_inventories();
+    for (schema, value) in [
+        (
+            include_str!("fixtures/baseline_provider_schemas/ProviderProbeResult.schema.json"),
+            &entry["probe"],
+        ),
+        (
+            include_str!("fixtures/baseline_provider_schemas/ServerProviderEntry.schema.json"),
+            &entry,
+        ),
+    ] {
+        let schema: Value = serde_json::from_str(schema).unwrap();
+        assert!(jsonschema::validator_for(&schema).unwrap().is_valid(value));
+    }
+}
+
+#[test]
+fn refresh_providers_accepts_bounded_nonempty_cwd() {
+    let mut frame = json!({"type":"refresh_providers","reqId":"r","clientRequestId":"c","instanceId":"codex","cwd":"/work"});
+    let parsed: ClientFrame = serde_json::from_value(frame.clone()).unwrap();
+    assert_eq!(serde_json::to_value(parsed).unwrap(), frame);
+    for invalid in ["", "   ", &"x".repeat(4097)] {
+        frame["cwd"] = json!(invalid);
+        assert!(serde_json::from_value::<ClientFrame>(frame.clone()).is_err());
+    }
+    frame["cwd"] = json!("/work");
+    frame["unexpected"] = json!(true);
+    assert!(serde_json::from_value::<ClientFrame>(frame.clone()).is_err());
+    assert!(
+        !jsonschema::validator_for(&codegen::schema_value::<ClientFrame>())
+            .unwrap()
+            .is_valid(&frame)
+    );
+}
+
 fn check<T: DeserializeOwned + Serialize + JsonSchema + Debug>(original: Value) {
     let mut newer = original.clone();
     newer["futureField"] = json!({"enabled":true});

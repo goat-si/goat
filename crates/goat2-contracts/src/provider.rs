@@ -479,6 +479,46 @@ pub enum ProviderCodeMode {
     Off,
 }
 
+/// v1 provider skill metadata.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerProviderSkill {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub description: Option<String>,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub scope: Option<String>,
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub short_description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub user_invocation_only: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub user_invocable: Option<bool>,
+}
+
+/// Inventories observed for a provider instance in a working directory.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerProviderWorkspaceSnapshot {
+    pub cwd: String,
+    pub checked_at: String,
+    pub slash_commands: Vec<crate::ServerProviderSlashCommand>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub slash_commands_pending: Option<bool>,
+    pub skills: Vec<ServerProviderSkill>,
+}
+
 /// One row of the `providers` frame: the v1 `ServerProvider` fields the UI needs, with the probe result
 /// and any running sign-in or install flow.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
@@ -498,6 +538,12 @@ pub struct ServerProviderEntry {
     pub setup: Option<ProviderSetup>,
     pub capabilities: ProviderCapabilities,
     pub probe: ProviderProbeResult,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub workspace_snapshots: Option<Vec<ServerProviderWorkspaceSnapshot>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub catalog_digest: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub auth_flow: Option<ProviderAuthState>,

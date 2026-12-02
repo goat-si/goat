@@ -357,6 +357,101 @@
       ],
       "type": "object"
     },
+    "ServerProviderSkill": {
+      "description": "v1 provider skill metadata.",
+      "properties": {
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "displayName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "scope": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "shortDescription": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "userInvocable": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "userInvocationOnly": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "path",
+        "enabled"
+      ],
+      "type": "object"
+    },
+    "ServerProviderSlashCommand": {
+      "properties": {
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "input": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ServerProviderSlashCommandInput"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "ServerProviderSlashCommandInput": {
+      "description": "One provider slash command, as advertised by v1 `ServerProvider`.",
+      "properties": {
+        "hint": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "hint"
+      ],
+      "type": "object"
+    },
     "ServerProviderState": {
       "description": "v1 `ServerProviderState`.",
       "enum": [
@@ -416,6 +511,24 @@
         "$ref": "#/$defs/ServerProviderModel"
       },
       "type": "array"
+    },
+    "skills": {
+      "items": {
+        "$ref": "#/$defs/ServerProviderSkill"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "slashCommands": {
+      "items": {
+        "$ref": "#/$defs/ServerProviderSlashCommand"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
     },
     "status": {
       "$ref": "#/$defs/ServerProviderState"

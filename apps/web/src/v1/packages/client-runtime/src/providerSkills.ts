@@ -322,6 +322,7 @@ function planProviderWorkspaceSnapshotRefresh(
   provider: ServerProvider | null | undefined,
   cwd: string,
   now: number,
+  retryWithoutCatalogDigest: boolean,
 ): {
   readonly state: ProviderWorkspaceSnapshotRefreshState;
   readonly refresh: boolean;
@@ -366,7 +367,7 @@ function planProviderWorkspaceSnapshotRefresh(
     state,
     refresh: false,
     recheckAt:
-      !current && (pending || provider?.catalogDigest !== undefined) ? retryNotBefore : null,
+      !current && (pending || provider?.catalogDigest !== undefined || retryWithoutCatalogDigest) ? retryNotBefore : null,
   };
 }
 
@@ -434,6 +435,7 @@ interface ProviderWorkspaceSnapshotRefreshTarget {
  * with the last subscriber.
  */
 export function createProviderWorkspaceSnapshotRefreshAtomFamily(input: {
+  readonly retryWithoutCatalogDigest?: boolean;
   readonly providers: (
     environmentId: EnvironmentId,
   ) => Atom.Atom<ReadonlyArray<ServerProvider> | null>;
@@ -476,6 +478,7 @@ export function createProviderWorkspaceSnapshotRefreshAtomFamily(input: {
           provider,
           cwd,
           now,
+          input.retryWithoutCatalogDigest === true,
         );
         if (plan.recheckAt !== null) {
           get.addFinalizer(deadlineStore(plan.recheckAt).subscribe(() => get.refreshSelf()));
@@ -506,7 +509,7 @@ export function createProviderWorkspaceSnapshotRefreshAtomFamily(input: {
           const refreshedProvider =
             result._tag !== "Success"
               ? undefined
-              : provider?.catalogDigest !== undefined ||
+              : input.retryWithoutCatalogDigest || provider?.catalogDigest !== undefined ||
                   currentProvider?.catalogDigest !== undefined
                 ? currentProvider
                 : findProvider(result.value.providers);

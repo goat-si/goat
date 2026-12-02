@@ -110,7 +110,7 @@ export function toCommand(method: HostProviderMethod, payload: unknown): HostPro
     case "server.refreshProviders":
       // modelCatalogOnly (the model picker) is a plain refresh: in v1 it never reaches a driver's refreshModels
       // (apps/server/src/ws.ts:2164-2170 at 916b5ccc1b2); only Settings' explicit refreshModels reloads catalogs.
-      return { type: "refresh_providers", ...(str(p, "instanceId") ? { instanceId } : {}), ...(p.refreshModels === true ? { refreshModels: true } : {}) };
+      return { type: "refresh_providers", ...(str(p, "instanceId") ? { instanceId } : {}), ...(str(p, "cwd") ? { cwd: str(p, "cwd")! } : {}), ...(p.refreshModels === true ? { refreshModels: true } : {}) };
     case "server.searchAcpRegistry":
       return { type: "search_acp_registry", query: str(p, "query") ?? "", ...(typeof p.limit === "number" ? { limit: p.limit } : {}) };
     case "server.prepareAcpRegistryAgent":

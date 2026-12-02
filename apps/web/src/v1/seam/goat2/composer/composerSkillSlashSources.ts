@@ -656,6 +656,7 @@ export function buildSlashMenuItems(input: {
   readonly providerDriver?: string | null | undefined;
   readonly providerSkills?: ReadonlyArray<ServerProviderSkill> | null | undefined;
   readonly providerSlashCommands?: ReadonlyArray<ServerProviderSlashCommand> | null | undefined;
+  readonly compactSlashCommandAvailable?: boolean | undefined;
   readonly deliveredBuiltInSkills?: ReadonlyArray<string> | null | undefined;
 }): ReadonlyArray<
   ComposerSlashCommandTriggerItem | ComposerProviderSlashCommandTriggerItem | ComposerSkillTriggerItem
@@ -686,7 +687,9 @@ export function buildSlashMenuItems(input: {
     : [];
 
   const providerCommandItems = buildProviderSlashCommandItems({
-    providerSlashCommands: input.providerSlashCommands,
+    providerSlashCommands: input.compactSlashCommandAvailable === false
+      ? input.providerSlashCommands?.filter((command) => command.name !== "compact")
+      : input.providerSlashCommands,
     visibleSkillNames: allSkills,
     providerDriver: input.providerDriver ?? "provider",
     query: normalizedQuery,

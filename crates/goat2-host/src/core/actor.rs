@@ -8760,6 +8760,7 @@ mod switch_blocker_tests {
         host.set_mcp_url("http://127.0.0.1:1/mcp".into());
         host.start(&[]).await.unwrap();
         host.command(ClientFrame::RefreshProviders {
+            cwd: None,
             req_id: "r".into(),
             client_request_id: "rp-drop".into(),
             instance_id: None,

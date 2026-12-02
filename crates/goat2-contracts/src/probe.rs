@@ -207,6 +207,25 @@ pub struct ServerProviderModel {
     pub capabilities: Option<ModelCapabilities>,
 }
 
+/// One provider slash command, as advertised by v1 `ServerProvider`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerProviderSlashCommandInput {
+    pub hint: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerProviderSlashCommand {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub input: Option<ServerProviderSlashCommandInput>,
+}
+
 /// What `EngineFactory::probe()` returns: the v1 `ServerProvider` fields a probe can know
 /// (install, version, auth, models). The host adds instance identity and settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
@@ -233,6 +252,12 @@ pub struct ProviderProbeResult {
     pub status: ServerProviderState,
     pub auth: ServerProviderAuth,
     pub models: Vec<ServerProviderModel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub slash_commands: Option<Vec<ServerProviderSlashCommand>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub skills: Option<Vec<crate::ServerProviderSkill>>,
     /// RFC 3339 UTC timestamp of this probe.
     pub checked_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

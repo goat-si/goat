@@ -63,6 +63,8 @@ pub(super) async fn probe(
         Ok(output) => output,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             let missing = ProviderProbeResult {
+                slash_commands: None,
+                skills: None,
                 installed: false,
                 version: None,
                 installed_version: None,
@@ -108,6 +110,8 @@ pub(super) async fn probe(
     let mut models = vec![default_model(profile)];
     models.extend(parsed);
     let probe = ProviderProbeResult {
+        slash_commands: None,
+        skills: None,
         installed: true,
         version: Some(version),
         installed_version: None,

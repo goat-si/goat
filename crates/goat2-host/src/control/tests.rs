@@ -27,6 +27,8 @@ const SAMPLE_TOKEN: &str = "sk-ant-api03-secretvalue1234567890abcdef";
 
 fn sample_probe(message: Option<&str>, models: Vec<ServerProviderModel>) -> ProviderProbeResult {
     ProviderProbeResult {
+        slash_commands: None,
+        skills: None,
         installed: true,
         version: Some("1.0.0".to_owned()),
         installed_version: None,
@@ -100,6 +102,7 @@ async fn make_host(probe: ProviderProbeResult) -> (Host, FakeEngine, tempfile::T
     });
     host.start(&[]).await.unwrap();
     host.command(ClientFrame::RefreshProviders {
+        cwd: None,
         req_id: "init".to_owned(),
         client_request_id: "init-refresh".to_owned(),
         instance_id: None,
@@ -2883,6 +2886,8 @@ async fn provider_diagnosis_and_addable_list_project_real_snapshots() {
     assert_eq!(driver["install"]["state"], "installed");
     assert_eq!(driver["instances"][0]["auth"], "authenticated");
     codex.set_probe(Ok(ProviderProbeResult {
+        slash_commands: None,
+        skills: None,
         installed: false,
         ..sample_probe(None, vec![])
     }));
