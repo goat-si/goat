@@ -2,6 +2,9 @@ import { assert, it } from "@effect/vitest";
 import { ProjectId, ProviderInstanceId } from "@goat/contracts";
 import * as Sqlite from "@goat/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as Path from "effect/Path";
 import { runMigrations } from "../persistence/Migrations.ts";
 import { makeRoomStore } from "./RoomStore.ts";
 import { publicRoomReply, roomPrompt } from "./roomProtocol.ts";
@@ -289,3 +292,121 @@ it("publishes the marked reply after a client's verification line", () => {
   assert.isNull(parse("Private draft\n\nROOM_REPLY: quoted example"));
   assert.isNull(parse("Verified: <mm:think>unfinished\n\nROOM_REPLY: private draft"));
 });
+
+it.effect(
+  "a late first reply and a repeated retry receipt cannot dispatch the reviewer twice",
+  () =>
+    Effect.gen(function* () {
+      const { store, post } = yield* fixture;
+      yield* post("register", "@reviewer join");
+      const [registration] = yield* store.pending;
+      yield* store.sent(registration!, "registered");
+      yield* store.finish(
+        { ...registration!, run: "registered" },
+        { text: "Ready", targets: [] },
+        null,
+        roster,
+      );
+
+      yield* post("task", "@tester verify the change");
+      const [first] = yield* store.pending;
+      yield* store.sent(first!, "timed-out");
+      const stale = { ...first!, run: "timed-out" };
+      yield* store.fail(stale, "Provider timed out");
+      yield* store.change(project, { kind: "retry", seq: first!.seq, handle: "tester" }, roster);
+      const [retry] = yield* store.pending;
+      assert.equal(retry!.attempt, first!.attempt + 1);
+      yield* store.sent(retry!, "successful");
+      const current = { ...retry!, run: "successful" };
+      const success = { text: "Verified", targets: ["reviewer"] };
+      yield* store.finish(current, success, 10, roster);
+      yield* store.finish(stale, { text: "Old verification", targets: ["reviewer"] }, 20, roster);
+      yield* store.fail(stale, "Delayed timeout");
+      yield* store.finish(current, success, 10, roster);
+      const review = yield* store.pending;
+      assert.deepEqual(
+        review.map((j) => j.handle),
+        ["reviewer"],
+      );
+      yield* store.sent(review[0]!, "review");
+      yield* store.finish(
+        { ...review[0]!, run: "review" },
+        { text: "Approved", targets: [] },
+        null,
+        roster,
+      );
+      const view = (yield* store.read(project))!;
+      assert.deepEqual(
+        view.messages.filter((m) => m.author === "tester").map((m) => m.text),
+        ["Verified"],
+      );
+      assert.deepEqual(
+        view.deliveries
+          .filter((d) => d.seq >= first!.seq)
+          .map((d) => [d.handle, d.state, d.tokens]),
+        [
+          ["tester", "done", 10],
+          ["reviewer", "done", null],
+        ],
+      );
+      assert.isEmpty(yield* store.pending);
+    }).pipe(Effect.provide(db)),
+);
+
+it.effect(
+  "reopening a room delivers its committed handoff once, including after history reads",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const paths = yield* Path.Path;
+      const dir = yield* fs.makeTempDirectoryScoped();
+      const database = Sqlite.layer({ filename: paths.join(dir, "room.sqlite") });
+      const sent = yield* Effect.gen(function* () {
+        const { store, post } = yield* fixture;
+        yield* post("join", "@reviewer join");
+        const [join] = yield* store.pending;
+        yield* store.sent(join!, "joined");
+        yield* store.finish(
+          { ...join!, run: "joined" },
+          { text: "Joined", targets: [] },
+          null,
+          roster,
+        );
+        yield* post("task", "@tester verify");
+        const [job] = yield* store.pending;
+        yield* store.sent(job!, "verify");
+        const sender = { ...job!, run: "verify" };
+        yield* store.finish(sender, { text: "Delivery-42", targets: ["reviewer"] }, null, roster);
+        return sender;
+      }).pipe(Effect.provide(database));
+      yield* Effect.gen(function* () {
+        const store = yield* makeRoomStore;
+        yield* store.read(project);
+        yield* store.finish(sent, { text: "Delivery-42", targets: ["reviewer"] }, null, roster);
+        const jobs = yield* store.pending;
+        assert.deepEqual(
+          jobs.map((j) => j.handle),
+          ["reviewer"],
+        );
+        const job = jobs[0]!;
+        assert.include(yield* store.prepare(job, ["tester", "reviewer"]), "Delivery-42");
+        yield* store.sent(job, "review");
+        yield* store.finish(
+          { ...job, run: "review" },
+          { text: "Received", targets: [] },
+          null,
+          roster,
+        );
+      }).pipe(Effect.provide(database));
+      yield* Effect.gen(function* () {
+        const store = yield* makeRoomStore;
+        const room = (yield* store.read(project))!;
+        yield* store.read(project, room.messages.at(-1)!.seq);
+        assert.deepEqual(
+          room.messages.slice(-2).map((m) => m.text),
+          ["Delivery-42", "Received"],
+        );
+        assert.isEmpty(yield* store.pending);
+      }).pipe(Effect.provide(database));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
