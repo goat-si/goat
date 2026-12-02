@@ -45,7 +45,14 @@ export function collectComputerUseSessions(state: HostState, cursors: readonly C
     }
     for (const item of Object.values(view.running)) {
       if (!isKnownTurnItem(item) || item.type !== "dynamic_tool" || !item.toolName || !SCREEN_TOOL.test(item.toolName)) continue;
-      for (const target of item.outputMeta?.screenRun?.targets ?? []) add(target, latestImages.get(JSON.stringify([target.kind, target.bundleId ?? target.label])));
+      const running = item.outputMeta?.screenRun?.targets ?? [];
+      for (const target of running) add(target, latestImages.get(JSON.stringify([target.kind, target.bundleId ?? target.label])));
+      // A cell names its targets only when it ends: while it runs, show this run's latest known
+      // targets, else one card under the cell's own title, so the card is there while the agent works.
+      if (running.length === 0 && ![...result.values()].some((entry) => entry.threadId === card.id)) {
+        const title = typeof item.title === "string" && item.title.trim() ? item.title.trim().slice(0, 80) : undefined;
+        if (title) add({ kind: "app", label: title } as ScreenTargetLabel);
+      }
     }
     // Cursor frames can identify a tab even before the first screen_run has completed.
     for (const cursor of cursors) {

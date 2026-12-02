@@ -9,7 +9,7 @@ import { createStopAgentsPort } from "../../../../agents/stopAgents.ts";
 import { delegatedChildState } from "../../goat2/sidebar/delegatedChildState.ts";
 import { formatRelativeTimeLabel } from "../../../timestampFormat.ts";
 
-export function SidebarOpenSubagent({ thread, onOpen }: { thread: EnvironmentThreadShell; onOpen: (ref: ScopedThreadRef) => void; onStop?: (ref: ScopedThreadRef) => void; onContextMenu?: (ref: ScopedThreadRef, position: {x: number; y: number}) => void; isStopping?: boolean }) {
+export function SidebarOpenSubagent({ thread, onOpen, onContextMenu }: { thread: EnvironmentThreadShell; onOpen: (ref: ScopedThreadRef) => void; onStop?: (ref: ScopedThreadRef) => void; onContextMenu?: (ref: ScopedThreadRef, position: {x: number; y: number}) => void; isStopping?: boolean }) {
   const client = useClient();
   const card = useHostSelector(s => s.state.cards[thread.id], Object.is);
   const cards = useHostSelector(s => s.state.cards, Object.is);
@@ -33,7 +33,7 @@ export function SidebarOpenSubagent({ thread, onOpen }: { thread: EnvironmentThr
     finally { setPending(false); }
   };
   return <ul role="group" aria-label="Open subagent" onPointerDown={e => e.stopPropagation()}><li className="group/delegated-child flex h-7 items-center rounded-md bg-sidebar-row-active pl-6 pr-2 text-xs text-sidebar-foreground hover:bg-sidebar-row-hover">
-    <button type="button" aria-current="page" aria-label={`${thread.title}, ${label}`} onClick={() => onOpen(scopeThreadRef(thread.environmentId, thread.id))} className="flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-md text-left focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"><BotIcon aria-hidden className="size-3 shrink-0" /><span className="min-w-0 flex-1 truncate">{thread.title}</span><span className="inline-flex shrink-0 items-center gap-1 tabular-nums">{state !== null && state !== "finished" ? <span aria-hidden className="size-1 rounded-full bg-sidebar-muted-foreground" /> : null}{label}</span></button>
+    <button type="button" aria-current="page" aria-label={`${thread.title}, ${label}`} onClick={() => onOpen(scopeThreadRef(thread.environmentId, thread.id))} onContextMenu={onContextMenu ? (e) => { e.preventDefault(); onContextMenu(scopeThreadRef(thread.environmentId, thread.id), { x: e.clientX, y: e.clientY }); } : undefined} className="flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-md text-left focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"><BotIcon aria-hidden className="size-3 shrink-0" /><span className="min-w-0 flex-1 truncate">{thread.title}</span><span className="inline-flex shrink-0 items-center gap-1 tabular-nums">{state !== null && state !== "finished" ? <span aria-hidden className="size-1 rounded-full bg-sidebar-muted-foreground" /> : null}{label}</span></button>
     <span tabIndex={enabled ? undefined : 0} aria-label={enabled ? undefined : "No active run to stop"} className="ml-1 shrink-0 opacity-0 focus:opacity-100 focus-within:opacity-100 group-hover/delegated-child:opacity-100" title={enabled ? "Stop task" : "No active run to stop"}><button type="button" aria-label={`Stop task ${thread.title}`} disabled={!enabled || pending} onClick={() => void stop()}><SquareIcon aria-hidden className="size-3" /></button></span>
     {error && <span role="alert">{error}</span>}
   </li></ul>;

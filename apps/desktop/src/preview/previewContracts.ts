@@ -67,6 +67,8 @@ export interface DesktopPreviewTabState {
   controller: "human" | "agent" | "none";
   /** A screenshot or stream of the guest is pending, so the client keeps it painting while hidden. */
   capturing: boolean;
+  /** Additive internal IPC signal; absent on older hosts. */
+  unresponsive?: boolean;
   favicon?: DesktopPreviewFavicon;
   updatedAt: string;
 }
@@ -292,6 +294,11 @@ export interface DesktopPreviewBridge {
   setForwardedShortcuts: (shortcuts: ReadonlyArray<PreviewForwardedShortcut>) => Promise<void>;
   createTab: (tabId: string, defaults?: DesktopPreviewTabDefaults) => Promise<void>;
   closeTab: (tabId: string) => Promise<void>;
+  reserveIdleTabClose: (tabId: string, guest: number, version: number) => Promise<string | null>;
+  beginIdleTabCleanup: (tabId: string, id: string, version: number) => Promise<boolean>;
+  requestIdleTabCloseCancel: (tabId: string, id: string, version: number) => Promise<void>;
+  finishIdleTabClose: (tabId: string, id: string, version: number) => Promise<boolean>;
+  cancelIdleTabClose: (tabId: string, id: string, version: number) => Promise<void>;
   registerWebview: (tabId: string, guestId: number, reportDraw?: boolean) => Promise<void>;
   navigate: (tabId: string, url: string) => Promise<void>;
   goBack: (tabId: string) => Promise<void>;

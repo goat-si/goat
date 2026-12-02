@@ -101,11 +101,13 @@ async fn ask_user_question_is_a_question_request() {
     let TurnItemBody::UserInputRequest {
         questions,
         request_id,
+        restart_message_eligible,
     } = &item.body
     else {
         panic!("{:?}", item.body)
     };
     assert_eq!(request_id.as_str(), "toolu_ask1");
+    assert_eq!(*restart_message_eligible, Some(true));
     assert_eq!(questions.len(), 1);
     assert_eq!(questions[0].id, "Which color?");
     assert_eq!(questions[0].header, "Color");

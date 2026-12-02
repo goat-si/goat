@@ -825,6 +825,9 @@ mod tests {
 
     fn opened(request: &str, run: Option<&str>, item: &str) -> RequestOpened {
         RequestOpened {
+            response_mode: None,
+            restart_questions: None,
+            resumed_after_restart: None,
             computer_use_app: None,
             opened_at: None,
             request_id: request.into(),

@@ -5,9 +5,16 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+if (!Element.prototype.scrollTo) Element.prototype.scrollTo = () => undefined;
 
 const findResultListeners = new Set<(event: DesktopPreviewFindResult) => void>();
+const stateListeners = new Set<(tabId: string, state: never) => void>();
+const agentListeners = new Set<(event: never) => void>();
 const bridgeCalls: Array<[string, ...unknown[]]> = [];
+let finishIdle: (() => void) | undefined;
+let emitClosedStateOnFinish = false;
+let replyBeforeClosedState = false;
+let closedStateForFinish: unknown;
 
 const recordCall =
   (name: string) =>
@@ -19,6 +26,18 @@ const fakePreview = Object.freeze({
   setForwardedShortcuts: recordCall("setForwardedShortcuts"),
   createTab: recordCall("createTab"),
   closeTab: recordCall("closeTab"),
+  reserveIdleTabClose: async (...args: unknown[]) => { bridgeCalls.push(["reserveIdleTabClose", ...args]); return "reserve"; },
+  beginIdleTabCleanup: async () => true,
+  requestIdleTabCloseCancel: recordCall("requestIdleTabCloseCancel"),
+  cancelIdleTabClose: recordCall("cancelIdleTabClose"),
+  finishIdleTabClose: async (tabId) => new Promise<boolean>((resolve) => { finishIdle = () => {
+    const emitClosed = () => {
+      if (emitClosedStateOnFinish) for (const listener of stateListeners) listener(tabId, closedStateForFinish as never);
+    };
+    if (!replyBeforeClosedState) emitClosed();
+    resolve(true);
+    if (replyBeforeClosedState) setTimeout(emitClosed, 0);
+  }; }),
   registerWebview: recordCall("registerWebview"),
   navigate: recordCall("navigate"),
   goBack: recordCall("goBack"),
@@ -39,8 +58,9 @@ const fakePreview = Object.freeze({
       webPreferences: "sandbox=yes",
     };
   },
-  onStateChange: () => () => undefined,
+  onStateChange: (listener: (tabId: string, state: never) => void) => { stateListeners.add(listener); return () => stateListeners.delete(listener); },
   onOpenLink: () => () => undefined,
+  onAgentTab: (listener: (event: never) => void) => { agentListeners.add(listener); return () => agentListeners.delete(listener); },
   findInPage: recordCall("findInPage"),
   stopFindInPage: recordCall("stopFindInPage"),
   onFindResult: (listener: (event: DesktopPreviewFindResult) => void) => {
@@ -91,7 +111,7 @@ if (typeof window.matchMedia !== "function") {
 }
 
 const { setWebLocaleForTest } = await import("../../../../i18n");
-const { acquireBrowserSurface } = await import("../../../browser/browserSurfaceStore");
+const { acquireBrowserSurface, useBrowserSurfaceStore } = await import("../../../browser/browserSurfaceStore");
 const { dispatchPreviewAction } = await import("../../../components/preview/previewActionBus");
 const { selectThreadRightPanelState, useRightPanelStore } = await import("../../../rightPanelStore");
 const { V1Boundary } = await import("../../V1Boundary");
@@ -102,6 +122,7 @@ const {
 } = await import("../../previewStateStore");
 const { rightPanelThreadRef, V1ThreadRightPanel } = await import("../rightPanel/V1ThreadRightPanel");
 const { Goat2BrowserHost, goat2RuntimeTabId } = await import("./Goat2BrowserHost");
+const { HostProvider } = await import("../../../../host/HostProvider");
 const { V1BrowserTab } = await import("./V1BrowserTab");
 const { runBrowserFindInPage } = await import("./browserFindAdapter");
 
@@ -115,6 +136,10 @@ afterEach(() => {
   const tabIds = Object.keys(readGoat2ThreadBrowser(ref).tabs);
   removeGoat2BrowserTabs(`${ref.environmentId}:${ref.threadId}`, tabIds);
   bridgeCalls.length = 0;
+  finishIdle = undefined;
+  emitClosedStateOnFinish = false;
+  replyBeforeClosedState = false;
+  closedStateForFinish = undefined;
   findResultListeners.clear();
   setWebLocaleForTest(null);
   vi.restoreAllMocks();
@@ -295,6 +320,213 @@ describe("V1BrowserTab Cmd+F Find and Ask button", () => {
 });
 
 describe("Browser profileId wiring across previewStateStore, V1ThreadRightPanel, and Goat2BrowserHost", () => {
+  async function mountRaceGuest(overrides: Record<string, unknown> = {}) {
+    const now = Date.now();
+    const snapshot = { state: { cards: { [THREAD]: { status: "idle", archivedAt: null } } } };
+    const client = { getSnapshot: () => snapshot,
+      subscribe: () => () => undefined, subscribeAgentCursor: () => () => undefined,
+      setDocumentHidden: () => undefined, watchSettings: () => () => undefined };
+    openGoat2BrowserTab(ref, "warm-race", "https://example.test/");
+    useRightPanelStore.getState().openBrowser(ref, "warm-race");
+    const runtime = goat2RuntimeTabId(ref, "warm-race");
+    const row = document.createElement("div"); document.body.append(row);
+    const root = createRoot(row);
+    cleanups.push(() => { act(() => root.unmount()); row.remove(); });
+    await act(async () => root.render(<HostProvider value={{ client: client as never, now: () => new Date(), desktop: true, build: null }}><V1Boundary><Goat2BrowserHost /></V1Boundary></HostProvider>));
+    let lease!: ReturnType<typeof acquireBrowserSurface>;
+    await act(async () => { lease = acquireBrowserSurface(runtime); lease.present({ x: 0, y: 0, width: 600, height: 400 }, true, 0, 30); });
+    const guest = row.querySelector("webview")!;
+    Object.assign(guest, { getWebContentsId: () => 42 });
+    await act(async () => { guest.dispatchEvent(new Event("dom-ready")); await vi.advanceTimersByTimeAsync(0); });
+    await act(async () => { lease.present({ x: 0, y: 0, width: 600, height: 400 }, false, 0, 30); });
+    const state = { tabId: runtime, webContentsId: 42, navStatus: { kind: "Idle" }, canGoBack: false, canGoForward: false,
+      zoomFactor: 1, pictureInPicture: false, colorScheme: "system", audioMuted: false, audible: false,
+      controller: "none", capturing: false, unresponsive: false, updatedAt: new Date(now).toISOString(), ...overrides };
+    await act(async () => { for (const listener of stateListeners) listener(runtime, state as never); });
+    cleanups.push(() => lease.release());
+    bridgeCalls.length = 0;
+    return { guest, lease, runtime, row, state };
+  }
+
+  it("recreates a mounted guest when a finish becomes stale before completion", async () => {
+    vi.useFakeTimers();
+    const { guest, lease, row, runtime } = await mountRaceGuest();
+    await act(async () => { await vi.advanceTimersByTimeAsync(600_000); });
+    await vi.waitFor(() => expect(finishIdle).toBeTypeOf("function"));
+    await act(async () => { lease.present({ x: 0, y: 0, width: 600, height: 400 }, true, 0, 30); });
+    await act(async () => { finishIdle?.(); await Promise.resolve(); });
+    await vi.waitFor(() => expect(bridgeCalls.filter(([name]) => name === "createTab").length).toBeGreaterThan(0));
+    expect(row.querySelector("webview")).not.toBe(guest);
+    expect(row.querySelector("webview")).not.toBeNull();
+    expect(readGoat2ThreadBrowser(ref).tabs["warm-race"]).toBeDefined();
+  });
+
+  it("commits hibernation when desktop publishes the closed state before finish resolves", async () => {
+    vi.useFakeTimers();
+    const { row } = await mountRaceGuest();
+    emitClosedStateOnFinish = true;
+    closedStateForFinish = { tabId: "unused", webContentsId: null, navStatus: { kind: "Idle" }, canGoBack: false, canGoForward: false,
+      zoomFactor: 1, pictureInPicture: false, colorScheme: "system", audioMuted: false, audible: false,
+      controller: "none", capturing: false, unresponsive: false, updatedAt: new Date().toISOString() };
+    await act(async () => { await vi.advanceTimersByTimeAsync(600_000); });
+    await vi.waitFor(() => expect(finishIdle).toBeTypeOf("function"));
+    await act(async () => { finishIdle?.(); await Promise.resolve(); });
+    await vi.waitFor(() => expect(row.querySelector("webview")).toBeNull());
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    expect(bridgeCalls.filter(([name]) => name === "createTab")).toHaveLength(0);
+    expect(bridgeCalls.filter(([name]) => name === "closeTab")).toHaveLength(0);
+    expect(readGoat2ThreadBrowser(ref).tabs["warm-race"]).toBeDefined();
+  });
+
+  it("preserves zoom, mute and color scheme across hibernation and later remount", async () => {
+    vi.useFakeTimers();
+    const { row, lease } = await mountRaceGuest({ zoomFactor: 1.75, audioMuted: true, colorScheme: "dark" });
+    emitClosedStateOnFinish = true;
+    replyBeforeClosedState = true;
+    closedStateForFinish = { tabId: "unused", webContentsId: null, navStatus: { kind: "Idle" }, canGoBack: false, canGoForward: false,
+      zoomFactor: 1, pictureInPicture: false, colorScheme: "system", audioMuted: false, audible: false,
+      controller: "none", capturing: false, unresponsive: false, updatedAt: new Date().toISOString() };
+    await act(async () => { await vi.advanceTimersByTimeAsync(600_000); });
+    await vi.waitFor(() => expect(finishIdle).toBeTypeOf("function"));
+    await act(async () => { finishIdle?.(); await Promise.resolve(); });
+    await vi.waitFor(() => expect(row.querySelector("webview")).toBeNull());
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    expect(bridgeCalls.filter(([name]) => name === "createTab" || name === "closeTab")).toHaveLength(0);
+    await act(async () => { lease.present({ x: 0, y: 0, width: 600, height: 400 }, true, 0, 30); });
+    await vi.waitFor(() => expect(bridgeCalls.some(([name, , defaults]) => name === "createTab" &&
+      (defaults as { zoomFactor?: number }).zoomFactor === 1.75 &&
+      (defaults as { audioMuted?: boolean }).audioMuted === true &&
+      (defaults as { colorScheme?: string }).colorScheme === "dark")).toBe(true));
+    expect(row.querySelector("webview")).not.toBeNull();
+  });
+
+  it("cancels hibernation when a real capture starts during mounted cleanup", async () => {
+    vi.useFakeTimers();
+    const recording = await import("../../../browser/browserRecording");
+    let releaseStop!: () => void;
+    const stop = vi.spyOn(recording, "stopBrowserRecording").mockImplementationOnce(() => new Promise<null>((resolve) => { releaseStop = () => resolve(null); }));
+    const { guest, row, runtime, state } = await mountRaceGuest();
+    await act(async () => { await vi.advanceTimersByTimeAsync(600_000); });
+    await vi.waitFor(() => expect(stop).toHaveBeenCalledWith(runtime));
+    await act(async () => { for (const listener of stateListeners) listener(runtime, { ...state, capturing: true } as never); });
+    releaseStop();
+    await vi.waitFor(() => expect(bridgeCalls.some(([name]) => name === "cancelIdleTabClose")).toBe(true));
+    expect(finishIdle).toBeUndefined();
+    expect(row.querySelector("webview")).toBe(guest);
+  });
+  it("closes only unprotected background agent tabs after a verified finish", async () => {
+    let snapshot = { state: { cards: { [THREAD]: { status: "running", activeRunId: "run", archivedAt: null } } } };
+    const subscribers = new Set<() => void>();
+    const client = { getSnapshot: () => snapshot, subscribe: (fn: () => void) => { subscribers.add(fn); return () => subscribers.delete(fn); },
+      subscribeAgentCursor: () => () => undefined, setDocumentHidden: () => undefined, watchSettings: () => () => undefined };
+    const row = document.createElement("div"); document.body.append(row); const root = createRoot(row);
+    cleanups.push(() => { act(() => root.unmount()); row.remove(); });
+    await act(async () => root.render(<HostProvider value={{ client: client as never, now: () => new Date(), desktop: true, build: null }}><V1Boundary><Goat2BrowserHost /></V1Boundary></HostProvider>));
+    const protectedIds = ["agent-visible", "agent-human", "agent-pip", "agent-capture", "agent-unknown"];
+    await act(async () => { for (const tabId of ["agent-clean", ...protectedIds]) for (const listener of agentListeners) listener({ action: "open", threadKey: `${ref.environmentId}:${ref.threadId}`, tabId, url: "https://example.test/" } as never); });
+    expect(readGoat2ThreadBrowser(ref).tabs["agent-clean"]).toBeDefined();
+    const runtime = goat2RuntimeTabId(ref, "agent-clean");
+    await act(async () => { for (const listener of stateListeners) listener(runtime, { tabId: runtime, webContentsId: 42, navStatus: { kind: "Idle" }, canGoBack: false, canGoForward: false, zoomFactor: 1, pictureInPicture: false, colorScheme: "system", audioMuted: false, audible: false, controller: "none", capturing: false, unresponsive: false, updatedAt: new Date().toISOString() } as never); });
+    await act(async () => {
+      for (const tabId of protectedIds.filter((id) => id !== "agent-unknown")) {
+        const id = goat2RuntimeTabId(ref, tabId);
+        for (const listener of stateListeners) listener(id, { tabId: id, webContentsId: 42, navStatus: { kind: "Idle" }, canGoBack: false, canGoForward: false, zoomFactor: 1, pictureInPicture: tabId === "agent-pip", colorScheme: "system", audioMuted: false, audible: false, controller: tabId === "agent-human" ? "human" : "none", capturing: tabId === "agent-capture", unresponsive: false, updatedAt: new Date().toISOString() } as never);
+      }
+      const visible = acquireBrowserSurface(goat2RuntimeTabId(ref, "agent-visible"));
+      visible.present({ x: 0, y: 0, width: 10, height: 10 }, true);
+      cleanups.push(() => visible.release());
+    });
+    await act(async () => { snapshot = { state: { cards: { [THREAD]: { status: "idle", activeRunId: undefined as never, archivedAt: null } } } }; for (const fn of subscribers) fn(); });
+    expect(readGoat2ThreadBrowser(ref).tabs["agent-clean"]).toBeUndefined();
+    for (const id of protectedIds) expect(readGoat2ThreadBrowser(ref).tabs[id]).toBeDefined();
+  });
+  it("retains the mounted webview until the reserved cleanup finishes", async () => {
+    vi.useFakeTimers();
+    const now = Date.now();
+    const snapshot = { state: { cards: { [THREAD]: { status: "idle", archivedAt: null } } } };
+    const client = { getSnapshot: () => snapshot,
+      subscribe: () => () => undefined, subscribeAgentCursor: () => () => undefined,
+      setDocumentHidden: () => undefined, watchSettings: () => () => undefined };
+    openGoat2BrowserTab(ref, "warm-test", "https://example.test/");
+    useRightPanelStore.getState().openBrowser(ref, "warm-test");
+    const runtime = goat2RuntimeTabId(ref, "warm-test");
+    const row = document.createElement("div"); document.body.append(row);
+    const root = createRoot(row);
+    cleanups.push(() => { act(() => root.unmount()); row.remove(); vi.useRealTimers(); });
+    await act(async () => root.render(<HostProvider value={{ client: client as never, now: () => new Date(), desktop: true, build: null }}><V1Boundary><Goat2BrowserHost /></V1Boundary></HostProvider>));
+    let lease!: ReturnType<typeof acquireBrowserSurface>;
+    await act(async () => { lease = acquireBrowserSurface(runtime); lease.present({ x: 0, y: 0, width: 600, height: 400 }, true, 0, 30); });
+    const guest = row.querySelector("webview")!;
+    Object.assign(guest, { getWebContentsId: () => 42 });
+    await act(async () => { guest.dispatchEvent(new Event("dom-ready")); await vi.advanceTimersByTimeAsync(0); });
+    expect(bridgeCalls).toContainEqual(["registerWebview", runtime, 42, false]);
+    await act(async () => { lease.present({ x: 0, y: 0, width: 600, height: 400 }, false, 0, 30); });
+    const state = { tabId: runtime, webContentsId: 42, navStatus: { kind: "Idle" }, canGoBack: false, canGoForward: false,
+      zoomFactor: 1, pictureInPicture: false, colorScheme: "system", audioMuted: false, audible: false,
+      controller: "none", capturing: false, unresponsive: false, updatedAt: new Date(now).toISOString() };
+    await act(async () => { for (const listener of stateListeners) listener(runtime, state as never); });
+    expect(readGoat2ThreadBrowser(ref).desktopByTabId["warm-test"]).toMatchObject({ hasWebContents: true, captureKnown: true, responsivenessKnown: true });
+    expect(useBrowserSurfaceStore.getState().byTabId[runtime]?.visible).toBe(false);
+    expect(useBrowserSurfaceStore.getState().activityByTabId[runtime] ?? 0).toBe(0);
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+    expect(Date.parse(readGoat2ThreadBrowser(ref).desktopByTabId["warm-test"]!.updatedAt!)).toBeGreaterThanOrEqual(useBrowserSurfaceStore.getState().byTabId[runtime]!.updatedAt);
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    const deadline = useBrowserSurfaceStore.getState().byTabId[runtime]!.updatedAt + 600_000;
+    await act(async () => { await vi.advanceTimersByTimeAsync(deadline - Date.now()); });
+    expect(bridgeCalls.some(([name]) => name === "reserveIdleTabClose")).toBe(true);
+    expect(row.querySelector("webview")).toBe(guest);
+    await act(async () => { finishIdle?.(); await Promise.resolve(); });
+    expect(row.querySelector("webview")).toBeNull();
+    expect(readGoat2ThreadBrowser(ref).tabs["warm-test"]).toBeDefined();
+    await act(async () => lease.release());
+    await act(async () => root.unmount());
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it("shows active guest stall recovery and replaces the guest on reload", async () => {
+    openGoat2BrowserTab(ref, "stalled-tab", "https://example.test/");
+    useRightPanelStore.getState().openBrowser(ref, "stalled-tab");
+    const runtime = goat2RuntimeTabId(ref, "stalled-tab");
+    const row = document.createElement("div"); document.body.append(row);
+    const root = createRoot(row);
+    cleanups.push(() => { act(() => root.unmount()); row.remove(); });
+    await act(async () => root.render(<V1Boundary><Goat2BrowserHost /></V1Boundary>));
+    const lease = acquireBrowserSurface(runtime);
+    await act(async () => { lease.present({ x: 0, y: 0, width: 600, height: 400 }, true, 0, 30); await Promise.resolve(); });
+    cleanups.push(() => lease.release());
+    const guest = row.querySelector("webview")!;
+    Object.assign(guest, { getWebContentsId: () => 42 });
+    await act(async () => { guest.dispatchEvent(new Event("dom-ready")); });
+    await act(async () => { await vi.waitFor(() => expect(bridgeCalls).toContainEqual(["registerWebview", runtime, 42, false])); });
+    const state = { tabId: runtime, webContentsId: 42, navStatus: { kind: "Idle" }, canGoBack: false, canGoForward: false,
+      zoomFactor: 1, pictureInPicture: false, colorScheme: "system", audioMuted: false, audible: false,
+      controller: "none", capturing: false, unresponsive: true, updatedAt: new Date().toISOString() };
+    await act(async () => { useBrowserSurfaceStore.setState((s) => ({ byTabId: { ...s.byTabId, [runtime]: { ...s.byTabId[runtime]!, rect: { x: 0, y: 0, width: 600, height: 400 }, visible: true } } })); for (const listener of stateListeners) listener(runtime, state as never); });
+    expect([...row.querySelectorAll("[data-preview-viewport]")].find((node) => node.getAttribute("data-preview-viewport") === runtime)?.getAttribute("data-preview-rendering")).toBe("active");
+    expect(row.querySelector("[data-preview-stall]")?.textContent).toContain("Page not responding");
+    const reload = [...row.querySelectorAll("button")].find((button) => button.textContent === "Reload page");
+    expect(reload).toBeDefined();
+    await act(async () => reload!.click());
+    expect(row.querySelector("webview")).not.toBe(guest);
+  });
+  it("observes desktop capture state for a shown tab even after its hosted webview is removed", async () => {
+    openGoat2BrowserTab(ref, "persistent-tab", "https://example.test/");
+    useRightPanelStore.getState().openBrowser(ref, "persistent-tab");
+    const runtime = goat2RuntimeTabId(ref, "persistent-tab");
+    const row = document.createElement("div"); document.body.append(row);
+    const root = createRoot(row);
+    cleanups.push(() => { act(() => root.unmount()); row.remove(); });
+    await act(async () => root.render(<V1Boundary><Goat2BrowserHost /></V1Boundary>));
+    expect(stateListeners.size).toBeGreaterThan(0);
+    const lease = acquireBrowserSurface(runtime);
+    await act(async () => lease.present({ x: 0, y: 0, width: 600, height: 400 }, true, 0, 30));
+    await act(async () => lease.release());
+    const state = { tabId: runtime, webContentsId: 42, navStatus: { kind: "Idle" }, canGoBack: false, canGoForward: false,
+      zoomFactor: 1, pictureInPicture: false, colorScheme: "system", audioMuted: false, audible: false,
+      controller: "none", capturing: true, unresponsive: false, updatedAt: new Date().toISOString() };
+    await act(async () => { for (const listener of stateListeners) listener(runtime, state as never); });
+    expect(readGoat2ThreadBrowser(ref).desktopByTabId["persistent-tab"]?.capturing).toBe(true);
+  });
   it("stores profileId on new browser tabs and passes it through Goat2BrowserHost with pictureInPicture disabled", async () => {
     openGoat2BrowserTab(ref, "tab-work", "https://work.example.test/", undefined, "work-profile");
     useRightPanelStore.getState().openBrowser(ref, "tab-work");

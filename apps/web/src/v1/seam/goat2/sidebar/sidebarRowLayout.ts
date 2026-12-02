@@ -1,0 +1,103 @@
+// GOAT 2 seam (lane SB): sidebar row layout preference ("auto" | "two-line" | "one-line").
+// Default "auto" delegates directly to GOAT 1's resolveNestedRowVariant (settledLaunchShelf.ts:6-15,
+// Sidebar.tsx:2965 @ 916b5ccc1b2): priority/pinned/active use two-line "card", settled/snoozed use
+// one-line "slim", and settled launched children inherit their parent's variant. Explicit "two-line"
+// or "one-line" overrides all rows, including launched child rows.
+import { useSyncExternalStore } from "react";
+import type { ThreadListSection } from "@goat/client-runtime/state/thread-list-priority";
+import { resolveNestedRowVariant } from "../../../components/sidebar/settledLaunchShelf.ts";
+
+export type SidebarRowLayout = "auto" | "two-line" | "one-line";
+
+export const DEFAULT_SIDEBAR_ROW_LAYOUT: SidebarRowLayout = "two-line";
+export const SIDEBAR_ROW_LAYOUT_STORAGE_KEY = "goat2:sidebar:row-layout";
+
+function parseSidebarRowLayout(raw: unknown): SidebarRowLayout {
+  if (raw === "auto" || raw === "two-line" || raw === "one-line") return raw;
+  return DEFAULT_SIDEBAR_ROW_LAYOUT;
+}
+
+export function readPersistedSidebarRowLayout(): SidebarRowLayout {
+  try {
+    if (typeof window === "undefined" || typeof window.localStorage === "undefined") {
+      return DEFAULT_SIDEBAR_ROW_LAYOUT;
+    }
+    return parseSidebarRowLayout(window.localStorage.getItem(SIDEBAR_ROW_LAYOUT_STORAGE_KEY));
+  } catch {
+    return DEFAULT_SIDEBAR_ROW_LAYOUT;
+  }
+}
+
+function writePersistedSidebarRowLayout(layout: SidebarRowLayout): void {
+  try {
+    if (typeof window === "undefined" || typeof window.localStorage === "undefined") return;
+    if (layout === DEFAULT_SIDEBAR_ROW_LAYOUT) {
+      window.localStorage.removeItem(SIDEBAR_ROW_LAYOUT_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(SIDEBAR_ROW_LAYOUT_STORAGE_KEY, layout);
+    }
+  } catch {
+    // Ignore storage failures in private browsing or restricted contexts.
+  }
+}
+
+let currentLayout: SidebarRowLayout = readPersistedSidebarRowLayout();
+const listeners = new Set<() => void>();
+let listeningToStorage = false;
+
+function handleStorageEvent(event: StorageEvent) {
+  if (event.key !== null && event.key !== SIDEBAR_ROW_LAYOUT_STORAGE_KEY) return;
+  hydrateSidebarRowLayoutFromStorage();
+}
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  hydrateSidebarRowLayoutFromStorage();
+  if (!listeningToStorage && typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    window.addEventListener("storage", handleStorageEvent);
+    listeningToStorage = true;
+  }
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size === 0 && listeningToStorage && typeof window !== "undefined" && typeof window.removeEventListener === "function") {
+      window.removeEventListener("storage", handleStorageEvent);
+      listeningToStorage = false;
+    }
+  };
+}
+
+export function getSidebarRowLayout(): SidebarRowLayout {
+  return currentLayout;
+}
+
+export function setSidebarRowLayout(next: SidebarRowLayout): void {
+  const normalized = parseSidebarRowLayout(next);
+  writePersistedSidebarRowLayout(normalized);
+  if (normalized === currentLayout) return;
+  currentLayout = normalized;
+  for (const listener of listeners) listener();
+}
+
+export function hydrateSidebarRowLayoutFromStorage(): SidebarRowLayout {
+  const persisted = readPersistedSidebarRowLayout();
+  if (persisted !== currentLayout) {
+    currentLayout = persisted;
+    for (const listener of listeners) listener();
+  }
+  return persisted;
+}
+
+export function useSidebarRowLayout(): SidebarRowLayout {
+  return useSyncExternalStore(subscribe, getSidebarRowLayout, getSidebarRowLayout);
+}
+
+/** Resolves a sidebar row's visual variant ("card" = two-line, "slim" = one-line). */
+export function resolveSidebarRowVariant(
+  section: ThreadListSection,
+  parentVariant: "card" | "slim" | undefined,
+  layout: SidebarRowLayout,
+): "card" | "slim" {
+  if (layout === "two-line") return "card";
+  if (layout === "one-line") return "slim";
+  return resolveNestedRowVariant(section, parentVariant);
+}

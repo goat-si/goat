@@ -8,7 +8,7 @@
 // - signin: an interactive sign-in confirmation drawer answered with outcome accept or cancel and NO answers payload
 //   (so credentials are never persisted into RequestResolved in the thread log; typed credentials belong strictly in
 //   provider_auth_respond / answer_secret_request).
-// Every request is "live" and dismissible: the host closes requests an engine can no longer answer, and every
+// Requests are dismissible; recovered message-mode questions continue in a new run. Every
 // question / decision accepts cancel (P2-E). Feedback on decline does not reach engines yet: supportsFeedback false.
 // The waiting item is the request's own (a runless engine ask carries it on request.opened) or the item.completed line
 // it names. A request whose item is not loaded yet (an older page) fails closed: it docks with its summary, can only be
@@ -490,6 +490,8 @@ export function dockRequests(
         questions: q.questions.map(question),
         responseCapability: "live",
         dismissible: true,
+        ...(r.responseMode === "message" ? { responseMode: "message" as const } : {}),
+        ...(r.resumedAfterRestart ? { resumedAfterRestart: true } : {}),
       });
     } else if (r.kind === "decision") {
       const options = r.options ?? [];

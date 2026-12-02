@@ -44,7 +44,12 @@ import type { JsonValue } from "./serde_json/JsonValue.ts";
 /**
  * The `type`-tagged part of a [TurnItem].
  */
-export type TurnItemBody = { "type": "user_message", createdBy: Actor, creationSource: CreationSource, messageId: MessageId, senderThreadId?: ThreadId, inputIntent: UserMessageInputIntent, text: string, attachments: Array<ChatAttachment>, } | { "type": "assistant_message", phase?: AssistantMessagePhase, delivery?: AssistantDelivery, messageId: MessageId, text: string, attachments?: Array<ChatAttachment>, streaming: boolean, } | { "type": "reasoning", text: string, streaming: boolean, } | { "type": "proposed_plan", planId: PlanId, markdown: string, streaming: boolean, } | { "type": "todo_list", planId: PlanId, steps: Array<PlanStep>, explanation?: string, } | { "type": "user_input_request", requestId: RequestId, questions: Array<UserInputQuestion>, } | { "type": "approval_request", requestId: RequestId, requestKind: ProviderRequestKind, prompt?: string, reason?: string, options?: Array<ApprovalOption>, } | { "type": "file_change", fileName: string, additions?: number, deletions?: number, diffStr?: string,
+export type TurnItemBody = { "type": "user_message", createdBy: Actor, creationSource: CreationSource, messageId: MessageId, senderThreadId?: ThreadId, inputIntent: UserMessageInputIntent, text: string, attachments: Array<ChatAttachment>, } | { "type": "assistant_message", phase?: AssistantMessagePhase, delivery?: AssistantDelivery, messageId: MessageId, text: string, attachments?: Array<ChatAttachment>, streaming: boolean, } | { "type": "reasoning", text: string, streaming: boolean, } | { "type": "proposed_plan", planId: PlanId, markdown: string, streaming: boolean, } | { "type": "todo_list", planId: PlanId, steps: Array<PlanStep>, explanation?: string, } | { "type": "user_input_request", requestId: RequestId, questions: Array<UserInputQuestion>,
+/**
+ * Durable producer evidence that every source question had text and the request was not
+ * made by a provider-native subagent. Absent/false fails closed during host recovery.
+ */
+restartMessageEligible?: boolean, } | { "type": "approval_request", requestId: RequestId, requestKind: ProviderRequestKind, prompt?: string, reason?: string, options?: Array<ApprovalOption>, } | { "type": "file_change", fileName: string, additions?: number, deletions?: number, diffStr?: string,
 /**
  * This edit alone as a git-style patch. Omitted from the log; read it from the engine.
  */

@@ -1,6 +1,9 @@
 // Settings › General: live client-local Sidebar & navigation preferences plus destination rail reset.
 import {
   DEFAULT_GENERAL_CLIENT_SETTINGS,
+  DEFAULT_SIDEBAR_ROW_LAYOUT,
+  setSidebarRowLayout,
+  useSidebarRowLayout,
   updateGeneralClientSettings,
   useGeneralClientSettings,
   V1SettingResetButton,
@@ -47,9 +50,27 @@ export function GeneralSidebarSection({
   onResetRail,
 }: GeneralSidebarSectionProps = {}) {
   const settings = useGeneralClientSettings();
+  const rowLayout = useSidebarRowLayout();
 
   return (
     <V1SettingsSection id="sidebar-navigation" title="Sidebar & navigation">
+      <V1SettingsRow
+        id="sidebar-view"
+        title="Sidebar view"
+        description="Choose how threads are organized in the sidebar."
+        control={<V1SettingsSelect ariaLabel="Sidebar view" value={settings.projectsSidebarEnabled ? "projects" : "activity"}
+          options={[{ value: "activity", label: "Activity" }, { value: "projects", label: "Projects" }]}
+          onValueChange={(next) => { if (next === "activity" || next === "projects") void updateGeneralClientSettings({ projectsSidebarEnabled: next === "projects" }); }} />}
+      />
+      <V1SettingsRow
+        id="sidebar-row-layout"
+        title="Sidebar row layout"
+        description="Choose how many lines each thread uses."
+        resetAction={rowLayout !== DEFAULT_SIDEBAR_ROW_LAYOUT ? <V1SettingResetButton label="sidebar row layout" onClick={() => setSidebarRowLayout(DEFAULT_SIDEBAR_ROW_LAYOUT)} /> : null}
+        control={<V1SettingsSelect ariaLabel="Sidebar row layout" value={rowLayout}
+          options={[{ value: "auto", label: "Auto" }, { value: "two-line", label: "Two-line" }, { value: "one-line", label: "One-line" }]}
+          onValueChange={(next) => { if (next === "auto" || next === "two-line" || next === "one-line") setSidebarRowLayout(next); }} />}
+      />
       <V1SettingsRow
         id="sidebar-project-grouping"
         title="Project grouping"

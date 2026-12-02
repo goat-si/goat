@@ -289,6 +289,14 @@ pub fn is_safe_to_auto_retry(outcome: &ActionOutcomeSafety) -> bool {
 /// Driver codes that only fire before input leaves (computerUseActions.ts). foreground_unavailable
 /// and background_unavailable are not here: both can follow input that already started.
 pub const PRE_DISPATCH_CODES: &[&str] = &[
+    "save_panel_restricted",
+    "security_prompt",
+    "security_prompt_protected",
+    "os_security_prompt",
+    "os_permission_prompt_requires_trusted_host",
+    "pointer_busy",
+    "POINTER_BUSY",
+    "desktop_pointer_busy",
     "stale_element_token",
     "stale_geometry",
     "screenshot_context_missing",
@@ -334,6 +342,17 @@ pub const PRE_DISPATCH_CODES: &[&str] = &[
 ];
 
 const REFUSAL_CODES: &[(&str, &str)] = &[
+    ("save_panel_restricted", "targetRefused"),
+    ("security_prompt", "appNotAllowed"),
+    ("security_prompt_protected", "appNotAllowed"),
+    ("os_security_prompt", "appNotAllowed"),
+    (
+        "os_permission_prompt_requires_trusted_host",
+        "appNotAllowed",
+    ),
+    ("pointer_busy", "busy"),
+    ("POINTER_BUSY", "busy"),
+    ("desktop_pointer_busy", "busy"),
     ("stale_element_token", "staleElement"),
     ("stale_basis", "staleElement"),
     ("point_outside_window", "staleElement"),

@@ -71,6 +71,11 @@ const PREVIEW_CHANNELS = {
   PREVIEW_SET_FORWARDED_SHORTCUTS_CHANNEL: "desktop:preview-set-forwarded-shortcuts",
   PREVIEW_CREATE_TAB_CHANNEL: "desktop:preview-create-tab",
   PREVIEW_CLOSE_TAB_CHANNEL: "desktop:preview-close-tab",
+  PREVIEW_RESERVE_IDLE_CHANNEL: "desktop:preview-reserve-idle",
+  PREVIEW_BEGIN_IDLE_CHANNEL: "desktop:preview-begin-idle",
+  PREVIEW_REQUEST_CANCEL_IDLE_CHANNEL: "desktop:preview-request-cancel-idle",
+  PREVIEW_FINISH_IDLE_CHANNEL: "desktop:preview-finish-idle",
+  PREVIEW_CANCEL_IDLE_CHANNEL: "desktop:preview-cancel-idle",
   PREVIEW_REGISTER_WEBVIEW_CHANNEL: "desktop:preview-register-webview",
   PREVIEW_NAVIGATE_CHANNEL: "desktop:preview-navigate",
   PREVIEW_GO_BACK_CHANNEL: "desktop:preview-go-back",
@@ -125,6 +130,11 @@ const preview: DesktopPreviewBridge = Object.freeze({
       colorScheme: defaults?.colorScheme,
     }),
   closeTab: (tabId) => ipcRenderer.invoke(C.PREVIEW_CLOSE_TAB_CHANNEL, { tabId }),
+  reserveIdleTabClose: (tabId, guest, version) => ipcRenderer.invoke(C.PREVIEW_RESERVE_IDLE_CHANNEL, { tabId, guest, version }),
+  beginIdleTabCleanup: (tabId, id, version) => ipcRenderer.invoke(C.PREVIEW_BEGIN_IDLE_CHANNEL, { tabId, id, version }),
+  requestIdleTabCloseCancel: (tabId, id, version) => ipcRenderer.invoke(C.PREVIEW_REQUEST_CANCEL_IDLE_CHANNEL, { tabId, id, version }),
+  finishIdleTabClose: (tabId, id, version) => ipcRenderer.invoke(C.PREVIEW_FINISH_IDLE_CHANNEL, { tabId, id, version }),
+  cancelIdleTabClose: (tabId, id, version) => ipcRenderer.invoke(C.PREVIEW_CANCEL_IDLE_CHANNEL, { tabId, id, version }),
   registerWebview: (tabId, webContentsId, reportCaptureDraw) =>
     ipcRenderer.invoke(C.PREVIEW_REGISTER_WEBVIEW_CHANNEL, {
       tabId,

@@ -124,7 +124,7 @@ export const createTabLife = (deps: {
   readonly input: GuestInput;
   /** v1 keepFrameCaptureWebContentsUnthrottled at registerWebview (Manager.ts:1646, slice 2a) and the dom-ready
    * recording flag restore (:1021-1035, :1391, slice 2b). */
-  readonly screencast: Pick<Screencast, "keepFrameCaptureWebContentsUnthrottled" | "restoreRecordingCursor">;
+  readonly screencast: Pick<Screencast, "keepFrameCaptureWebContentsUnthrottled" | "restoreRecordingCursor" | "withIdleSession">;
   /** The window whose page hosts the guests (v1 mainWindowRef). */
   readonly mainWindow: () => Electron.BrowserWindow | undefined;
 }) => {
@@ -134,6 +134,9 @@ export const createTabLife = (deps: {
   const closingTabIds = new Set<string>();
   const tabLifecycleLocks = new Map<string, { readonly lock: AsyncLock; users: number }>();
   const tabLifecycleGenerations = new Map<string, number>();
+  const idleReservations = new Map<string, { id: string; version: number; guest: number; expires: number; active: boolean; cancelPending: boolean; timer: unknown; settled: Promise<void>; settle: () => void }>();
+  let reservationSequence = 0;
+  let disposing = false;
   // A guest can fail its first load before registerWebview installs its tab listeners.
   const guestLoadFailures = new Map<number, PreviewAutomationLoadError>();
 
@@ -226,6 +229,34 @@ export const createTabLife = (deps: {
     let popups: ReturnType<typeof createPreviewPopupLifecycle> | undefined;
     let detachInput: (() => void) | undefined;
     let documentId = 0;
+    let rendererUnresponsive = false;
+    let loadingTimedOut = false;
+    let loadingTimer: unknown;
+    const clearLoadingTimer = () => {
+      if (loadingTimer !== undefined) port.clearTimeout(loadingTimer);
+      loadingTimer = undefined;
+    };
+    const publishResponsiveness = () => {
+      const current = store.get().get(tabId);
+      if (!current || current.webContentsId !== wc.id || port.fromId(wc.id) !== wc || wc.isDestroyed()) return;
+      const unresponsive = rendererUnresponsive || loadingTimedOut;
+      if (current.unresponsive !== unresponsive) store.update(tabId, { unresponsive });
+    };
+    const onUnresponsive = () => { rendererUnresponsive = true; publishResponsiveness(); };
+    const onResponsive = () => { rendererUnresponsive = false; publishResponsiveness(); };
+    const onLoadingStart = () => {
+      clearLoadingTimer();
+      loadingTimedOut = false;
+      publishResponsiveness();
+      loadingTimer = port.setTimeout(() => { loadingTimer = undefined; loadingTimedOut = true; publishResponsiveness(); }, 30_000);
+      sync();
+    };
+    const onLoadingStop = () => {
+      clearLoadingTimer();
+      loadingTimedOut = false;
+      publishResponsiveness();
+      sync();
+    };
     let nextRequestId = 0;
     let activeCapture: {
       readonly controller: AbortController;
@@ -376,14 +407,17 @@ export const createTabLife = (deps: {
     const dispose = () => {
       try {
         cancelFaviconCapture();
+        clearLoadingTimer();
         popups?.dispose();
         wc.off("did-start-navigation", navigationStarted);
         wc.off("did-navigate", syncNavigation);
         wc.off("did-navigate-in-page", syncInPageNavigation);
         wc.off("page-title-updated", sync);
         wc.off("page-favicon-updated", faviconUpdated as never);
-        wc.off("did-start-loading", sync);
-        wc.off("did-stop-loading", sync);
+        wc.off("did-start-loading", onLoadingStart);
+        wc.off("did-stop-loading", onLoadingStop);
+        wc.off("unresponsive", onUnresponsive);
+        wc.off("responsive", onResponsive);
         wc.off("dom-ready", restoreRecordingCursor);
         wc.off("did-fail-load", failed as never);
         wc.off("audio-state-changed", audioStateChanged);
@@ -402,8 +436,10 @@ export const createTabLife = (deps: {
         wc.on("did-navigate-in-page", syncInPageNavigation);
         wc.on("page-title-updated", sync);
         wc.on("page-favicon-updated", faviconUpdated as never);
-        wc.on("did-start-loading", sync);
-        wc.on("did-stop-loading", sync);
+        wc.on("did-start-loading", onLoadingStart);
+        wc.on("did-stop-loading", onLoadingStop);
+        wc.on("unresponsive", onUnresponsive);
+        wc.on("responsive", onResponsive);
         wc.on("dom-ready", restoreRecordingCursor);
         wc.on("did-fail-load", failed as never);
         wc.on("audio-state-changed", audioStateChanged);
@@ -453,6 +489,7 @@ export const createTabLife = (deps: {
         audible: false,
         controller: "none",
         capturing: false,
+        unresponsive: false,
         updatedAt: store.nowIso(),
       };
       store.set(tabId, state);
@@ -487,12 +524,81 @@ export const createTabLife = (deps: {
       audible: false,
       controller: "none",
       capturing: false,
+      unresponsive: false,
       updatedAt: store.nowIso(),
     };
     store.emit(tabId, closed);
   };
 
+  const clearReservation = (tabId: string): void => {
+    const reservation = idleReservations.get(tabId);
+    if (!reservation) return;
+    port.clearTimeout(reservation.timer);
+    idleReservations.delete(tabId);
+    closingTabIds.delete(tabId);
+    reservation.settle();
+  };
+  const reserveIdleTabClose = (tabId: string, guest: number, version: number): Promise<string | null> =>
+    withTabLifecycleLock(tabId, () => deps.screencast.withIdleSession(tabId, () => {
+      const tab = store.get().get(tabId);
+      const wc = port.fromId(guest);
+      if (disposing || !tab || tab.webContentsId !== guest || !wc || wc.isDestroyed() || closingTabIds.has(tabId) ||
+        tab.controller !== "none" || tab.audible || tab.pictureInPicture || tab.capturing ||
+        tab.unresponsive !== false || tab.navStatus.kind === "Loading" || wc.isLoadingMainFrame() || wc.isCurrentlyAudible()) return null;
+      const id = `${++reservationSequence}`;
+      let settle!: () => void;
+      const settled = new Promise<void>((resolve) => { settle = resolve; });
+      const reservation = { id, version, guest, expires: port.now() + 60_000, active: false, cancelPending: false, timer: undefined as unknown, settled, settle };
+      closingTabIds.add(tabId);
+      idleReservations.set(tabId, reservation);
+      reservation.timer = port.setTimeout(() => {
+        void withTabLifecycleLock(tabId, async () => {
+          if (idleReservations.get(tabId) !== reservation) return;
+          if (reservation.active) reservation.cancelPending = true;
+          else clearReservation(tabId);
+        });
+      }, 60_000);
+      return id;
+    }));
+  const matchingReservation = (tabId: string, id: string, version: number) => {
+    const r = idleReservations.get(tabId);
+    return r?.id === id && r.version === version ? r : undefined;
+  };
+  const beginIdleTabCleanup = (tabId: string, id: string, version: number): Promise<boolean> =>
+    withTabLifecycleLock(tabId, async () => {
+      const r = matchingReservation(tabId, id, version);
+      const wc = r && port.fromId(r.guest);
+      if (!r || r.active || r.cancelPending || port.now() >= r.expires || !wc || wc.isDestroyed() || store.get().get(tabId)?.webContentsId !== r.guest) { if (r && !r.active) clearReservation(tabId); return false; }
+      r.active = true;
+      return true;
+    });
+  const requestIdleTabCloseCancel = (tabId: string, id: string, version: number): Promise<void> =>
+    withTabLifecycleLock(tabId, async () => {
+      const r = matchingReservation(tabId, id, version);
+      if (r?.active) r.cancelPending = true;
+      else if (r) clearReservation(tabId);
+    });
+  const cancelIdleTabClose = (tabId: string, id: string, version: number): Promise<void> =>
+    withTabLifecycleLock(tabId, async () => { if (matchingReservation(tabId, id, version)) clearReservation(tabId); });
+  const finishIdleTabClose = (tabId: string, id: string, version: number): Promise<boolean> =>
+    withTabLifecycleLock(tabId, async () => {
+      const r = matchingReservation(tabId, id, version);
+      const tab = store.get().get(tabId);
+      const wc = r && port.fromId(r.guest);
+      if (!r || !r.active || r.cancelPending || port.now() >= r.expires || !tab || tab.webContentsId !== r.guest ||
+        !wc || wc.isDestroyed() || wc.isCurrentlyAudible() || wc.isLoadingMainFrame() || tab.audible ||
+        tab.controller !== "none" || tab.pictureInPicture || tab.capturing || tab.unresponsive !== false || tab.navStatus.kind === "Loading") return false;
+      await closeTabUnlocked(tabId);
+      clearReservation(tabId);
+      return true;
+    });
+
   const closeTab = async (tabId: string): Promise<void> => {
+    const reservation = idleReservations.get(tabId);
+    if (reservation) {
+      await requestIdleTabCloseCancel(tabId, reservation.id, reservation.version);
+      await reservation.settled;
+    }
     if (closingTabIds.has(tabId)) return;
     closingTabIds.add(tabId);
     try {
@@ -579,6 +685,7 @@ export const createTabLife = (deps: {
       canGoBack: wc.navigationHistory.canGoBack(),
       canGoForward: wc.navigationHistory.canGoForward(),
       audible: attachedAudible,
+      unresponsive: false,
       updatedAt: store.nowIso(),
     };
     store.set(tabId, registered);
@@ -627,6 +734,10 @@ export const createTabLife = (deps: {
       ) {
         return;
       }
+      const reservation = idleReservations.get(tabId);
+      if (reservation?.guest === webContentsId) {
+        clearReservation(tabId);
+      }
       await detachGuest(webContentsId);
       const [detached, next] = detachDestroyedTab(tabId, webContentsId)(store.get());
       store.replace(next);
@@ -648,12 +759,13 @@ export const createTabLife = (deps: {
         description,
       });
     });
-    wc.once("destroyed", () => {
+    const onDestroyed = () => {
       guestLoadFailures.delete(webContentsId);
       const tabId = store.tabIdForWebContents(webContentsId);
       if (tabId) void detachDestroyedWebContents(tabId, webContentsId).catch(() => undefined);
       void control.detachControlSession(webContentsId);
-    });
+    };
+    wc.on("destroyed", onDestroyed);
     try {
       await control.ensureControlSession(wc);
     } catch (cause) {
@@ -666,6 +778,7 @@ export const createTabLife = (deps: {
   /** A caller's deadline (P3-S relay) that has passed: nothing is sent to the page. */
   const expired = (deadlineAt: number | undefined): boolean => deadlineAt !== undefined && deadlineClock() >= deadlineAt;
   const navigate = async (tabId: string, rawUrl: string, deadlineAt?: number): Promise<void> => {
+    if (closingTabIds.has(tabId)) throw new PreviewTabNotFoundError({ tabId });
     const url = attempt({ operation: "navigate.normalizeUrl", tabId }, () => normalizePreviewUrl(rawUrl));
     if (expired(deadlineAt)) throw new DispatchExpiredError();
     const current = store.get().get(tabId);
@@ -687,6 +800,7 @@ export const createTabLife = (deps: {
       audible: current?.audible ?? false,
       controller: current?.controller ?? "none",
       capturing: current?.capturing ?? false,
+      ...(current?.unresponsive !== undefined ? { unresponsive: current.unresponsive } : {}),
       ...(current?.favicon ? { favicon: current.favicon } : {}),
       updatedAt: store.nowIso(),
     };
@@ -765,6 +879,15 @@ export const createTabLife = (deps: {
   return {
     createTab,
     closeTab,
+    disposeReservations: () => {
+      disposing = true;
+      for (const tabId of [...idleReservations.keys()]) clearReservation(tabId);
+    },
+    reserveIdleTabClose,
+    beginIdleTabCleanup,
+    requestIdleTabCloseCancel,
+    finishIdleTabClose,
+    cancelIdleTabClose,
     registerWebview,
     prepareWebview,
     navigate,

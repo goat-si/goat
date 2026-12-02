@@ -206,6 +206,9 @@ fn ensure_resend(fold: &mut Fold, run: &RunId, at: &str) -> usize {
         .any(|r| r.request_id == request_id)
     {
         fold.open_requests.push(RequestOpened {
+            response_mode: None,
+            restart_questions: None,
+            resumed_after_restart: None,
             computer_use_app: None,
             opened_at: Some(at.to_owned()),
             request_id: request_id.clone(),
@@ -317,6 +320,14 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
             }
         }
         LogEvent::ThreadChanged(e) => {
+            if let Some(registration) = &e.child_registration {
+                fold.running_child_registrations
+                    .retain(|r| r.child_thread_id != registration.child_thread_id);
+                fold.running_child_registrations.push(registration.clone());
+            }
+            if let Some(report) = &e.report {
+                fold.report = report.clone();
+            }
             if let Some(pending) = &e.title_regeneration {
                 card.title_regeneration = Some(pending.clone());
             }
@@ -508,7 +519,14 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
                 // Only a steer outcome settles a pending steer; a turn (or an unknown 'as', folded
                 // as a turn) leaves it in its send window for its own outcome or the run's end.
                 let taken = if e.delivered_as == DeliveredAs::Steer {
-                    take_pending_steer(fold, &e.input_id).or_else(|| take_queued(fold, &e.input_id))
+                    take_pending_steer(fold, &e.input_id)
+                        .or_else(|| take_queued(fold, &e.input_id))
+                        .or_else(|| {
+                            fold.steered_inputs
+                                .iter()
+                                .position(|q| q.input_id == e.input_id)
+                                .map(|i| fold.steered_inputs.remove(i))
+                        })
                 } else {
                     take_queued(fold, &e.input_id)
                 };
@@ -520,6 +538,7 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
         },
         LogEvent::RunStarted(e) => {
             record_activity(card, &line.at);
+            fold.report = None;
             fold.active_run_id = Some(e.run_id.clone());
             // C5-25: the line's own `at`, copied exactly. `LogLine.at` is unchecked, so a
             // malformed legacy value leaves the start unknown instead of an invalid IsoDateTime.
@@ -573,11 +592,19 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
             {
                 fold.active_run_reached_engine = true;
             }
-            if !fold
+            if let Some(existing) = fold
                 .open_requests
-                .iter()
-                .any(|r| r.request_id == e.request_id)
+                .iter_mut()
+                .find(|r| r.request_id == e.request_id)
             {
+                if e.response_mode == Some(RequestResponseMode::Message)
+                    && e.resumed_after_restart == Some(true)
+                {
+                    let opened_at = existing.opened_at.clone();
+                    *existing = e.clone();
+                    existing.opened_at = opened_at;
+                }
+            } else {
                 let mut request = e.clone();
                 request.opened_at = Some(line.at.clone());
                 fold.open_requests.push(request);
@@ -677,9 +704,21 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
             if !fold.running_child_ids.contains(&e.child_thread_id) {
                 fold.running_child_ids.push(e.child_thread_id.clone());
             }
+            if !fold
+                .running_child_registrations
+                .iter()
+                .any(|r| r.child_thread_id == e.child_thread_id)
+            {
+                fold.running_child_registrations.push(ChildRegistration {
+                    child_thread_id: e.child_thread_id.clone(),
+                    accepted_inputs_before: None,
+                });
+            }
         }
         LogEvent::ChildReported(e) => {
             fold.running_child_ids.retain(|id| id != &e.child_thread_id);
+            fold.running_child_registrations
+                .retain(|r| r.child_thread_id != e.child_thread_id);
         }
         LogEvent::UserNotified(e) => {
             card.latest_answer_excerpt = clamp_chars(&e.text, CARD_EXCERPT_MAX_CHARS);
@@ -783,4 +822,189 @@ pub fn refresh_counts(card: &mut ThreadCard, fold: &Fold) -> bool {
             card.active_run_started_at.clone(),
             card.handoff_pending.clone(),
         )
+}
+
+#[cfg(test)]
+mod restart_durability_tests {
+    use super::*;
+
+    fn fixture() -> (ThreadCard, Fold) {
+        let value: serde_json::Value = serde_json::from_str(include_str!(
+            "../../goat2-contracts/tests/fixtures/card_file/example.json"
+        ))
+        .unwrap();
+        (
+            serde_json::from_value(value["card"].clone()).unwrap(),
+            serde_json::from_value(value["fold"].clone()).unwrap(),
+        )
+    }
+
+    fn event(card: &mut ThreadCard, fold: &mut Fold, seq: u64, event: LogEvent) {
+        apply(
+            card,
+            fold,
+            &LogLine::new(seq, "2026-12-02T00:00:00Z", event),
+        );
+    }
+
+    #[test]
+    fn report_is_checkpointed_and_explicitly_clearable() {
+        let (mut card, mut fold) = fixture();
+        assert!(fold.report.is_none());
+        let report = ThreadReport {
+            run_id: RunId::new("r"),
+            outcome: ThreadReportOutcome::Blocked,
+            summary: "waiting".into(),
+        };
+        event(
+            &mut card,
+            &mut fold,
+            2,
+            LogEvent::ThreadChanged(Box::new(ThreadChanged {
+                report: Some(Some(report.clone())),
+                ..Default::default()
+            })),
+        );
+        let saved = serde_json::to_string(&fold).unwrap();
+        let mut fold: Fold = serde_json::from_str(&saved).unwrap();
+        assert_eq!(fold.report, Some(report));
+        let clear: ThreadChanged = serde_json::from_str(r#"{"report":null}"#).unwrap();
+        event(
+            &mut card,
+            &mut fold,
+            3,
+            LogEvent::ThreadChanged(Box::new(clear)),
+        );
+        assert!(fold.report.is_none());
+    }
+
+    #[test]
+    fn new_run_clears_previous_report() {
+        let (mut card, mut fold) = fixture();
+        fold.report = Some(ThreadReport {
+            run_id: RunId::new("old"),
+            outcome: ThreadReportOutcome::Succeeded,
+            summary: "done".into(),
+        });
+        event(
+            &mut card,
+            &mut fold,
+            2,
+            LogEvent::RunStarted(RunStarted {
+                run_id: RunId::new("new"),
+                input_ids: vec![],
+                generation: 1,
+                engine_ref: None,
+            }),
+        );
+        assert!(fold.report.is_none());
+    }
+
+    #[test]
+    fn message_question_replaces_itself_and_is_superseded() {
+        let (mut card, mut fold) = fixture();
+        let old: RequestOpened = serde_json::from_str(r#"{"requestId":"q1","runId":"r","itemId":null,"kind":"question","summary":"Question"}"#).unwrap();
+        assert_eq!(old.response_mode, None);
+        event(
+            &mut card,
+            &mut fold,
+            2,
+            LogEvent::RequestOpened(old.clone()),
+        );
+        let mut resumed = old.clone();
+        resumed.response_mode = Some(RequestResponseMode::Message);
+        resumed.resumed_after_restart = Some(true);
+        event(
+            &mut card,
+            &mut fold,
+            3,
+            LogEvent::RequestOpened(resumed.clone()),
+        );
+        assert_eq!(
+            fold.open_requests,
+            vec![RequestOpened {
+                opened_at: Some("2026-12-02T00:00:00Z".into()),
+                ..resumed
+            }]
+        );
+        let mut newer = old;
+        newer.request_id = RequestId::new("q2");
+        event(
+            &mut card,
+            &mut fold,
+            4,
+            LogEvent::RequestResolved(RequestResolved {
+                request_id: RequestId::new("q1"),
+                outcome: RequestOutcome::Cancel,
+                option_id: None,
+                text: None,
+                answers: None,
+            }),
+        );
+        event(&mut card, &mut fold, 5, LogEvent::RequestOpened(newer));
+        assert_eq!(fold.open_requests.len(), 1);
+        assert_eq!(fold.open_requests[0].request_id, RequestId::new("q2"));
+    }
+
+    #[test]
+    fn uncertain_accepted_and_pending_steers_share_one_hold() {
+        let (mut card, mut fold) = fixture();
+        let run = RunId::new("r");
+        fold.active_run_id = Some(run.clone());
+        fold.active_run_reached_engine = true;
+        let input = |id: &str| QueuedInput {
+            input_id: InputId::new(id),
+            text: id.into(),
+            mode: InputMode::Steer,
+            source: InputSource::User,
+            attachments: vec![],
+            created_by: None,
+            sender_thread_id: None,
+            creation_source: None,
+        };
+        fold.steered_inputs.push(input("accepted"));
+        fold.pending_steers.push(input("pending"));
+        event(
+            &mut card,
+            &mut fold,
+            2,
+            LogEvent::InputDelivered(InputDelivered {
+                input_id: InputId::new("accepted"),
+                run_id: run.clone(),
+                delivered_as: DeliveredAs::Steer,
+                outcome: DeliveryOutcome::KnownUnknown,
+            }),
+        );
+        event(
+            &mut card,
+            &mut fold,
+            3,
+            LogEvent::RunFinished(RunFinished {
+                run_id: run,
+                outcome: RunOutcome::Interrupted,
+                stopped_by: None,
+                reason: None,
+                token_usage: None,
+            }),
+        );
+        assert!(fold.queued_inputs.is_empty());
+        assert!(fold.steered_inputs.is_empty());
+        assert!(fold.pending_steers.is_empty());
+        assert_eq!(fold.held_inputs.len(), 1);
+        assert_eq!(
+            fold.held_inputs[0]
+                .inputs
+                .iter()
+                .map(|i| i.input_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["accepted", "pending"]
+        );
+        assert_eq!(
+            fold.open_requests
+                .iter()
+                .filter(|r| r.kind == RequestKind::Resend)
+                .count(),
+            1
+        );
+    }
 }

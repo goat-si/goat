@@ -18,12 +18,16 @@ import {
   openGoat2BrowserTab,
   readGoat2ThreadBrowser,
   removeGoat2BrowserTabs,
+  useGoat2BrowserTabsStore,
 } from "../../previewStateStore";
 import { applyAgentCursorFrame, resetAgentCursorStoreForTests } from "../browser/agentCursorStore";
 import { rightPanelThreadRef, V1ThreadRightPanel } from "../rightPanel/V1ThreadRightPanel";
 import { SidebarThreadHoverPreview } from "./SidebarThreadHoverPreview";
 import { SpacesChip } from "./SpacesChip";
 import {
+  collectActiveSpaces,
+  collectManageableSpaces,
+  isIdleSpaceCloseEligible,
   isSensitivePreviewUrl,
   resetSpaceThumbnailsForTests,
   setSpacePreviewPrivate,
@@ -177,6 +181,7 @@ describe("SidebarThreadHoverPreview", () => {
     });
     const card = document.querySelector<HTMLElement>("[data-thread-hover-preview-card]");
     expect(card).not.toBeNull();
+    expect(card?.closest("[data-v1-portal]")).not.toBeNull();
     expect(card?.textContent).toContain("Billing Dashboard");
     expect(card?.textContent).toContain("Agent controlling");
     expect(card?.querySelector("img")?.getAttribute("src")).toBe("data:image/png;base64,THUMB");
@@ -282,6 +287,162 @@ describe("SidebarThreadHoverPreview", () => {
 });
 
 describe("SpacesChip anchored at bottom-left of V1ThreadRightPanel", () => {
+  it("expires inactive spaces at the idle deadline without closing their tabs", () => {
+    const nowMs = Date.parse("2026-12-02T12:00:00Z");
+    openGoat2BrowserTab(refB, "tab-expired", "https://docs.example.test/");
+    useRightPanelStore.getState().openBrowser(refB, "tab-expired");
+    const input = {
+      currentThreadId: THREAD_A,
+      browserByThreadKey: useGoat2BrowserTabsStore.getState().byThreadKey,
+      panelByThreadKey: useRightPanelStore.getState().byThreadKey,
+      thumbnailsByKey: {},
+      cards: { [THREAD_B]: { title: "Old", status: "idle" as const, updatedAt: new Date(nowMs - 58 * 60 * 60 * 1000).toISOString() } },
+      nowMs,
+    };
+    expect(collectActiveSpaces(input)).toHaveLength(0);
+    expect(readGoat2ThreadBrowser(refB).tabs["tab-expired"]).toBeDefined();
+    expect(collectActiveSpaces({ ...input, cards: { [THREAD_B]: { ...input.cards[THREAD_B], activeRunId: "run-live" } } })).toHaveLength(1);
+    expect(collectActiveSpaces({ ...input, cards: { [THREAD_B]: { title: "Unknown", status: "idle" as const, archivedAt: "2026-12-01T00:00:00Z" } } })).toHaveLength(1);
+  });
+  it("enumerates each open tab for management even when display has expired", () => {
+    openGoat2BrowserTab(refB, "tab-old-1", "https://one.example.test/");
+    openGoat2BrowserTab(refB, "tab-old-2", "https://two.example.test/");
+    useRightPanelStore.getState().openBrowser(refB, "tab-old-1");
+    useRightPanelStore.getState().openBrowser(refB, "tab-old-2");
+    const input = {
+      currentThreadId: THREAD_A,
+      browserByThreadKey: useGoat2BrowserTabsStore.getState().byThreadKey,
+      panelByThreadKey: useRightPanelStore.getState().byThreadKey,
+      thumbnailsByKey: {},
+      cards: { [THREAD_B]: { title: "Old", status: "idle" as const, updatedAt: "2026-01-01T00:00:00Z" } },
+      nowMs: Date.parse("2026-12-02T12:00:00Z"),
+    };
+    expect(collectActiveSpaces(input)).toHaveLength(0);
+    expect(collectManageableSpaces(input).map((space) => space.tabId).sort()).toEqual(["tab-old-1", "tab-old-2"]);
+    applyPreviewDesktopState(refB, "tab-old-1", {
+      hasWebContents: true, navStatus: { _tag: "Idle" }, canGoBack: false, canGoForward: false,
+      loading: true, zoomFactor: 1, pictureInPicture: false, colorScheme: "system",
+      audioMuted: false, audible: false, controller: "none", favicon: null,
+    });
+    const latest = collectManageableSpaces({ ...input, browserByThreadKey: useGoat2BrowserTabsStore.getState().byThreadKey });
+    expect(isIdleSpaceCloseEligible(latest.find((space) => space.tabId === "tab-old-1")!, input.nowMs)).toBe(false);
+    expect(isIdleSpaceCloseEligible(latest.find((space) => space.tabId === "tab-old-2")!, input.nowMs)).toBe(true);
+  });
+  it("offers idle management from a terminal when expired spaces are hidden", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-02T12:00:00Z"));
+    openGoat2BrowserTab(refB, "old-tab", "https://old.example.test/");
+    useRightPanelStore.getState().openBrowser(refB, "old-tab");
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    cleanups.push(() => { act(() => root.unmount()); host.remove(); });
+    const cards = { [THREAD_B]: { title: "Old", status: "idle", updatedAt: "2026-01-01T00:00:00Z" } } as unknown as React.ComponentProps<typeof SpacesChip>["cards"];
+    act(() => root.render(<SpacesChip currentThreadId={THREAD_A} activeSurfaceKind="terminal" cards={cards} />));
+    const chip = host.querySelector<HTMLButtonElement>("[data-spaces-chip]");
+    expect(chip).not.toBeNull();
+    act(() => chip?.click());
+    const card = document.querySelector<HTMLElement>("[data-thread-hover-preview-card]");
+    expect(card?.textContent).toContain("Close idle tabs");
+    expect(card?.textContent).toContain("unsaved page state");
+    act(() => card?.querySelector<HTMLButtonElement>("[data-close-idle-tabs]")?.click());
+    expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refB).surfaces).toHaveLength(0);
+    expect(card?.textContent).toContain("1 closed");
+    // Goat2BrowserHost normally removes registry metadata after the surface-close event.
+    act(() => removeGoat2BrowserTabs(scopedThreadKey(refB), ["old-tab"]));
+    act(() => vi.advanceTimersByTime(5_000));
+    expect(host.querySelector("[data-spaces-chip]")).toBeNull();
+  });
+  it("closes an expired registry-only tab and protects live tabs with unknown capture state", () => {
+    vi.useFakeTimers();
+    const now = Date.parse("2026-12-02T12:00:00Z");
+    vi.setSystemTime(now);
+    openGoat2BrowserTab(refB, "registry-only", "https://old.example.test/");
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    cleanups.push(() => { act(() => root.unmount()); host.remove(); });
+    const cards = { [THREAD_B]: { title: "Old", status: "idle", updatedAt: "2026-01-01T00:00:00Z" } } as unknown as React.ComponentProps<typeof SpacesChip>["cards"];
+    act(() => root.render(<SpacesChip currentThreadId={THREAD_A} activeSurfaceKind="terminal" cards={cards} />));
+    act(() => host.querySelector<HTMLButtonElement>("[data-spaces-chip]")?.click());
+    act(() => document.querySelector<HTMLButtonElement>("[data-close-idle-tabs]")?.click());
+    expect(readGoat2ThreadBrowser(refB).tabs["registry-only"]).toBeUndefined();
+
+    openGoat2BrowserTab(refB, "unknown-live", "https://live.example.test/");
+    useRightPanelStore.getState().openBrowser(refB, "unknown-live");
+    applyPreviewDesktopState(refB, "unknown-live", {
+      unresponsive: false, responsivenessKnown: false, capturing: false, captureKnown: false,
+      updatedAt: "2026-01-01T00:00:00Z", hasWebContents: true,
+      navStatus: { _tag: "Idle" }, canGoBack: false, canGoForward: false,
+      loading: false, zoomFactor: 1, pictureInPicture: false, colorScheme: "system",
+      audioMuted: false, audible: false, controller: "none", favicon: null,
+    });
+    const input = {
+      currentThreadId: THREAD_A,
+      browserByThreadKey: useGoat2BrowserTabsStore.getState().byThreadKey,
+      panelByThreadKey: useRightPanelStore.getState().byThreadKey,
+      thumbnailsByKey: {}, cards, nowMs: now,
+    };
+    const live = collectManageableSpaces(input).find((space) => space.tabId === "unknown-live");
+    expect(live && isIdleSpaceCloseEligible(live, now)).toBe(false);
+  });
+  it("updates the idle management count at the deadline without a store update", () => {
+    vi.useFakeTimers();
+    const now = Date.parse("2026-12-02T12:00:00Z");
+    vi.setSystemTime(now);
+    openGoat2BrowserTab(refB, "deadline", "https://deadline.example.test/");
+    useRightPanelStore.getState().openBrowser(refB, "deadline");
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    cleanups.push(() => { act(() => root.unmount()); host.remove(); });
+    const cards = { [THREAD_B]: { title: "Deadline", status: "idle", updatedAt: new Date(now - 86_400_000 + 1000).toISOString() } } as unknown as React.ComponentProps<typeof SpacesChip>["cards"];
+    act(() => root.render(<SpacesChip currentThreadId={THREAD_A} activeSurfaceKind="terminal" cards={cards} />));
+    expect(host.querySelector("[data-spaces-chip]")).toBeNull();
+    act(() => vi.advanceTimersByTime(1000));
+    expect(host.querySelector("[data-spaces-chip]")).not.toBeNull();
+    act(() => root.unmount());
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it("keeps recent spaces visible through the TTL boundary then hides them without closing", () => {
+    vi.useFakeTimers();
+    const now = Date.parse("2026-12-02T12:00:00Z");
+    vi.setSystemTime(now);
+    openGoat2BrowserTab(refB, "expiry", "https://deadline.example.test/");
+    useRightPanelStore.getState().openBrowser(refB, "expiry");
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    cleanups.push(() => { act(() => root.unmount()); host.remove(); });
+    const cards = { [THREAD_B]: { title: "Deadline", status: "idle", updatedAt: new Date(now - 86_400_000 + 1000).toISOString() } } as unknown as React.ComponentProps<typeof SpacesChip>["cards"];
+    act(() => root.render(<SpacesChip currentThreadId={THREAD_A} activeSurfaceKind="preview" cards={cards} />));
+    act(() => host.querySelector<HTMLButtonElement>("[data-spaces-chip]")?.click());
+    expect(document.querySelector("[data-hover-preview-jump]")).not.toBeNull();
+    act(() => vi.advanceTimersByTime(1000));
+    expect(document.querySelector("[data-hover-preview-jump]")).toBeNull();
+    expect(document.querySelector("[data-close-idle-tabs]")).not.toBeNull();
+    expect(readGoat2ThreadBrowser(refB).tabs.expiry).toBeDefined();
+  });
+  it("rechecks protection after the card opens before closing tabs", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-02T12:00:00Z"));
+    openGoat2BrowserTab(refB, "race", "https://race.example.test/");
+    useRightPanelStore.getState().openBrowser(refB, "race");
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    cleanups.push(() => { act(() => root.unmount()); host.remove(); });
+    const cards = { [THREAD_B]: { title: "Old", status: "idle", updatedAt: "2026-01-01T00:00:00Z" } } as unknown as React.ComponentProps<typeof SpacesChip>["cards"];
+    act(() => root.render(<SpacesChip currentThreadId={THREAD_A} activeSurfaceKind="terminal" cards={cards} />));
+    act(() => host.querySelector<HTMLButtonElement>("[data-spaces-chip]")?.click());
+    const button = document.querySelector<HTMLButtonElement>("[data-close-idle-tabs]")!;
+    act(() => {
+      applyAgentCursorFrame(THREAD_B, makeCursor("race", "acting"));
+      button.click();
+    });
+    expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refB).surfaces).toHaveLength(1);
+    expect(document.querySelector("[data-thread-hover-preview-card]")?.textContent).toContain("1 skipped");
+  });
   it("renders at bottom-left (NOT top tab bar), shows #0169CC waiting dot when another thread needs attention, and opens hover preview card with jump", () => {
     vi.useFakeTimers();
     useRightPanelStore.getState().open(refA, "files");

@@ -15,7 +15,11 @@ import type { Goat2BrowserTab, Goat2ThreadBrowserState } from "../../previewStat
 
 export type SpacePreviewCard = Pick<ThreadCard, "title" | "status"> & {
   readonly updatedAt?: string | undefined;
+  readonly archivedAt?: string | null | undefined;
+  readonly activeRunId?: string | null | undefined;
 };
+
+export const DEFAULT_SPACE_IDLE_TTL_MS = 86_400_000;
 
 export type SpaceStatusKind = "waiting" | "controlling" | "human" | "running" | "idle";
 
@@ -42,6 +46,7 @@ export interface ThreadSpacePreview {
   readonly needsYou: boolean;
   readonly agentLabel: string | null;
   readonly isActiveThread: boolean;
+  readonly closeProtected?: boolean;
 }
 
 interface SpaceThumbnailStoreState {
@@ -249,7 +254,7 @@ function cardNeedsUserAttention(card: SpacePreviewCard | undefined): boolean {
 
 function cardIsRunning(card: SpacePreviewCard | undefined): boolean {
   if (!card) return false;
-  return card.status === "running" || card.status === "starting";
+  return card.status === "running" || card.status === "starting" || Boolean(card.activeRunId);
 }
 
 function pickPrimaryTab(
@@ -321,6 +326,8 @@ function resolveSpaceStatus(input: {
 
 export interface CollectSpacesInput {
   readonly currentThreadId: string | null;
+  readonly nowMs?: number;
+  readonly idleTtlMs?: number;
   readonly browserByThreadKey: Readonly<Record<string, Goat2ThreadBrowserState>>;
   readonly panelByThreadKey: Parameters<typeof selectThreadRightPanelState>[0];
   /** Preferred coordinate-free cursor summaries (skips 60fps pointer-move re-renders). */
@@ -344,6 +351,7 @@ export interface ThreadSpaceSliceInput {
   readonly privateByKey?: Readonly<Record<string, true>>;
   readonly card: SpacePreviewCard | undefined;
   readonly fallbackTitle?: string;
+  readonly tab?: Goat2BrowserTab;
 }
 
 /** Builds a hover-preview descriptor from per-thread state slices without subscribing to global maps. */
@@ -351,7 +359,7 @@ export function buildThreadSpacePreviewFromSlice(
   input: ThreadSpaceSliceInput,
 ): ThreadSpacePreview | null {
   const { threadId, browserState, surfaces, activeSurfaceId, cursor, card, fallbackTitle } = input;
-  const tab = pickPrimaryTab(browserState, surfaces, activeSurfaceId, cursor);
+  const tab = input.tab ?? pickPrimaryTab(browserState, surfaces, activeSurfaceId, cursor);
   if (tab === null && !cursor.active) return null;
 
   const desktop = tab ? (browserState?.desktopByTabId[tab.tabId] ?? null) : null;
@@ -373,7 +381,12 @@ export function buildThreadSpacePreviewFromSlice(
     : (input.thumbnailsByKey[tabThumbKey] ?? input.thumbnailsByKey[nullThumbKey] ?? null);
   const thumbnailUrl = thumbnailEntry?.dataUrl ?? null;
   const thumbnailCapturedAt = thumbnailEntry?.capturedAt ?? null;
-  const lastActivityAt = thumbnailCapturedAt ?? parseTimestampMs(card?.updatedAt);
+  const cardUpdatedAt = parseTimestampMs(card?.updatedAt);
+  const desktopUpdatedAt = parseTimestampMs(desktop?.updatedAt);
+  const baseActivityAt = thumbnailCapturedAt === null ? cardUpdatedAt :
+    cardUpdatedAt === null ? thumbnailCapturedAt : Math.max(thumbnailCapturedAt, cardUpdatedAt);
+  const lastActivityAt = desktopUpdatedAt === null ? baseActivityAt :
+    baseActivityAt === null ? desktopUpdatedAt : Math.max(baseActivityAt, desktopUpdatedAt);
 
   const { statusKind, statusLabel, needsYou } = resolveSpaceStatus({
     cursor,
@@ -403,6 +416,11 @@ export function buildThreadSpacePreviewFromSlice(
     needsYou,
     agentLabel: cursor.label,
     isActiveThread: input.isActiveThread,
+    closeProtected: desktop?.hasWebContents === true && (
+      desktop.captureKnown !== true || desktop.responsivenessKnown !== true ||
+      desktop.loading || desktop.audible || desktop.pictureInPicture ||
+      desktop.capturing || desktop.unresponsive
+    ),
   };
 }
 
@@ -457,6 +475,39 @@ const STATUS_RANK: Record<SpaceStatusKind, number> = {
   idle: 4,
 };
 
+/** Every registered browser tab, including tabs hidden by the display policy. */
+export function collectManageableSpaces(input: CollectSpacesInput): ReadonlyArray<ThreadSpacePreview> {
+  const result: ThreadSpacePreview[] = [];
+  for (const [key, browserState] of Object.entries(input.browserByThreadKey)) {
+    const ref = parseScopedThreadKey(key);
+    if (!ref) continue;
+    const panel = selectThreadRightPanelState(input.panelByThreadKey, ref);
+    const cursor = resolveCursorSummary(input, ref.threadId);
+    for (const tab of Object.values(browserState.tabs)) {
+      const preview = buildThreadSpacePreviewFromSlice({
+        environmentId: ref.environmentId,
+        threadId: ref.threadId,
+        isActiveThread: ref.threadId === input.currentThreadId,
+        browserState,
+        surfaces: panel.surfaces,
+        activeSurfaceId: panel.activeSurfaceId,
+        cursor,
+        thumbnailsByKey: input.thumbnailsByKey,
+        ...(input.privateByKey !== undefined ? { privateByKey: input.privateByKey } : {}),
+        card: input.cards[ref.threadId],
+        tab,
+      });
+      if (preview) result.push(preview);
+    }
+  }
+  return result;
+}
+
+export function isIdleSpaceCloseEligible(space: ThreadSpacePreview, nowMs: number, idleTtlMs = DEFAULT_SPACE_IDLE_TTL_MS): boolean {
+  return !space.isActiveThread && !space.closeProtected && space.statusKind === "idle" && space.lastActivityAt !== null &&
+    nowMs >= space.lastActivityAt + idleTtlMs;
+}
+
 /** Collects all active browser/agent spaces across threads, ordered with waiting & active agents first. */
 export function collectActiveSpaces(input: CollectSpacesInput): ReadonlyArray<ThreadSpacePreview> {
   const environmentByThreadId = new Map<string, EnvironmentId>();
@@ -484,7 +535,12 @@ export function collectActiveSpaces(input: CollectSpacesInput): ReadonlyArray<Th
   const previews: ThreadSpacePreview[] = [];
   for (const [threadId, environmentId] of environmentByThreadId) {
     const preview = collectThreadSpacePreview(threadId, input, undefined, environmentId);
-    if (preview !== null) previews.push(preview);
+    if (preview !== null) {
+      const protectedSpace = preview.isActiveThread || preview.statusKind !== "idle" || preview.closeProtected;
+      const expired = preview.lastActivityAt !== null &&
+        (input.nowMs ?? Date.now()) >= preview.lastActivityAt + (input.idleTtlMs ?? DEFAULT_SPACE_IDLE_TTL_MS);
+      if (protectedSpace || preview.lastActivityAt === null || (!input.cards[threadId]?.archivedAt && !expired)) previews.push(preview);
+    }
   }
   return previews.toSorted((left, right) => {
     if (left.isActiveThread !== right.isActiveThread) return left.isActiveThread ? 1 : -1;

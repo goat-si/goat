@@ -122,6 +122,10 @@ export const createScreencast = (deps: {
     update(copy);
     sessions = copy;
   };
+  const publishCapturing = (tabId: string, capturing: boolean): void => {
+    const current = store.get().get(tabId);
+    if (current && current.capturing !== capturing) store.update(tabId, { capturing });
+  };
   const retry = <A>(times: number, work: () => A): A => {
     for (let attemptIndex = 0; ; attemptIndex++) {
       try {
@@ -214,7 +218,7 @@ export const createScreencast = (deps: {
       withSessions((copy) => {
         copy.delete(tabId);
       });
-      store.update(tabId, { capturing: false });
+      publishCapturing(tabId, false);
       restoreFrameCaptureWebContentsBackgroundThrottling(current.unthrottledWebContentsIds);
       if (sessions.size === 0) {
         releaseMainWindowUnthrottle();
@@ -256,8 +260,7 @@ export const createScreencast = (deps: {
       withSessions((copy) => {
         copy.set(tabId, { consumers: new Set([consumer]), unthrottledWebContentsIds: new Set([wc.id]) });
       });
-      // Notify renderer (usePreviewBridge -> HostedBrowserWebview) so offscreen/background guests are composited.
-      store.update(tabId, { capturing: true });
+      publishCapturing(tabId, true);
     });
 
   /** v1 startRecording :3061-3066: the session remembers the recording's input options. */
@@ -608,6 +611,9 @@ export const createScreencast = (deps: {
   };
 
   return {
+    /** Caller holds the tab lifecycle lock; capture admission uses this same sessions lock. */
+    withIdleSession: <A>(tabId: string, work: () => A): Promise<A | null> =>
+      sessionsLock.run(() => sessions.has(tabId) ? null : work()),
     startFrameCapture,
     stopFrameCapture,
     stopAllRecordings,

@@ -25,6 +25,10 @@ const other: ScopedThreadRef = { environmentId: EnvironmentId.make("goat2-local"
 function overlay(navStatus: DesktopPreviewOverlay["navStatus"], extra: Partial<DesktopPreviewOverlay> = {}): DesktopPreviewOverlay {
   return {
     hasWebContents: true,
+    unresponsive: false,
+    responsivenessKnown: true,
+    capturing: false,
+    captureKnown: true,
     navStatus,
     canGoBack: false,
     canGoForward: false,

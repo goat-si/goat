@@ -768,6 +768,106 @@ mod rc2_machine_tests {
         assert!(value["card"].get("machine").is_none());
         assert_eq!(file.card.machine.unwrap().node_id, "remote");
     }
+
+    #[test]
+    fn restart_holds_accepted_and_pending_steers_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = ThreadId::new("restart-steers");
+        let run = RunId::new("run");
+        let cached: CardFile = serde_json::from_str(include_str!(
+            "../../goat2-contracts/tests/fixtures/card_file/example.json"
+        ))
+        .unwrap();
+        let created = ThreadCreated {
+            kind: ThreadKind::User,
+            title: "test".into(),
+            project_id: None,
+            bot_id: None,
+            parent: None,
+            launched_by: None,
+            side_chat_of: None,
+            forked_from: None,
+            engine_ref: None,
+            workspace: None,
+            client_request_id: None,
+            request_hash: None,
+            engine: cached.card.engine,
+            follow_up_mode: FollowUpMode::Steer,
+        };
+        let input = |id: &str| {
+            LogEvent::InputAccepted(InputAccepted {
+                created_by: None,
+                sender_thread_id: None,
+                creation_source: None,
+                input_id: InputId::new(id),
+                from: InputSource::User,
+                mode: InputMode::Steer,
+                text: id.into(),
+                attachments: vec![],
+                client_request_id: id.into(),
+                kind: None,
+                source: None,
+                request_hash: None,
+                starts_run: false,
+            })
+        };
+        let (store, _) = Store::open(dir.path(), StoreOptions::default()).unwrap();
+        store.create_thread(Some(id.clone()), created).unwrap();
+        store
+            .append(
+                &id,
+                vec![
+                    input("turn"),
+                    LogEvent::RunStarted(RunStarted {
+                        run_id: run.clone(),
+                        input_ids: vec![InputId::new("turn")],
+                        generation: 1,
+                        engine_ref: None,
+                    }),
+                    LogEvent::InputDelivered(InputDelivered {
+                        input_id: InputId::new("turn"),
+                        run_id: run.clone(),
+                        delivered_as: DeliveredAs::Turn,
+                        outcome: DeliveryOutcome::Accepted,
+                    }),
+                    input("accepted"),
+                    input("pending"),
+                    LogEvent::InputSteering(InputSteering {
+                        input_id: InputId::new("accepted"),
+                        run_id: run.clone(),
+                    }),
+                    LogEvent::InputDelivered(InputDelivered {
+                        input_id: InputId::new("accepted"),
+                        run_id: run.clone(),
+                        delivered_as: DeliveredAs::Steer,
+                        outcome: DeliveryOutcome::Accepted,
+                    }),
+                    LogEvent::InputSteering(InputSteering {
+                        input_id: InputId::new("pending"),
+                        run_id: run.clone(),
+                    }),
+                ],
+            )
+            .unwrap();
+        testing::crash(store);
+        let (store, report) = Store::open(dir.path(), StoreOptions::default()).unwrap();
+        assert_eq!(report.settled.len(), 1);
+        let fold = store.fold(&id).unwrap().unwrap();
+        assert!(fold.queued_inputs.is_empty());
+        assert_eq!(fold.held_inputs.len(), 1);
+        assert_eq!(
+            fold.held_inputs[0]
+                .inputs
+                .iter()
+                .map(|q| q.input_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["accepted", "pending"]
+        );
+        drop(store);
+        let (store, report) = Store::open(dir.path(), StoreOptions::default()).unwrap();
+        assert!(report.settled.is_empty());
+        assert_eq!(store.fold(&id).unwrap().unwrap(), fold);
+    }
 }
 
 /// card.json of a folder: `Ok(None)` when it is missing or not a valid v1 card file (a cache miss);
@@ -995,16 +1095,42 @@ impl Store {
                 .open_requests
                 .iter()
                 .filter(|r| r.run_id.as_ref() == Some(&run_id) && r.kind != RequestKind::Resend)
-                .map(|r| {
-                    LogEvent::RequestResolved(RequestResolved {
-                        request_id: r.request_id.clone(),
-                        outcome: RequestOutcome::Cancel,
-                        option_id: None,
-                        text: Some("The host restarted before this request was answered.".into()),
-                        answers: None,
-                    })
+                .flat_map(|r| {
+                    let restartable = r.kind == RequestKind::Question
+                        && r.origin != Some(goat2_contracts::RequestOrigin::Agent)
+                        && r.restart_questions.as_ref().is_some_and(|questions| {
+                            !questions.is_empty()
+                                && questions.iter().all(|q| !q.question.trim().is_empty())
+                        });
+                    if restartable {
+                        let mut resumed = r.clone();
+                        resumed.response_mode = Some(goat2_contracts::RequestResponseMode::Message);
+                        resumed.resumed_after_restart = Some(true);
+                        vec![LogEvent::RequestOpened(resumed)]
+                    } else {
+                        vec![LogEvent::RequestResolved(RequestResolved {
+                            request_id: r.request_id.clone(),
+                            outcome: RequestOutcome::Cancel,
+                            option_id: None,
+                            text: Some(
+                                "The host restarted before this request was answered.".into(),
+                            ),
+                            answers: None,
+                        })]
+                    }
                 })
                 .collect();
+            // An accepted steer has no durable acknowledgement that the child read it. Record
+            // its uncertain delivery before finishing the dead run, so replay creates the same
+            // resend hold as a steer that was still in its send window.
+            events.extend(slot.fold.steered_inputs.iter().map(|input| {
+                LogEvent::InputDelivered(InputDelivered {
+                    input_id: input.input_id.clone(),
+                    run_id: run_id.clone(),
+                    delivered_as: DeliveredAs::Steer,
+                    outcome: DeliveryOutcome::KnownUnknown,
+                })
+            }));
             events.extend(withdrawn);
             events.push(LogEvent::RunFinished(RunFinished {
                 stopped_by: None,

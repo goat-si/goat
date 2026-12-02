@@ -2382,6 +2382,57 @@ impl Actor {
                 "invalid checked merge input",
             ));
         }
+        // A human can resume a completed child directly from its thread. Register the new
+        // round before admitting the input so restart settlement can find the child.
+        if accepted.from.is_human()
+            && matches!(self.phase, Phase::Idle)
+            && let Some(parent) = &card.parent
+        {
+            let _registration = self
+                .host
+                .inner
+                .child_registrations
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if let Some(parent_fold) = self.host.inner.store.fold(&parent.thread_id)
+                && !parent_fold.running_child_ids.contains(&self.id)
+            {
+                let child_fold = self.host.inner.store.fold(&self.id);
+                let accepted_inputs_before = child_fold.as_ref().map(|fold| fold.counters.inputs);
+                if child_fold.is_some_and(|fold| fold.report.is_some()) {
+                    self.write(vec![LogEvent::ThreadChanged(Box::new(
+                        goat2_contracts::ThreadChanged {
+                            report: Some(None),
+                            ..Default::default()
+                        },
+                    ))])?;
+                }
+                self.host
+                    .append(
+                        &parent.thread_id,
+                        vec![
+                            LogEvent::ThreadChanged(Box::new(goat2_contracts::ThreadChanged {
+                                child_registration: Some(goat2_contracts::ChildRegistration {
+                                    child_thread_id: self.id.clone(),
+                                    accepted_inputs_before,
+                                }),
+                                ..Default::default()
+                            })),
+                            LogEvent::ChildStarted(goat2_contracts::ChildStarted {
+                                child_thread_id: self.id.clone(),
+                                task: accepted.text.clone(),
+                                by_item_id: ItemId::new(format!(
+                                    "human:{}:{}",
+                                    self.id, accepted.input_id
+                                )),
+                            }),
+                        ],
+                    )
+                    .map_err(|_| {
+                        Refusal::new(Reason::Internal, "cannot register child follow-up")
+                    })?;
+            }
+        }
         // v1 dispatchMessage: an accepted message leaves Done, and a non-automatic one its
         // snooze, decided on the card the batch commits on (the auto-settle sweep or a pin may
         // write in between).
@@ -2620,6 +2671,9 @@ impl Actor {
                 let mut events = vec![delivered(DeliveryOutcome::KnownUnknown)];
                 if !self.is_open(&request_id) {
                     events.push(LogEvent::RequestOpened(RequestOpened {
+                        response_mode: None,
+                        restart_questions: None,
+                        resumed_after_restart: None,
                         computer_use_app: None,
                         opened_at: None,
                         request_id,
@@ -2898,6 +2952,17 @@ impl Actor {
         Ok(())
     }
 
+    fn superseded_message_questions(&self) -> Vec<LogEvent> {
+        let open = self
+            .host
+            .inner
+            .store
+            .fold(&self.id)
+            .map(|fold| fold.open_requests)
+            .unwrap_or_default();
+        super::restart_recovery_helpers::supersede_message_questions(&open)
+    }
+
     /// `SessionRequestOpened`: a request the engine raised outside any GOAT turn, filed with no
     /// run. It counts in openAsks and the inbox like any open request, and is answered through
     /// the session. One request per key; each key is settled at most once per session.
@@ -2928,12 +2993,17 @@ impl Actor {
             }
             item
         });
+        let restart_questions =
+            super::restart_recovery_helpers::restart_questions(item.as_ref().map(Box::as_ref));
         let summary = if kind == RequestKind::Approval {
             self.host.inner.approval_values.redact(&summary)
         } else {
             summary
         };
         let mut opened = RequestOpened {
+            response_mode: None,
+            restart_questions,
+            resumed_after_restart: None,
             computer_use_app: None,
             opened_at: None,
             request_id: request_id.clone(),
@@ -2965,7 +3035,13 @@ impl Actor {
             tracing::warn!(thread = %self.id, "a runless request card is too large to store: filed with its summary only");
             opened.item = None;
         }
-        let recorded = self.append(vec![LogEvent::RequestOpened(opened)]);
+        let mut events = if opened.kind == RequestKind::Question {
+            self.superseded_message_questions()
+        } else {
+            Vec::new()
+        };
+        events.push(LogEvent::RequestOpened(opened));
+        let recorded = self.append(events);
         if recorded.is_none() {
             // Nobody can see or answer an unrecorded request: decline it now so the engine does
             // not wait forever. The engine's error text can name the key: not logged.
@@ -5406,9 +5482,16 @@ impl Actor {
                     .map(|i| i.id.clone())
                     .or(item_id)
                     .unwrap_or_else(|| goat2_contracts::ItemId::new(new_id("engine-request")));
+                let restart_questions = super::restart_recovery_helpers::restart_questions(
+                    item.as_ref().map(Box::as_ref),
+                );
                 // The waiting item (approval_request / user_input_request) goes into the timeline
                 // first, so the UI renders the choices; the request points at it.
-                let mut events = Vec::new();
+                let mut events = if kind == RequestKind::Question {
+                    self.superseded_message_questions()
+                } else {
+                    Vec::new()
+                };
                 if let Some(item) = item {
                     let mut item = *item;
                     item.run_id = Some(run_id.clone());
@@ -5421,6 +5504,9 @@ impl Actor {
                     })));
                 }
                 let opened = RequestOpened {
+                    response_mode: None,
+                    restart_questions,
+                    resumed_after_restart: None,
                     computer_use_app: None,
                     opened_at: None,
                     request_id,
@@ -5858,6 +5944,9 @@ impl Actor {
                     self.close_signins(&replaced, "a newer sign-in request replaced it");
                 let request_id = RequestId::new(new_id("req"));
                 open_events.push(LogEvent::RequestOpened(RequestOpened {
+                    response_mode: None,
+                    restart_questions: None,
+                    resumed_after_restart: None,
                     computer_use_app: None,
                     opened_at: None,
                     request_id: request_id.clone(),
@@ -6179,6 +6268,9 @@ impl Actor {
         }));
         if outcome == RunOutcome::KnownUnknown {
             events.push(LogEvent::RequestOpened(RequestOpened {
+                response_mode: None,
+                restart_questions: None,
+                resumed_after_restart: None,
                 computer_use_app: None,
                 opened_at: None,
                 request_id: crate::store::resend_request_id(&run.run_id),
@@ -6401,6 +6493,25 @@ impl Actor {
             last_answer = std::mem::take(&mut rt.last_answer);
             rt.notified.clear();
         });
+        if let Some(saved) = self.host.inner.store.fold(&self.id).and_then(|f| f.report)
+            && run_id.as_ref() == Some(&saved.run_id)
+        {
+            report = match saved.outcome {
+                goat2_contracts::ThreadReportOutcome::Succeeded => {
+                    Some((ReportOutcome::Succeeded, saved.summary))
+                }
+                goat2_contracts::ThreadReportOutcome::Failed => {
+                    Some((ReportOutcome::Failed, saved.summary))
+                }
+                goat2_contracts::ThreadReportOutcome::Blocked => {
+                    Some((ReportOutcome::Blocked, saved.summary))
+                }
+                goat2_contracts::ThreadReportOutcome::Cancelled => {
+                    Some((ReportOutcome::Cancelled, saved.summary))
+                }
+                goat2_contracts::ThreadReportOutcome::Unknown(_) => None,
+            };
+        }
         let parent = self.parent.clone();
         if parent.is_none() && !self.host.has_live_waiter(&self.id) {
             if let Some(run_id) = run_id.as_ref() {
@@ -6786,6 +6897,9 @@ impl Actor {
             .find(|q| q.request_id == r.request_id)
             .cloned()
             .ok_or_else(|| Refusal::new(Reason::RequestNotFound, "request is not open"))?;
+        let message_mode = request.kind == RequestKind::Question
+            && request.response_mode == Some(goat2_contracts::RequestResponseMode::Message)
+            && request.resumed_after_restart == Some(true);
         // An agent's own ask past its expiresAt takes no answer (v1 DecisionInbox answers only
         // "expires_at > now"): it closes as expired now, then the answer is refused.
         if r.outcome != RequestOutcome::Expired
@@ -6960,7 +7074,8 @@ impl Actor {
                 self.session_requests.retain(|(k, _)| k != key);
                 self.settled_session_keys.insert(key.clone());
             }
-        } else if request.item_id.is_some()
+        } else if !message_mode
+            && request.item_id.is_some()
             && !matches!(request.kind, RequestKind::Resend | RequestKind::Signin)
             && !crate::bot::asks::is_agent_ask(&request)
             && r.outcome != RequestOutcome::Cancel
@@ -6981,7 +7096,47 @@ impl Actor {
         // withdrawn or expired, comes back as an input in v1's delivery format, written in the
         // same append as the resolution (one write; lane A's tail repair can still keep a
         // complete prefix of a torn append, so all-or-nothing is lane A's store contract).
-        let answer_input = if crate::bot::asks::is_agent_ask(&request)
+        let answer_input = if message_mode && r.outcome == RequestOutcome::Answered {
+            let questions = request.restart_questions.clone().unwrap_or_else(|| {
+                request
+                    .item
+                    .as_ref()
+                    .and_then(|item| match &item.body {
+                        TurnItemBody::UserInputRequest { questions, .. } => Some(questions.clone()),
+                        _ => None,
+                    })
+                    .or_else(|| {
+                        request
+                            .item_id
+                            .as_ref()
+                            .map(|id| crate::bot::asks::questions_of(&self.host, &self.id, id))
+                    })
+                    .unwrap_or_default()
+            });
+            let text = super::restart_recovery_helpers::message_answer(
+                &questions,
+                r.answers.as_ref(),
+                r.text.as_deref(),
+            )
+            .ok_or_else(|| {
+                Refusal::new(Reason::InvalidRequest, "the question or answer is missing")
+            })?;
+            Some(NewInput {
+                caller_run: None,
+                from: InputSource::User,
+                created_by: None,
+                sender_thread_id: None,
+                creation_source: None,
+                text,
+                attachments: Vec::new(),
+                mode: Some(InputMode::Followup),
+                client_request_id: format!("answer:{}", r.request_id),
+                kind: None,
+                source: None,
+                request_hash: None,
+                target_boundary: None,
+            })
+        } else if crate::bot::asks::is_agent_ask(&request)
             && !matches!(request.kind, RequestKind::Resend | RequestKind::Signin)
         {
             let questions = match &request.item_id {
@@ -7693,6 +7848,9 @@ fn start_failure(error: &crate::engine::EngineError) -> String {
 /// chooses resend (safe, nothing was sent) or drop.
 fn start_failed_hold(run_id: &RunId) -> LogEvent {
     LogEvent::RequestOpened(RequestOpened {
+        response_mode: None,
+        restart_questions: None,
+        resumed_after_restart: None,
         computer_use_app: None,
         opened_at: None,
         request_id: crate::store::resend_request_id(run_id),
@@ -8474,6 +8632,9 @@ mod switch_blocker_tests {
 
     fn request(kind: RequestKind, run: Option<&str>, agent: bool) -> RequestOpened {
         RequestOpened {
+            response_mode: None,
+            restart_questions: None,
+            resumed_after_restart: None,
             computer_use_app: None,
             opened_at: None,
             request_id: RequestId::new("req"),

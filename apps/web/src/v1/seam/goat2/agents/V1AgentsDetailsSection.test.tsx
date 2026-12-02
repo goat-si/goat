@@ -482,7 +482,7 @@ describe("V1AgentsDetailsSection (Lineage)", () => {
     );
   });
 
-  it("shows empty state when toggling 0 previous agents and supports fallback children without HostProvider", () => {
+  it("hides empty lineage and supports fallback children without HostProvider", () => {
     const parentCard = makeCard("t-fallback", { title: "Fallback parent" });
     const finishedChild = makeCard("t-child-done", {
       title: "Fallback child",
@@ -515,15 +515,8 @@ describe("V1AgentsDetailsSection (Lineage)", () => {
       container.remove();
     };
 
-    const toggleBtn = container.querySelector<HTMLButtonElement>('[data-lineage-previous-toggle=""]');
-    expect(toggleBtn?.textContent).toBe("0");
-    act(() => {
-      toggleBtn?.click();
-    });
-    expect(onClose).not.toHaveBeenCalled();
-    expect(container.querySelector('[data-lineage-previous-empty=""]')?.textContent).toContain(
-      "No previous agents yet.",
-    );
+    expect(container.querySelector('[data-thread-relationships-panel]')).toBeNull();
+    expect(container.textContent).not.toContain("Previous agents");
 
     // Re-render with a finished delegated child card (still without HostProvider): count and list stay in sync.
     act(() => {
@@ -537,7 +530,9 @@ describe("V1AgentsDetailsSection (Lineage)", () => {
         }),
       );
     });
+    const toggleBtn = container.querySelector<HTMLButtonElement>('[data-lineage-previous-toggle=""]');
     expect(toggleBtn?.textContent).toBe("1");
+    act(() => { toggleBtn?.click(); });
     expect(container.querySelectorAll('[data-lineage-previous-agents=""] li')).toHaveLength(1);
     const childBtn = container.querySelector<HTMLButtonElement>(
       '[aria-label="Open previous agent: Fallback child"]',
@@ -558,7 +553,7 @@ describe("V1AgentsDetailsSection (Lineage)", () => {
   });
 
   it("renders defensive launchedBy, parent link, and collapsible Launched dropdown with pagination and click-to-navigate", () => {
-    const launcherCard = makeCard("t-launcher", { title: "Release coordinator" });
+    const launcherCard = makeCard("t-launcher", { title: "Release coordinator", machine: { nodeId: "node", name: "Mac Studio" } });
     const parentCard = makeCard("t-parent", { title: "Epic parent" });
     const currentCard = makeCard("t-current", {
       title: "Feature lane",
@@ -628,6 +623,7 @@ describe("V1AgentsDetailsSection (Lineage)", () => {
     // Defensive launchedBy row and parent row both render and close popover on click.
     const launcherBtn = container.querySelector<HTMLButtonElement>('[aria-label="Launched by: Release coordinator"]');
     expect(launcherBtn).not.toBeNull();
+    expect(launcherBtn?.textContent).toContain("Mac Studio");
     act(() => {
       launcherBtn?.click();
     });
@@ -950,13 +946,12 @@ describe("V1AgentsDetailsSection (Lineage)", () => {
     expect(container.querySelector('[aria-label^="Launched by:"]')).toBeNull();
 
     const delegatedBtn = container.querySelector<HTMLButtonElement>(
-      '[aria-label="Delegated from: Origin Coordinator"]',
+      '[aria-label="Delegated from: Origin Coordinator (unavailable)"]',
     );
-    expect(delegatedBtn).not.toBeNull();
-    act(() => {
-      delegatedBtn?.click();
-    });
-    expect(onOpenThread).toHaveBeenCalledWith("t-origin-parent");
-    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(delegatedBtn?.disabled).toBe(true);
+    expect(delegatedBtn?.title).toContain("unavailable");
+    act(() => { delegatedBtn?.click(); });
+    expect(onOpenThread).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
   });
 });

@@ -17,6 +17,8 @@ struct DriverEnvironmentTests {
         ["name": "CUA_DRIVER_DISABLE_SCREENCAPTURE", "value": "0"],
         ["name": "CUA_DRIVER_RS_UPDATE_CHECK", "value": "true"],
         ["name": "CUA_DRIVER_KEY_GAP_MS", "value": "12"],
+        ["name": "CUA_DRIVER_ALLOWED_PIDS", "value": "1,2"],
+        ["name": "CUA_DRIVER_EXCLUDED_BUNDLES", "value": "com.example.vault"],
         ["name": "GOAT_SECRET", "value": "private"],
       ], hostPid: 4242)
     check(
@@ -34,6 +36,7 @@ struct DriverEnvironmentTests {
       "the helper owns the embedded driver",
       environment["CUA_DRIVER_EMBEDDED"] == "1"
         && environment["CUA_DRIVER_EMBEDDED_HOST_PID"] == "4242")
+    check("mask policy reaches driver", environment["CUA_DRIVER_ALLOWED_PIDS"] == "1,2" && environment["CUA_DRIVER_EXCLUDED_BUNDLES"] == "com.example.vault")
     exit(failures == 0 ? 0 : 1)
   }
 }

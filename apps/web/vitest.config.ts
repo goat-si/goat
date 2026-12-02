@@ -5,6 +5,10 @@ import { defineConfig } from "vitest/config";
 import { v1Aliases } from "./vite-plugin-v1.ts";
 
 const ghostty = "src/v1/terminal/ghostty";
+const localChromium = process.env.GOAT2_PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH;
+const playwrightProvider = playwright(
+  localChromium ? { launchOptions: { executablePath: localChromium } } : {},
+);
 
 export default defineConfig({
   plugins: [v1Aliases(fileURLToPath(new URL(".", import.meta.url)))],
@@ -50,7 +54,7 @@ export default defineConfig({
         test: {
           name: "browser",
           include: [`${ghostty}/*.browser.test.ts`, "src/v1/browser/*.browser.test.ts", "src/v1/seam/**/*.browser.test.tsx"],
-          browser: { enabled: true, headless: true, provider: playwright(), instances: [{ browser: "chromium" }] },
+          browser: { enabled: true, headless: true, provider: playwrightProvider, instances: [{ browser: "chromium" }] },
         },
       },
     ],

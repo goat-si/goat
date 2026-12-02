@@ -1524,7 +1524,14 @@ impl Shared {
                     summary,
                     questions,
                     answer,
-                } => self.on_ext_question(native_id, summary, questions, answer, responder),
+                } => self.on_ext_question(
+                    native_id,
+                    summary,
+                    questions,
+                    answer,
+                    self.provider_native_request(&params),
+                    responder,
+                ),
             },
         }
         self.rearm_idle_settlement();
@@ -1591,6 +1598,12 @@ impl Shared {
         Err((-32603, message.to_owned()))
     }
 
+    fn provider_native_request(&self, params: &Value) -> bool {
+        let request_session = text_field(params, "sessionId").unwrap_or_default();
+        let root_session = self.session_id.get().cloned().unwrap_or_default();
+        request_session != root_session
+    }
+
     fn on_permission(&self, params: Value, responder: ValueResponder) {
         let options: Vec<Value> = self.flavor.answerable_permission_options(
             params
@@ -1603,6 +1616,7 @@ impl Shared {
         if let Some(object) = answerable_params.as_object_mut() {
             object.insert("options".into(), Value::Array(options.clone()));
         }
+        let provider_native = self.provider_native_request(&answerable_params);
         // v1 adapter.ts:5128-5147: a question asked through the permission method.
         match self.flavor.permission_request_action(&answerable_params) {
             None => {}
@@ -1612,7 +1626,14 @@ impl Shared {
                 questions,
                 answer,
             }) => {
-                self.on_ext_question(native_id, summary, questions, answer, responder);
+                self.on_ext_question(
+                    native_id,
+                    summary,
+                    questions,
+                    answer,
+                    provider_native,
+                    responder,
+                );
                 return;
             }
             Some(ExtRequest::Respond(value)) => {
@@ -1989,6 +2010,7 @@ impl Shared {
         summary: String,
         questions: Vec<goat2_contracts::UserInputQuestion>,
         answer: ExtAnswer,
+        provider_native: bool,
         responder: ValueResponder,
     ) {
         let mut out = Vec::new();
@@ -2014,6 +2036,10 @@ impl Shared {
                 &turn_id,
                 &key,
                 TurnItemBody::UserInputRequest {
+                    restart_message_eligible: (!provider_native
+                        && !questions.is_empty()
+                        && questions.iter().all(|q| !q.question.trim().is_empty()))
+                    .then_some(true),
                     request_id: RequestId::new(key.as_str()),
                     questions,
                 },
@@ -2036,6 +2062,7 @@ impl Shared {
     }
 
     fn on_elicitation(&self, params: Value, responder: ValueResponder, nested: bool) {
+        let provider_native = self.provider_native_request(&params);
         let respond = |responder: ValueResponder, response: Value| {
             let value = if nested {
                 json!({ "action": response })
@@ -2191,6 +2218,10 @@ impl Shared {
                 &turn_id,
                 &key,
                 TurnItemBody::UserInputRequest {
+                    restart_message_eligible: (!provider_native
+                        && !questions.is_empty()
+                        && questions.iter().all(|q| !q.question.trim().is_empty()))
+                    .then_some(true),
                     request_id: RequestId::new(key.as_str()),
                     questions,
                 },

@@ -1240,6 +1240,9 @@ async fn a_settle_decides_once_on_the_locked_card_and_withdraws_in_its_own_commi
                     .append(
                         &id,
                         vec![LogEvent::RequestOpened(goat2_contracts::RequestOpened {
+                            response_mode: None,
+                            restart_questions: None,
+                            resumed_after_restart: None,
                             computer_use_app: None,
                             opened_at: None,
                             request_id: format!("{key}-q").into(),
@@ -1366,6 +1369,9 @@ async fn an_approval_landing_before_a_snooze_commits_refuses_the_snooze() {
             .append(
                 id,
                 vec![LogEvent::RequestOpened(goat2_contracts::RequestOpened {
+                    response_mode: None,
+                    restart_questions: None,
+                    resumed_after_restart: None,
                     computer_use_app: None,
                     opened_at: None,
                     request_id: "agent-approval".into(),

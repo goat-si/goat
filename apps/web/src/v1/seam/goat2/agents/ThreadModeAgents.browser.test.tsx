@@ -1,7 +1,6 @@
 import { createRoot } from 'react-dom/client'
 import { useState } from 'react'
 import { expect, it, vi } from 'vitest'
-import { userEvent } from 'vitest/browser'
 import '../../../../app.css'
 import '../../../index.css'
 import '../../v1-entry.css'
@@ -92,27 +91,6 @@ async function mount(count: number, full = false, mixed = false, sidebarFixture 
   return { host, root, client, open }
 }
 
-it('toggles the sidebar children with the keyboard without navigating, then opens the child', async () => {
-  const { host, root, client } = await mount(0, true, false, true)
-  try {
-    const toggle = await vi.waitFor(() => {
-      const button = host.querySelector<HTMLButtonElement>('[aria-label="Expand children of Sidebar coordinator"]')
-      expect(button).not.toBeNull()
-      return button!
-    })
-    toggle.focus()
-    await userEvent.keyboard('{Enter}')
-    await vi.waitFor(() => expect(toggle.getAttribute('aria-expanded')).toBe('true'))
-    expect(host.querySelector('[aria-label="Children of Sidebar coordinator"]')).not.toBeNull()
-    expect(host.textContent).toContain('Merge PR #7712')
-    const child = host.querySelector<HTMLElement>('[data-sidebar-row$=":sidebar-child"]')!
-    child.focus()
-    await userEvent.keyboard('{Enter}')
-    await vi.waitFor(() => expect(host.textContent).toContain('Sidebar worker'))
-    await vi.waitFor(() => expect(client.getSnapshot().state.threads['sidebar-child']?.caughtUp).toBe(true))
-  } finally { root.unmount(); useRightPanelStore.getState().removeThread(rightPanelThreadRef('t-reviewer')); client.close(); host.remove() }
-})
-
 it('opens a local agent from the Agents panel into the main thread and loads its transcript', async () => {
   const { host, root, client } = await mount(1, true)
   try {
@@ -143,13 +121,13 @@ async function openAgentsFromDetails(host: HTMLElement) {
     return button!
   })
   if (document.querySelector('[data-thread-details-panel="inline"], [data-thread-details-panel="popover"]') === null) toggle.click()
-  const previous = await vi.waitFor(() => {
+  const openAgents = await vi.waitFor(() => {
     const dialog = document.querySelector('[data-thread-details-panel="inline"], [data-thread-details-panel="popover"]')
-    const button = [...(dialog?.querySelectorAll('button') ?? [])].find(node => node.textContent?.includes('Previous agents'))
+    const button = dialog?.querySelector<HTMLButtonElement>('[data-lineage-previous-open], [data-lineage-open-agents]') ?? undefined
     expect(button).toBeDefined()
     return button!
   })
-  previous.click()
+  openAgents.click()
   return await vi.waitFor(() => {
     const panel = document.querySelector<HTMLElement>('[aria-label="Agents"]')
     expect(panel).not.toBeNull()

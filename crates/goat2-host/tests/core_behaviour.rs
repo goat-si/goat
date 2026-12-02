@@ -5,6 +5,8 @@
 mod cut_stream;
 #[path = "core_behaviour/queued_start.rs"]
 mod queued_start;
+#[path = "core_behaviour/restart_durability.rs"]
+mod restart_durability;
 #[path = "core_behaviour/reused_item_ids.rs"]
 mod reused_item_ids;
 #[path = "core_behaviour/send_idle.rs"]
@@ -7502,6 +7504,191 @@ async fn a_steer_whose_send_boundary_cannot_be_written_is_never_sent() {
 }
 
 #[tokio::test]
+async fn recovered_question_answer_is_single_use_and_starts_a_new_run() {
+    let keep = tempfile::tempdir().unwrap();
+    let path = keep.path().to_path_buf();
+    let (id, request_id) = flaky_first_generation(path.clone(), |t, _| {
+        Box::pin(async move {
+            let id = start_user_thread(&t, "restart-question", Some("start")).await;
+            eventually("turn running", || running(&t, &id)).await;
+            let mut item = late_text(&id, "question-item", "placeholder");
+            item.body = serde_json::from_value(serde_json::json!({
+                "type": "user_input_request",
+                "requestId": "engine-question",
+                "restartMessageEligible": true,
+                "questions": [{
+                    "id": "release",
+                    "header": "Release",
+                    "question": "Which release?",
+                    "options": [{"label": "Hold", "description": "Wait"}]
+                }]
+            }))
+            .unwrap();
+            t.fake.emit(
+                &id,
+                goat2_host::engine::EngineEvent::RequestOpened {
+                    turn_id: t.fake.active_turn(&id).unwrap(),
+                    key: "question-key".into(),
+                    item_id: None,
+                    kind: RequestKind::Question,
+                    summary: "Which release?".into(),
+                    item: Some(Box::new(item)),
+                },
+            );
+            eventually("question opened", || !open_requests(&t, &id).is_empty()).await;
+            let request_id = open_requests(&t, &id)[0].request_id.clone();
+            (id, request_id)
+        })
+    });
+    let t = open_at(&path, None, FakeEngine::new(manual()), 2).await;
+    let request = open_requests(&t, &id)
+        .into_iter()
+        .find(|r| r.request_id == request_id)
+        .expect("question survives restart");
+    let wire = serde_json::to_value(&request).unwrap();
+    assert_eq!(wire["responseMode"], "message");
+    assert_eq!(wire["resumedAfterRestart"], true);
+    let answer = |client: &str| ClientFrame::ResolveRequest {
+        req_id: client.into(),
+        client_request_id: client.into(),
+        thread_id: id.clone(),
+        request_id: request_id.clone(),
+        outcome: RequestOutcome::Answered,
+        text: None,
+        answers: Some(serde_json::Map::from_iter([(
+            "release".into(),
+            serde_json::json!("Hold"),
+        )])),
+        option_id: None,
+    };
+    t.host.command(answer("answer-once")).await.unwrap();
+    assert!(t.host.command(answer("answer-twice")).await.is_err());
+    eventually("answer starts run", || !turns(&t, &id).is_empty()).await;
+    let inputs: Vec<_> = events(&t, &id)
+        .into_iter()
+        .filter_map(|e| match e {
+            LogEvent::InputAccepted(i) if i.client_request_id == format!("answer:{request_id}") => {
+                Some(i.text)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(inputs.len(), 1);
+    assert!(
+        inputs[0].contains("Which release?")
+            && inputs[0].contains("Hold")
+            && inputs[0].contains("Wait")
+    );
+}
+
+#[tokio::test]
+async fn direct_child_followup_registers_before_restart() {
+    let keep = tempfile::tempdir().unwrap();
+    let path = keep.path().to_path_buf();
+    let (parent, child) = flaky_first_generation(path.clone(), |t, _| {
+        Box::pin(async move {
+            let parent = main_bot(&t);
+            send(&t, &parent, "restart-parent", "go", InputMode::Followup).await;
+            eventually("parent running", || running(&t, &parent)).await;
+            let me = caller(&t, &parent).await;
+            let child = child_id(
+                &t.host
+                    .thread_start(
+                        &me,
+                        ThreadStartMcpInput {
+                            task: "first child run".into(),
+                            ..thread_start_input("")
+                        },
+                    )
+                    .await,
+            );
+            eventually("child running", || running(&t, &child)).await;
+            t.fake.finish_turn(&child, "first result");
+            eventually("first child reported", || {
+                t.host
+                    .store()
+                    .fold(&parent)
+                    .is_some_and(|f| !f.running_child_ids.contains(&child))
+            })
+            .await;
+            send(
+                &t,
+                &child,
+                "direct-followup",
+                "second child run",
+                InputMode::Followup,
+            )
+            .await;
+            eventually("followup running", || running(&t, &child)).await;
+            assert!(
+                t.host
+                    .store()
+                    .fold(&parent)
+                    .unwrap()
+                    .running_child_ids
+                    .contains(&child)
+            );
+            (parent, child)
+        })
+    });
+    let t = open_at(&path, None, FakeEngine::new(manual()), 2).await;
+    eventually("followup reported on restart", || events(&t, &parent).iter().any(|event| matches!(event,
+        LogEvent::ChildReported(r) if r.child_thread_id == child && r.status == ChildResultStatus::InterruptedByRestart))).await;
+    let started = events(&t, &parent)
+        .iter()
+        .filter(|event| {
+            matches!(event,
+        LogEvent::ChildStarted(s) if s.child_thread_id == child)
+        })
+        .count();
+    assert_eq!(started, 2);
+}
+
+#[tokio::test]
+async fn accepted_unread_steer_is_held_after_restart() {
+    let keep = tempfile::tempdir().unwrap();
+    let path = keep.path().to_path_buf();
+    let (id, input_id) = flaky_first_generation(path.clone(), |t, _| {
+        Box::pin(async move {
+            let id = start_user_thread(&t, "unread-steer", Some("start")).await;
+            eventually("turn running", || running(&t, &id)).await;
+            let input_id = send(&t, &id, "unread-steer-input", "unread", InputMode::Steer)
+                .await
+                .input_id
+                .unwrap();
+            eventually("steer accepted", || {
+                t.host.store().fold(&id).is_some_and(|f| {
+                    f.steered_inputs
+                        .iter()
+                        .any(|input| input.input_id == input_id)
+                })
+            })
+            .await;
+            (id, input_id)
+        })
+    });
+    let t = open_at(&path, None, FakeEngine::new(manual()), 2).await;
+    let fold = t.host.store().fold(&id).unwrap();
+    assert!(fold.steered_inputs.is_empty());
+    assert!(
+        fold.held_inputs
+            .iter()
+            .any(|held| held.inputs.iter().any(|input| input.input_id == input_id))
+    );
+    assert!(
+        fold.open_requests
+            .iter()
+            .any(|request| request.kind == RequestKind::Resend)
+    );
+    assert!(
+        !t.fake
+            .calls()
+            .iter()
+            .any(|call| matches!(call, FakeCall::Turn { .. } | FakeCall::Steer { .. }))
+    );
+}
+
+#[tokio::test]
 async fn an_accepted_steer_whose_outcome_is_lost_waits_for_resend_after_a_restart() {
     let keep = tempfile::tempdir().unwrap();
     let path = keep.path().to_path_buf();
@@ -8260,6 +8447,9 @@ async fn handoff_take_over_checks_the_request_and_is_not_available_yet() {
     let open =
         |request_id: &str, kind: RequestKind, handoff: Option<goat2_contracts::RequestHandoff>| {
             LogEvent::RequestOpened(goat2_contracts::RequestOpened {
+                response_mode: None,
+                restart_questions: None,
+                resumed_after_restart: None,
                 computer_use_app: None,
                 opened_at: None,
                 request_id: request_id.into(),
@@ -10166,6 +10356,9 @@ async fn operation_handoff_reads_store_without_an_active_run() {
     let id = start_user_thread(&t, "operation-handoff-read", None).await;
     let opened = |id: &str| {
         LogEvent::RequestOpened(goat2_contracts::RequestOpened {
+            response_mode: None,
+            restart_questions: None,
+            resumed_after_restart: None,
             computer_use_app: None,
             opened_at: None,
             request_id: id.into(),
@@ -10256,6 +10449,9 @@ async fn operation_handoff_pages_past_unknown_only_events() {
         Box::pin(async move {
             let id = start_user_thread(&t, "handoff-skipped-page", None).await;
             let opened = goat2_contracts::RequestOpened {
+                response_mode: None,
+                restart_questions: None,
+                resumed_after_restart: None,
                 computer_use_app: None,
                 opened_at: None,
                 request_id: "older-approval".into(),

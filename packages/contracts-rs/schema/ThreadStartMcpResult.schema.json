@@ -8,7 +8,8 @@
             "failed",
             "interrupted",
             "unknown",
-            "interrupted_by_restart"
+            "interrupted_by_restart",
+            "not_started"
           ],
           "type": "string"
         },

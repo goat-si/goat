@@ -44,6 +44,7 @@ export interface ThreadPendingUserInput {
   readonly questions: ReadonlyArray<ThreadUserInputQuestion>;
   readonly responseCapability: OrchestrationV2RuntimeRequest["responseCapability"]["type"];
   readonly responseMode?: "message";
+  readonly resumedAfterRestart?: boolean;
   readonly dismissible: boolean;
 }
 

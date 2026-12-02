@@ -260,6 +260,9 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
       <CollapsiblePanel>
         <ComposerBanner.Scroll>
           <ComposerBanner.Body className="ps-6 pe-4 pb-1 wrap-anywhere sm:ps-5.5">
+            {prompt.resumedAfterRestart && prompt.responseMode === "message" ? (
+              <p className="text-xs text-secondary-label">Continued after restart — answering starts a new run.</p>
+            ) : null}
             <ChatMarkdown
               text={activeQuestion.question}
               cwd={cwd}

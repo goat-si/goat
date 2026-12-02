@@ -3,7 +3,17 @@
    files stay verbatim. Listed in docs/PROVENANCE.md. */
 
 /* Launch summary dots (SidebarLaunchGroup DOT_CLASS): needs you blue, running grey ring, finished green. v1 has no
-   failed dot state, so a failed child shows as finished. */
+   failed dot state, so a failed child shows as finished. Keep dots circular and allow long summary text to shrink. */
+:where([data-goat2-thread-list]) [data-launch-group] > button > span.tabular-nums {
+  flex-shrink: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:where([data-goat2-thread-list]) [data-launch-group] > button > span[aria-hidden] > span {
+  flex-shrink: 0;
+}
 :where([data-goat2-thread-list]) [data-launch-group] > button > span[aria-hidden] > span.bg-warning {
   background-color: var(--goat2-accent-blue, #0169cc);
 }
@@ -17,7 +27,7 @@
 
 /* Unread (SidebarThreadRow "done" status, a bg-info dot): no dot. The bold title comes from per-row rules the list
    writes for its unread threads (ThreadSidebarList.tsx), or data-goat2-unread in virtualized mode, whatever the status slot shows. */
-:where([data-goat2-thread-list]) [data-testid="sidebar-row-card"] span.size-2.rounded-full.bg-info {
+:where([data-goat2-thread-list]) :is([data-testid="sidebar-row-card"], [data-testid="sidebar-row-slim"]) span.size-2.rounded-full.bg-info {
   display: none;
 }
 :where([data-goat2-thread-list]) [data-goat2-unread] > li > [data-sidebar-row] span[dir] {
@@ -36,7 +46,7 @@
 
 /* Needs you: a blue dot before the row's visible Approval / Input status (v1 shows only those two labels; its own
    request or the one a folded child lifted, v1 withSidebarChildRequest), so a collapsed group is never silent. */
-:where([data-goat2-thread-list]) [data-testid="sidebar-row-card"] span.inline-flex.items-center.gap-1.font-medium:has(> span:last-child:not(.sr-only))::before {
+:where([data-goat2-thread-list]) :is([data-testid="sidebar-row-card"], [data-testid="sidebar-row-slim"]) span.inline-flex.items-center.gap-1.font-medium:has(> span:last-child:not(.sr-only))::before {
   content: "";
   display: inline-block;
   flex-shrink: 0;
@@ -44,4 +54,16 @@
   height: 6px;
   border-radius: 9999px;
   background-color: var(--goat2-accent-blue, #0169cc);
+}
+
+/* Constrain both launch groups and their indented children to the sidebar. */
+:where([data-goat2-thread-list]) :is(li[data-thread-item], [data-launch-group], [data-launch-group] > ul, [data-sidebar-row], [data-sidebar-row] > div) {
+  min-width: 0;
+  max-width: 100%;
+}
+:where([data-goat2-thread-list]) [data-sidebar-row] span[dir] {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }

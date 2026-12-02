@@ -4,6 +4,15 @@ import { PreviewCaptureFailure } from "@goat/contracts";
 import { expect, it } from "vitest";
 
 import { unwrapPreviewCaptureResult } from "./previewBridge";
+import { projectDesktopState } from "./usePreviewBridge";
+
+it("treats missing capture and responsiveness signals as unknown", () => {
+  const state = { webContentsId: 42, navStatus: { kind: "Idle" }, canGoBack: false, canGoForward: false,
+    zoomFactor: 1, pictureInPicture: false, colorScheme: "system", audioMuted: false, audible: false,
+    controller: "none", updatedAt: "2026-12-02T00:00:00.000Z" } as Parameters<typeof projectDesktopState>[0];
+  expect(projectDesktopState(state)).toMatchObject({ captureKnown: false, responsivenessKnown: false, capturing: false, unresponsive: false });
+  expect(projectDesktopState({ ...state, capturing: true, unresponsive: true })).toMatchObject({ captureKnown: true, responsivenessKnown: true, capturing: true, unresponsive: true });
+});
 
 it("throws v1's PreviewCaptureFailure for a v1 reason", () => {
   expect(() =>

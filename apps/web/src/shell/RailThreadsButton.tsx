@@ -12,13 +12,14 @@ export function RailThreadsButton({ active, button }: RailThreadsButtonProps) {
   const {
     role: _role,
     tabIndex: _tabIndex,
-    onKeyDown: _onKeyDown,
+    onKeyDown,
     ...rest
   } = button as ButtonHTMLAttributes<HTMLButtonElement>;
   const stroke = active ? "var(--goat2-ink, #0D0D0D)" : "var(--goat2-muted, #5D5D5D)";
   return (
     <button
       {...rest}
+      onKeyDown={"data-rail-hover-target" in button ? onKeyDown : undefined}
       type="button"
       data-rail-threads=""
       data-active={active}

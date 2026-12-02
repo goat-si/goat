@@ -25,8 +25,9 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use super::driver::{HelperApp, HelperHello};
 use super::permissions::{
-    BundleTrustMode, CodeSignatureInfo, GOAT_DEVELOPER_ID_TEAM, evaluate_goat_signature,
-    is_valid_cdhash, mode_for_enclosing_app, required_goat_requirement,
+    BundleTrustMode, CodeSignatureInfo, GOAT_DEVELOPER_ID_TEAM, GatekeeperAssessment,
+    GatekeeperPolicy, evaluate_goat_signature, is_valid_cdhash, mode_for_enclosing_app,
+    required_goat_requirement,
 };
 #[cfg(any(target_os = "macos", test))]
 use super::pin;
@@ -39,6 +40,156 @@ pub const MANAGED_HELPER_APP_NAME: &str = "GOAT Computer Use.app";
 
 /// Subdirectory under the host's data dir holding GOAT 2's managed helper and rollback generations.
 pub const MANAGED_HELPER_DIR: &str = "computer-use-helper";
+
+pub const HELPER_VERSION_FLOOR_FILE: &str = "version-floor.json";
+pub const ALLOW_HELPER_DOWNGRADE_ENV: &str = "GOAT2_CUA_ALLOW_HELPER_DOWNGRADE";
+
+fn version_parts(v: &str) -> Option<([u64; 3], Vec<&str>)> {
+    let (core, pre) = v.split_once('-').map_or((v, None), |(a, b)| (a, Some(b)));
+    let mut nums = core.split('.');
+    let parse = |n: &str| -> Option<u64> {
+        if n.is_empty()
+            || !n.bytes().all(|b| b.is_ascii_digit())
+            || (n.len() > 1 && n.starts_with('0'))
+        {
+            None
+        } else {
+            n.parse().ok()
+        }
+    };
+    let core = [
+        parse(nums.next()?)?,
+        parse(nums.next()?)?,
+        parse(nums.next()?)?,
+    ];
+    if nums.next().is_some() {
+        return None;
+    }
+    let pre = match pre {
+        None => Vec::new(),
+        Some(p) => {
+            let ids: Vec<_> = p.split('.').collect();
+            if ids.iter().any(|id| {
+                id.is_empty()
+                    || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                    || (id.bytes().all(|b| b.is_ascii_digit())
+                        && id.len() > 1
+                        && id.starts_with('0'))
+            }) {
+                return None;
+            }
+            ids
+        }
+    };
+    Some((core, pre))
+}
+pub fn compare_helper_versions(a: &str, b: &str) -> Option<std::cmp::Ordering> {
+    use std::cmp::Ordering;
+    let (ac, ap) = version_parts(a)?;
+    let (bc, bp) = version_parts(b)?;
+    let core = ac.cmp(&bc);
+    if core != Ordering::Equal {
+        return Some(core);
+    }
+    if ap.is_empty() || bp.is_empty() {
+        return Some(ap.is_empty().cmp(&bp.is_empty()));
+    }
+    for (x, y) in ap.iter().zip(&bp) {
+        let xn = x.bytes().all(|b| b.is_ascii_digit());
+        let yn = y.bytes().all(|b| b.is_ascii_digit());
+        let order = match (xn, yn) {
+            (true, true) => x.len().cmp(&y.len()).then_with(|| x.cmp(y)),
+            (true, false) => Ordering::Less,
+            (false, true) => Ordering::Greater,
+            _ => x.cmp(y),
+        };
+        if order != Ordering::Equal {
+            return Some(order);
+        }
+    }
+    Some(ap.len().cmp(&bp.len()))
+}
+pub fn read_version_floor(root: &Path) -> Option<String> {
+    use std::io::Read;
+    let path = root.join(HELPER_VERSION_FLOOR_FILE);
+    if !std::fs::symlink_metadata(&path).ok()?.file_type().is_file() {
+        return None;
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut file = options.open(path).ok()?;
+    let mut data = String::new();
+    file.by_ref().take(4096).read_to_string(&mut data).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&data).ok()?;
+    let version = value.get("minVersion")?.as_str()?;
+    version_parts(version)?;
+    Some(version.to_owned())
+}
+pub fn write_version_floor(root: &Path, version: &str) -> Result<(), String> {
+    use std::io::Write;
+    if version_parts(version).is_none() {
+        return Err("invalid helper version".into());
+    }
+    if !is_real_directory(root) {
+        return Err("helper root is not a real directory".into());
+    }
+    // Serialize readers/writers that advance the floor, so concurrent installers cannot lower it.
+    let mut lock_options = std::fs::OpenOptions::new();
+    lock_options.write(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        lock_options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let lock = lock_options
+        .open(root.join(".version-floor.lock"))
+        .map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+    }
+    let destination = root.join(HELPER_VERSION_FLOOR_FILE);
+    if let Ok(meta) = std::fs::symlink_metadata(&destination) {
+        if !meta.file_type().is_file() {
+            return Err("version floor is not a regular file".into());
+        }
+        let existing = read_version_floor(root).ok_or("invalid existing version floor")?;
+        if compare_helper_versions(version, &existing) != Some(std::cmp::Ordering::Greater) {
+            return Ok(());
+        }
+    }
+    let temp = root.join(format!(
+        ".version-floor-{}.tmp",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let result = (|| -> Result<(), String> {
+        let mut f = options.open(&temp).map_err(|e| e.to_string())?;
+        write!(f, "{}", json!({"minVersion": version})).map_err(|e| e.to_string())?;
+        f.sync_all().map_err(|e| e.to_string())?;
+        std::fs::rename(&temp, &destination).map_err(|e| e.to_string())?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    drop(lock);
+    result
+}
 
 /// Read-only shared signed helper candidates checked first for zero-regrant sharing (nightly before stable).
 pub const SHARED_HELPER_CANDIDATES: &[(&str, &str, HelperSource)] = &[
@@ -545,6 +696,20 @@ fn verify_bundled_driver_version_sync(_bundle: &Path) -> Result<(), String> {
 /// so unit tests can verify strict ordering (never executing an unverified binary) without macOS certs.
 #[async_trait]
 pub trait SharedHelperOps: Send + Sync {
+    async fn assess_gatekeeper(
+        &self,
+        _bundle: &Path,
+        _info: &CodeSignatureInfo,
+        _mode: BundleTrustMode,
+    ) -> GatekeeperAssessment {
+        GatekeeperAssessment::Unavailable {
+            reason: "not checked".into(),
+        }
+    }
+    fn gatekeeper_policy(&self) -> GatekeeperPolicy {
+        GatekeeperPolicy::from_env()
+    }
+
     /// Must verify strict deep code signature + Developer ID team `U9ATA49N28` + bundle id BEFORE
     /// any binary inside the bundle is executed.
     async fn verify_signed(
@@ -573,6 +738,23 @@ pub struct MacSharedHelperOps;
 
 #[async_trait]
 impl SharedHelperOps for MacSharedHelperOps {
+    async fn assess_gatekeeper(
+        &self,
+        bundle: &Path,
+        info: &CodeSignatureInfo,
+        mode: BundleTrustMode,
+    ) -> GatekeeperAssessment {
+        let bundle = bundle.to_path_buf();
+        let info = info.clone();
+        tokio::task::spawn_blocking(move || {
+            super::permissions::assess_gatekeeper(&bundle, &info, mode)
+        })
+        .await
+        .unwrap_or_else(|e| GatekeeperAssessment::Unavailable {
+            reason: format!("assessment failed: {e}"),
+        })
+    }
+
     async fn verify_signed(
         &self,
         bundle: &Path,
@@ -679,6 +861,20 @@ pub async fn adopt_shared_helper(
             ));
             continue;
         }
+        let assessment = ops
+            .assess_gatekeeper(&candidate, &sig, BundleTrustMode::StrictTeamPin)
+            .await;
+        if assessment.is_blocking(expected_bundle_id, ops.gatekeeper_policy()) {
+            diagnostics.push(
+                assessment
+                    .diagnostic_note(expected_bundle_id)
+                    .unwrap_or_default(),
+            );
+            continue;
+        }
+        if let Some(note) = assessment.diagnostic_note(expected_bundle_id) {
+            tracing::warn!("{note}");
+        }
         let Some(executable) = ops.resolve_executable(&candidate).await else {
             diagnostics.push(format!(
                 "skipped shared signed helper ({expected_bundle_id}): missing executable"
@@ -720,6 +916,33 @@ pub async fn adopt_shared_helper(
 /// deterministic unit testing.
 #[async_trait]
 pub trait InstallerOps: Send + Sync {
+    async fn assess_gatekeeper(
+        &self,
+        _bundle: &Path,
+        _info: &CodeSignatureInfo,
+        _mode: BundleTrustMode,
+    ) -> GatekeeperAssessment {
+        GatekeeperAssessment::Unavailable {
+            reason: "not checked".into(),
+        }
+    }
+    fn gatekeeper_policy(&self) -> GatekeeperPolicy {
+        GatekeeperPolicy::from_env()
+    }
+    async fn bundle_version(&self, _bundle: &Path) -> Option<String> {
+        None
+    }
+    fn allow_downgrade(&self) -> bool {
+        std::env::var(ALLOW_HELPER_DOWNGRADE_ENV)
+            .ok()
+            .is_some_and(|v| {
+                matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "1" | "true" | "yes" | "on"
+                )
+            })
+    }
+
     async fn signature(&self, bundle: &Path) -> Option<CodeSignatureInfo>;
     async fn satisfies(&self, bundle: &Path, requirement: &str) -> bool;
     async fn copy_bundle(&self, from: &Path, to: &Path) -> Result<(), String>;
@@ -737,6 +960,30 @@ pub struct MacInstallerOps;
 
 #[async_trait]
 impl InstallerOps for MacInstallerOps {
+    async fn assess_gatekeeper(
+        &self,
+        bundle: &Path,
+        info: &CodeSignatureInfo,
+        mode: BundleTrustMode,
+    ) -> GatekeeperAssessment {
+        let bundle = bundle.to_path_buf();
+        let info = info.clone();
+        tokio::task::spawn_blocking(move || {
+            super::permissions::assess_gatekeeper(&bundle, &info, mode)
+        })
+        .await
+        .unwrap_or_else(|e| GatekeeperAssessment::Unavailable {
+            reason: format!("assessment failed: {e}"),
+        })
+    }
+    async fn bundle_version(&self, bundle: &Path) -> Option<String> {
+        let bundle = bundle.to_path_buf();
+        tokio::task::spawn_blocking(move || super::permissions::read_bundle_short_version(&bundle))
+            .await
+            .ok()
+            .flatten()
+    }
+
     async fn signature(&self, bundle: &Path) -> Option<CodeSignatureInfo> {
         #[cfg(target_os = "macos")]
         {
@@ -1083,21 +1330,34 @@ pub async fn install_managed_helper(
         }
     };
 
+    if let Some(ref req) = required_req
+        && !ops.satisfies(&input.source, req).await
+    {
+        return HelperInstallResult::Unusable {
+            message: format!(
+                "{MANAGED_HELPER_APP_NAME} in GOAT 2 failed designated requirement check for team {GOAT_DEVELOPER_ID_TEAM}."
+            ),
+        };
+    }
+
+    let assessment = ops
+        .assess_gatekeeper(&input.source, &source_sig, trust_mode)
+        .await;
+    let gatekeeper_note = assessment.diagnostic_note(&input.bundle_id);
+    if assessment.is_blocking(&input.bundle_id, ops.gatekeeper_policy()) {
+        return HelperInstallResult::Unusable {
+            message: gatekeeper_note.unwrap_or_else(|| "Gatekeeper rejected the helper".into()),
+        };
+    }
+    if let Some(note) = &gatekeeper_note {
+        tracing::warn!("{note}");
+    }
     // Ad-hoc `.dev` host apps run their verified bundled `.dev` helper in place.
     if app_sig.team_id.is_none() {
-        if let Some(ref req) = required_req
-            && !ops.satisfies(&input.source, req).await
-        {
-            return HelperInstallResult::Unusable {
-                message: format!(
-                    "{MANAGED_HELPER_APP_NAME} in GOAT 2 failed designated requirement check for team {GOAT_DEVELOPER_ID_TEAM}."
-                ),
-            };
-        }
         return HelperInstallResult::Found {
             path: input.source.clone(),
             source: HelperSource::Bundled,
-            note: None,
+            note: gatekeeper_note,
         };
     }
 
@@ -1114,10 +1374,7 @@ pub async fn install_managed_helper(
     // 3. Verify the bundled source helper satisfies the pinned `-R=` requirement and pinned driver.
     let wanted = Some(source_sig.cdhash);
     let source_ok = match wanted.as_deref() {
-        Some(cdhash) if is_valid_cdhash(cdhash) => {
-            ops.satisfies(&input.source, &requirement).await
-                && ops.driver_version_ok(&input.source).await
-        }
+        Some(cdhash) if is_valid_cdhash(cdhash) => ops.driver_version_ok(&input.source).await,
         _ => false,
     };
     let Some(wanted) = wanted.filter(|_| source_ok) else {
@@ -1152,6 +1409,47 @@ pub async fn install_managed_helper(
 
     let busy_now = || input.busy || ops.is_busy();
     let running = check_valid_active().await;
+    let existing_floor = read_version_floor(&input.root);
+    let active_version = if running.is_some() {
+        ops.bundle_version(&active)
+            .await
+            .filter(|v| version_parts(v).is_some())
+    } else {
+        None
+    };
+    let effective_floor = match (existing_floor.clone(), active_version) {
+        (Some(a), Some(b)) => Some(
+            if compare_helper_versions(&a, &b) == Some(std::cmp::Ordering::Less) {
+                b
+            } else {
+                a
+            },
+        ),
+        (a, b) => a.or(b),
+    };
+    let source_version = ops
+        .bundle_version(&input.source)
+        .await
+        .filter(|v| version_parts(v).is_some());
+    if !ops.allow_downgrade()
+        && let (Some(source_version), Some(floor)) = (&source_version, &effective_floor)
+        && compare_helper_versions(source_version, floor) == Some(std::cmp::Ordering::Less)
+    {
+        if running.is_some() {
+            return HelperInstallResult::Found {
+                path: active,
+                source: HelperSource::Installed,
+                note: Some(format!(
+                    "Refused helper downgrade from {floor} to {source_version}; kept existing installed helper."
+                )),
+            };
+        }
+        return HelperInstallResult::Unusable {
+            message: format!(
+                "Refused helper downgrade from {floor} to {source_version} for {MANAGED_HELPER_APP_NAME}."
+            ),
+        };
+    }
 
     // 3. Fast paths: already up to date, busy, or wanted build was previously rejected for grant loss.
     if let Some(ref current_gen) = running {
@@ -1159,14 +1457,14 @@ pub async fn install_managed_helper(
             return HelperInstallResult::Found {
                 path: active,
                 source: HelperSource::Installed,
-                note: None,
+                note: gatekeeper_note.clone(),
             };
         }
         if busy_now() || read_generation_link(&input.root, "rejected").as_deref() == Some(&wanted) {
             return HelperInstallResult::Found {
                 path: active,
                 source: HelperSource::Installed,
-                note: None,
+                note: gatekeeper_note.clone(),
             };
         }
     } else if busy_now() {
@@ -1403,10 +1701,20 @@ pub async fn install_managed_helper(
     }
 
     let _ = write_generation_link(&input.root, "rejected", None);
+    let mut final_note = gatekeeper_note;
+    if let Some(version) = source_version
+        && let Err(err) = write_version_floor(&input.root, &version)
+    {
+        let note = format!("Could not update helper version floor: {err}");
+        final_note = Some(match final_note {
+            Some(existing) => format!("{existing}; {note}"),
+            None => note,
+        });
+    }
     HelperInstallResult::Found {
         path: active,
         source: HelperSource::Installed,
-        note: None,
+        note: final_note,
     }
 }
 
@@ -1595,6 +1903,8 @@ mod tests {
     }
 
     struct FakeSharedOps {
+        gatekeeper_rejected: std::sync::atomic::AtomicBool,
+        enforce_gatekeeper: std::sync::atomic::AtomicBool,
         signed: Mutex<HashMap<PathBuf, CodeSignatureInfo>>,
         driver_ok: Mutex<HashMap<PathBuf, Result<(), String>>>,
         probe_ok: Mutex<HashMap<PathBuf, Result<HelperHello, HelperProbeError>>>,
@@ -1605,6 +1915,8 @@ mod tests {
     impl FakeSharedOps {
         fn new() -> Self {
             Self {
+                gatekeeper_rejected: std::sync::atomic::AtomicBool::new(false),
+                enforce_gatekeeper: std::sync::atomic::AtomicBool::new(false),
                 signed: Mutex::new(HashMap::new()),
                 driver_ok: Mutex::new(HashMap::new()),
                 probe_ok: Mutex::new(HashMap::new()),
@@ -1616,6 +1928,28 @@ mod tests {
 
     #[async_trait]
     impl SharedHelperOps for FakeSharedOps {
+        async fn assess_gatekeeper(
+            &self,
+            _bundle: &Path,
+            _info: &CodeSignatureInfo,
+            _mode: BundleTrustMode,
+        ) -> GatekeeperAssessment {
+            if self.gatekeeper_rejected.load(Ordering::SeqCst) {
+                GatekeeperAssessment::Rejected {
+                    reason: "rejected".into(),
+                }
+            } else {
+                GatekeeperAssessment::Accepted { source: None }
+            }
+        }
+        fn gatekeeper_policy(&self) -> GatekeeperPolicy {
+            if self.enforce_gatekeeper.load(Ordering::SeqCst) {
+                GatekeeperPolicy::EnforceRelease
+            } else {
+                GatekeeperPolicy::Advisory
+            }
+        }
+
         async fn verify_signed(
             &self,
             bundle: &Path,
@@ -1665,6 +1999,40 @@ mod tests {
                 .cloned()
                 .unwrap_or(Err(HelperProbeError::Closed { stderr: None }))
         }
+    }
+
+    #[tokio::test]
+    async fn shared_gatekeeper_enforcement_stops_before_executing_helper() {
+        let home = tempfile::tempdir().unwrap();
+        let nightly = home.path().join(SHARED_HELPER_CANDIDATES[0].0);
+        std::fs::create_dir_all(&nightly).unwrap();
+        let ops = FakeSharedOps::new();
+        ops.signed.lock().unwrap().insert(
+            nightly.clone(),
+            CodeSignatureInfo {
+                bundle_id: SHARED_HELPER_CANDIDATES[0].1.into(),
+                cdhash: "abc123".into(),
+                team_id: Some(GOAT_DEVELOPER_ID_TEAM.into()),
+            },
+        );
+        ops.driver_ok
+            .lock()
+            .unwrap()
+            .insert(nightly.clone(), Ok(()));
+        ops.probe_ok.lock().unwrap().insert(
+            nightly,
+            Ok(HelperHello {
+                pid: 1,
+                bundle_id: SHARED_HELPER_CANDIDATES[0].1.into(),
+            }),
+        );
+        ops.gatekeeper_rejected.store(true, Ordering::SeqCst);
+        ops.enforce_gatekeeper.store(true, Ordering::SeqCst);
+        let (helper, note) = adopt_shared_helper(home.path(), &ops).await;
+        assert!(helper.is_none() && note.unwrap().contains("Gatekeeper"));
+        assert_eq!(ops.driver_calls.load(Ordering::SeqCst), 0);
+        ops.enforce_gatekeeper.store(false, Ordering::SeqCst);
+        assert!(adopt_shared_helper(home.path(), &ops).await.0.is_some());
     }
 
     #[tokio::test]
@@ -1851,6 +2219,8 @@ mod tests {
 
     struct FakeInstallerOps {
         app_team: Option<String>,
+        versions: Mutex<HashMap<String, String>>,
+        downgrade_override: std::sync::atomic::AtomicBool,
         grants_by_cdhash: Mutex<HashMap<String, HelperGrants>>,
         fail_probe_cdhash: Mutex<Option<String>>,
         copy_tamper: Mutex<bool>,
@@ -1862,6 +2232,8 @@ mod tests {
         fn new(app_team: Option<&str>) -> Self {
             Self {
                 app_team: app_team.map(str::to_owned),
+                versions: Mutex::new(HashMap::new()),
+                downgrade_override: std::sync::atomic::AtomicBool::new(false),
                 grants_by_cdhash: Mutex::new(HashMap::new()),
                 fail_probe_cdhash: Mutex::new(None),
                 copy_tamper: Mutex::new(false),
@@ -1902,6 +2274,17 @@ mod tests {
 
     #[async_trait]
     impl InstallerOps for FakeInstallerOps {
+        async fn bundle_version(&self, bundle: &Path) -> Option<String> {
+            self.versions
+                .lock()
+                .unwrap()
+                .get(&Self::read_meta(bundle)?.cdhash)
+                .cloned()
+        }
+        fn allow_downgrade(&self) -> bool {
+            self.downgrade_override.load(Ordering::SeqCst)
+        }
+
         async fn signature(&self, bundle: &Path) -> Option<CodeSignatureInfo> {
             if bundle.file_name().is_some_and(|n| n == "GOAT 2 (Dev).app") {
                 return Some(CodeSignatureInfo {
@@ -1984,6 +2367,94 @@ mod tests {
         }
     }
 
+    #[test]
+    fn version_order_and_floor_are_monotonic_and_symlink_safe() {
+        let versions = [
+            "0.69.0-goat.1",
+            "0.69.0-goat.2",
+            "0.69.0-goat.10",
+            "0.69.0",
+            "0.70.0-goat.1",
+        ];
+        for pair in versions.windows(2) {
+            assert_eq!(
+                compare_helper_versions(pair[0], pair[1]),
+                Some(std::cmp::Ordering::Less)
+            );
+        }
+        assert_eq!(compare_helper_versions("1.0", "1.0.0"), None);
+        let dir = tempfile::tempdir().unwrap();
+        write_version_floor(dir.path(), "0.69.0").unwrap();
+        write_version_floor(dir.path(), "0.68.0").unwrap();
+        assert_eq!(read_version_floor(dir.path()).as_deref(), Some("0.69.0"));
+        write_version_floor(dir.path(), "0.70.0").unwrap();
+        assert_eq!(read_version_floor(dir.path()).as_deref(), Some("0.70.0"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{PermissionsExt, symlink};
+            let floor = dir.path().join(HELPER_VERSION_FLOOR_FILE);
+            assert_eq!(
+                std::fs::metadata(&floor).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+            let target = dir.path().join("target");
+            std::fs::write(&target, "untouched").unwrap();
+            std::fs::remove_file(&floor).unwrap();
+            symlink(&target, &floor).unwrap();
+            assert_eq!(read_version_floor(dir.path()), None);
+            assert!(write_version_floor(dir.path(), "1.0.0").is_err());
+            assert_eq!(std::fs::read_to_string(target).unwrap(), "untouched");
+        }
+    }
+
+    #[tokio::test]
+    async fn floor_refuses_downgrade_with_or_without_active_and_override_preserves_floor() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("GOAT 2 (Dev).app");
+        let source = app.join("Contents/Helpers/helper.app");
+        let root = dir.path().join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        let bundle_id = "si.goat.goat2.dev.computer-use";
+        let ops = FakeInstallerOps::new(Some(GOAT_DEVELOPER_ID_TEAM));
+        let make = |hash: &str| FakeBundleMeta {
+            cdhash: hash.into(),
+            team: Some(GOAT_DEVELOPER_ID_TEAM.into()),
+            bundle_id: bundle_id.into(),
+            driver: pin::DRIVER_VERSION.into(),
+            valid_seal: true,
+        };
+        FakeInstallerOps::write_fake_bundle(&source, &make("gen1aaa"));
+        ops.versions
+            .lock()
+            .unwrap()
+            .insert("gen1aaa".into(), "1.0.0".into());
+        write_version_floor(&root, "2.0.0").unwrap();
+        let input = HelperInstallInput {
+            app,
+            source: source.clone(),
+            root: root.clone(),
+            bundle_id: bundle_id.into(),
+            busy: false,
+        };
+        assert!(
+            matches!(install_managed_helper(&input, &ops).await, HelperInstallResult::Unusable { message } if message.contains("Refused helper downgrade"))
+        );
+        let active = root.join(MANAGED_HELPER_APP_NAME);
+        FakeInstallerOps::write_fake_bundle(&active, &make("gen2aaa"));
+        ops.versions
+            .lock()
+            .unwrap()
+            .insert("gen2aaa".into(), "2.0.0".into());
+        assert!(
+            matches!(install_managed_helper(&input, &ops).await, HelperInstallResult::Found { path, note: Some(note), .. } if path == active && note.contains("kept existing"))
+        );
+        ops.downgrade_override.store(true, Ordering::SeqCst);
+        assert!(
+            matches!(install_managed_helper(&input, &ops).await, HelperInstallResult::Found { path, .. } if path == active)
+        );
+        assert_eq!(read_version_floor(&root).as_deref(), Some("2.0.0"));
+    }
+
     #[tokio::test]
     async fn ad_hoc_host_uses_bundled_helper_in_place() {
         let dir = tempfile::tempdir().unwrap();
@@ -2044,6 +2515,16 @@ mod tests {
             },
         );
         let ops = FakeInstallerOps::new(Some(GOAT_DEVELOPER_ID_TEAM));
+        for (hash, version) in [
+            ("gen1aaa", "1.0.0"),
+            ("gen2bbb", "2.0.0"),
+            ("gen3ccc", "3.0.0"),
+        ] {
+            ops.versions
+                .lock()
+                .unwrap()
+                .insert(hash.into(), version.into());
+        }
         ops.grants_by_cdhash.lock().unwrap().insert(
             "gen1aaa".into(),
             HelperGrants {
@@ -2075,6 +2556,8 @@ mod tests {
             FakeInstallerOps::read_meta(&active).unwrap().cdhash,
             "gen1aaa"
         );
+
+        assert_eq!(read_version_floor(&root).as_deref(), Some("1.0.0"));
 
         // 2. Gen 2 arrives while busy -> keeps running gen1 without swapping!
         FakeInstallerOps::write_fake_bundle(
@@ -2139,6 +2622,8 @@ mod tests {
             Some("gen2bbb")
         );
 
+        assert_eq!(read_version_floor(&root).as_deref(), Some("1.0.0"));
+
         // 4. Subsequent run sees gen2bbb is rejected -> keeps gen1aaa with no re-copy.
         let r3 = install_managed_helper(&input, &ops).await;
         assert_eq!(
@@ -2186,6 +2671,7 @@ mod tests {
             FakeInstallerOps::read_meta(&active).unwrap().cdhash,
             "gen3ccc"
         );
+        assert_eq!(read_version_floor(&root).as_deref(), Some("3.0.0"));
         assert_eq!(read_generation_link(&root, "rejected"), None);
         assert_eq!(
             read_generation_link(&root, "previous").as_deref(),

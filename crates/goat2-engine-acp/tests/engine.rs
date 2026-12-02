@@ -664,9 +664,14 @@ async fn elicitation_form_round_trips() {
         {
             assert_eq!(kind, RequestKind::Question);
             match item.as_ref().map(|i| &i.body) {
-                Some(TurnItemBody::UserInputRequest { questions, .. }) => {
+                Some(TurnItemBody::UserInputRequest {
+                    questions,
+                    restart_message_eligible,
+                    ..
+                }) => {
                     assert_eq!(questions[0].id, "choice");
                     assert_eq!(questions[0].options.len(), 2);
+                    assert_eq!(*restart_message_eligible, Some(true));
                 }
                 other => panic!("{other:?}"),
             }

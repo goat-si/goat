@@ -336,6 +336,7 @@ export const createPreviewManager = (
   };
 
   const destroy = async (): Promise<void> => {
+    tabs.disposeReservations();
     annotation.destroy();
     unsubscribeFindCleanup();
     for (const tabId of [...findAttachments.keys()]) detachFindListener(tabId);
@@ -360,6 +361,18 @@ export const createPreviewManager = (
       input.setForwardedShortcuts(shortcuts),
     createTab: (tabId: string, defaults?: DesktopPreviewTabDefaults) => tabs.createTab(tabId, defaults),
     closeTab,
+    reserveIdleTabClose: tabs.reserveIdleTabClose,
+    beginIdleTabCleanup: tabs.beginIdleTabCleanup,
+    requestIdleTabCloseCancel: tabs.requestIdleTabCloseCancel,
+    finishIdleTabClose: async (tabId: string, id: string, version: number) => {
+      const finished = await tabs.finishIdleTabClose(tabId, id, version);
+      if (finished) {
+        detachFindListener(tabId);
+        await recordings.tabClosed(tabId);
+      }
+      return finished;
+    },
+    cancelIdleTabClose: tabs.cancelIdleTabClose,
     registerWebview,
     prepareWebview: tabs.prepareWebview,
     navigate: tabs.navigate,

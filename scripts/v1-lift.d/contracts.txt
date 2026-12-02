@@ -179,7 +179,7 @@ packages/contracts/src/hubProxy.ts
 packages/contracts/src/hubSettings.ts
 packages/contracts/src/humanStepResult.ts
 packages/contracts/src/index.ts
-packages/contracts/src/ipc.ts
+adapted:packages/contracts/src/ipc.ts f61833493156e2fb8f0766d388774b5c01d483ea6fcb44c58606aadef5537a2c  # GOAT 2 browser2150: idle close IPC and optional unresponsive state
 packages/contracts/src/keybindings.ts
 packages/contracts/src/legacyT3Names.ts
 packages/contracts/src/mcpApps.ts

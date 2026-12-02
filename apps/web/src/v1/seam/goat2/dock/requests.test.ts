@@ -101,6 +101,13 @@ describe("dockRequests", () => {
     ]);
   });
 
+  it("exposes recovered message mode while keeping the question dismissible", () => {
+    const request = { ...open[0]!, responseMode: "message" as const, resumedAfterRestart: true };
+    const result = dockRequests([request], { "req-q": questionItem });
+    expect(result.userInputs[0]).toMatchObject({ responseMode: "message", responseCapability: "live", resumedAfterRestart: true, dismissible: true });
+    expect(resolveBody("req-q", { release: "Hold" }, result)).toEqual({ outcome: "answered", answers: { release: "Hold" } });
+  });
+
   it("surfaces requiredProfile metadata on decision requests while keeping choice-only validation", () => {
     const d = dockRequests(
       [

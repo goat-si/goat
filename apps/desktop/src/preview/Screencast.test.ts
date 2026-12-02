@@ -16,18 +16,18 @@ import {
   pngImage,
   TOP_FRAME,
 } from "../test-fixtures/captureTestkit.ts";
-import { calls, flush, makeTestHostWebContents } from "../test-fixtures/previewTestkit.ts";
+import { calls, flush, makeClock, makeTestHostWebContents } from "../test-fixtures/previewTestkit.ts";
 
 /** Real timers (capture retries wait 120 ms), a fixed clock for the artifact names. */
-const makeManager = () => {
+const makeManager = (clock?: ReturnType<typeof makeClock>) => {
   const logs: string[] = [];
   let fromId: (id: number) => unknown = () => null;
   const port: PreviewPort = {
     fromId: (id) => fromId(id) as Electron.WebContents | null,
     platform: "darwin",
-    now: () => Date.UTC(2026, 10, 29, 12),
-    setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
-    clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+    now: clock?.now ?? (() => Date.UTC(2026, 10, 29, 12)),
+    setTimeout: clock?.setTimeout ?? ((callback, delayMs) => setTimeout(callback, delayMs)),
+    clearTimeout: clock?.clearTimeout ?? ((handle) => clearTimeout(handle as ReturnType<typeof setTimeout>)),
     log: (line) => logs.push(line),
   };
   const artifacts = makeArtifactPort();
@@ -236,6 +236,106 @@ describe("PreviewManager screenshots", () => {
 });
 
 describe("PreviewManager frame capture", () => {
+  it("refuses navigation while an idle reservation holds the guest", async () => {
+    const kit = makeManager();
+    const guest = makeCaptureGuest({ capturePage: async () => pngImage(Buffer.from("a")) });
+    kit.setFromId(() => guest.wc);
+    await kit.manager.createTab("tab_reserved_navigation");
+    await kit.manager.registerWebview("tab_reserved_navigation", 42);
+    const id = await kit.manager.reserveIdleTabClose("tab_reserved_navigation", 42, 1);
+    assert.ok(id);
+    await assert.rejects(kit.manager.navigate("tab_reserved_navigation", "https://example.net/"), { _tag: "PreviewTabNotFoundError" });
+    await kit.manager.cancelIdleTabClose("tab_reserved_navigation", id, 1);
+  });
+  it("expires before begin without closing, and holds an active cleanup closed until cancellation", async () => {
+    const clock = makeClock();
+    const kit = makeManager(clock);
+    const guest = makeCaptureGuest({ capturePage: async () => pngImage(Buffer.from("a")) });
+    kit.setFromId(() => guest.wc);
+    await kit.manager.createTab("tab_expiry");
+    await kit.manager.registerWebview("tab_expiry", 42);
+    const first = await kit.manager.reserveIdleTabClose("tab_expiry", 42, 1);
+    assert.ok(first);
+    clock.advance(60_000);
+    await flush();
+    assert.equal(await kit.manager.beginIdleTabCleanup("tab_expiry", first, 1), false);
+    const second = await kit.manager.reserveIdleTabClose("tab_expiry", 42, 2);
+    assert.ok(second);
+    assert.equal(await kit.manager.beginIdleTabCleanup("tab_expiry", second, 2), true);
+    clock.advance(60_000);
+    await flush();
+    assert.equal(await kit.manager.finishIdleTabClose("tab_expiry", second, 2), false);
+    await assert.rejects(kit.manager.screencast.startFrameCapture("tab_expiry", Symbol("still")));
+    await kit.manager.cancelIdleTabClose("tab_expiry", second, 2);
+    const consumer = Symbol("after");
+    await kit.manager.screencast.startFrameCapture("tab_expiry", consumer);
+    await kit.manager.screencast.stopFrameCapture("tab_expiry", consumer);
+  });
+  it("refuses finish when an idle guest becomes unresponsive", async () => {
+    const kit = makeManager();
+    const guest = makeCaptureGuest({ capturePage: async () => pngImage(Buffer.from("a")) });
+    kit.setFromId(() => guest.wc);
+    await kit.manager.createTab("tab_hung_reserved");
+    await kit.manager.registerWebview("tab_hung_reserved", 42);
+    const id = await kit.manager.reserveIdleTabClose("tab_hung_reserved", 42, 1);
+    assert.ok(id);
+    assert.equal(await kit.manager.beginIdleTabCleanup("tab_hung_reserved", id, 1), true);
+    const unresponsive = calls(guest.wc.on).find(([name]) => name === "unresponsive")?.[1] as (() => void);
+    unresponsive();
+    assert.equal(await kit.manager.finishIdleTabClose("tab_hung_reserved", id, 1), false);
+    await kit.manager.cancelIdleTabClose("tab_hung_reserved", id, 1);
+  });
+  it("does not lose an explicit close while idle cleanup is active", async () => {
+    const kit = makeManager();
+    const guest = makeCaptureGuest({ capturePage: async () => pngImage(Buffer.from("a")) });
+    kit.setFromId(() => guest.wc);
+    const states: Array<{ webContentsId: number | null }> = [];
+    kit.manager.subscribeStateChanges((_id, state) => states.push(state));
+    await kit.manager.createTab("tab_close_reserved");
+    await kit.manager.registerWebview("tab_close_reserved", 42);
+    const id = await kit.manager.reserveIdleTabClose("tab_close_reserved", 42, 1);
+    assert.ok(id);
+    assert.equal(await kit.manager.beginIdleTabCleanup("tab_close_reserved", id, 1), true);
+    const closing = kit.manager.closeTab("tab_close_reserved");
+    await flush();
+    assert.equal(states.at(-1)?.webContentsId, 42);
+    await kit.manager.cancelIdleTabClose("tab_close_reserved", id, 1);
+    await closing;
+    assert.equal(states.at(-1)?.webContentsId, null);
+  });
+  it("refuses a reservation during capture and capture during a reservation", async () => {
+    const kit = makeManager();
+    const guest = makeCaptureGuest({ capturePage: async () => pngImage(Buffer.from("a")) });
+    kit.setFromId(() => guest.wc);
+    await kit.manager.createTab("tab_reserved");
+    await kit.manager.registerWebview("tab_reserved", 42);
+    const consumer = Symbol("still");
+    await kit.manager.screencast.startFrameCapture("tab_reserved", consumer);
+    assert.equal(await kit.manager.reserveIdleTabClose("tab_reserved", 42, 1), null);
+    await kit.manager.screencast.stopFrameCapture("tab_reserved", consumer);
+    const reservation = await kit.manager.reserveIdleTabClose("tab_reserved", 42, 1);
+    assert.ok(reservation);
+    await assert.rejects(kit.manager.screencast.startFrameCapture("tab_reserved", consumer));
+    assert.equal(await kit.manager.beginIdleTabCleanup("tab_reserved", reservation, 1), true);
+    assert.equal(await kit.manager.finishIdleTabClose("tab_reserved", reservation, 1), true);
+  });
+  it("publishes capture activity until the final overlapping consumer stops", async () => {
+    const kit = makeManager();
+    const guest = makeCaptureGuest({ capturePage: async () => pngImage(Buffer.from("a")) });
+    kit.setFromId(() => guest.wc);
+    const states: boolean[] = [];
+    kit.manager.subscribeStateChanges((_id, state) => states.push(state.capturing));
+    await kit.manager.createTab("tab_activity");
+    await kit.manager.registerWebview("tab_activity", 42);
+    const still = Symbol("still");
+    await kit.manager.screencast.startFrameCapture("tab_activity", still);
+    assert.equal(states.at(-1), true);
+    await kit.manager.screencast.startFrameCapture("tab_activity", "recording");
+    await kit.manager.screencast.stopFrameCapture("tab_activity", still);
+    assert.equal(states.at(-1), true);
+    await kit.manager.screencast.stopFrameCapture("tab_activity", "recording");
+    assert.equal(states.at(-1), false);
+  });
   // v1 :1271 (still images for v1's recordings).
   it("keeps every captured guest unthrottled until its frame capture stops", async () => {
     const kit = makeManager();
