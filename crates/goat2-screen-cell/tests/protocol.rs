@@ -318,7 +318,9 @@ fn deadlines_memory_and_large_output() {
 #[test]
 fn oversized_inbound_frame_is_refused() {
     let mut p = Process::new();
-    p.input.write_all(&vec![b'x'; 256 * 1024 + 1]).unwrap();
+    p.input
+        .write_all(&vec![b'x'; goat2_screen_cell::PROTOCOL_FRAME_BYTES + 1])
+        .unwrap();
     p.input.write_all(b"\n").unwrap();
     p.input.flush().unwrap();
     let result = p.frames.recv_timeout(Duration::from_secs(10));

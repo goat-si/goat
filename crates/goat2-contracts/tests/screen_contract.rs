@@ -520,7 +520,16 @@ fn code_run_request_and_goat_run_redaction_contracts() {
     for (value, valid) in [
         (json!({"code": "return 1"}), true),
         (
-            json!({"code": "return 1", "lineageId": "lin_ABC-09", "limits": {"callsPerCell": 64, "pendingCalls": 8}}),
+            json!({
+                "code": "return 1",
+                "lineageId": "lin_ABC-09",
+                "limits": {
+                    "callsPerCell": 128,
+                    "pendingCalls": 32,
+                    "returnBytes": 524288,
+                    "consoleBytes": 65536
+                }
+            }),
             true,
         ),
         (json!({"code": "return 1", "lineageId": ""}), false),
@@ -530,11 +539,19 @@ fn code_run_request_and_goat_run_redaction_contracts() {
             false,
         ),
         (
-            json!({"code": "return 1", "limits": {"callsPerCell": 65}}),
+            json!({"code": "return 1", "limits": {"callsPerCell": 129}}),
             false,
         ),
         (
-            json!({"code": "return 1", "limits": {"pendingCalls": 9}}),
+            json!({"code": "return 1", "limits": {"pendingCalls": 33}}),
+            false,
+        ),
+        (
+            json!({"code": "return 1", "limits": {"returnBytes": 524289}}),
+            false,
+        ),
+        (
+            json!({"code": "return 1", "limits": {"consoleBytes": 65537}}),
             false,
         ),
         (json!({"code": "return 1", "reset": null}), false),
@@ -559,11 +576,26 @@ fn code_run_request_and_goat_run_redaction_contracts() {
     assert!(!dbg.contains("SECRET_TITLE_CANARY"));
     assert!(dbg.contains("lin_1"));
 
-    let bad_limits = CodeRunLimitsInput {
-        calls_per_cell: Some(65),
-        ..CodeRunLimitsInput::default()
-    };
-    assert!(serde_json::to_value(bad_limits).is_err());
+    for bad_limits in [
+        CodeRunLimitsInput {
+            calls_per_cell: Some(129),
+            ..CodeRunLimitsInput::default()
+        },
+        CodeRunLimitsInput {
+            pending_calls: Some(33),
+            ..CodeRunLimitsInput::default()
+        },
+        CodeRunLimitsInput {
+            return_bytes: Some(524289),
+            ..CodeRunLimitsInput::default()
+        },
+        CodeRunLimitsInput {
+            console_bytes: Some(65537),
+            ..CodeRunLimitsInput::default()
+        },
+    ] {
+        assert!(serde_json::to_value(bad_limits).is_err());
+    }
 
     for (name, input) in [
         ("goat_run", json!({"code": "SECRET"})),

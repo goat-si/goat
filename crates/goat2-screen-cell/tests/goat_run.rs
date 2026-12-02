@@ -372,7 +372,7 @@ fn goat_describe_normalizes_string_object_and_omitted_args() {
 }
 
 #[test]
-fn goat_parallel_multiplexes_up_to_eight_reads_and_validates_upfront() {
+fn goat_parallel_multiplexes_up_to_thirty_two_reads_and_validates_upfront() {
     let mut p = Process::new();
 
     // Empty array resolves [] without sending any frames.
@@ -386,11 +386,11 @@ fn goat_parallel_multiplexes_up_to_eight_reads_and_validates_upfront() {
     assert_eq!(out["t"], "result", "{out}");
     assert_eq!(out["value"], json!([true, 0]), "{out}");
 
-    // >8 entries or any invalid entry (*.wait / recursive) rejects BEFORE sending any frame!
+    // >32 entries or any invalid entry (*.wait / recursive) rejects BEFORE sending any frame!
     p.code_cell(
         "par-invalid",
         r#"
-        const nine = Array.from({ length: 9 }, (_, i) => ({ path: 'thread.read', args: { i } }));
+        const thirtyThree = Array.from({ length: 33 }, (_, i) => ({ path: 'p.' + i, args: { i } }));
         const withWait = [
           { path: 'thread.read', args: { i: 0 } },
           ['thread.wait', { threadId: 't1' }],
@@ -412,7 +412,7 @@ fn goat_parallel_multiplexes_up_to_eight_reads_and_validates_upfront() {
           { path: 'surface.call', args: {} },
         ];
         const out = [];
-        for (const batch of [nine, withWait, withUnderscoreWait, withTaskWaitMode, withRecursive, withSurfaceCall]) {
+        for (const batch of [thirtyThree, withWait, withUnderscoreWait, withTaskWaitMode, withRecursive, withSurfaceCall]) {
           try {
             await goat.parallel(batch);
             out.push('unexpected');
@@ -443,34 +443,29 @@ fn goat_parallel_multiplexes_up_to_eight_reads_and_validates_upfront() {
         "{out}"
     );
 
-    // 8 concurrent multiplexed reads (mixed object + tuple syntax), replied out-of-order,
+    // 32 concurrent multiplexed reads (mixed object + tuple syntax), replied out-of-order,
     // must all be emitted BEFORE any reply is sent and must resolve in input order!
     p.code_cell(
-        "par-eight",
+        "par-thirty-two",
         r#"
-        const specs = [
-          { path: 'p.0', args: { idx: 0 } },
-          ['p.1', { idx: 1 }],
-          { path: 'p.2', args: { idx: 2 } },
-          ['p.3', { idx: 3 }],
-          { path: 'p.4', args: { idx: 4 } },
-          ['p.5', { idx: 5 }],
-          { path: 'p.6' },
-          ['p.7'],
-        ];
+        const specs = Array.from({ length: 32 }, (_, idx) => {
+          if (idx === 30) return { path: 'p.30' };
+          if (idx === 31) return ['p.31'];
+          return idx % 2 === 0 ? { path: 'p.' + idx, args: { idx } } : ['p.' + idx, { idx }];
+        });
         return await goat.parallel(specs);
         "#,
         false,
         json!({}),
     );
     let mut call_ids = Vec::new();
-    for idx in 0..8 {
+    for idx in 0..32 {
         let frame = p.next();
-        assert_eq!(frame["t"], "call", "expected 8 concurrent calls: {frame}");
+        assert_eq!(frame["t"], "call", "expected 32 concurrent calls: {frame}");
         assert_eq!(frame["method"], "goat.call", "{frame}");
         assert_eq!(frame["path"], format!("p.{idx}"), "{frame}");
         assert_eq!(frame["parallel"], true, "{frame}");
-        if idx < 6 {
+        if idx < 30 {
             assert_eq!(frame["args"], json!([{"idx": idx}]), "{frame}");
         } else {
             assert_eq!(frame["args"], json!([{}]), "{frame}");
@@ -479,18 +474,322 @@ fn goat_parallel_multiplexes_up_to_eight_reads_and_validates_upfront() {
     }
     // Reply in reverse order to prove Promise.all preserves original order!
     for &(idx, call_id) in call_ids.iter().rev() {
-        p.reply_ok("par-eight", call_id, json!({"got": idx}));
+        p.reply_ok("par-thirty-two", call_id, json!({"got": idx}));
     }
+    let out = p.next();
+    assert_eq!(out["status"], "completed", "{out}");
+    let expected: Vec<Value> = (0..32).map(|idx| json!({"got": idx})).collect();
+    assert_eq!(out["value"], Value::Array(expected), "{out}");
+}
+
+#[test]
+fn goat_parallel_pre_admission_rejects_over_limit_batches_without_sending_frames() {
+    let mut p = Process::new();
+
+    // 1. Batch exceeding lowered pendingCalls (4) emits ZERO frames and leaves cell unpoisoned.
+    p.code_cell(
+        "par-preadmit-pending",
+        r#"
+        let rejected;
+        try {
+          await goat.parallel(Array.from({ length: 5 }, (_, i) => ['a.' + i, { i }]));
+        } catch (e) {
+          rejected = {
+            name: e.name,
+            code: e.code,
+            effectStarted: e.effectStarted,
+            nothingSent: e.nothingSent,
+          };
+        }
+        const ok = await goat.call('after.pending', { step: 1 });
+        return { rejected, ok };
+        "#,
+        false,
+        json!({"pendingCalls": 4}),
+    );
+    let first = p.next();
+    assert_eq!(
+        first["t"], "call",
+        "expected follow-up call after rejected batch: {first}"
+    );
+    assert_eq!(
+        first["path"], "after.pending",
+        "over-pendingCalls batch leaked a frame before rejection: {first}"
+    );
+    p.reply_ok(
+        "par-preadmit-pending",
+        first["callId"].as_u64().unwrap(),
+        json!({"ok": true}),
+    );
     let out = p.next();
     assert_eq!(out["status"], "completed", "{out}");
     assert_eq!(
         out["value"],
-        json!([
-            {"got": 0}, {"got": 1}, {"got": 2}, {"got": 3},
-            {"got": 4}, {"got": 5}, {"got": 6}, {"got": 7},
-        ]),
+        json!({
+            "rejected": {
+                "name": "GoatError",
+                "code": "call_limit",
+                "effectStarted": false,
+                "nothingSent": true,
+            },
+            "ok": {"ok": true},
+        }),
         "{out}"
     );
+
+    // 2. Batch exceeding remaining callsPerCell (3 used + 3 requested > 5) emits ZERO frames;
+    //    subsequent 2-call batch still fits within the remaining budget.
+    p.code_cell(
+        "par-preadmit-calls",
+        r#"
+        for (let i = 0; i < 3; i++) {
+          await goat.call('b.' + i, { i });
+        }
+        let rejected;
+        try {
+          await goat.parallel([['b.3', {}], ['b.4', {}], ['b.5', {}]]);
+        } catch (e) {
+          rejected = {
+            name: e.name,
+            code: e.code,
+            effectStarted: e.effectStarted,
+            nothingSent: e.nothingSent,
+          };
+        }
+        const after = await goat.parallel([['b.ok0', {}], ['b.ok1', {}]]);
+        return { rejected, after };
+        "#,
+        false,
+        json!({"callsPerCell": 5}),
+    );
+    for idx in 0..3 {
+        let call = p.next();
+        assert_eq!(call["path"], format!("b.{idx}"), "{call}");
+        p.reply_ok(
+            "par-preadmit-calls",
+            call["callId"].as_u64().unwrap(),
+            json!(idx),
+        );
+    }
+    let ok0 = p.next();
+    let ok1 = p.next();
+    assert_eq!(
+        ok0["path"], "b.ok0",
+        "over-callsPerCell batch leaked a frame: {ok0}"
+    );
+    assert_eq!(
+        ok1["path"], "b.ok1",
+        "over-callsPerCell batch leaked a frame: {ok1}"
+    );
+    p.reply_ok(
+        "par-preadmit-calls",
+        ok0["callId"].as_u64().unwrap(),
+        json!("zero"),
+    );
+    p.reply_ok(
+        "par-preadmit-calls",
+        ok1["callId"].as_u64().unwrap(),
+        json!("one"),
+    );
+    let out = p.next();
+    assert_eq!(out["status"], "completed", "{out}");
+    assert_eq!(
+        out["value"],
+        json!({
+            "rejected": {
+                "name": "GoatError",
+                "code": "call_limit",
+                "effectStarted": false,
+                "nothingSent": true,
+            },
+            "after": ["zero", "one"],
+        }),
+        "{out}"
+    );
+
+    // 3. Batch exceeding per-tool cap (16) or task cap (4) emits ZERO frames and stays unpoisoned.
+    p.code_cell(
+        "par-preadmit-caps",
+        r#"
+        let toolRejected;
+        try {
+          await goat.parallel(Array.from({ length: 17 }, (_, i) => ['thread.read', { i }]));
+        } catch (e) {
+          toolRejected = {
+            name: e.name,
+            code: e.code,
+            reason: e.reason,
+            effectStarted: e.effectStarted,
+            nothingSent: e.nothingSent,
+          };
+        }
+        let taskRejected;
+        try {
+          await goat.parallel(Array.from({ length: 5 }, (_, i) => ['task.create', { task: 't' + i }]));
+        } catch (e) {
+          taskRejected = {
+            name: e.name,
+            code: e.code,
+            reason: e.reason,
+            effectStarted: e.effectStarted,
+            nothingSent: e.nothingSent,
+          };
+        }
+        const followUp = await goat.call('thread.read', { i: 0 });
+        return { toolRejected, taskRejected, followUp };
+        "#,
+        false,
+        json!({}),
+    );
+    let call = p.next();
+    assert_eq!(call["t"], "call", "{call}");
+    assert_eq!(call["path"], "thread.read", "{call}");
+    assert_eq!(
+        call["args"],
+        json!([{"i": 0}]),
+        "over-cap batch leaked a frame before follow-up: {call}"
+    );
+    p.reply_ok(
+        "par-preadmit-caps",
+        call["callId"].as_u64().unwrap(),
+        json!({"ok": true}),
+    );
+    let out = p.next();
+    assert_eq!(out["status"], "completed", "{out}");
+    assert!(out.get("poisoned").is_none(), "{out}");
+    assert_eq!(
+        out["value"],
+        json!({
+            "toolRejected": {
+                "name": "GoatError",
+                "code": "call_limit",
+                "reason": "tool_call_limit",
+                "effectStarted": false,
+                "nothingSent": true,
+            },
+            "taskRejected": {
+                "name": "GoatError",
+                "code": "call_limit",
+                "reason": "task_call_limit",
+                "effectStarted": false,
+                "nothingSent": true,
+            },
+            "followUp": {"ok": true},
+        }),
+        "{out}"
+    );
+
+    // Follow-up cell without reset confirms runtime was never poisoned.
+    p.code_cell("par-preadmit-clean", "return 42;", false, json!({}));
+    let clean = p.next();
+    assert_eq!(clean["status"], "completed", "{clean}");
+    assert_eq!(clean["value"], 42, "{clean}");
+}
+
+#[test]
+fn code_mode_allows_512kib_replies_and_64kib_console_while_screen_mode_stays_tight() {
+    let mut p = Process::new();
+
+    // 1. Code mode accepts a >64 KiB (200 KiB) host reply and returns it cleanly.
+    p.code_cell(
+        "code-large-reply",
+        "const data = await goat.call('blob.read', {}); return { len: data.text.length, text: data.text };",
+        false,
+        json!({}),
+    );
+    let call = p.next();
+    assert_eq!(call["t"], "call", "{call}");
+    assert_eq!(call["path"], "blob.read", "{call}");
+    let payload = "a".repeat(200 * 1024);
+    p.reply_ok(
+        "code-large-reply",
+        call["callId"].as_u64().unwrap(),
+        json!({"text": payload}),
+    );
+    let out = p.next();
+    assert_eq!(out["status"], "completed", "{out}");
+    assert_eq!(out["valueTruncated"], false, "{out}");
+    assert_eq!(out["value"]["len"], 200 * 1024, "{out}");
+    assert_eq!(
+        out["value"]["text"].as_str().unwrap().len(),
+        200 * 1024,
+        "{out}"
+    );
+
+    // 2. Code mode allows >16 KiB console output (~32 KiB) and >64 console lines (80 lines).
+    p.code_cell(
+        "code-large-console",
+        "for (let i = 0; i < 80; i++) console.log('c'.repeat(400) + ':' + i); return 'ok';",
+        false,
+        json!({}),
+    );
+    let out = p.next();
+    assert_eq!(out["status"], "completed", "{out}");
+    assert_eq!(out["consoleTruncated"], false, "{out}");
+    assert_eq!(out["value"], "ok", "{out}");
+    let lines = out["console"].as_array().unwrap();
+    assert_eq!(lines.len(), 80, "{out}");
+    let total_console_bytes: usize = lines.iter().map(|line| line.as_str().unwrap().len()).sum();
+    assert!(
+        total_console_bytes > 16 * 1024 && total_console_bytes < 64 * 1024,
+        "expected ~32 KiB console, got {total_console_bytes} bytes"
+    );
+
+    // 3. Code mode rejects return values > 512 KiB.
+    p.code_cell(
+        "code-over-return",
+        "return 'x'.repeat(512 * 1024);",
+        false,
+        json!({}),
+    );
+    let out = p.next();
+    assert_eq!(out["status"], "output_limit", "{out}");
+    assert_eq!(out["valueTruncated"], true, "{out}");
+
+    // 4. Code mode rejects host replies > 512 KiB.
+    p.code_cell(
+        "code-over-reply",
+        "await goat.call('blob.huge', {}); return 'unexpected';",
+        false,
+        json!({}),
+    );
+    let call = p.next();
+    assert_eq!(call["t"], "call", "{call}");
+    p.reply_ok(
+        "code-over-reply",
+        call["callId"].as_u64().unwrap(),
+        json!("y".repeat(512 * 1024)),
+    );
+    let out = p.next();
+    assert_eq!(out["status"], "failed", "{out}");
+
+    // 5. Screen mode still rejects returnBytes: 65537, consoleBytes: 16385, pendingCalls: 5, callsPerCell: 17.
+    for (cell_id, limits) in [
+        ("screen-over-return", json!({"returnBytes": 65537})),
+        ("screen-over-console", json!({"consoleBytes": 16385})),
+        ("screen-over-pending", json!({"pendingCalls": 5})),
+        ("screen-over-calls", json!({"callsPerCell": 17})),
+    ] {
+        p.send(json!({
+            "t": "cell",
+            "mode": "screen",
+            "runId": "run",
+            "turnId": "turn",
+            "cellId": cell_id,
+            "code": "return 1;",
+            "reset": true,
+            "limits": limits,
+            "deadlineMs": deadline(5000),
+        }));
+        let out = p.next();
+        assert_eq!(out["status"], "failed", "{cell_id}: {out}");
+        assert!(
+            out["error"]["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("invalid limit")),
+            "{cell_id}: expected invalid limit error, got {out}"
+        );
+    }
 }
 
 #[test]

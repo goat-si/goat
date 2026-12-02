@@ -1966,7 +1966,7 @@
         "args": {"code": "return 1"}
       }
     ],
-    "guide": "Execute a bounded async JavaScript function body against GOAT tools via goat.call(path, args), goat.describe(queryOrArgs), goat.parallel([{path, args}, ...]) (read-only tools only, up to 8 concurrent), and goat.task(args) (async task.create, up to 4/cell and 8/turn). Blocking *.wait calls and mode:'wait' are forbidden inside cells. If a call returns needs_human, the cell aborts immediately and returns handoff + cellAbort with lineageId; after the person approves, resume with the same lineageId so completed steps replay deterministically without re-executing.",
+    "guide": "Execute a bounded async JavaScript function body against GOAT tools via goat.call(path, args), goat.describe(queryOrArgs), goat.parallel([{path, args}, ...]) (read-only tools only, up to 32 concurrent), and goat.task(args) (async task.create, up to 4/cell and 8/turn). Blocking *.wait calls and mode:'wait' are forbidden inside cells. If a call returns needs_human, the cell aborts immediately and returns handoff + cellAbort with lineageId; after the person approves, resume with the same lineageId so completed steps replay deterministically without re-executing.",
     "idempotencyReason": "Multi-step cell with host-authoritative lineageId journal and deterministic step replay on resume.",
     "annotations": {"idempotentHint": false, "openWorldHint": true}
   }

@@ -505,10 +505,15 @@ pub(super) async fn execute_code_run(
     let mut limits = serde_json::to_value(request.limits.clone().unwrap_or_default())
         .unwrap_or_else(|_| json!({}));
     if let Some(obj) = limits.as_object_mut() {
+        let defaults = crate::screen::goat_port::CodeCellLimits::default();
         obj.entry("callsPerCell".to_owned())
-            .or_insert_with(|| json!(goat2_contracts::CODE_CALLS_PER_CELL_MAX));
+            .or_insert_with(|| json!(defaults.calls_per_cell));
         obj.entry("pendingCalls".to_owned())
-            .or_insert_with(|| json!(goat2_contracts::CODE_PENDING_CALLS_MAX));
+            .or_insert_with(|| json!(defaults.pending_calls));
+        obj.entry("returnBytes".to_owned())
+            .or_insert_with(|| json!(defaults.return_bytes));
+        obj.entry("consoleBytes".to_owned())
+            .or_insert_with(|| json!(defaults.console_bytes));
     }
 
     let code_ctx = CodeCellRunContext {

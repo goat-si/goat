@@ -2,22 +2,31 @@
 
 One child serves one thread. It writes `{"t":"hello","version":1}` and expects
 `{"t":"boot","version":1}` before processing cells. Every input and output is
-one UTF-8 JSON object followed by a newline, at most 256 KiB before the newline.
+one UTF-8 JSON object followed by a newline, at most 1 MiB before the newline.
 Invalid or oversized input is refused. The host must read output while writing
 input, enforce its own watchdog and terminate the child when the thread ends.
 After runtime setup and successful isolation it writes `{"t":"ready","version":1}`;
 the host must wait for that frame before starting a cell deadline. If isolation
 fails it emits a `fatal` frame and exits.
 
-A cell is `{"t":"cell","runId":"...","turnId":"...","cellId":"...",
-"code":"...","reset":false,"limits":{},"deadlineMs":123}`. The deadline is
-an absolute Unix epoch time in milliseconds. The optional `reset` recreates the
-runtime before a non-expired cell. Limits are optional positive ceilings no
-higher than the defaults: `sourceBytes` 65536, `heapBytes` 16777216,
-`stackBytes` 262144, `cellWallMs` 30000, `callsPerCell` 16, `pendingCalls` 4,
-`argBytes` 65536, `returnBytes` 65536, and `consoleBytes` 16384. Host-owned
-`treeBytes`, `imageBytes`, `journalEntries` and `activeChildren` limits are
-validated here and must be enforced by the host adapters. Each synchronous JS
+A cell is `{"t":"cell","mode":"screen"|"code","runId":"...","turnId":"...",
+"cellId":"...","code":"...","reset":false,"limits":{},"deadlineMs":123}` (`mode`
+defaults to `"screen"`). The deadline is an absolute Unix epoch time in
+milliseconds. The optional `reset` recreates the runtime before a non-expired
+cell. Limits are optional positive lowering-only ceilings no higher than the
+mode's defaults:
+- Screen Mode (`mode: "screen"`, default): `sourceBytes` 65536, `heapBytes`
+  16777216, `stackBytes` 262144, `cellWallMs` 30000, `callsPerCell` 16,
+  `pendingCalls` 4, `argBytes` 65536, `returnBytes` 65536, and `consoleBytes`
+  16384 (64 lines).
+- Code Mode (`mode: "code"`): `sourceBytes` 65536, `heapBytes` 16777216,
+  `stackBytes` 262144, `cellWallMs` 30000, `callsPerCell` 128, `pendingCalls`
+  32 (with up to 32 concurrent calls per `goat.parallel` batch, atomically
+  pre-admitted before any frame is sent), `argBytes` 65536, `returnBytes`
+  524288 (512 KiB), and `consoleBytes` 65536 (64 KiB, 256 lines).
+Host-owned `treeBytes`, `imageBytes`, `journalEntries` and `activeChildren`
+limits are validated here and must be enforced by the host adapters. Each
+synchronous JS
 execution slice is additionally bounded to 60 ms of thread CPU time by the
 QuickJS interrupt handler (while asynchronous host-call waits remain bounded by
 the cell deadline), and `WebAssembly`, `Atomics`, and `SharedArrayBuffer` are

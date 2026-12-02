@@ -18,7 +18,17 @@ use tokio::{
     time::timeout,
 };
 
-const FRAME_LIMIT: u64 = 256 * 1024;
+const FRAME_LIMIT: u64 = 1024 * 1024;
+const RESULT_WRAPPER_BYTES: usize = r#"{"v":}"#.len();
+const CODE_TRUNCATED_PREVIEW_MAX_BYTES: usize = 4096;
+const CODE_CURSOR_KEYS: &[&str] = &[
+    "nextCursor",
+    "nextTextOffset",
+    "nextOffset",
+    "nextBefore",
+    "afterSequence",
+    "cursor",
+];
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 const BACKSTOP: Duration = Duration::from_secs(2);
 const NEEDS_HUMAN_ABORT_WAIT: Duration = Duration::from_millis(500);
@@ -383,6 +393,184 @@ fn parse_goat_call(method_name: &str, frame: &Value) -> Option<ParsedGoatCall> {
     }
 }
 
+enum PreparedCodeReply {
+    Value(Value),
+    Error { error: Value, original: Value },
+}
+
+fn utf8_prefix(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+fn build_code_reply_too_large_error(
+    original_bytes: usize,
+    max_bytes: usize,
+    effect_started: bool,
+) -> Value {
+    let full = json!({
+        "code": "reply_too_large",
+        "message": "The tool reply exceeded the code cell's returnBytes limit.",
+        "effectStarted": effect_started,
+        "safety": { "possibleCommit": effect_started },
+        "detail": {
+            "originalBytes": original_bytes,
+            "maxBytes": max_bytes,
+            "hint": format!(
+                "Tool reply ({original_bytes} bytes) exceeded the code cell returnBytes limit ({max_bytes} bytes). Narrow the query or request fewer fields."
+            ),
+        },
+        "limit": {
+            "originalBytes": original_bytes,
+            "maxBytes": max_bytes,
+        },
+    });
+    if serde_json::to_vec(&full).is_ok_and(|bytes| bytes.len() <= max_bytes) {
+        return full;
+    }
+    let without_detail = json!({
+        "code": "reply_too_large",
+        "message": "The tool reply exceeded the code cell's returnBytes limit.",
+        "effectStarted": effect_started,
+        "safety": { "possibleCommit": effect_started },
+        "limit": {
+            "originalBytes": original_bytes,
+            "maxBytes": max_bytes,
+        },
+    });
+    if serde_json::to_vec(&without_detail).is_ok_and(|bytes| bytes.len() <= max_bytes) {
+        return without_detail;
+    }
+    json!({
+        "code": "reply_too_large",
+        "message": "The tool reply exceeded the code cell's returnBytes limit.",
+        "effectStarted": effect_started,
+        "safety": { "possibleCommit": effect_started },
+    })
+}
+
+fn fits_code_result_budget(candidate: &Value, max_return_bytes: usize) -> bool {
+    serde_json::to_vec(&json!({"v": candidate})).is_ok_and(|bytes| bytes.len() <= max_return_bytes)
+}
+
+fn truncate_code_read_reply(
+    value: &Value,
+    serialized: &str,
+    max_return_bytes: usize,
+) -> Option<Value> {
+    let original_bytes = serialized.len();
+    let value_budget = max_return_bytes.saturating_sub(RESULT_WRAPPER_BYTES);
+    if value_budget == 0 {
+        return None;
+    }
+
+    let paging = crate::api::envelope::extract_paging_metadata(value).map(Value::Object);
+    let cursor_entries: Vec<(&str, Value)> = value
+        .as_object()
+        .map(|obj| {
+            CODE_CURSOR_KEYS
+                .iter()
+                .filter_map(|&k| obj.get(k).filter(|v| !v.is_null()).map(|v| (k, v.clone())))
+                .collect()
+        })
+        .unwrap_or_default();
+    let hint = format!(
+        "Tool reply ({original_bytes} bytes) exceeded the code cell returnBytes limit ({max_return_bytes} bytes). Narrow the query, request fewer items/fields, or paginate."
+    );
+
+    let build_candidate =
+        |preview: Option<&str>, include_hint: bool, include_paging: bool, include_cursors: bool| {
+            let mut map = serde_json::Map::new();
+            map.insert("truncated".to_owned(), json!(true));
+            map.insert("originalBytes".to_owned(), json!(original_bytes));
+            map.insert("maxBytes".to_owned(), json!(max_return_bytes));
+            if let Some(p) = preview {
+                map.insert("preview".to_owned(), json!(p));
+            }
+            if include_hint {
+                map.insert("hint".to_owned(), json!(hint));
+            }
+            if include_paging && let Some(ref p) = paging {
+                map.insert("paging".to_owned(), p.clone());
+            }
+            if include_cursors {
+                for (k, v) in &cursor_entries {
+                    map.insert((*k).to_owned(), v.clone());
+                }
+            }
+            Value::Object(map)
+        };
+
+    let mut preview_limit = CODE_TRUNCATED_PREVIEW_MAX_BYTES.min(value_budget / 2);
+    while preview_limit > 0 {
+        let preview = utf8_prefix(serialized, preview_limit);
+        let candidate = build_candidate(Some(preview), true, true, true);
+        if fits_code_result_budget(&candidate, max_return_bytes) {
+            return Some(candidate);
+        }
+        preview_limit /= 2;
+    }
+
+    // Fallback 1: drop preview, keep hint + paging + cursor keys.
+    let no_preview = build_candidate(None, true, true, true);
+    if fits_code_result_budget(&no_preview, max_return_bytes) {
+        return Some(no_preview);
+    }
+
+    // Fallback 2: drop paging, keep hint + cursor keys.
+    let no_paging = build_candidate(None, true, false, true);
+    if fits_code_result_budget(&no_paging, max_return_bytes) {
+        return Some(no_paging);
+    }
+
+    // Fallback 3: bare envelope (+ cursor keys if they fit).
+    if !cursor_entries.is_empty() {
+        let bare_with_cursors = build_candidate(None, false, false, true);
+        if fits_code_result_budget(&bare_with_cursors, max_return_bytes) {
+            return Some(bare_with_cursors);
+        }
+    }
+
+    let bare = build_candidate(None, false, false, false);
+    if fits_code_result_budget(&bare, max_return_bytes) {
+        return Some(bare);
+    }
+
+    None
+}
+
+fn prepare_code_tool_reply(
+    value: Value,
+    is_read: bool,
+    max_return_bytes: u32,
+) -> PreparedCodeReply {
+    let limit = max_return_bytes as usize;
+    let Ok(raw) = serde_json::to_string(&value) else {
+        let error = build_code_reply_too_large_error(usize::MAX, limit, !is_read);
+        return PreparedCodeReply::Error {
+            error,
+            original: value,
+        };
+    };
+    if raw.len().saturating_add(RESULT_WRAPPER_BYTES) <= limit {
+        return PreparedCodeReply::Value(value);
+    }
+    if is_read && let Some(envelope) = truncate_code_read_reply(&value, &raw, limit) {
+        return PreparedCodeReply::Value(envelope);
+    }
+    let error = build_code_reply_too_large_error(raw.len(), limit, !is_read);
+    PreparedCodeReply::Error {
+        error,
+        original: value,
+    }
+}
+
 struct PendingWrite {
     call_id: u64,
     step_index: u32,
@@ -720,28 +908,24 @@ impl ScreenChild {
         let deadline = tokio::time::Instant::now() + Duration::from_millis(wall_ms);
         let mut readiness: Option<super::app_port::AppReadiness> = None;
 
-        // Host-authoritative call budget: up to 64 in Code mode, up to 16 in Screen mode.
-        let calls_ceiling = match mode {
-            super::goat_port::CellMode::Code => goat2_contracts::CODE_CALLS_PER_CELL_MAX,
-            super::goat_port::CellMode::Screen => goat2_contracts::SCREEN_CALLS_PER_CELL,
+        let code_limits = super::goat_port::CodeCellLimits::from_limits_json(&limits);
+
+        // Host-authoritative call budget: up to 128 in Code mode, up to 16 in Screen mode.
+        let effective_calls_max = match mode {
+            super::goat_port::CellMode::Code => code_limits.calls_per_cell,
+            super::goat_port::CellMode::Screen => limits
+                .get("callsPerCell")
+                .and_then(Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok())
+                .filter(|&v| v >= 1)
+                .map_or(goat2_contracts::SCREEN_CALLS_PER_CELL, |v| {
+                    v.min(goat2_contracts::SCREEN_CALLS_PER_CELL)
+                }),
         };
-        let effective_calls_max = limits
-            .get("callsPerCell")
-            .and_then(Value::as_u64)
-            .and_then(|v| u32::try_from(v).ok())
-            .filter(|&v| v >= 1)
-            .map_or(calls_ceiling, |v| v.min(calls_ceiling));
         let mut call_budget = CallBudget::new(effective_calls_max);
 
-        // Read-lane concurrency semaphore (up to 8 in Code mode; wait time counts against wall_ms).
-        let read_concurrency = limits
-            .get("pendingCalls")
-            .and_then(Value::as_u64)
-            .and_then(|v| u32::try_from(v).ok())
-            .filter(|&v| v >= 1)
-            .map_or(goat2_contracts::CODE_PENDING_CALLS_MAX, |v| {
-                v.min(goat2_contracts::CODE_PENDING_CALLS_MAX)
-            }) as usize;
+        // Read-lane concurrency semaphore (up to 32 in Code mode; wait time counts against wall_ms).
+        let read_concurrency = code_limits.pending_calls as usize;
         let read_sem = Arc::new(Semaphore::new(read_concurrency));
 
         let mut per_tool_counts: HashMap<String, u32> = HashMap::new();
@@ -1042,7 +1226,36 @@ impl ScreenChild {
                                             result,
                                             ..
                                         } => {
-                                            send_frame(input, &json!({"t":"reply","cellId":cell_id,"callId":id,"result":{"v":result}})).await?;
+                                            match prepare_code_tool_reply(
+                                                result,
+                                                is_read,
+                                                code_limits.return_bytes,
+                                            ) {
+                                                PreparedCodeReply::Value(bounded) => {
+                                                    send_frame(
+                                                        input,
+                                                        &json!({
+                                                            "t": "reply",
+                                                            "cellId": cell_id,
+                                                            "callId": id,
+                                                            "result": {"v": bounded}
+                                                        }),
+                                                    )
+                                                    .await?;
+                                                }
+                                                PreparedCodeReply::Error { error, .. } => {
+                                                    send_frame(
+                                                        input,
+                                                        &json!({
+                                                            "t": "reply",
+                                                            "cellId": cell_id,
+                                                            "callId": id,
+                                                            "error": error
+                                                        }),
+                                                    )
+                                                    .await?;
+                                                }
+                                            }
                                             continue;
                                         }
                                         super::journal::ReplayDecision::IdempotencyConflict {
@@ -1627,49 +1840,69 @@ impl ScreenChild {
                         .expect("code_ctx present for goat.* completions");
                     match done.outcome {
                         super::goat_port::GoatCallOutcome::Ok { value } => {
-                            if let (Some(step), Some(fp), Some(key)) =
-                                (done.step_index, done.fingerprint, done.key)
-                                && ctx
-                                    .journal
-                                    .record_completed(
-                                        thread,
-                                        &ctx.lineage_id,
-                                        step,
-                                        &done.path,
-                                        fp,
-                                        key,
-                                        value.clone(),
-                                    )
-                                    .is_err()
-                            {
-                                return Err(ChildError::Protocol);
-                            }
-                            let size =
-                                serde_json::to_vec(&value).map_or(usize::MAX, |bytes| bytes.len());
-                            if size > app_limits.return_bytes as usize {
-                                let effect_started = !done.is_read;
-                                send_frame(input, &json!({
-                                    "t": "reply",
-                                    "cellId": cell_id,
-                                    "callId": done.call_id,
-                                    "error": {
-                                        "code": "reply_too_large",
-                                        "message": "The tool reply exceeded the cell's return limit.",
-                                        "effectStarted": effect_started,
-                                        "safety": {"possibleCommit": effect_started}
+                            match prepare_code_tool_reply(
+                                value,
+                                done.is_read,
+                                code_limits.return_bytes,
+                            ) {
+                                PreparedCodeReply::Value(bounded) => {
+                                    if let (Some(step), Some(fp), Some(key)) =
+                                        (done.step_index, done.fingerprint, done.key)
+                                        && ctx
+                                            .journal
+                                            .record_completed(
+                                                thread,
+                                                &ctx.lineage_id,
+                                                step,
+                                                &done.path,
+                                                fp,
+                                                key,
+                                                bounded.clone(),
+                                            )
+                                            .is_err()
+                                    {
+                                        return Err(ChildError::Protocol);
                                     }
-                                })).await?;
-                            } else {
-                                send_frame(
-                                    input,
-                                    &json!({
-                                        "t": "reply",
-                                        "cellId": cell_id,
-                                        "callId": done.call_id,
-                                        "result": {"v": value}
-                                    }),
-                                )
-                                .await?;
+                                    send_frame(
+                                        input,
+                                        &json!({
+                                            "t": "reply",
+                                            "cellId": cell_id,
+                                            "callId": done.call_id,
+                                            "result": {"v": bounded}
+                                        }),
+                                    )
+                                    .await?;
+                                }
+                                PreparedCodeReply::Error { error, original } => {
+                                    if let (Some(step), Some(fp), Some(key)) =
+                                        (done.step_index, done.fingerprint, done.key)
+                                        && ctx
+                                            .journal
+                                            .record_completed(
+                                                thread,
+                                                &ctx.lineage_id,
+                                                step,
+                                                &done.path,
+                                                fp,
+                                                key,
+                                                original,
+                                            )
+                                            .is_err()
+                                    {
+                                        return Err(ChildError::Protocol);
+                                    }
+                                    send_frame(
+                                        input,
+                                        &json!({
+                                            "t": "reply",
+                                            "cellId": cell_id,
+                                            "callId": done.call_id,
+                                            "error": error
+                                        }),
+                                    )
+                                    .await?;
+                                }
                             }
                             if !done.is_read
                                 && write_inflight.is_none()
@@ -3480,5 +3713,510 @@ read reply
         assert_eq!(spy_tabs.sends.load(Ordering::Acquire), 0);
         assert_eq!(port.reads.load(Ordering::Acquire), 1);
         assert!(landed.lock().unwrap().is_empty());
+    }
+
+    struct CustomPayloadGoatPort {
+        read_payload: Value,
+        write_payload: Value,
+        calls: std::sync::Mutex<Vec<String>>,
+    }
+
+    #[async_trait::async_trait]
+    impl super::super::goat_port::GoatCallPort for CustomPayloadGoatPort {
+        fn is_read_only(&self, path: &str) -> Option<bool> {
+            match path {
+                "workspace.read" | "thread.list" => Some(true),
+                "thread.send" => Some(false),
+                _ => None,
+            }
+        }
+
+        async fn call(
+            &self,
+            path: &str,
+            _args: Value,
+            _idempotency_key: Option<String>,
+            _meta: super::super::goat_port::CodeCellCallMeta,
+        ) -> super::super::goat_port::GoatCallOutcome {
+            self.calls.lock().unwrap().push(path.to_owned());
+            if self.is_read_only(path) == Some(true) {
+                super::super::goat_port::GoatCallOutcome::Ok {
+                    value: self.read_payload.clone(),
+                }
+            } else {
+                super::super::goat_port::GoatCallOutcome::Ok {
+                    value: self.write_payload.clone(),
+                }
+            }
+        }
+
+        fn redact_text(&self, text: &str) -> String {
+            text.to_owned()
+        }
+    }
+
+    #[tokio::test]
+    async fn code_mode_allows_large_read_reply_up_to_512kib_without_truncation() {
+        let large_payload = json!({
+            "path": "big.txt",
+            "content": "a".repeat(200 * 1024),
+        });
+        let port = Arc::new(CustomPayloadGoatPort {
+            read_payload: large_payload.clone(),
+            write_payload: json!({}),
+            calls: std::sync::Mutex::new(Vec::new()),
+        });
+        let journal = Arc::new(super::super::journal::CellJournalStore::new());
+        let ctx = super::super::goat_port::CodeCellRunContext {
+            lineage_id: "lin_large_read_ok".to_owned(),
+            port: port.clone(),
+            journal,
+            turn_task_count: Arc::new(std::sync::atomic::AtomicU32::new(0)),
+        };
+        let calls = concat!(
+            "echo '{\"t\":\"call\",\"runId\":\"run\",\"turnId\":\"turn\",\"cellId\":\"cell\",\"callId\":1,\"method\":\"goat.call\",\"path\":\"workspace.read\",\"args\":[{\"path\":\"big.txt\"}]}'\n",
+            "IFS= read -r reply\n",
+            "printf '%s\\n' \"$reply\" >> \"$0.replies\"\n",
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = protocol_child(dir.path(), calls);
+        let mut child = ScreenChild::spawn(&path).await.unwrap();
+        let out = child
+            .run_with_engine(
+                CellRequest {
+                    run_id: "run",
+                    turn_id: "turn",
+                    cell_id: "cell",
+                    code: "",
+                    reset: false,
+                    limits: json!({}),
+                    wall_ms: 10_000,
+                    mode: super::super::goat_port::CellMode::Code,
+                    code_ctx: Some(ctx),
+                },
+                "thread",
+                None,
+                None,
+                None,
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                Default::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(out.frame["status"], "completed");
+        let replies: Vec<Value> = std::fs::read_to_string(format!("{}.replies", path.display()))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(replies.len(), 1);
+        assert!(replies[0].get("error").is_none(), "{}", replies[0]);
+        assert_eq!(replies[0]["result"]["v"], large_payload);
+    }
+
+    #[tokio::test]
+    async fn code_mode_truncates_oversized_read_reply_into_structured_envelope_and_replays_deterministically()
+     {
+        // >512 KiB payload with multi-byte UTF-8 ("é🚀" = 6 bytes * 100_000 = 600_000 bytes)
+        // plus paging metadata.
+        let huge_read = json!({
+            "content": "é🚀".repeat(100_000),
+            "nextCursor": "cur_page_2",
+            "total": 999,
+            "hasMore": true,
+        });
+        let raw_len = serde_json::to_string(&huge_read).unwrap().len();
+        assert!(raw_len > goat2_contracts::CODE_RETURN_BYTES as usize);
+
+        let dir = tempfile::tempdir().unwrap();
+        let journal = Arc::new(super::super::journal::CellJournalStore::new());
+        let port1 = Arc::new(CustomPayloadGoatPort {
+            read_payload: huge_read.clone(),
+            write_payload: json!({}),
+            calls: std::sync::Mutex::new(Vec::new()),
+        });
+        let calls = concat!(
+            "echo '{\"t\":\"call\",\"runId\":\"run\",\"turnId\":\"turn\",\"cellId\":\"cell\",\"callId\":1,\"method\":\"goat.call\",\"path\":\"thread.list\",\"args\":[{\"limit\":100}]}'\n",
+            "IFS= read -r reply\n",
+            "printf '%s\\n' \"$reply\" >> \"$0.replies\"\n",
+        );
+
+        let path1 = protocol_child(dir.path(), calls);
+        let mut child1 = ScreenChild::spawn(&path1).await.unwrap();
+        let out1 = child1
+            .run_with_engine(
+                CellRequest {
+                    run_id: "run",
+                    turn_id: "turn",
+                    cell_id: "cell",
+                    code: "",
+                    reset: false,
+                    limits: json!({}),
+                    wall_ms: 10_000,
+                    mode: super::super::goat_port::CellMode::Code,
+                    code_ctx: Some(super::super::goat_port::CodeCellRunContext {
+                        lineage_id: "lin_trunc_read".to_owned(),
+                        port: port1.clone(),
+                        journal: journal.clone(),
+                        turn_task_count: Arc::new(std::sync::atomic::AtomicU32::new(0)),
+                    }),
+                },
+                "thread",
+                None,
+                None,
+                None,
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                Default::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(out1.frame["status"], "completed");
+        let replies1: Vec<Value> = std::fs::read_to_string(format!("{}.replies", path1.display()))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(replies1.len(), 1);
+        let v1 = &replies1[0]["result"]["v"];
+        assert_eq!(v1["truncated"], true, "{v1}");
+        assert_eq!(v1["originalBytes"], json!(raw_len));
+        assert_eq!(v1["maxBytes"], json!(goat2_contracts::CODE_RETURN_BYTES));
+        assert!(
+            v1["preview"].as_str().is_some_and(|p| !p.is_empty()),
+            "{v1}"
+        );
+        assert!(
+            v1["hint"]
+                .as_str()
+                .is_some_and(|h| h.contains("returnBytes")),
+            "{v1}"
+        );
+        assert_eq!(v1["nextCursor"], "cur_page_2");
+        assert_eq!(v1["paging"]["nextCursor"], "cur_page_2");
+        assert_eq!(v1["paging"]["total"], 999);
+        assert_eq!(v1["paging"]["hasMore"], true);
+        assert!(
+            serde_json::to_vec(&replies1[0]["result"]).unwrap().len()
+                <= goat2_contracts::CODE_RETURN_BYTES as usize
+        );
+
+        // Journal replay produces the exact same bounded envelope without calling the port again.
+        let port2 = Arc::new(CustomPayloadGoatPort {
+            read_payload: json!({"shouldNotRun": true}),
+            write_payload: json!({}),
+            calls: std::sync::Mutex::new(Vec::new()),
+        });
+        let dir2 = tempfile::tempdir().unwrap();
+        let path2 = protocol_child(dir2.path(), calls);
+        let mut child2 = ScreenChild::spawn(&path2).await.unwrap();
+        let out2 = child2
+            .run_with_engine(
+                CellRequest {
+                    run_id: "run",
+                    turn_id: "turn",
+                    cell_id: "cell",
+                    code: "",
+                    reset: false,
+                    limits: json!({}),
+                    wall_ms: 10_000,
+                    mode: super::super::goat_port::CellMode::Code,
+                    code_ctx: Some(super::super::goat_port::CodeCellRunContext {
+                        lineage_id: "lin_trunc_read".to_owned(),
+                        port: port2.clone(),
+                        journal: journal.clone(),
+                        turn_task_count: Arc::new(std::sync::atomic::AtomicU32::new(0)),
+                    }),
+                },
+                "thread",
+                None,
+                None,
+                None,
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                Default::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(out2.frame["status"], "completed");
+        assert!(
+            port2.calls.lock().unwrap().is_empty(),
+            "replay must not re-invoke port"
+        );
+        let replies2: Vec<Value> = std::fs::read_to_string(format!("{}.replies", path2.display()))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(replies2[0]["result"]["v"], *v1);
+
+        // Lowered `returnBytes` (2048) clamps the truncated envelope strictly inside 2048 bytes.
+        let dir3 = tempfile::tempdir().unwrap();
+        let path3 = protocol_child(dir3.path(), calls);
+        let mut child3 = ScreenChild::spawn(&path3).await.unwrap();
+        let port3 = Arc::new(CustomPayloadGoatPort {
+            read_payload: json!({
+                "content": "é🚀".repeat(2_000),
+                "nextCursor": "cur_small",
+                "total": 42,
+            }),
+            write_payload: json!({}),
+            calls: std::sync::Mutex::new(Vec::new()),
+        });
+        let out3 = child3
+            .run_with_engine(
+                CellRequest {
+                    run_id: "run",
+                    turn_id: "turn",
+                    cell_id: "cell",
+                    code: "",
+                    reset: false,
+                    limits: json!({"returnBytes": 2048}),
+                    wall_ms: 10_000,
+                    mode: super::super::goat_port::CellMode::Code,
+                    code_ctx: Some(super::super::goat_port::CodeCellRunContext {
+                        lineage_id: "lin_trunc_read_2048".to_owned(),
+                        port: port3,
+                        journal: journal.clone(),
+                        turn_task_count: Arc::new(std::sync::atomic::AtomicU32::new(0)),
+                    }),
+                },
+                "thread",
+                None,
+                None,
+                None,
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                Default::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(out3.frame["status"], "completed");
+        let replies3: Vec<Value> = std::fs::read_to_string(format!("{}.replies", path3.display()))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let v3 = &replies3[0]["result"]["v"];
+        assert_eq!(v3["truncated"], true, "{v3}");
+        assert_eq!(v3["maxBytes"], 2048);
+        assert_eq!(v3["nextCursor"], "cur_small");
+        assert_eq!(v3["paging"]["total"], 42);
+        assert!(
+            serde_json::to_vec(&replies3[0]["result"]).unwrap().len() <= 2048,
+            "result exceeded lowered returnBytes=2048"
+        );
+    }
+
+    #[tokio::test]
+    async fn code_mode_oversized_write_reply_fails_closed_with_structured_detail_and_effect_started()
+     {
+        let huge_write = json!({
+            "output": "w".repeat(600 * 1024),
+        });
+        let raw_len = serde_json::to_string(&huge_write).unwrap().len();
+        assert!(raw_len > goat2_contracts::CODE_RETURN_BYTES as usize);
+
+        let dir = tempfile::tempdir().unwrap();
+        let journal = Arc::new(super::super::journal::CellJournalStore::new());
+        let port1 = Arc::new(CustomPayloadGoatPort {
+            read_payload: json!({}),
+            write_payload: huge_write,
+            calls: std::sync::Mutex::new(Vec::new()),
+        });
+        let landed = Arc::new(std::sync::Mutex::new(std::collections::BTreeSet::new()));
+        let calls = concat!(
+            "echo '{\"t\":\"call\",\"runId\":\"run\",\"turnId\":\"turn\",\"cellId\":\"cell\",\"callId\":1,\"method\":\"goat.call\",\"path\":\"thread.send\",\"args\":[{\"message\":\"hi\"}]}'\n",
+            "IFS= read -r reply\n",
+            "printf '%s\\n' \"$reply\" >> \"$0.replies\"\n",
+        );
+        let path1 = protocol_child(dir.path(), calls);
+        let mut child1 = ScreenChild::spawn(&path1).await.unwrap();
+        let out1 = child1
+            .run_with_engine(
+                CellRequest {
+                    run_id: "run",
+                    turn_id: "turn",
+                    cell_id: "cell",
+                    code: "",
+                    reset: false,
+                    limits: json!({}),
+                    wall_ms: 10_000,
+                    mode: super::super::goat_port::CellMode::Code,
+                    code_ctx: Some(super::super::goat_port::CodeCellRunContext {
+                        lineage_id: "lin_oversized_write".to_owned(),
+                        port: port1.clone(),
+                        journal: journal.clone(),
+                        turn_task_count: Arc::new(std::sync::atomic::AtomicU32::new(0)),
+                    }),
+                },
+                "thread",
+                None,
+                None,
+                None,
+                Default::default(),
+                landed.clone(),
+                Default::default(),
+                Default::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(out1.frame["status"], "completed");
+        assert!(landed.lock().unwrap().contains(&1));
+        assert_eq!(port1.calls.lock().unwrap().len(), 1);
+
+        let replies1: Vec<Value> = std::fs::read_to_string(format!("{}.replies", path1.display()))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(replies1.len(), 1);
+        assert!(replies1[0].get("result").is_none(), "{}", replies1[0]);
+        let err = &replies1[0]["error"];
+        assert_eq!(err["code"], "reply_too_large", "{err}");
+        assert_eq!(err["effectStarted"], true);
+        assert_eq!(err["safety"]["possibleCommit"], true);
+        assert_eq!(err["detail"]["originalBytes"], json!(raw_len));
+        assert_eq!(
+            err["detail"]["maxBytes"],
+            json!(goat2_contracts::CODE_RETURN_BYTES)
+        );
+        assert!(
+            err["detail"]["hint"]
+                .as_str()
+                .is_some_and(|h| h.contains("returnBytes")),
+            "{err}"
+        );
+        assert_eq!(err["limit"]["originalBytes"], json!(raw_len));
+        assert_eq!(
+            err["limit"]["maxBytes"],
+            json!(goat2_contracts::CODE_RETURN_BYTES)
+        );
+
+        // Resuming the same lineage replays the error without re-executing the write.
+        let port2 = Arc::new(CustomPayloadGoatPort {
+            read_payload: json!({}),
+            write_payload: json!({"shouldNotRun": true}),
+            calls: std::sync::Mutex::new(Vec::new()),
+        });
+        let dir2 = tempfile::tempdir().unwrap();
+        let path2 = protocol_child(dir2.path(), calls);
+        let mut child2 = ScreenChild::spawn(&path2).await.unwrap();
+        let out2 = child2
+            .run_with_engine(
+                CellRequest {
+                    run_id: "run",
+                    turn_id: "turn",
+                    cell_id: "cell",
+                    code: "",
+                    reset: false,
+                    limits: json!({}),
+                    wall_ms: 10_000,
+                    mode: super::super::goat_port::CellMode::Code,
+                    code_ctx: Some(super::super::goat_port::CodeCellRunContext {
+                        lineage_id: "lin_oversized_write".to_owned(),
+                        port: port2.clone(),
+                        journal,
+                        turn_task_count: Arc::new(std::sync::atomic::AtomicU32::new(0)),
+                    }),
+                },
+                "thread",
+                None,
+                None,
+                None,
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                Default::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(out2.frame["status"], "completed");
+        assert!(
+            port2.calls.lock().unwrap().is_empty(),
+            "oversized write must be journaled and never re-executed on resume"
+        );
+        let replies2: Vec<Value> = std::fs::read_to_string(format!("{}.replies", path2.display()))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(replies2[0]["error"], *err);
+    }
+
+    #[tokio::test]
+    async fn code_mode_parallel_supports_32_concurrent_reads() {
+        let mut port_raw = MockGoatPort::new();
+        // Barrier of 32 proves all 32 parallel reads are admitted simultaneously by `read_sem`.
+        port_raw.read_barrier = Some(Arc::new(tokio::sync::Barrier::new(32)));
+        let port = Arc::new(port_raw);
+        let journal = Arc::new(super::super::journal::CellJournalStore::new());
+        let ctx = super::super::goat_port::CodeCellRunContext {
+            lineage_id: "lin_par_32".to_owned(),
+            port: port.clone(),
+            journal,
+            turn_task_count: Arc::new(std::sync::atomic::AtomicU32::new(0)),
+        };
+
+        // Split 32 reads across two read-only tools (16 each) to stay within per-tool cap (16).
+        let mut calls = String::new();
+        for id in 1..=32u64 {
+            let tool = if id <= 16 {
+                "workspace.read"
+            } else {
+                "thread.read"
+            };
+            calls.push_str(&format!(
+                "echo '{{\"t\":\"call\",\"runId\":\"run\",\"turnId\":\"turn\",\"cellId\":\"cell\",\"callId\":{id},\"method\":\"goat.call\",\"path\":\"{tool}\",\"args\":[{{\"id\":{id}}}],\"parallel\":true}}'\n"
+            ));
+        }
+        for _ in 1..=32 {
+            calls.push_str("IFS= read -r reply\nprintf '%s\\n' \"$reply\" >> \"$0.replies\"\n");
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = protocol_child(dir.path(), &calls);
+        let mut child = ScreenChild::spawn(&path).await.unwrap();
+        let out = child
+            .run_with_engine(
+                CellRequest {
+                    run_id: "run",
+                    turn_id: "turn",
+                    cell_id: "cell",
+                    code: "",
+                    reset: false,
+                    limits: json!({}),
+                    wall_ms: 10_000,
+                    mode: super::super::goat_port::CellMode::Code,
+                    code_ctx: Some(ctx),
+                },
+                "thread",
+                None,
+                None,
+                None,
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                Default::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(out.frame["status"], "completed");
+        assert!(out.needs_human.is_none());
+        assert_eq!(port.calls.lock().unwrap().len(), 32);
+        let replies: Vec<Value> = std::fs::read_to_string(format!("{}.replies", path.display()))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(replies.len(), 32);
+        for reply in &replies {
+            assert_eq!(reply["result"]["v"]["ok"], true, "{reply}");
+        }
     }
 }

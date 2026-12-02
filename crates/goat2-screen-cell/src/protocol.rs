@@ -1,5 +1,9 @@
 use crate::isolation;
-use goat2_screen_cell::{STACK_BYTES, SYNC_CPU_SLICE, SyncSliceDeadline, strip_dangerous_globals};
+use goat2_screen_cell::{
+    CODE_CALLS_PER_CELL, CODE_CONSOLE_BYTES, CODE_PARALLEL_MAX, CODE_PENDING_CALLS,
+    CODE_RETURN_BYTES, CodeCellLimits, PROTOCOL_FRAME_BYTES, STACK_BYTES, SYNC_CPU_SLICE,
+    SyncSliceDeadline, strip_dangerous_globals,
+};
 use rquickjs::{
     Array, Context, Ctx, Exception, Function, Persistent, Runtime, Value,
     promise::{PromiseHookType, PromiseState},
@@ -15,11 +19,9 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-const FRAME: usize = 256 * 1024;
+const FRAME: usize = PROTOCOL_FRAME_BYTES;
 const MAX_BINDINGS: usize = 4096;
 const MAX_BINDING_BYTES: usize = 2048;
-const CODE_MODE_MAX_CALLS: usize = 64;
-const CODE_MODE_DEFAULT_PENDING: usize = 8;
 const MAX_GOAT_CALLS_PER_TOOL: usize = 16;
 const MAX_GOAT_TASKS_PER_CELL: usize = 4;
 const PRELUDE: &str = include_str!("prelude.js");
@@ -367,28 +369,48 @@ struct Limits {
     args: usize,
     output: usize,
     console: usize,
+    console_lines: usize,
     wall: u64,
 }
 impl Limits {
     fn parse(v: &Json, mode: CellMode) -> Result<Self, String> {
-        let (max_calls, default_pending, max_pending) = match mode {
-            CellMode::Screen => (16u64, 4usize, 4u64),
+        let (max_calls, max_pending, max_output, max_console) = match mode {
+            CellMode::Screen => (16u64, 4u64, 65536u64, 16384u64),
             CellMode::Code => (
-                CODE_MODE_MAX_CALLS as u64,
-                CODE_MODE_DEFAULT_PENDING,
-                CODE_MODE_DEFAULT_PENDING as u64,
+                CODE_CALLS_PER_CELL as u64,
+                CODE_PENDING_CALLS as u64,
+                CODE_RETURN_BYTES as u64,
+                CODE_CONSOLE_BYTES as u64,
             ),
         };
-        let mut out = Self {
-            source: 65536,
-            heap: 16 * 1024 * 1024,
-            stack: STACK_BYTES,
-            calls: 16,
-            pending: default_pending,
-            args: 65536,
-            output: 65536,
-            console: 16384,
-            wall: 30000,
+        let mut out = match mode {
+            CellMode::Screen => Self {
+                source: 65536,
+                heap: 16 * 1024 * 1024,
+                stack: STACK_BYTES,
+                calls: 16,
+                pending: 4,
+                args: 65536,
+                output: 65536,
+                console: 16384,
+                console_lines: 64,
+                wall: 30000,
+            },
+            CellMode::Code => {
+                let code = CodeCellLimits::default();
+                Self {
+                    source: code.source_bytes,
+                    heap: code.heap_bytes,
+                    stack: code.stack_bytes,
+                    calls: code.calls_per_cell,
+                    pending: code.pending_calls,
+                    args: code.arg_bytes,
+                    output: code.return_bytes,
+                    console: code.console_bytes,
+                    console_lines: code.console_lines,
+                    wall: code.cell_wall_ms,
+                }
+            }
         };
         let map = v.as_object().ok_or("limits must be an object")?;
         for (key, value) in map {
@@ -399,8 +421,8 @@ impl Limits {
                 "callsPerCell" => max_calls,
                 "pendingCalls" => max_pending,
                 "argBytes" => out.args as u64,
-                "returnBytes" => out.output as u64,
-                "consoleBytes" => out.console as u64,
+                "returnBytes" => max_output,
+                "consoleBytes" => max_console,
                 "cellWallMs" => out.wall,
                 // These ceilings belong to host adapters; validate the request here too.
                 "treeBytes" => 128 * 1024,
@@ -828,7 +850,45 @@ impl Engine {
                 b.pending.insert(id, Pending { method, place: id, binding: None });
                 Ok(id)
             })?;
-            let b=bridge.clone(); let log=Function::new(ctx.clone(), move |line:String| { let mut b=b.borrow_mut(); if b.console.len()>=64 || line.len()>b.limits.console.saturating_sub(b.console_bytes) { b.console_truncated=true; } else { b.console_bytes+=line.len(); b.console.push(line); } })?;
+            let b=bridge.clone();
+            let goat_can_batch=Function::new(ctx.clone(), move |ctx: Ctx<'_>, paths: Vec<String>, arg_lens: Vec<usize>| -> rquickjs::Result<()> {
+                let b=b.borrow();
+                if b.aborted.get() {
+                    return Err(throw_json_error(&ctx, r#"{"code":"aborted","reason":"aborted","message":"Cell aborted by host.","retryable":false,"effectStarted":false}"#));
+                }
+                if paths.len() != arg_lens.len() || paths.len() > CODE_PARALLEL_MAX {
+                    return Err(throw_json_error(&ctx, r#"{"code":"invalid_argument","reason":"invalid_argument","message":"Invalid goat.parallel batch.","retryable":false,"effectStarted":false}"#));
+                }
+                if b.count.saturating_add(paths.len()) > b.limits.calls
+                    || b.pending_places().saturating_add(paths.len()) > b.limits.pending
+                {
+                    return Err(throw_json_error(&ctx, r#"{"code":"call_limit","reason":"call_limit","message":"The code cell call limit was reached.","retryable":false,"effectStarted":false}"#));
+                }
+                let mut batch_tool_counts: BTreeMap<&str, usize> = BTreeMap::new();
+                let mut batch_tasks: usize = 0;
+                for (path, arg_len) in paths.iter().zip(arg_lens.iter().copied()) {
+                    if is_forbidden_goat_path(path) {
+                        return Err(throw_json_error(&ctx, r#"{"code":"invalid_argument","reason":"invalid_argument","message":"Invalid goat call target.","retryable":false,"effectStarted":false}"#));
+                    }
+                    if arg_len > b.limits.args {
+                        return Err(throw_json_error(&ctx, r#"{"code":"call_limit","reason":"call_limit","message":"The code cell argument limit was reached.","retryable":false,"effectStarted":false}"#));
+                    }
+                    let existing = b.tool_counts.get(path.as_str()).copied().unwrap_or(0);
+                    let added = batch_tool_counts.entry(path.as_str()).or_insert(0);
+                    *added += 1;
+                    if existing.saturating_add(*added) > MAX_GOAT_CALLS_PER_TOOL {
+                        return Err(throw_json_error(&ctx, r#"{"code":"call_limit","reason":"tool_call_limit","message":"Per-tool call limit (16) reached for this cell.","retryable":false,"effectStarted":false}"#));
+                    }
+                    if is_task_goat_path(path) {
+                        batch_tasks += 1;
+                        if b.task_count.saturating_add(batch_tasks) > MAX_GOAT_TASKS_PER_CELL {
+                            return Err(throw_json_error(&ctx, r#"{"code":"call_limit","reason":"task_call_limit","message":"Per-cell task creation limit (4) reached.","retryable":false,"effectStarted":false}"#));
+                        }
+                    }
+                }
+                Ok(())
+            })?;
+            let b=bridge.clone(); let log=Function::new(ctx.clone(), move |line:String| { let mut b=b.borrow_mut(); if b.console.len()>=b.limits.console_lines || line.len()>b.limits.console.saturating_sub(b.console_bytes) { b.console_truncated=true; } else { b.console_bytes+=line.len(); b.console.push(line); } })?;
             let b=bridge.clone();
             let group=Function::new(ctx.clone(), move |raw:String, binding:Option<u64>| {
                 let Ok(Json::Array(entries))=serde_json::from_str::<Json>(&raw) else { return false; };
@@ -853,8 +913,8 @@ impl Engine {
                 args.len() <= b.limits.args && b.limits.calls.saturating_sub(b.count) >= 2
             })?;
             let guest = Array::new(ctx.clone())?; guest.set(0, guest_object.restore(&ctx)?)?; guest.set(1, guest_array.restore(&ctx)?)?; guest.set(2, guest_state.restore(&ctx)?)?; guest.set(3, guest_promise.restore(&ctx)?)?; guest.set(4, guest_error.restore(&ctx)?)?;
-            let native_fns = Array::new(ctx.clone())?; native_fns.set(0, host)?; native_fns.set(1, goat_host)?;
-            let install:Function=ctx.eval(format!("(__natives,__log,__hostGroup,__platform,__bytes,__guest,__inputFits) => {{ const __native = __natives[0], __goatNative = __natives[1]; const __guestObjectPrototype = __guest[0], __guestArrayPrototype = __guest[1], __guestState = __guest[2], __guestPromise = __guest[3], __guestError = __guest[4]; const pending = new Map(); const receipts = new WeakMap(); const partials = new WeakMap(); const __rememberPartial = Function.prototype.call.bind(WeakMap.prototype.set, partials); const __readPartial = Function.prototype.call.bind(WeakMap.prototype.get, partials); const __rememberReceipt = Function.prototype.call.bind(WeakMap.prototype.set, receipts); const __readReceipt = Function.prototype.call.bind(WeakMap.prototype.get, receipts); const __host = (method,args,key) => {{ const id=__native(method,args,key); return new Promise((resolve,reject)=>pending.set(id,[resolve,reject])); }}; const __goatHost = (method,path,args,parallel,callLine) => {{ const id=__goatNative(method,path,args,parallel,callLine); return new Promise((resolve,reject)=>pending.set(id,[resolve,reject])); }}; {NOTES}\n{PRELUDE}\n{GOAT_PRELUDE}\n return [(id,ok,payload,bindingKey) => {{ const pair=pending.get(id); if(pair) {{ pending.delete(id); if (ok) pair[0]({{payload,bindingKey,callId:id}}); else pair[1]({{payload,callId:id}}); }} }}, (error) => {{ const partial = __readPartial(error); return partial === undefined ? __readReceipt(error) : 'partial:' + partial; }}]; }}"))?; let platform = if cfg!(target_os = "macos") { "darwin" } else { std::env::consts::OS }; let functions: Array=install.call((native_fns,log,group,platform,bytes,guest,input_fits))?; let dispatch: Function=functions.get(0)?; let receipt: Function=functions.get(1)?;
+            let native_fns = Array::new(ctx.clone())?; native_fns.set(0, host)?; native_fns.set(1, goat_host)?; native_fns.set(2, goat_can_batch)?;
+            let install:Function=ctx.eval(format!("(__natives,__log,__hostGroup,__platform,__bytes,__guest,__inputFits) => {{ const __native = __natives[0], __goatNative = __natives[1], __goatCanBatch = __natives[2]; const __guestObjectPrototype = __guest[0], __guestArrayPrototype = __guest[1], __guestState = __guest[2], __guestPromise = __guest[3], __guestError = __guest[4]; const pending = new Map(); const receipts = new WeakMap(); const partials = new WeakMap(); const __rememberPartial = Function.prototype.call.bind(WeakMap.prototype.set, partials); const __readPartial = Function.prototype.call.bind(WeakMap.prototype.get, partials); const __rememberReceipt = Function.prototype.call.bind(WeakMap.prototype.set, receipts); const __readReceipt = Function.prototype.call.bind(WeakMap.prototype.get, receipts); const __host = (method,args,key) => {{ const id=__native(method,args,key); return new Promise((resolve,reject)=>pending.set(id,[resolve,reject])); }}; const __goatHost = (method,path,args,parallel,callLine) => {{ const id=__goatNative(method,path,args,parallel,callLine); return new Promise((resolve,reject)=>pending.set(id,[resolve,reject])); }}; {NOTES}\n{PRELUDE}\n{GOAT_PRELUDE}\n return [(id,ok,payload,bindingKey) => {{ const pair=pending.get(id); if(pair) {{ pending.delete(id); if (ok) pair[0]({{payload,bindingKey,callId:id}}); else pair[1]({{payload,callId:id}}); }} }}, (error) => {{ const partial = __readPartial(error); return partial === undefined ? __readReceipt(error) : 'partial:' + partial; }}]; }}"))?; let platform = if cfg!(target_os = "macos") { "darwin" } else { std::env::consts::OS }; let functions: Array=install.call((native_fns,log,group,platform,bytes,guest,input_fits))?; let dispatch: Function=functions.get(0)?; let receipt: Function=functions.get(1)?;
             let screen: Value = ctx.globals().get("screen")?;
             let console: Value = ctx.globals().get("console")?;
             let goat: Value = ctx.globals().get("goat")?;
@@ -2020,24 +2080,67 @@ mod tests {
 
     #[test]
     fn code_mode_limits_keep_screen_defaults_and_allow_code_ceilings() {
+        use goat2_screen_cell::CODE_CONSOLE_LINES;
+
         let screen = Limits::parse(&json!({}), CellMode::Screen).unwrap();
         assert_eq!(screen.calls, 16);
         assert_eq!(screen.pending, 4);
+        assert_eq!(screen.output, 65536);
+        assert_eq!(screen.console, 16384);
+        assert_eq!(screen.console_lines, 64);
         assert!(Limits::parse(&json!({"callsPerCell": 17}), CellMode::Screen).is_err());
         assert!(Limits::parse(&json!({"pendingCalls": 5}), CellMode::Screen).is_err());
+        assert!(Limits::parse(&json!({"returnBytes": 65537}), CellMode::Screen).is_err());
+        assert!(Limits::parse(&json!({"consoleBytes": 16385}), CellMode::Screen).is_err());
 
         let code = Limits::parse(&json!({}), CellMode::Code).unwrap();
-        assert_eq!(code.calls, 16);
-        assert_eq!(code.pending, 8);
+        assert_eq!(code.calls, CODE_CALLS_PER_CELL);
+        assert_eq!(code.pending, CODE_PENDING_CALLS);
+        assert_eq!(code.output, CODE_RETURN_BYTES);
+        assert_eq!(code.console, CODE_CONSOLE_BYTES);
+        assert_eq!(code.console_lines, CODE_CONSOLE_LINES);
+        assert_eq!(
+            (
+                code.calls,
+                code.pending,
+                code.output,
+                code.console,
+                code.console_lines
+            ),
+            (128, 32, 524288, 65536, 256)
+        );
         let code_high = Limits::parse(
-            &json!({"callsPerCell": 64, "pendingCalls": 8}),
+            &json!({
+                "callsPerCell": 128,
+                "pendingCalls": 32,
+                "returnBytes": 524288,
+                "consoleBytes": 65536,
+            }),
             CellMode::Code,
         )
         .unwrap();
-        assert_eq!(code_high.calls, 64);
-        assert_eq!(code_high.pending, 8);
-        assert!(Limits::parse(&json!({"callsPerCell": 65}), CellMode::Code).is_err());
-        assert!(Limits::parse(&json!({"pendingCalls": 9}), CellMode::Code).is_err());
+        assert_eq!(code_high.calls, 128);
+        assert_eq!(code_high.pending, 32);
+        assert_eq!(code_high.output, 524288);
+        assert_eq!(code_high.console, 65536);
+        let code_lowered = Limits::parse(
+            &json!({
+                "callsPerCell": 64,
+                "pendingCalls": 8,
+                "returnBytes": 131072,
+                "consoleBytes": 32768,
+            }),
+            CellMode::Code,
+        )
+        .unwrap();
+        assert_eq!(code_lowered.calls, 64);
+        assert_eq!(code_lowered.pending, 8);
+        assert_eq!(code_lowered.output, 131072);
+        assert_eq!(code_lowered.console, 32768);
+        assert!(Limits::parse(&json!({"callsPerCell": 129}), CellMode::Code).is_err());
+        assert!(Limits::parse(&json!({"pendingCalls": 33}), CellMode::Code).is_err());
+        assert!(Limits::parse(&json!({"returnBytes": 524289}), CellMode::Code).is_err());
+        assert!(Limits::parse(&json!({"consoleBytes": 65537}), CellMode::Code).is_err());
     }
 
     #[test]
