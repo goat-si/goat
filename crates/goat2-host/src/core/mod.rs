@@ -250,6 +250,9 @@ pub struct HostOptions {
     /// `SecretReference` entries and `AnswerSecretRequest` reference answers; `None` wires
     /// [crate::secrets::OnePasswordReader::from_data_dir] at host open.
     pub secret_reader: Option<Arc<dyn crate::secrets::ReferenceReader>>,
+    /// Optional override for the OS passkey backend; `None` wires
+    /// [crate::secrets::default_passkey_backend] at host open.
+    pub passkey_backend: Option<Arc<dyn crate::secrets::PasskeyBackend>>,
     /// Clock used by the host's [crate::secrets::SecretRequests] service and secret-request expiry
     /// checks; `None` uses the system clock. Tests inject one to advance time without waiting.
     pub secret_clock: Option<crate::secrets::Clock>,
@@ -392,6 +395,7 @@ impl HostOptions {
             restart_stale_deadline: Duration::from_secs(5),
             bot_guards: crate::bot::guards::GuardOptions::default(),
             secret_reader: None,
+            passkey_backend: None,
             secret_clock: None,
             app_engine: None,
             cua_desk: None,
@@ -805,6 +809,8 @@ pub(crate) struct Inner {
     /// Password-manager reference reader for external MCP server `SecretReference` slots and
     /// `AnswerSecretRequest` reference answers (`OnePasswordReader` by default, or test override).
     pub secret_reader: Arc<dyn crate::secrets::ReferenceReader>,
+    /// Host-owned OS passkey backend (`default_passkey_backend()` by default, or test override).
+    pub passkey_backend: Arc<dyn crate::secrets::PasskeyBackend>,
     /// Clock used by [Self::secret_requests] and secret request expiry checks.
     pub secret_clock: crate::secrets::Clock,
     /// Host-owned secure-input service (`<dataDir>/secrets`, Blocker S6 / docs/structure/71 I-3),
@@ -1042,6 +1048,10 @@ impl Host {
                     &opts.data_dir,
                 ))
             });
+        let passkey_backend: Arc<dyn crate::secrets::PasskeyBackend> = opts
+            .passkey_backend
+            .clone()
+            .unwrap_or_else(crate::secrets::default_passkey_backend);
         let secret_clock = opts
             .secret_clock
             .clone()
@@ -1328,6 +1338,7 @@ impl Host {
                 skills,
                 mcp_servers,
                 secret_reader,
+                passkey_backend,
                 secret_clock,
                 secret_requests: OnceLock::new(),
                 secret_events,
@@ -1585,6 +1596,11 @@ impl Host {
     /// Password-manager reference reader wired into this host.
     pub fn secret_reader(&self) -> &Arc<dyn crate::secrets::ReferenceReader> {
         &self.inner.secret_reader
+    }
+
+    /// OS passkey backend wired into this host (`default_passkey_backend()` by default).
+    pub fn passkey_backend(&self) -> &Arc<dyn crate::secrets::PasskeyBackend> {
+        &self.inner.passkey_backend
     }
 
     /// Scope that secret refs minted for `thread_id` are bound to (v1 `thread.projectId`).
