@@ -184,5 +184,24 @@ export const makeGitHubAdapter = async (runtime: ProviderRuntime): Promise<GitHu
       verifyUrl(key, result.url);
       return toDetail(key, result, new Date().toISOString());
     },
+    async getPullRequestActivity(key, credential, signal) {
+      const [activity, viewer] = await Promise.all([
+        read(pr.getChangeRequestActivity(key), key, credential, signal),
+        read(pr.getViewer(key), key, credential, signal),
+      ]);
+      return {
+        comments: activity.comments.map((comment) => ({
+          id: comment.id, kind: comment.kind, author: comment.author === null ? null : {
+            login: comment.author.login, name: comment.author.name, avatarUrl: comment.author.avatarUrl,
+            ...(comment.author.isBot === undefined ? {} : { isBot: comment.author.isBot }),
+          }, body: comment.body,
+          createdAt: comment.createdAt, editedAt: comment.editedAt ?? null,
+          url: comment.url, path: comment.path, reviewState: comment.reviewState,
+        })),
+        commentsTruncated: activity.commentsTruncated,
+        reviewThreadsTruncated: activity.reviewThreadsTruncated ?? false,
+        viewer,
+      };
+    },
   };
 };

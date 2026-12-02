@@ -3,7 +3,7 @@ import {
   MAX_WRITER_BYTES, MAX_WRITER_FRAMES, PROTOCOL_VERSION, type ErrorCode, type ForgeDriver,
   type CredentialSnapshot, type PullRequestKey,
 } from "./protocol.ts";
-import { isDetail, isProviderStatus, isSummary, parsePauses, parseFakeOptions, parseGitLabCliRequest, parseProviderRequest, parsePullRequestRequest } from "./validation.ts";
+import { isActivity, isDetail, isProviderStatus, isSummary, parsePauses, parseFakeOptions, parseGitLabCliRequest, parseProviderRequest, parsePullRequestRequest } from "./validation.ts";
 
 export interface ServerOptions {
   /** Writes a protocol line without LF; done runs after it is flushed or fails. */
@@ -253,14 +253,16 @@ export function createServer(options: ServerOptions) {
         return { protocol: PROTOCOL_VERSION, driver: params.driver };
       }
       case "pr.get":
-      case "pr.detail": {
+      case "pr.detail":
+      case "pr.activity": {
         if (driver === undefined) throw new ForgeError("bad_request");
         const { key, context } = parsePullRequestRequest(params);
         hold(context.credential);
         const run = (): Promise<unknown> => {
           const operation = method === "pr.get"
             ? driver!.getPullRequest(key, signal, context)
-            : driver!.getPullRequestDetail?.(key, signal, context);
+            : method === "pr.detail" ? driver!.getPullRequestDetail?.(key, signal, context)
+              : driver!.getPullRequestActivity?.(key, signal, context);
           if (operation === undefined) throw new ForgeError("unavailable");
           return operation;
         };
@@ -268,7 +270,8 @@ export function createServer(options: ServerOptions) {
           const result: unknown = structuredClone(value);
           if (containsCredential(result, context.credential) ||
               (method === "pr.get" ? !isSummary(result) || !sameIdentity(result, key)
-                : !isDetail(result) || !sameIdentity(result.summary, key))) {
+                : method === "pr.detail" ? !isDetail(result) || !sameIdentity(result.summary, key)
+                  : !isActivity(result))) {
             throw new ForgeError("transport");
           }
           return result;

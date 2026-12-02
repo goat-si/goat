@@ -221,6 +221,23 @@ export interface PullRequestDetail {
   };
 }
 
+export interface PullRequestActivity {
+  readonly comments: ReadonlyArray<{
+    readonly id: string;
+    readonly kind: "issue-comment" | "review-comment" | "review";
+    readonly author: PullRequestActor | null;
+    readonly body: string;
+    readonly createdAt: string;
+    readonly editedAt: string | null;
+    readonly url: string | null;
+    readonly path: string | null;
+    readonly reviewState: string | null;
+  }>;
+  readonly commentsTruncated: boolean;
+  readonly reviewThreadsTruncated: boolean;
+  readonly viewer: string;
+}
+
 export type PauseMechanism = "primary-quota-reserve" | "rate-limit-backoff";
 export interface Pause { readonly mechanism: PauseMechanism; readonly until: number }
 export const MAX_PAUSES = 64;
@@ -234,6 +251,7 @@ export interface ForgeDriver {
   getPullRequest(key: PullRequestKey, signal: AbortSignal, context: ForgeRequestContext): Promise<PullRequestSummary>;
   // Optional for existing injected WP1 drivers; absent operations return unavailable.
   getPullRequestDetail?(key: PullRequestKey, signal: AbortSignal, context: ForgeRequestContext): Promise<PullRequestDetail>;
+  getPullRequestActivity?(key: PullRequestKey, signal: AbortSignal, context: ForgeRequestContext): Promise<PullRequestActivity>;
   getProviderStatus?(context: ForgeProviderRequest, signal: AbortSignal): Promise<ReadonlyArray<ForgeProviderStatus>>;
 }
 

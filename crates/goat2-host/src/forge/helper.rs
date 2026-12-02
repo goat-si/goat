@@ -35,7 +35,7 @@ use super::{
         CredentialError, CredentialIdentity, CredentialMetadata, CredentialSnapshot,
         CredentialSource,
     },
-    protocol::{validate_detail, validate_providers},
+    protocol::{validate_activity, validate_detail, validate_providers},
 };
 use crate::secrets::SecretValue;
 use futures_util::{FutureExt, future::BoxFuture};
@@ -447,6 +447,10 @@ impl ScopedForgeBackend for HelperBackend {
                 "pr.detail",
                 json!({"cwd":cwd, "host":request.host, "repository":request.repository, "number":request.number.get(), "credential":credential}),
             ),
+            ForgeOperation::PullRequestActivity => (
+                "pr.activity",
+                json!({"cwd":cwd, "host":request.host, "repository":request.repository, "number":request.number.get(), "credential":credential}),
+            ),
             ForgeOperation::ProviderStatus => (
                 "forge.providers",
                 json!({"cwd":cwd, "credential":credential}),
@@ -476,6 +480,9 @@ impl ScopedForgeBackend for HelperBackend {
                     }
                     ForgeOperation::PullRequestDetail => {
                         validate_detail(value, &request).map(ForgeRead::Detail)
+                    }
+                    ForgeOperation::PullRequestActivity => {
+                        validate_activity(value).map(ForgeRead::Activity)
                     }
                     ForgeOperation::ProviderStatus => {
                         validate_providers(value).map(ForgeRead::Providers)
