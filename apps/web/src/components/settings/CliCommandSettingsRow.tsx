@@ -1,12 +1,15 @@
 import type { DesktopCliCommandState } from "@goat/contracts";
+import { useGT } from "gt-react";
 import { useEffect, useState } from "react";
 
 import { Button } from "../ui/button";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { SettingsRow } from "./settingsLayout";
-import { searchableSetting } from "./settingsSearch";
+import { useTranslatedSearchableSetting } from "./useTranslatedSearchableSetting";
 
 export function CliCommandSettingsRow() {
+  const gt = useGT();
+  const setting = useTranslatedSearchableSetting();
   const bridge = typeof window === "undefined" ? undefined : window.desktopBridge?.cliCommand;
   const [state, setState] = useState<DesktopCliCommandState | null>(null);
   const [pending, setPending] = useState(false);
@@ -34,8 +37,9 @@ export function CliCommandSettingsRow() {
         toastManager.add(
           stackedThreadToast({
             type: "error",
-            title: action === "install" ? "Could not install goat" : "Could not remove goat",
-            description: error instanceof Error ? error.message : "Something went wrong.",
+            title:
+              action === "install" ? gt("Could not install goat") : gt("Could not remove goat"),
+            description: error instanceof Error ? error.message : gt("Something went wrong."),
           }),
         );
       })
@@ -45,16 +49,23 @@ export function CliCommandSettingsRow() {
   if (!bridge || !state?.supported) return null;
   const installed = state.installedPath !== null;
   const description = state.shadowedBy
-    ? `Another goat at ${state.shadowedBy} runs first in a new terminal. Remove it to use GOAT's.`
+    ? gt("Another goat at {path} runs first in a new terminal. Remove it to use GOAT's.", {
+        path: state.shadowedBy,
+      })
     : !installed
-      ? "Run GOAT's CLI as `goat` from any terminal."
+      ? gt("Run GOAT's CLI as goat from any terminal.")
       : state.onPath
-        ? `Installed at ${state.installedPath}. Open a new terminal to use it.`
-        : `Installed at ${state.installedPath}, which is not on your PATH yet. Add its folder to your PATH to run \`goat\`.`;
+        ? gt("Installed at {path}. Open a new terminal to use it.", { path: state.installedPath })
+        : gt(
+            "Installed at {path}, which is not on your PATH yet. Add its folder to your PATH to run goat.",
+            {
+              path: state.installedPath,
+            },
+          );
 
   return (
     <SettingsRow
-      {...searchableSetting("cli-command")}
+      {...setting("cli-command")}
       description={description}
       control={
         <Button
@@ -63,7 +74,7 @@ export function CliCommandSettingsRow() {
           disabled={pending || (!installed && Boolean(state.shadowedBy))}
           onClick={() => change(installed ? "uninstall" : "install")}
         >
-          {installed ? "Remove" : "Install"}
+          {installed ? gt("Remove") : gt("Install")}
         </Button>
       }
     />
