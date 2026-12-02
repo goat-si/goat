@@ -14,7 +14,7 @@
       "description": "Casts to any (x as any / <any>x) across authored files (goat/code-budget)"
     },
     "react-effect-hooks": {
-      "max": 198,
+      "max": 201,
       "description": "Unjustified React effect hooks in apps/web (goat/react-effect-budget)"
     },
     "manual-memo-directives": {

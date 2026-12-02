@@ -77,6 +77,18 @@ describe("ModelChip IME guards (W7-3c)", () => {
   const entries = demoProviderEntries("2026-11-30T11:55:00.000Z");
   const initialSelection: Selection = { instanceId: "codex", model: "gpt-6.1-sol" };
 
+  it("exposes a separate effort control that updates only the selected option", () => {
+    const onChange = vi.fn();
+    render(<ProvidersProvider port={makePort(entries)}><ModelChip selection={initialSelection} onChange={onChange} label="Thread" /></ProvidersProvider>);
+    const control = document.querySelector<HTMLSelectElement>("[data-model-effort]");
+    expect(control).not.toBeNull();
+    expect(control!.options.length).toBeGreaterThan(1);
+    const choice = [...control!.options].find((option) => option.value !== control!.value)!;
+    act(() => { control!.value = choice.value; control!.dispatchEvent(new Event("change", { bubbles: true })); });
+    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ ...initialSelection, options: expect.arrayContaining([expect.objectContaining({ value: choice.value })]) }));
+    expect(document.querySelector("[data-model-chip-label]")?.textContent).not.toContain(` · ${choice.textContent}`);
+  });
+
   it("ignores document Escape during IME composition (isComposing: true and keyCode: 229) without closing the popover", () => {
     const onChange = vi.fn();
     const host = render(

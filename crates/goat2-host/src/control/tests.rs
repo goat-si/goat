@@ -27,6 +27,7 @@ const SAMPLE_TOKEN: &str = "sk-ant-api03-secretvalue1234567890abcdef";
 
 fn sample_probe(message: Option<&str>, models: Vec<ServerProviderModel>) -> ProviderProbeResult {
     ProviderProbeResult {
+        slash_commands: Vec::new(),
         installed: true,
         version: Some("1.0.0".to_owned()),
         installed_version: None,

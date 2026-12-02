@@ -34,6 +34,7 @@ import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import type { ComposerUploads } from "../useComposerAttachmentUploads.ts";
 import { snapShotResultToFile, type SnapShotCaptureSuccess } from "../../../../desktop/snapShot.ts";
 import { ComposerAttachmentStrip } from "./ComposerAttachmentStrip.tsx";
+import { ComposerVoiceControl, type ComposerVoiceConfig } from "./ComposerVoiceControl.tsx";
 import {
   ComposerSnapShotButton,
   ComposerSnapShotDeliveryTarget,
@@ -147,6 +148,7 @@ export function V1ThreadComposer(props: {
   readonly stashMenu?: ReactNode;
   readonly triggerMenu?: ReactNode;
   readonly footerExtra?: ReactNode;
+  readonly voice?: ComposerVoiceConfig | undefined;
   readonly runtimeMode?: string | undefined;
   readonly onRuntimeModeChange?: ((mode: RuntimeMode) => void) | null | undefined;
   readonly supportedRuntimeModes?: ReadonlyArray<RuntimeMode> | undefined;
@@ -558,6 +560,7 @@ export function V1ThreadComposer(props: {
                             </button>
                           ) : null}
                           {props.footerExtra}
+                          {props.voice ? <ComposerVoiceControl key={props.voice.scopeKey} {...props.voice} /> : null}
                           {props.send}
                         </div>
                       </div>

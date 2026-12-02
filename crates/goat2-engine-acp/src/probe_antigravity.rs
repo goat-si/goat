@@ -646,7 +646,9 @@ pub async fn catalog_check_with_step_timeout(
     }
     let mut launch = config.launch.clone().unwrap_or_default();
     launch.binary = Some(runtime.to_path_buf());
-    let spec = super::probe_spec(&cwd, Some(launch));
+    let mut spec = super::probe_spec(&cwd, Some(launch));
+    spec.engine.provider_instance_id =
+        goat2_contracts::ProviderInstanceId::new(instance_of(factory, config));
     check_catalog(factory.clone(), spec, timeout, step_timeout, kept).await
 }
 
@@ -726,6 +728,7 @@ pub fn check_antigravity_provider_with(
                   binary_path: Option<String>,
                   status: ServerProviderState,
                   message: String| ProviderProbeResult {
+        slash_commands: Vec::new(),
         installed,
         version: None,
         installed_version: None,
@@ -799,6 +802,11 @@ pub fn check_antigravity_provider_with(
         }) => ProviderProbeResult {
             version: version.or(known_version),
             models,
+            slash_commands: factory
+                .flavor()
+                .antigravity_accounts()
+                .map(|accounts| accounts.commands(&factory.flavor().account_profile()))
+                .unwrap_or_default(),
             auth: ServerProviderAuth {
                 auth_type: Some(method.clone()),
                 label: Some(label.into()),

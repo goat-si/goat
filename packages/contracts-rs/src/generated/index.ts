@@ -651,6 +651,8 @@ export type * from "./ServerProviderAuthStatus.ts";
 export type * from "./ServerProviderCli.ts";
 export type * from "./ServerProviderEntry.ts";
 export type * from "./ServerProviderModel.ts";
+export type * from "./ServerProviderSlashCommand.ts";
+export type * from "./ServerProviderSlashCommandInput.ts";
 export type * from "./ServerProviderState.ts";
 export type * from "./SessionCapabilities.ts";
 export type * from "./SettledOverride.ts";

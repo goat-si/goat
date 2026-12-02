@@ -549,6 +549,10 @@ impl AcpFlavor for Antigravity {
         self.accounts
             .config_options_updated(&self.profile_key(), options);
     }
+    fn available_commands_updated(&self, instance_id: &str, commands: &[Value]) {
+        self.accounts
+            .set_commands(&self.profile_key(), instance_id, commands);
+    }
     fn sign_in_required(&self) {
         self.accounts.sign_in_required(&self.profile_key());
     }

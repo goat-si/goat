@@ -822,6 +822,7 @@ fn base_snapshot(
         models = with_learned_model_options(&models, &probe.learned_model_options);
     }
     ProviderProbeResult {
+        slash_commands: Vec::new(),
         installed,
         version,
         installed_version: None,

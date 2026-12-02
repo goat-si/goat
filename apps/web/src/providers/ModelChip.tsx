@@ -262,6 +262,10 @@ export function ModelChip({ selection, onChange, onSwitchNow = null, label, disa
   }, [deferredSelection, off, selection.instanceId]);
   const handlePick = (next: Selection) => {
     if (off || !onChange) return;
+    if (deferredSelection && next.instanceId === selection.instanceId && next.model === selection.model) {
+      setDeferredSelection(null);
+      if (modelSelectionsEqual(next, selection)) return;
+    }
     if (shouldDeferProviderSwitch({ current: selection, next, turnActive: switchingStopsTurn })) {
       setDeferredSelection(next);
       return;
@@ -344,10 +348,11 @@ export function ModelChip({ selection, onChange, onSwitchNow = null, label, disa
   // chip's own box only shrinks: nowrap stays on the trigger, since the panel inside the chip wraps its text.
   const shrinkBox = { minWidth: 0, flexShrink: 1, whiteSpace: "nowrap" } as const;
   const nameStyle = { ...text(13, INK, 500), minWidth: 0, flex: "1 1 auto", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } as const;
-  // Picker v2: one control, "<model> · <effort>" plus a bolt when the speed is not Standard; every part opens the panel.
-  const shown = [...(composer ? [] : [entry ? title(entry) : selection.instanceId]), short, ...(effort ? [effort] : [])].join(" \u00b7 ");
+  const shown = [...(composer ? [] : [entry ? title(entry) : selection.instanceId]), short, ...(!composer && effort ? [effort] : [])].join(" \u00b7 ");
+  const reasoning = reasoningOf(model);
+  const effortChoices = reasoning ? selectableProviderOptionChoices(reasoning) : [];
   const frame = composer
-    ? { alignItems: "center", backgroundColor: bg, borderRadius: 8, display: "flex", gap: 6, height: 28, paddingInline: 8 } as const
+    ? { alignItems: "center", backgroundColor: open ? bg : "transparent", borderRadius: 8, display: "flex", gap: 6, height: 28, paddingInline: 8 } as const
     : { alignItems: "center", backgroundColor: bg, borderRadius: 8, boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset", display: "flex", gap: 6, height: 30, paddingInline: 10 } as const;
   return (
     <div ref={ref} data-model-chip="" style={{ position: "relative", display: "flex", alignItems: "center", gap: composer ? 2 : 8, minWidth: 0, flexShrink: 1 }}>
@@ -358,6 +363,14 @@ export function ModelChip({ selection, onChange, onSwitchNow = null, label, disa
           {tierChoice ? <span data-model-chip-speed={tierChoice.key} title={tierChoice.label} style={{ display: "flex", flexShrink: 0 }}><Bolt ultra={tierChoice.key === "ultrafast"} size={12} color={INK} /></span> : null}
         </span>
       </button>
+      {composer && reasoning && effortChoices.length > 1 ? (
+        <select aria-label={`${label} reasoning effort`} data-model-effort="" disabled={off}
+          value={effortChoices[resolveEffortStepIndex(reasoning, typeof optionValue(selection, reasoning) === "string" ? optionValue(selection, reasoning) as string : null)]?.id ?? ""}
+          onChange={(event) => handlePick(withOption(selection, reasoning.id, event.currentTarget.value))}
+          style={{ background: "transparent", border: 0, color: "inherit", font: "inherit", cursor: off ? "default" : "pointer", maxWidth: 120 }}>
+          {effortChoices.map((choice) => <option key={choice.id} value={choice.id}>{choice.label}</option>)}
+        </select>
+      ) : null}
       {applying ? <span role="status" style={{ ...text(12, FAINT), whiteSpace: "nowrap" }}>Applying model…</span> : null}
       {!applying && !error && deferredSelection && deferredShort ? (
         <span

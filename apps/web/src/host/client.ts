@@ -1292,8 +1292,9 @@ export class HostClient {
     attachments?: ReadonlyArray<import("@goat2/contracts-rs").ChatAttachmentInput>,
     contextRecords?: ReadonlyArray<ComposerContextRecord>,
   ) {
-    this.outbox.add(target, text, mode, attachments, contextRecords);
+    const entry = this.outbox.add(target, text, mode, attachments, contextRecords);
     this.flushOutbox();
+    return entry;
   }
   resend(clientRequestId: string) {
     // A fenced thread takes nothing until GOAT restarts: the message keeps its state (and its Delete), never "Sent"

@@ -600,6 +600,7 @@ pub async fn run_on_agent(
         factory = factory.with_url_auth(handler);
     }
     let mut spec = crate::probe::probe_spec(cwd, None);
+    spec.engine.provider_instance_id = target.instance_id.clone();
     spec.instance = Some(target);
     let opened = match factory.start_inner(spec).await {
         Ok(started) => {
