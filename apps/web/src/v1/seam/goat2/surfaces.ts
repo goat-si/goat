@@ -106,6 +106,10 @@ import { NewThreadHero as Hero, useNewThreadTarget as useNewTarget, usePublishHo
 import { V1ThreadComposer as ThreadComposer } from "./composer/V1ThreadComposer.tsx";
 import { ComposerPromptEditor } from "./composer/ComposerPromptEditor.tsx";
 import { createThreadChipAttrs } from "./composer/composerChipNodes.tsx";
+import {
+  collapseCapabilityContextForDraft,
+  expandCapabilityChipsForSend,
+} from "./composer/composerCapabilityContext.ts";
 import { ComposerTriggerMenu } from "./composer/ComposerTriggerMenu.tsx";
 import {
   ComposerStashBadge as StashBadge,
@@ -188,6 +192,10 @@ export const createV1ThreadChipInsertion: typeof Api.createV1ThreadChipInsertion
   type: "composer-thread",
   attrs: createThreadChipAttrs(threadId, title),
 });
+export const expandV1CapabilityChipsForSend: typeof Api.expandV1CapabilityChipsForSend =
+  expandCapabilityChipsForSend;
+export const collapseV1CapabilityContextForDraft: typeof Api.collapseV1CapabilityContextForDraft =
+  collapseCapabilityContextForDraft;
 export const V1ComposerEditor: typeof Api.V1ComposerEditor = ComposerPromptEditor;
 export const V1ComposerTriggerMenu: typeof Api.V1ComposerTriggerMenu = ComposerTriggerMenu;
 export const V1ComposerStashBadge: typeof Api.V1ComposerStashBadge = StashBadge;

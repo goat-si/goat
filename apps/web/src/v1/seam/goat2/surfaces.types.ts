@@ -878,6 +878,12 @@ export declare function createV1ThreadChipInsertion(
   title: string,
 ): V1ComposerChipInsertion;
 
+/** Expands composer capability markdown chips into GOAT 1 `<goat_context version="1">` payloads. */
+export declare function expandV1CapabilityChipsForSend(text: string): string;
+
+/** Collapses projected capability payloads back into editable composer capability markdown chips. */
+export declare function collapseV1CapabilityContextForDraft(text: string): string;
+
 /** Collapsed >= 32KB pasted text pill stored alongside a composer draft (W5-S1). */
 export interface V1LargePasteChip {
   readonly id: string;
@@ -923,7 +929,8 @@ export type V1ComposerChipInsertion =
   | { readonly type: "composer-model"; readonly attrs: { readonly instanceId: string; readonly model: string; readonly label: string; readonly source: string } }
   | { readonly type: "composer-tab"; readonly attrs: { readonly tabId: string; readonly title: string; readonly url: string; readonly source: string } }
   | { readonly type: "composer-thread"; readonly attrs: { readonly threadId: string; readonly title: string; readonly source: string } }
-  | { readonly type: "composer-app"; readonly attrs: { readonly bundleId: string; readonly name: string; readonly windowId: string; readonly windowTitle: string; readonly label: string; readonly source: string } };
+  | { readonly type: "composer-app"; readonly attrs: { readonly bundleId: string; readonly name: string; readonly windowId: string; readonly windowTitle: string; readonly label: string; readonly source: string } }
+  | { readonly type: "composer-capability"; readonly attrs: { readonly capability: "browser" | "computer-use"; readonly contextId: "capability_browser" | "capability_computer-use"; readonly label: "Browser" | "Computer"; readonly source: string } };
 
 /** 7-source unified composer skill catalog classification (G37 + D-2026-12-01-Q). */
 export type V1ComposerSkillSourceKind =
@@ -968,6 +975,7 @@ export interface V1ProviderSlashCommand {
 
 /** Suggestion item rendered by V1ComposerTriggerMenu (W5-S2 + Web-S2/S3 + G37). */
 export type V1ComposerTriggerItem =
+  | { readonly id: "capability_browser" | "capability_computer-use"; readonly kind: "capability"; readonly category: "Capabilities" | "Recent"; readonly capability: "browser" | "computer-use"; readonly label: "Browser" | "Computer"; readonly description: string }
   | { readonly id: string; readonly kind: "path"; readonly category: "Files & folders" | "Recent"; readonly path: string; readonly pathKind: "file" | "directory"; readonly label: string; readonly description: string }
   | { readonly id: string; readonly kind: "tab"; readonly category: "Open tabs" | "Recent"; readonly tabId: string; readonly title: string; readonly url: string; readonly label: string; readonly description: string }
   | { readonly id: string; readonly kind: "thread"; readonly category: "Threads" | "Recent"; readonly threadId: string; readonly title: string; readonly label: string; readonly description: string }

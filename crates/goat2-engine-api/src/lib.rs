@@ -189,7 +189,8 @@ pub struct SessionSpec {
     /// default (v1: goatclaw disabled). A driver whose engine has no such switch ignores it.
     pub native_subagent_limit: Option<u32>,
     /// Host-resolved skill directories, active built-in skills, and allowlisted non-secret
-    /// runtime env flags (`GOAT_SCREEN_CODE_SKILL`, `GOAT_BROWSER_TOOLS`, `GOAT_CUA_*`).
+    /// runtime env flags (`GOAT_SCREEN_CODE_SKILL`, `GOAT_BROWSER_TOOLS`, `GOAT_CUA_*`,
+    /// `GOAT_CODE_MODE_*`).
     pub skills: SessionSkills,
 }
 
@@ -204,6 +205,8 @@ pub const ALLOWED_SKILL_ENV_KEYS: &[&str] = &[
     "GOAT_BROWSER_SKILL_PATH",
     "GOAT_CUA_ENABLED",
     "GOAT_CUA_SKILL_PATH",
+    "GOAT_CODE_MODE_SKILL",
+    "GOAT_CODE_MODE_SKILL_PATH",
 ];
 
 /// Returns `true` when `key` is a safe, non-secret GOAT skill/capability env var allowed in
@@ -222,7 +225,7 @@ pub struct SessionSkills {
     /// host global skills dir, user/workspace skill roots).
     pub skill_dirs: Vec<PathBuf>,
     /// Active built-in skill names for this session (e.g. `"screen-code"`, `"browser"`,
-    /// `"computer-use"`).
+    /// `"computer-use"`, `"code-mode"`).
     pub built_in_skills: Vec<String>,
     /// Materialized built-in `screen-code/SKILL.md` path when active.
     pub screen_code_skill_path: Option<PathBuf>,
@@ -230,8 +233,10 @@ pub struct SessionSkills {
     pub browser_skill_path: Option<PathBuf>,
     /// Materialized built-in `computer-use/SKILL.md` path when active.
     pub computer_use_skill_path: Option<PathBuf>,
+    /// Materialized built-in `code-mode/SKILL.md` path when active.
+    pub code_mode_skill_path: Option<PathBuf>,
     /// Safe allowlisted runtime env vars (`GOAT_SCREEN_CODE_SKILL`, `GOAT_BROWSER_TOOLS`,
-    /// `GOAT_CUA_*`). Always read through [SessionSkills::safe_env].
+    /// `GOAT_CUA_*`, `GOAT_CODE_MODE_*`). Always read through [SessionSkills::safe_env].
     pub runtime_env: BTreeMap<String, String>,
 }
 
@@ -272,6 +277,7 @@ impl std::fmt::Debug for SessionSkills {
             .field("screen_code_skill_path", &self.screen_code_skill_path)
             .field("browser_skill_path", &self.browser_skill_path)
             .field("computer_use_skill_path", &self.computer_use_skill_path)
+            .field("code_mode_skill_path", &self.code_mode_skill_path)
             .field("runtime_env", &env)
             .finish()
     }
@@ -1354,15 +1360,23 @@ mod launch_spec_tests {
 
     #[test]
     fn session_skills_safe_env_enforces_allowlist_and_redacts_debug() {
-        let mut skills = super::SessionSkills::default();
+        let mut skills = super::SessionSkills {
+            code_mode_skill_path: Some(std::path::PathBuf::from(
+                "/data/builtin-skills/code-mode/SKILL.md",
+            )),
+            ..Default::default()
+        };
         assert!(skills.set_safe_env("GOAT_SCREEN_CODE_SKILL", "on"));
         assert!(skills.set_safe_env("GOAT_BROWSER_TOOLS", "off"));
         assert!(skills.set_safe_env("GOAT_CUA_SKILL_PATH", "/tmp/computer-use/SKILL.md"));
+        assert!(skills.set_safe_env("GOAT_CODE_MODE_SKILL", "on"));
+        assert!(skills.set_safe_env("GOAT_CODE_MODE_SKILL_PATH", "/tmp/code-mode/SKILL.md"));
         // Rejects non-allowlisted / secret keys and NUL bytes.
         assert!(!skills.set_safe_env("GOAT_CUA_LEASE_AUTHORIZATION", "Bearer secret"));
         assert!(!skills.set_safe_env("OPENAI_API_KEY", "sk-secret-123"));
         assert!(!skills.set_safe_env("GOAT_MCP_BEARER_TOKEN", "tok-secret"));
         assert!(!skills.set_safe_env("GOAT_SCREEN_CODE_SKILL", "on\0bad"));
+        assert!(!skills.set_safe_env("GOAT_CODE_MODE_SKILL", "on\0bad"));
 
         // Even if inserted directly into runtime_env, safe_env filters them out.
         skills
@@ -1377,6 +1391,11 @@ mod launch_spec_tests {
             safe,
             vec![
                 ("GOAT_BROWSER_TOOLS".to_owned(), "off".to_owned()),
+                ("GOAT_CODE_MODE_SKILL".to_owned(), "on".to_owned()),
+                (
+                    "GOAT_CODE_MODE_SKILL_PATH".to_owned(),
+                    "/tmp/code-mode/SKILL.md".to_owned()
+                ),
                 (
                     "GOAT_CUA_SKILL_PATH".to_owned(),
                     "/tmp/computer-use/SKILL.md".to_owned()
@@ -1387,8 +1406,12 @@ mod launch_spec_tests {
 
         let dbg = format!("{skills:?}");
         assert!(dbg.contains("GOAT_SCREEN_CODE_SKILL"));
+        assert!(dbg.contains("GOAT_CODE_MODE_SKILL"));
+        assert!(dbg.contains("code_mode_skill_path"));
+        assert!(dbg.contains("/data/builtin-skills/code-mode/SKILL.md"));
         assert!(dbg.contains("<redacted>"));
         assert!(!dbg.contains("aws-secret"));
         assert!(!dbg.contains("/tmp/computer-use/SKILL.md"));
+        assert!(!dbg.contains("/tmp/code-mode/SKILL.md"));
     }
 }

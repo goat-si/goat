@@ -869,4 +869,75 @@ describe("V1ThreadComposer v1 two-row layout with 1-line auto-growing editor & v
     expect(composerRenders).toBe(initialComposerRenders + 1);
     expect(triggerRenders).toBe(initialTriggerRenders);
   });
+
+  it("expands @Browser / @Computer capability chips into <goat_context version=\"1\"> on submit and recalls editable chips on ArrowUp", async () => {
+    const sent: string[] = [];
+    let handle: ComposerEditorHandle | null = null;
+
+    function CapabilitySubmitHarness() {
+      const editorRef = useRef<ComposerEditorHandle | null>(null);
+      const state = useThreadComposerState({ threadId: "t-cap-submit", editorRef });
+
+      const onSubmit = () => {
+        const snap = state.snapshotForSend();
+        const text = state.buildSubmitPayload(snap.text).trim();
+        if (!text) return;
+        sent.push(text);
+        state.recordSent(text);
+        state.clearAfterSend(snap.text, snap.largePastes);
+      };
+
+      return createElement(V1ThreadComposer, {
+        variant: "thread",
+        runtimeMode: "full-access",
+        onRuntimeModeChange: () => {},
+        picker: createElement("span"),
+        send: createElement("button", { type: "button", onClick: onSubmit }, "Send"),
+        input: createElement(ComposerPromptEditor, {
+          ref: (inst) => {
+            editorRef.current = inst;
+            handle = inst;
+          },
+          value: state.draft,
+          placeholder: "Ask anything",
+          sendShortcut: "enter",
+          richTextEnabled: true,
+          onChange: state.setDraft,
+          onSubmit,
+          onHistoryNavigate: state.navigateHistory,
+        }),
+      });
+    }
+
+    act(() => root.render(createElement(CapabilitySubmitHarness)));
+    const textbox = host.querySelector<HTMLElement>('[role="textbox"]')!;
+
+    await act(async () => {
+      handle!.setValue("Open [@Browser](capability:browser) docs", { focus: "end" });
+      await Promise.resolve();
+    });
+    expect(
+      host.querySelector('[data-composer-capability-chip="true"][data-capability-id="capability_browser"]'),
+    ).not.toBeNull();
+
+    await act(async () => {
+      textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      await Promise.resolve();
+    });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toContain("Open [Capability: Browser; ref=capability_browser] docs");
+    expect(sent[0]).toContain('<goat_context version="1">\n<context kind="capability" id="capability_browser">');
+    expect(sent[0]).toContain("capability: browser");
+    expect(handle!.getValue()).toBe("");
+
+    // ArrowUp recalls clean editable capability markdown (not raw <goat_context> XML)
+    await act(async () => {
+      textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }));
+      await Promise.resolve();
+    });
+    expect(handle!.getValue()).toBe("Open [@Browser](capability:browser) docs");
+    expect(
+      host.querySelector('[data-composer-capability-chip="true"][data-capability-id="capability_browser"]'),
+    ).not.toBeNull();
+  });
 });

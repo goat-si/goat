@@ -53,7 +53,7 @@ import { MemorySettingsMain, SETTINGS_MEMORY_PATH } from "./settings/MemorySetti
 import { SETTINGS_SNAP_SHOT_PATH, SnapShotSettingsMain } from "./settings/SnapShotSettingsPage.tsx";
 import { AboutSettingsMain, SETTINGS_ABOUT_PATH } from "./settings/AboutSettingsPage.tsx";
 import { ThreadNotifications } from "./notifications/ThreadNotifications.tsx";
-import { connectAppearanceHost, connectSnoozeSettings, createV1ThreadChipInsertion, Goat2BrowserHost, installProviderPort, installDiskUsagePort, installCleanupPort, installStorageCleanupSettingsWrite, installWorkspaceRestorePort, WorkspaceRestoreBanner, V1WorktreeCleanupNotice, V1DiskPressureNotificationCoordinator, isGoat2RailCustomized, openCommandPalette, openThreadPullRequestsList, RailAccountMenu, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, SkillsMcpSettingsScreen, toggleThreadRightPanel, useComposerAttachmentUploads, useFollowUpBehavior, useForgeCapability, usePublishHostProjects, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadSidebarWidth, useV1ComposerTriggers, useV1InboxSummary, useV1ThreadComposerState, V1AppRootOverlay, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1CommandPalette, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1InboxScreen, V1ThreadComposer, V1ThreadTimeline, type Goat2RailDestinationId, type RailMoreDestinationEntry, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "@v1/surfaces";
+import { collapseV1CapabilityContextForDraft, connectAppearanceHost, connectSnoozeSettings, createV1ThreadChipInsertion, expandV1CapabilityChipsForSend, Goat2BrowserHost, installProviderPort, installDiskUsagePort, installCleanupPort, installStorageCleanupSettingsWrite, installWorkspaceRestorePort, WorkspaceRestoreBanner, V1WorktreeCleanupNotice, V1DiskPressureNotificationCoordinator, isGoat2RailCustomized, openCommandPalette, openThreadPullRequestsList, RailAccountMenu, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, SidebarResizeHandle, SkillsMcpSettingsScreen, toggleThreadRightPanel, useComposerAttachmentUploads, useFollowUpBehavior, useForgeCapability, usePublishHostProjects, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadSidebarWidth, useV1ComposerTriggers, useV1InboxSummary, useV1ThreadComposerState, V1AppRootOverlay, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1CommandPalette, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1InboxScreen, V1ThreadComposer, V1ThreadTimeline, type Goat2RailDestinationId, type RailMoreDestinationEntry, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "@v1/surfaces";
 import { ContextUsageRing } from "./threads/ContextUsageRing.tsx";
 import { deriveStatusBanners, StatusBanners } from "./threads/StatusBanners.tsx";
 import { useProviderUsage } from "./agents/useProviderUsage.ts";
@@ -1085,7 +1085,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings }: { bot: B
     const out: string[] = [];
     for (const line of view.lines) {
       if (line.type === "item.completed" && isKnownTurnItem(line.item) && line.item.type === "user_message" && line.item.text.trim().length > 0) {
-        out.push(line.item.text.trim());
+        out.push(collapseV1CapabilityContextForDraft(line.item.text.trim()));
       }
     }
     return out;
@@ -1172,8 +1172,9 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings }: { bot: B
   const send = async (options?: { readonly alternateModifier?: boolean }) => {
     if (fenced) return;
     if (editing && bot.threadId) {
-      const text = (inputRef.current?.getValue() ?? editingDraft).trim();
-      if (!text) return;
+      const rawText = (inputRef.current?.getValue() ?? editingDraft).trim();
+      if (!rawText) return;
+      const text = expandV1CapabilityChipsForSend(rawText);
       const r = await runCommand({ type: "edit_queued", threadId: bot.threadId, inputId: editing, text });
       if (r.ok) { setEditing(null); setEditingDraft(""); }
       return;
@@ -1295,7 +1296,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings }: { bot: B
         rows={queueOpen ? queued.map((q, i) => (
           <P.QueueRow
             key={q.inputId}
-            text={q.text}
+            text={collapseV1CapabilityContextForDraft(q.text)}
             steerLabel={running ? "Steer" : i === 0 ? "Send now" : null}
             grip={{
               "aria-label": "Reorder queued message (arrow keys)",
@@ -1311,7 +1312,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings }: { bot: B
                 void runCommand({ type: "reorder_queued", threadId: bot.threadId, inputIds: ids });
               },
             }}
-            edit={btn("Edit queued message", () => { setEditing(q.inputId); setEditingDraft(q.text); })}
+            edit={btn("Edit queued message", () => { setEditing(q.inputId); setEditingDraft(collapseV1CapabilityContextForDraft(q.text)); })}
             steer={running || i === 0
               ? btn(
                   running ? "Steer now" : "Send now (the queue resumes from the first message)",

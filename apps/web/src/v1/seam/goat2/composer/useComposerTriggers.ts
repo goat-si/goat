@@ -10,6 +10,7 @@ import type {
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import {
   createAppChipAttrs,
+  createCapabilityChipAttrs,
   createMentionChipAttrs,
   createModelChipAttrs,
   createSkillChipAttrs,
@@ -269,6 +270,13 @@ export function useComposerTriggers(input: UseComposerTriggersInput): UseCompose
         case "cua-notice":
           editor?.clearTrigger(current);
           stateRef.current.onOpenComputerUseSettings?.(item.settingsAction);
+          break;
+        case "capability":
+          recordMentionPick(item.id, latchQuery);
+          editor?.replaceTriggerWithChip(current, {
+            type: "composer-capability",
+            attrs: createCapabilityChipAttrs(item.capability),
+          });
           break;
         case "app":
           recordMentionPick(item.id, latchQuery);

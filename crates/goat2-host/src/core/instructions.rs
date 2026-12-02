@@ -26,7 +26,7 @@ use goat2_contracts::{
 };
 
 use crate::skills::builtin::{
-    CODE_MODE_SKILL_CORE, COMPUTER_USE_SKILL_CORE, SCREEN_CODE_SKILL_CORE, browser_skill_core,
+    COMPUTER_USE_SKILL_CORE, SCREEN_CODE_SKILL_CORE, browser_skill_core, code_mode_skill_pointer,
 };
 
 /// v1 GOAT_DEVELOPMENT_INSTRUCTIONS, verbatim: the completion contract every agent gets, with or
@@ -623,6 +623,8 @@ pub struct SessionInstructionsContext {
     /// True when Universal Code Mode (`goat_run`) is active for this provider/driver session
     /// (false for native Code Mode drivers like Codex/OpenCode/Pi and `ProviderCodeMode::Off`).
     pub code_mode_listed: bool,
+    /// Path to materialized `code-mode/SKILL.md`, when present.
+    pub code_mode_skill_path: Option<PathBuf>,
     /// Optional frozen session-start `<goat_memory l1_hash="..." scope="...">` L1 prompt block
     /// (independent slot budgets: `USER.md` 2000c, `MEMORY.md` 2500c, `bots/<botId>/MEMORY.md`
     /// 2000c; two-axis precedence; never `TAXONOMY.md`).
@@ -763,7 +765,7 @@ pub fn compose_session_instructions(
             sections.push(prs);
         }
         if ctx.code_mode_listed && listed("code.run") {
-            sections.push(CODE_MODE_SKILL_CORE.to_owned());
+            sections.push(code_mode_skill_pointer(ctx.code_mode_skill_path.as_deref()));
         }
         if let Some(worktree_section) = worktree_and_disk(&listed) {
             sections.push(worktree_section);
@@ -1089,10 +1091,14 @@ mod tests {
             browser: true,
             computer_use: true,
             code_mode_listed: true,
+            code_mode_skill_path: Some(PathBuf::from(
+                "/tmp/goat2/builtin-skills/code-mode/SKILL.md",
+            )),
             memory_block: None,
         };
         assert!(runtime_info_text(&ctx, |_| true).len() < 4000);
         assert!(browser_skill_core(|_| true).len() < 4000);
+        assert!(code_mode_skill_pointer(ctx.code_mode_skill_path.as_deref()).len() < 4000);
         assert!(worktree_and_disk(|_| true).unwrap().len() < 4000);
         assert!(worktree_and_disk(crate::mcp::listed).unwrap().len() < 4000);
         let composed = compose_session_instructions(&ctx, crate::mcp::listed);
@@ -1367,6 +1373,7 @@ mod tests {
             browser: false,
             computer_use: false,
             code_mode_listed: false,
+            code_mode_skill_path: None,
             memory_block: None,
         };
         let minimal = compose_session_instructions(&base, crate::mcp::listed);
@@ -1460,16 +1467,30 @@ mod tests {
         assert!(!minimal.contains("<code_mode>"));
         let with_code_mode = SessionInstructionsContext {
             code_mode_listed: true,
+            code_mode_skill_path: Some(PathBuf::from("/data/builtin-skills/code-mode/SKILL.md")),
             ..full_caps.clone()
         };
         let composed_with_code_mode =
             compose_session_instructions(&with_code_mode, crate::mcp::listed);
         assert!(composed_with_code_mode.contains("<code_mode>"));
+        assert!(composed_with_code_mode.contains(
+            "Read the code-mode skill at /data/builtin-skills/code-mode/SKILL.md before the first cell."
+        ));
         assert!(composed_with_code_mode.contains("`code.run` (`goat_run`)"));
         assert!(composed_with_code_mode.contains("`screen.run` (`goat_screen_run`)"));
+        // Without a materialized path, <code_mode> omits the file pointer cleanly.
+        let with_code_mode_no_path = SessionInstructionsContext {
+            code_mode_skill_path: None,
+            ..with_code_mode.clone()
+        };
+        let composed_no_path =
+            compose_session_instructions(&with_code_mode_no_path, crate::mcp::listed);
+        assert!(composed_no_path.contains("<code_mode>"));
+        assert!(!composed_no_path.contains("Read the code-mode skill at "));
         let without_code_mode = compose_session_instructions(&with_code_mode, |p| p != "code.run");
         assert!(!without_code_mode.contains("<code_mode>"));
         assert!(!without_code_mode.contains("`code.run`"));
+        assert!(!without_code_mode.contains("Read the code-mode skill at "));
     }
 
     #[test]
@@ -1863,6 +1884,7 @@ mod tests {
             browser: true,
             computer_use: true,
             code_mode_listed: true,
+            code_mode_skill_path: None,
             memory_block: None,
         };
         let composed = compose_session_instructions(&full_ctx, crate::mcp::listed);

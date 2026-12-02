@@ -250,4 +250,85 @@ describe("mentionSections — bare @, type prefixes, caps, dedup/nesting, and fi
     expect(res.sections.length).toBe(1);
     expect(res.sections[0]?.items[0]?.entryType).toBe("cua-notice");
   });
+
+  it("renders Capabilities section on bare @ when capability candidates exist, supports @capability: prefix, and never triggers CUA fetch", () => {
+    expect(shouldFetchComputerUseTargets("capability:")).toBe(false);
+    expect(shouldFetchComputerUseTargets("capability:browser")).toBe(false);
+    expect(shouldFetchComputerUseTargets("capabilities:comp")).toBe(false);
+    expect(shouldFetchComputerUseTargets("")).toBe(false);
+
+    expect(parseMentionQuery("capability:bro")).toEqual({
+      prefix: "capability",
+      query: "bro",
+      rawQuery: "capability:bro",
+    });
+    expect(parseMentionQuery("capabilities:")).toEqual({
+      prefix: "capability",
+      query: "",
+      rawQuery: "capabilities:",
+    });
+
+    const capabilityCandidates: RankingCandidate[] = [
+      {
+        id: "capability_browser",
+        kind: "capability",
+        primary: "Browser",
+        aliases: ["browser", "web", "preview"],
+      },
+      {
+        id: "capability_computer-use",
+        kind: "capability",
+        primary: "Computer",
+        aliases: ["computer", "computer-use", "desktop", "cua", "screen"],
+      },
+    ];
+    const recentFile: RankingCandidate = {
+      id: "file:README.md",
+      kind: "file",
+      primary: "README.md",
+      usage: {
+        picks: [{ timestamp: NOW - 1000 }],
+        lastUsedAt: NOW - 1000,
+      },
+    };
+
+    // With Recent + capability candidates -> ["Recent", "Capabilities", "Categories"]
+    const bareWithRecent = buildMentionSections({
+      rawQuery: "",
+      candidates: [...capabilityCandidates, recentFile],
+      now: NOW,
+    });
+    expect(bareWithRecent.isBare).toBe(true);
+    expect(bareWithRecent.sections.map((s) => s.title)).toEqual([
+      "Recent",
+      "Capabilities",
+      "Categories",
+    ]);
+    expect(
+      bareWithRecent.sections[1]?.items.map((entry) =>
+        entry.entryType === "candidate" ? entry.ranked.candidate.id : null,
+      ),
+    ).toEqual(["capability_browser", "capability_computer-use"]);
+
+    // Without Recent -> ["Capabilities", "Categories"]
+    const bareNoRecent = buildMentionSections({
+      rawQuery: "",
+      candidates: capabilityCandidates,
+      now: NOW,
+    });
+    expect(bareNoRecent.sections.map((s) => s.title)).toEqual(["Capabilities", "Categories"]);
+
+    // Prefixed `@capability:` narrows exclusively to Capabilities
+    const prefixed = buildMentionSections({
+      rawQuery: "capability:cua",
+      candidates: [...capabilityCandidates, recentFile],
+      now: NOW,
+    });
+    expect(prefixed.sections.map((s) => s.title)).toEqual(["Capabilities"]);
+    expect(
+      prefixed.sections[0]?.items.map((entry) =>
+        entry.entryType === "candidate" ? entry.ranked.candidate.id : null,
+      ),
+    ).toEqual(["capability_computer-use"]);
+  });
 });

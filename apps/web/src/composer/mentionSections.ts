@@ -23,7 +23,7 @@ import {
   type SecondaryField,
 } from "./mentionRanking.ts";
 
-export type MentionPrefixKind = "skill" | "app" | "window" | "file" | "thread" | "tab";
+export type MentionPrefixKind = "capability" | "skill" | "app" | "window" | "file" | "thread" | "tab";
 
 export interface ParsedMentionQuery {
   readonly prefix: MentionPrefixKind | null;
@@ -32,6 +32,8 @@ export interface ParsedMentionQuery {
 }
 
 const PREFIX_MAP: Readonly<Record<string, MentionPrefixKind>> = {
+  capability: "capability",
+  capabilities: "capability",
   skill: "skill",
   skills: "skill",
   app: "app",
@@ -91,6 +93,7 @@ export const MENTION_RECENT_CAP = 5;
 export const MENTION_NESTED_WINDOW_CAP = 3;
 
 export const MENTION_SECTION_LABEL: Readonly<Record<MentionKind, string>> = {
+  capability: "Capabilities",
   skill: "Skills",
   app: "Apps",
   window: "Windows",
@@ -512,6 +515,8 @@ export interface BuildMentionSectionsResult<TItem = unknown> {
 
 function prefixToKind(prefix: MentionPrefixKind): MentionKind {
   switch (prefix) {
+    case "capability":
+      return "capability";
     case "skill":
       return "skill";
     case "app":
@@ -597,6 +602,21 @@ export function buildMentionSections<TItem = unknown>(
         title: "Recent",
         kind: "recent",
         items: recentScored.map((ranked) => ({ entryType: "candidate" as const, ranked })),
+      });
+    }
+    const capabilityCandidates = input.candidates.filter((c) => c.kind === "capability");
+    if (capabilityCandidates.length > 0) {
+      const rankedCapabilities = rankMentions(capabilityCandidates, "", {
+        now,
+        getUsage: input.getUsage,
+      });
+      sections.push({
+        title: MENTION_SECTION_LABEL.capability,
+        kind: "capability",
+        items: rankedCapabilities.map((ranked) => ({
+          entryType: "candidate" as const,
+          ranked,
+        })),
       });
     }
     sections.push({

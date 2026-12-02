@@ -33,6 +33,7 @@ export const COMPOSER_CHIP_NODE_NAMES = [
   "composer-tab",
   "composer-thread",
   "composer-app",
+  "composer-capability",
 ] as const;
 
 export type ComposerChipNodeName = (typeof COMPOSER_CHIP_NODE_NAMES)[number];
@@ -116,13 +117,23 @@ export interface AppChipAttrs {
   readonly source: string;
 }
 
+export type ComposerCapabilitySlug = "browser" | "computer-use";
+
+export interface CapabilityChipAttrs {
+  readonly capability: ComposerCapabilitySlug;
+  readonly contextId: "capability_browser" | "capability_computer-use";
+  readonly label: "Browser" | "Computer";
+  readonly source: string;
+}
+
 export type ComposerChipInsertion =
   | { readonly type: "composer-mention"; readonly attrs: MentionChipAttrs }
   | { readonly type: "composer-skill"; readonly attrs: SkillChipAttrs }
   | { readonly type: "composer-model"; readonly attrs: ModelChipAttrs }
   | { readonly type: "composer-tab"; readonly attrs: TabChipAttrs }
   | { readonly type: "composer-thread"; readonly attrs: ThreadChipAttrs }
-  | { readonly type: "composer-app"; readonly attrs: AppChipAttrs };
+  | { readonly type: "composer-app"; readonly attrs: AppChipAttrs }
+  | { readonly type: "composer-capability"; readonly attrs: CapabilityChipAttrs };
 
 export function createMentionChipAttrs(
   rawPath: string,
@@ -227,6 +238,30 @@ export function createAppChipAttrs(
     label,
     source: formatAppChipMarkdown(bundleId, cleanName, window),
   };
+}
+
+export function formatCapabilityChipMarkdown(capability: ComposerCapabilitySlug): string {
+  return capability === "browser"
+    ? "[@Browser](capability:browser)"
+    : "[@Computer](capability:computer-use)";
+}
+
+export function createCapabilityChipAttrs(
+  capability: ComposerCapabilitySlug,
+): CapabilityChipAttrs {
+  return capability === "browser"
+    ? {
+        capability: "browser",
+        contextId: "capability_browser",
+        label: "Browser",
+        source: formatCapabilityChipMarkdown("browser"),
+      }
+    : {
+        capability: "computer-use",
+        contextId: "capability_computer-use",
+        label: "Computer",
+        source: formatCapabilityChipMarkdown("computer-use"),
+      };
 }
 
 const CHIP_WRAPPER_CLASS = "inline-flex align-baseline mx-0.5 select-none";
@@ -400,6 +435,41 @@ function ComposerAppNodeView({ node, selected }: NodeViewProps) {
   );
 }
 
+function ComposerCapabilityNodeView({ node, selected }: NodeViewProps) {
+  const capability: ComposerCapabilitySlug =
+    node.attrs.capability === "computer-use" ? "computer-use" : "browser";
+  const contextId =
+    String(node.attrs.contextId ?? "") ||
+    (capability === "browser" ? "capability_browser" : "capability_computer-use");
+  const label =
+    String(node.attrs.label ?? "") || (capability === "browser" ? "Browser" : "Computer");
+  const source = String(node.attrs.source ?? "") || formatCapabilityChipMarkdown(capability);
+  return (
+    <NodeViewWrapper
+      as="span"
+      contentEditable={false}
+      className={cn(CHIP_WRAPPER_CLASS, selected && CHIP_SELECTED_CLASS)}
+      data-composer-chip="capability"
+      data-composer-chip-source={source}
+    >
+      <ContextChip
+        kind="capability"
+        dir="ltr"
+        spellCheck={false}
+        data-composer-capability-chip="true"
+        data-capability-id={contextId}
+      >
+        {capability === "browser" ? (
+          <GlobeIcon aria-hidden="true" />
+        ) : (
+          <MonitorIcon aria-hidden="true" />
+        )}
+        <ContextChipLabel>@{label}</ContextChipLabel>
+      </ContextChip>
+    </NodeViewWrapper>
+  );
+}
+
 export const ComposerMentionExtension = Node.create({
   name: "composer-mention",
   group: "inline",
@@ -568,6 +638,34 @@ export const ComposerAppExtension = Node.create({
   },
 });
 
+export const ComposerCapabilityExtension = Node.create({
+  name: "composer-capability",
+  group: "inline",
+  inline: true,
+  atom: true,
+  selectable: true,
+  addAttributes() {
+    return {
+      capability: { default: "browser" },
+      contextId: { default: "capability_browser" },
+      label: { default: "Browser" },
+      source: { default: "[@Browser](capability:browser)" },
+    };
+  },
+  parseHTML() {
+    return [{ tag: "span[data-composer-capability]" }];
+  },
+  renderHTML({ HTMLAttributes }) {
+    return ["span", { "data-composer-capability": "", ...HTMLAttributes }];
+  },
+  renderText({ node }) {
+    return String(node.attrs.source ?? "");
+  },
+  addNodeView() {
+    return ReactNodeViewRenderer(ComposerCapabilityNodeView);
+  },
+});
+
 /** Deletes an adjacent inline composer chip atom cleanly in a single Backspace / Delete keystroke. */
 export const ComposerChipKeymapExtension = Extension.create({
   name: "composer-chip-keymap",
@@ -605,5 +703,6 @@ export const COMPOSER_CHIP_EXTENSIONS: ReadonlyArray<AnyExtension> = [
   ComposerTabExtension,
   ComposerThreadExtension,
   ComposerAppExtension,
+  ComposerCapabilityExtension,
   ComposerChipKeymapExtension,
 ];

@@ -93,7 +93,7 @@ const CATALOG_SKILL_ICON_BY_SOURCE: Record<SkillSourceKind, IconComponent> = {
 function menuAriaLabel(kind: ComposerTriggerKind | null): string {
   switch (kind) {
     case "path":
-      return "Mention skills, apps, files, tabs, threads, or models";
+      return "Mention capabilities, skills, apps, files, tabs, threads, or models";
     case "skill":
       return "Insert skill";
     case "slash-command":
@@ -108,6 +108,12 @@ function menuAriaLabel(kind: ComposerTriggerKind | null): string {
 function ItemIcon({ item }: { readonly item: ComposerTriggerItem }) {
   const iconClass = "size-3.5 shrink-0 text-muted-foreground";
   switch (item.kind) {
+    case "capability":
+      return item.capability === "browser" ? (
+        <GlobeIcon className={iconClass} aria-hidden="true" />
+      ) : (
+        <MonitorIcon className={iconClass} aria-hidden="true" />
+      );
     case "path":
       return item.pathKind === "directory" ? (
         <FolderIcon className={iconClass} aria-hidden="true" />

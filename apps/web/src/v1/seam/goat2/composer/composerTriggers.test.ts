@@ -15,11 +15,13 @@ import { FakeHost } from "../../../../host/fakeHost.ts";
 import { memoryStorage } from "../../../../host/outbox.ts";
 import {
   COMPOSER_CHIP_EXTENSIONS,
+  createCapabilityChipAttrs,
   createMentionChipAttrs,
   createModelChipAttrs,
   createSkillChipAttrs,
   createTabChipAttrs,
   createThreadChipAttrs,
+  formatCapabilityChipMarkdown,
 } from "./composerChipNodes.tsx";
 import { parseMarkdownToTiptapContent, serializeComposerDoc } from "./composerMarkdown.ts";
 import {
@@ -738,5 +740,48 @@ describe("useComposerTriggerSources — host workspace_search_entries, models, t
       "slash:fork",
       "slash:status",
     ]);
+  });
+
+  it("round-trips composer-capability chips (@Browser / @Computer) without goat-context:// and rejects unknown slugs or code spans", () => {
+    const browserChip = createCapabilityChipAttrs("browser");
+    const computerChip = createCapabilityChipAttrs("computer-use");
+
+    expect(formatCapabilityChipMarkdown("browser")).toBe("[@Browser](capability:browser)");
+    expect(formatCapabilityChipMarkdown("computer-use")).toBe("[@Computer](capability:computer-use)");
+    expect(browserChip).toEqual({
+      capability: "browser",
+      contextId: "capability_browser",
+      label: "Browser",
+      source: "[@Browser](capability:browser)",
+    });
+    expect(computerChip).toEqual({
+      capability: "computer-use",
+      contextId: "capability_computer-use",
+      label: "Computer",
+      source: "[@Computer](capability:computer-use)",
+    });
+
+    const prompt = [
+      `Open ${browserChip.source} and ${computerChip.source}`,
+      "Ignore [@Other](capability:unknown) and [Browser](capability:browser) and `[@Browser](capability:browser)`",
+      "```md",
+      "[@Computer](capability:computer-use)",
+      "```",
+    ].join("\n");
+    expect(prompt).not.toContain("goat-context://");
+
+    for (const richText of [true, false]) {
+      const editor = createChipEditor(prompt, richText);
+      const caps: string[] = [];
+      editor.state.doc.descendants((node) => {
+        if (node.type.name === "composer-capability") {
+          caps.push(`${String(node.attrs.capability)}:${String(node.attrs.contextId)}`);
+        }
+        return true;
+      });
+      expect(caps).toEqual(["browser:capability_browser", "computer-use:capability_computer-use"]);
+      expect(serializeComposerDoc(editor.state.doc, richText)).toBe(prompt);
+      editor.destroy();
+    }
   });
 });
