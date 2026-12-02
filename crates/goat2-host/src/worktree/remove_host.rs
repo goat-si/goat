@@ -204,6 +204,19 @@ pub async fn host_remove_worktree_with_path(
             .map_err(|e| {
                 RemoveRefusal::Unavailable(format!("git worktree prune failed: {}", e.detail))
             })?;
+        // Reap any lingering terminals pointing into the pruned worktree path.
+        if let Err(err) = host
+            .inner
+            .terminals
+            .close_under_path(&facts.entry.path)
+            .await
+        {
+            tracing::warn!(
+                path = %facts.entry.path.display(),
+                error = %err,
+                "could not close terminals in pruned worktree"
+            );
+        }
     } else {
         let data_dir = &host.inner.opts.data_dir;
         let input = RemovalInput {
@@ -251,6 +264,16 @@ pub async fn host_remove_worktree_with_path(
                         }
                         Err(e) => return Some(format!("its removal could not be recorded ({e})")),
                     }
+                }
+                // Under the exclusive workspace lease and after snapshot/verify + holder_now +
+                // pending receipt all succeeded: reap active host-owned terminals inside `path`
+                // right before `move_aside` so refused removals never kill terminals.
+                if let Err(err) = host.inner.terminals.close_under_path(&path).await {
+                    tracing::warn!(
+                        path = %path.display(),
+                        error = %err,
+                        "could not close terminals in worktree before removal"
+                    );
                 }
                 None
             },

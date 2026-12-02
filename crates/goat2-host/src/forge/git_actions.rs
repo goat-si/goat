@@ -57,6 +57,20 @@ pub trait ForgePrDriver: Send + Sync + 'static {
         head_branch: &str,
     ) -> Result<Option<PullRequestSummary>, GitActionError>;
 
+    /// Discover all open pull requests whose head branch matches `head_branch` (for example,
+    /// stacked PRs targeting different bases or multiple open PRs on the same branch).
+    async fn find_open_prs(
+        &self,
+        cwd: &Path,
+        head_branch: &str,
+    ) -> Result<Vec<PullRequestSummary>, GitActionError> {
+        Ok(self
+            .find_open_pr(cwd, head_branch)
+            .await?
+            .into_iter()
+            .collect())
+    }
+
     async fn create_pr(
         &self,
         cwd: &Path,

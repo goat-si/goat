@@ -2411,3 +2411,146 @@ fn search_threads_frame_scopes_projects_titles_only_pages_and_names_the_answers_
     );
     assert_eq!(reply["value"]["searchThreads"]["total"], 0, "{reply}");
 }
+
+#[test]
+fn search_index_enables_incremental_auto_vacuum_and_checkpoints_wal() {
+    let w = World::new();
+    let raw = rusqlite::Connection::open(w.index().path()).unwrap();
+    let auto_vacuum: i64 = raw
+        .pragma_query_value(None, "auto_vacuum", |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        auto_vacuum, 2,
+        "expected search.sqlite auto_vacuum = INCREMENTAL (2)"
+    );
+    drop(raw);
+
+    // Verify wal_autocheckpoint on the live write connection too.
+    {
+        let conn = super::lock(&w.index().write);
+        let autocheckpoint: i64 = conn
+            .pragma_query_value(None, "wal_autocheckpoint", |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            autocheckpoint,
+            super::SQLITE_WAL_AUTOCHECKPOINT_PAGES as i64
+        );
+    }
+
+    let payload = format!("search hygiene token {}", "z".repeat(8192));
+    for i in 0..32 {
+        let id = ThreadId::from(format!("t-{i}"));
+        w.store()
+            .create(&id, created(&format!("Title {i}"), None))
+            .unwrap();
+        let inp = format!("in-{i}");
+        let run = format!("r-{i}");
+        w.store()
+            .append(
+                &id,
+                vec![
+                    input(&inp, &payload),
+                    run_started(&run, &[&inp]),
+                    run_finished(&run),
+                ],
+            )
+            .unwrap();
+    }
+    for i in 0..24 {
+        let id = ThreadId::from(format!("t-{i}"));
+        w.store().delete(&id).unwrap();
+    }
+
+    let freelist_before: i64 = {
+        let conn = super::lock(&w.index().write);
+        conn.pragma_query_value(None, "freelist_count", |r| r.get(0))
+            .unwrap()
+    };
+    assert!(
+        freelist_before > 20,
+        "expected > 20 freelist pages before vacuum, got {freelist_before}"
+    );
+
+    w.index().maintain(true);
+
+    let freelist_after: i64 = {
+        let conn = super::lock(&w.index().write);
+        conn.pragma_query_value(None, "freelist_count", |r| r.get(0))
+            .unwrap()
+    };
+    assert!(
+        freelist_before - freelist_after >= 20,
+        "expected incremental_vacuum to free >= 20 pages in one pass (before={freelist_before}, after={freelist_after})"
+    );
+
+    let mut wal_name = w.index().path().as_os_str().to_owned();
+    wal_name.push("-wal");
+    let wal_path = std::path::PathBuf::from(wal_name);
+    if wal_path.exists() {
+        assert_eq!(
+            std::fs::metadata(&wal_path).unwrap().len(),
+            0,
+            "expected search.sqlite-wal to be truncated to 0 bytes after maintenance"
+        );
+    }
+    assert_eq!(w.find("hygiene").len(), 8);
+}
+
+#[test]
+fn search_index_migrates_legacy_auto_vacuum_none_to_incremental() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(super::FILE_NAME);
+    {
+        let legacy = rusqlite::Connection::open(&path).unwrap();
+        legacy.pragma_update(None, "journal_mode", "WAL").unwrap();
+        legacy.execute_batch(super::SCHEMA).unwrap();
+        legacy
+            .execute(
+                "INSERT INTO meta (key, value) VALUES ('schema', ?1), ('complete', '1')",
+                [super::SCHEMA_VERSION],
+            )
+            .unwrap();
+        let mode: i64 = legacy
+            .pragma_query_value(None, "auto_vacuum", |r| r.get(0))
+            .unwrap();
+        assert_eq!(mode, 0);
+    }
+
+    // Opening a legacy DB must NOT block startup running VACUUM synchronously.
+    let idx = SearchIndex::open(dir.path()).unwrap();
+    assert!(idx.needs_auto_vacuum_migration());
+    {
+        let conn = super::lock(&idx.write);
+        let mode: i64 = conn
+            .pragma_query_value(None, "auto_vacuum", |r| r.get(0))
+            .unwrap();
+        assert_eq!(mode, 0, "SearchIndex::open must not block on VACUUM");
+    }
+
+    // Background migration upgrades auto_vacuum to INCREMENTAL (2) and records attempt marker.
+    idx.migrate_auto_vacuum_if_needed();
+    assert!(!idx.needs_auto_vacuum_migration());
+    {
+        let conn = super::lock(&idx.write);
+        let mode: i64 = conn
+            .pragma_query_value(None, "auto_vacuum", |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            mode, 2,
+            "legacy search.sqlite should migrate to INCREMENTAL (2)"
+        );
+        let marker: String = conn
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'auto_vacuum_migration_attempted'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(marker, "1");
+    }
+
+    // Reopening sees auto_vacuum == 2 and requires no further migration.
+    drop(idx);
+    let reopened = SearchIndex::open(dir.path()).unwrap();
+    assert!(!reopened.needs_auto_vacuum_migration());
+}

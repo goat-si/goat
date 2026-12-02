@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use goat2_contracts::MemoryIndexState;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -12,6 +12,10 @@ use crate::io::ensure_dir_no_symlinks;
 use crate::paths::INDEX_DIR;
 
 const INDEX_DB_FILE: &str = "fts.sqlite";
+const SQLITE_BUSY_TIMEOUT_MS: u64 = 5000;
+const SQLITE_WAL_AUTOCHECKPOINT_PAGES: u32 = 1000;
+const SQLITE_INCREMENTAL_VACUUM_PAGES: u32 = 256;
+const INDEX_MAINTENANCE_WRITE_INTERVAL: u64 = 128;
 
 /// One document indexed into `.index/fts.sqlite`.
 #[derive(Debug, Clone)]
@@ -42,6 +46,7 @@ pub struct MemoryIndex {
     conn: Option<Connection>,
     state: MemoryIndexState,
     last_error: Option<String>,
+    writes_since_maintenance: u64,
 }
 
 impl MemoryIndex {
@@ -62,6 +67,7 @@ impl MemoryIndex {
                     conn: None,
                     state: MemoryIndexState::Stale,
                     last_error: Some("index file missing; rebuild required".to_owned()),
+                    writes_since_maintenance: 0,
                 });
             }
             let conn = open_and_init(&db_path)?;
@@ -72,6 +78,7 @@ impl MemoryIndex {
                 conn: Some(conn),
                 state: MemoryIndexState::Ready,
                 last_error: None,
+                writes_since_maintenance: 0,
             });
         }
 
@@ -90,6 +97,7 @@ impl MemoryIndex {
                     conn: Some(conn),
                     state,
                     last_error,
+                    writes_since_maintenance: 0,
                 })
             }
             Err(err) => Ok(Self {
@@ -98,6 +106,7 @@ impl MemoryIndex {
                 conn: None,
                 state: MemoryIndexState::Error,
                 last_error: Some(err.to_string()),
+                writes_since_maintenance: 0,
             }),
         }
     }
@@ -196,6 +205,7 @@ impl MemoryIndex {
             params![doc.path, doc.content],
         )?;
         tx.commit()?;
+        self.record_write();
         Ok(())
     }
 
@@ -209,7 +219,24 @@ impl MemoryIndex {
         tx.execute("DELETE FROM docs WHERE path = ?1", params![path])?;
         tx.execute("DELETE FROM docs_fts WHERE path = ?1", params![path])?;
         tx.commit()?;
+        self.record_write();
         Ok(())
+    }
+
+    /// Best-effort SQLite hygiene: bounded incremental vacuum + non-blocking WAL checkpoint.
+    /// Never fails callers on busy/locked states.
+    pub fn maintain(&mut self, truncate: bool) {
+        if let Some(conn) = &self.conn {
+            maintain_sqlite(conn, SQLITE_INCREMENTAL_VACUUM_PAGES, truncate);
+            self.writes_since_maintenance = 0;
+        }
+    }
+
+    fn record_write(&mut self) {
+        self.writes_since_maintenance = self.writes_since_maintenance.saturating_add(1);
+        if self.writes_since_maintenance >= INDEX_MAINTENANCE_WRITE_INTERVAL {
+            self.maintain(false);
+        }
     }
 
     /// Rebuilds `.index/fts.sqlite` cleanly from scratch from the provided authoritative documents.
@@ -264,6 +291,8 @@ impl MemoryIndex {
         self.conn = Some(conn);
         self.state = MemoryIndexState::Ready;
         self.last_error = None;
+        self.writes_since_maintenance = 0;
+        self.maintain(true);
         Ok((docs.len() as u32, start.elapsed().as_millis() as u64))
     }
 
@@ -311,12 +340,56 @@ impl MemoryIndex {
     }
 }
 
+fn configure_auto_vacuum(conn: &Connection) -> Result<(), rusqlite::Error> {
+    let page_count: i64 = conn.pragma_query_value(None, "page_count", |r| r.get(0))?;
+    let current: i64 = conn.pragma_query_value(None, "auto_vacuum", |r| r.get(0))?;
+    if current != 2 {
+        conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+        if page_count > 0 {
+            let _ = conn.execute_batch("VACUUM;");
+        }
+    }
+    Ok(())
+}
+
+fn maintain_sqlite(conn: &Connection, vacuum_pages: u32, truncate: bool) {
+    // PRAGMA incremental_vacuum(N) yields one row per freed page; step through all rows so
+    // up to N pages are reclaimed rather than stopping after 1 page.
+    if let Ok(mut stmt) = conn.prepare(&format!("PRAGMA incremental_vacuum({vacuum_pages});"))
+        && let Ok(mut rows) = stmt.query([])
+    {
+        while let Ok(Some(_)) = rows.next() {}
+    }
+    let passive: rusqlite::Result<(i64, i64, i64)> =
+        conn.query_row("PRAGMA wal_checkpoint(PASSIVE);", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        });
+    let can_truncate = match passive {
+        Ok((busy, log, checkpointed)) => truncate || (busy == 0 && log > 0 && checkpointed == log),
+        Err(_) => false,
+    };
+    if can_truncate {
+        let _ = conn.busy_timeout(Duration::ZERO);
+        let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE);", [], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        });
+        let _ = conn.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS));
+    }
+}
+
 fn open_and_init(db_path: &Path) -> Result<Connection, MemoryError> {
     let conn = Connection::open(db_path)?;
+    conn.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS))?;
+    // Must be configured before journal_mode=WAL or table creation on a brand-new DB.
+    configure_auto_vacuum(&conn)?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
+    conn.pragma_update(None, "wal_autocheckpoint", SQLITE_WAL_AUTOCHECKPOINT_PAGES)?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     conn.pragma_update(None, "secure_delete", "ON")?;
-    conn.pragma_update(None, "busy_timeout", 5000)?;
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS index_meta (
             key TEXT PRIMARY KEY,
@@ -357,4 +430,104 @@ fn set_meta(conn: &Connection, key: &str, value: &str) -> Result<(), MemoryError
         params![key, value],
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn memory_index_enables_incremental_auto_vacuum_and_checkpoints_wal() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut idx = MemoryIndex::open(dir.path(), false).unwrap();
+
+        let conn = idx.conn.as_ref().expect("index conn");
+        let auto_vacuum: i64 = conn
+            .pragma_query_value(None, "auto_vacuum", |r| r.get(0))
+            .unwrap();
+        let autocheckpoint: i64 = conn
+            .pragma_query_value(None, "wal_autocheckpoint", |r| r.get(0))
+            .unwrap();
+        assert_eq!(auto_vacuum, 2, "expected auto_vacuum = INCREMENTAL (2)");
+        assert_eq!(autocheckpoint, SQLITE_WAL_AUTOCHECKPOINT_PAGES as i64);
+
+        for i in 0..48 {
+            let body = format!("memory document payload {i} {}", "x".repeat(8192));
+            idx.upsert_doc(&IndexDoc {
+                path: format!("notes/doc-{i}.md"),
+                kind: "concept".to_owned(),
+                revision: format!("rev-{i}"),
+                updated_at: "2026-12-01T00:00:00Z".to_owned(),
+                bytes: body.len() as u64,
+                content: body,
+            })
+            .unwrap();
+        }
+        for i in 0..40 {
+            idx.remove_doc(&format!("notes/doc-{i}.md")).unwrap();
+        }
+
+        let freelist_before: i64 = idx
+            .conn
+            .as_ref()
+            .unwrap()
+            .pragma_query_value(None, "freelist_count", |r| r.get(0))
+            .unwrap();
+        assert!(
+            freelist_before > 20,
+            "expected > 20 freelist pages before vacuum, got {freelist_before}"
+        );
+
+        idx.maintain(true);
+
+        let freelist_after: i64 = idx
+            .conn
+            .as_ref()
+            .unwrap()
+            .pragma_query_value(None, "freelist_count", |r| r.get(0))
+            .unwrap();
+        assert!(
+            freelist_before - freelist_after >= 20,
+            "expected incremental_vacuum to free >= 20 pages in one pass (before={freelist_before}, after={freelist_after})"
+        );
+
+        let wal_path = dir.path().join(".index/fts.sqlite-wal");
+        if wal_path.exists() {
+            assert_eq!(
+                fs::metadata(&wal_path).unwrap().len(),
+                0,
+                "expected WAL to be truncated to 0 bytes after maintenance"
+            );
+        }
+    }
+
+    #[test]
+    fn memory_index_migrates_legacy_auto_vacuum_none_to_incremental() {
+        let dir = tempfile::tempdir().unwrap();
+        let index_dir = dir.path().join(INDEX_DIR);
+        fs::create_dir_all(&index_dir).unwrap();
+        let db_path = index_dir.join(INDEX_DB_FILE);
+
+        {
+            let legacy = Connection::open(&db_path).unwrap();
+            legacy.pragma_update(None, "journal_mode", "WAL").unwrap();
+            legacy
+                .execute_batch(
+                    "CREATE TABLE index_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                     INSERT INTO index_meta (key, value) VALUES ('state', 'ready');",
+                )
+                .unwrap();
+            let mode: i64 = legacy
+                .pragma_query_value(None, "auto_vacuum", |r| r.get(0))
+                .unwrap();
+            assert_eq!(mode, 0);
+        }
+
+        let idx = MemoryIndex::open(dir.path(), true).unwrap();
+        let conn = idx.conn.as_ref().expect("migrated conn");
+        let mode: i64 = conn
+            .pragma_query_value(None, "auto_vacuum", |r| r.get(0))
+            .unwrap();
+        assert_eq!(mode, 2, "legacy DB should migrate to INCREMENTAL (2)");
+    }
 }

@@ -1306,6 +1306,10 @@ impl Host {
     /// `settled`: threads whose runs the store settled when it opened (`StartupReport.settled`).
     pub async fn start(&self, settled: &[ThreadId]) -> StoreResult<()> {
         let started = Instant::now();
+        // Capture whether this data dir already held persisted threads BEFORE `load_bots` creates
+        // the built-in bot thread on a brand-new host, so a fresh host never performs unnecessary
+        // terminal-daemon IPC while every restarted host runs startup orphan terminal reaping.
+        let had_prior_threads = !self.inner.store.cards().is_empty();
         // Restore completion watchers BEFORE settle_and_resume resumes queued runs (P1-NEW-2).
         self.inner.remote_dispatch.restore_watchers(self);
         settle::settle_and_resume(self, settled).await?;
@@ -1332,6 +1336,39 @@ impl Host {
             crate::worktree::wiring::cleanup_orphan_forks(&host).await;
         });
         self.track(&cleanup);
+        let should_reap_terminals = had_prior_threads
+            || !settled.is_empty()
+            || self.inner.terminals.has_persisted_sessions();
+        if should_reap_terminals {
+            let host = self.clone();
+            let reap_terminals = tokio::spawn(async move {
+                let store = host.inner.store.clone();
+                let threads_dir = host.inner.opts.data_dir.join("threads");
+                let index_complete = store.index_complete();
+                if let Err(err) = host
+                    .inner
+                    .terminals
+                    .reap_orphan_terminals(|tid| match store.card(&ThreadId::from(tid)) {
+                        Some(card) => card.archived_at.is_none(),
+                        None => {
+                            // Fail safe: never treat an unindexed/corrupt thread folder as deleted.
+                            !index_complete || {
+                                let safe_component = !tid.is_empty()
+                                    && tid != "."
+                                    && tid != ".."
+                                    && !tid.contains('/')
+                                    && !tid.contains('\\');
+                                safe_component && threads_dir.join(tid).exists()
+                            }
+                        }
+                    })
+                    .await
+                {
+                    tracing::warn!(error = %err, "startup orphan terminal sweep failed");
+                }
+            });
+            self.track(&reap_terminals);
+        }
         // Providers are probed on demand (first subscription or an explicit refresh), never at
         // startup: a probe runs the provider's CLI, which a host that nobody shows providers to
         // (tests, parity replays) must not do.

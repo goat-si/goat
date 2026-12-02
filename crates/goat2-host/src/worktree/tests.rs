@@ -5385,4 +5385,226 @@ mod removal_tests {
         .await;
         assert!(matches!(out, RemovalOutcome::Removed { .. }), "{out:?}");
     }
+
+    #[tokio::test]
+    async fn host_remove_worktree_reaps_active_terminals_in_worktree_and_preserves_siblings() {
+        use std::sync::Arc;
+
+        use goat2_contracts::{
+            EngineConfig, FollowUpMode, ProjectId, ProjectText, ThreadCreated, ThreadId,
+            ThreadKind, ThreadWorkspace,
+        };
+        use serde_json::json;
+
+        use crate::core::{Host, HostOptions};
+        use crate::engine::fake::{FakeEngine, FakeScript};
+        use crate::projects::{ProjectCreate, Projects, ProjectsOptions};
+        use crate::stall::StallRecorder;
+        use crate::store::{LaneAStore, ThreadStore};
+        use crate::terminal::fake_core::{FakeCore, record};
+        use crate::terminal::{TerminalConfig, TerminalService};
+        use crate::worktree::remove_host::{RemoveRefusal, RemoveRequest, host_remove_worktree};
+
+        let f = fixture().await;
+        let wt = worktree(&f, "r/term-target").await;
+        let wt_sub = wt.join("sub");
+        std::fs::create_dir_all(&wt_sub).unwrap();
+        let wt_sibling = f.data.join("worktrees").join("term-target-sibling");
+        std::fs::create_dir_all(&wt_sibling).unwrap();
+
+        let projects = Projects::open(ProjectsOptions::for_data_dir(&f.data)).unwrap();
+        projects
+            .create(ProjectCreate {
+                project_id: ProjectId::new("proj"),
+                title: ProjectText::parse("proj").unwrap(),
+                workspace_root: f.root.display().to_string(),
+                create_workspace_root_if_missing: false,
+                scripts: None,
+                key: None,
+            })
+            .unwrap();
+        drop(projects);
+
+        let (store, _) = LaneAStore::open(&f.data).unwrap();
+        let engine: EngineConfig = serde_json::from_value(json!({
+            "providerInstanceId": "codex",
+            "modelSelection": {"instanceId": "codex", "model": "test"},
+            "runtimeMode": "full-access",
+            "cwd": wt.display().to_string()
+        }))
+        .unwrap();
+        let workspace: ThreadWorkspace = serde_json::from_value(json!({
+            "mode": "worktree",
+            "root": f.root.display().to_string(),
+            "worktreePath": wt.display().to_string(),
+            "branch": "r/term-target",
+            "baseRef": null,
+            "managed": true,
+            "preparation": null
+        }))
+        .unwrap();
+        let tid = ThreadId::from("thr_wt_term");
+        store
+            .create(
+                &tid,
+                ThreadCreated {
+                    kind: ThreadKind::User,
+                    title: "wt term".into(),
+                    project_id: Some(ProjectId::new("proj")),
+                    bot_id: None,
+                    parent: None,
+                    launched_by: None,
+                    side_chat_of: None,
+                    forked_from: None,
+                    engine_ref: None,
+                    workspace: Some(workspace),
+                    client_request_id: None,
+                    request_hash: None,
+                    engine,
+                    follow_up_mode: FollowUpMode::Steer,
+                },
+            )
+            .unwrap();
+
+        // Preload a foreign unlabelled terminal in `wt`: ownership boundary must never touch it.
+        let mut foreign = record("t1", json!({}), "live");
+        foreign["cwd"] = json!(wt.display().to_string());
+        let core = FakeCore::start(vec![foreign]).await;
+
+        let mut opts = HostOptions::new(
+            f.data.clone(),
+            1,
+            "token".into(),
+            f.root.display().to_string(),
+        );
+        opts.terminal_config = Some(TerminalConfig {
+            data_dir: f.data.clone(),
+            socket: core.socket.clone(),
+            hc_program: None,
+            history_lines: 5_000,
+            history_bytes: 1 << 20,
+        });
+        let host = Host::open(
+            opts,
+            Arc::new(store),
+            Arc::new(FakeEngine::new(FakeScript::default())),
+            StallRecorder::open(&f.data).unwrap(),
+        )
+        .unwrap();
+        host.start(&[]).await.unwrap();
+
+        let terminals: Arc<TerminalService> = host.inner.terminals.clone();
+        let t_wt = terminals
+            .open(tid.as_str(), &wt.display().to_string(), vec![], 80, 24)
+            .await
+            .unwrap();
+        let t_sub = terminals
+            .open(tid.as_str(), &wt_sub.display().to_string(), vec![], 80, 24)
+            .await
+            .unwrap();
+        let t_sibling = terminals
+            .open(
+                tid.as_str(),
+                &wt_sibling.display().to_string(),
+                vec![],
+                80,
+                24,
+            )
+            .await
+            .unwrap();
+
+        // 1. If a workspace lease is held, removal is refused BEFORE reaping terminals.
+        let held_lease = crate::worktree::lease::try_share(&wt).expect("acquire shared lease");
+        let leased_refusal = host_remove_worktree(
+            &host,
+            &RemoveRequest {
+                path: Some(wt.clone()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(leased_refusal, RemoveRefusal::InUse(_)),
+            "{leased_refusal:?}"
+        );
+        assert_eq!(terminals.list(tid.as_str()).await.unwrap().len(), 3);
+        let log_while_leased = core.log();
+        assert!(
+            !log_while_leased.contains(&format!("kill {}", t_wt.address))
+                && !log_while_leased.contains(&format!("kill {}", t_sub.address)),
+            "terminals must not be killed when workspace lease refuses removal: {log_while_leased:?}"
+        );
+        drop(held_lease);
+
+        // 2. If a live agent session holds the worktree, removal is refused BEFORE reaping terminals.
+        host.inner
+            .runtime
+            .lock()
+            .unwrap()
+            .entry(tid.clone())
+            .or_default()
+            .session_alive = true;
+        let refused = host_remove_worktree(
+            &host,
+            &RemoveRequest {
+                path: Some(wt.clone()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(refused, RemoveRefusal::InUse(_)), "{refused:?}");
+        assert_eq!(terminals.list(tid.as_str()).await.unwrap().len(), 3);
+        let log_while_held = core.log();
+        assert!(
+            !log_while_held.contains(&format!("kill {}", t_wt.address))
+                && !log_while_held.contains(&format!("kill {}", t_sub.address)),
+            "terminals must not be killed when holder_now refuses removal: {log_while_held:?}"
+        );
+
+        // 3. Once clear, removal reaps active terminals in `wt` and `wt/sub`, leaves `wt-sibling`
+        //    and foreign terminals untouched, and removes the worktree cleanly.
+        host.inner
+            .runtime
+            .lock()
+            .unwrap()
+            .get_mut(&tid)
+            .unwrap()
+            .session_alive = false;
+        let removed = host_remove_worktree(
+            &host,
+            &RemoveRequest {
+                path: Some(wt.clone()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(removed.removed);
+        assert!(!wt.exists());
+
+        let log = core.log();
+        for addr in [&t_wt.address, &t_sub.address] {
+            assert!(log.contains(&format!("kill {addr}")), "{log:?}");
+            assert!(log.contains(&format!("rm {addr}")), "{log:?}");
+        }
+        assert!(
+            !log.contains(&format!("kill {}", t_sibling.address)),
+            "{log:?}"
+        );
+        assert!(
+            !log.contains(&format!("rm {}", t_sibling.address)),
+            "{log:?}"
+        );
+        assert!(!log.contains(&"kill t1".to_string()), "{log:?}");
+        assert!(!log.contains(&"rm t1".to_string()), "{log:?}");
+
+        let remaining = terminals.list(tid.as_str()).await.unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].address, t_sibling.address);
+        assert!(remaining[0].live);
+
+        host.shutdown().await;
+    }
 }

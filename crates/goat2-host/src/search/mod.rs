@@ -34,8 +34,9 @@ mod tests;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use goat2_contracts::{
     Actor, DeliveryOutcome, InputSource, LogEvent, LogLine, ProjectId, ThreadCard, ThreadId,
@@ -211,6 +212,63 @@ pub struct SearchIndex {
     /// index to its end: one consumer at a time, so a rebuild never ends while the background
     /// worker still holds a thread it took.
     pass: Mutex<()>,
+    /// Counts mutating index operations between best-effort incremental vacuum + WAL checkpoints.
+    writes_since_maintenance: AtomicU64,
+    /// True when a pre-existing DB opened with `auto_vacuum != INCREMENTAL` and has not yet had
+    /// a one-time background migration attempt recorded in `meta`.
+    needs_auto_vacuum_migration: AtomicBool,
+}
+
+const SQLITE_BUSY_TIMEOUT_MS: u64 = 5000;
+const SQLITE_WAL_AUTOCHECKPOINT_PAGES: u32 = 1000;
+const SQLITE_INCREMENTAL_VACUUM_PAGES: u32 = 256;
+const SEARCH_MAINTENANCE_WRITE_INTERVAL: u64 = 128;
+const AUTO_VACUUM_MIGRATION_MAX_BYTES: i64 = 256 * 1024 * 1024;
+const META_AUTO_VACUUM_MIGRATION_ATTEMPTED: &str = "auto_vacuum_migration_attempted";
+
+/// Configures `auto_vacuum = INCREMENTAL` synchronously for brand-new databases (`page_count == 0`).
+/// Returns `Ok(true)` if an existing database has `auto_vacuum != 2` so migration can run in the
+/// background without blocking host startup.
+fn configure_auto_vacuum(conn: &Connection) -> Result<bool, rusqlite::Error> {
+    let page_count: i64 = conn.pragma_query_value(None, "page_count", |r| r.get(0))?;
+    let current: i64 = conn.pragma_query_value(None, "auto_vacuum", |r| r.get(0))?;
+    if current == 2 {
+        return Ok(false);
+    }
+    if page_count == 0 {
+        conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+        return Ok(false);
+    }
+    Ok(true)
+}
+
+fn maintain_sqlite(conn: &Connection, vacuum_pages: u32, truncate: bool) {
+    // PRAGMA incremental_vacuum(N) yields one row per freed page; step through all rows so
+    // up to N pages are reclaimed rather than stopping after 1 page.
+    if let Ok(mut stmt) = conn.prepare(&format!("PRAGMA incremental_vacuum({vacuum_pages});"))
+        && let Ok(mut rows) = stmt.query([])
+    {
+        while let Ok(Some(_)) = rows.next() {}
+    }
+    let passive: rusqlite::Result<(i64, i64, i64)> =
+        conn.query_row("PRAGMA wal_checkpoint(PASSIVE);", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        });
+    let can_truncate = match passive {
+        Ok((busy, log, checkpointed)) => truncate || (busy == 0 && log > 0 && checkpointed == log),
+        Err(_) => false,
+    };
+    if can_truncate {
+        let _ = conn.busy_timeout(Duration::ZERO);
+        let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE);", [], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        });
+        let _ = conn.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS));
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -333,11 +391,14 @@ impl SearchIndex {
 
     fn open_path(path: &Path) -> SearchResult<Self> {
         let write = Connection::open(path)?;
+        write.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS))?;
+        // Must be configured before journal_mode=WAL or table creation on a brand-new DB.
+        let legacy_auto_vacuum = configure_auto_vacuum(&write)?;
         write.pragma_update(None, "journal_mode", "WAL")?;
+        write.pragma_update(None, "wal_autocheckpoint", SQLITE_WAL_AUTOCHECKPOINT_PAGES)?;
         // A cache: a crash may lose the last writes, and the catch-up at the next start repairs
         // them from appliedSeq. No fsync on the append path.
         write.pragma_update(None, "synchronous", "OFF")?;
-        write.busy_timeout(std::time::Duration::from_secs(5))?;
         // A file that has the meta table but lost another table is not trusted: recreating
         // only the lost table would leave `complete` set over an empty one.
         let tables: HashSet<String> = {
@@ -373,6 +434,18 @@ impl SearchIndex {
                 r.get(0)
             })
             .optional()?;
+        let migration_attempted: Option<String> = if legacy_auto_vacuum {
+            write
+                .query_row(
+                    "SELECT value FROM meta WHERE key = ?1",
+                    [META_AUTO_VACUUM_MIGRATION_ATTEMPTED],
+                    |r| r.get(0),
+                )
+                .optional()?
+        } else {
+            None
+        };
+        let needs_auto_vacuum_migration = legacy_auto_vacuum && migration_attempted.is_none();
         let read = Connection::open(path)?;
         read.busy_timeout(std::time::Duration::from_secs(5))?;
         Ok(Self {
@@ -384,9 +457,111 @@ impl SearchIndex {
             stop: AtomicBool::new(false),
             wake: (Mutex::new(()), std::sync::Condvar::new()),
             worker: Mutex::new(None),
-            generation: std::sync::atomic::AtomicU64::new(0),
+            generation: AtomicU64::new(0),
             pass: Mutex::new(()),
+            writes_since_maintenance: AtomicU64::new(0),
+            needs_auto_vacuum_migration: AtomicBool::new(needs_auto_vacuum_migration),
         })
+    }
+
+    /// True if a pre-existing DB needs a one-time background migration to `auto_vacuum = INCREMENTAL`.
+    pub fn needs_auto_vacuum_migration(&self) -> bool {
+        self.needs_auto_vacuum_migration.load(Ordering::SeqCst)
+    }
+
+    /// One-time background migration for pre-existing `search.sqlite` databases created with
+    /// `auto_vacuum = NONE`. Records an attempt marker in `meta` so errors never retry endlessly,
+    /// and skips databases larger than 256 MiB.
+    pub fn migrate_auto_vacuum_if_needed(&self) {
+        let conn = lock(&self.write);
+        let current: i64 = match conn.pragma_query_value(None, "auto_vacuum", |r| r.get(0)) {
+            Ok(v) => v,
+            Err(why) => {
+                tracing::warn!(%why, "search index auto_vacuum check failed");
+                self.needs_auto_vacuum_migration
+                    .store(false, Ordering::SeqCst);
+                return;
+            }
+        };
+        if current == 2 {
+            self.needs_auto_vacuum_migration
+                .store(false, Ordering::SeqCst);
+            return;
+        }
+        let attempted: Option<String> = conn
+            .query_row(
+                "SELECT value FROM meta WHERE key = ?1",
+                [META_AUTO_VACUUM_MIGRATION_ATTEMPTED],
+                |r| r.get(0),
+            )
+            .optional()
+            .unwrap_or(None);
+        if attempted.is_some() {
+            self.needs_auto_vacuum_migration
+                .store(false, Ordering::SeqCst);
+            return;
+        }
+        let page_count: i64 = conn
+            .pragma_query_value(None, "page_count", |r| r.get(0))
+            .unwrap_or(0);
+        let page_size: i64 = conn
+            .pragma_query_value(None, "page_size", |r| r.get(0))
+            .unwrap_or(4096);
+        let db_bytes = page_count.saturating_mul(page_size);
+        if db_bytes > AUTO_VACUUM_MIGRATION_MAX_BYTES {
+            tracing::info!(
+                db_bytes,
+                max_bytes = AUTO_VACUUM_MIGRATION_MAX_BYTES,
+                "skipping search index auto_vacuum VACUUM migration above size cap"
+            );
+            let _ = conn.execute(
+                "INSERT INTO meta (key, value) VALUES (?1, 'skipped_size')
+                 ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                [META_AUTO_VACUUM_MIGRATION_ATTEMPTED],
+            );
+            self.needs_auto_vacuum_migration
+                .store(false, Ordering::SeqCst);
+            return;
+        }
+        if let Err(why) = conn.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, '1')
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            [META_AUTO_VACUUM_MIGRATION_ATTEMPTED],
+        ) {
+            tracing::warn!(%why, "failed to record search index auto_vacuum migration attempt");
+            self.needs_auto_vacuum_migration
+                .store(false, Ordering::SeqCst);
+            return;
+        }
+        if let Err(why) = conn.pragma_update(None, "auto_vacuum", "INCREMENTAL") {
+            tracing::warn!(%why, "failed to set search index auto_vacuum = INCREMENTAL");
+            self.needs_auto_vacuum_migration
+                .store(false, Ordering::SeqCst);
+            return;
+        }
+        if let Err(why) = conn.execute_batch("VACUUM;") {
+            tracing::warn!(%why, "search index one-time auto_vacuum VACUUM failed");
+        }
+        self.needs_auto_vacuum_migration
+            .store(false, Ordering::SeqCst);
+    }
+
+    /// Best-effort SQLite hygiene: bounded incremental vacuum + non-blocking WAL checkpoint.
+    /// Never fails callers or blocks concurrent readers.
+    pub fn maintain(&self, truncate: bool) {
+        let conn = lock(&self.write);
+        maintain_sqlite(&conn, SQLITE_INCREMENTAL_VACUUM_PAGES, truncate);
+        self.writes_since_maintenance.store(0, Ordering::Relaxed);
+    }
+
+    pub(super) fn maybe_maintain_locked(&self, conn: &Connection) {
+        let prev = self
+            .writes_since_maintenance
+            .fetch_add(1, Ordering::Relaxed);
+        if prev + 1 >= SEARCH_MAINTENANCE_WRITE_INTERVAL {
+            self.writes_since_maintenance.store(0, Ordering::Relaxed);
+            maintain_sqlite(conn, SQLITE_INCREMENTAL_VACUUM_PAGES, false);
+        }
     }
 
     pub fn path(&self) -> &Path {
@@ -507,6 +682,7 @@ impl SearchIndex {
             }
             write_row(&tx, &live, indexed_seq, missing_to, row.map(|r| r.meta_seq))?;
             tx.commit()?;
+            self.maybe_maintain_locked(&conn);
             return Ok(count);
         }
         Err(SearchError::Store(format!(
@@ -519,6 +695,8 @@ impl SearchIndex {
         let conn = lock(&self.write);
         if let Err(why) = delete_thread_rows(&conn, id.as_str()) {
             tracing::warn!(thread = %id, %why, "search index delete failed");
+        } else {
+            self.maybe_maintain_locked(&conn);
         }
     }
 
@@ -598,6 +776,9 @@ impl SearchIndex {
                 total: report.threads,
             });
         }
+        if report.removed > 0 || report.read > 0 {
+            self.maintain(true);
+        }
         report.millis = started.elapsed().as_millis() as u64;
         Ok(report)
     }
@@ -621,6 +802,7 @@ impl SearchIndex {
         }
         self.reset_backfill();
         while self.backfill_step_locked(store, &backfill::NoPressure, usize::MAX)? == Step::More {}
+        self.maintain(true);
         Ok(lock(&self.backfill).progress)
     }
 }

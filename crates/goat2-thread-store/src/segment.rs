@@ -157,6 +157,18 @@ pub fn write(
 pub fn for_each_line<E: From<io::Error>>(
     seg: &Segment,
     corrupt: impl Fn(String) -> E,
+    f: impl FnMut(&[u8]) -> Result<bool, E>,
+) -> Result<(), E> {
+    for_each_line_bounded(seg, None, None, corrupt, f)
+}
+
+/// Like [for_each_line], with optional per-line and total decompressed byte caps so a malformed
+/// segment without newlines cannot allocate unbounded memory.
+pub fn for_each_line_bounded<E: From<io::Error>>(
+    seg: &Segment,
+    max_line_bytes: Option<usize>,
+    max_total_bytes: Option<usize>,
+    corrupt: impl Fn(String) -> E,
     mut f: impl FnMut(&[u8]) -> Result<bool, E>,
 ) -> Result<(), E> {
     let classify = |e: io::Error| -> E {
@@ -173,11 +185,31 @@ pub fn for_each_line<E: From<io::Error>>(
     let decoder = zstd::stream::read::Decoder::new(file).map_err(classify)?;
     let mut reader = BufReader::new(decoder);
     let mut buf = Vec::new();
+    let mut total_read: usize = 0;
     loop {
         buf.clear();
-        let n = reader.read_until(b'\n', &mut buf).map_err(classify)?;
+        let n = match max_line_bytes {
+            Some(limit) => {
+                let cap = limit.saturating_add(1) as u64;
+                let mut limited = (&mut reader).take(cap);
+                limited.read_until(b'\n', &mut buf).map_err(classify)?
+            }
+            None => reader.read_until(b'\n', &mut buf).map_err(classify)?,
+        };
         if n == 0 {
             return Ok(());
+        }
+        if let Some(limit) = max_line_bytes {
+            let line_len = buf.strip_suffix(b"\n").map_or(buf.len(), |s| s.len());
+            if line_len > limit || (buf.len() > limit && !buf.ends_with(b"\n")) {
+                return Err(corrupt(format!("line exceeds {limit} byte limit")));
+            }
+        }
+        if let Some(max_total) = max_total_bytes {
+            total_read = total_read
+                .checked_add(n)
+                .filter(|&b| b <= max_total)
+                .ok_or_else(|| corrupt(format!("segment exceeds {max_total} byte limit")))?;
         }
         let line = buf.strip_suffix(b"\n").unwrap_or(&buf);
         if !f(line)? {
@@ -266,6 +298,30 @@ mod tests {
                 tiled: vec![seg(1, 9)],
                 pending: seg(10, 30)
             })
+        );
+    }
+
+    #[test]
+    fn bounded_line_reader_rejects_oversized_line_without_newline() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(file_name(1, 1));
+        {
+            let file = File::create(&path).unwrap();
+            let mut enc = zstd::stream::write::Encoder::new(file, LEVEL).unwrap();
+            enc.include_checksum(true).unwrap();
+            enc.write_all(&vec![b'a'; 1024]).unwrap();
+            enc.finish().unwrap();
+        }
+        let seg = Segment {
+            first: 1,
+            last: 1,
+            path,
+        };
+        let err = for_each_line_bounded(&seg, Some(64), None, io::Error::other, |_| Ok(true))
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("exceeds 64 byte limit"),
+            "unexpected error: {err}"
         );
     }
 }

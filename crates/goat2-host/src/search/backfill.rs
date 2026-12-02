@@ -510,6 +510,7 @@ impl SearchIndex {
             let indexed_seq = row.as_ref().map_or(read_to, |r| r.indexed_seq.max(read_to));
             write_row(&tx, &live, indexed_seq, 0, row.map(|r| r.meta_seq))?;
             tx.commit()?;
+            self.maybe_maintain_locked(&conn);
             return Ok(());
         }
         Err(SearchError::Store(format!(
@@ -529,7 +530,10 @@ impl SearchIndex {
         let mut worker = lock(&self.worker);
         {
             let mut state = lock(&self.backfill);
-            if state.started || self.is_complete() || self.stop.load(Ordering::SeqCst) {
+            if state.started
+                || (self.is_complete() && !self.needs_auto_vacuum_migration())
+                || self.stop.load(Ordering::SeqCst)
+            {
                 return;
             }
             state.started = true;
@@ -546,6 +550,13 @@ impl SearchIndex {
 
     fn run_backfill(&self, store: Weak<dyn ThreadStore>, pressure: Arc<dyn Pressure>) {
         lower_thread_priority();
+        if self.is_complete() {
+            if !self.stop.load(Ordering::SeqCst) {
+                self.migrate_auto_vacuum_if_needed();
+                self.maintain(true);
+            }
+            return;
+        }
         let started = std::time::Instant::now();
         loop {
             let mut step = Step::More;
@@ -573,6 +584,8 @@ impl SearchIndex {
             }
             match step {
                 Step::Done | Step::Stalled => {
+                    self.migrate_auto_vacuum_if_needed();
+                    self.maintain(true);
                     tracing::info!(
                         ?step,
                         progress = ?lock(&self.backfill).progress,
@@ -609,6 +622,7 @@ impl SearchIndex {
         {
             let _ = handle.join();
         }
+        self.maintain(true);
     }
 }
 

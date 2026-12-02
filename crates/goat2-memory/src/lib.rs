@@ -1713,7 +1713,8 @@ impl MemoryStore {
             self.config.history_max_versions,
             self.config.history_max_bytes_per_file,
         )?;
-        self.sync_db.run_incremental_vacuum()?;
+        self.sync_db.run_incremental_vacuum_with_checkpoint(true)?;
+        self.index.maintain(true);
 
         let journal_deleted_ops = ack_gc
             .ack_deleted_ops

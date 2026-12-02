@@ -2307,3 +2307,528 @@ async fn git_branch_ops_create_checkout_delete_and_worktree_safety() {
         Err(ForgeHostError::Precondition(_))
     ));
 }
+
+#[tokio::test]
+async fn thread_pull_request_discovers_additional_open_prs_even_when_siblings_are_already_linked() {
+    use super::git_actions::{CreatePrInput, ForgePrDriver, GitActionError};
+    use super::host::{ForgeHost, ForgeHostConfig};
+    use goat2_contracts::ThreadId;
+
+    struct MultiOpenPrDriver {
+        by_branch: std::sync::Mutex<HashMap<String, Vec<PullRequestSummary>>>,
+    }
+
+    #[async_trait]
+    impl ForgePrDriver for MultiOpenPrDriver {
+        async fn check_ready(&self, _cwd: &std::path::Path) -> Result<(), GitActionError> {
+            Ok(())
+        }
+
+        async fn find_open_pr(
+            &self,
+            _cwd: &std::path::Path,
+            head_branch: &str,
+        ) -> Result<Option<PullRequestSummary>, GitActionError> {
+            Ok(self
+                .by_branch
+                .lock()
+                .unwrap()
+                .get(head_branch)
+                .and_then(|v| v.first().cloned()))
+        }
+
+        async fn find_open_prs(
+            &self,
+            _cwd: &std::path::Path,
+            head_branch: &str,
+        ) -> Result<Vec<PullRequestSummary>, GitActionError> {
+            Ok(self
+                .by_branch
+                .lock()
+                .unwrap()
+                .get(head_branch)
+                .cloned()
+                .unwrap_or_default())
+        }
+
+        async fn create_pr(
+            &self,
+            _cwd: &std::path::Path,
+            _input: CreatePrInput,
+        ) -> Result<PullRequestSummary, GitActionError> {
+            Err(GitActionError::Unavailable("not used".into()))
+        }
+    }
+
+    let (_dir, _bare, work) = init_test_repo_with_origin();
+    let data = tempfile::tempdir().unwrap();
+
+    // Push a second branch `feat/stack` so it has an upstream tracking ref.
+    run_git_sync(&work, &["checkout", "-b", "feat/stack"]);
+    std::fs::write(work.join("stack.txt"), "stacked\n").unwrap();
+    run_git_sync(&work, &["add", "stack.txt"]);
+    run_git_sync(&work, &["commit", "-m", "stack commit"]);
+    run_git_sync(&work, &["push", "-u", "origin", "feat/stack"]);
+
+    // Thread already has two linked PRs: PR #1 (open on feat/base) and PR #2 (merged on feat/stack).
+    let mut pr1 = make_pr_summary(1, "feat/base", PullRequestState::Open, "Base PR");
+    pr1.additions = Some(42);
+    let pr2_merged = make_pr_summary(2, "feat/stack", PullRequestState::Merged, "Old Merged PR");
+
+    // Two new open PRs exist on `feat/stack` (e.g., targeting different bases).
+    let pr3 = make_pr_summary(3, "feat/stack", PullRequestState::Open, "Stack PR Main");
+    let mut pr4 = make_pr_summary(4, "feat/stack", PullRequestState::Open, "Stack PR Release");
+    pr4.base_branch = "release/1.0".into();
+
+    let mut pr3_fresh = pr3.clone();
+    pr3_fresh.title = "Stack PR Main Fresh".into();
+    let mut pr4_fresh = pr4.clone();
+    pr4_fresh.title = "Stack PR Release Fresh".into();
+
+    let driver = Arc::new(MultiOpenPrDriver {
+        by_branch: std::sync::Mutex::new(HashMap::from([(
+            "feat/stack".to_owned(),
+            vec![pr3.clone(), pr4.clone()],
+        )])),
+    });
+    let backend = MultiPrBackend::new(vec![
+        pr1.clone(),
+        pr2_merged.clone(),
+        pr3_fresh.clone(),
+        pr4_fresh.clone(),
+    ]);
+
+    let forge = ForgeHost::open(
+        data.path().to_path_buf(),
+        Some(ForgeHostConfig {
+            service: Some(ForgeService::new(backend)),
+            pr_driver: Some(driver.clone()),
+            ..Default::default()
+        }),
+        None,
+    );
+
+    let tid = ThreadId::new("th-multi-discover");
+    forge.link_thread_pr(tid.clone(), work.clone(), pr1.clone());
+    forge.link_thread_pr(tid.clone(), work.clone(), pr2_merged.clone());
+
+    // 1. thread_pull_request(refresh=true) discovers BOTH #3 and #4 even though #1 and #2 are
+    //    already linked, preserves #1 and #2, and refreshes all four.
+    let status = forge
+        .thread_pull_request(&tid, Some(work.clone()), true)
+        .await
+        .unwrap();
+    let prs = status.pull_requests.expect("pull_requests present");
+    let nums: Vec<u32> = prs.iter().map(|p| p.number.get()).collect();
+    assert_eq!(nums, vec![1, 2, 3, 4]);
+    assert_eq!(prs[0].additions, Some(42));
+    assert_eq!(prs[2].title, "Stack PR Main Fresh");
+    assert_eq!(prs[3].title, "Stack PR Release Fresh");
+    assert_eq!(status.pull_request.as_ref().unwrap().number.get(), 4);
+
+    // 2. git_status on a branch that only has a merged linked PR still discovers a newly opened PR.
+    let tid2 = ThreadId::new("th-merged-then-open");
+    forge.link_thread_pr(tid2.clone(), work.clone(), pr2_merged);
+    let gs = forge.git_status(&work, Some(&tid2), true).await.unwrap();
+    assert_eq!(gs.pr.as_ref().map(|p| p.number.get()), Some(3));
+    let linked_tid2: Vec<u32> = forge
+        .linked_thread_prs(&tid2)
+        .into_iter()
+        .map(|l| l.summary.number.get())
+        .collect();
+    assert_eq!(linked_tid2, vec![2, 3, 4]);
+}
+
+#[tokio::test]
+async fn thread_pull_request_fetches_linked_prs_with_bounded_concurrency_and_stable_order() {
+    use std::collections::HashSet;
+
+    use super::host::{ForgeHost, ForgeHostConfig, THREAD_PR_FETCH_CONCURRENCY};
+    use goat2_contracts::ThreadId;
+
+    struct BoundedConcurrencyBackend {
+        summaries: HashMap<u32, PullRequestSummary>,
+        unavailable: HashSet<u32>,
+        in_flight: AtomicUsize,
+        max_in_flight: AtomicUsize,
+        reached_bound: AtomicBool,
+        gate: tokio::sync::Notify,
+    }
+
+    #[async_trait]
+    impl ForgeBackend for BoundedConcurrencyBackend {
+        async fn read_pull_request(
+            &self,
+            request: &PullRequestRef,
+        ) -> Result<PullRequestSummary, ForgeBackendError> {
+            Ok(self.read_detail(request).await?.summary)
+        }
+
+        async fn read_detail(
+            &self,
+            request: &PullRequestRef,
+        ) -> Result<protocol::PullRequestDetail, ForgeBackendError> {
+            let num = request.number.get();
+            let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+            self.max_in_flight.fetch_max(now, Ordering::SeqCst);
+
+            // Wait until THREAD_PR_FETCH_CONCURRENCY requests are simultaneously in flight.
+            // A serial N+1 loop can only ever reach in_flight == 1 and will time out and fail.
+            if !self.reached_bound.load(Ordering::SeqCst) {
+                if now >= THREAD_PR_FETCH_CONCURRENCY {
+                    self.reached_bound.store(true, Ordering::SeqCst);
+                    self.gate.notify_waiters();
+                } else {
+                    let notified = self.gate.notified();
+                    if !self.reached_bound.load(Ordering::SeqCst) {
+                        let _ = tokio::time::timeout(Duration::from_secs(2), notified).await;
+                    }
+                }
+            }
+
+            // Hold briefly so any violation of the concurrency bound would be observed.
+            tokio::time::sleep(Duration::from_millis(15)).await;
+            self.in_flight.fetch_sub(1, Ordering::SeqCst);
+
+            if self.unavailable.contains(&num) {
+                return Err(Box::new(ForgeError::Unavailable));
+            }
+            let summary = self
+                .summaries
+                .get(&num)
+                .cloned()
+                .ok_or_else(|| Box::new(ForgeError::NotFound) as ForgeBackendError)?;
+            Ok(protocol::PullRequestDetail {
+                summary,
+                body: Some(format!("Body {num}")),
+                head_sha: Some(format!("sha-{num}")),
+                reviewers: None,
+                checks: None,
+                merge_capabilities: None,
+            })
+        }
+    }
+
+    let data = tempfile::tempdir().unwrap();
+    let cwd = data.path().to_path_buf();
+    let total_prs: u32 = 10;
+
+    let mut summaries = HashMap::new();
+    for num in 1..=total_prs {
+        // Leave PR #7 missing (NotFound) to prove partial-error fallback under concurrency.
+        if num != 7 {
+            summaries.insert(
+                num,
+                make_pr_summary(
+                    num,
+                    &format!("feat/pr-{num}"),
+                    PullRequestState::Open,
+                    &format!("PR {num} Fresh"),
+                ),
+            );
+        }
+    }
+    let backend = Arc::new(BoundedConcurrencyBackend {
+        summaries,
+        unavailable: HashSet::from([4]),
+        in_flight: AtomicUsize::new(0),
+        max_in_flight: AtomicUsize::new(0),
+        reached_bound: AtomicBool::new(false),
+        gate: tokio::sync::Notify::new(),
+    });
+
+    let forge = ForgeHost::open(
+        data.path().to_path_buf(),
+        Some(ForgeHostConfig {
+            service: Some(ForgeService::new(backend.clone())),
+            ..Default::default()
+        }),
+        None,
+    );
+    let tid = ThreadId::new("th-concurrent-prs");
+    for num in 1..=total_prs {
+        forge.link_thread_pr(
+            tid.clone(),
+            cwd.clone(),
+            make_pr_summary(
+                num,
+                &format!("feat/pr-{num}"),
+                PullRequestState::Open,
+                &format!("PR {num} Cached"),
+            ),
+        );
+    }
+
+    let status = forge.thread_pull_request(&tid, None, true).await.unwrap();
+    let max_seen = backend.max_in_flight.load(Ordering::SeqCst);
+    assert!(
+        backend.reached_bound.load(Ordering::SeqCst),
+        "expected concurrent execution reaching bound {THREAD_PR_FETCH_CONCURRENCY}, saw max {max_seen}"
+    );
+    assert_eq!(
+        max_seen, THREAD_PR_FETCH_CONCURRENCY,
+        "concurrency must be strictly bounded to {THREAD_PR_FETCH_CONCURRENCY}"
+    );
+
+    let prs = status.pull_requests.expect("pull_requests present");
+    assert_eq!(prs.len(), total_prs as usize);
+    for (idx, pr) in prs.iter().enumerate() {
+        let num = (idx + 1) as u32;
+        assert_eq!(
+            pr.number.get(),
+            num,
+            "original link order must be preserved"
+        );
+        if num == 4 || num == 7 {
+            assert_eq!(pr.title, format!("PR {num} Cached"));
+        } else {
+            assert_eq!(pr.title, format!("PR {num} Fresh"));
+        }
+    }
+    assert_eq!(
+        status.pull_request.as_ref().unwrap().number.get(),
+        total_prs
+    );
+    assert_eq!(
+        status.detail.as_ref().and_then(|d| d.head_sha.as_deref()),
+        Some("sha-10")
+    );
+}
+
+#[tokio::test]
+async fn git_status_caches_discovery_after_merged_pr_and_invalidates_on_push() {
+    use super::git_actions::{CreatePrInput, ForgePrDriver, GitActionError, StackedActionInput};
+    use super::host::{ForgeHost, ForgeHostConfig};
+    use goat2_contracts::{GitStackedAction, ThreadId};
+
+    struct CountingPrDriver {
+        calls: AtomicUsize,
+        prs: std::sync::Mutex<HashMap<String, Vec<PullRequestSummary>>>,
+    }
+
+    #[async_trait]
+    impl ForgePrDriver for CountingPrDriver {
+        async fn check_ready(&self, _cwd: &std::path::Path) -> Result<(), GitActionError> {
+            Ok(())
+        }
+
+        async fn find_open_pr(
+            &self,
+            cwd: &std::path::Path,
+            head_branch: &str,
+        ) -> Result<Option<PullRequestSummary>, GitActionError> {
+            Ok(self
+                .find_open_prs(cwd, head_branch)
+                .await?
+                .into_iter()
+                .next())
+        }
+
+        async fn find_open_prs(
+            &self,
+            _cwd: &std::path::Path,
+            head_branch: &str,
+        ) -> Result<Vec<PullRequestSummary>, GitActionError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(self
+                .prs
+                .lock()
+                .unwrap()
+                .get(head_branch)
+                .cloned()
+                .unwrap_or_default())
+        }
+
+        async fn create_pr(
+            &self,
+            _cwd: &std::path::Path,
+            _input: CreatePrInput,
+        ) -> Result<PullRequestSummary, GitActionError> {
+            Err(GitActionError::Unavailable("not used".into()))
+        }
+    }
+
+    let (_dir, _bare, work) = init_test_repo_with_origin();
+    let data = tempfile::tempdir().unwrap();
+    run_git_sync(&work, &["checkout", "-b", "feat/merged-watch"]);
+    std::fs::write(work.join("m.txt"), "rev1\n").unwrap();
+    run_git_sync(&work, &["add", "m.txt"]);
+    run_git_sync(&work, &["commit", "-m", "rev1"]);
+    run_git_sync(&work, &["push", "-u", "origin", "feat/merged-watch"]);
+
+    let driver = Arc::new(CountingPrDriver {
+        calls: AtomicUsize::new(0),
+        prs: std::sync::Mutex::new(HashMap::new()),
+    });
+    let forge = ForgeHost::open(
+        data.path().to_path_buf(),
+        Some(ForgeHostConfig {
+            pr_driver: Some(driver.clone()),
+            ..Default::default()
+        }),
+        None,
+    );
+    let tid = ThreadId::new("th-cache-merged");
+    let merged = make_pr_summary(
+        11,
+        "feat/merged-watch",
+        PullRequestState::Merged,
+        "Merged PR #11",
+    );
+    forge.link_thread_pr(tid.clone(), work.clone(), merged);
+
+    // 1. Repeated git_status calls on a merged branch hit the discovery TTL cache (only 1 driver
+    //    invocation across 3 polls) and continue returning the merged PR summary.
+    for _ in 0..3 {
+        let gs = forge.git_status(&work, Some(&tid), true).await.unwrap();
+        assert_eq!(gs.pr.as_ref().map(|p| p.number.get()), Some(11));
+    }
+    assert_eq!(
+        driver.calls.load(Ordering::SeqCst),
+        1,
+        "empty discovery result must be cached across repeated git_status ticks"
+    );
+
+    // 2. A push invalidates the discovery cache so a newly opened PR is discovered immediately.
+    let reopened = make_pr_summary(
+        12,
+        "feat/merged-watch",
+        PullRequestState::Open,
+        "Follow-up PR #12",
+    );
+    driver
+        .prs
+        .lock()
+        .unwrap()
+        .insert("feat/merged-watch".into(), vec![reopened]);
+
+    std::fs::write(work.join("m.txt"), "v2\n").unwrap();
+    run_git_sync(&work, &["add", "m.txt"]);
+    run_git_sync(&work, &["commit", "-m", "v2"]);
+    forge
+        .git_run_action(
+            StackedActionInput {
+                cwd: work.clone(),
+                action: GitStackedAction::Push,
+                commit_message: None,
+                feature_branch: false,
+                branch_name: None,
+                file_paths: None,
+                pr_title: None,
+                pr_body: None,
+                pr_base_branch: None,
+                pr_draft: false,
+            },
+            Some(tid.clone()),
+        )
+        .await
+        .unwrap();
+
+    let gs_after = forge.git_status(&work, Some(&tid), true).await.unwrap();
+    assert_eq!(gs_after.pr.as_ref().map(|p| p.number.get()), Some(12));
+    assert_eq!(driver.calls.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn thread_pull_request_does_not_auto_link_prs_from_unrelated_branch() {
+    use super::git_actions::{CreatePrInput, ForgePrDriver, GitActionError};
+    use super::host::{ForgeHost, ForgeHostConfig};
+    use goat2_contracts::ThreadId;
+
+    struct BranchDriver {
+        calls: AtomicUsize,
+        by_branch: HashMap<String, Vec<PullRequestSummary>>,
+    }
+
+    #[async_trait]
+    impl ForgePrDriver for BranchDriver {
+        async fn check_ready(&self, _cwd: &std::path::Path) -> Result<(), GitActionError> {
+            Ok(())
+        }
+
+        async fn find_open_pr(
+            &self,
+            cwd: &std::path::Path,
+            head_branch: &str,
+        ) -> Result<Option<PullRequestSummary>, GitActionError> {
+            Ok(self
+                .find_open_prs(cwd, head_branch)
+                .await?
+                .into_iter()
+                .next())
+        }
+
+        async fn find_open_prs(
+            &self,
+            _cwd: &std::path::Path,
+            head_branch: &str,
+        ) -> Result<Vec<PullRequestSummary>, GitActionError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(self.by_branch.get(head_branch).cloned().unwrap_or_default())
+        }
+
+        async fn create_pr(
+            &self,
+            _cwd: &std::path::Path,
+            _input: CreatePrInput,
+        ) -> Result<PullRequestSummary, GitActionError> {
+            Err(GitActionError::Unavailable("not used".into()))
+        }
+    }
+
+    let (_dir, _bare, work) = init_test_repo_with_origin();
+    let data = tempfile::tempdir().unwrap();
+
+    // Check out an unrelated branch with an upstream tracking ref in the shared repo root.
+    run_git_sync(&work, &["checkout", "-b", "feat/unrelated"]);
+    std::fs::write(work.join("u.txt"), "unrelated\n").unwrap();
+    run_git_sync(&work, &["add", "u.txt"]);
+    run_git_sync(&work, &["commit", "-m", "unrelated commit"]);
+    run_git_sync(&work, &["push", "-u", "origin", "feat/unrelated"]);
+
+    let pr_a = make_pr_summary(21, "feat/a", PullRequestState::Open, "Thread A PR");
+    let pr_unrelated = make_pr_summary(
+        99,
+        "feat/unrelated",
+        PullRequestState::Open,
+        "Unrelated Branch PR",
+    );
+
+    let driver = Arc::new(BranchDriver {
+        calls: AtomicUsize::new(0),
+        by_branch: HashMap::from([("feat/unrelated".to_owned(), vec![pr_unrelated])]),
+    });
+    let backend = MultiPrBackend::new(vec![pr_a.clone()]);
+    let forge = ForgeHost::open(
+        data.path().to_path_buf(),
+        Some(ForgeHostConfig {
+            service: Some(ForgeService::new(backend)),
+            pr_driver: Some(driver.clone()),
+            ..Default::default()
+        }),
+        None,
+    );
+
+    let tid = ThreadId::new("th-scoped-branch");
+    forge.link_thread_pr(tid.clone(), work.clone(), pr_a);
+
+    // Refreshing `th-scoped-branch` while `feat/unrelated` is checked out must NOT call discovery
+    // or auto-link PR #99 onto `th-scoped-branch`.
+    let status = forge
+        .thread_pull_request(&tid, Some(work.clone()), true)
+        .await
+        .unwrap();
+    let nums: Vec<u32> = status
+        .pull_requests
+        .expect("pull_requests")
+        .into_iter()
+        .map(|p| p.number.get())
+        .collect();
+    assert_eq!(nums, vec![21]);
+    assert_eq!(
+        driver.calls.load(Ordering::SeqCst),
+        0,
+        "must not query discovery for an unrelated checked-out branch"
+    );
+    assert_eq!(forge.linked_thread_prs(&tid).len(), 1);
+}
