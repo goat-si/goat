@@ -41,6 +41,23 @@ pub(crate) fn current_active_code_cell() -> Option<ActiveCodeCellCall> {
     ACTIVE_CODE_CELL_CALL.try_with(Clone::clone).ok()
 }
 
+/// MCP progress sink bound around a `code.run` request when the client passes `_meta.progressToken`.
+#[derive(Clone)]
+pub(crate) struct ActiveMcpProgress {
+    pub(crate) peer: rmcp::Peer<rmcp::RoleServer>,
+    pub(crate) token: rmcp::model::ProgressToken,
+}
+
+tokio::task_local! {
+    /// Per-request MCP progress sink bound around `code.run` (`goat_run`).
+    pub(crate) static ACTIVE_MCP_PROGRESS: ActiveMcpProgress;
+}
+
+/// Clone the task-local `ActiveMcpProgress` for the current async task, if present.
+pub(crate) fn current_mcp_progress() -> Option<ActiveMcpProgress> {
+    ACTIVE_MCP_PROGRESS.try_with(Clone::clone).ok()
+}
+
 struct ReadInflightGuard<'a>(&'a AtomicU32);
 impl Drop for ReadInflightGuard<'_> {
     fn drop(&mut self) {
@@ -63,6 +80,8 @@ struct ServiceGoatCallPort {
     inflight_reads: AtomicU32,
     parallel_max_inflight: AtomicU32,
     task_calls: AtomicU32,
+    progress_sink: Option<ActiveMcpProgress>,
+    notifications: std::sync::Mutex<Vec<String>>,
 }
 
 impl ServiceGoatCallPort {
@@ -127,6 +146,32 @@ impl GoatCallPort for ServiceGoatCallPort {
         self.service.host.is_plan_mode(&self.caller).await
     }
 
+    async fn notify(&self, seq: u32, message: String) {
+        {
+            let mut list = self.notifications.lock().unwrap();
+            if list.len() < 32 {
+                list.push(message.clone());
+            }
+        }
+        if let Some(sink) = self.progress_sink.clone() {
+            let msg = message.clone();
+            tokio::spawn(async move {
+                let _ = tokio::time::timeout(
+                    std::time::Duration::from_secs(2),
+                    sink.peer.notify_progress(
+                        rmcp::model::ProgressNotificationParam::new(sink.token, f64::from(seq))
+                            .with_message(msg),
+                    ),
+                )
+                .await;
+            });
+        }
+        self.service
+            .host
+            .emit_code_cell_notify(&self.caller, &self.cell_id, seq, &message)
+            .await;
+    }
+
     async fn call(
         &self,
         path: &str,
@@ -157,6 +202,21 @@ impl GoatCallPort for ServiceGoatCallPort {
                 message: format!(
                     "Tool '{canonical_path}' cannot be called recursively inside a goat_run cell."
                 ),
+                retryable: false,
+                effect_started: false,
+            };
+        }
+
+        if matches!(canonical_path, "task.create" | "thread.start")
+            && args
+                .get("mode")
+                .and_then(Value::as_str)
+                .is_some_and(|m| m.trim().eq_ignore_ascii_case("wait"))
+        {
+            return GoatCallOutcome::Error {
+                code: "invalid_argument".to_owned(),
+                reason: "wait_forbidden".to_owned(),
+                message: "Blocking wait mode ('mode: \"wait\"') is forbidden inside a goat_run code cell; use mode: 'async' and let GOAT wake you.".to_owned(),
                 retryable: false,
                 effect_started: false,
             };
@@ -326,6 +386,7 @@ pub(super) async fn execute_code_run(
     }));
     let provider_version = service.host.provider_version(&grant);
 
+    let progress_sink = current_mcp_progress();
     let port = Arc::new(ServiceGoatCallPort {
         service: service.clone(),
         breaker: breaker.clone(),
@@ -339,6 +400,8 @@ pub(super) async fn execute_code_run(
         inflight_reads: AtomicU32::new(0),
         parallel_max_inflight: AtomicU32::new(0),
         task_calls: AtomicU32::new(0),
+        progress_sink,
+        notifications: std::sync::Mutex::new(Vec::new()),
     });
 
     let wall_ms = request
@@ -591,6 +654,9 @@ pub(super) async fn execute_code_run(
     if frame["consoleTruncated"] == true {
         truncated_flags.push("console");
     }
+    if frame["notificationsTruncated"] == true {
+        truncated_flags.push("notifications");
+    }
     if context_reset {
         truncated_flags.push("context_reset");
     }
@@ -604,6 +670,10 @@ pub(super) async fn execute_code_run(
         "console": frame["console"],
         "possiblyLandedCallIds": possibly_landed,
     });
+    let notifications = port.notifications.lock().unwrap().clone();
+    if !notifications.is_empty() {
+        value["notifications"] = json!(notifications);
+    }
     if let Some(res_val) = frame.get("value") {
         value["value"] = res_val.clone();
     }

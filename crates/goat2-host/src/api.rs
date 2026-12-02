@@ -2162,6 +2162,15 @@ pub trait McpHost: Send + Sync + 'static {
         _meta: goat2_contracts::CodeCellApprovalMeta,
     ) {
     }
+    /// Receive a redacted, bounded mid-cell progress notification emitted by `goat.notify(message)`.
+    async fn emit_code_cell_notify(
+        &self,
+        _caller: &Caller,
+        _cell_id: &str,
+        _seq: u32,
+        _message: &str,
+    ) {
+    }
     /// `provider.set_default`: set the default provider/model via `SetProviderInstance` + `UpdateSettings`.
     async fn provider_set_default(
         &self,

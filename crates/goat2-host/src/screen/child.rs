@@ -22,6 +22,9 @@ const FRAME_LIMIT: u64 = 256 * 1024;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 const BACKSTOP: Duration = Duration::from_secs(2);
 const NEEDS_HUMAN_ABORT_WAIT: Duration = Duration::from_millis(500);
+const MAX_NOTIFY_PER_CELL: usize = 32;
+const MAX_NOTIFY_MESSAGE_BYTES: usize = 1024;
+const MAX_NOTIFY_TOTAL_BYTES: usize = 16 * 1024;
 
 struct CallBudget {
     used: u32,
@@ -745,6 +748,9 @@ impl ScreenChild {
         let mut per_tool_counts: HashMap<String, u32> = HashMap::new();
         let mut cell_task_count: u32 = 0;
         let mut next_step_index: u32 = 0;
+        let mut notify_count: usize = 0;
+        let mut notify_bytes: usize = 0;
+        let mut notifications_truncated = false;
 
         // The cell's effective reply limits: its own lowering-only request, else the contract
         // defaults (the request was validated against the ceilings on the way in).
@@ -866,7 +872,7 @@ impl ScreenChild {
                         Err(_) => return Err(ChildError::Protocol),
                     },
                     Event::Frame(frame_res) => {
-                        let frame = frame_res?;
+                        let mut frame = frame_res?;
                         if frame["cellId"] != cell_id {
                             read_set.abort_all();
                             if let Some(w) = write_inflight.take() {
@@ -879,6 +885,9 @@ impl ScreenChild {
                                 read_set.abort_all();
                                 if let Some(w) = write_inflight.take() {
                                     w.handle.abort();
+                                }
+                                if notifications_truncated {
+                                    frame["notificationsTruncated"] = json!(true);
                                 }
                                 let poisoned = frame
                                     .get("poisoned")
@@ -894,6 +903,34 @@ impl ScreenChild {
                                     unknown_outcome: None,
                                     poisoned,
                                 });
+                            }
+                            Some("notify")
+                                if mode == super::goat_port::CellMode::Code
+                                    && frame["runId"] == run_id
+                                    && frame["turnId"] == turn_id =>
+                            {
+                                if let Some(ctx) = code_ctx.as_ref() {
+                                    let raw_msg = frame["message"].as_str().map_or("", str::trim);
+                                    if raw_msg.is_empty() {
+                                        continue;
+                                    }
+                                    let redacted = ctx.port.redact_text(raw_msg);
+                                    let message = super::journal::truncate_utf8_bytes(
+                                        &redacted,
+                                        MAX_NOTIFY_MESSAGE_BYTES,
+                                    );
+                                    if notify_count >= MAX_NOTIFY_PER_CELL
+                                        || message.len()
+                                            > MAX_NOTIFY_TOTAL_BYTES.saturating_sub(notify_bytes)
+                                    {
+                                        notifications_truncated = true;
+                                        continue;
+                                    }
+                                    notify_count += 1;
+                                    notify_bytes += message.len();
+                                    ctx.port.notify(notify_count as u32, message).await;
+                                }
+                                continue;
                             }
                             Some("call")
                                 if frame["callId"].as_u64().is_some()
@@ -915,6 +952,208 @@ impl ScreenChild {
                                 }
 
                                 let method_name = frame["method"].as_str().unwrap_or_default();
+
+                                // Bounded per-thread KV persistence (`goat.store`, `goat.load`,
+                                // `goat.delete`). Works in Plan mode too (thread-local scratchpad)
+                                // and does not go through external `Service::call` or
+                                // `per_tool_counts` (still bounded by `call_budget`).
+                                if matches!(method_name, "goat.store" | "goat.load" | "goat.delete")
+                                {
+                                    let Some(ctx) = code_ctx.as_ref() else {
+                                        send_frame(
+                                            input,
+                                            &json!({
+                                                "t": "reply",
+                                                "cellId": cell_id,
+                                                "callId": id,
+                                                "error": {
+                                                    "code": "unavailable",
+                                                    "message": "Code Mode host bridge is not attached.",
+                                                    "effectStarted": false
+                                                }
+                                            }),
+                                        )
+                                        .await?;
+                                        continue;
+                                    };
+                                    let parallel = frame
+                                        .get("parallel")
+                                        .and_then(Value::as_bool)
+                                        .unwrap_or(false);
+                                    if parallel
+                                        && matches!(method_name, "goat.store" | "goat.delete")
+                                    {
+                                        send_frame(
+                                            input,
+                                            &json!({
+                                                "t": "reply",
+                                                "cellId": cell_id,
+                                                "callId": id,
+                                                "error": {
+                                                    "code": "parallel_read_only",
+                                                    "reason": "parallel_read_only",
+                                                    "message": "goat.parallel only allows read-only tools.",
+                                                    "retryable": false,
+                                                    "effectStarted": false
+                                                }
+                                            }),
+                                        )
+                                        .await?;
+                                        continue;
+                                    }
+                                    let first_obj = frame
+                                        .get("args")
+                                        .and_then(Value::as_array)
+                                        .and_then(|a| a.first())
+                                        .and_then(Value::as_object);
+                                    let reply = match method_name {
+                                        "goat.store" => match (
+                                            first_obj
+                                                .and_then(|o| o.get("key"))
+                                                .and_then(Value::as_str),
+                                            first_obj.and_then(|o| o.get("value")),
+                                        ) {
+                                            (Some(key), Some(val)) => {
+                                                match ctx.journal.kv_store(thread, key, val) {
+                                                    Ok(()) => json!({
+                                                        "t": "reply",
+                                                        "cellId": cell_id,
+                                                        "callId": id,
+                                                        "result": { "v": { "stored": true } }
+                                                    }),
+                                                    Err(err) => json!({
+                                                        "t": "reply",
+                                                        "cellId": cell_id,
+                                                        "callId": id,
+                                                        "error": {
+                                                            "code": err.code(),
+                                                            "reason": err.reason(),
+                                                            "message": err.message(),
+                                                            "retryable": false,
+                                                            "effectStarted": false
+                                                        }
+                                                    }),
+                                                }
+                                            }
+                                            _ => json!({
+                                                "t": "reply",
+                                                "cellId": cell_id,
+                                                "callId": id,
+                                                "error": {
+                                                    "code": "invalid_argument",
+                                                    "reason": "invalid_kv_args",
+                                                    "message": "goat.store requires { key: string, value: JSON }.",
+                                                    "retryable": false,
+                                                    "effectStarted": false
+                                                }
+                                            }),
+                                        },
+                                        "goat.load" => match first_obj
+                                            .and_then(|o| o.get("key"))
+                                            .and_then(Value::as_str)
+                                        {
+                                            Some(key) => match ctx.journal.kv_load(thread, key) {
+                                                Ok(Some(val)) => {
+                                                    let payload =
+                                                        json!({ "found": true, "value": val });
+                                                    let size = serde_json::to_vec(&payload)
+                                                        .map_or(usize::MAX, |bytes| bytes.len());
+                                                    if size > app_limits.return_bytes as usize {
+                                                        json!({
+                                                            "t": "reply",
+                                                            "cellId": cell_id,
+                                                            "callId": id,
+                                                            "error": {
+                                                                "code": "reply_too_large",
+                                                                "reason": "reply_too_large",
+                                                                "message": "The stored KV value exceeded the cell's return limit.",
+                                                                "retryable": false,
+                                                                "effectStarted": false
+                                                            }
+                                                        })
+                                                    } else {
+                                                        json!({
+                                                            "t": "reply",
+                                                            "cellId": cell_id,
+                                                            "callId": id,
+                                                            "result": { "v": payload }
+                                                        })
+                                                    }
+                                                }
+                                                Ok(None) => json!({
+                                                    "t": "reply",
+                                                    "cellId": cell_id,
+                                                    "callId": id,
+                                                    "result": { "v": { "found": false } }
+                                                }),
+                                                Err(err) => json!({
+                                                    "t": "reply",
+                                                    "cellId": cell_id,
+                                                    "callId": id,
+                                                    "error": {
+                                                        "code": err.code(),
+                                                        "reason": err.reason(),
+                                                        "message": err.message(),
+                                                        "retryable": false,
+                                                        "effectStarted": false
+                                                    }
+                                                }),
+                                            },
+                                            None => json!({
+                                                "t": "reply",
+                                                "cellId": cell_id,
+                                                "callId": id,
+                                                "error": {
+                                                    "code": "invalid_argument",
+                                                    "reason": "invalid_kv_key",
+                                                    "message": "goat.load requires { key: string }.",
+                                                    "retryable": false,
+                                                    "effectStarted": false
+                                                }
+                                            }),
+                                        },
+                                        "goat.delete" => match first_obj
+                                            .and_then(|o| o.get("key"))
+                                            .and_then(Value::as_str)
+                                        {
+                                            Some(key) => match ctx.journal.kv_delete(thread, key) {
+                                                Ok(deleted) => json!({
+                                                    "t": "reply",
+                                                    "cellId": cell_id,
+                                                    "callId": id,
+                                                    "result": { "v": { "deleted": deleted } }
+                                                }),
+                                                Err(err) => json!({
+                                                    "t": "reply",
+                                                    "cellId": cell_id,
+                                                    "callId": id,
+                                                    "error": {
+                                                        "code": err.code(),
+                                                        "reason": err.reason(),
+                                                        "message": err.message(),
+                                                        "retryable": false,
+                                                        "effectStarted": false
+                                                    }
+                                                }),
+                                            },
+                                            None => json!({
+                                                "t": "reply",
+                                                "cellId": cell_id,
+                                                "callId": id,
+                                                "error": {
+                                                    "code": "invalid_argument",
+                                                    "reason": "invalid_kv_key",
+                                                    "message": "goat.delete requires { key: string }.",
+                                                    "retryable": false,
+                                                    "effectStarted": false
+                                                }
+                                            }),
+                                        },
+                                        _ => unreachable!(),
+                                    };
+                                    send_frame(input, &reply).await?;
+                                    continue;
+                                }
 
                                 // Universal Code Mode (`goat.call`, `goat.describe`, `goat.task`).
                                 if let Some(mut parsed) = parse_goat_call(method_name, &frame) {
@@ -945,10 +1184,13 @@ impl ScreenChild {
                                             parsed.path.as_str(),
                                             "thread.wait" | "operation.wait"
                                         )
-                                        || parsed.args.get("mode").and_then(Value::as_str)
-                                            == Some("wait")
+                                        || parsed
+                                            .args
+                                            .get("mode")
+                                            .and_then(Value::as_str)
+                                            .is_some_and(|m| m.trim().eq_ignore_ascii_case("wait"))
                                     {
-                                        send_frame(input, &json!({"t":"reply","cellId":cell_id,"callId":id,"error":{"code":"invalid_argument","message":"Blocking wait calls are not permitted inside a code cell; use async delegation or return to the turn.","effectStarted":false}})).await?;
+                                        send_frame(input, &json!({"t":"reply","cellId":cell_id,"callId":id,"error":{"code":"invalid_argument","reason":"wait_forbidden","message":"Blocking wait calls are not permitted inside a code cell; use async delegation or return to the turn.","retryable":false,"effectStarted":false}})).await?;
                                         continue;
                                     }
 

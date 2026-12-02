@@ -121,9 +121,25 @@ fn goat_global_is_frozen_and_cannot_be_shadowed_by_kept_declarations() {
           && Object.isFrozen(goat.call)
           && Object.isFrozen(goat.describe)
           && Object.isFrozen(goat.parallel)
-          && Object.isFrozen(goat.task);
+          && Object.isFrozen(goat.task)
+          && Object.isFrozen(goat.store)
+          && Object.isFrozen(goat.load)
+          && Object.isFrozen(goat.delete)
+          && Object.isFrozen(goat.notify);
         try { goat.call = () => 'hacked'; } catch (_) {}
-        return [isFrozen, typeof goat.call, typeof goat.describe, typeof goat.parallel, typeof goat.task];
+        try { goat.store = () => 'hacked'; } catch (_) {}
+        try { goat.notify = () => 'hacked'; } catch (_) {}
+        return [
+          isFrozen,
+          typeof goat.call,
+          typeof goat.describe,
+          typeof goat.parallel,
+          typeof goat.task,
+          typeof goat.store,
+          typeof goat.load,
+          typeof goat.delete,
+          typeof goat.notify,
+        ];
         "#,
         false,
         json!({}),
@@ -132,7 +148,10 @@ fn goat_global_is_frozen_and_cannot_be_shadowed_by_kept_declarations() {
     assert_eq!(out["status"], "completed", "{out}");
     assert_eq!(
         out["value"],
-        json!([true, "function", "function", "function", "function"]),
+        json!([
+            true, "function", "function", "function", "function", "function", "function",
+            "function", "function"
+        ]),
         "{out}"
     );
 
@@ -826,4 +845,388 @@ fn mode_validation_and_guest_intrinsic_isolation_for_goat_api() {
     let out = p.next();
     assert_eq!(out["status"], "completed", "{out}");
     assert_eq!(out["value"], json!([true, true]), "{out}");
+}
+
+#[test]
+fn goat_kv_store_load_delete_happy_paths_null_vs_undefined_and_call_lines() {
+    let mut p = Process::new();
+    let code = [
+        "const s1 = await goat.store('cfg', { count: 3, tags: ['a'] });",
+        "const s2 = await goat.store('null-key', null);",
+        "const l1 = await goat.load('cfg');",
+        "const l2 = await goat.load('null-key');",
+        "const l3 = await goat.load('missing');",
+        "const d1 = await goat.delete('cfg');",
+        "const d2 = await goat.delete('missing');",
+        "return {",
+        "  s1Undef: s1 === undefined,",
+        "  s2Undef: s2 === undefined,",
+        "  l1Obj: l1 instanceof Object,",
+        "  l1Arr: l1.tags instanceof Array,",
+        "  l1Count: l1.count,",
+        "  l2Null: l2 === null,",
+        "  l3Undef: l3 === undefined,",
+        "  d1,",
+        "  d2,",
+        "};",
+    ]
+    .join("\n");
+    p.code_cell("kv-happy", &code, false, json!({}));
+
+    let c1 = p.next();
+    assert_eq!(c1["t"], "call", "{c1}");
+    assert_eq!(c1["method"], "goat.store", "{c1}");
+    assert_eq!(c1["path"], "goat.store", "{c1}");
+    assert_eq!(
+        c1["args"],
+        json!([{"key": "cfg", "value": {"count": 3, "tags": ["a"]}}]),
+        "{c1}"
+    );
+    assert_eq!(c1["callLine"], 1, "{c1}");
+    p.reply_ok(
+        "kv-happy",
+        c1["callId"].as_u64().unwrap(),
+        json!({"ok": true}),
+    );
+
+    let c2 = p.next();
+    assert_eq!(c2["method"], "goat.store", "{c2}");
+    assert_eq!(c2["path"], "goat.store", "{c2}");
+    assert_eq!(
+        c2["args"],
+        json!([{"key": "null-key", "value": null}]),
+        "{c2}"
+    );
+    assert_eq!(c2["callLine"], 2, "{c2}");
+    p.reply_ok(
+        "kv-happy",
+        c2["callId"].as_u64().unwrap(),
+        json!({"ok": true}),
+    );
+
+    let c3 = p.next();
+    assert_eq!(c3["method"], "goat.load", "{c3}");
+    assert_eq!(c3["path"], "goat.load", "{c3}");
+    assert_eq!(c3["args"], json!([{"key": "cfg"}]), "{c3}");
+    assert_eq!(c3["callLine"], 3, "{c3}");
+    p.reply_ok(
+        "kv-happy",
+        c3["callId"].as_u64().unwrap(),
+        json!({"found": true, "value": {"count": 3, "tags": ["a"]}}),
+    );
+
+    let c4 = p.next();
+    assert_eq!(c4["method"], "goat.load", "{c4}");
+    assert_eq!(c4["args"], json!([{"key": "null-key"}]), "{c4}");
+    assert_eq!(c4["callLine"], 4, "{c4}");
+    p.reply_ok(
+        "kv-happy",
+        c4["callId"].as_u64().unwrap(),
+        json!({"found": true, "value": null}),
+    );
+
+    let c5 = p.next();
+    assert_eq!(c5["method"], "goat.load", "{c5}");
+    assert_eq!(c5["args"], json!([{"key": "missing"}]), "{c5}");
+    assert_eq!(c5["callLine"], 5, "{c5}");
+    p.reply_ok(
+        "kv-happy",
+        c5["callId"].as_u64().unwrap(),
+        json!({"found": false}),
+    );
+
+    let c6 = p.next();
+    assert_eq!(c6["method"], "goat.delete", "{c6}");
+    assert_eq!(c6["path"], "goat.delete", "{c6}");
+    assert_eq!(c6["args"], json!([{"key": "cfg"}]), "{c6}");
+    assert_eq!(c6["callLine"], 6, "{c6}");
+    p.reply_ok(
+        "kv-happy",
+        c6["callId"].as_u64().unwrap(),
+        json!({"deleted": true}),
+    );
+
+    let c7 = p.next();
+    assert_eq!(c7["method"], "goat.delete", "{c7}");
+    assert_eq!(c7["args"], json!([{"key": "missing"}]), "{c7}");
+    assert_eq!(c7["callLine"], 7, "{c7}");
+    p.reply_ok(
+        "kv-happy",
+        c7["callId"].as_u64().unwrap(),
+        json!({"deleted": false}),
+    );
+
+    let out = p.next();
+    assert_eq!(out["status"], "completed", "{out}");
+    assert_eq!(
+        out["value"],
+        json!({
+            "s1Undef": true,
+            "s2Undef": true,
+            "l1Obj": true,
+            "l1Arr": true,
+            "l1Count": 3,
+            "l2Null": true,
+            "l3Undef": true,
+            "d1": true,
+            "d2": false,
+        }),
+        "{out}"
+    );
+}
+
+#[test]
+fn goat_kv_validation_errors_16kib_limit_and_no_per_tool_cap() {
+    let mut p = Process::new();
+    p.code_cell(
+        "kv-validate",
+        r#"
+        const badKeys = ['', 'a'.repeat(129), 'é'.repeat(65), 'bad\nkey', 'bad\x00key', 'bad\x7fkey', 123, null];
+        const keyErrors = [];
+        for (const key of badKeys) {
+          for (const op of [() => goat.store(key, 1), () => goat.load(key), () => goat.delete(key)]) {
+            try {
+              await op();
+              keyErrors.push('unexpected');
+            } catch (e) {
+              keyErrors.push([e.code, e.effectStarted, e.nothingSent]);
+            }
+          }
+        }
+        const cyc = {};
+        cyc.self = cyc;
+        let undefErr;
+        try {
+          await goat.store('k', undefined);
+        } catch (e) {
+          undefErr = { code: e.code, mentionsDelete: e.message.includes('goat.delete'), effectStarted: e.effectStarted, nothingSent: e.nothingSent };
+        }
+        let fnErr;
+        try {
+          await goat.store('k', () => {});
+        } catch (e) {
+          fnErr = { code: e.code, effectStarted: e.effectStarted, nothingSent: e.nothingSent };
+        }
+        let cycErr;
+        try {
+          await goat.store('k', cyc);
+        } catch (e) {
+          cycErr = { code: e.code, effectStarted: e.effectStarted, nothingSent: e.nothingSent };
+        }
+        let bigErr;
+        try {
+          await goat.store('k', 'x'.repeat(16 * 1024 + 1));
+        } catch (e) {
+          bigErr = { code: e.code, reason: e.reason, retryable: e.retryable, effectStarted: e.effectStarted, nothingSent: e.nothingSent };
+        }
+        return { keyErrorsCount: keyErrors.length, allKeyInvalid: keyErrors.every((x) => Array.isArray(x) && x[0] === 'invalid_argument' && x[1] === false && x[2] === true), undefErr, fnErr, cycErr, bigErr };
+        "#,
+        false,
+        json!({}),
+    );
+
+    // Zero frames may be emitted before result!
+    let out = p.next();
+    assert_eq!(out["t"], "result", "invalid KV call dispatched: {out}");
+    assert_eq!(out["status"], "completed", "{out}");
+    assert_eq!(
+        out["value"],
+        json!({
+            "keyErrorsCount": 24,
+            "allKeyInvalid": true,
+            "undefErr": { "code": "invalid_argument", "mentionsDelete": true, "effectStarted": false, "nothingSent": true },
+            "fnErr": { "code": "invalid_argument", "effectStarted": false, "nothingSent": true },
+            "cycErr": { "code": "invalid_argument", "effectStarted": false, "nothingSent": true },
+            "bigErr": { "code": "kv_limit", "reason": "kv_value_too_large", "retryable": false, "effectStarted": false, "nothingSent": true },
+        }),
+        "{out}"
+    );
+
+    // KV calls are NOT subject to MAX_GOAT_CALLS_PER_TOOL (16), only callsPerCell.
+    p.code_cell(
+        "kv-many",
+        r#"
+        let sum = 0;
+        for (let i = 0; i < 18; i++) {
+          sum += await goat.load('k' + i);
+        }
+        return sum;
+        "#,
+        false,
+        json!({"callsPerCell": 32}),
+    );
+    for i in 0..18u64 {
+        let call = p.next();
+        assert_eq!(call["t"], "call", "step {i}: {call}");
+        assert_eq!(call["method"], "goat.load", "{call}");
+        p.reply_ok(
+            "kv-many",
+            call["callId"].as_u64().unwrap(),
+            json!({"found": true, "value": 1}),
+        );
+    }
+    let out = p.next();
+    assert_eq!(out["status"], "completed", "{out}");
+    assert_eq!(out["value"], 18, "{out}");
+}
+
+#[test]
+fn goat_notify_streams_immediately_validates_truncates_and_bounds_at_32() {
+    let mut p = Process::new();
+
+    // 1. Streaming before cell completion and before/after a pending goat.call.
+    p.code_cell(
+        "notify-stream",
+        r#"
+        const r1 = goat.notify('starting work');
+        const step = await goat.call('work.step', { n: 1 });
+        const r2 = await goat.notify('finished ' + step.name);
+        return [r1 === undefined, r2 === undefined];
+        "#,
+        false,
+        json!({}),
+    );
+    let n1 = p.next();
+    assert_eq!(n1["t"], "notify", "{n1}");
+    assert_eq!(n1["runId"], "run", "{n1}");
+    assert_eq!(n1["turnId"], "turn", "{n1}");
+    assert_eq!(n1["cellId"], "notify-stream", "{n1}");
+    assert_eq!(n1["seq"], 1, "{n1}");
+    assert_eq!(n1["message"], "starting work", "{n1}");
+
+    let call = p.next();
+    assert_eq!(call["t"], "call", "{call}");
+    assert_eq!(call["path"], "work.step", "{call}");
+    p.reply_ok(
+        "notify-stream",
+        call["callId"].as_u64().unwrap(),
+        json!({"name": "alpha"}),
+    );
+
+    let n2 = p.next();
+    assert_eq!(n2["t"], "notify", "{n2}");
+    assert_eq!(n2["seq"], 2, "{n2}");
+    assert_eq!(n2["message"], "finished alpha", "{n2}");
+
+    let out = p.next();
+    assert_eq!(out["t"], "result", "{out}");
+    assert_eq!(out["status"], "completed", "{out}");
+    assert_eq!(out["value"], json!([true, true]), "{out}");
+    assert!(
+        out.get("notificationsTruncated").is_none(),
+        "notificationsTruncated must be omitted when false: {out}"
+    );
+
+    // 2. Empty/whitespace/non-string arguments throw invalid_argument with zero frames emitted.
+    p.code_cell(
+        "notify-invalid",
+        r#"
+        const errs = [];
+        for (const bad of ['', '   \t\n ', 42, null, undefined, {}]) {
+          try {
+            goat.notify(bad);
+            errs.push('unexpected');
+          } catch (e) {
+            errs.push([e.code, e.effectStarted, e.nothingSent]);
+          }
+        }
+        return errs;
+        "#,
+        false,
+        json!({}),
+    );
+    let out = p.next();
+    assert_eq!(out["t"], "result", "invalid notify emitted a frame: {out}");
+    assert_eq!(out["status"], "completed", "{out}");
+    assert_eq!(
+        out["value"],
+        json!([
+            ["invalid_argument", false, true],
+            ["invalid_argument", false, true],
+            ["invalid_argument", false, true],
+            ["invalid_argument", false, true],
+            ["invalid_argument", false, true],
+            ["invalid_argument", false, true],
+        ]),
+        "{out}"
+    );
+
+    // 3. Messages > 1024 UTF-8 bytes are truncated on valid char boundaries with "...".
+    p.code_cell(
+        "notify-trunc",
+        r#"
+        goat.notify('a'.repeat(1200));
+        goat.notify('😀'.repeat(300));
+        return 'ok';
+        "#,
+        false,
+        json!({}),
+    );
+    let t1 = p.next();
+    assert_eq!(t1["t"], "notify", "{t1}");
+    assert_eq!(t1["seq"], 1, "{t1}");
+    let m1 = t1["message"].as_str().unwrap();
+    assert_eq!(m1.len(), 1024);
+    assert!(m1.ends_with("..."));
+
+    let t2 = p.next();
+    assert_eq!(t2["t"], "notify", "{t2}");
+    assert_eq!(t2["seq"], 2, "{t2}");
+    let m2 = t2["message"].as_str().unwrap();
+    assert!(m2.len() <= 1024);
+    assert!(m2.ends_with("..."));
+    assert!(m2.starts_with("😀"));
+
+    let out = p.next();
+    assert_eq!(out["status"], "completed", "{out}");
+    assert!(out.get("notificationsTruncated").is_none(), "{out}");
+
+    // 4. Per-cell cap of 32 notifications silently drops excess and sets notificationsTruncated: true.
+    p.code_cell(
+        "notify-cap-count",
+        r#"
+        for (let i = 1; i <= 35; i++) {
+          goat.notify('msg ' + i);
+        }
+        return 35;
+        "#,
+        false,
+        json!({}),
+    );
+    for seq in 1..=32u64 {
+        let frame = p.next();
+        assert_eq!(frame["t"], "notify", "seq {seq}: {frame}");
+        assert_eq!(frame["seq"], seq, "{frame}");
+        assert_eq!(frame["message"], format!("msg {seq}"), "{frame}");
+    }
+    let out = p.next();
+    assert_eq!(out["t"], "result", "33rd notify was emitted: {out}");
+    assert_eq!(out["status"], "completed", "{out}");
+    assert_eq!(out["value"], 35, "{out}");
+    assert_eq!(out["notificationsTruncated"], true, "{out}");
+
+    // 5. Per-cell 16 KiB total byte cap drops excess and sets notificationsTruncated: true.
+    p.code_cell(
+        "notify-cap-bytes",
+        r#"
+        const chunk = 'z'.repeat(1024);
+        for (let i = 0; i < 17; i++) {
+          goat.notify(chunk);
+        }
+        return 17;
+        "#,
+        false,
+        json!({}),
+    );
+    for seq in 1..=16u64 {
+        let frame = p.next();
+        assert_eq!(frame["t"], "notify", "seq {seq}: {frame}");
+        assert_eq!(frame["seq"], seq, "{frame}");
+        assert_eq!(frame["message"].as_str().unwrap().len(), 1024);
+    }
+    let out = p.next();
+    assert_eq!(out["t"], "result", "17th 1KiB notify was emitted: {out}");
+    assert_eq!(out["status"], "completed", "{out}");
+    assert_eq!(out["value"], 17, "{out}");
+    assert_eq!(out["notificationsTruncated"], true, "{out}");
 }

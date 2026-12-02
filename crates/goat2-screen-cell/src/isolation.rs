@@ -24,6 +24,73 @@ pub fn validate_windows_env_keys<'a>(
     Ok(())
 }
 
+#[cfg(any(target_os = "macos", test))]
+macro_rules! macos_seatbelt_base {
+    () => {
+        "(version 1)\n\
+(deny default)\n\
+(deny network*)\n\
+(deny process-exec)\n\
+(deny process-fork)\n\
+(allow signal (target self))\n\
+(allow process-info* (target self))\n\
+(allow sysctl-read\n\
+  (sysctl-name-prefix \"hw.\")\n\
+  (sysctl-name-prefix \"vm.\")\n\
+  (sysctl-name-prefix \"machdep.\")\n\
+  (sysctl-name \"kern.ostype\")\n\
+  (sysctl-name \"kern.osrelease\")\n\
+  (sysctl-name \"kern.osversion\")\n\
+  (sysctl-name \"kern.osproductversion\")\n\
+  (sysctl-name \"kern.boottime\")\n\
+  (sysctl-name \"kern.clockrate\")\n\
+  (sysctl-name \"kern.maxfiles\")\n\
+  (sysctl-name \"kern.maxfilesperproc\")\n\
+  (sysctl-name \"kern.usrstack\")\n\
+  (sysctl-name \"kern.usrstack64\")\n\
+  (sysctl-name \"kern.safeboot\")\n\
+  (sysctl-name \"kern.hv_vmm_present\"))\n\
+(allow file-read*\n\
+  (literal \"/dev/null\")\n\
+  (literal \"/dev/urandom\")\n\
+  (literal \"/dev/random\")\n\
+  (subpath \"/usr/lib\")\n\
+  (subpath \"/System/Library/Frameworks\")\n\
+  (subpath \"/System/Library/PrivateFrameworks\")\n\
+  (subpath \"/System/Library/Dyld\")\n\
+  (subpath \"/System/Volumes/Preboot/Cryptexes/OS/usr/lib\")\n\
+  (subpath \"/System/Volumes/Preboot/Cryptexes/OS/System/Library/Dyld\"))\n\
+(allow file-read-metadata\n\
+  (literal \"/\")\n\
+  (literal \"/usr\")\n\
+  (literal \"/System\")\n\
+  (literal \"/System/Library\")\n\
+  (literal \"/dev\"))\n\
+(allow file-map-executable\n\
+  (subpath \"/usr/lib\")\n\
+  (subpath \"/System/Library/Frameworks\")\n\
+  (subpath \"/System/Library/PrivateFrameworks\")\n\
+  (subpath \"/System/Library/Dyld\")\n\
+  (subpath \"/System/Volumes/Preboot/Cryptexes/OS/usr/lib\")\n\
+  (subpath \"/System/Volumes/Preboot/Cryptexes/OS/System/Library/Dyld\"))\n\
+(allow file-write-data (literal \"/dev/null\"))\n"
+    };
+}
+
+/// Returns the default-deny macOS Seatbelt profile for the screen-cell child.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn macos_seatbelt_profile(include_self_exe: bool) -> &'static str {
+    if include_self_exe {
+        concat!(
+            macos_seatbelt_base!(),
+            "(allow file-read* (literal (param \"SELF_EXE\")))\n\
+(allow file-map-executable (literal (param \"SELF_EXE\")))\n"
+        )
+    } else {
+        macos_seatbelt_base!()
+    }
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod platform {
     use std::io;
@@ -63,6 +130,8 @@ mod platform {
         // This must happen in a single-threaded process: environment mutation and
         // descriptor closing are process-wide, while Linux seccomp is per-thread.
         let step = |name, error| io::Error::other(format!("{name}: {error}"));
+        #[cfg(target_os = "macos")]
+        let self_exe = resolve_self_exe();
         close_extra_fds().map_err(|e| step("close descriptors", e))?;
         clear_environment().map_err(|e| step("clear environment", e))?;
         #[cfg(target_os = "linux")]
@@ -71,7 +140,14 @@ mod platform {
         limit(libc::RLIMIT_NOFILE, 3).map_err(|e| step("RLIMIT_NOFILE", e))?;
         limit(libc::RLIMIT_NPROC, 0).map_err(|e| step("RLIMIT_NPROC", e))?;
         limit(libc::RLIMIT_CORE, 0).map_err(|e| step("RLIMIT_CORE", e))?;
-        install_policy()
+        #[cfg(target_os = "macos")]
+        {
+            install_policy(self_exe)
+        }
+        #[cfg(target_os = "linux")]
+        {
+            install_policy()
+        }
     }
 
     #[cfg(target_os = "linux")]
@@ -144,19 +220,45 @@ mod platform {
     }
 
     #[cfg(target_os = "macos")]
-    fn install_policy() -> io::Result<()> {
+    fn resolve_self_exe() -> Option<std::ffi::CString> {
+        use std::os::unix::ffi::OsStrExt;
+        let exe = std::env::current_exe().ok()?;
+        let resolved = std::fs::canonicalize(&exe).unwrap_or(exe);
+        std::ffi::CString::new(resolved.as_os_str().as_bytes()).ok()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn install_policy(self_exe: Option<std::ffi::CString>) -> io::Result<()> {
+        use std::{ffi::CString, ptr};
+
         unsafe extern "C" {
             fn sandbox_init(
                 profile: *const libc::c_char,
                 flags: u64,
                 error: *mut *mut libc::c_char,
             ) -> libc::c_int;
+            fn sandbox_init_with_parameters(
+                profile: *const libc::c_char,
+                flags: u64,
+                parameters: *const *const libc::c_char,
+                error: *mut *mut libc::c_char,
+            ) -> libc::c_int;
             fn sandbox_free_error(error: *mut libc::c_char);
         }
-        // Reads remain permitted on macOS. Native guest code must not be exposed.
-        let profile = c"(version 1) (allow default) (deny network*) (deny file-write*) (deny process-exec) (deny process-fork)";
-        let mut error = std::ptr::null_mut();
-        if unsafe { sandbox_init(profile.as_ptr(), 0, &mut error) } != 0 {
+        let mut error = ptr::null_mut();
+        let rc = if let Some(self_exe) = self_exe {
+            let profile_cstr = CString::new(super::macos_seatbelt_profile(true))
+                .expect("static macOS Seatbelt profile contains no NUL byte");
+            let params = [c"SELF_EXE".as_ptr(), self_exe.as_ptr(), ptr::null()];
+            unsafe {
+                sandbox_init_with_parameters(profile_cstr.as_ptr(), 0, params.as_ptr(), &mut error)
+            }
+        } else {
+            let profile_no_exe = CString::new(super::macos_seatbelt_profile(false))
+                .expect("static macOS Seatbelt profile contains no NUL byte");
+            unsafe { sandbox_init(profile_no_exe.as_ptr(), 0, &mut error) }
+        };
+        if rc != 0 {
             let message = if error.is_null() {
                 "sandbox_init failed".into()
             } else {
@@ -167,6 +269,9 @@ mod platform {
                 message
             };
             return Err(io::Error::other(format!("sandbox_init: {message}")));
+        }
+        if !error.is_null() {
+            unsafe { sandbox_free_error(error) };
         }
         Ok(())
     }
@@ -569,7 +674,7 @@ mod platform {
 
 #[cfg(test)]
 mod tests {
-    use super::validate_windows_env_keys;
+    use super::{macos_seatbelt_profile, validate_windows_env_keys};
 
     #[test]
     fn windows_env_allowlist_accepts_empty_and_system_root_case_insensitively() {
@@ -591,6 +696,73 @@ mod tests {
             let err = validate_windows_env_keys(bad.iter().copied())
                 .expect_err("unexpected env key must fail closed");
             assert!(err.contains("unexpected environment variable"), "{err}");
+        }
+    }
+
+    fn assert_balanced_parens(text: &str) {
+        let mut depth: i32 = 0;
+        let mut in_string = false;
+        for ch in text.chars() {
+            if ch == '"' {
+                in_string = !in_string;
+                continue;
+            }
+            if in_string {
+                continue;
+            }
+            if ch == '(' {
+                depth += 1;
+            } else if ch == ')' {
+                depth -= 1;
+                assert!(depth >= 0, "unmatched closing paren in profile");
+            }
+        }
+        assert!(!in_string, "unterminated string literal in profile");
+        assert_eq!(depth, 0, "unclosed parens in profile");
+    }
+
+    #[test]
+    fn macos_seatbelt_profile_is_default_deny_and_forbids_sensitive_reads() {
+        for include_self_exe in [false, true] {
+            let profile = macos_seatbelt_profile(include_self_exe);
+            assert!(
+                profile.starts_with("(version 1)\n(deny default)\n"),
+                "profile must start with version 1 and deny default: {profile}"
+            );
+            assert!(
+                !profile.contains("(allow default)"),
+                "profile must never allow default"
+            );
+            assert!(profile.contains("(deny network*)"));
+            assert!(profile.contains("(deny process-exec)"));
+            assert!(profile.contains("(deny process-fork)"));
+            for forbidden in [
+                "/Users",
+                "/home",
+                "/etc",
+                "/tmp",
+                "/var",
+                "kern.proc",
+                "(allow file-read*)",
+            ] {
+                assert!(
+                    !profile.contains(forbidden),
+                    "profile must never allow {forbidden}"
+                );
+            }
+            if include_self_exe {
+                assert!(profile.contains("(allow file-read* (literal (param \"SELF_EXE\")))"));
+                assert!(
+                    profile.contains("(allow file-map-executable (literal (param \"SELF_EXE\")))")
+                );
+            } else {
+                assert!(!profile.contains("SELF_EXE"));
+            }
+            assert_balanced_parens(profile);
+            assert!(
+                std::ffi::CString::new(profile).is_ok(),
+                "profile must contain no interior NUL bytes"
+            );
         }
     }
 }

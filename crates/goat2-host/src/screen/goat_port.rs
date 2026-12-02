@@ -88,6 +88,10 @@ pub trait GoatCallPort: Send + Sync {
     async fn is_plan_mode(&self) -> bool {
         false
     }
+
+    /// Emit a redacted, bounded mid-cell progress notification immediately without waiting for
+    /// cell completion (`goat.notify(message)`).
+    async fn notify(&self, _seq: u32, _message: String) {}
 }
 
 /// Per-cell context required when running a cell in `CellMode::Code`.

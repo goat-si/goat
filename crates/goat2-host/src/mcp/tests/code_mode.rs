@@ -41,6 +41,8 @@ struct CodeModeMockHost {
     live_disabled: AtomicBool,
     attached_approvals: std::sync::Mutex<Vec<(String, goat2_contracts::CodeCellApprovalMeta)>>,
     recorded_items: std::sync::Mutex<Vec<(String, goat2_contracts::ScreenRunStatus)>>,
+    code_cell_notifications: std::sync::Mutex<Vec<(String, u32, String)>>,
+    code_cell_notify_signal: Arc<tokio::sync::Notify>,
 }
 
 impl CodeModeMockHost {
@@ -184,6 +186,8 @@ impl CodeModeMockHost {
             live_disabled: AtomicBool::new(false),
             attached_approvals: std::sync::Mutex::new(Vec::new()),
             recorded_items: std::sync::Mutex::new(Vec::new()),
+            code_cell_notifications: std::sync::Mutex::new(Vec::new()),
+            code_cell_notify_signal: Arc::new(tokio::sync::Notify::new()),
         })
     }
 
@@ -284,6 +288,21 @@ impl McpHost for CodeModeMockHost {
             .lock()
             .unwrap()
             .push((request_id.to_owned(), meta));
+    }
+
+    async fn emit_code_cell_notify(
+        &self,
+        _caller: &api::Caller,
+        cell_id: &str,
+        seq: u32,
+        message: &str,
+    ) {
+        self.code_cell_notifications.lock().unwrap().push((
+            cell_id.to_owned(),
+            seq,
+            message.to_owned(),
+        ));
+        self.code_cell_notify_signal.notify_one();
     }
 
     async fn authorize_control_write(
@@ -1774,4 +1793,422 @@ try {
         other => panic!("expected direct call to observe circuit_open, got {other:?}"),
     }
     assert_eq!(host.thread_list_calls.load(Ordering::SeqCst), 4);
+}
+
+#[tokio::test]
+async fn code_run_kv_persists_across_poison_reset_and_isolates_threads() {
+    let host = CodeModeMockHost::new();
+    let svc = host.service();
+    let claude_grant = host.grant("claude").unwrap();
+    let other_grant = host.grant("antigravity").unwrap();
+    let breaker = crate::mcp::circuit_breaker::McpCircuitBreaker::default();
+
+    // Cell 1: store an object and explicit `null`, then trigger a deadline poison.
+    let cell1 = r#"
+await goat.store("plan", { step: 2, items: ["a", "b"] });
+await goat.store("explicitNull", null);
+while (true) {}
+"#;
+    let res1 = svc
+        .call(
+            &breaker,
+            claude_grant.clone(),
+            "code.run",
+            json!({
+                "code": cell1,
+                "limits": { "cellWallMs": 500 }
+            }),
+        )
+        .await;
+    let SurfaceResult::Ok { value: v1, .. } = res1 else {
+        panic!("expected Ok poisoned frame, got {res1:?}");
+    };
+    assert_eq!(v1["status"], "deadline", "{v1}");
+    assert_eq!(v1["poisoned"], true, "{v1}");
+
+    // Cell 2: fresh cell (no lineageId, reset: true) loads both keys, checks missing key is
+    // `undefined`, and verifies delete returns true once then false.
+    let cell2 = r#"
+const plan = await goat.load("plan");
+const nullVal = await goat.load("explicitNull");
+const missing = await goat.load("missing_key");
+const del1 = await goat.delete("plan");
+const del2 = await goat.delete("plan");
+const afterDel = await goat.load("plan");
+return {
+  plan,
+  nullVal,
+  nullIsStrictNull: nullVal === null,
+  missingIsUndefined: missing === undefined,
+  del1,
+  del2,
+  afterDelIsUndefined: afterDel === undefined,
+};
+"#;
+    let res2 = svc
+        .call(
+            &breaker,
+            claude_grant,
+            "code.run",
+            json!({ "code": cell2, "reset": true }),
+        )
+        .await;
+    let SurfaceResult::Ok { value: v2, .. } = res2 else {
+        panic!("expected Ok on cell 2, got {res2:?}");
+    };
+    assert_eq!(v2["status"], "completed", "{v2}");
+    assert_eq!(
+        v2["value"]["plan"],
+        json!({ "step": 2, "items": ["a", "b"] })
+    );
+    assert_eq!(v2["value"]["nullVal"], Value::Null);
+    assert_eq!(v2["value"]["nullIsStrictNull"], true);
+    assert_eq!(v2["value"]["missingIsUndefined"], true);
+    assert_eq!(v2["value"]["del1"], true);
+    assert_eq!(v2["value"]["del2"], false);
+    assert_eq!(v2["value"]["afterDelIsUndefined"], true);
+
+    // Cell 3: another thread MUST NOT see `thr_claude`'s keys.
+    let cell3 = r#"
+const seen = await goat.load("explicitNull");
+return { isUndefined: seen === undefined };
+"#;
+    let res3 = svc
+        .call(&breaker, other_grant, "code.run", json!({ "code": cell3 }))
+        .await;
+    let SurfaceResult::Ok { value: v3, .. } = res3 else {
+        panic!("expected Ok on cell 3, got {res3:?}");
+    };
+    assert_eq!(v3["status"], "completed", "{v3}");
+    assert_eq!(v3["value"]["isUndefined"], true, "{v3}");
+}
+
+#[tokio::test]
+async fn code_run_kv_enforces_entry_value_and_key_limits() {
+    let host = CodeModeMockHost::new();
+    let svc = host.service();
+    let claude_grant = host.grant("claude").unwrap();
+    let other_grant = host.grant("antigravity").unwrap();
+    let breaker = crate::mcp::circuit_breaker::McpCircuitBreaker::default();
+
+    // Cell 1: verify invalid keys and >16 KiB value rejections, then store 40 entries.
+    let cell1 = r#"
+async function catchErr(fn) {
+  try {
+    await fn();
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, code: e.code, reason: e.reason };
+  }
+}
+const emptyKey = await catchErr(() => goat.store("", 1));
+const ctrlKey = await catchErr(() => goat.store("bad\nkey", 1));
+const longKey = await catchErr(() => goat.store("k".repeat(129), 1));
+const bigVal = await catchErr(() => goat.store("big", "x".repeat(17 * 1024)));
+for (let i = 0; i < 40; i++) {
+  await goat.store("k_" + i, i);
+}
+return { emptyKey, ctrlKey, longKey, bigVal };
+"#;
+    let SurfaceResult::Ok { value: v1, .. } = svc
+        .call(
+            &breaker,
+            claude_grant.clone(),
+            "code.run",
+            json!({ "code": cell1 }),
+        )
+        .await
+    else {
+        panic!("cell 1 failed");
+    };
+    assert_eq!(v1["status"], "completed", "{v1}");
+    assert_eq!(v1["value"]["emptyKey"]["code"], "invalid_argument", "{v1}");
+    assert_eq!(v1["value"]["ctrlKey"]["code"], "invalid_argument", "{v1}");
+    assert_eq!(v1["value"]["longKey"]["code"], "invalid_argument", "{v1}");
+    assert_eq!(v1["value"]["bigVal"]["code"], "kv_limit", "{v1}");
+    assert_eq!(
+        v1["value"]["bigVal"]["reason"], "kv_value_too_large",
+        "{v1}"
+    );
+
+    // Cell 2: store 24 more entries (reaching 64 total), verify overwrite succeeds, then 65th fails.
+    let cell2 = r#"
+for (let i = 40; i < 64; i++) {
+  await goat.store("k_" + i, i);
+}
+await goat.store("k_0", "overwritten");
+const updated = await goat.load("k_0");
+let overflow = null;
+try {
+  await goat.store("k_64", 64);
+} catch (e) {
+  overflow = { code: e.code, reason: e.reason };
+}
+return { updated, overflow };
+"#;
+    let SurfaceResult::Ok { value: v2, .. } = svc
+        .call(&breaker, claude_grant, "code.run", json!({ "code": cell2 }))
+        .await
+    else {
+        panic!("cell 2 failed");
+    };
+    assert_eq!(v2["status"], "completed", "{v2}");
+    assert_eq!(v2["value"]["updated"], "overwritten", "{v2}");
+    assert_eq!(v2["value"]["overflow"]["code"], "kv_limit", "{v2}");
+    assert_eq!(v2["value"]["overflow"]["reason"], "kv_entry_limit", "{v2}");
+
+    // Cell 3 (separate thread): verify 128 KiB per-thread total byte limit.
+    let cell3 = r#"
+const chunk = "a".repeat(16 * 1024 - 16);
+for (let i = 0; i < 8; i++) {
+  await goat.store("b_" + i, chunk);
+}
+let bytesOverflow = null;
+try {
+  await goat.store("b_overflow", chunk);
+} catch (e) {
+  bytesOverflow = { code: e.code, reason: e.reason };
+}
+return { bytesOverflow };
+"#;
+    let SurfaceResult::Ok { value: v3, .. } = svc
+        .call(&breaker, other_grant, "code.run", json!({ "code": cell3 }))
+        .await
+    else {
+        panic!("cell 3 failed");
+    };
+    assert_eq!(v3["status"], "completed", "{v3}");
+    assert_eq!(v3["value"]["bytesOverflow"]["code"], "kv_limit", "{v3}");
+    assert_eq!(
+        v3["value"]["bytesOverflow"]["reason"], "kv_bytes_limit",
+        "{v3}"
+    );
+}
+
+#[tokio::test]
+async fn code_run_notify_streams_mid_cell_before_completion_and_redacts_secrets() {
+    let host = CodeModeMockHost::new();
+    host.provider_update_delay_ms.store(400, Ordering::SeqCst);
+    let svc = host.service();
+    let grant = host.grant("claude").unwrap();
+    let breaker = crate::mcp::circuit_breaker::McpCircuitBreaker::default();
+
+    let script = r#"
+goat.notify("phase 1: ghp_1234567890abcdef1234567890abcdef1234");
+const upd = await goat.call("provider.update", { instanceId: "claude", codeMode: "auto" });
+return { ok: true, upd };
+"#;
+
+    let svc_task = svc.clone();
+    let grant_task = grant.clone();
+    let breaker_task = breaker.clone();
+    let handle = tokio::spawn(async move {
+        svc_task
+            .call(
+                &breaker_task,
+                grant_task,
+                "code.run",
+                json!({ "code": script }),
+            )
+            .await
+    });
+
+    // Wait for the mid-cell notification to arrive BEFORE the 400 ms `provider.update` finishes.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while host.code_cell_notifications.lock().unwrap().is_empty() {
+            host.code_cell_notify_signal.notified().await;
+        }
+    })
+    .await
+    .expect("timed out waiting for mid-cell notification");
+
+    assert!(
+        !handle.is_finished(),
+        "notification must arrive while cell is still blocked on provider.update"
+    );
+    assert_eq!(
+        host.provider_update_calls.load(Ordering::SeqCst),
+        0,
+        "provider.update must still be in flight when mid-cell notification arrives"
+    );
+    {
+        let notes = host.code_cell_notifications.lock().unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].1, 1);
+        assert!(notes[0].2.contains("phase 1:"), "got {:?}", notes[0].2);
+        assert!(
+            !notes[0]
+                .2
+                .contains("ghp_1234567890abcdef1234567890abcdef1234"),
+            "secret token must be redacted from mid-cell notification: {:?}",
+            notes[0].2
+        );
+    }
+
+    let res = handle.await.expect("cell task joined");
+    let SurfaceResult::Ok { value, .. } = res else {
+        panic!("expected Ok, got {res:?}");
+    };
+    assert_eq!(value["status"], "completed", "{value}");
+    let notes_json = value["notifications"]
+        .as_array()
+        .expect("notifications array present");
+    assert_eq!(notes_json.len(), 1);
+    assert!(
+        !notes_json[0]
+            .as_str()
+            .unwrap()
+            .contains("ghp_1234567890abcdef1234567890abcdef1234"),
+        "returned notifications must be redacted: {value}"
+    );
+
+    // Cap at 32 notifications sets `"notifications"` in `truncated`.
+    host.provider_update_delay_ms.store(0, Ordering::SeqCst);
+    let cap_script = r#"
+for (let i = 0; i < 40; i++) {
+  goat.notify("step " + i);
+}
+return "done";
+"#;
+    let SurfaceResult::Ok { value: v_cap, .. } = svc
+        .call(&breaker, grant, "code.run", json!({ "code": cap_script }))
+        .await
+    else {
+        panic!("cap cell failed");
+    };
+    assert_eq!(v_cap["status"], "completed", "{v_cap}");
+    assert_eq!(
+        v_cap["notifications"].as_array().unwrap().len(),
+        32,
+        "{v_cap}"
+    );
+    let truncated = v_cap["truncated"]
+        .as_array()
+        .expect("truncated array present");
+    assert!(
+        truncated.iter().any(|v| v == "notifications"),
+        "expected 'notifications' in truncated flags: {v_cap}"
+    );
+}
+
+#[tokio::test]
+async fn code_run_host_side_rejects_task_create_and_thread_start_mode_wait_inside_active_code_cell()
+{
+    let host = CodeModeMockHost::new();
+    let svc = host.service();
+    let grant = host.grant("claude").unwrap();
+    let caller = host.caller(&grant).await.unwrap();
+    let breaker = crate::mcp::circuit_breaker::McpCircuitBreaker::default();
+
+    let wait_task_args: api::TaskCreateArgs =
+        serde_json::from_value(json!({ "task": "x", "mode": "wait" })).unwrap();
+
+    let active = api::ActiveCodeCellCall {
+        cell_id: "cell_host_guard".to_owned(),
+        lineage_id: "lin_host_guard".to_owned(),
+        step_index: 0,
+        path: "task.create".to_owned(),
+        fingerprint: "fp_host_guard".to_owned(),
+        call_line: Some(1),
+        args_summary: None,
+        completed_steps: Vec::new(),
+        redacted_script: Arc::new(String::new()),
+    };
+
+    // Bypass `goat_prelude.js` and `child.rs` completely by entering `ACTIVE_CODE_CELL_CALL`
+    // directly: Service::call AND remote_dispatch::precheck_task_create MUST reject mode:"wait"!
+    code_run::ACTIVE_CODE_CELL_CALL
+        .scope(active, async {
+            let task_res = svc
+                .call(
+                    &breaker,
+                    grant.clone(),
+                    "task.create",
+                    json!({ "task": "x", "mode": "wait" }),
+                )
+                .await;
+            match task_res {
+                SurfaceResult::Error { error } => {
+                    assert_eq!(error.code, ErrorCode::InvalidRequest, "{error:?}");
+                    assert_eq!(error.reason, "wait_forbidden", "{error:?}");
+                }
+                other => panic!("expected wait_forbidden for task.create, got {other:?}"),
+            }
+
+            let start_res = svc
+                .call(
+                    &breaker,
+                    grant.clone(),
+                    "thread.start",
+                    json!({ "task": "x", "mode": "wait" }),
+                )
+                .await;
+            match start_res {
+                SurfaceResult::Error { error } => {
+                    assert_eq!(error.code, ErrorCode::InvalidRequest, "{error:?}");
+                    assert_eq!(error.reason, "wait_forbidden", "{error:?}");
+                }
+                other => panic!("expected wait_forbidden for thread.start, got {other:?}"),
+            }
+
+            let wait_res = svc
+                .call(
+                    &breaker,
+                    grant.clone(),
+                    "thread.wait",
+                    json!({ "threadId": "thr_child_1" }),
+                )
+                .await;
+            match wait_res {
+                SurfaceResult::Error { error } => {
+                    assert_eq!(error.code, ErrorCode::InvalidRequest, "{error:?}");
+                    assert_eq!(error.reason, "wait_forbidden", "{error:?}");
+                }
+                other => panic!("expected wait_forbidden for thread.wait, got {other:?}"),
+            }
+
+            let precheck_res = remote_dispatch::precheck_task_create(&caller, &wait_task_args);
+            match precheck_res {
+                Err(SurfaceResult::Error { error }) => {
+                    assert_eq!(error.code, ErrorCode::InvalidRequest, "{error:?}");
+                    assert_eq!(error.reason, "wait_forbidden", "{error:?}");
+                }
+                other => {
+                    panic!("expected wait_forbidden from precheck_task_create, got {other:?}")
+                }
+            }
+        })
+        .await;
+
+    assert_eq!(host.task_create_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(host.thread_start_calls.load(Ordering::SeqCst), 0);
+
+    // Outside `ACTIVE_CODE_CELL_CALL`, normal calls with mode:"wait" are NOT blocked by this guard.
+    assert!(remote_dispatch::precheck_task_create(&caller, &wait_task_args).is_ok());
+    let ok_task = svc
+        .call(
+            &breaker,
+            grant.clone(),
+            "task.create",
+            json!({ "task": "x", "mode": "wait" }),
+        )
+        .await;
+    assert!(
+        matches!(ok_task, SurfaceResult::Ok { .. }),
+        "expected task.create outside code cell to succeed, got {ok_task:?}"
+    );
+    let ok_start = svc
+        .call(
+            &breaker,
+            grant,
+            "thread.start",
+            json!({ "task": "x", "mode": "wait" }),
+        )
+        .await;
+    assert!(
+        matches!(ok_start, SurfaceResult::Ok { .. }),
+        "expected thread.start outside code cell to succeed, got {ok_start:?}"
+    );
+    assert_eq!(host.task_create_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(host.thread_start_calls.load(Ordering::SeqCst), 1);
 }
