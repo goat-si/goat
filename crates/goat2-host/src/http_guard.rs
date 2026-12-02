@@ -439,6 +439,7 @@ pub fn log_route_label(path: &str) -> &'static str {
         "/lifecycle/cua/emergency-stop" => "/lifecycle/cua/emergency-stop",
         "/lifecycle/cua/status" => "/lifecycle/cua/status",
         "/lifecycle/cua/events" => "/lifecycle/cua/events",
+        "/lifecycle/cua/permissions" => "/lifecycle/cua/permissions",
         "/debug/mesh" => "/debug/mesh",
         "/debug/overflow" => "/debug/overflow",
         "/debug/mesh/remove" => "/debug/mesh/remove",
@@ -1952,6 +1953,7 @@ mod tests {
             "/lifecycle/cua/emergency-stop",
             "/lifecycle/cua/status",
             "/lifecycle/cua/events",
+            "/lifecycle/cua/permissions",
         ] {
             assert_eq!(log_route_label(path), path);
         }

@@ -232,6 +232,7 @@ pub fn router(host: Host, lifecycle: Arc<Lifecycle>) -> Router {
         .route("/lifecycle/cua/emergency-stop", post(cua_emergency_stop))
         .route("/lifecycle/cua/status", get(cua_status))
         .route("/lifecycle/cua/events", get(cua_events))
+        .route("/lifecycle/cua/permissions", get(cua_permissions))
         .with_state(App { host, lifecycle })
 }
 
@@ -409,6 +410,13 @@ async fn cua_status(State(app): State<App>, headers: HeaderMap) -> Response {
     axum::Json(app.host.cua_activity_state()).into_response()
 }
 
+async fn cua_permissions(State(app): State<App>, headers: HeaderMap) -> Response {
+    if !authorized(&app, &headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    axum::Json(app.host.read_computer_use_permissions().await).into_response()
+}
+
 async fn cua_events(State(app): State<App>, headers: HeaderMap) -> Response {
     if !authorized(&app, &headers) {
         return StatusCode::UNAUTHORIZED.into_response();
@@ -548,13 +556,14 @@ mod tests {
         let base = format!("http://{addr}");
         let auth = "Bearer secret-ui-token";
 
-        // 1. All 5 routes reject missing Bearer auth with 401.
+        // 1. All 6 routes reject missing Bearer auth with 401.
         for (method, path) in [
             (reqwest::Method::POST, "/lifecycle/cua/session-lock"),
             (reqwest::Method::POST, "/lifecycle/cua/invalidate-readiness"),
             (reqwest::Method::POST, "/lifecycle/cua/emergency-stop"),
             (reqwest::Method::GET, "/lifecycle/cua/status"),
             (reqwest::Method::GET, "/lifecycle/cua/events"),
+            (reqwest::Method::GET, "/lifecycle/cua/permissions"),
         ] {
             let resp = client
                 .request(method, format!("{base}{path}"))
@@ -563,6 +572,17 @@ mod tests {
                 .unwrap();
             assert_eq!(resp.status(), reqwest::StatusCode::UNAUTHORIZED, "{path}");
         }
+
+        // 1b. GET /lifecycle/cua/permissions returns valid ComputerUsePermissions JSON with auth.
+        let perms_resp = client
+            .get(format!("{base}/lifecycle/cua/permissions"))
+            .header("Authorization", auth)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(perms_resp.status(), reqwest::StatusCode::OK);
+        let perms_body: goat2_contracts::ComputerUsePermissions = perms_resp.json().await.unwrap();
+        assert!(perms_body.checked_at > 0);
 
         // 2. GET /lifecycle/cua/status returns initial CuaActivityState.
         let status_body: CuaActivityState = client

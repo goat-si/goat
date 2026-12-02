@@ -485,6 +485,35 @@ it("still opens a local helper guide when grantedTarget throws so unanswered sta
       { shown: true },
     );
     await assert.rejects(() => Promise.resolve(probe()), /helper timed out/);
+
+    // Without grantedTarget or opts.isGranted, a local helper guide never polls GOAT's own grants.
+    let ownCalls = 0;
+    const noTargetProbe = createGuideController({
+      helper: {
+        close() {},
+        async show(_p, _pre, _o, _i, check) {
+          probe = check;
+          return true;
+        },
+      },
+      platform: "darwin",
+      packaged: false,
+      executable: `${app}/Contents/MacOS/GOAT`,
+      preload: "preload",
+      icons: [],
+      granted: () => {
+        ownCalls++;
+        return true;
+      },
+    });
+    assert.deepEqual(
+      await noTargetProbe.showPermissionGuide("local-no-probe", "accessibility", "local", {
+        target: { bundlePath: helperTarget, name: "Helper" },
+      }),
+      { shown: true },
+    );
+    assert.equal(await probe(), false);
+    assert.equal(ownCalls, 0);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

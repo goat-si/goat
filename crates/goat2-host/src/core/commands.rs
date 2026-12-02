@@ -1008,16 +1008,7 @@ async fn handle_read_command(host: &Host, key: String, frame: Command) -> Comman
     }
     if matches!(frame, Command::ComputerUsePermissions { .. }) && crate::cua::status::serves() {
         crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;
-        let enabled = host.inner.settings.get().computer_use_enabled;
-        let busy = crate::cua::driver::is_helper_busy();
-        let (launch, diagnostic) =
-            crate::cua::status::resolve_launch_for(&host.inner.opts.data_dir, busy).await;
-        let mut perms = crate::cua::status::read_with_meta(launch, enabled, diagnostic).await;
-        let app_diag = host.screen_app_diagnostic(&ThreadId::new("_host")).await;
-        if perms.diagnostic_reason.is_none() && !app_diag.available && !app_diag.message.is_empty()
-        {
-            perms.diagnostic_reason = Some(app_diag.message);
-        }
+        let perms = host.read_computer_use_permissions().await;
         return Ok(CommandValue {
             computer_use_permissions: Some(perms),
             ..CommandValue::default()
@@ -6782,6 +6773,33 @@ impl Host {
             .app_engine
             .as_ref()
             .and_then(|engine| engine.watch_cua_activity())
+    }
+
+    /// Probes live computer-use permissions through the cryptographically verified helper/driver
+    /// and syncs the probed Input Monitoring status back into the engine's live activity state.
+    pub async fn read_computer_use_permissions(&self) -> goat2_contracts::ComputerUsePermissions {
+        let enabled = self.inner.settings.get().computer_use_enabled;
+        let busy = crate::cua::driver::is_helper_busy();
+        let (launch, diagnostic) =
+            crate::cua::status::resolve_launch_for(&self.inner.opts.data_dir, busy).await;
+        let has_helper = launch.as_ref().is_some_and(|l| l.helper.is_some());
+        let probed =
+            crate::cua::status::read_with_meta_and_input_monitoring(launch, enabled, diagnostic)
+                .await;
+        if let Some(engine) = self.inner.opts.app_engine.as_ref() {
+            if let Some(avail) = probed.input_monitoring {
+                engine.update_escape_tap_available(avail);
+            } else if has_helper {
+                engine.update_escape_tap_available(false);
+            }
+        }
+        let mut perms = probed.permissions;
+        let app_diag = self.screen_app_diagnostic(&ThreadId::new("_host")).await;
+        if perms.diagnostic_reason.is_none() && !app_diag.available && !app_diag.message.is_empty()
+        {
+            perms.diagnostic_reason = Some(app_diag.message);
+        }
+        perms
     }
 
     /// Structured diagnostic explaining why `screen.app()` is or is not available on this host.

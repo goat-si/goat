@@ -84,6 +84,14 @@ pub async fn read(launch: Option<DriverLaunch>) -> ComputerUsePermissions {
     read_with_meta(launch, true, None).await
 }
 
+/// Live permissions answer paired with the probed Input Monitoring status (when attributed),
+/// so callers like `CuaAppEngine::readiness` reuse the single probe without spawning a second helper.
+#[derive(Debug, Clone)]
+pub struct StatusProbeResult {
+    pub permissions: ComputerUsePermissions,
+    pub input_monitoring: Option<bool>,
+}
+
 /// Like [read], attaching the persisted `computerUseEnabled` toggle and helper discovery metadata
 /// (`helperSource`, `helperPath`, `showInFinderPath`, `needsRestart`, `diagnosticReason`).
 pub async fn read_with_meta(
@@ -91,6 +99,18 @@ pub async fn read_with_meta(
     enabled: bool,
     diagnostic_reason: Option<String>,
 ) -> ComputerUsePermissions {
+    read_with_meta_and_input_monitoring(launch, enabled, diagnostic_reason)
+        .await
+        .permissions
+}
+
+/// Like [read_with_meta], also returning the attributed `input_monitoring` grant status read by
+/// the same probe.
+pub async fn read_with_meta_and_input_monitoring(
+    launch: Option<DriverLaunch>,
+    enabled: bool,
+    diagnostic_reason: Option<String>,
+) -> StatusProbeResult {
     static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _turn = ONE_AT_A_TIME.lock().await;
     let host = host_tcc().await;
@@ -102,13 +122,24 @@ pub async fn read_with_meta(
         None => Probe::NoDriver,
         Some(launch) => probe(&launch).await,
     };
+    let input_monitoring = match &probe {
+        Probe::Answered(status)
+            if host == HostTcc::NotApplicable || status.host_attributed(&host) =>
+        {
+            status.input_monitoring
+        }
+        _ => None,
+    };
     let meta = StatusMeta {
         enabled: Some(enabled),
         helper,
         host_app_path,
         diagnostic_reason,
     };
-    answer_with_meta(&probe, &host, now_ms(), &meta)
+    StatusProbeResult {
+        permissions: answer_with_meta(&probe, &host, now_ms(), &meta),
+        input_monitoring,
+    }
 }
 
 /// The host's responsible process and its verified bundle id, read once per process (codesign

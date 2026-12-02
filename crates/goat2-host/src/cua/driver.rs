@@ -593,6 +593,42 @@ fn is_child_pid_running(pid: u32) -> bool {
 }
 
 #[cfg(unix)]
+fn is_child_leader_unreaped(pid: u32) -> bool {
+    let pid = libc::id_t::from(pid);
+    if pid <= 1 {
+        return false;
+    }
+    // SAFETY: siginfo_t is plain data, zeroed is a valid value; waitid only writes it.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    // SAFETY: a read of this process's own child state; nothing is reaped (WNOWAIT).
+    let r = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            pid,
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        )
+    };
+    r == 0
+}
+
+#[cfg(unix)]
+fn process_group_alive(pid: u32) -> bool {
+    let Ok(raw_pid) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    if raw_pid <= 1 {
+        return false;
+    }
+    // SAFETY: signal 0 checks only whether any process remains in the group.
+    let r = unsafe { libc::killpg(raw_pid, 0) };
+    if r == 0 {
+        return true;
+    }
+    std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+}
+
+#[cfg(unix)]
 fn signal_child(pid: u32, is_process_group: bool, sig: libc::c_int) {
     let Ok(raw_pid) = libc::pid_t::try_from(pid) else {
         return;
@@ -712,11 +748,26 @@ impl DriverKillHandle {
         self.send_overlay_command(serde_json::json!({"op": "hide"}));
     }
 
+    /// Immediately hides any active native overlay with an explicit machine reason (e.g.
+    /// `"human_input"` or `"screen_locked"`) without taking/closing the overlay sender.
+    pub fn send_overlay_hide_with_reason(&self, reason: &str) {
+        self.send_overlay_command(serde_json::json!({"op": "hide", "reason": reason}));
+    }
+
     /// Immediately hides any active native overlay, aborts all in-flight calls on this driver,
     /// cancels the MCP client service, and terminates the child process/group (`SIGTERM` first
     /// so `cua-driver`'s `HeldJournal` can release held modifiers/buttons, escalating to `SIGKILL`
-    /// after a 200 ms grace window if the child is still alive and unreaped).
+    /// after a 200 ms grace window if the child/group is still alive and unreaped).
     pub fn kill_now(&mut self) {
+        #[cfg(unix)]
+        let grace = SIGTERM_GRACE;
+        #[cfg(not(unix))]
+        let grace = Duration::from_millis(200);
+        self.kill_now_with_grace(grace);
+    }
+
+    /// Like [DriverKillHandle::kill_now], with a configurable `SIGTERM` -> `SIGKILL` grace window.
+    pub(crate) fn kill_now_with_grace(&mut self, grace: Duration) {
         if let Some(tx) = self.overlay_tx.take() {
             let _ = tx.send("{\"seq\":0,\"command\":{\"op\":\"hide\"}}\n".to_owned());
         }
@@ -724,22 +775,34 @@ impl DriverKillHandle {
         if let Some(token) = self.cancel_token.take() {
             token.cancel();
         }
+        #[cfg(not(unix))]
+        let _ = grace;
         #[cfg(unix)]
         if let Some(pid) = self.pid
-            && is_child_pid_running(pid)
+            && is_child_leader_unreaped(pid)
         {
             let is_group = self.is_process_group;
+            let still_alive = |pid: u32, is_group: bool| -> bool {
+                if !is_child_leader_unreaped(pid) {
+                    return false;
+                }
+                if is_group {
+                    process_group_alive(pid)
+                } else {
+                    is_child_pid_running(pid)
+                }
+            };
             signal_child(pid, is_group, libc::SIGTERM);
             if let Ok(rt) = tokio::runtime::Handle::try_current() {
                 rt.spawn(async move {
-                    let deadline = tokio::time::Instant::now() + SIGTERM_GRACE;
+                    let deadline = tokio::time::Instant::now() + grace;
                     while tokio::time::Instant::now() < deadline {
-                        if !is_child_pid_running(pid) {
+                        if !still_alive(pid, is_group) {
                             return;
                         }
                         tokio::time::sleep(SIGTERM_POLL).await;
                     }
-                    if is_child_pid_running(pid) {
+                    if still_alive(pid, is_group) {
                         signal_child(pid, is_group, libc::SIGKILL);
                     }
                 });
@@ -747,14 +810,14 @@ impl DriverKillHandle {
                 let _ = std::thread::Builder::new()
                     .name("cua-sigkill-escalate".into())
                     .spawn(move || {
-                        let deadline = std::time::Instant::now() + SIGTERM_GRACE;
+                        let deadline = std::time::Instant::now() + grace;
                         while std::time::Instant::now() < deadline {
-                            if !is_child_pid_running(pid) {
+                            if !still_alive(pid, is_group) {
                                 return;
                             }
                             std::thread::sleep(SIGTERM_POLL);
                         }
-                        if is_child_pid_running(pid) {
+                        if still_alive(pid, is_group) {
                             signal_child(pid, is_group, libc::SIGKILL);
                         }
                     });
@@ -792,22 +855,7 @@ impl ProcessGroup {
     pub fn leader_unreaped(&self) -> bool {
         #[cfg(unix)]
         {
-            let pid = libc::id_t::from(self.0);
-            if pid <= 1 {
-                return false;
-            }
-            // SAFETY: siginfo_t is plain data, zeroed is a valid value; waitid only writes it.
-            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-            // SAFETY: a read of this process's own child state; nothing is reaped (WNOWAIT).
-            let r = unsafe {
-                libc::waitid(
-                    libc::P_PID,
-                    pid,
-                    &mut info,
-                    libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
-                )
-            };
-            r == 0
+            is_child_leader_unreaped(self.0)
         }
         #[cfg(not(unix))]
         {
@@ -2001,13 +2049,26 @@ mod tests {
         // 1. Child with SIGTERM handler: must receive SIGTERM first, run cleanup, and exit cleanly.
         let ready1 = dir.path().join("child1.ready");
         let cleaned1 = dir.path().join("child1.cleaned");
-        let script1 = dir.path().join("graceful-child.sh");
+        let script1 = dir.path().join("graceful-child.py");
         std::fs::write(
             &script1,
             format!(
-                "#!/bin/sh\ntrap 'echo cleaned > \"{cleaned}\"; exit 0' TERM\necho ready > \"{ready}\"\nwhile true; do sleep 0.05; done\n",
-                cleaned = cleaned1.display(),
-                ready = ready1.display(),
+                r#"#!/usr/bin/env python3
+import signal, sys, time
+def on_term(_sig, _frame):
+    with open({cleaned:?}, "w") as f:
+        f.write("cleaned\n")
+        f.flush()
+    sys.exit(0)
+signal.signal(signal.SIGTERM, on_term)
+with open({ready:?}, "w") as f:
+    f.write("ready\n")
+    f.flush()
+while True:
+    time.sleep(0.05)
+"#,
+                cleaned = cleaned1.display().to_string(),
+                ready = ready1.display().to_string(),
             ),
         )
         .unwrap();
@@ -2032,13 +2093,15 @@ mod tests {
             abort_tx: abort_tx1,
             overlay_tx: None,
         };
-        handle1.kill_now();
+        // Generous grace for the graceful-SIGTERM sub-case so signal cleanup never races
+        // CPU load; sub-case 2 exercises the real 200ms SIGKILL escalation grace.
+        handle1.kill_now_with_grace(Duration::from_secs(2));
         let status1 = tokio::task::spawn_blocking(move || child1.wait().unwrap())
             .await
             .unwrap();
         assert!(
             cleaned1.exists(),
-            "child must run SIGTERM cleanup before any SIGKILL"
+            "child must run SIGTERM cleanup before any SIGKILL (status: {status1:?})"
         );
         assert!(
             status1.success(),
@@ -2047,12 +2110,20 @@ mod tests {
 
         // 2. Child ignoring SIGTERM: must be forcefully killed with SIGKILL after the 200ms grace.
         let ready2 = dir.path().join("child2.ready");
-        let script2 = dir.path().join("stubborn-child.sh");
+        let script2 = dir.path().join("stubborn-child.py");
         std::fs::write(
             &script2,
             format!(
-                "#!/bin/sh\ntrap '' TERM\necho ready > \"{ready}\"\nwhile true; do sleep 0.05; done\n",
-                ready = ready2.display(),
+                r#"#!/usr/bin/env python3
+import signal, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+with open({ready:?}, "w") as f:
+    f.write("ready\n")
+    f.flush()
+while True:
+    time.sleep(0.05)
+"#,
+                ready = ready2.display().to_string(),
             ),
         )
         .unwrap();
@@ -2096,6 +2167,63 @@ mod tests {
             "SIGKILL must wait for the SIGTERM grace window, elapsed {:?}",
             kill_started.elapsed()
         );
+
+        // 3. Process-group leader exited as an unreaped zombie while a grandchild in the group
+        //    is still alive: kill_now must still signal the group (F6).
+        let gc_ready = dir.path().join("gc.ready");
+        let gc_pid_file = dir.path().join("gc.pid");
+        let script3 = dir.path().join("zombie-leader.sh");
+        std::fs::write(
+            &script3,
+            format!(
+                "#!/bin/sh\n/bin/sleep 30 &\necho $! > \"{pidf}\"\necho ready > \"{ready}\"\nexit 0\n",
+                pidf = gc_pid_file.display(),
+                ready = gc_ready.display(),
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script3, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut child3 = std::process::Command::new(&script3)
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let wait_gc = std::time::Instant::now();
+        while !gc_ready.exists() || is_child_pid_running(child3.id()) {
+            assert!(
+                wait_gc.elapsed() < Duration::from_secs(10),
+                "zombie leader + grandchild setup timed out"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // Leader is now an unreaped zombie, yet grandchild is still alive in the process group!
+        assert!(!is_child_pid_running(child3.id()));
+        assert!(is_child_leader_unreaped(child3.id()));
+        let gc_pid: libc::pid_t = std::fs::read_to_string(&gc_pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        // SAFETY: signal 0 checks grandchild existence.
+        assert_eq!(unsafe { libc::kill(gc_pid, 0) }, 0);
+
+        let (abort_tx3, _abort_rx3) = tokio::sync::watch::channel(false);
+        let mut handle3 = DriverKillHandle {
+            cancel_token: None,
+            pid: Some(child3.id()),
+            is_process_group: true,
+            abort_tx: abort_tx3,
+            overlay_tx: None,
+        };
+        handle3.kill_now();
+        let wait_dead = std::time::Instant::now();
+        while unsafe { libc::kill(gc_pid, 0) } == 0 {
+            assert!(
+                wait_dead.elapsed() < Duration::from_secs(5),
+                "grandchild in zombie leader's process group was not terminated"
+            );
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        let _ = child3.wait();
     }
 
     #[cfg(unix)]

@@ -1,5 +1,5 @@
 // Coordinates desktop CUA safety guards (SessionLockGuard, powerSaveBlocker, global Esc fallback,
-// and readiness cache invalidation) with goat2-host over localhost HTTP.
+// host-verified permission polling, and readiness invalidation) with goat2-host over localhost HTTP.
 import type { PowerSaveBlockMode } from "../app/DesktopPowerGuard.ts";
 import {
   makeSessionLockGuard,
@@ -39,6 +39,7 @@ export interface CuaSafetyBridgeDeps {
   readonly powerMonitor: CuaSafetyPowerMonitor;
   readonly globalShortcut: GlobalShortcutLike;
   readonly powerGuard: PowerGuardLike;
+  readonly attachPowerMonitor?: boolean | undefined;
   readonly fetch?: typeof globalThis.fetch | undefined;
   readonly log?: ((line: string) => void) | undefined;
   readonly setTimer?: ((callback: () => void, delayMs: number) => unknown) | undefined;
@@ -47,8 +48,10 @@ export interface CuaSafetyBridgeDeps {
 
 export interface CuaSafetyBridge {
   start(): void;
+  handlePowerEvent(event: PowerMonitorSessionEvent): void;
   updateHost(target: CuaHostTarget | null): void;
   invalidateReadiness(): Promise<void>;
+  checkPermissionGrant(permission: "accessibility" | "screen-recording"): Promise<boolean>;
   snapshot(): {
     readonly activity: CuaActivityState;
     readonly lock: SessionLockSnapshot;
@@ -63,6 +66,12 @@ const ESCAPE_ACCELERATOR = "Escape";
 const EMERGENCY_STOP_REASON = "Stopped computer use (Esc)";
 const RECONNECT_BACKOFF_MS = [500, 1_000, 2_000, 5_000] as const;
 const MAX_LINE_BUFFER_CHARS = 65_536;
+const PERMISSION_CHECK_TIMEOUT_MS = 10_000;
+const UNAVAILABLE_PERMISSION_STATES = new Set([
+  "helper_unreachable",
+  "driver_unavailable",
+  "identity_unverified",
+]);
 
 const INACTIVE_STATE: CuaActivityState = {
   active: false,
@@ -116,6 +125,18 @@ export function createCuaSafetyBridge(deps: CuaSafetyBridgeDeps): CuaSafetyBridg
     deps.clearTimer ?? ((handle) => clearTimeout(handle as ReturnType<typeof setTimeout>));
 
   const sessionLockGuard = makeSessionLockGuard();
+  const guardHandlers = new Map<string, Set<() => void>>();
+  const detachGuard = sessionLockGuard.attachPowerMonitor({
+    on: (event, listener) => {
+      const set = guardHandlers.get(event) ?? new Set<() => void>();
+      set.add(listener);
+      guardHandlers.set(event, set);
+    },
+    removeListener: (event, listener) => {
+      guardHandlers.get(event)?.delete(listener);
+    },
+  });
+
   let host: CuaHostTarget | null = null;
   let activity: CuaActivityState = INACTIVE_STATE;
   let escapeRegistered = false;
@@ -126,10 +147,14 @@ export function createCuaSafetyBridge(deps: CuaSafetyBridgeDeps): CuaSafetyBridg
   let reconnectTimer: unknown = null;
   let reconnectAttempt = 0;
   let detachMonitor: (() => void) | null = null;
+  let lockSyncChain: Promise<void> = Promise.resolve();
 
-  const postHost = async (path: string, body?: Record<string, unknown>): Promise<void> => {
-    const target = host;
-    if (disposed || target === null) return;
+  const postTo = async (
+    target: CuaHostTarget,
+    path: string,
+    body?: Record<string, unknown>,
+  ): Promise<void> => {
+    if (disposed) return;
     try {
       const headers: Record<string, string> = { Authorization: `Bearer ${target.token}` };
       const init: RequestInit = { method: "POST", headers };
@@ -142,6 +167,27 @@ export function createCuaSafetyBridge(deps: CuaSafetyBridgeDeps): CuaSafetyBridg
     } catch (error) {
       if (!disposed) log(`cua-safety: POST ${path} failed: ${String(error)}`);
     }
+  };
+
+  const enqueueLockSync = (
+    payload: {
+      readonly locked: boolean;
+      readonly reasons: readonly string[];
+      readonly invalidateReadiness: true;
+    },
+    alsoInvalidateReadiness: boolean,
+  ): void => {
+    const target = host;
+    const generation = streamGeneration;
+    if (disposed || target === null) return;
+    const run = async (): Promise<void> => {
+      if (disposed || generation !== streamGeneration) return;
+      await postTo(target, "/lifecycle/cua/session-lock", payload);
+      if (alsoInvalidateReadiness && !disposed && generation === streamGeneration) {
+        await postTo(target, "/lifecycle/cua/invalidate-readiness");
+      }
+    };
+    lockSyncChain = lockSyncChain.then(run, run);
   };
 
   const unregisterEscape = (): void => {
@@ -167,7 +213,9 @@ export function createCuaSafetyBridge(deps: CuaSafetyBridgeDeps): CuaSafetyBridg
     activity = { ...activity, active: false, emergencyStopped: true };
     sessionLockGuard.setWatching(false);
     deps.powerGuard.set(POWER_HOLD_KEY, null, POWER_HOLD_OWNER);
-    void postHost("/lifecycle/cua/emergency-stop", { reason: EMERGENCY_STOP_REASON });
+    if (host !== null) {
+      void postTo(host, "/lifecycle/cua/emergency-stop", { reason: EMERGENCY_STOP_REASON });
+    }
   };
 
   const registerEscape = (): void => {
@@ -300,54 +348,54 @@ export function createCuaSafetyBridge(deps: CuaSafetyBridgeDeps): CuaSafetyBridg
     }
   };
 
-  const handlePowerMonitorEvent = (event: PowerMonitorSessionEvent): void => {
+  const handlePowerEvent = (event: PowerMonitorSessionEvent): void => {
     if (disposed) return;
+    for (const listener of guardHandlers.get(event) ?? []) listener();
     const snap = sessionLockGuard.snapshot();
     if (isLockEvent(event)) {
       deps.powerGuard.set(POWER_HOLD_KEY, null, POWER_HOLD_OWNER);
       unregisterEscape();
-      void postHost("/lifecycle/cua/session-lock", {
-        locked: true,
-        reasons: [...snap.reasons],
-        invalidateReadiness: true,
-      });
+      enqueueLockSync(
+        { locked: true, reasons: [...snap.reasons], invalidateReadiness: true },
+        false,
+      );
       return;
     }
     syncGuards();
-    void postHost("/lifecycle/cua/session-lock", {
-      locked: snap.locked,
-      reasons: [...snap.reasons],
-      invalidateReadiness: true,
-    });
-    void postHost("/lifecycle/cua/invalidate-readiness");
+    enqueueLockSync(
+      { locked: snap.locked, reasons: [...snap.reasons], invalidateReadiness: true },
+      true,
+    );
   };
 
   return {
     start(): void {
       if (started || disposed) return;
       started = true;
-      const guardHandlers = new Map<string, Set<() => void>>();
-      const detachGuard = sessionLockGuard.attachPowerMonitor({
-        on: (event, listener) => {
-          const set = guardHandlers.get(event) ?? new Set<() => void>();
-          set.add(listener);
-          guardHandlers.set(event, set);
-        },
-        removeListener: (event, listener) => {
-          guardHandlers.get(event)?.delete(listener);
-        },
-      });
+      try {
+        if (deps.powerMonitor.getSystemIdleState?.(1) === "locked") {
+          sessionLockGuard.reportPoll({ screenLocked: true });
+          const snap = sessionLockGuard.snapshot();
+          if (host !== null) {
+            enqueueLockSync(
+              { locked: snap.locked, reasons: [...snap.reasons], invalidateReadiness: true },
+              false,
+            );
+          }
+        }
+      } catch {
+        // Ignore unsupported idle-state query.
+      }
+      if (deps.attachPowerMonitor === false) return;
       const unsubscribes = MONITOR_EVENTS.map((event) =>
-        subscribePowerMonitorEvent(deps.powerMonitor, event, () => {
-          for (const listener of guardHandlers.get(event) ?? []) listener();
-          handlePowerMonitorEvent(event);
-        }),
+        subscribePowerMonitorEvent(deps.powerMonitor, event, () => handlePowerEvent(event)),
       );
       detachMonitor = () => {
         for (const unsubscribe of unsubscribes) unsubscribe();
-        detachGuard();
       };
     },
+
+    handlePowerEvent,
 
     updateHost(target: CuaHostTarget | null): void {
       if (disposed) return;
@@ -364,17 +412,55 @@ export function createCuaSafetyBridge(deps: CuaSafetyBridgeDeps): CuaSafetyBridg
       const generation = streamGeneration;
       void connectEvents(target, generation);
       const snap = sessionLockGuard.snapshot();
-      if (snap.locked) {
-        void postHost("/lifecycle/cua/session-lock", {
-          locked: true,
-          reasons: [...snap.reasons],
-          invalidateReadiness: true,
-        });
-      }
+      enqueueLockSync(
+        { locked: snap.locked, reasons: [...snap.reasons], invalidateReadiness: true },
+        false,
+      );
     },
 
     invalidateReadiness(): Promise<void> {
-      return postHost("/lifecycle/cua/invalidate-readiness");
+      return host === null ? Promise.resolve() : postTo(host, "/lifecycle/cua/invalidate-readiness");
+    },
+
+    async checkPermissionGrant(permission: "accessibility" | "screen-recording"): Promise<boolean> {
+      const target = host;
+      if (disposed || target === null) {
+        throw new Error("Host unavailable for permission check");
+      }
+      const controller = new AbortController();
+      const timer = setTimer(() => controller.abort(), PERMISSION_CHECK_TIMEOUT_MS);
+      try {
+        const res = await fetchFn(`http://127.0.0.1:${target.port}/lifecycle/cua/permissions`, {
+          method: "GET",
+          headers: { Authorization: `Bearer ${target.token}` },
+          signal: controller.signal,
+        });
+        if (!res.ok) throw new Error(`Host permission check returned ${res.status}`);
+        const raw: unknown = await res.json();
+        if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+          throw new Error("Host permission check returned invalid JSON");
+        }
+        const record = raw as Record<string, unknown>;
+        const state = record["state"];
+        const accessibility = record["accessibility"];
+        const screenRecording = record["screenRecording"];
+        if (
+          typeof state !== "string" ||
+          typeof accessibility !== "string" ||
+          typeof screenRecording !== "string"
+        ) {
+          throw new Error("Host permission check missing required status fields");
+        }
+        if (UNAVAILABLE_PERMISSION_STATES.has(state)) {
+          throw new Error(`Helper unavailable: ${state}`);
+        }
+        const grant = permission === "accessibility" ? accessibility : screenRecording;
+        if (grant === "granted") return true;
+        if (grant === "missing") return false;
+        throw new Error(`Helper permission state unknown: ${grant}`);
+      } finally {
+        clearTimer(timer);
+      }
     },
 
     snapshot() {
@@ -390,6 +476,7 @@ export function createCuaSafetyBridge(deps: CuaSafetyBridgeDeps): CuaSafetyBridg
       host = null;
       detachMonitor?.();
       detachMonitor = null;
+      detachGuard();
       clearActiveState();
     },
   };

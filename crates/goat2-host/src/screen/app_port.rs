@@ -482,6 +482,9 @@ pub trait AppEngine: Send + Sync {
     fn watch_cua_activity(&self) -> Option<tokio::sync::watch::Receiver<CuaActivityState>> {
         None
     }
+
+    /// Updates whether the active helper/host has Input Monitoring for physical Esc emergency stop.
+    fn update_escape_tap_available(&self, _available: bool) {}
 }
 
 /// Scripted app engine for P3-S dispatcher tests. Not used by production code.

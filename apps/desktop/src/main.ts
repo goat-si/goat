@@ -2,7 +2,9 @@ import {
   showPermissionGuide,
   closePermissionGuide,
   closeLocalPermissionGuide,
+  ownGuideBundle,
   resolveLocalGuideTarget,
+  resolveTrustedGuideTarget,
 } from "./permissions/showPermissionGuide.ts";
 import { packagedGuideAvailable } from "./permissions/guideController.ts";
 import type { MacPermissionTarget } from "./permissions/MacPermissionHelper.ts";
@@ -400,6 +402,7 @@ const cuaSafetyBridge = createCuaSafetyBridge({
   powerMonitor,
   globalShortcut,
   powerGuard,
+  attachPowerMonitor: false,
   log,
 });
 
@@ -1394,10 +1397,16 @@ if (!app.requestSingleInstanceLock()) {
         openApp: activateTrayWindow, newThread: () => pickTrayAction({ kind: 'new-thread' }), quit: () => app.quit() },
     });
     app.once('will-quit', () => desktopTray?.destroy());
-    installDesktopSystemWake(powerMonitor, Date.now, (event) => {
-      for (const win of BrowserWindow.getAllWindows()) win.webContents.send(IPC_CHANNELS.SYSTEM_WAKE, event);
-    });
     cuaSafetyBridge.start();
+    const stopSystemWake = installDesktopSystemWake(
+      powerMonitor,
+      Date.now,
+      (event) => {
+        for (const win of BrowserWindow.getAllWindows()) win.webContents.send(IPC_CHANNELS.SYSTEM_WAKE, event);
+      },
+      { onSessionLockChange: (event) => cuaSafetyBridge.handlePowerEvent(event) },
+    );
+    app.once("will-quit", stopSystemWake);
     log(`start ${DISPLAY_NAME} ${versionLabel} host=${hostBinary} port=${HOST_PORT} data=${DATA_DIR}`);
     log(`engine helper: ${engineHelperEntry ?? "none (Cursor, OpenCode and Muse are not offered)"}`);
     log(`forge helper: ${forgeHelperEntry ?? "none (forge providers are unavailable)"}`);
@@ -1666,9 +1675,17 @@ const settingsDeps = (event: Electron.IpcMainInvokeEvent) => ({
     resolveLocalGuideTarget(rawTarget, process.execPath, { dataDir: DATA_DIR }),
   showGuide: async (permission: "accessibility" | "screen-recording", target?: MacPermissionTarget) => {
     try {
+      const ownBundle = ownGuideBundle(process.execPath);
+      const canonicalOwn = ownBundle
+        ? (resolveTrustedGuideTarget(ownBundle, "local", process.execPath) ?? ownBundle)
+        : undefined;
+      const isHelperTarget = target !== undefined && target.bundlePath !== canonicalOwn;
       await showPermissionGuide(randomUUID(), permission, "local", {
         owner: BrowserWindow.fromWebContents(event.sender),
         ...(target ? { target } : {}),
+        ...(isHelperTarget
+          ? { isGranted: () => cuaSafetyBridge.checkPermissionGrant(permission) }
+          : {}),
         onGranted: () => {
           void cuaSafetyBridge.invalidateReadiness();
         },

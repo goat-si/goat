@@ -1,16 +1,16 @@
 // Adapted from apps/desktop/src/app/DesktopSystemWake.ts:1-80 @ 916b5ccc1b2.
+import {
+  subscribePowerMonitorEvent,
+  type PowerMonitorLike,
+  type PowerMonitorSessionEvent,
+} from "../cua/sessionLockGuard.ts";
+
 export type SystemWakeEvent = {
   reason: "suspend" | "resume" | "unlock-screen";
   asleepMs: number | null;
 };
 
-export type SessionLockMonitorEvent =
-  | "lock-screen"
-  | "unlock-screen"
-  | "suspend"
-  | "resume"
-  | "user-did-resign-active"
-  | "user-did-become-active";
+export type SessionLockMonitorEvent = PowerMonitorSessionEvent;
 
 type Transition = SystemWakeEvent["reason"];
 
@@ -18,26 +18,29 @@ export interface DesktopSystemWakeOptions {
   readonly onSessionLockChange?: ((event: SessionLockMonitorEvent) => void) | undefined;
 }
 
+type WakeMonitor = {
+  on(event: "suspend", listener: () => void): unknown;
+  on(event: "resume", listener: () => void): unknown;
+  on(event: "unlock-screen", listener: () => void): unknown;
+  removeListener(event: "suspend", listener: () => void): unknown;
+  removeListener(event: "resume", listener: () => void): unknown;
+  removeListener(event: "unlock-screen", listener: () => void): unknown;
+};
+
 export function installDesktopSystemWake(
-  monitor: {
-    on(event: Transition, listener: () => void): unknown;
-    removeListener(event: Transition, listener: () => void): unknown;
-  } & Partial<{
-    on(event: SessionLockMonitorEvent, listener: () => void): unknown;
-    removeListener(event: SessionLockMonitorEvent, listener: () => void): unknown;
-  }>,
+  monitor: WakeMonitor & Partial<PowerMonitorLike>,
   now: () => number,
   sendAll: (event: SystemWakeEvent) => void,
   options?: DesktopSystemWakeOptions,
 ): () => void {
   let suspendedAt: number | null = null;
   let lastResume: number | null = null;
-  const transitions: readonly Transition[] = ["suspend", "resume", "unlock-screen"];
-  const registered: Array<readonly [SessionLockMonitorEvent, () => void]> = [];
   const onSessionLockChange = options?.onSessionLockChange;
+  const unsubscribes: Array<() => void> = [];
 
-  for (const reason of transitions) {
+  const attachWake = (reason: Transition) => {
     const listener = () => {
+      onSessionLockChange?.(reason);
       const time = now();
       if (reason === "suspend") suspendedAt = time;
       if (reason === "resume" && suspendedAt === null && lastResume !== null && time - lastResume < 3_000) {
@@ -51,11 +54,22 @@ export function installDesktopSystemWake(
         suspendedAt = null;
         lastResume = time;
       }
-      onSessionLockChange?.(reason);
     };
-    monitor.on(reason, listener);
-    registered.push([reason, listener]);
-  }
+    if (reason === "suspend") {
+      monitor.on("suspend", listener);
+      unsubscribes.push(() => monitor.removeListener("suspend", listener));
+    } else if (reason === "resume") {
+      monitor.on("resume", listener);
+      unsubscribes.push(() => monitor.removeListener("resume", listener));
+    } else {
+      monitor.on("unlock-screen", listener);
+      unsubscribes.push(() => monitor.removeListener("unlock-screen", listener));
+    }
+  };
+
+  attachWake("suspend");
+  attachWake("resume");
+  attachWake("unlock-screen");
 
   if (onSessionLockChange) {
     const lockEvents: readonly SessionLockMonitorEvent[] = [
@@ -63,22 +77,17 @@ export function installDesktopSystemWake(
       "user-did-resign-active",
       "user-did-become-active",
     ];
+    const fullMonitor = monitor as PowerMonitorLike;
     for (const reason of lockEvents) {
-      const listener = () => onSessionLockChange(reason);
-      (monitor.on as (event: SessionLockMonitorEvent, listener: () => void) => unknown)(
-        reason,
-        listener,
+      unsubscribes.push(
+        subscribePowerMonitorEvent(fullMonitor, reason, () => onSessionLockChange(reason)),
       );
-      registered.push([reason, listener]);
     }
   }
 
   return () => {
-    for (const [reason, listener] of registered) {
-      (monitor.removeListener as (event: SessionLockMonitorEvent, listener: () => void) => unknown)(
-        reason,
-        listener,
-      );
+    for (const unsubscribe of unsubscribes) {
+      unsubscribe();
     }
   };
 }

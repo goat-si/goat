@@ -239,14 +239,14 @@ export function createGuideController(deps: { helper: Helper; platform: string; 
     const own = !opts.target || (source === "local" && resolved === resolve(bundle, "local"));
     const grantedTarget = deps.grantedTarget;
     // Host-target grants are polled by the host, which closes the guide automatically on grant.
-    // Local Settings guides with a helper target poll that helper's own grants directly.
+    // Local Settings guides with a helper target never fall back to GOAT's own systemPreferences.
     const baseGranted = own
       ? (opts.isGranted ?? (() => deps.granted(permission)))
       : source === "local"
         ? (opts.isGranted ??
           (grantedTarget
             ? () => grantedTarget(permission, resolved)
-            : () => deps.granted(permission)))
+            : () => false))
         : (opts.isGranted ?? (() => false));
     const granted = opts.onGranted
       ? async () => {

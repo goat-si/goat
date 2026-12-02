@@ -7,7 +7,7 @@ import {
   type GlobalShortcutLike,
 } from "./cuaSafetyBridge.ts";
 
-function makeFakePowerMonitor() {
+function makeFakePowerMonitor(idleState = "active") {
   const listeners = new Map<string, Set<() => void>>();
   return {
     on: (event: string, listener: () => void) => {
@@ -18,6 +18,7 @@ function makeFakePowerMonitor() {
     removeListener: (event: string, listener: () => void) => {
       listeners.get(event)?.delete(listener);
     },
+    getSystemIdleState: () => idleState,
     emit: (event: string) => {
       for (const listener of listeners.get(event) ?? []) listener();
     },
@@ -87,14 +88,8 @@ function makeControllableNdjsonStream() {
     pushState(state: CuaActivityState) {
       controller?.enqueue(encoder.encode(`${JSON.stringify(state)}\n`));
     },
-    pushRaw(text: string) {
-      controller?.enqueue(encoder.encode(text));
-    },
     close() {
       controller?.close();
-    },
-    error(err: Error) {
-      controller?.error(err);
     },
   };
 }
@@ -106,7 +101,7 @@ interface RecordedPost {
 }
 
 async function flushMicrotasks(): Promise<void> {
-  for (let i = 0; i < 6; i++) {
+  for (let i = 0; i < 8; i++) {
     await new Promise<void>((resolve) => setImmediate(resolve));
   }
 }
@@ -151,6 +146,15 @@ describe("cuaSafetyBridge", () => {
     assert.equal(eventsAuth, "Bearer tok-1");
     assert.equal(guard.activeMode(), null);
     assert.equal(globalShortcut.isRegistered?.("Escape"), false);
+    // Initial connect reconciles current unlocked state so an attached host never stays stale-locked.
+    assert.deepEqual(posts, [
+      {
+        path: "/lifecycle/cua/session-lock",
+        auth: "Bearer tok-1",
+        body: { locked: false, reasons: [], invalidateReadiness: true },
+      },
+    ]);
+    posts.length = 0;
 
     // Active with native escape tap available: holds display sleep, does NOT hijack Escape.
     ndjson.pushState({
@@ -237,7 +241,6 @@ describe("cuaSafetyBridge", () => {
     assert.equal(guard.activeMode(), "prevent-display-sleep");
     assert.equal(globalShortcut.isRegistered?.("Escape"), true);
 
-    // Stream drops -> immediately drops holds and schedules bounded reconnect.
     streams[0]?.close();
     await flushMicrotasks();
     assert.equal(guard.activeMode(), null);
@@ -245,7 +248,6 @@ describe("cuaSafetyBridge", () => {
     assert.equal(timers.length, 1);
     assert.equal(timers[0]?.delayMs, 500);
 
-    // Fire reconnect timer -> second stream connects.
     timers[0]?.fn();
     await flushMicrotasks();
     assert.equal(streamCalls, 2);
@@ -259,7 +261,6 @@ describe("cuaSafetyBridge", () => {
     await flushMicrotasks();
     assert.equal(globalShortcut.isRegistered?.("Escape"), true);
 
-    // Host becomes null -> releases holds and unregisters Escape immediately.
     bridge.updateHost(null);
     assert.equal(guard.activeMode(), null);
     assert.equal(globalShortcut.isRegistered?.("Escape"), false);
@@ -297,8 +298,8 @@ describe("cuaSafetyBridge", () => {
     bridge.start();
     bridge.updateHost({ port: 3873, token: "tok-3" });
     await flushMicrotasks();
+    posts.length = 0;
 
-    // Even while CUA is inactive, unlock-screen invalidates readiness cache.
     powerMonitor.emit("unlock-screen");
     await flushMicrotasks();
     assert.ok(
@@ -307,7 +308,6 @@ describe("cuaSafetyBridge", () => {
     );
     posts.length = 0;
 
-    // Activate CUA with fallback Esc.
     ndjson.pushState({
       active: true,
       emergencyStopped: false,
@@ -318,7 +318,6 @@ describe("cuaSafetyBridge", () => {
     assert.equal(guard.activeMode(), "prevent-display-sleep");
     assert.equal(globalShortcut.isRegistered?.("Escape"), true);
 
-    // Overlapping suspend + lock-screen immediately drop holds and notify host.
     powerMonitor.emit("suspend");
     powerMonitor.emit("lock-screen");
     await flushMicrotasks();
@@ -342,7 +341,6 @@ describe("cuaSafetyBridge", () => {
     ]);
     posts.length = 0;
 
-    // Resume clears only system_suspended -> still locked because screen_locked remains.
     powerMonitor.emit("resume");
     await flushMicrotasks();
     assert.deepEqual(posts, [
@@ -359,7 +357,6 @@ describe("cuaSafetyBridge", () => {
     ]);
     posts.length = 0;
 
-    // Unlock clears final lock reason -> locked becomes false.
     powerMonitor.emit("unlock-screen");
     await flushMicrotasks();
     assert.deepEqual(posts, [
@@ -376,7 +373,6 @@ describe("cuaSafetyBridge", () => {
     ]);
     posts.length = 0;
 
-    // Explicit invalidateReadiness() (e.g. TCC guide close).
     await bridge.invalidateReadiness();
     assert.deepEqual(posts, [
       {
@@ -386,7 +382,6 @@ describe("cuaSafetyBridge", () => {
       },
     ]);
 
-    // Dispose detaches all powerMonitor listeners and releases Escape + power hold.
     bridge.dispose();
     assert.equal(powerMonitor.listenerCount("lock-screen"), 0);
     assert.equal(powerMonitor.listenerCount("unlock-screen"), 0);
@@ -396,5 +391,190 @@ describe("cuaSafetyBridge", () => {
     assert.equal(powerMonitor.listenerCount("user-did-become-active"), 0);
     assert.equal(guard.activeMode(), null);
     assert.equal(globalShortcut.isRegistered?.("Escape"), false);
+  });
+
+  it("polls initial locked idle state on start, reconciles both locked and unlocked on reconnect, and serializes rapid lock->unlock POSTs", async () => {
+    const powerMonitor = makeFakePowerMonitor("locked");
+    const globalShortcut = makeFakeGlobalShortcut();
+    const { guard } = makeFakePowerGuard();
+    const posts: RecordedPost[] = [];
+    const pendingResolvers: Array<() => void> = [];
+    let holdPosts = false;
+
+    const fakeFetch: typeof globalThis.fetch = async (input, init) => {
+      const url = new URL(typeof input === "string" ? input : input.toString());
+      const headers = new Headers(init?.headers);
+      if (url.pathname === "/lifecycle/cua/events") {
+        return new Response(makeControllableNdjsonStream().stream, { status: 200 });
+      }
+      const entry: RecordedPost = {
+        path: url.pathname,
+        auth: headers.get("authorization"),
+        body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
+      };
+      posts.push(entry);
+      if (holdPosts) {
+        await new Promise<void>((resolve) => pendingResolvers.push(resolve));
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    };
+
+    const bridge = createCuaSafetyBridge({
+      powerMonitor,
+      globalShortcut,
+      powerGuard: guard,
+      attachPowerMonitor: false,
+      fetch: fakeFetch,
+    });
+    // attachPowerMonitor: false registers zero direct listeners on powerMonitor.
+    bridge.start();
+    assert.equal(powerMonitor.listenerCount("lock-screen"), 0);
+    assert.equal(bridge.snapshot().lock.locked, true);
+    assert.deepEqual(bridge.snapshot().lock.reasons, ["screen_locked"]);
+
+    // Connecting while locked posts locked: true immediately.
+    bridge.updateHost({ port: 3873, token: "tok-a" });
+    await flushMicrotasks();
+    assert.deepEqual(posts, [
+      {
+        path: "/lifecycle/cua/session-lock",
+        auth: "Bearer tok-a",
+        body: { locked: true, reasons: ["screen_locked"], invalidateReadiness: true },
+      },
+    ]);
+    posts.length = 0;
+
+    // Unlock via forwarded handlePowerEvent -> reconnect to new host posts locked: false.
+    bridge.handlePowerEvent("unlock-screen");
+    await flushMicrotasks();
+    posts.length = 0;
+    bridge.updateHost({ port: 3873, token: "tok-b" });
+    await flushMicrotasks();
+    assert.deepEqual(posts, [
+      {
+        path: "/lifecycle/cua/session-lock",
+        auth: "Bearer tok-b",
+        body: { locked: false, reasons: [], invalidateReadiness: true },
+      },
+    ]);
+    posts.length = 0;
+
+    // Rapid lock -> unlock while first POST is in flight must serialize strictly in order.
+    holdPosts = true;
+    bridge.handlePowerEvent("lock-screen");
+    bridge.handlePowerEvent("unlock-screen");
+    await flushMicrotasks();
+
+    // Only the FIRST lock POST has been sent so far; unlock waits for lock to finish.
+    assert.equal(posts.length, 1);
+    assert.deepEqual(posts[0]?.body, {
+      locked: true,
+      reasons: ["screen_locked"],
+      invalidateReadiness: true,
+    });
+
+    pendingResolvers.shift()?.();
+    await flushMicrotasks();
+    // Second POST is the unlock session-lock.
+    assert.equal(posts.length, 2);
+    assert.deepEqual(posts[1]?.body, {
+      locked: false,
+      reasons: [],
+      invalidateReadiness: true,
+    });
+
+    pendingResolvers.shift()?.();
+    await flushMicrotasks();
+    // Third POST is invalidate-readiness after unlock.
+    assert.equal(posts.length, 3);
+    assert.equal(posts[2]?.path, "/lifecycle/cua/invalidate-readiness");
+
+    pendingResolvers.shift()?.();
+    bridge.dispose();
+  });
+
+  it("checks helper permission grants via host GET /lifecycle/cua/permissions and distinguishes unanswered/unreachable from missing", async () => {
+    const powerMonitor = makeFakePowerMonitor();
+    const globalShortcut = makeFakeGlobalShortcut();
+    const { guard } = makeFakePowerGuard();
+    let permResponse: () => Response = () =>
+      new Response(
+        JSON.stringify({
+          state: "permission_missing",
+          accessibility: "granted",
+          screenRecording: "missing",
+        }),
+        { status: 200 },
+      );
+    const seenAuth: Array<string | null> = [];
+
+    const fakeFetch: typeof globalThis.fetch = async (input, init) => {
+      const url = new URL(typeof input === "string" ? input : input.toString());
+      const headers = new Headers(init?.headers);
+      if (url.pathname === "/lifecycle/cua/events") {
+        return new Response(makeControllableNdjsonStream().stream, { status: 200 });
+      }
+      if (url.pathname === "/lifecycle/cua/permissions") {
+        seenAuth.push(headers.get("authorization"));
+        return permResponse();
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    };
+
+    const bridge = createCuaSafetyBridge({
+      powerMonitor,
+      globalShortcut,
+      powerGuard: guard,
+      fetch: fakeFetch,
+    });
+
+    // No host -> throws (unanswered, not falsely missing).
+    await assert.rejects(() => bridge.checkPermissionGrant("accessibility"), /Host unavailable/i);
+
+    bridge.updateHost({ port: 3873, token: "tok-perm" });
+    await flushMicrotasks();
+
+    assert.equal(await bridge.checkPermissionGrant("accessibility"), true);
+    assert.equal(await bridge.checkPermissionGrant("screen-recording"), false);
+    assert.deepEqual(seenAuth, ["Bearer tok-perm", "Bearer tok-perm"]);
+
+    // Helper unreachable / identity unverified / unknown grant / HTTP error -> throws so guide shows unanswered.
+    permResponse = () =>
+      new Response(
+        JSON.stringify({
+          state: "helper_unreachable",
+          accessibility: "unknown",
+          screenRecording: "unknown",
+        }),
+        { status: 200 },
+      );
+    await assert.rejects(() => bridge.checkPermissionGrant("accessibility"), /helper_unreachable/);
+
+    permResponse = () =>
+      new Response(
+        JSON.stringify({
+          state: "identity_unverified",
+          accessibility: "missing",
+          screenRecording: "missing",
+        }),
+        { status: 200 },
+      );
+    await assert.rejects(() => bridge.checkPermissionGrant("screen-recording"), /identity_unverified/);
+
+    permResponse = () =>
+      new Response(
+        JSON.stringify({
+          state: "permission_missing",
+          accessibility: "unknown",
+          screenRecording: "missing",
+        }),
+        { status: 200 },
+      );
+    await assert.rejects(() => bridge.checkPermissionGrant("accessibility"), /unknown/);
+
+    permResponse = () => new Response("error", { status: 503 });
+    await assert.rejects(() => bridge.checkPermissionGrant("accessibility"), /503/);
+
+    bridge.dispose();
   });
 });
