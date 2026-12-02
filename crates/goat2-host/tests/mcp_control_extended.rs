@@ -1,0 +1,1489 @@
+//! End-to-end HTTP MCP integration tests for the extended host control-plane surface:
+//! - `goat_describe` discovery across all 12 extended paths, resources, and queries
+//! - `environment.settings_schema`
+//! - `mcp_server.list` & `mcp_server.status` (including secret canary redaction)
+//! - `secret.list` (including MCP & provider secret canary redaction)
+//! - `bot.list`, `bot.read`, `bot.create`, `bot.update` (and Main Bot invariants)
+//! - `skill.list` & `skill.set_enabled` (global + built-in persistence and idempotency)
+//! - `channel.list` & `channel.status`
+//! - `settings.write` approval gate outside `full-access` vs direct execution inside `full-access`
+
+use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use goat2_contracts::{
+    ClientFrame, MachineRef, McpSecretInput, McpServerInput, ModelSelection, ProviderConfigPatch,
+    ProviderEnvironmentPatch, ProviderInstanceId, ProviderProbeResult, RuntimeMode,
+    ServerProviderAuth, ServerProviderAuthStatus, ServerProviderModel, ServerProviderState,
+    ThreadId, ThreadKind,
+};
+use goat2_host::api::{McpHost, WsHost};
+use goat2_host::core::{Host, HostOptions};
+use goat2_host::engine::EngineFactory;
+use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript};
+use goat2_host::http_guard::McpChallengeStore;
+use goat2_host::stall::StallRecorder;
+use goat2_host::store::LaneAStore;
+use serde_json::{Value, json};
+use tokio::net::TcpListener;
+
+const EXTENDED_PATHS: [&str; 12] = [
+    "environment.settings_schema",
+    "bot.list",
+    "bot.read",
+    "bot.create",
+    "bot.update",
+    "mcp_server.list",
+    "mcp_server.status",
+    "skill.list",
+    "skill.set_enabled",
+    "secret.list",
+    "channel.list",
+    "channel.status",
+];
+
+const AGENT_WRITABLE_SETTINGS: [&str; 12] = [
+    "computerUseEnabled",
+    "newWorktreesStartFromOrigin",
+    "textGenerationModelSelection",
+    "threadTitleInstructions",
+    "disabledGlobalSkills",
+    "disabledBuiltInSkills",
+    "agentToolListing",
+    "storageCleanup",
+    "worktreeCleanup",
+    "snoozePresets",
+    "snoozeLimitedThreads",
+    "autoResumeLimitedThreads",
+];
+
+const PERSON_ONLY_SETTINGS: [&str; 9] = [
+    "mcpServers",
+    "goatBotAlerts",
+    "keepAwakeWhileAgentsWork",
+    "enableAgentThemeWrites",
+    "showAgentCursor",
+    "cursorNameLabel",
+    "cursorWindowBorder",
+    "memoryEnabled",
+    "memorySyncEnabled",
+];
+
+fn sample_probe(models: Vec<ServerProviderModel>) -> ProviderProbeResult {
+    ProviderProbeResult {
+        installed: true,
+        version: Some("1.0.0".to_owned()),
+        installed_version: None,
+        cli: None,
+        binary_path: None,
+        status: ServerProviderState::Ready,
+        auth: ServerProviderAuth {
+            status: ServerProviderAuthStatus::Authenticated,
+            auth_type: None,
+            label: None,
+            email: None,
+            action: None,
+            can_logout: None,
+            subscription_sharing: None,
+            profile_id: None,
+            workspace_id: None,
+            endpoint: None,
+        },
+        models,
+        checked_at: "2026-12-01T00:00:00Z".to_owned(),
+        message: None,
+    }
+}
+
+fn sample_model(slug: &str, is_default: bool) -> ServerProviderModel {
+    ServerProviderModel {
+        slug: slug.to_owned(),
+        name: slug.to_owned(),
+        short_name: None,
+        sub_provider: None,
+        aliases: None,
+        badge: None,
+        is_custom: false,
+        is_default: Some(is_default),
+        is_legacy: Some(false),
+        supports_text_generation: Some(true),
+        capabilities: None,
+    }
+}
+
+struct TestEnv {
+    _dir: tempfile::TempDir,
+    data_dir: std::path::PathBuf,
+    workspace_dir: std::path::PathBuf,
+    host: Host,
+    codex: FakeEngine,
+    mcp_url: String,
+    server_task: tokio::task::JoinHandle<()>,
+}
+
+impl TestEnv {
+    async fn start() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let home_dir = dir.path().join("home");
+        let workspace_dir = dir.path().join("workspace");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&home_dir).unwrap();
+        std::fs::create_dir_all(&workspace_dir).unwrap();
+
+        let opts = HostOptions {
+            memory_sample: Duration::from_secs(3600),
+            grant_wait: Duration::ZERO,
+            skills_home_dir: Some(home_dir),
+            ..HostOptions::new(
+                data_dir.clone(),
+                1,
+                "ui-token".into(),
+                workspace_dir.display().to_string(),
+            )
+        };
+        let (store, _) = LaneAStore::open(&data_dir).unwrap();
+        let stall = StallRecorder::open(&data_dir).unwrap();
+
+        let codex = FakeEngine::new(FakeScript {
+            auto_finish: false,
+            ..FakeScript::default()
+        });
+        codex.set_probe(Ok(sample_probe(vec![sample_model("gpt-6-astra", true)])));
+
+        let grok = FakeEngine::new(FakeScript {
+            auto_finish: false,
+            ..FakeScript::default()
+        });
+        grok.set_probe(Ok(sample_probe(vec![sample_model("grok-4", true)])));
+
+        let factories: BTreeMap<String, Arc<dyn EngineFactory>> = BTreeMap::from([
+            (
+                "codex".to_owned(),
+                Arc::new(codex.clone()) as Arc<dyn EngineFactory>,
+            ),
+            ("grok".to_owned(), Arc::new(grok) as Arc<dyn EngineFactory>),
+        ]);
+
+        let host = Host::open_with_factories(opts, Arc::new(store), factories, stall).unwrap();
+        host.set_machine(MachineRef {
+            node_id: "local-test".to_owned(),
+            name: "Local Test".to_owned(),
+        });
+
+        let router = goat2_host::mcp::router_with_challenge_store(
+            Arc::new(host.clone()),
+            Arc::new(McpChallengeStore::new()),
+            false,
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mcp_url = format!("http://{addr}/mcp");
+        host.set_mcp_url(mcp_url.clone());
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+
+        host.start(&[]).await.unwrap();
+        host.command(ClientFrame::RefreshProviders {
+            req_id: "init".to_owned(),
+            client_request_id: "init-refresh".to_owned(),
+            instance_id: None,
+            refresh_models: Some(true),
+        })
+        .await
+        .unwrap();
+
+        Self {
+            _dir: dir,
+            data_dir,
+            workspace_dir,
+            host,
+            codex,
+            mcp_url,
+            server_task,
+        }
+    }
+
+    async fn start_thread(&self, key: &str, mode: RuntimeMode) -> (ThreadId, String) {
+        let resp = self
+            .host
+            .command(ClientFrame::StartThread {
+                attachments: None,
+                machine: None,
+                req_id: key.into(),
+                client_request_id: format!("start-{key}"),
+                kind: ThreadKind::User,
+                title: Some(format!("thread-{key}")),
+                bot_id: None,
+                parent: None,
+                side_chat_of: None,
+                model_selection: Some(ModelSelection {
+                    instance_id: "codex".into(),
+                    model: "gpt-6-astra".into(),
+                    options: None,
+                }),
+                runtime_mode: Some(mode),
+                cwd: Some(self.workspace_dir.display().to_string()),
+                text: Some("boot".into()),
+                mode: None,
+                workspace_strategy: None,
+                project_id: None,
+            })
+            .await
+            .unwrap();
+        let tid = resp.thread_id.expect("threadId");
+
+        let start = Instant::now();
+        let token = loop {
+            if let Some(token) = self.codex.calls().into_iter().rev().find_map(|c| match c {
+                FakeCall::Start {
+                    thread_id,
+                    mcp_token,
+                    ..
+                } if thread_id == tid => Some(mcp_token),
+                _ => None,
+            }) && let Some(grant) = self.host.grant(&token)
+                && self.host.caller(&grant).await.is_ok()
+            {
+                break token;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(15),
+                "timed out waiting for live MCP token"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        (tid, token)
+    }
+
+    async fn shutdown(self) {
+        let Self {
+            _dir,
+            data_dir: _,
+            workspace_dir: _,
+            host,
+            codex: _,
+            mcp_url: _,
+            server_task,
+        } = self;
+        server_task.abort();
+        let _ = server_task.await;
+        host.shutdown().await;
+        drop(host);
+    }
+}
+
+async fn mcp_rpc(url: &str, token: &str, method: &str, params: Value) -> Value {
+    let res = reqwest::Client::new()
+        .post(url)
+        .bearer_auth(token)
+        .header("accept", "application/json, text/event-stream")
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": method,
+            "params": params
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status().as_u16(), 200);
+    let body: Value = res.json().await.unwrap();
+    assert!(body.get("error").is_none(), "JSON-RPC error: {body}");
+    body["result"].clone()
+}
+
+async fn mcp_tool(url: &str, token: &str, name: &str, arguments: Value) -> Value {
+    let result = mcp_rpc(
+        url,
+        token,
+        "tools/call",
+        json!({ "name": name, "arguments": arguments }),
+    )
+    .await;
+    let text = result["content"][0]["text"]
+        .as_str()
+        .expect("MCP tool text response");
+    serde_json::from_str(text).expect("JSON surface envelope")
+}
+
+async fn goat_call(url: &str, token: &str, path: &str, args: Value) -> Value {
+    mcp_tool(
+        url,
+        token,
+        "goat_call",
+        json!({ "path": path, "args": args }),
+    )
+    .await
+}
+
+async fn goat_describe(url: &str, token: &str, args: Value) -> Value {
+    mcp_tool(url, token, "goat_describe", args).await
+}
+
+#[tokio::test]
+async fn describe_discovers_all_twelve_extended_control_paths() {
+    let env = TestEnv::start().await;
+    let (_, token) = env.start_thread("describe", RuntimeMode::FullAccess).await;
+
+    // 1. Direct path lookup with full detail verifies schema and guide presence.
+    for path in EXTENDED_PATHS {
+        let res = goat_describe(
+            &env.mcp_url,
+            &token,
+            json!({ "path": path, "detail": "full" }),
+        )
+        .await;
+        assert_eq!(res["status"], "ok", "describe failed for {path}: {res}");
+        assert_eq!(res["value"]["depth"], "path", "{path}: {res}");
+        let entry = &res["value"]["entry"];
+        assert_eq!(entry["path"], path, "{res}");
+        assert_eq!(
+            entry["inputSchema"]["type"], "object",
+            "{path} should expose an object inputSchema: {entry}"
+        );
+        assert!(
+            entry["summary"].as_str().is_some_and(|s| !s.is_empty()),
+            "{path} should have a summary: {entry}"
+        );
+        assert!(
+            entry["guide"].as_str().is_some_and(|s| !s.is_empty()),
+            "{path} should have a guide: {entry}"
+        );
+    }
+
+    // 2. Resource lookup discovers all paths under each resource.
+    for (resource, expected) in [
+        (
+            "bot",
+            vec!["bot.list", "bot.read", "bot.create", "bot.update"],
+        ),
+        ("mcp_server", vec!["mcp_server.list", "mcp_server.status"]),
+        ("skill", vec!["skill.list", "skill.set_enabled"]),
+        ("secret", vec!["secret.list"]),
+        ("channel", vec!["channel.list", "channel.status"]),
+        ("environment", vec!["environment.settings_schema"]),
+    ] {
+        let res = goat_describe(&env.mcp_url, &token, json!({ "path": resource })).await;
+        assert_eq!(
+            res["status"], "ok",
+            "resource describe failed for {resource}: {res}"
+        );
+        assert_eq!(res["value"]["depth"], "resource");
+        let found: HashSet<&str> = res["value"]["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|e| e["path"].as_str())
+            .collect();
+        for path in expected {
+            assert!(
+                found.contains(path),
+                "resource '{resource}' missing '{path}' in {found:?}"
+            );
+        }
+    }
+
+    // 3. Query search finds each extended domain.
+    for (query, expected_path) in [
+        ("settings schema", "environment.settings_schema"),
+        ("bot", "bot.create"),
+        ("mcp_server", "mcp_server.status"),
+        ("skill", "skill.set_enabled"),
+        ("secret", "secret.list"),
+        ("channel", "channel.status"),
+    ] {
+        let res = goat_describe(&env.mcp_url, &token, json!({ "query": query, "limit": 50 })).await;
+        assert_eq!(res["status"], "ok", "query '{query}' failed: {res}");
+        assert_eq!(res["value"]["depth"], "search");
+        let paths: Vec<&str> = res["value"]["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|e| e["path"].as_str())
+            .collect();
+        assert!(
+            paths.contains(&expected_path),
+            "query '{query}' did not return '{expected_path}': {paths:?}"
+        );
+    }
+
+    env.shutdown().await;
+}
+
+#[tokio::test]
+async fn environment_settings_schema_covers_all_host_settings_and_filters() {
+    let env = TestEnv::start().await;
+    let (_, token) = env.start_thread("schema", RuntimeMode::FullAccess).await;
+
+    let all = goat_call(
+        &env.mcp_url,
+        &token,
+        "environment.settings_schema",
+        json!({}),
+    )
+    .await;
+    assert_eq!(all["status"], "ok", "{all}");
+    assert_eq!(all["value"]["total"], 21);
+    assert_eq!(all["value"]["agentWritableCount"], 12);
+    assert_eq!(all["value"]["personOnlyCount"], 9);
+
+    let entries = all["value"]["settings"].as_array().unwrap();
+    let by_key: BTreeMap<&str, &Value> = entries
+        .iter()
+        .map(|entry| (entry["key"].as_str().unwrap(), entry))
+        .collect();
+
+    for key in AGENT_WRITABLE_SETTINGS {
+        let entry = by_key
+            .get(key)
+            .unwrap_or_else(|| panic!("missing agent-writable setting '{key}'"));
+        assert_eq!(entry["writableBy"], "agent", "{key}: {entry}");
+        assert_eq!(entry["readableByAgent"], true, "{key}: {entry}");
+        assert!(entry["type"].as_str().is_some_and(|s| !s.is_empty()));
+        assert!(entry["description"].as_str().is_some_and(|s| !s.is_empty()));
+    }
+
+    for key in PERSON_ONLY_SETTINGS {
+        let entry = by_key
+            .get(key)
+            .unwrap_or_else(|| panic!("missing person-only setting '{key}'"));
+        assert_eq!(entry["writableBy"], "person_only", "{key}: {entry}");
+        assert_eq!(entry["readableByAgent"], false, "{key}: {entry}");
+        assert!(
+            entry["reason"].as_str().is_some_and(|s| !s.is_empty()),
+            "person-only key '{key}' must explain why: {entry}"
+        );
+    }
+
+    // Filter by writableBy: "agent"
+    let agent_only = goat_call(
+        &env.mcp_url,
+        &token,
+        "environment.settings_schema",
+        json!({ "writableBy": "agent" }),
+    )
+    .await;
+    assert_eq!(agent_only["status"], "ok");
+    assert_eq!(agent_only["value"]["total"], 12);
+    assert_eq!(agent_only["value"]["agentWritableCount"], 12);
+    assert_eq!(agent_only["value"]["personOnlyCount"], 0);
+
+    // Filter by writableBy: "person_only"
+    let person_only = goat_call(
+        &env.mcp_url,
+        &token,
+        "environment.settings_schema",
+        json!({ "writableBy": "person_only" }),
+    )
+    .await;
+    assert_eq!(person_only["status"], "ok");
+    assert_eq!(person_only["value"]["total"], 9);
+    assert_eq!(person_only["value"]["agentWritableCount"], 0);
+    assert_eq!(person_only["value"]["personOnlyCount"], 9);
+
+    // Filter by explicit keys
+    let subset = goat_call(
+        &env.mcp_url,
+        &token,
+        "environment.settings_schema",
+        json!({ "keys": ["computerUseEnabled", "mcpServers", "memoryEnabled"] }),
+    )
+    .await;
+    assert_eq!(subset["status"], "ok");
+    assert_eq!(subset["value"]["total"], 3);
+    assert_eq!(subset["value"]["agentWritableCount"], 1);
+    assert_eq!(subset["value"]["personOnlyCount"], 2);
+
+    // Reject unknown keys
+    let bad_key = goat_call(
+        &env.mcp_url,
+        &token,
+        "environment.settings_schema",
+        json!({ "keys": ["noSuchSettingKey"] }),
+    )
+    .await;
+    assert_eq!(bad_key["status"], "error", "{bad_key}");
+    assert_eq!(bad_key["error"]["reason"], "unknown_setting");
+
+    // Reject invalid writableBy enum
+    let bad_filter = goat_call(
+        &env.mcp_url,
+        &token,
+        "environment.settings_schema",
+        json!({ "writableBy": "root" }),
+    )
+    .await;
+    assert_eq!(bad_filter["status"], "error", "{bad_filter}");
+    assert_eq!(bad_filter["error"]["reason"], "invalid_params");
+
+    env.shutdown().await;
+}
+
+#[tokio::test]
+async fn mcp_server_list_and_status_security_canary_never_leaks_secrets() {
+    const CANARY: &str = "sk-canary-super-secret-999";
+
+    let env = TestEnv::start().await;
+    let (_, token) = env
+        .start_thread("mcp-servers", RuntimeMode::FullAccess)
+        .await;
+
+    // Configure both stdio and http external MCP servers carrying canary secrets.
+    env.host
+        .command(ClientFrame::UpsertMcpServer {
+            req_id: "mcp-1".into(),
+            client_request_id: "upsert-stdio".into(),
+            name: "alpha-stdio".into(),
+            server: McpServerInput::Stdio {
+                enabled: true,
+                command: "/usr/bin/env".into(),
+                args: vec![
+                    "mcp-runner".into(),
+                    format!("--token={CANARY}"),
+                    "--api-key".into(),
+                    CANARY.to_owned(),
+                ],
+                env: BTreeMap::from([(
+                    "API_KEY".to_owned(),
+                    McpSecretInput::Value {
+                        value: CANARY.to_owned(),
+                    },
+                )]),
+            },
+        })
+        .await
+        .unwrap();
+
+    env.host
+        .command(ClientFrame::UpsertMcpServer {
+            req_id: "mcp-2".into(),
+            client_request_id: "upsert-http".into(),
+            name: "beta-http".into(),
+            server: McpServerInput::Http {
+                enabled: true,
+                url: "https://mcp.example.com/v2/endpoint".into(),
+                headers: BTreeMap::from([(
+                    "Authorization".to_owned(),
+                    McpSecretInput::Value {
+                        value: format!("Bearer {CANARY}"),
+                    },
+                )]),
+            },
+        })
+        .await
+        .unwrap();
+
+    env.host
+        .command(ClientFrame::UpsertMcpServer {
+            req_id: "mcp-3".into(),
+            client_request_id: "upsert-disabled".into(),
+            name: "gamma-disabled".into(),
+            server: McpServerInput::Stdio {
+                enabled: false,
+                command: "/bin/echo".into(),
+                args: vec![],
+                env: BTreeMap::new(),
+            },
+        })
+        .await
+        .unwrap();
+
+    // 1. mcp_server.list (all & enabledOnly)
+    let list_all = goat_call(&env.mcp_url, &token, "mcp_server.list", json!({})).await;
+    assert_eq!(list_all["status"], "ok", "{list_all}");
+    assert!(
+        !list_all.to_string().contains(CANARY),
+        "canary secret leaked in mcp_server.list: {list_all}"
+    );
+    assert_eq!(list_all["value"]["total"], 3);
+
+    let list_enabled = goat_call(
+        &env.mcp_url,
+        &token,
+        "mcp_server.list",
+        json!({ "enabledOnly": true }),
+    )
+    .await;
+    assert_eq!(list_enabled["status"], "ok", "{list_enabled}");
+    assert_eq!(list_enabled["value"]["total"], 2);
+    assert!(
+        !list_enabled.to_string().contains(CANARY),
+        "canary secret leaked in filtered mcp_server.list: {list_enabled}"
+    );
+
+    let servers = list_enabled["value"]["servers"].as_array().unwrap();
+    let stdio_srv = servers
+        .iter()
+        .find(|s| s["name"] == "alpha-stdio")
+        .expect("alpha-stdio present");
+    assert_eq!(stdio_srv["transport"], "stdio");
+    assert_eq!(stdio_srv["enabled"], true);
+    assert_eq!(stdio_srv["envKeys"][0]["key"], "API_KEY");
+    assert_eq!(stdio_srv["envKeys"][0]["hasValue"], true);
+    assert_eq!(stdio_srv["envKeys"][0]["source"], "stored");
+    assert!(
+        stdio_srv["engineCompatibility"]
+            .as_array()
+            .is_some_and(|arr| !arr.is_empty()),
+        "expected engineCompatibility entries: {stdio_srv}"
+    );
+
+    let http_srv = servers
+        .iter()
+        .find(|s| s["name"] == "beta-http")
+        .expect("beta-http present");
+    assert_eq!(http_srv["transport"], "http");
+    assert_eq!(http_srv["url"], "https://mcp.example.com/v2/endpoint");
+    assert_eq!(http_srv["headerKeys"][0]["key"], "Authorization");
+    assert_eq!(http_srv["headerKeys"][0]["hasValue"], true);
+    let grok_compat = http_srv["engineCompatibility"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["driver"] == "grok")
+        .expect("grok compatibility entry");
+    assert_eq!(grok_compat["supported"], false);
+    let codex_compat = http_srv["engineCompatibility"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["driver"] == "codex")
+        .expect("codex compatibility entry");
+    assert_eq!(codex_compat["supported"], true);
+
+    // 2. mcp_server.status (all)
+    let status_all = goat_call(&env.mcp_url, &token, "mcp_server.status", json!({})).await;
+    assert_eq!(status_all["status"], "ok", "{status_all}");
+    assert!(
+        !status_all.to_string().contains(CANARY),
+        "canary secret leaked in mcp_server.status: {status_all}"
+    );
+    assert_eq!(status_all["value"]["total"], 3);
+    assert_eq!(status_all["value"]["readyCount"], 2);
+    assert_eq!(status_all["value"]["disabledCount"], 1);
+    assert_eq!(status_all["value"]["missingSecretsCount"], 0);
+    assert_eq!(status_all["value"]["secretStoreReady"], true);
+
+    // 3. mcp_server.status (single server)
+    let status_one = goat_call(
+        &env.mcp_url,
+        &token,
+        "mcp_server.status",
+        json!({ "name": "beta-http" }),
+    )
+    .await;
+    assert_eq!(status_one["status"], "ok", "{status_one}");
+    assert!(
+        !status_one.to_string().contains(CANARY),
+        "canary secret leaked in single mcp_server.status: {status_one}"
+    );
+    assert_eq!(status_one["value"]["server"]["status"], "ready");
+    assert_eq!(status_one["value"]["server"]["presentSecretCount"], 1);
+    assert_eq!(
+        status_one["value"]["server"]["missingSecretKeys"],
+        json!([])
+    );
+
+    // 4. Unknown server returns not_found / mcp_server_not_found
+    let missing = goat_call(
+        &env.mcp_url,
+        &token,
+        "mcp_server.status",
+        json!({ "name": "does-not-exist" }),
+    )
+    .await;
+    assert_eq!(missing["status"], "error", "{missing}");
+    assert_eq!(missing["error"]["code"], "not_found");
+    assert_eq!(missing["error"]["reason"], "mcp_server_not_found");
+
+    env.shutdown().await;
+}
+
+#[tokio::test]
+async fn secret_list_security_canary_returns_metadata_only() {
+    const MCP_CANARY: &str = "sk-canary-super-secret-999";
+    const PROVIDER_CANARY: &str = "sk-canary-provider-secret-888";
+
+    let env = TestEnv::start().await;
+    let (_, token) = env.start_thread("secrets", RuntimeMode::FullAccess).await;
+
+    // Seed an external MCP server secret.
+    env.host
+        .command(ClientFrame::UpsertMcpServer {
+            req_id: "sec-1".into(),
+            client_request_id: "sec-upsert-mcp".into(),
+            name: "vault-mcp".into(),
+            server: McpServerInput::Stdio {
+                enabled: true,
+                command: "/bin/true".into(),
+                args: vec![],
+                env: BTreeMap::from([(
+                    "API_KEY".to_owned(),
+                    McpSecretInput::Value {
+                        value: MCP_CANARY.to_owned(),
+                    },
+                )]),
+            },
+        })
+        .await
+        .unwrap();
+
+    // Seed a provider environment secret.
+    env.host
+        .command(ClientFrame::SetProviderInstance {
+            req_id: "sec-2".into(),
+            client_request_id: "sec-set-provider".into(),
+            instance_id: ProviderInstanceId::new("codex"),
+            driver: "codex".to_owned(),
+            acp_agent_id: None,
+            enabled: true,
+            display_name: None,
+            config: ProviderConfigPatch::default(),
+            environment: vec![ProviderEnvironmentPatch {
+                name: "CANARY_PROVIDER_TOKEN".to_owned(),
+                value: Some(PROVIDER_CANARY.to_owned()),
+                sensitive: Some(true),
+            }],
+        })
+        .await
+        .unwrap();
+
+    // All scopes
+    let all = goat_call(&env.mcp_url, &token, "secret.list", json!({})).await;
+    assert_eq!(all["status"], "ok", "{all}");
+    let serialized = all.to_string();
+    assert!(
+        !serialized.contains(MCP_CANARY),
+        "MCP canary secret leaked in secret.list: {serialized}"
+    );
+    assert!(
+        !serialized.contains(PROVIDER_CANARY),
+        "provider canary secret leaked in secret.list: {serialized}"
+    );
+    assert_eq!(all["value"]["secretStoreAvailable"], true);
+    assert!(
+        all["value"]["guidance"]
+            .as_str()
+            .is_some_and(|g| g.contains("handoff.create")),
+        "guidance should reference handoff.create: {all}"
+    );
+
+    let items = all["value"]["secrets"].as_array().unwrap();
+    assert!(items.iter().any(|s| {
+        s["scope"] == "mcp_server"
+            && s["owner"] == "vault-mcp"
+            && s["name"] == "API_KEY"
+            && s["present"] == true
+    }));
+    assert!(items.iter().any(|s| {
+        s["scope"] == "provider"
+            && s["owner"] == "codex"
+            && s["name"] == "CANARY_PROVIDER_TOKEN"
+            && s["present"] == true
+    }));
+
+    // Scoped: mcp_server only
+    let mcp_only = goat_call(
+        &env.mcp_url,
+        &token,
+        "secret.list",
+        json!({ "scope": "mcp_server" }),
+    )
+    .await;
+    assert_eq!(mcp_only["status"], "ok");
+    assert!(!mcp_only.to_string().contains(MCP_CANARY));
+    assert!(!mcp_only.to_string().contains(PROVIDER_CANARY));
+    assert!(
+        mcp_only["value"]["secrets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s["scope"] == "mcp_server")
+    );
+
+    // Scoped: provider only
+    let provider_only = goat_call(
+        &env.mcp_url,
+        &token,
+        "secret.list",
+        json!({ "scope": "provider" }),
+    )
+    .await;
+    assert_eq!(provider_only["status"], "ok");
+    assert!(!provider_only.to_string().contains(MCP_CANARY));
+    assert!(!provider_only.to_string().contains(PROVIDER_CANARY));
+    assert!(
+        provider_only["value"]["secrets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s["scope"] == "provider")
+    );
+
+    env.shutdown().await;
+}
+
+#[tokio::test]
+async fn bot_crud_and_main_bot_invariants() {
+    let env = TestEnv::start().await;
+    let (_, token) = env.start_thread("bots", RuntimeMode::FullAccess).await;
+
+    // Disable `grok` so we can verify disabled-provider rejection.
+    env.host
+        .command(ClientFrame::SetProviderInstance {
+            req_id: "disable-grok".into(),
+            client_request_id: "disable-grok".into(),
+            instance_id: ProviderInstanceId::new("grok"),
+            driver: "grok".to_owned(),
+            acp_agent_id: None,
+            enabled: false,
+            display_name: None,
+            config: ProviderConfigPatch::default(),
+            environment: vec![],
+        })
+        .await
+        .unwrap();
+
+    // 1. bot.list includes the Main Bot.
+    let list = goat_call(&env.mcp_url, &token, "bot.list", json!({})).await;
+    assert_eq!(list["status"], "ok", "{list}");
+    let main_bot = list["value"]["bots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["role"] == "main")
+        .expect("main bot must exist");
+    let main_bot_id = main_bot["botId"].as_str().unwrap().to_owned();
+
+    // 2. bot.read reads Main Bot and rejects unknown botId.
+    let read_main = goat_call(
+        &env.mcp_url,
+        &token,
+        "bot.read",
+        json!({ "botId": main_bot_id }),
+    )
+    .await;
+    assert_eq!(read_main["status"], "ok", "{read_main}");
+    assert_eq!(read_main["value"]["bot"]["role"], "main");
+
+    let missing_bot = goat_call(
+        &env.mcp_url,
+        &token,
+        "bot.read",
+        json!({ "botId": "bot_does_not_exist" }),
+    )
+    .await;
+    assert_eq!(missing_bot["status"], "error", "{missing_bot}");
+    assert_eq!(missing_bot["error"]["code"], "not_found");
+    assert_eq!(missing_bot["error"]["reason"], "bot_not_found");
+
+    // 3. bot.create creates a member bot cleanly and persists it.
+    let created = goat_call(
+        &env.mcp_url,
+        &token,
+        "bot.create",
+        json!({
+            "name": "Ops Helper",
+            "purpose": "Monitors builds and alerts",
+            "face": { "shape": "hexagon", "color": "#0ea5e9", "goat": false },
+            "defaultModelSelection": { "instanceId": "codex", "model": "gpt-6-astra" },
+            "instructions": "Keep updates concise.",
+            "clientRequestId": "create-ops-1"
+        }),
+    )
+    .await;
+    assert_eq!(created["status"], "ok", "{created}");
+    let member_id = created["value"]["bot"]["botId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(created["value"]["bot"]["role"], "member");
+    assert_eq!(created["value"]["bot"]["name"], "Ops Helper");
+    assert_eq!(
+        created["value"]["bot"]["instructions"],
+        "Keep updates concise."
+    );
+
+    // Filter bot.list by role.
+    let members = goat_call(
+        &env.mcp_url,
+        &token,
+        "bot.list",
+        json!({ "role": "member" }),
+    )
+    .await;
+    assert_eq!(members["status"], "ok");
+    assert_eq!(members["value"]["total"], 1);
+    assert_eq!(members["value"]["bots"][0]["botId"], member_id);
+
+    // 4. bot.create validation & invariant rejections.
+    let blank_name = goat_call(
+        &env.mcp_url,
+        &token,
+        "bot.create",
+        json!({ "name": "   ", "clientRequestId": "bad-name" }),
+    )
+    .await;
+    assert_eq!(blank_name["status"], "error");
+    assert_eq!(blank_name["error"]["reason"], "invalid_params");
+
+    let goat_mark = goat_call(
+        &env.mcp_url,
+        &token,
+        "bot.create",
+        json!({
+            "name": "Impostor",
+            "face": { "shape": "circle", "color": "#111111", "goat": true },
+            "clientRequestId": "bad-face-goat"
+        }),
+    )
+    .await;
+    assert_eq!(goat_mark["status"], "error", "{goat_mark}");
+    assert_eq!(goat_mark["error"]["code"], "permission_denied");
+    assert_eq!(goat_mark["error"]["reason"], "not_allowed");
+
+    let unknown_provider = goat_call(
+        &env.mcp_url,
+        &token,
+        "bot.create",
+        json!({
+            "name": "Unknown Provider Bot",
+            "defaultModelSelection": { "instanceId": "missingProvider", "model": "some-model" },
+            "clientRequestId": "bad-provider-1"
+        }),
+    )
+    .await;
+    assert_eq!(unknown_provider["status"], "error", "{unknown_provider}");
+    assert_eq!(
+        unknown_provider["error"]["reason"],
+        "invalid_model_selection"
+    );
+
+    let disabled_provider = goat_call(
+        &env.mcp_url,
+        &token,
+        "bot.create",
+        json!({
+            "name": "Disabled Provider Bot",
+            "defaultModelSelection": { "instanceId": "grok", "model": "grok-4" },
+            "clientRequestId": "bad-provider-2"
+        }),
+    )
+    .await;
+    assert_eq!(disabled_provider["status"], "error", "{disabled_provider}");
+    assert_eq!(
+        disabled_provider["error"]["reason"],
+        "invalid_model_selection"
+    );
+
+    // 5. bot.update succeeds on valid member updates.
+    let updated = goat_call(
+        &env.mcp_url,
+        &token,
+        "bot.update",
+        json!({
+            "botId": member_id,
+            "name": "Release Helper",
+            "purpose": "Tracks release checklists",
+            "instructions": "Always report verification status.",
+            "clientRequestId": "update-ops-1"
+        }),
+    )
+    .await;
+    assert_eq!(updated["status"], "ok", "{updated}");
+    assert_eq!(updated["value"]["bot"]["name"], "Release Helper");
+    assert_eq!(
+        updated["value"]["bot"]["purpose"],
+        "Tracks release checklists"
+    );
+    assert_eq!(
+        updated["value"]["bot"]["instructions"],
+        "Always report verification status."
+    );
+
+    // 6. bot.update rejects empty patch, blank name, oversized instructions, face.goat=true, and Main Bot face change.
+    let empty_patch = goat_call(
+        &env.mcp_url,
+        &token,
+        "bot.update",
+        json!({ "botId": member_id, "clientRequestId": "empty-patch" }),
+    )
+    .await;
+    assert_eq!(empty_patch["status"], "error", "{empty_patch}");
+    assert_eq!(empty_patch["error"]["reason"], "empty_patch");
+
+    let blank_update_name = goat_call(
+        &env.mcp_url,
+        &token,
+        "bot.update",
+        json!({ "botId": member_id, "name": "   ", "clientRequestId": "blank-update-name" }),
+    )
+    .await;
+    assert_eq!(blank_update_name["status"], "error");
+    assert_eq!(blank_update_name["error"]["reason"], "invalid_params");
+
+    let oversized = goat_call(
+        &env.mcp_url,
+        &token,
+        "bot.update",
+        json!({
+            "botId": member_id,
+            "instructions": "x".repeat(16_385),
+            "clientRequestId": "oversized-instructions"
+        }),
+    )
+    .await;
+    assert_eq!(oversized["status"], "error", "{oversized}");
+    assert_eq!(oversized["error"]["reason"], "invalid_params");
+
+    let member_goat_face = goat_call(
+        &env.mcp_url,
+        &token,
+        "bot.update",
+        json!({
+            "botId": member_id,
+            "face": { "shape": "circle", "color": "#222222", "goat": true },
+            "clientRequestId": "member-goat-face"
+        }),
+    )
+    .await;
+    assert_eq!(member_goat_face["status"], "error", "{member_goat_face}");
+    assert_eq!(member_goat_face["error"]["code"], "permission_denied");
+    assert_eq!(member_goat_face["error"]["reason"], "not_allowed");
+
+    let main_face_change = goat_call(
+        &env.mcp_url,
+        &token,
+        "bot.update",
+        json!({
+            "botId": main_bot_id,
+            "face": { "shape": "square", "color": "#ff0000", "goat": false },
+            "clientRequestId": "main-face-change"
+        }),
+    )
+    .await;
+    assert_eq!(main_face_change["status"], "error", "{main_face_change}");
+    assert_eq!(main_face_change["error"]["code"], "permission_denied");
+    assert_eq!(main_face_change["error"]["reason"], "not_allowed");
+
+    env.shutdown().await;
+}
+
+#[tokio::test]
+async fn skill_list_and_set_enabled_persist_and_are_idempotent() {
+    let env = TestEnv::start().await;
+
+    // Create a real global skill under <dataDir>/skills/demo-skill/SKILL.md.
+    let skill_dir = env.data_dir.join("skills").join("demo-skill");
+    std::fs::create_dir_all(&skill_dir).unwrap();
+    std::fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: demo-skill\ndescription: Demo skill for tests\n---\n\n# Demo Skill\n",
+    )
+    .unwrap();
+
+    let (_, token) = env.start_thread("skills", RuntimeMode::FullAccess).await;
+
+    // 1. skill.list returns goat:demo-skill and all 5 built-in skills enabled.
+    let initial = goat_call(&env.mcp_url, &token, "skill.list", json!({})).await;
+    assert_eq!(initial["status"], "ok", "{initial}");
+
+    let global_skills = initial["value"]["globalSkills"].as_array().unwrap();
+    let demo = global_skills
+        .iter()
+        .find(|s| s["name"] == "goat:demo-skill")
+        .expect("goat:demo-skill should be listed");
+    assert_eq!(demo["enabled"], true);
+
+    let built_in_skills = initial["value"]["builtInSkills"].as_array().unwrap();
+    assert_eq!(built_in_skills.len(), 5);
+    for expected in [
+        "computer-use",
+        "browser",
+        "screen-code",
+        "goat-discipline",
+        "goat-docs",
+    ] {
+        let entry = built_in_skills
+            .iter()
+            .find(|s| s["name"] == expected)
+            .unwrap_or_else(|| panic!("missing built-in skill '{expected}'"));
+        assert_eq!(entry["scope"], "built_in");
+        assert_eq!(entry["enabled"], true);
+    }
+
+    // 2. Disable goat:demo-skill and browser.
+    let disable_global = goat_call(
+        &env.mcp_url,
+        &token,
+        "skill.set_enabled",
+        json!({
+            "name": "goat:demo-skill",
+            "scope": "global",
+            "enabled": false,
+            "clientRequestId": "disable-global-1"
+        }),
+    )
+    .await;
+    assert_eq!(disable_global["status"], "ok", "{disable_global}");
+    assert_eq!(disable_global["value"]["enabled"], false);
+    assert_eq!(
+        disable_global["value"]["disabledGlobalSkills"],
+        json!(["goat:demo-skill"])
+    );
+
+    // Repeat disable with a fresh clientRequestId must remain deduplicated / idempotent.
+    let disable_global_again = goat_call(
+        &env.mcp_url,
+        &token,
+        "skill.set_enabled",
+        json!({
+            "name": "goat:demo-skill",
+            "scope": "global",
+            "enabled": false,
+            "clientRequestId": "disable-global-2"
+        }),
+    )
+    .await;
+    assert_eq!(disable_global_again["status"], "ok");
+    assert_eq!(
+        disable_global_again["value"]["disabledGlobalSkills"],
+        json!(["goat:demo-skill"])
+    );
+
+    let disable_builtin = goat_call(
+        &env.mcp_url,
+        &token,
+        "skill.set_enabled",
+        json!({
+            "name": "browser",
+            "enabled": false,
+            "clientRequestId": "disable-browser-1"
+        }),
+    )
+    .await;
+    assert_eq!(disable_builtin["status"], "ok", "{disable_builtin}");
+    assert_eq!(disable_builtin["value"]["scope"], "built_in");
+    assert_eq!(
+        disable_builtin["value"]["disabledBuiltInSkills"],
+        json!(["browser"])
+    );
+
+    // Verify HostSettings persistence and skill.list reflection.
+    let settings = env
+        .host
+        .watch_settings()
+        .expect("settings watch")
+        .borrow()
+        .clone();
+    assert_eq!(settings.disabled_global_skills, vec!["goat:demo-skill"]);
+    assert_eq!(settings.disabled_built_in_skills, vec!["browser"]);
+
+    let after_disable = goat_call(&env.mcp_url, &token, "skill.list", json!({})).await;
+    assert_eq!(after_disable["status"], "ok");
+    let demo_after = after_disable["value"]["globalSkills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == "goat:demo-skill")
+        .unwrap();
+    assert_eq!(demo_after["enabled"], false);
+    let browser_after = after_disable["value"]["builtInSkills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == "browser")
+        .unwrap();
+    assert_eq!(browser_after["enabled"], false);
+
+    // enabledOnly: true excludes both disabled skills.
+    let enabled_only = goat_call(
+        &env.mcp_url,
+        &token,
+        "skill.list",
+        json!({ "enabledOnly": true }),
+    )
+    .await;
+    assert_eq!(enabled_only["status"], "ok");
+    assert!(
+        enabled_only["value"]["globalSkills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s["name"] != "goat:demo-skill")
+    );
+    assert!(
+        enabled_only["value"]["builtInSkills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s["name"] != "browser")
+    );
+
+    // 3. Re-enable both skills cleanly.
+    let enable_global = goat_call(
+        &env.mcp_url,
+        &token,
+        "skill.set_enabled",
+        json!({
+            "name": "goat:demo-skill",
+            "enabled": true,
+            "clientRequestId": "enable-global-1"
+        }),
+    )
+    .await;
+    assert_eq!(enable_global["status"], "ok");
+    assert_eq!(enable_global["value"]["disabledGlobalSkills"], json!([]));
+
+    let enable_builtin = goat_call(
+        &env.mcp_url,
+        &token,
+        "skill.set_enabled",
+        json!({
+            "name": "browser",
+            "scope": "built_in",
+            "enabled": true,
+            "clientRequestId": "enable-browser-1"
+        }),
+    )
+    .await;
+    assert_eq!(enable_builtin["status"], "ok");
+    assert_eq!(enable_builtin["value"]["disabledBuiltInSkills"], json!([]));
+
+    let restored = goat_call(&env.mcp_url, &token, "skill.list", json!({})).await;
+    let demo_restored = restored["value"]["globalSkills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == "goat:demo-skill")
+        .unwrap();
+    assert_eq!(demo_restored["enabled"], true);
+    let browser_restored = restored["value"]["builtInSkills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == "browser")
+        .unwrap();
+    assert_eq!(browser_restored["enabled"], true);
+
+    env.shutdown().await;
+}
+
+#[tokio::test]
+async fn channel_list_and_status_reflect_live_host_channels() {
+    let env = TestEnv::start().await;
+    let (_, token) = env.start_thread("channels", RuntimeMode::FullAccess).await;
+
+    // 1. channel.list returns all 5 channels.
+    let list = goat_call(&env.mcp_url, &token, "channel.list", json!({})).await;
+    assert_eq!(list["status"], "ok", "{list}");
+    assert_eq!(list["value"]["total"], 5);
+    let ids: HashSet<&str> = list["value"]["channels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|c| c["channelId"].as_str())
+        .collect();
+    for expected in ["bot_alerts", "mesh", "phone", "browser_relay", "forge"] {
+        assert!(ids.contains(expected), "missing channel '{expected}'");
+    }
+
+    // 2. Filter channel.list by kind.
+    let filtered = goat_call(
+        &env.mcp_url,
+        &token,
+        "channel.list",
+        json!({ "kind": "bot_alerts" }),
+    )
+    .await;
+    assert_eq!(filtered["status"], "ok", "{filtered}");
+    assert_eq!(filtered["value"]["total"], 1);
+    assert_eq!(filtered["value"]["channels"][0]["channelId"], "bot_alerts");
+    assert_eq!(filtered["value"]["channels"][0]["status"], "active");
+
+    // 3. channel.status single channel & aggregate.
+    let single = goat_call(
+        &env.mcp_url,
+        &token,
+        "channel.status",
+        json!({ "channelId": "bot_alerts" }),
+    )
+    .await;
+    assert_eq!(single["status"], "ok", "{single}");
+    assert_eq!(single["value"]["channel"]["channelId"], "bot_alerts");
+    assert_eq!(single["value"]["channel"]["configured"], true);
+    assert_eq!(single["value"]["channel"]["connected"], true);
+
+    let aggregate = goat_call(&env.mcp_url, &token, "channel.status", json!({})).await;
+    assert_eq!(aggregate["status"], "ok", "{aggregate}");
+    assert_eq!(aggregate["value"]["total"], 5);
+    assert!(aggregate["value"]["connectedCount"].as_u64().is_some());
+    assert!(aggregate["value"]["degradedCount"].as_u64().is_some());
+
+    // 4. Unknown channelId returns not_found / channel_not_found.
+    let unknown = goat_call(
+        &env.mcp_url,
+        &token,
+        "channel.status",
+        json!({ "channelId": "no-such-channel" }),
+    )
+    .await;
+    assert_eq!(unknown["status"], "error", "{unknown}");
+    assert_eq!(unknown["error"]["code"], "not_found");
+    assert_eq!(unknown["error"]["reason"], "channel_not_found");
+
+    env.shutdown().await;
+}
+
+#[tokio::test]
+async fn extended_write_paths_require_settings_write_approval_outside_full_access() {
+    let env = TestEnv::start().await;
+
+    // Seed a member bot first using a full-access thread so we can test bot.update gating too.
+    let (_, full_token) = env.start_thread("gate-full", RuntimeMode::FullAccess).await;
+    let created = goat_call(
+        &env.mcp_url,
+        &full_token,
+        "bot.create",
+        json!({
+            "name": "Gate Test Bot",
+            "purpose": "Initial purpose",
+            "clientRequestId": "gate-seed-bot"
+        }),
+    )
+    .await;
+    assert_eq!(created["status"], "ok", "{created}");
+    let member_bot_id = created["value"]["bot"]["botId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Start a restricted thread (ApprovalRequired).
+    let (_, restricted_token) = env
+        .start_thread("gate-restricted", RuntimeMode::ApprovalRequired)
+        .await;
+
+    // Read paths MUST succeed without approval outside full-access.
+    for read_path in [
+        "environment.settings_schema",
+        "bot.list",
+        "mcp_server.list",
+        "skill.list",
+        "secret.list",
+        "channel.list",
+    ] {
+        let res = goat_call(&env.mcp_url, &restricted_token, read_path, json!({})).await;
+        assert_eq!(
+            res["status"], "ok",
+            "read path '{read_path}' should not require approval: {res}"
+        );
+    }
+
+    // Write paths MUST return needs_human (settings.write approval) outside full-access.
+    let bot_create_gated = goat_call(
+        &env.mcp_url,
+        &restricted_token,
+        "bot.create",
+        json!({
+            "name": "Should Not Create",
+            "clientRequestId": "gate-bot-create"
+        }),
+    )
+    .await;
+    assert_eq!(
+        bot_create_gated["status"], "needs_human",
+        "bot.create must require approval outside full-access: {bot_create_gated}"
+    );
+    assert_eq!(bot_create_gated["handoff"]["kind"], "approval");
+    assert_eq!(bot_create_gated["handoff"]["targetPath"], "bot.create");
+
+    let bot_update_gated = goat_call(
+        &env.mcp_url,
+        &restricted_token,
+        "bot.update",
+        json!({
+            "botId": member_bot_id,
+            "purpose": "Should not apply",
+            "clientRequestId": "gate-bot-update"
+        }),
+    )
+    .await;
+    assert_eq!(
+        bot_update_gated["status"], "needs_human",
+        "bot.update must require approval outside full-access: {bot_update_gated}"
+    );
+    assert_eq!(bot_update_gated["handoff"]["kind"], "approval");
+
+    let skill_toggle_gated = goat_call(
+        &env.mcp_url,
+        &restricted_token,
+        "skill.set_enabled",
+        json!({
+            "name": "browser",
+            "scope": "built_in",
+            "enabled": false,
+            "clientRequestId": "gate-skill-toggle"
+        }),
+    )
+    .await;
+    assert_eq!(
+        skill_toggle_gated["status"], "needs_human",
+        "skill.set_enabled must require approval outside full-access: {skill_toggle_gated}"
+    );
+    assert_eq!(skill_toggle_gated["handoff"]["kind"], "approval");
+
+    // Confirm none of the gated writes mutated host state.
+    let read_back = goat_call(
+        &env.mcp_url,
+        &full_token,
+        "bot.read",
+        json!({ "botId": member_bot_id }),
+    )
+    .await;
+    assert_eq!(read_back["value"]["bot"]["purpose"], "Initial purpose");
+    assert!(
+        env.host
+            .watch_settings()
+            .expect("settings watch")
+            .borrow()
+            .disabled_built_in_skills
+            .is_empty()
+    );
+
+    // Same write operations succeed directly inside full-access.
+    let skill_toggle_ok = goat_call(
+        &env.mcp_url,
+        &full_token,
+        "skill.set_enabled",
+        json!({
+            "name": "browser",
+            "scope": "built_in",
+            "enabled": false,
+            "clientRequestId": "full-skill-toggle"
+        }),
+    )
+    .await;
+    assert_eq!(skill_toggle_ok["status"], "ok", "{skill_toggle_ok}");
+
+    let bot_update_ok = goat_call(
+        &env.mcp_url,
+        &full_token,
+        "bot.update",
+        json!({
+            "botId": member_bot_id,
+            "purpose": "Updated in full-access",
+            "clientRequestId": "full-bot-update"
+        }),
+    )
+    .await;
+    assert_eq!(bot_update_ok["status"], "ok", "{bot_update_ok}");
+    assert_eq!(
+        bot_update_ok["value"]["bot"]["purpose"],
+        "Updated in full-access"
+    );
+
+    env.shutdown().await;
+}

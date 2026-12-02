@@ -1028,6 +1028,18 @@ impl McpHost for Fake {
             "remote_update.pre_stage" => "remote_update.pre_stage",
             "remote_update.apply_staged_restart" => "remote_update.apply_staged_restart",
             "remote_update.rollback" => "remote_update.rollback",
+            "environment.settings_schema" => "environment.settings_schema",
+            "bot.list" => "bot.list",
+            "bot.read" => "bot.read",
+            "bot.create" => "bot.create",
+            "bot.update" => "bot.update",
+            "mcp_server.list" => "mcp_server.list",
+            "mcp_server.status" => "mcp_server.status",
+            "skill.list" => "skill.list",
+            "skill.set_enabled" => "skill.set_enabled",
+            "secret.list" => "secret.list",
+            "channel.list" => "channel.list",
+            "channel.status" => "channel.status",
             _ => return None,
         };
         self.routes.lock().unwrap().push(leaked);
@@ -1898,6 +1910,43 @@ fn registry_examples_decode() {
                 "environment.read" => {
                     serde_json::from_value::<environment::EnvironmentReadArgs>(a).map(|_| ())
                 }
+                "environment.settings_schema" => {
+                    serde_json::from_value::<control_extended::EnvironmentSettingsSchemaArgs>(a)
+                        .map(|_| ())
+                }
+                "bot.list" => {
+                    serde_json::from_value::<control_extended::BotListArgs>(a).map(|_| ())
+                }
+                "bot.read" => {
+                    serde_json::from_value::<control_extended::BotReadArgs>(a).map(|_| ())
+                }
+                "bot.create" => {
+                    serde_json::from_value::<control_extended::BotCreateArgs>(a).map(|_| ())
+                }
+                "bot.update" => {
+                    serde_json::from_value::<control_extended::BotUpdateArgs>(a).map(|_| ())
+                }
+                "mcp_server.list" => {
+                    serde_json::from_value::<control_extended::McpServerListArgs>(a).map(|_| ())
+                }
+                "mcp_server.status" => {
+                    serde_json::from_value::<control_extended::McpServerStatusArgs>(a).map(|_| ())
+                }
+                "skill.list" => {
+                    serde_json::from_value::<control_extended::SkillListArgs>(a).map(|_| ())
+                }
+                "skill.set_enabled" => {
+                    serde_json::from_value::<control_extended::SkillSetEnabledArgs>(a).map(|_| ())
+                }
+                "secret.list" => {
+                    serde_json::from_value::<control_extended::SecretListArgs>(a).map(|_| ())
+                }
+                "channel.list" => {
+                    serde_json::from_value::<control_extended::ChannelListArgs>(a).map(|_| ())
+                }
+                "channel.status" => {
+                    serde_json::from_value::<control_extended::ChannelStatusArgs>(a).map(|_| ())
+                }
                 // These meta tools use JSON values directly instead of dedicated serde types.
                 "surface.describe" | "surface.call" => {
                     let validator = jsonschema::validator_for(&e["inputSchema"]).unwrap();
@@ -2265,6 +2314,20 @@ fn registry_schema_fields_match_structs() {
                 fields::<extra_dispatch::RemoteUpdateApplyStagedRestartArgs>(e)
             }
             "remote_update.rollback" => fields::<extra_dispatch::RemoteUpdateRollbackArgs>(e),
+            "environment.settings_schema" => {
+                fields::<control_extended::EnvironmentSettingsSchemaArgs>(e)
+            }
+            "bot.list" => fields::<control_extended::BotListArgs>(e),
+            "bot.read" => fields::<control_extended::BotReadArgs>(e),
+            "bot.create" => fields::<control_extended::BotCreateArgs>(e),
+            "bot.update" => fields::<control_extended::BotUpdateArgs>(e),
+            "mcp_server.list" => fields::<control_extended::McpServerListArgs>(e),
+            "mcp_server.status" => fields::<control_extended::McpServerStatusArgs>(e),
+            "skill.list" => fields::<control_extended::SkillListArgs>(e),
+            "skill.set_enabled" => fields::<control_extended::SkillSetEnabledArgs>(e),
+            "secret.list" => fields::<control_extended::SecretListArgs>(e),
+            "channel.list" => fields::<control_extended::ChannelListArgs>(e),
+            "channel.status" => fields::<control_extended::ChannelStatusArgs>(e),
             // Generated from the contract struct itself; examples omit optional fields.
             "screen.run" => assert_eq!(
                 e["inputSchema"],
@@ -2461,7 +2524,19 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "remote_update.status"
                 | "remote_update.pre_stage"
                 | "remote_update.apply_staged_restart"
-                | "remote_update.rollback" => {
+                | "remote_update.rollback"
+                | "environment.settings_schema"
+                | "bot.list"
+                | "bot.read"
+                | "bot.create"
+                | "bot.update"
+                | "mcp_server.list"
+                | "mcp_server.status"
+                | "skill.list"
+                | "skill.set_enabled"
+                | "secret.list"
+                | "channel.list"
+                | "channel.status" => {
                     assert_eq!(result["status"], "ok", "{path}: {result}");
                     assert_eq!(result["value"], json!({}), "{path}: {result}");
                     assert_eq!(&recorded[before..], &[path]);
@@ -4052,6 +4127,7 @@ async fn control_plane_paths_are_discoverable_via_describe() {
                 "environment.settings_read",
                 "environment.settings_update",
                 "environment.usage",
+                "environment.settings_schema",
             ],
         ),
         (
@@ -4068,6 +4144,21 @@ async fn control_plane_paths_are_discoverable_via_describe() {
             "appearance",
             vec!["appearance.theme_read", "appearance.theme_set"],
         ),
+        (
+            "bot",
+            vec![
+                "bot.notes_read",
+                "bot.notes_change",
+                "bot.list",
+                "bot.read",
+                "bot.create",
+                "bot.update",
+            ],
+        ),
+        ("mcp_server", vec!["mcp_server.list", "mcp_server.status"]),
+        ("skill", vec!["skill.list", "skill.set_enabled"]),
+        ("secret", vec!["secret.list"]),
+        ("channel", vec!["channel.list", "channel.status"]),
     ] {
         let grouped = call(&url, "good", "goat_describe", json!({"path": resource})).await;
         assert_eq!(grouped["status"], "ok", "{grouped}");

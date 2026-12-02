@@ -53,6 +53,10 @@ pub(super) const SOURCES: &[Source] = &[
         json: include_str!("catalog/control.json"),
     },
     Source {
+        name: "catalog/control_extended.json",
+        json: include_str!("catalog/control_extended.json"),
+    },
+    Source {
         name: "catalog/memory.json",
         json: include_str!("catalog/memory.json"),
     },

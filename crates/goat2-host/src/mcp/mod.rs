@@ -29,6 +29,7 @@ mod catalog;
 pub mod circuit_breaker;
 pub mod code_mode;
 pub(crate) mod code_run;
+pub(crate) mod control_extended;
 mod describe;
 pub(crate) mod docs;
 pub(crate) mod environment;
@@ -1015,7 +1016,20 @@ async fn dispatch(
             .await
         }
         _ => {
-            if let Some(result) = extra_dispatch::dispatch(service, caller, path, args, e).await {
+            if control_extended::handles(path) {
+                control_extended::dispatch(service, caller, path, args, e)
+                    .await
+                    .unwrap_or_else(|| {
+                        SurfaceResult::err(
+                            ErrorCode::InvalidRequest,
+                            "unknown_path",
+                            "Unknown path",
+                            false,
+                        )
+                    })
+            } else if let Some(result) =
+                extra_dispatch::dispatch(service, caller, path, args, e).await
+            {
                 result
             } else {
                 SurfaceResult::err(
@@ -1353,7 +1367,9 @@ impl Service {
                 serde_json::from_value::<goat2_contracts::MachineColorSetInput>(args.clone())
                     .map(|_| ())
             }
-            _ => extra_dispatch::validate(path, &args).unwrap_or(Ok(())),
+            _ => control_extended::validate(path, &args)
+                .or_else(|| extra_dispatch::validate(path, &args))
+                .unwrap_or(Ok(())),
         };
         if let Err(err) = valid {
             let message = if path == "screen.run" {
@@ -1865,7 +1881,11 @@ impl Service {
                     return invalid(e, "clientRequestId is required".into());
                 }
             }
-            _ => {}
+            _ => {
+                if let Some(err) = control_extended::prevalidate(path, &args, e) {
+                    return err;
+                }
+            }
         }
         let caller = match self.host.caller(&grant).await {
             Ok(c) => c,
@@ -1943,7 +1963,8 @@ impl Service {
                 | "machine.forget"
                 | "appearance.theme_set"
                 | "machine.color_set"
-        ) {
+        ) || control_extended::is_write_path(path)
+        {
             let target = if path == "machine.trust" {
                 let decoded: api::MachineTrustArgs =
                     serde_json::from_value(args.clone()).expect("decoded");

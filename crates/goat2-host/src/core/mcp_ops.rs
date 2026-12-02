@@ -7504,6 +7504,9 @@ impl McpHost for Host {
         path: &str,
         args: serde_json::Value,
     ) -> Option<SurfaceResult> {
+        if crate::mcp::control_extended::handles(path) {
+            return crate::mcp::control_extended::handle_host(self, caller, path, args).await;
+        }
         crate::mcp::extra_dispatch::handle_host(self, caller, path, args).await
     }
 

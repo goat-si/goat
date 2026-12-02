@@ -1,0 +1,584 @@
+[
+  {
+    "path": "environment.settings_schema",
+    "name": "goat_environment_settings_schema",
+    "summary": "Describe host environment setting keys and write policies.",
+    "description": "Read the schema and policy metadata for host environment settings on this machine. Filter by keys or writableBy ('agent' or 'person_only') to inspect which settings are readable, writable by agents, or person-only.",
+    "guide": "Inspect host environment setting definitions, types, descriptions, and write policies on this machine. Pass keys to inspect specific setting keys or writableBy ('agent' or 'person_only') to filter by policy. Person-only and secret settings remain non-writable by agents.",
+    "effect": "read",
+    "requires": "either",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "keys": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Optional setting keys to inspect. Omit to describe all settings."
+        },
+        "writableBy": {
+          "type": "string",
+          "enum": ["agent", "person_only"],
+          "description": "Optional filter by who may modify a setting."
+        }
+      },
+      "required": []
+    },
+    "examples": [
+      {
+        "title": "Inspect schema for specific settings",
+        "args": {
+          "keys": ["computerUseEnabled", "mcpServers"]
+        }
+      }
+    ],
+    "annotations": {
+      "title": "Read host environment settings schema",
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "bot.list",
+    "name": "goat_bot_list",
+    "summary": "List configured bots on this host.",
+    "description": "List bots configured on this host, including the main bot and team member bots. Optionally filter by role ('main' or 'member').",
+    "guide": "Read the list of bots configured on this machine. Omit role to list all bots, or pass role ('main' or 'member') to filter by bot role.",
+    "effect": "read",
+    "requires": "either",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "role": {
+          "type": "string",
+          "enum": ["main", "member"],
+          "description": "Optional bot role filter."
+        }
+      },
+      "required": []
+    },
+    "examples": [
+      {
+        "title": "List member bots",
+        "args": {
+          "role": "member"
+        }
+      }
+    ],
+    "annotations": {
+      "title": "List bots",
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "bot.read",
+    "name": "goat_bot_read",
+    "summary": "Read one bot's configuration and metadata.",
+    "description": "Read the full configuration, role, face, default model selection, and instructions for a single bot on this host by botId.",
+    "guide": "Inspect a single bot by botId on this machine. Use bot.list first to discover valid bot identifiers.",
+    "effect": "read",
+    "requires": "either",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "botId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Identifier of the bot to read."
+        }
+      },
+      "required": ["botId"]
+    },
+    "examples": [
+      {
+        "title": "Read the main bot",
+        "args": {
+          "botId": "goat"
+        }
+      }
+    ],
+    "annotations": {
+      "title": "Read bot configuration",
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "bot.create",
+    "name": "goat_bot_create",
+    "summary": "Create a new member bot on this host.",
+    "description": "Create a new member bot with a name and optional purpose, face, default model selection, and instructions. Requires clientRequestId and settings.write authorization. Reconcile with bot.list.",
+    "guide": "Create a new member bot on this machine. Requires name and clientRequestId plus settings.write authorization; outside full-access, raises an inline approval handoff without consuming the key. Reconcile with bot.list after an uncertain outcome.",
+    "effect": "destructive",
+    "capability": "settings.write",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "bot.list",
+    "requires": "either",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Display name for the new bot."
+        },
+        "purpose": {
+          "type": "string",
+          "maxLength": 2000,
+          "description": "Optional short description of the bot's purpose."
+        },
+        "face": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "shape": {
+              "type": "string",
+              "description": "Face shape identifier."
+            },
+            "color": {
+              "type": "string",
+              "description": "Face color identifier."
+            },
+            "goat": {
+              "type": "boolean",
+              "description": "Whether the bot displays the goat emblem."
+            }
+          },
+          "required": ["shape", "color", "goat"],
+          "description": "Optional avatar face settings for the bot."
+        },
+        "defaultModelSelection": {
+          "type": "object",
+          "properties": {
+            "instanceId": {
+              "type": "string",
+              "description": "Provider instance identifier."
+            },
+            "model": {
+              "type": "string",
+              "description": "Model identifier."
+            },
+            "options": {
+              "type": "array",
+              "description": "Optional provider model options."
+            }
+          },
+          "description": "Optional default provider and model selection."
+        },
+        "instructions": {
+          "type": "string",
+          "maxLength": 16384,
+          "description": "Optional custom instructions for the bot."
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Caller-generated idempotency key."
+        }
+      },
+      "required": ["name", "clientRequestId"]
+    },
+    "examples": [
+      {
+        "title": "Create a member bot",
+        "args": {
+          "name": "Release Helper",
+          "purpose": "Monitors builds and releases.",
+          "clientRequestId": "bot-create-1"
+        }
+      }
+    ],
+    "annotations": {
+      "title": "Create a bot",
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "bot.update",
+    "name": "goat_bot_update",
+    "summary": "Update an existing bot's configuration.",
+    "description": "Update an existing bot's name, purpose, face, default model selection, or instructions by botId. Requires clientRequestId and settings.write authorization. Reconcile with bot.read.",
+    "guide": "Patch an existing bot's configuration on this machine. Requires botId and clientRequestId plus settings.write authorization; outside full-access, raises an inline approval handoff without consuming the key. Reconcile with bot.read after an uncertain outcome.",
+    "effect": "destructive",
+    "capability": "settings.write",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "bot.read",
+    "requires": "either",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "botId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Identifier of the bot to update."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Optional updated display name for the bot."
+        },
+        "purpose": {
+          "type": "string",
+          "maxLength": 2000,
+          "description": "Optional updated purpose description."
+        },
+        "face": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "shape": {
+              "type": "string",
+              "description": "Face shape identifier."
+            },
+            "color": {
+              "type": "string",
+              "description": "Face color identifier."
+            },
+            "goat": {
+              "type": "boolean",
+              "description": "Whether the bot displays the goat emblem."
+            }
+          },
+          "required": ["shape", "color", "goat"],
+          "description": "Optional updated avatar face settings."
+        },
+        "defaultModelSelection": {
+          "type": "object",
+          "properties": {
+            "instanceId": {
+              "type": "string",
+              "description": "Provider instance identifier."
+            },
+            "model": {
+              "type": "string",
+              "description": "Model identifier."
+            },
+            "options": {
+              "type": "array",
+              "description": "Optional provider model options."
+            }
+          },
+          "description": "Optional updated default provider and model selection."
+        },
+        "instructions": {
+          "type": "string",
+          "maxLength": 16384,
+          "description": "Optional updated custom instructions for the bot."
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Caller-generated idempotency key."
+        }
+      },
+      "required": ["botId", "clientRequestId"]
+    },
+    "examples": [
+      {
+        "title": "Update a bot purpose",
+        "args": {
+          "botId": "bot-1",
+          "purpose": "Updated purpose.",
+          "clientRequestId": "bot-update-1"
+        }
+      }
+    ],
+    "annotations": {
+      "title": "Update a bot",
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "mcp_server.list",
+    "name": "goat_mcp_server_list",
+    "summary": "List configured MCP servers with redacted metadata.",
+    "description": "Strictly read-only, redacted introspection of configured MCP servers on this host. Never returns raw environment variables, headers, or credentials; MCP server mutations are person-only via CLI or settings UI.",
+    "guide": "Inspect configured MCP servers on this machine in strictly read-only, redacted form. Raw environment variable values, HTTP headers, and credentials are never returned. Pass enabledOnly=true to list only enabled servers. Adding, editing, or removing MCP servers is person-only via the CLI or settings UI.",
+    "effect": "read",
+    "requires": "either",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabledOnly": {
+          "type": "boolean",
+          "description": "When true, return only enabled MCP servers."
+        }
+      },
+      "required": []
+    },
+    "examples": [
+      {
+        "title": "List enabled MCP servers",
+        "args": {
+          "enabledOnly": true
+        }
+      }
+    ],
+    "annotations": {
+      "title": "List MCP servers",
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "mcp_server.status",
+    "name": "goat_mcp_server_status",
+    "summary": "Read MCP server secret presence and engine compatibility.",
+    "description": "Inspect status, secret presence, and per-engine compatibility for one or all configured MCP servers. Checks secret presence without ever reading or returning raw secret values.",
+    "guide": "Check configured MCP server health, secret presence metadata, and per-engine compatibility on this machine. Omit name to inspect all servers or pass name for one server. Secret presence is verified without reading or returning raw secret values.",
+    "effect": "read",
+    "requires": "either",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional MCP server name to inspect."
+        }
+      },
+      "required": []
+    },
+    "examples": [
+      {
+        "title": "Inspect one MCP server's status",
+        "args": {
+          "name": "docs"
+        }
+      }
+    ],
+    "annotations": {
+      "title": "Read MCP server status",
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "skill.list",
+    "name": "goat_skill_list",
+    "summary": "List installed and built-in skills on this host.",
+    "description": "List skills available on this host, including global and built-in skills, with their enabled state. Filter by includeBuiltIn, scope ('all', 'global', or 'built_in'), or enabledOnly.",
+    "guide": "Inspect global and built-in skills configured on this machine. Use includeBuiltIn, scope ('all', 'global', or 'built_in'), and enabledOnly to narrow results.",
+    "effect": "read",
+    "requires": "either",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "includeBuiltIn": {
+          "type": "boolean",
+          "description": "Whether to include built-in skills in the returned list."
+        },
+        "scope": {
+          "type": "string",
+          "enum": ["all", "global", "built_in"],
+          "description": "Optional skill scope filter."
+        },
+        "enabledOnly": {
+          "type": "boolean",
+          "description": "When true, return only enabled skills."
+        }
+      },
+      "required": []
+    },
+    "examples": [
+      {
+        "title": "List all skills including built-in",
+        "args": {
+          "includeBuiltIn": true,
+          "scope": "all"
+        }
+      }
+    ],
+    "annotations": {
+      "title": "List skills",
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "skill.set_enabled",
+    "name": "goat_skill_set_enabled",
+    "summary": "Enable or disable a skill on this host.",
+    "description": "Enable or disable a global or built-in skill by name. Requires clientRequestId and settings.write authorization. Reconcile with skill.list after an uncertain outcome.",
+    "guide": "Toggle whether a global or built-in skill is enabled on this machine. Requires name, enabled, and clientRequestId plus settings.write authorization; outside full-access, raises an inline approval handoff without consuming the key. Reconcile with skill.list.",
+    "effect": "destructive",
+    "capability": "settings.write",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "skill.list",
+    "requires": "either",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Skill name to enable or disable."
+        },
+        "scope": {
+          "type": "string",
+          "enum": ["global", "built_in"],
+          "description": "Optional skill scope ('global' or 'built_in')."
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether the skill should be enabled."
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Caller-generated idempotency key."
+        }
+      },
+      "required": ["name", "enabled", "clientRequestId"]
+    },
+    "examples": [
+      {
+        "title": "Disable a built-in skill",
+        "args": {
+          "name": "browser",
+          "scope": "built_in",
+          "enabled": false,
+          "clientRequestId": "skill-toggle-1"
+        }
+      }
+    ],
+    "annotations": {
+      "title": "Enable or disable a skill",
+      "idempotentHint": false,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "secret.list",
+    "name": "goat_secret_list",
+    "summary": "List configured secret names and presence metadata.",
+    "description": "List ONLY configured secret names, scopes, and presence metadata on this host — NEVER raw secret values. Use handoff.create to request a secret from the person.",
+    "guide": "Inspect configured secret names, scopes, and presence metadata without ever reading or returning raw secret values. Filter by scope ('all', 'mcp_server', or 'provider'). To obtain a secret from the person, call handoff.create instead.",
+    "effect": "read",
+    "requires": "either",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "scope": {
+          "type": "string",
+          "enum": ["all", "mcp_server", "provider"],
+          "description": "Optional secret scope filter."
+        }
+      },
+      "required": []
+    },
+    "examples": [
+      {
+        "title": "List all configured secret metadata",
+        "args": {
+          "scope": "all"
+        }
+      }
+    ],
+    "annotations": {
+      "title": "List configured secrets",
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "channel.list",
+    "name": "goat_channel_list",
+    "summary": "List host integration channels and availability.",
+    "description": "List configured host channels such as bot alerts, mesh, phone, browser relay, and forge integrations. Optionally filter by kind.",
+    "guide": "Inspect available host communication and integration channels on this machine. Pass kind ('all', 'bot_alerts', 'mesh', 'phone', 'browser_relay', or 'forge') to filter channels.",
+    "effect": "read",
+    "requires": "either",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": ["all", "bot_alerts", "mesh", "phone", "browser_relay", "forge"],
+          "description": "Optional channel kind filter."
+        }
+      },
+      "required": []
+    },
+    "examples": [
+      {
+        "title": "List all channels",
+        "args": {
+          "kind": "all"
+        }
+      }
+    ],
+    "annotations": {
+      "title": "List host channels",
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "channel.status",
+    "name": "goat_channel_status",
+    "summary": "Read status for one or all host channels.",
+    "description": "Read redacted connection and readiness status for one host channel by channelId, or for all configured channels when channelId is omitted.",
+    "guide": "Inspect redacted status and diagnostics for host channels on this machine. Pass channelId to inspect a single channel, or omit channelId to read status for all channels.",
+    "effect": "read",
+    "requires": "either",
+    "hostRoutable": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "channelId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional channel identifier to inspect."
+        }
+      },
+      "required": []
+    },
+    "examples": [
+      {
+        "title": "Read bot alerts channel status",
+        "args": {
+          "channelId": "bot_alerts"
+        }
+      }
+    ],
+    "annotations": {
+      "title": "Read channel status",
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  }
+]
