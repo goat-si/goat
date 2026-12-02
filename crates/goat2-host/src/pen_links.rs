@@ -43,8 +43,8 @@ use crate::remote_links::{
 };
 use crate::ws::peer::{
     MESH_CAP_MUX, PEER_CARDS_PATH, PEER_HOST_STATUS_PATH, PEER_MEMORY_PATH, PEER_MUX_PATH,
-    PEER_USAGE_PATH, PeerHostStatus, PeerHostUsage, PeerIo, PeerMuxOp, PeerMuxRequest,
-    PeerMuxResponse,
+    PeerHostStatus, PeerHostUsage, PeerIo, PeerMuxOp, PeerMuxRequest, PeerMuxResponse,
+    peer_usage_path,
 };
 
 /// A refused node is tried again this much later (it stays refused until its binding is forgotten).
@@ -2078,6 +2078,18 @@ impl PenLinks {
         pen_node_id: &str,
         device_id: &str,
     ) -> Result<PeerHostUsage, PeerStatusError> {
+        self.fetch_host_usage_for_member_with_refresh(pen_node_id, device_id, false)
+            .await
+    }
+
+    /// Fetch live [PeerHostUsage] over Pen 2 for a specific authorized `(pen_node_id, device_id)`,
+    /// propagating `refresh: true` via `/mesh/usage?refresh=true` when requested.
+    pub async fn fetch_host_usage_for_member_with_refresh(
+        self: &Arc<Self>,
+        pen_node_id: &str,
+        device_id: &str,
+        refresh: bool,
+    ) -> Result<PeerHostUsage, PeerStatusError> {
         let target = {
             let held = self.members.lock().unwrap_or_else(|p| p.into_inner());
             let Some(m) = held.get(pen_node_id) else {
@@ -2094,7 +2106,7 @@ impl PenLinks {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
         let run = async {
             let _slot = self.links.gate().admit(DialRank::Direct).await;
-            let mut socket = dial_path(&self.transport, &target, PEER_USAGE_PATH)
+            let mut socket = dial_path(&self.transport, &target, peer_usage_path(refresh))
                 .await
                 .map_err(|e| PeerStatusError::Unreachable(e.to_string()))?;
             let check = HelloCheck {
@@ -2131,7 +2143,7 @@ impl PenLinks {
                     Some(Ok(Message::Text(text))) => break text,
                     Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
                     Some(Ok(Message::Close(_))) | None => {
-                        return Err(PeerStatusError::Unsupported(
+                        return Err(PeerStatusError::Unreachable(
                             "remote host closed before returning usage snapshot".into(),
                         ));
                     }

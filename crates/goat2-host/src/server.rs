@@ -993,6 +993,9 @@ async fn start_inner(
     }
     let host = Host::open_with_factories(opts, store, factories, stall)
         .map_err(|e| format!("host: {e}"))?;
+    if real_engine {
+        host.usage_ledger().start_pricing_refresh();
+    }
     cua_desk.attach(&host);
     if let (Some(engine), Some(rx)) = (&cua_engine, crate::api::WsHost::watch_settings(&host)) {
         engine.attach_settings(rx);

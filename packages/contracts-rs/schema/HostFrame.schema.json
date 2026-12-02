@@ -1689,6 +1689,10 @@
             }
           ]
         },
+        "revokedSecretId": {
+          "description": "Result of `revoke_secret`: id of the revoked host-managed secret.",
+          "type": "string"
+        },
         "runId": {
           "anyOf": [
             {
@@ -1734,6 +1738,17 @@
             }
           ],
           "description": "Result of search_threads (P5-S)."
+        },
+        "secret": {
+          "$ref": "#/$defs/ManagedSecretEntry",
+          "description": "Result of `create_secret` and `rotate_secret`: metadata-only secret entry (never raw value)."
+        },
+        "secrets": {
+          "description": "Result of `list_secrets`: metadata-only secret entries (never raw values).",
+          "items": {
+            "$ref": "#/$defs/ManagedSecretEntry"
+          },
+          "type": "array"
         },
         "stopAgents": {
           "description": "`stop_agents`: one result per target, in request order. Absent for every other command;\nnever null.",
@@ -5894,6 +5909,70 @@
       "required": [
         "machine",
         "state"
+      ],
+      "type": "object"
+    },
+    "ManagedSecretEntry": {
+      "description": "Metadata-only descriptor for a host-managed secret.\nStructurally omits raw secret bytes so values can never be serialized onto the wire.",
+      "properties": {
+        "createdAt": {
+          "type": "string"
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "domain": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "lastUsedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "projectTitle": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "providerHint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rotatedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scope": {
+          "$ref": "#/$defs/SecretScope"
+        },
+        "source": {
+          "$ref": "#/$defs/SecretSourceKind"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "scope",
+        "source",
+        "createdAt"
       ],
       "type": "object"
     },
@@ -11794,6 +11873,25 @@
           "type": "string"
         }
       ]
+    },
+    "SecretScope": {
+      "description": "Scope category for a host-managed secret.",
+      "enum": [
+        "global",
+        "project",
+        "provider",
+        "mcp",
+        "webhook"
+      ],
+      "type": "string"
+    },
+    "SecretSourceKind": {
+      "description": "Origin kind for a host-managed secret entry.",
+      "enum": [
+        "local_vault",
+        "secret_reference"
+      ],
+      "type": "string"
     },
     "ServerProviderAuth": {
       "description": "v1 `ServerProviderAuth`.",

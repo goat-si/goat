@@ -76,29 +76,29 @@ const PASSED_ENV: &[&str] = &[
 /// bundle (cargo runs, the live tests). A packaged host uses only the helper in its own bundle.
 pub const HELPER_ENV: &str = "GOAT2_CUA_HELPER";
 
-/// Bundle ids of the GOAT 2 computer use helpers (G36; v1 GOAT Computer Use.app, ADR-0023):
-/// scripts/build-computer-use-helper.sh. Their grants are the ones computer use counts.
+/// Bundle ids of the GOAT 2 computer use helpers (`GOAT Computer Use.app`, built by
+/// `scripts/build-computer-use-helper.sh`). Their grants are the ones computer use counts.
 pub const HELPER_BUNDLE_IDS: &[&str] = &[
     "si.goat.goat2.dev.computer-use",
     "si.goat.goat2.nightly.computer-use",
     "si.goat.goat2.computer-use",
 ];
 
-/// Bundle ids of GOAT 1's signed computer use helpers eligible for read-only zero-regrant adoption
-/// (only accepted after Developer ID team `U9ATA49N28` + strict deep signature + pinned driver +
-/// protocol 1 greeting verification).
-pub const GOAT1_SHARED_HELPER_BUNDLE_IDS: &[&str] = &[
+/// Bundle ids of existing installed signed computer use helpers eligible for read-only
+/// zero-regrant adoption (only accepted after Developer ID team `U9ATA49N28` + strict deep
+/// signature + pinned driver + protocol 1 greeting verification).
+pub const SHARED_HELPER_BUNDLE_IDS: &[&str] = &[
     "si.goat.desktop.nightly.computer-use",
     "si.goat.desktop.computer-use",
 ];
 
-/// True when `bundle_id` is either a GOAT 2 helper or an eligible GOAT 1 shared helper.
+/// True when `bundle_id` is either a GOAT 2 helper or an eligible shared signed helper.
 pub fn is_accepted_helper_bundle_id(bundle_id: &str) -> bool {
-    HELPER_BUNDLE_IDS.contains(&bundle_id) || GOAT1_SHARED_HELPER_BUNDLE_IDS.contains(&bundle_id)
+    HELPER_BUNDLE_IDS.contains(&bundle_id) || SHARED_HELPER_BUNDLE_IDS.contains(&bundle_id)
 }
 
-/// The helper app that holds computer use's TCC grants and runs the driver as its own child
-/// (v1's packaged path): the host starts its executable in --mcp mode.
+/// The helper app that holds computer use's TCC grants and runs the driver as its own child:
+/// the host starts its executable in `--mcp` mode.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HelperApp {
     pub app: PathBuf,
@@ -194,7 +194,7 @@ pub(crate) fn find_bundled_helper(app: &Path) -> Option<HelperApp> {
 }
 
 /// The helper a host uses: in a packaged host, the GOAT 2 helper in its own app's
-/// Contents/Helpers (v1 runs ad-hoc and dev helpers in place); elsewhere the one [HELPER_ENV]
+/// `Contents/Helpers` (ad-hoc and dev helpers run in place); elsewhere the one [HELPER_ENV]
 /// names. None when there is none (the host then runs its bundled driver directly).
 fn find_helper(host_exe: Option<&Path>, env: Option<std::ffi::OsString>) -> Option<HelperApp> {
     let host_exe = host_exe?;
@@ -234,8 +234,8 @@ pub struct DriverLaunch {
 }
 
 impl DriverLaunch {
-    /// Full async resolution for a host: tries read-only GOAT 1 helper adoption (Nightly then
-    /// Stable, verified by team `U9ATA49N28` + pinned driver + protocol 1 hello), then GOAT 2's
+    /// Full async resolution for a host: tries read-only shared signed helper adoption (Nightly
+    /// then Stable, verified by team `U9ATA49N28` + pinned driver + protocol 1 hello), then GOAT 2's
     /// atomic managed helper installer at `<data_dir>/computer-use-helper/GOAT Computer Use.app`,
     /// falling back cleanly to the bundled helper in `Contents/Helpers/`. Returns the resolved
     /// launch (if any) and an optional diagnostic note.
@@ -288,10 +288,9 @@ impl DriverLaunch {
     }
 
     /// [DriverLaunch::for_host]'s rule for a host at `host_exe`: its helper; else, for a
-    /// packaged host, nothing (G36: the grants belong to the helper, never to the app; v1
-    /// DesktopCuaDriver.ts: "A packaged build runs computer use only through its helper"), so it
-    /// answers driver_unavailable and never runs a bare or inherited driver; else an unpackaged
-    /// host's driver ([choose_executable]).
+    /// packaged host, nothing (the grants belong to the helper, never to the app: a packaged build
+    /// runs computer use only through its helper), so it answers `driver_unavailable` and never
+    /// runs a bare or inherited driver; else an unpackaged host's driver ([choose_executable]).
     fn plan(
         host_exe: Option<&Path>,
         helper_env: Option<std::ffi::OsString>,
@@ -463,8 +462,8 @@ impl ToolReply {
     }
 }
 
-/// The helper service's hello (v1 runMcp: written to stderr before the driver starts, while
-/// stdout belongs to MCP): the pid of the process that holds the grants and its bundle id.
+/// The helper service's hello (written to stderr before the driver starts, while stdout belongs
+/// to MCP): the pid of the process that holds the grants and its bundle id.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HelperHello {
     pub pid: u32,
@@ -1034,12 +1033,12 @@ pub fn image_size(bytes: &[u8]) -> Option<(u32, u32)> {
     None
 }
 
-/// A driver answer in the shape v1's primitive channel gave the desktop engine
-/// (ComputerUsePrimitiveReply): the envelope { status, result?: { content, structuredContent?,
-/// isError }, error? } read by cua::driver_outcome and cua::desktop::driver_replies, and the
-/// answer's pictures with their pixel sizes. status is "settled" for an answer, "not_started"
-/// when GOAT refused before sending (manifest, arguments) and "unknown_outcome" when the call left
-/// and no usable answer came back by its deadline.
+/// A structured driver answer for the desktop engine: the envelope `{ status, result?: { content,
+/// structuredContent?, isError }, error? }` read by `cua::driver_outcome` and
+/// `cua::desktop::driver_replies`, and the answer's pictures with their pixel sizes. `status` is
+/// `"settled"` for an answer, `"not_started"` when GOAT refused before sending (manifest,
+/// arguments) and `"unknown_outcome"` when the call left and no usable answer came back by its
+/// deadline.
 #[derive(Debug, Clone)]
 pub struct EnvelopeReply {
     pub envelope: Value,
@@ -1168,8 +1167,8 @@ impl CuaDriver {
             body.insert("structuredContent".into(), structured);
         }
         body.insert("isError".into(), Value::Bool(result.is_error == Some(true)));
-        // v1 markUnverified (the lease proxy marked every driver reply): an input error that may
-        // have acted becomes effect "unverifiable", so it reads back as unknown_outcome.
+        // Mark unverified replies: an input error that may have acted becomes effect
+        // "unverifiable", so it reads back as unknown_outcome.
         EnvelopeReply {
             envelope: super::driver_outcome::mark_unverified(
                 Some(tool),
@@ -1232,11 +1231,11 @@ fn reply_from_parts(
     })
 }
 
-/// Publish `text` as `dir`/`name`, readable by this user only (v1 cuaDriverManifest.ts
-/// writes to a private temp dir and renames): `dir` must be a real directory this user owns
-/// (a wider mode is narrowed to 0700, a symlink or someone else's directory is refused), the text
-/// goes to a new 0600 file that did not exist before, is synced, and is renamed over `name`, so
-/// an existing file, or a symlink planted at `name`, is replaced, never written through.
+/// Publish `text` as `dir`/`name`, readable by this user only (writes to a private temp file and
+/// renames): `dir` must be a real directory this user owns (a wider mode is narrowed to 0700, a
+/// symlink or someone else's directory is refused), the text goes to a new 0600 file that did not
+/// exist before, is synced, and is renamed over `name`, so an existing file, or a symlink planted
+/// at `name`, is replaced, never written through.
 fn write_private(dir: &Path, name: &str, text: &str) -> std::io::Result<PathBuf> {
     use std::io::Write;
     let mut builder = std::fs::DirBuilder::new();

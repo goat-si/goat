@@ -423,6 +423,11 @@ pub trait AppEngine: Send + Sync {
         false
     }
 
+    /// Whether host settings currently permit showing the native agent cursor (`showAgentCursor` ceiling).
+    fn host_cursor_allowed(&self) -> bool {
+        true
+    }
+
     /// Current host-wide computer-use emergency stop control state.
     fn control_state(&self) -> goat2_contracts::ComputerUseControlState {
         goat2_contracts::ComputerUseControlState::default()
@@ -456,12 +461,26 @@ pub mod fake {
         pub args: Value,
     }
 
-    #[derive(Default)]
     struct State {
         not_ready: Option<(&'static str, &'static str)>,
         scripted: HashMap<AppMethod, VecDeque<Result<AppReply, AppError>>>,
         bump_target: std::collections::HashSet<AppMethod>,
         calls: Vec<FakeCall>,
+        host_cursor_allowed: bool,
+        agent_cursor_enabled: bool,
+    }
+
+    impl Default for State {
+        fn default() -> Self {
+            Self {
+                not_ready: None,
+                scripted: HashMap::new(),
+                bump_target: std::collections::HashSet::new(),
+                calls: Vec::new(),
+                host_cursor_allowed: true,
+                agent_cursor_enabled: true,
+            }
+        }
     }
 
     /// Answers scripted results per method in order. Unscripted calls succeed with an empty
@@ -536,6 +555,14 @@ pub mod fake {
         pub fn bump_target_ref(&self, method: AppMethod) {
             self.state.lock().unwrap().bump_target.insert(method);
         }
+
+        pub fn set_host_cursor_allowed(&self, allowed: bool) {
+            self.state.lock().unwrap().host_cursor_allowed = allowed;
+        }
+
+        pub fn agent_cursor_enabled(&self) -> bool {
+            self.state.lock().unwrap().agent_cursor_enabled
+        }
     }
 
     #[async_trait]
@@ -545,6 +572,16 @@ pub mod fake {
                 Some((code, next_step)) => AppReadiness::NotReady { code, next_step },
                 None => AppReadiness::Ready,
             }
+        }
+
+        fn host_cursor_allowed(&self) -> bool {
+            self.state.lock().unwrap().host_cursor_allowed
+        }
+
+        async fn set_agent_cursor_enabled(&self, enabled: bool) -> bool {
+            let mut state = self.state.lock().unwrap();
+            state.agent_cursor_enabled = enabled;
+            state.host_cursor_allowed && state.agent_cursor_enabled
         }
 
         async fn call(

@@ -5785,12 +5785,36 @@ impl McpHost for Host {
         _caller: &Caller,
         args: crate::api::HostDiagnosticsArgs,
     ) -> SurfaceResult {
+        let log_limit = match args.log_limit {
+            Some(limit) if !(1..=crate::diagnostics::DEFAULT_RING_CAPACITY).contains(&limit) => {
+                return SurfaceResult::err(
+                    ErrorCode::InvalidRequest,
+                    "invalid_params",
+                    format!(
+                        "logLimit must be between 1 and {} (got {limit})",
+                        crate::diagnostics::DEFAULT_RING_CAPACITY
+                    ),
+                    false,
+                );
+            }
+            Some(limit) => limit,
+            None => 100,
+        };
+        if args
+            .log_category
+            .as_deref()
+            .is_some_and(|category| category.trim().is_empty())
+        {
+            return SurfaceResult::err(
+                ErrorCode::InvalidRequest,
+                "invalid_params",
+                "logCategory must be a non-empty string when provided",
+                false,
+            );
+        }
         let opts = crate::diagnostics::HostDiagnosticsOptions {
             include_logs: args.include_logs.unwrap_or(true),
-            log_limit: args
-                .log_limit
-                .unwrap_or(100)
-                .clamp(1, crate::diagnostics::DEFAULT_RING_CAPACITY),
+            log_limit,
             min_log_level: args.min_log_level,
             log_category: args.log_category,
             rescan_strays: args.rescan_strays.unwrap_or(false),
@@ -6504,7 +6528,11 @@ impl McpHost for Host {
                 }
             };
             return match links
-                .fetch_host_usage_for_member(&pen_node_id, &device_id)
+                .fetch_host_usage_for_member_with_refresh(
+                    &pen_node_id,
+                    &device_id,
+                    args.refresh.unwrap_or(false),
+                )
                 .await
             {
                 Ok(remote) => snapshot_response(&remote.snapshot, args.window),
@@ -6587,6 +6615,7 @@ impl McpHost for Host {
             let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_FANOUT_CONCURRENCY));
             let deadline = tokio::time::Instant::now() + FANOUT_TOTAL_BUDGET;
             let mut futures = Vec::with_capacity(members.len());
+            let refresh_peers = args.refresh.unwrap_or(false);
             for (pen_node_id, device_id, name) in members {
                 let links = links.clone();
                 let sem = sem.clone();
@@ -6594,7 +6623,11 @@ impl McpHost for Host {
                     let res = match tokio::time::timeout_at(deadline, sem.acquire_owned()).await {
                         Ok(Ok(_permit)) => match tokio::time::timeout_at(
                             deadline,
-                            links.fetch_host_usage_for_member(&pen_node_id, &device_id),
+                            links.fetch_host_usage_for_member_with_refresh(
+                                &pen_node_id,
+                                &device_id,
+                                refresh_peers,
+                            ),
                         )
                         .await
                         {
@@ -10715,6 +10748,66 @@ mod mcp3b_contract_tests {
             };
             assert_eq!(error.code, ErrorCode::Unavailable);
             assert_eq!(error.reason, "not_supported");
+        }
+
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn mcp_host_diagnostics_rejects_out_of_range_args_without_silent_clamp() {
+        let (_dir, host, _parent_id, caller) = make_host();
+
+        for invalid_limit in [
+            0usize,
+            crate::diagnostics::DEFAULT_RING_CAPACITY + 1,
+            10_000,
+        ] {
+            let SurfaceResult::Error { error } = host
+                .mcp_host_diagnostics(
+                    &caller,
+                    crate::api::HostDiagnosticsArgs {
+                        log_limit: Some(invalid_limit),
+                        ..Default::default()
+                    },
+                )
+                .await
+            else {
+                panic!("logLimit={invalid_limit} must be rejected instead of silently clamped");
+            };
+            assert_eq!(error.code, ErrorCode::InvalidRequest);
+            assert_eq!(error.reason, "invalid_params");
+        }
+
+        let SurfaceResult::Error { error } = host
+            .mcp_host_diagnostics(
+                &caller,
+                crate::api::HostDiagnosticsArgs {
+                    log_category: Some("   ".to_owned()),
+                    ..Default::default()
+                },
+            )
+            .await
+        else {
+            panic!("blank logCategory must be rejected");
+        };
+        assert_eq!(error.code, ErrorCode::InvalidRequest);
+        assert_eq!(error.reason, "invalid_params");
+
+        // Boundary values 1 and DEFAULT_RING_CAPACITY remain accepted.
+        for valid_limit in [1usize, crate::diagnostics::DEFAULT_RING_CAPACITY] {
+            let res = host
+                .mcp_host_diagnostics(
+                    &caller,
+                    crate::api::HostDiagnosticsArgs {
+                        log_limit: Some(valid_limit),
+                        ..Default::default()
+                    },
+                )
+                .await;
+            assert!(
+                matches!(res, SurfaceResult::Ok { .. }),
+                "logLimit={valid_limit} should succeed, got {res:?}"
+            );
         }
 
         host.shutdown().await;

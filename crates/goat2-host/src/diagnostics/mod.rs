@@ -20,19 +20,19 @@ use crate::stall::StallRecorder;
 use crate::util::now_rfc3339;
 
 pub use host_log::{
-    DEFAULT_RING_CAPACITY, HOST_LOG_MAX_BYTES, HostLogEntry, HostLogLevel, HostLogStats,
-    HostLogWriter,
+    DEFAULT_RING_CAPACITY, HOST_LOG_MAX_BYTES, HOST_LOG_MAX_FILES, HostLogEntry, HostLogLayer,
+    HostLogLevel, HostLogStats, HostLogWriter, rotated_log_path,
 };
 pub use storage::{
-    DEFAULT_TICKET_TTL_SECS, StorageCleanItemResult, StorageCleanSelection,
-    StorageCompactionOutcome, StorageConsentGuard, StorageConsentTicket, StorageItemKind,
-    StorageItemState, StorageUsageItem, StorageUsageReport,
+    CONSENT_TICKETS_FILENAME, DEFAULT_TICKET_TTL_SECS, StorageCleanItemResult,
+    StorageCleanSelection, StorageCompactionOutcome, StorageConsentGuard, StorageConsentTicket,
+    StorageItemKind, StorageItemState, StorageUsageItem, StorageUsageReport,
 };
 pub use strays::{
     ProcessInspector, ProcessRow, STRAY_TEMPORARY_HOME_MIN_AGE_MS, StrayCleanupEntry,
     StrayCleanupOutcome, StrayCleanupResult, StrayProcess, StrayProcessMonitor, StrayReason,
-    StrayScanReport, SystemProcessInspector, orphaned_server, parse_ps_rows, serve_base_dir,
-    stray_reason,
+    StrayScanReport, SystemProcessInspector, orphaned_server, orphaned_server_in_table,
+    parse_ps_rows, serve_base_dir, stray_reason,
 };
 
 const STALL_SUMMARY_WINDOW: Duration = Duration::from_secs(5 * 60);
@@ -115,7 +115,7 @@ pub struct HostDiagnostics {
 impl HostDiagnostics {
     /// Open host diagnostics rooted at `data_dir` for `environment_id`.
     pub fn open(data_dir: PathBuf, environment_id: String) -> io::Result<Self> {
-        let host_log = HostLogWriter::open(&data_dir)?;
+        let host_log = HostLogWriter::shared_or_open(&data_dir)?;
         let strays = StrayProcessMonitor::new(data_dir.clone());
         let storage = StorageConsentGuard::new(data_dir, environment_id);
         Ok(Self::with_components(host_log, strays, storage))
@@ -151,6 +151,24 @@ impl HostDiagnostics {
 
     pub fn uptime_secs(&self) -> u64 {
         self.inner.started_at.elapsed().as_secs()
+    }
+
+    /// Run stray process detection and cleanup on Tokio's blocking pool, recording structured
+    /// audit entries in `host.jsonl`.
+    pub async fn run_stray_cleanup(&self, dry_run: bool) -> StrayCleanupResult {
+        let monitor = self.inner.strays.clone();
+        let host_log = self.inner.host_log.clone();
+        tokio::task::spawn_blocking(move || monitor.cleanup(dry_run, Some(&host_log)))
+            .await
+            .unwrap_or_else(|_| StrayCleanupResult {
+                cleaned_at: now_rfc3339(),
+                dry_run,
+                attempted: 0,
+                stopped: 0,
+                skipped: 0,
+                failed: 0,
+                entries: Vec::new(),
+            })
     }
 
     /// Collect a complete host diagnostics snapshot, offloading any requested disk/process rescans

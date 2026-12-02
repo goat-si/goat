@@ -5,12 +5,12 @@
 //! handles truncation/rotation and partial trailing lines cleanly, and normalizes events
 //! into non-overlapping [`TokenCounts`].
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Timelike, Utc};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
@@ -19,6 +19,8 @@ use super::cursor::{
     CodexCumulativeTotals, CursorStore, FileCursor, FileParserState, HEAD_HASH_MAX_BYTES,
     compute_head_hash,
 };
+use super::pricing::calculate_cost;
+use super::pricing_catalog::{PricingCatalog, calculate_cost_with_catalog};
 use super::provider_scanners::{
     parse_antigravity_line, parse_cursor_line, parse_gemini_chat_json, parse_gemini_line,
     parse_grok_line, parse_opencode_message_file, scan_cursor_sqlite_db, scan_opencode_sqlite_db,
@@ -58,7 +60,18 @@ enum LineRead {
 
 /// Discover and incrementally scan all configured provider logs, updating `store`.
 pub fn scan_all(config: &UsageLedgerConfig, store: &mut CursorStore) -> ScanStats {
+    scan_all_with_pricing(config, store, None).0
+}
+
+/// Discover and incrementally scan all configured provider logs, also reporting whether
+/// cursor metadata changed (e.g. a renamed file was migrated or a disappeared file was archived).
+pub(crate) fn scan_all_with_pricing(
+    config: &UsageLedgerConfig,
+    store: &mut CursorStore,
+    pricing: Option<&PricingCatalog>,
+) -> (ScanStats, bool) {
     let mut stats = ScanStats::default();
+    let mut store_dirty = false;
     let mut discovered = Vec::new();
     let mut seen_keys = HashSet::new();
 
@@ -91,25 +104,75 @@ pub fn scan_all(config: &UsageLedgerConfig, store: &mut CursorStore) -> ScanStat
     discovered.sort_by(|a, b| a.key.cmp(&b.key));
     stats.files_discovered = discovered.len();
 
-    let before_prune = store.files.len();
-    store.files.retain(|key, cursor| {
+    // Separate missing cursors whose provider root was cleanly scanned (or absent).
+    // A transient permission or mount error keeps existing active cursors intact.
+    let mut missing_keys = Vec::new();
+    for (key, cursor) in &store.files {
         if seen_keys.contains(key) {
-            return true;
+            continue;
         }
-        // Only prune missing files for providers whose root was cleanly scanned (or absent).
-        // A transient permission or mount error keeps existing cursors intact.
-        match cursor.provider {
-            Some(UsageProvider::Codex) => !codex_ok,
-            Some(UsageProvider::Claude) => !claude_ok,
-            Some(UsageProvider::Gemini) => !gemini_ok,
-            Some(UsageProvider::Antigravity) => !antigravity_ok,
-            Some(UsageProvider::OpenCode) => !opencode_ok,
-            Some(UsageProvider::Cursor) => !cursor_ok,
-            Some(UsageProvider::Grok) => !grok_ok,
-            _ => false,
+        let root_ok = match cursor.provider {
+            Some(UsageProvider::Codex) => codex_ok,
+            Some(UsageProvider::Claude) => claude_ok,
+            Some(UsageProvider::Gemini) => gemini_ok,
+            Some(UsageProvider::Antigravity) => antigravity_ok,
+            Some(UsageProvider::OpenCode) => opencode_ok,
+            Some(UsageProvider::Cursor) => cursor_ok,
+            Some(UsageProvider::Grok) => grok_ok,
+            _ => true,
+        };
+        if root_ok {
+            missing_keys.push(key.clone());
         }
-    });
-    stats.files_pruned = before_prune.saturating_sub(store.files.len());
+    }
+
+    let mut missing_cursors: Vec<FileCursor> = Vec::with_capacity(missing_keys.len());
+    for key in missing_keys {
+        if let Some(cursor) = store.files.remove(&key) {
+            missing_cursors.push(cursor);
+        }
+    }
+
+    // Reconcile newly discovered paths against missing cursors (renamed files) and
+    // previously archived cursors (files that reappeared) by `(dev, inode)` or `(head_len, head_hash)`
+    // so rotated/renamed/re-scanned files are migrated without double-counting.
+    for item in &discovered {
+        if store.files.contains_key(&item.key) {
+            continue;
+        }
+        let Some(probe) = probe_file_identity(&item.path, item.provider) else {
+            continue;
+        };
+
+        if let Some(idx) = find_matching_cursor(&missing_cursors, &probe, &item.path) {
+            let migrated = missing_cursors.swap_remove(idx);
+            store.files.insert(item.key.clone(), migrated);
+            store_dirty = true;
+            continue;
+        }
+
+        if let Some(idx) = find_matching_cursor(&store.archived_files, &probe, &item.path) {
+            let restored = store.archived_files.swap_remove(idx);
+            store.files.insert(item.key.clone(), restored);
+            store_dirty = true;
+        }
+    }
+
+    // Any remaining missing cursors truly disappeared or rotated outside discovered roots.
+    // Prune them from the active `files` map, but preserve their recorded events in
+    // `store.archived_files` so historical usage totals survive log rotation and deletion.
+    let mut archived_changed = false;
+    for cursor in missing_cursors {
+        stats.files_pruned += 1;
+        store_dirty = true;
+        if !cursor.events.is_empty() {
+            archive_cursor_preserving_totals(&mut store.archived_files, cursor);
+            archived_changed = true;
+        }
+    }
+    if archived_changed {
+        compact_archived_files(&mut store.archived_files, &store.files, pricing);
+    }
 
     for item in &discovered {
         match item.format {
@@ -166,7 +229,322 @@ pub fn scan_all(config: &UsageLedgerConfig, store: &mut CursorStore) -> ScanStat
         }
     }
 
-    stats
+    (stats, store_dirty)
+}
+
+struct FileIdentityProbe {
+    provider: UsageProvider,
+    file_len: u64,
+    inode: Option<u64>,
+    dev: Option<u64>,
+}
+
+fn probe_file_identity(path: &Path, provider: UsageProvider) -> Option<FileIdentityProbe> {
+    let metadata = std::fs::metadata(path).ok()?;
+    let (inode, dev) = extract_file_identity(&metadata);
+    Some(FileIdentityProbe {
+        provider,
+        file_len: metadata.len(),
+        inode,
+        dev,
+    })
+}
+
+/// Maximum individual archived file cursors kept with full identity metadata for reappearance
+/// matching. Older overflow entries are folded into a single compact per-(provider, day, model)
+/// rollup cursor so historical totals survive rotation while cursor storage stays bounded.
+const MAX_ARCHIVED_FILE_CURSORS: usize = 256;
+
+/// Maximum per-(provider, day, model) rollup buckets retained inside the compacted archive entry
+/// before older days collapse into per-(provider, model) all-time rollup rows.
+const MAX_ARCHIVED_ROLLUP_BUCKETS: usize = 4096;
+
+fn head_hash_matches(cursor: &FileCursor, path: &Path, opened: &mut Option<File>) -> bool {
+    if cursor.head_len == 0 {
+        return true;
+    }
+    let Some(expected_hash) = cursor.head_hash.as_deref() else {
+        return false;
+    };
+    let file = match opened.as_mut() {
+        Some(f) => f,
+        None => {
+            let Ok(f) = File::open(path) else {
+                return false;
+            };
+            opened.insert(f)
+        }
+    };
+    compute_head_hash(file, cursor.head_len).is_ok_and(|actual| actual == expected_hash)
+}
+
+fn find_matching_cursor(
+    candidates: &[FileCursor],
+    probe: &FileIdentityProbe,
+    path: &Path,
+) -> Option<usize> {
+    let mut opened: Option<File> = None;
+
+    // Pass 1: exact Unix `(dev, inode)` match for the same provider, verified against `head_hash`
+    // whenever `head_len > 0` so fast inode reuse (e.g. ext4) can never hand an archived cursor's
+    // history to an unrelated new file.
+    if probe.inode.is_some() && probe.dev.is_some() {
+        for (idx, cursor) in candidates.iter().enumerate() {
+            if cursor.provider == Some(probe.provider)
+                && cursor.inode == probe.inode
+                && cursor.dev == probe.dev
+                && probe.file_len >= cursor.offset
+                && probe.file_len >= cursor.head_len
+                && head_hash_matches(cursor, path, &mut opened)
+            {
+                return Some(idx);
+            }
+        }
+    }
+
+    // Pass 2: content prefix digest `(head_len, head_hash)` match for cross-filesystem moves or
+    // platforms without stable inode/dev identifiers.
+    for (idx, cursor) in candidates.iter().enumerate() {
+        if cursor.provider != Some(probe.provider)
+            || cursor.head_len == 0
+            || probe.file_len < cursor.offset
+            || probe.file_len < cursor.head_len
+        {
+            continue;
+        }
+        if head_hash_matches(cursor, path, &mut opened) {
+            return Some(idx);
+        }
+    }
+
+    None
+}
+
+fn is_rollup_archive_cursor(cursor: &FileCursor) -> bool {
+    cursor.provider.is_none()
+        && cursor.inode.is_none()
+        && cursor.dev.is_none()
+        && cursor.offset == 0
+        && cursor.head_len == 0
+}
+
+fn add_token_counts(dst: &mut TokenCounts, src: &TokenCounts) {
+    dst.input_tokens = dst.input_tokens.saturating_add(src.input_tokens);
+    dst.cache_read_tokens = dst.cache_read_tokens.saturating_add(src.cache_read_tokens);
+    dst.cache_write_tokens = dst
+        .cache_write_tokens
+        .saturating_add(src.cache_write_tokens);
+    dst.cache_write_5m_tokens = match (dst.cache_write_5m_tokens, src.cache_write_5m_tokens) {
+        (Some(a), Some(b)) => Some(a.saturating_add(b)),
+        (Some(a), None) | (None, Some(a)) => Some(a),
+        (None, None) => None,
+    };
+    dst.cache_write_1h_tokens = match (dst.cache_write_1h_tokens, src.cache_write_1h_tokens) {
+        (Some(a), Some(b)) => Some(a.saturating_add(b)),
+        (Some(a), None) | (None, Some(a)) => Some(a),
+        (None, None) => None,
+    };
+    dst.output_tokens = dst.output_tokens.saturating_add(src.output_tokens);
+    dst.reasoning_tokens = dst.reasoning_tokens.saturating_add(src.reasoning_tokens);
+}
+
+type RollupKey = (
+    UsageProvider,
+    Option<(chrono::NaiveDate, u32)>,
+    String,
+    bool,
+);
+
+fn fold_events_into_rollup(buckets: &mut BTreeMap<RollupKey, UsageEvent>, events: Vec<UsageEvent>) {
+    for ev in events {
+        let hour_slot = ev.timestamp.map(|ts| (ts.date_naive(), ts.hour()));
+        let is_priced = ev.reported_cost_usd.is_some();
+        let key = (ev.provider, hour_slot, ev.model.clone(), is_priced);
+        match buckets.get_mut(&key) {
+            Some(existing) => {
+                add_token_counts(&mut existing.tokens, &ev.tokens);
+                existing.reported_cost_usd =
+                    match (existing.reported_cost_usd, ev.reported_cost_usd) {
+                        (Some(a), Some(b)) => Some(a + b),
+                        (Some(a), None) | (None, Some(a)) => Some(a),
+                        (None, None) => None,
+                    };
+            }
+            None => {
+                let slot_ts = hour_slot.and_then(|(d, h)| {
+                    d.and_hms_opt(h, 0, 0).map(|naive| {
+                        chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(
+                            naive,
+                            chrono::Utc,
+                        )
+                    })
+                });
+                buckets.insert(
+                    key,
+                    UsageEvent {
+                        provider: ev.provider,
+                        model: ev.model,
+                        session_id: "archived-rollup".to_owned(),
+                        dedup_key: None,
+                        timestamp: slot_ts,
+                        tokens: ev.tokens,
+                        reported_cost_usd: ev.reported_cost_usd,
+                    },
+                );
+            }
+        }
+    }
+
+    // Hard cap on rollup bucket count: collapse oldest dated buckets into undated per-(provider,
+    // model, priced) all-time rows if cardinality ever exceeds MAX_ARCHIVED_ROLLUP_BUCKETS.
+    if buckets.len() > MAX_ARCHIVED_ROLLUP_BUCKETS {
+        let overflow = buckets.len() - MAX_ARCHIVED_ROLLUP_BUCKETS;
+        let oldest_keys: Vec<_> = buckets
+            .keys()
+            .filter(|(_, slot, _, _)| slot.is_some())
+            .take(overflow)
+            .cloned()
+            .collect();
+        for old_key in oldest_keys {
+            if let Some(ev) = buckets.remove(&old_key) {
+                let all_time_key = (old_key.0, None, old_key.2, old_key.3);
+                match buckets.get_mut(&all_time_key) {
+                    Some(existing) => {
+                        add_token_counts(&mut existing.tokens, &ev.tokens);
+                        existing.reported_cost_usd =
+                            match (existing.reported_cost_usd, ev.reported_cost_usd) {
+                                (Some(a), Some(b)) => Some(a + b),
+                                (Some(a), None) | (None, Some(a)) => Some(a),
+                                (None, None) => None,
+                            };
+                    }
+                    None => {
+                        buckets.insert(
+                            all_time_key,
+                            UsageEvent {
+                                timestamp: None,
+                                ..ev
+                            },
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn compact_archived_files(
+    archived: &mut Vec<FileCursor>,
+    active_files: &BTreeMap<String, FileCursor>,
+    pricing: Option<&PricingCatalog>,
+) {
+    let mut existing_rollup: Vec<UsageEvent> = Vec::new();
+    let mut individual: Vec<FileCursor> = Vec::with_capacity(archived.len());
+    for entry in archived.drain(..) {
+        if entry.events.is_empty() {
+            continue;
+        }
+        if is_rollup_archive_cursor(&entry) {
+            existing_rollup.extend(entry.events);
+        } else {
+            individual.push(entry);
+        }
+    }
+
+    let mut newly_evicted: Vec<UsageEvent> = Vec::new();
+    if individual.len() > MAX_ARCHIVED_FILE_CURSORS {
+        let evict_count = individual.len() - MAX_ARCHIVED_FILE_CURSORS;
+        for evicted in individual.drain(..evict_count) {
+            newly_evicted.extend(evicted.events);
+        }
+    }
+
+    if !newly_evicted.is_empty() {
+        // Deduplicate newly evicted events against active files, kept individual archived cursors,
+        // and each other BEFORE folding so resumed/forked transcripts are never double-counted.
+        let mut kept_dedup_keys: HashSet<String> = HashSet::new();
+        for cursor in active_files.values().chain(individual.iter()) {
+            for ev in &cursor.events {
+                if let Some(key) = ev.dedup_key.as_deref() {
+                    kept_dedup_keys.insert(key.to_owned());
+                }
+            }
+        }
+
+        let mut deduped_evicted: Vec<UsageEvent> = Vec::with_capacity(newly_evicted.len());
+        let mut evicted_key_idx: BTreeMap<String, usize> = BTreeMap::new();
+        for ev in newly_evicted {
+            if let Some(key) = ev.dedup_key.as_deref() {
+                if kept_dedup_keys.contains(key) {
+                    continue;
+                }
+                if let Some(&idx) = evicted_key_idx.get(key) {
+                    deduped_evicted[idx].merge_duplicate(&ev);
+                    continue;
+                }
+                evicted_key_idx.insert(key.to_owned(), deduped_evicted.len());
+            }
+            deduped_evicted.push(ev);
+        }
+
+        // Freeze each evicted event's per-request effective USD cost before folding tokens so
+        // summed rollup buckets never cross per-request pricing tiers or mix reported/estimated.
+        for mut ev in deduped_evicted {
+            let cost = match pricing {
+                Some(cat) => {
+                    calculate_cost_with_catalog(cat, &ev.model, &ev.tokens, ev.reported_cost_usd)
+                }
+                None => calculate_cost(&ev.model, &ev.tokens, ev.reported_cost_usd),
+            };
+            ev.reported_cost_usd = cost.effective_usd;
+            existing_rollup.push(ev);
+        }
+    }
+
+    if !existing_rollup.is_empty() {
+        let mut buckets = BTreeMap::new();
+        fold_events_into_rollup(&mut buckets, existing_rollup);
+        individual.push(FileCursor {
+            events: buckets.into_values().collect(),
+            ..FileCursor::default()
+        });
+    }
+
+    *archived = individual;
+}
+
+fn archive_cursor_preserving_totals(archived: &mut Vec<FileCursor>, cursor: FileCursor) {
+    let duplicate_idx = archived.iter().position(|existing| {
+        if is_rollup_archive_cursor(existing) || existing.provider != cursor.provider {
+            return false;
+        }
+        // Only match by `(dev, inode)` when head digests do not disagree.
+        let head_compatible = existing.head_len == 0
+            || cursor.head_len == 0
+            || (existing.head_len == cursor.head_len
+                && existing.head_hash.is_some()
+                && existing.head_hash == cursor.head_hash);
+        if existing.inode.is_some()
+            && existing.dev.is_some()
+            && cursor.inode.is_some()
+            && cursor.dev.is_some()
+        {
+            return head_compatible && existing.inode == cursor.inode && existing.dev == cursor.dev;
+        }
+        existing.head_len > 0
+            && existing.head_len == cursor.head_len
+            && existing.head_hash.is_some()
+            && existing.head_hash == cursor.head_hash
+            && existing.offset == cursor.offset
+    });
+    match duplicate_idx {
+        Some(idx) => {
+            if cursor.offset >= archived[idx].offset {
+                archived[idx] = cursor;
+            }
+        }
+        None => archived.push(cursor),
+    }
 }
 
 /// Returns `true` when `root` was cleanly walked or does not exist (`NotFound`),

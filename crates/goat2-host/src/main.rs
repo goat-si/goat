@@ -129,15 +129,30 @@ fn main() {
     }
     user_initiated_qos();
     // Tracing is off by default (warnings and errors only); GOAT2_LOG turns more on, except the
-    // WebSocket transport's payload lines (goat2_host::logging).
+    // WebSocket transport's payload lines (goat2_host::logging). Host tracing events also stream
+    // into the rotated `<data_dir>/logs/host.jsonl` writer shared with `HostDiagnostics`.
     {
         use tracing_subscriber::util::SubscriberInitExt;
-        goat2_host::logging::subscriber(
+        let host_log = match goat2_host::diagnostics::HostLogWriter::open(&cfg.data_dir) {
+            Ok(writer) => {
+                goat2_host::diagnostics::HostLogWriter::install_global(
+                    &cfg.data_dir,
+                    writer.clone(),
+                );
+                Some(writer)
+            }
+            Err(err) => {
+                eprintln!("goat2-host: could not open host.jsonl diagnostic log: {err}");
+                None
+            }
+        };
+        goat2_host::logging::subscriber_with_host_log(
             tracing_subscriber::EnvFilter::try_from_env("GOAT2_LOG")
                 .unwrap_or_else(|_| "warn".into()),
             std::io::stderr,
             // host.log and the service log are files: colour only on a terminal.
             std::io::IsTerminal::is_terminal(&std::io::stderr()),
+            host_log,
         )
         .init();
     }

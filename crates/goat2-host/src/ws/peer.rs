@@ -91,6 +91,19 @@ pub const PEER_HOST_STATUS_PATH: &str = "/mesh/host_status";
 /// The peer router's usage ledger RPC path (Pen 2 authenticated members only; never on UI listener).
 pub const PEER_USAGE_PATH: &str = "/mesh/usage";
 
+/// Maximum time an explicit `/mesh/usage?refresh=true` request waits for a synchronous rescan
+/// before falling back to the cached snapshot (strictly under the 6 s peer dial timeout).
+pub const PEER_USAGE_REFRESH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(4);
+
+/// Build the `/mesh/usage` RPC path with optional explicit `refresh=true`.
+pub fn peer_usage_path(refresh: bool) -> &'static str {
+    if refresh {
+        "/mesh/usage?refresh=true"
+    } else {
+        PEER_USAGE_PATH
+    }
+}
+
 /// Usage ledger payload returned by a peer on [PEER_USAGE_PATH] right after `mesh_hello`.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1006,9 +1019,16 @@ async fn host_status_connection(
     }
 }
 
+#[derive(Debug, Default, serde::Deserialize)]
+struct UsageQuery {
+    #[serde(default)]
+    refresh: Option<bool>,
+}
+
 async fn upgrade_usage(
     State(app): State<PeerApp>,
     ConnectInfo(PeerAddr(peer)): ConnectInfo<PeerAddr>,
+    axum::extract::Query(query): axum::extract::Query<UsageQuery>,
     ws: WebSocketUpgrade,
 ) -> Response {
     if !app
@@ -1024,9 +1044,10 @@ async fn upgrade_usage(
         );
         return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
+    let refresh = query.refresh.unwrap_or(false);
     ws.max_message_size(goat2_contracts::limits::WS_MAX_CLIENT_MESSAGE_BYTES)
         .max_frame_size(goat2_contracts::limits::WS_MAX_CLIENT_MESSAGE_BYTES)
-        .on_upgrade(move |socket| usage_connection(socket, app, peer, machine))
+        .on_upgrade(move |socket| usage_connection(socket, app, peer, machine, refresh))
 }
 
 async fn wait_usage_revoked(
@@ -1044,11 +1065,50 @@ async fn wait_usage_revoked(
     }
 }
 
+async fn resolve_peer_usage_snapshot(
+    host: &Arc<dyn WsHost>,
+    refresh: bool,
+) -> Option<goat2_contracts::UsageLedgerSnapshot> {
+    if refresh {
+        match tokio::time::timeout(PEER_USAGE_REFRESH_TIMEOUT, host.query_usage(true)).await {
+            Ok(snapshot) => snapshot,
+            Err(_) => {
+                // Bounded refresh exceeded budget: fall back to cached snapshot only if the cache
+                // has already completed at least one real scan; never report an unscanned empty
+                // snapshot as zero usage.
+                if host.usage_has_scanned() == Some(false) {
+                    None
+                } else {
+                    host.watch_usage().map(|rx| rx.borrow().clone())
+                }
+            }
+        }
+    } else if host.usage_has_scanned() == Some(false) {
+        // Truly cold cache (never scanned yet): wait up to PEER_USAGE_REFRESH_TIMEOUT for the
+        // first scan to populate real totals. If it still has not finished in time, close the
+        // socket without sending zeros so the fleet rollup reports the peer as unreachable rather
+        // than quietly counting zero usage (while keeping the background scan running).
+        let _ = host.watch_usage();
+        tokio::time::timeout(PEER_USAGE_REFRESH_TIMEOUT, host.query_usage(false))
+            .await
+            .unwrap_or_default()
+    } else if let Some(rx) = host.watch_usage() {
+        // Warm cache fast path: return cached snapshot immediately without blocking on a full
+        // rescan; `watch_usage()` automatically kicks off a non-blocking background refresh
+        // whenever the cache is stale.
+        Some(rx.borrow().clone())
+    } else {
+        // Fallback for hosts/mocks that only implement `query_usage`.
+        host.query_usage(false).await
+    }
+}
+
 async fn usage_connection(
     mut socket: WebSocket,
     app: PeerApp,
     peer: Arc<Peer>,
     machine: goat2_contracts::MachineRef,
+    refresh: bool,
 ) {
     let mut members = app.access.members.subscribe();
     let deadline = tokio::time::Instant::now()
@@ -1063,7 +1123,7 @@ async fn usage_connection(
     };
     let send_both = async {
         socket.send(Message::Text(hello_text.into())).await?;
-        let Some(snapshot) = app.host.query_usage(false).await else {
+        let Some(snapshot) = resolve_peer_usage_snapshot(&app.host, refresh).await else {
             let _ = socket.close().await;
             return Ok::<(), axum::Error>(());
         };

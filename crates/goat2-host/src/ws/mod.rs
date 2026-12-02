@@ -790,31 +790,27 @@ async fn connection(socket: WebSocket, app: App, mut phone: Option<phone::PhoneS
     let mut files_conn = crate::files::ws::Conn::default();
     // Terminal command results and errors: small control frames, never dropped.
     let (terminal_ctrl_tx, mut terminal_ctrl_rx) = mpsc::unbounded_channel::<Tagged>();
-    // Push the live host-wide computer-use emergency stop state on local UI connect and on every
-    // transition (dropped/aborted when this connection ends).
-    let _cua_state_task = if phone.is_none() {
-        app.host.watch_computer_use_state().map(|mut cua_rx| {
-            let tx = tx.clone();
-            let handle = tokio::spawn(async move {
-                loop {
-                    let state = cua_rx.borrow_and_update().clone();
-                    send(&tx, HostFrame::computer_use_state(state));
-                    if cua_rx.changed().await.is_err() {
-                        break;
-                    }
-                }
-            });
-            struct AbortOnDrop(JoinHandle<()>);
-            impl Drop for AbortOnDrop {
-                fn drop(&mut self) {
-                    self.0.abort();
+    // Push the live host-wide computer-use emergency stop state on local UI and paired phone
+    // connect and on every transition (dropped/aborted when this connection ends).
+    let _cua_state_task = app.host.watch_computer_use_state().map(|mut cua_rx| {
+        let tx = tx.clone();
+        let handle = tokio::spawn(async move {
+            loop {
+                let state = cua_rx.borrow_and_update().clone();
+                send(&tx, HostFrame::computer_use_state(state));
+                if cua_rx.changed().await.is_err() {
+                    break;
                 }
             }
-            AbortOnDrop(handle)
-        })
-    } else {
-        None
-    };
+        });
+        struct AbortOnDrop(JoinHandle<()>);
+        impl Drop for AbortOnDrop {
+            fn drop(&mut self) {
+                self.0.abort();
+            }
+        }
+        AbortOnDrop(handle)
+    });
     let mut timer = tokio::time::interval_at(
         tokio::time::Instant::now() + app.options.ping_interval,
         app.options.ping_interval,

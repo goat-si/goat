@@ -444,6 +444,110 @@ crate::open_enum! {
     }
 }
 
+/// Maximum UTF-16 code unit length of a managed secret name.
+pub const MAX_MANAGED_SECRET_NAME_UTF16: usize = 128;
+
+/// Maximum character length of a managed secret domain.
+pub const MAX_MANAGED_SECRET_DOMAIN_CHARS: usize = 255;
+
+/// Maximum UTF-16 code unit length of a managed secret description.
+pub const MAX_MANAGED_SECRET_DESCRIPTION_UTF16: usize = 512;
+
+/// Maximum byte length of a managed secret plaintext value (64 KiB).
+pub const MAX_MANAGED_SECRET_VALUE_BYTES: usize = 64 * 1024;
+
+/// Scope category for a host-managed secret.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SecretScope {
+    Global,
+    Project,
+    Provider,
+    Mcp,
+    Webhook,
+}
+
+/// Origin kind for a host-managed secret entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SecretSourceKind {
+    LocalVault,
+    SecretReference,
+}
+
+/// Metadata-only descriptor for a host-managed secret.
+/// Structurally omits raw secret bytes so values can never be serialized onto the wire.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedSecretEntry {
+    pub id: String,
+    pub name: String,
+    pub scope: SecretScope,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub domain: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub project_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub description: Option<String>,
+    pub source: SecretSourceKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub provider_hint: Option<String>,
+    pub created_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub rotated_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_used_at: Option<String>,
+}
+
+/// Write-only secret plaintext carried on client create and rotate commands.
+/// Never printed in `Debug` output, never echoed in deserialization errors, and never returned on
+/// any host frame.
+#[derive(Clone, PartialEq, Eq, Serialize, TS, JsonSchema)]
+#[serde(transparent)]
+pub struct SecretPlaintext(String);
+
+impl SecretPlaintext {
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<&str> for SecretPlaintext {
+    fn from(value: &str) -> Self {
+        Self(value.to_owned())
+    }
+}
+
+impl From<String> for SecretPlaintext {
+    fn from(value: String) -> Self {
+        Self(value)
+    }
+}
+
+impl std::fmt::Debug for SecretPlaintext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SecretPlaintext(<redacted>)")
+    }
+}
+
+impl<'de> Deserialize<'de> for SecretPlaintext {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)
+            .map_err(|_| serde::de::Error::custom("invalid secret value: expected a string"))?;
+        Ok(Self(raw))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -623,5 +727,56 @@ mod tests {
         }
         let ok = json!({"threadId": "t", "requestId": "r", "answer": {"type": "decline"}});
         assert!(serde_json::from_value::<SecretRequestAnswerInput>(ok).is_ok());
+    }
+
+    #[test]
+    fn managed_secret_entry_wire_shape_is_metadata_only() {
+        let entry = ManagedSecretEntry {
+            id: "sec_0123456789abcdef0123456789abcdef".into(),
+            name: "OPENAI_API_KEY".into(),
+            scope: SecretScope::Provider,
+            domain: Some("api.openai.com".into()),
+            project_title: None,
+            description: Some("Production key".into()),
+            source: SecretSourceKind::LocalVault,
+            provider_hint: Some("openai".into()),
+            created_at: "2026-12-02T01:00:00Z".into(),
+            rotated_at: Some("2026-12-02T02:00:00Z".into()),
+            last_used_at: None,
+        };
+        let value = serde_json::to_value(&entry).unwrap();
+        assert_eq!(value["id"], entry.id);
+        assert_eq!(value["name"], "OPENAI_API_KEY");
+        assert_eq!(value["scope"], "provider");
+        assert_eq!(value["domain"], "api.openai.com");
+        assert_eq!(value["description"], "Production key");
+        assert_eq!(value["source"], "local_vault");
+        assert_eq!(value["providerHint"], "openai");
+        assert_eq!(value["createdAt"], "2026-12-02T01:00:00Z");
+        assert_eq!(value["rotatedAt"], "2026-12-02T02:00:00Z");
+        assert!(value.get("value").is_none());
+        let round_trip: ManagedSecretEntry = serde_json::from_value(value).unwrap();
+        assert_eq!(round_trip, entry);
+    }
+
+    #[test]
+    fn secret_plaintext_redacts_debug_and_errors() {
+        let canary = "canary-super-secret-value-9f8e7d6c";
+        let secret = SecretPlaintext::new(canary);
+        let debug = format!("{secret:?} {secret:#?}");
+        assert!(!debug.contains(canary), "{debug}");
+        assert!(debug.contains("redacted"), "{debug}");
+
+        for bad in [
+            serde_json::json!(987654321),
+            serde_json::json!(["canary-arr-9f8e7d6c"]),
+            serde_json::json!({"nested": "canary-obj-9f8e7d6c"}),
+        ] {
+            let err = serde_json::from_value::<SecretPlaintext>(bad)
+                .unwrap_err()
+                .to_string();
+            assert!(!err.contains("987654321"), "{err}");
+            assert!(!err.contains("canary"), "{err}");
+        }
     }
 }

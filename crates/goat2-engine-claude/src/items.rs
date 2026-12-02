@@ -294,6 +294,7 @@ pub const GOAT_READ_ONLY_TARGETS: &[&str] = &[
     "goat_fallback_chain_get",
     "goat_goal_get",
     "goat_goal_list",
+    "goat_host_diagnostics",
     "goat_host_link_list",
     "goat_host_process_history",
     "goat_host_resource_history",
@@ -393,6 +394,7 @@ pub const GOAT_READ_ONLY_TARGETS: &[&str] = &[
     "goat_worktree_inventory",
     "goat_worktree_list",
     "goat_worktree_status",
+    "host.diagnostics",
     "host.process_history",
     "host.resource_history",
     "host.status",
@@ -2450,6 +2452,10 @@ mod goat_mcp_read_only_tests {
             "mcp__goat__goat_task_read",
             &json!({"taskId": "t1"})
         ));
+        assert!(is_read_only_goat_mcp_call(
+            "mcp__goat__goat_host_diagnostics",
+            &json!({})
+        ));
 
         // Direct write / screen / unknown / non-GOAT tools require approval.
         for (tool, input) in [
@@ -2479,6 +2485,8 @@ mod goat_mcp_read_only_tests {
             json!({"path": "memory.status", "args": {}}),
             json!({"path": "bot.notes_read", "args": {}}),
             json!({"path": "machine.status", "args": {}}),
+            json!({"path": "host.diagnostics", "args": {}}),
+            json!({"path": "goat_host_diagnostics", "args": {}}),
             json!({"path": "project.list", "args": {}}),
             json!({"path": "worktree.inventory", "args": {}}),
             json!({"path": "terminal.read", "args": {}}),

@@ -155,6 +155,18 @@ struct PairingState {
     ended: std::collections::VecDeque<String>,
 }
 
+/// Why start_pairing refused a pairing request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum StartPairingError {
+    #[error("the invite is not active")]
+    Expired,
+    #[error("too many pairing requests are already pending")]
+    QueueFull,
+}
+
+/// Maximum number of concurrent pending pairing prompts kept in memory per host.
+pub const MAX_PENDING_PAIRINGS: usize = 16;
+
 /// How many ended pairing ids are remembered for already_answered.
 const ENDED_KEPT: usize = 64;
 
@@ -626,10 +638,10 @@ impl Phones {
             .unwrap_or_else(|p| p.into_inner())
             .clone()
             .ok_or(InviteError::NotAvailable)?;
-        // the link scheme the phone build of this channel opens (v1 PAIR_LINK_SCHEMES)
+        // the link scheme registered by GOAT 2 Mobile for this channel
         let scheme = match node.channel {
-            PenChannel::Release => "goat",
-            PenChannel::Dev => "goat-dev",
+            PenChannel::Release => "goat2",
+            PenChannel::Dev => "goat2-dev",
         };
         let allowed: Vec<String> = allowed_relays(node.channel)
             .iter()
@@ -728,8 +740,9 @@ impl Phones {
         }
     }
 
-    /// A phone's POST /api/pen/pair on the current invite: a pairing waits for the person (phone_pairing). None when
-    /// the invite is not this machine's live one or has already expired.
+    /// A phone's POST /api/pen/pair on the current invite: a pairing waits for the person (phone_pairing).
+    /// Fails with [StartPairingError::Expired] when the invite is not this machine's active live invite
+    /// or has already expired, or [StartPairingError::QueueFull] when [MAX_PENDING_PAIRINGS] are already waiting.
     pub fn start_pairing(
         &self,
         invite: &str,
@@ -738,7 +751,7 @@ impl Phones {
         name: String,
         platform: String,
         replaces: Option<String>,
-    ) -> Option<(String, watch::Receiver<Option<Decision>>)> {
+    ) -> Result<(String, watch::Receiver<Option<Decision>>), StartPairingError> {
         self.start_pairing_at(invite, noise_pub, code, name, platform, replaces, now_ms())
     }
 
@@ -753,20 +766,36 @@ impl Phones {
         platform: String,
         replaces: Option<String>,
         now_ms: u64,
-    ) -> Option<(String, watch::Receiver<Option<Decision>>)> {
-        let (view, rx) = {
+    ) -> Result<(String, watch::Receiver<Option<Decision>>), StartPairingError> {
+        let (view, rx, replaced_prev) = {
             let mut state = self.pairing.lock().unwrap_or_else(|p| p.into_inner());
-            let live = state
+            let expires_at_ms = state
                 .invite
                 .as_ref()
-                .filter(|i| i.id == invite && i.expires_at_ms > now_ms)?;
+                .filter(|i| i.id == invite && i.expires_at_ms > now_ms)
+                .ok_or(StartPairingError::Expired)?
+                .expires_at_ms;
+            // Deduplicate retries from the same phone key: replace its existing pending prompt
+            // rather than creating duplicate approval cards or exhausting MAX_PENDING_PAIRINGS.
+            let prev_id = state
+                .pending
+                .iter()
+                .find(|(_, p)| p.noise_pub == noise_pub)
+                .map(|(id, _)| id.clone());
+            let replaced_prev = prev_id.and_then(|id| state.pending.remove(&id));
+            if state.pending.len() >= MAX_PENDING_PAIRINGS {
+                if let Some(prev) = replaced_prev {
+                    state.pending.insert(prev.view.pairing_id.clone(), prev);
+                }
+                return Err(StartPairingError::QueueFull);
+            }
             let view = PairingView {
                 pairing_id: random_id(),
                 invite_id: invite.to_owned(),
                 code,
                 name,
                 platform,
-                expires_at: rfc3339_ms(live.expires_at_ms),
+                expires_at: rfc3339_ms(expires_at_ms),
             };
             let (decided, rx) = watch::channel(None);
             state.pending.insert(
@@ -778,11 +807,18 @@ impl Phones {
                     decided,
                 },
             );
-            (view, rx)
+            (view, rx, replaced_prev)
         };
+        if let Some(prev) = replaced_prev {
+            let _ = prev.decided.send(Some(Decision::Refused("replaced")));
+            let _ = self.events.send(PairingEvent::Ended {
+                pairing_id: prev.view.pairing_id,
+                outcome: PhonePairingOutcome::Expired,
+            });
+        }
         let id = view.pairing_id.clone();
         let _ = self.events.send(PairingEvent::Started(view));
-        Some((id, rx))
+        Ok((id, rx))
     }
 
     /// Ends a waiting pairing once: its phone gets the decision, the local UI phone_pairing_ended.

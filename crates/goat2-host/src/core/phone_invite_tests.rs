@@ -106,7 +106,7 @@ async fn a_same_key_invite_never_gets_the_qr_while_running_or_after() {
         .phone_invite
         .expect("the first call gets the invite")
         .qr;
-    assert!(qr.starts_with("goat://pair?pen="));
+    assert!(qr.starts_with("goat2://pair?pen="));
 
     let later = host.command(invite("three", "k1")).await.unwrap_err();
     assert_eq!(later.reason, "invite_already_created");

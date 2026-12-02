@@ -152,6 +152,11 @@ pub struct CursorStore {
     pub version: u32,
     #[serde(default)]
     pub files: BTreeMap<String, FileCursor>,
+    /// Historical cursors preserved when source log files are rotated away or deleted so
+    /// already-recorded usage totals survive log rotation while retaining file identity
+    /// (`dev`/`inode` and `head_hash`) to avoid double-counting if a file later reappears.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub archived_files: Vec<FileCursor>,
 }
 
 impl Default for CursorStore {
@@ -159,6 +164,7 @@ impl Default for CursorStore {
         Self {
             version: CURSOR_SCHEMA_VERSION,
             files: BTreeMap::new(),
+            archived_files: Vec::new(),
         }
     }
 }

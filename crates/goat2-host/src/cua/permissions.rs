@@ -23,15 +23,15 @@ pub const GOAT_APP_BUNDLE_IDS: &[&str] = &[
     "si.goat.goat2.dev",
 ];
 
-/// GOAT's Apple Developer ID Team ID (shared between GOAT 1 and GOAT 2 for zero-regrant helper
-/// adoption and atomic helper installs).
+/// GOAT's Apple Developer ID Team ID (shared across installed signed helpers for zero-regrant
+/// helper adoption and atomic helper installs).
 pub const GOAT_DEVELOPER_ID_TEAM: &str = "U9ATA49N28";
 
 /// Dev-channel GOAT bundle ids that may run ad-hoc signed during local dev/test runs when
 /// [BundleTrustMode::AllowAdHocDevOnly] is active.
 pub const GOAT_DEV_BUNDLE_IDS: &[&str] = &["si.goat.goat2.dev", "si.goat.goat2.dev.computer-use"];
 
-/// Release and Nightly GOAT bundle ids (GOAT 2 apps, GOAT 2 helpers, and GOAT 1 shared helpers).
+/// Release and Nightly GOAT bundle ids (GOAT 2 apps, GOAT 2 helpers, and shared signed helpers).
 /// These ALWAYS require Developer ID Team [GOAT_DEVELOPER_ID_TEAM] (`U9ATA49N28`).
 pub const GOAT_RELEASE_OR_NIGHTLY_BUNDLE_IDS: &[&str] = &[
     "si.goat.goat2",
@@ -48,7 +48,7 @@ pub fn is_dev_goat_bundle_id(bundle_id: &str) -> bool {
     GOAT_DEV_BUNDLE_IDS.contains(&bundle_id)
 }
 
-/// True for release and nightly GOAT bundle IDs (GOAT 2 app/helper and GOAT 1 shared helper).
+/// True for release and nightly GOAT bundle IDs (GOAT 2 app/helper and shared signed helper).
 pub fn is_release_or_nightly_goat_bundle_id(bundle_id: &str) -> bool {
     GOAT_RELEASE_OR_NIGHTLY_BUNDLE_IDS.contains(&bundle_id)
 }
@@ -774,8 +774,8 @@ impl PermissionStatus {
     /// responsible process (real answer in the tests); a terminal or any other app as the
     /// responsible process says nothing about GOAT.
     ///
-    /// Through the computer use helper (G36, v1 ADR-0023) the grants are the helper's: the host
-    /// must still run in a GOAT app, the helper must have said it is a GOAT 2 helper
+    /// Through the computer use helper the grants are the helper's: the host must still run in a
+    /// GOAT app, the helper must have said it is an accepted GOAT helper
     /// ([super::driver::HELPER_BUNDLE_IDS], its signature checked when it was found), and the
     /// driver's responsible process must be exactly that helper service (its launcher disclaims
     /// responsibility, so the service is its own), naming the same bundle when it names one.
@@ -965,7 +965,7 @@ mod tests {
             other.helper = Some(helper(900, "si.goat.goat2.dev.computer-use"));
             assert!(!other.host_attributed(&app()), "{responsible}");
         }
-        // A helper that is not an accepted GOAT helper (GOAT 1 dev or unrelated bundle ids).
+        // A helper that is not an accepted GOAT helper (dev desktop or unrelated bundle ids).
         for id in [
             "si.goat.desktop.dev.computer-use",
             "com.example.helper",
@@ -975,7 +975,7 @@ mod tests {
             other.helper = Some(helper(900, id));
             assert!(!other.host_attributed(&app()), "{id}");
         }
-        // Adopted GOAT 1 nightly and stable signed helpers are accepted when the host verified them.
+        // Adopted shared nightly and stable signed helpers are accepted when the host verified them.
         for id in [
             "si.goat.desktop.nightly.computer-use",
             "si.goat.desktop.computer-use",
@@ -1429,7 +1429,7 @@ TeamIdentifier=not set\n";
     }
 
     #[test]
-    fn release_nightly_and_goat1_bundles_always_pin_developer_id_team() {
+    fn release_nightly_and_shared_helper_bundles_always_pin_developer_id_team() {
         let release_and_nightly = [
             "si.goat.goat2",
             "si.goat.goat2.nightly",

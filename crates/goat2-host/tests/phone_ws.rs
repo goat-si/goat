@@ -460,6 +460,8 @@ async fn revoking_a_connected_phone_immediately_closes_its_websocket() {
         .unwrap();
     let hello = next_json(&mut ws).await.unwrap();
     assert_eq!(hello["type"], "phone_hello");
+    let cua_state = next_json(&mut ws).await.unwrap();
+    assert_eq!(cua_state["type"], "computer_use_state");
     assert!(h.phones.rows()[0].connected);
 
     // Revoke the phone live.
@@ -489,6 +491,8 @@ async fn closing_pen_session_gate_immediately_closes_active_phone_streams() {
         .unwrap();
     let hello = next_json(&mut ws).await.unwrap();
     assert_eq!(hello["type"], "phone_hello");
+    let cua_state = next_json(&mut ws).await.unwrap();
+    assert_eq!(cua_state["type"], "computer_use_state");
 
     h.gate.close_all();
 
@@ -505,6 +509,10 @@ async fn denied_local_only_frames_return_not_authorized_without_executing() {
         .await
         .unwrap();
     assert_eq!(next_json(&mut ws).await.unwrap()["type"], "phone_hello");
+    assert_eq!(
+        next_json(&mut ws).await.unwrap()["type"],
+        "computer_use_state"
+    );
 
     // 1. CreatePhoneInvite (command) -> command_result error with reason "not_authorized".
     ws.send(Message::text(
@@ -958,6 +966,10 @@ async fn admin_memory_and_machine_trust_frames_stay_denied_and_revoked_phone_fai
         .await
         .unwrap();
     assert_eq!(next_json(&mut ws).await.unwrap()["type"], "phone_hello");
+    assert_eq!(
+        next_json(&mut ws).await.unwrap()["type"],
+        "computer_use_state"
+    );
 
     let denied_commands = [
         json!({"type": "memory_sync_now", "reqId": "req-msync", "clientRequestId": "cid-msync"}),

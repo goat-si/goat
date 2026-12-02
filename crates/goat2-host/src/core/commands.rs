@@ -804,9 +804,16 @@ fn args_of(frame: &Command) -> Value {
 /// input) and a set_provider_instance with environment values carry secrets: only a keyed
 /// digest is kept, enough to tell a retry from a different request.
 fn dedupe_args(frame: &Command) -> Value {
-    // Defense-in-depth (docs/structure/71 I-3): secret answers bypass the dedupe cache altogether and
-    // must never even be serialized into a temporary JSON value here.
-    if matches!(frame, Command::AnswerSecretRequest { .. }) {
+    // Defense-in-depth (docs/structure/71 I-3): secret commands bypass the dedupe cache altogether
+    // and must never even be serialized into a temporary JSON value here.
+    if matches!(
+        frame,
+        Command::AnswerSecretRequest { .. }
+            | Command::ListSecrets { .. }
+            | Command::CreateSecret { .. }
+            | Command::RotateSecret { .. }
+            | Command::RevokeSecret { .. }
+    ) {
         return Value::Null;
     }
     let args = args_of(frame);
@@ -886,6 +893,56 @@ impl CallerRun {
     }
 }
 
+#[inline(never)]
+fn box_managed_secret_command<'a>(
+    host: &'a Host,
+    frame: Command,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = CommandReply> + Send + 'a>> {
+    Box::pin(handle_managed_secret_command(host, frame))
+}
+
+#[inline(never)]
+fn box_handle_merge_back_inner<'a>(
+    host: &'a Host,
+    frame: Command,
+    caller_run: Option<CallerRun>,
+    conn_id: u64,
+    conn_alive: Option<Arc<std::sync::atomic::AtomicBool>>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = CommandReply> + Send + 'a>> {
+    Box::pin(handle_merge_back_inner(
+        host, frame, caller_run, conn_id, conn_alive,
+    ))
+}
+
+#[inline(never)]
+fn box_handle_read_command<'a>(
+    host: &'a Host,
+    key: String,
+    frame: Command,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = CommandReply> + Send + 'a>> {
+    Box::pin(handle_read_command(host, key, frame))
+}
+
+fn is_managed_secret_command(frame: &Command) -> bool {
+    matches!(
+        frame,
+        Command::ListSecrets { .. }
+            | Command::CreateSecret { .. }
+            | Command::RotateSecret { .. }
+            | Command::RevokeSecret { .. }
+    )
+}
+
+fn is_reserved_read_command(frame: &Command) -> bool {
+    matches!(
+        frame,
+        Command::ListWorktrees { .. }
+            | Command::ListComputerUseApps { .. }
+            | Command::ListDesktopApps { .. }
+            | Command::GetThreadWorkspaceStatus { .. }
+    ) || (matches!(frame, Command::ComputerUsePermissions { .. }) && crate::cua::status::serves())
+}
+
 pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
     handle_for_connection(host, 0, None, frame).await
 }
@@ -896,10 +953,10 @@ pub(crate) async fn handle_for_connection(
     conn_alive: Option<Arc<std::sync::atomic::AtomicBool>>,
     frame: Command,
 ) -> CommandReply {
-    Box::pin(handle_merge_back_inner(
-        host, frame, None, conn_id, conn_alive,
-    ))
-    .await
+    if is_managed_secret_command(&frame) {
+        return box_managed_secret_command(host, frame).await;
+    }
+    box_handle_merge_back_inner(host, frame, None, conn_id, conn_alive).await
 }
 
 pub(crate) async fn handle_merge_back_for(
@@ -910,7 +967,63 @@ pub(crate) async fn handle_merge_back_for(
     // The command future is large (every command's state machine plus CommandValue); boxing it keeps
     // it off the caller's stack, so a caller's own future stays small (C5-36: merge_back tests had
     // reached the 2 MiB test-thread stack on Linux debug builds).
-    Box::pin(handle_merge_back_inner(host, frame, caller_run, 0, None)).await
+    if is_managed_secret_command(&frame) {
+        return box_managed_secret_command(host, frame).await;
+    }
+    box_handle_merge_back_inner(host, frame, caller_run, 0, None).await
+}
+
+async fn handle_read_command(host: &Host, key: String, frame: Command) -> CommandReply {
+    if let Command::ListWorktrees { repo, .. } = &frame {
+        crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;
+        let repo = repo.as_ref().map(|r| std::path::PathBuf::from(r.as_str()));
+        return match crate::worktree::inventory::host_list_worktrees(host, repo.as_deref()).await {
+            Ok(inventory) => Ok(CommandValue {
+                worktree_inventory: Some(Box::new(inventory)),
+                ..CommandValue::default()
+            }),
+            Err(crate::worktree::inventory::InventoryError::InvalidRequest(message)) => {
+                Err(command_error(Reason::InvalidRequest, message))
+            }
+            Err(crate::worktree::inventory::InventoryError::Unavailable(message)) => {
+                Err(command_error(Reason::NotAvailable, message))
+            }
+        };
+    }
+    if let Command::ListComputerUseApps { thread_id, .. } = &frame {
+        crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;
+        return Box::pin(list_computer_use_apps(host, thread_id.clone())).await;
+    }
+    if let Command::ListDesktopApps { thread_id, .. } = &frame {
+        crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;
+        return Box::pin(list_desktop_apps(host, thread_id.clone())).await;
+    }
+    if let Command::GetThreadWorkspaceStatus { thread_id, .. } = &frame {
+        crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;
+        let status = crate::worktree::restore::get_thread_workspace_status(host, thread_id).await;
+        return Ok(CommandValue {
+            thread_workspace_status: Some(status),
+            ..CommandValue::default()
+        });
+    }
+    if matches!(frame, Command::ComputerUsePermissions { .. }) && crate::cua::status::serves() {
+        crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;
+        let enabled = host.inner.settings.get().computer_use_enabled;
+        let busy = crate::cua::driver::is_helper_busy();
+        let (launch, diagnostic) =
+            crate::cua::status::resolve_launch_for(&host.inner.opts.data_dir, busy).await;
+        let mut perms = crate::cua::status::read_with_meta(launch, enabled, diagnostic).await;
+        let app_diag = host.screen_app_diagnostic(&ThreadId::new("_host")).await;
+        if perms.diagnostic_reason.is_none() && !app_diag.available && !app_diag.message.is_empty()
+        {
+            perms.diagnostic_reason = Some(app_diag.message);
+        }
+        return Ok(CommandValue {
+            computer_use_permissions: Some(perms),
+            ..CommandValue::default()
+        });
+    }
+    Err(command_error(Reason::InvalidRequest, "not a read command"))
 }
 
 async fn handle_merge_back_inner(
@@ -950,44 +1063,8 @@ async fn handle_merge_back_inner(
             "clientRequestId is empty",
         ));
     }
-    // A status lookup is a read: its key is reserved with its arguments like the files reads (another
-    // command or other arguments under it conflict), and each identical use asks again (review P1).
-    // C5-39 list_worktrees: a read like the status lookup below (key reserved with its arguments,
-    // every identical use scans again).
-    if let Command::ListWorktrees { repo, .. } = &frame {
-        crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;
-        let repo = repo.as_ref().map(|r| std::path::PathBuf::from(r.as_str()));
-        return match crate::worktree::inventory::host_list_worktrees(host, repo.as_deref()).await {
-            Ok(inventory) => Ok(CommandValue {
-                worktree_inventory: Some(Box::new(inventory)),
-                ..CommandValue::default()
-            }),
-            Err(crate::worktree::inventory::InventoryError::InvalidRequest(message)) => {
-                Err(command_error(Reason::InvalidRequest, message))
-            }
-            Err(crate::worktree::inventory::InventoryError::Unavailable(message)) => {
-                Err(command_error(Reason::NotAvailable, message))
-            }
-        };
-    }
-    // C5-47: reserve the read even while the handler is unavailable, so identical requests
-    // rerun and a different thread or command cannot reuse the key.
-    if let Command::ListComputerUseApps { thread_id, .. } = &frame {
-        crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;
-        return Box::pin(list_computer_use_apps(host, thread_id.clone())).await;
-    }
-    // G37: zero-prompt desktop apps & windows listing for `@` picker (reserved read).
-    if let Command::ListDesktopApps { thread_id, .. } = &frame {
-        crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;
-        return Box::pin(list_desktop_apps(host, thread_id.clone())).await;
-    }
-    if let Command::GetThreadWorkspaceStatus { thread_id, .. } = &frame {
-        crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;
-        let status = crate::worktree::restore::get_thread_workspace_status(host, thread_id).await;
-        return Ok(CommandValue {
-            thread_workspace_status: Some(status),
-            ..CommandValue::default()
-        });
+    if is_reserved_read_command(&frame) {
+        return box_handle_read_command(host, key, frame).await;
     }
     // P3-G forge & Git status reads: key reserved with arguments, every identical repeat reads afresh.
     let frame = match crate::forge::ws::take_read_frame(frame) {
@@ -997,25 +1074,6 @@ async fn handle_merge_back_inner(
         }
         Err(frame) => frame,
     };
-    // C5-38: a read (the key is reserved with its arguments as above, and each identical use asks
-    // the driver again, so a grant turned on since is never hidden behind a cached answer).
-    if matches!(frame, Command::ComputerUsePermissions { .. }) && crate::cua::status::serves() {
-        crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;
-        let enabled = host.inner.settings.get().computer_use_enabled;
-        let busy = crate::cua::driver::is_helper_busy();
-        let (launch, diagnostic) =
-            crate::cua::status::resolve_launch_for(&host.inner.opts.data_dir, busy).await;
-        let mut perms = crate::cua::status::read_with_meta(launch, enabled, diagnostic).await;
-        let app_diag = host.screen_app_diagnostic(&ThreadId::new("_host")).await;
-        if perms.diagnostic_reason.is_none() && !app_diag.available && !app_diag.message.is_empty()
-        {
-            perms.diagnostic_reason = Some(app_diag.message);
-        }
-        return Ok(CommandValue {
-            computer_use_permissions: Some(perms),
-            ..CommandValue::default()
-        });
-    }
     if matches!(frame, Command::MergeBack { .. }) {
         let guard = host.inner.command_lock.lock().await;
         let (mut receiver, deduped) = {
@@ -1414,6 +1472,168 @@ async fn answer_secret_request(
         .await
         .map(|()| CommandValue::default())
         .map_err(super::secret_ledger::secret_request_command_error)
+}
+
+fn vault_command_error(err: crate::secrets::VaultError) -> CommandError {
+    use crate::secrets::VaultError;
+    use goat2_contracts::AgentSurfaceErrorCode;
+    let (code, reason) = match err {
+        VaultError::InvalidName => (AgentSurfaceErrorCode::InvalidRequest, "invalid_name"),
+        VaultError::InvalidDomain
+        | VaultError::InvalidDescription
+        | VaultError::EmptyValue
+        | VaultError::ValueTooLarge
+        | VaultError::InvalidId => (AgentSurfaceErrorCode::InvalidRequest, "invalid_request"),
+        VaultError::AlreadyExists => (AgentSurfaceErrorCode::Conflict, "already_exists"),
+        VaultError::NotFound => (AgentSurfaceErrorCode::NotFound, "secret_not_found"),
+        VaultError::CapacityReached => (
+            AgentSurfaceErrorCode::ResourceExhausted,
+            "resource_exhausted",
+        ),
+        VaultError::Unavailable => (AgentSurfaceErrorCode::Unavailable, "not_available"),
+        VaultError::Storage => (AgentSurfaceErrorCode::Internal, "internal"),
+    };
+    CommandError {
+        code,
+        reason: reason.to_owned(),
+        message: err.to_string(),
+        retryable: false,
+        details: None,
+    }
+}
+
+async fn run_vault_op<T, F>(host: &Host, op: F) -> Result<T, CommandError>
+where
+    T: Send + 'static,
+    F: FnOnce(crate::secrets::ManagedSecretsVault) -> Result<T, crate::secrets::VaultError>
+        + Send
+        + 'static,
+{
+    if host.is_shutting_down() {
+        return Err(command_error(Reason::NotAvailable, "host is shutting down"));
+    }
+    let dir = host.options().data_dir.join("secrets");
+    let clock = host.inner.secret_clock.clone();
+    tokio::task::spawn_blocking(move || {
+        let vault = crate::secrets::ManagedSecretsVault::open(dir, clock)?;
+        op(vault)
+    })
+    .await
+    .map_err(|_| command_error(Reason::Internal, "secrets vault task failed"))?
+    .map_err(vault_command_error)
+}
+
+async fn handle_managed_secret_command(host: &Host, frame: Command) -> CommandReply {
+    match frame {
+        Command::ListSecrets {
+            client_request_id, ..
+        } => {
+            if client_request_id.is_empty() {
+                return Err(command_error(
+                    Reason::InvalidRequest,
+                    "clientRequestId is empty",
+                ));
+            }
+            list_managed_secrets(host).await
+        }
+        Command::CreateSecret {
+            client_request_id,
+            name,
+            scope,
+            domain,
+            description,
+            value,
+            ..
+        } => {
+            if client_request_id.is_empty() {
+                return Err(command_error(
+                    Reason::InvalidRequest,
+                    "clientRequestId is empty",
+                ));
+            }
+            create_managed_secret(
+                host,
+                crate::secrets::CreateManagedSecretInput {
+                    name,
+                    scope,
+                    domain,
+                    description,
+                    value,
+                },
+            )
+            .await
+        }
+        Command::RotateSecret {
+            client_request_id,
+            id,
+            value,
+            ..
+        } => {
+            if client_request_id.is_empty() {
+                return Err(command_error(
+                    Reason::InvalidRequest,
+                    "clientRequestId is empty",
+                ));
+            }
+            rotate_managed_secret(host, id, value).await
+        }
+        Command::RevokeSecret {
+            client_request_id,
+            id,
+            ..
+        } => {
+            if client_request_id.is_empty() {
+                return Err(command_error(
+                    Reason::InvalidRequest,
+                    "clientRequestId is empty",
+                ));
+            }
+            revoke_managed_secret(host, id).await
+        }
+        _ => Err(command_error(
+            Reason::InvalidRequest,
+            "not a secret command",
+        )),
+    }
+}
+
+async fn list_managed_secrets(host: &Host) -> CommandReply {
+    let secrets = run_vault_op(host, |vault| vault.list()).await?;
+    Ok(CommandValue {
+        secrets: Some(Box::new(secrets)),
+        ..CommandValue::default()
+    })
+}
+
+async fn create_managed_secret(
+    host: &Host,
+    input: crate::secrets::CreateManagedSecretInput,
+) -> CommandReply {
+    let entry = run_vault_op(host, move |vault| vault.create(input)).await?;
+    Ok(CommandValue {
+        secret: Some(Box::new(entry)),
+        ..CommandValue::default()
+    })
+}
+
+async fn rotate_managed_secret(
+    host: &Host,
+    id: String,
+    value: goat2_contracts::SecretPlaintext,
+) -> CommandReply {
+    let entry = run_vault_op(host, move |vault| vault.rotate(&id, value)).await?;
+    Ok(CommandValue {
+        secret: Some(Box::new(entry)),
+        ..CommandValue::default()
+    })
+}
+
+async fn revoke_managed_secret(host: &Host, id: String) -> CommandReply {
+    let revoked = run_vault_op(host, move |vault| vault.revoke(&id)).await?;
+    Ok(CommandValue {
+        revoked_secret_id: Some(Box::new(revoked)),
+        ..CommandValue::default()
+    })
 }
 
 /// A file save's reply without its path, for the dedupe cache.
@@ -2217,6 +2437,10 @@ fn execute_part(frame: &Command) -> u8 {
         | Command::SubscribeHostStatus { .. }
         | Command::SubscribeMemory { .. }
         | Command::AnswerSecretRequest { .. }
+        | Command::ListSecrets { .. }
+        | Command::CreateSecret { .. }
+        | Command::RotateSecret { .. }
+        | Command::RevokeSecret { .. }
         | Command::McpAppRequest { .. }
         | Command::SubscribeCards { .. }
         | Command::SubscribeThread { .. }
@@ -6127,6 +6351,10 @@ impl WsHost for Host {
         Some(self.inner.usage_ledger.subscribe())
     }
 
+    fn usage_has_scanned(&self) -> Option<bool> {
+        Some(self.inner.usage_ledger.has_scanned())
+    }
+
     async fn query_usage(&self, refresh: bool) -> Option<goat2_contracts::UsageLedgerSnapshot> {
         Some(self.inner.usage_ledger.query(refresh).await)
     }
@@ -7820,5 +8048,182 @@ mod dedupe_tests {
         assert_eq!(unstarted_card.engine.model_selection.options, None);
 
         host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn managed_secrets_commands_are_metadata_only_and_never_leak_canary() {
+        use crate::api::WsHost;
+        use goat2_contracts::{AgentSurfaceErrorCode, HostFrame, SecretPlaintext, SecretScope};
+
+        const CANARY_A: &str = "canary-super-secret-value-9f8e7d6c";
+        const CANARY_B: &str = "canary-rotated-secret-value-1a2b3c4d";
+
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = crate::store::LaneAStore::open_unsynced(dir.path()).unwrap();
+        let host = Host::open(
+            crate::core::HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+            Arc::new(store),
+            Arc::new(crate::engine::fake::FakeEngine::new(
+                crate::engine::fake::FakeScript::default(),
+            )),
+            crate::stall::StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+
+        // 1. Initial list is empty.
+        let listed_empty = host
+            .command(Command::ListSecrets {
+                req_id: "r-list-0".into(),
+                client_request_id: "cid-list-0".into(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            listed_empty.secrets.as_deref().map(Vec::as_slice),
+            Some(&[][..])
+        );
+
+        // 2. Create secret returns metadata only; canary never appears in wire frame or dedupe cache.
+        let created_val = host
+            .command(Command::CreateSecret {
+                req_id: "r-create-1".into(),
+                client_request_id: "cid-create-1".into(),
+                name: "OPENAI_API_KEY".into(),
+                scope: SecretScope::Provider,
+                domain: Some("api.openai.com".into()),
+                description: Some("Primary provider credential".into()),
+                value: SecretPlaintext::new(CANARY_A),
+            })
+            .await
+            .unwrap();
+        let create_frame = HostFrame::command_ok("r-create-1", created_val.clone());
+        let create_wire = serde_json::to_string(&create_frame).unwrap();
+        assert!(!create_wire.contains(CANARY_A), "{create_wire}");
+        let entry = created_val.secret.expect("secret metadata entry");
+        assert_eq!(entry.name, "OPENAI_API_KEY");
+        assert_eq!(entry.scope, SecretScope::Provider);
+        assert_eq!(entry.domain.as_deref(), Some("api.openai.com"));
+        assert!(entry.rotated_at.is_none());
+        assert!(
+            !host
+                .inner
+                .dedupe
+                .lock()
+                .unwrap()
+                .entries
+                .contains_key("cid-create-1"),
+            "create_secret must bypass DedupeCache"
+        );
+
+        // 3. Duplicate create fails with already_exists and never echoes canary.
+        let dup_err = host
+            .command(Command::CreateSecret {
+                req_id: "r-create-dup".into(),
+                client_request_id: "cid-create-dup".into(),
+                name: "openai_api_key".into(),
+                scope: SecretScope::Global,
+                domain: None,
+                description: None,
+                value: SecretPlaintext::new(CANARY_B),
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(dup_err.code, AgentSurfaceErrorCode::Conflict);
+        assert_eq!(dup_err.reason, "already_exists");
+        let dup_wire =
+            serde_json::to_string(&HostFrame::command_err("r-create-dup", dup_err)).unwrap();
+        assert!(!dup_wire.contains(CANARY_A));
+        assert!(!dup_wire.contains(CANARY_B));
+
+        // 4. List returns metadata only; zero canary leakage.
+        let listed = host
+            .command(Command::ListSecrets {
+                req_id: "r-list-1".into(),
+                client_request_id: "cid-list-1".into(),
+            })
+            .await
+            .unwrap();
+        let list_wire =
+            serde_json::to_string(&HostFrame::command_ok("r-list-1", listed.clone())).unwrap();
+        assert!(!list_wire.contains(CANARY_A));
+        assert_eq!(listed.secrets.as_deref().map(Vec::len), Some(1));
+
+        // 5. Rotate updates rotatedAt and returns metadata only; zero canary leakage.
+        let rotated = host
+            .command(Command::RotateSecret {
+                req_id: "r-rot-1".into(),
+                client_request_id: "cid-rot-1".into(),
+                id: entry.id.clone(),
+                value: SecretPlaintext::new(CANARY_B),
+            })
+            .await
+            .unwrap();
+        let rot_wire =
+            serde_json::to_string(&HostFrame::command_ok("r-rot-1", rotated.clone())).unwrap();
+        assert!(!rot_wire.contains(CANARY_A));
+        assert!(!rot_wire.contains(CANARY_B));
+        assert!(rotated.secret.as_ref().unwrap().rotated_at.is_some());
+
+        // 6. Error paths (invalid name, missing rotate id) never leak canary.
+        let bad_name_err = host
+            .command(Command::CreateSecret {
+                req_id: "r-bad-name".into(),
+                client_request_id: "cid-bad-name".into(),
+                name: "../bad/name".into(),
+                scope: SecretScope::Global,
+                domain: None,
+                description: None,
+                value: SecretPlaintext::new(CANARY_A),
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(bad_name_err.code, AgentSurfaceErrorCode::InvalidRequest);
+        assert_eq!(bad_name_err.reason, "invalid_name");
+        assert!(!format!("{bad_name_err:?}").contains(CANARY_A));
+
+        let missing_err = host
+            .command(Command::RotateSecret {
+                req_id: "r-missing".into(),
+                client_request_id: "cid-missing".into(),
+                id: "sec_00000000000000000000000000000000".into(),
+                value: SecretPlaintext::new(CANARY_B),
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(missing_err.code, AgentSurfaceErrorCode::NotFound);
+        assert_eq!(missing_err.reason, "secret_not_found");
+        assert!(!format!("{missing_err:?}").contains(CANARY_B));
+
+        // 7. Revoke deletes secret and removes it from subsequent list.
+        let revoked = host
+            .command(Command::RevokeSecret {
+                req_id: "r-rev-1".into(),
+                client_request_id: "cid-rev-1".into(),
+                id: entry.id.clone(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            revoked.revoked_secret_id.as_deref().map(String::as_str),
+            Some(entry.id.as_str())
+        );
+
+        let listed_after = host
+            .command(Command::ListSecrets {
+                req_id: "r-list-2".into(),
+                client_request_id: "cid-list-2".into(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            listed_after.secrets.as_deref().map(Vec::as_slice),
+            Some(&[][..])
+        );
+
+        // Confirm on-disk metadata file never contains any canary.
+        let index_text =
+            std::fs::read_to_string(dir.path().join("secrets/managed-secrets.json")).unwrap();
+        assert!(!index_text.contains(CANARY_A));
+        assert!(!index_text.contains(CANARY_B));
     }
 }

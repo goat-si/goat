@@ -20,6 +20,7 @@ pub use goat2_secret_redaction as redact;
 pub mod approval_values;
 pub mod requests;
 pub mod store;
+pub mod vault;
 
 #[cfg(test)]
 mod tests;
@@ -45,6 +46,7 @@ pub use requests::{
     SecretValue, UseError, normalize_secret_origin, read_reference, system_clock,
 };
 pub use store::{FileSecretStore, SecretStore, StoreError};
+pub use vault::{CreateManagedSecretInput, MAX_MANAGED_SECRETS, ManagedSecretsVault, VaultError};
 
 /// Command input and output an engine reports are text an agent ran, and can quote a credential:
 /// a process listing shows another program's argv tokens, a curl line its Authorization header

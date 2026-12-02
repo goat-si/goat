@@ -612,6 +612,173 @@ mod tests {
         assert!(!next.poisoned);
         assert!(next.frame.get("value").is_none());
     }
+
+    #[tokio::test]
+    async fn screen_cursor_state_set_enabled_invalid_args_and_host_ceiling() {
+        use crate::cursor::{ScreenCursorPhases, ScreenTargetKind, ScreenTargetRef};
+        use crate::screen::app_port::fake::FakeApp;
+        use goat2_contracts::{AgentCursorPoint, ThreadId};
+
+        let app = Arc::new(FakeApp::new());
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink = events.clone();
+        let phases = ScreenCursorPhases::new(move |ev| {
+            sink.lock().unwrap().push(ev);
+        });
+        let s = Supervisor::with_app_engine(path(), Some(app.clone()))
+            .with_cursor_phases(Some(phases.clone()));
+
+        // 1. Initial state: enabled=true, visible=false (no live pointed target yet).
+        let initial = cell(&s, "t", "c1", "return await screen.cursor.state()", false).await;
+        assert_eq!(
+            initial.frame["value"],
+            json!({"enabled": true, "visible": false}),
+            "{}",
+            initial.frame
+        );
+
+        // 2. Make a live pointed target in this run -> visible becomes true.
+        let target = ScreenTargetRef {
+            thread_id: ThreadId::new("t"),
+            id: "target-1".into(),
+            kind: ScreenTargetKind::App,
+            environment_id: "t".into(),
+            run_id: "run".into(),
+            turn_id: "turn".into(),
+            generation: 1,
+        };
+        let _guard = phases.track(&target, "c1-1".into());
+        phases.pointed(&target, AgentCursorPoint { fx: 0.5, fy: 0.5 }, true);
+
+        let shown = cell(
+            &s,
+            "t",
+            "c2",
+            "const st = await screen.cursor.state(); return { st, frozen: Object.isFrozen(st) }",
+            false,
+        )
+        .await;
+        assert_eq!(
+            shown.frame["value"],
+            json!({"st": {"enabled": true, "visible": true}, "frozen": true}),
+            "{}",
+            shown.frame
+        );
+
+        // 3. setEnabled(false) disables overlay for this run and updates engine + phases.
+        let disabled = cell(
+            &s,
+            "t",
+            "c3",
+            "const a = await screen.cursor.setEnabled(false); const b = await screen.cursor.state(); return { a, b }",
+            false,
+        )
+        .await;
+        assert_eq!(
+            disabled.frame["value"],
+            json!({
+                "a": {"enabled": false, "visible": false},
+                "b": {"enabled": false, "visible": false},
+            }),
+            "{}",
+            disabled.frame
+        );
+        assert!(!app.agent_cursor_enabled());
+        assert!(
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| e.overlay_only && !e.overlay_enabled)
+        );
+
+        // 4. setEnabled(true) re-enables while host ceiling permits, and finish_run clears any
+        //    per-run disable so later runs never stay stuck with the native cursor off.
+        let _ = cell(
+            &s,
+            "t",
+            "c4a",
+            "return await screen.cursor.setEnabled(false)",
+            false,
+        )
+        .await;
+        assert!(!phases.native_overlay_enabled());
+        phases.finish_run("run");
+        assert!(phases.native_overlay_enabled());
+        let _ = s
+            .set_agent_cursor_enabled(phases.native_overlay_enabled())
+            .await;
+        assert!(app.agent_cursor_enabled());
+
+        // Re-track a fresh target for the remaining checks.
+        let _guard2 = phases.track(&target, "c4-1".into());
+        phases.pointed(&target, AgentCursorPoint { fx: 0.5, fy: 0.5 }, true);
+        let reenabled = cell(
+            &s,
+            "t",
+            "c4",
+            "return await screen.cursor.setEnabled(true)",
+            false,
+        )
+        .await;
+        assert_eq!(
+            reenabled.frame["value"],
+            json!({"enabled": true, "visible": true}),
+            "{}",
+            reenabled.frame
+        );
+        assert!(app.agent_cursor_enabled());
+
+        // 5. Host ceiling enforcement: when showAgentCursor=false, setEnabled(true) cannot enable above ceiling.
+        app.set_host_cursor_allowed(false);
+        let capped = cell(
+            &s,
+            "t",
+            "c5",
+            "const a = await screen.cursor.setEnabled(true); const b = await screen.cursor.state(); return { a, b }",
+            false,
+        )
+        .await;
+        assert_eq!(
+            capped.frame["value"],
+            json!({
+                "a": {"enabled": false, "visible": false},
+                "b": {"enabled": false, "visible": false},
+            }),
+            "{}",
+            capped.frame
+        );
+
+        // 6. Invalid arguments throw ScreenError('invalid_argument', ..., true) with nothing sent.
+        let invalid = cell(
+            &s,
+            "t",
+            "c6",
+            r#"
+            const results = [];
+            for (const fn of [
+                () => screen.cursor.setEnabled('yes'),
+                () => screen.cursor.setEnabled(1),
+                () => screen.cursor.setEnabled(null),
+                () => screen.cursor.setEnabled({ enabled: true, theme: 'custom' }),
+                () => screen.cursor.state({ extra: 1 }),
+            ]) {
+                try { await fn(); results.push(false); }
+                catch (e) { results.push(e.code === 'invalid_argument' && e.nothingSent === true); }
+            }
+            return results;
+            "#,
+            false,
+        )
+        .await;
+        assert_eq!(
+            invalid.frame["value"],
+            json!([true, true, true, true, true]),
+            "{}",
+            invalid.frame
+        );
+        assert!(invalid.possibly_landed_call_ids.is_empty());
+    }
 }
 
 pub struct CellResult {
@@ -839,6 +1006,10 @@ impl Supervisor {
     ) -> Self {
         self.cursor_phases = cursor_phases;
         self
+    }
+    /// Returns the cursor phase tracker used by screen cells in this supervisor, when attached.
+    pub fn cursor_phases(&self) -> Option<&crate::cursor::ScreenCursorPhases> {
+        self.cursor_phases.as_ref()
     }
     pub fn with_idle(path: PathBuf, idle: Duration) -> Self {
         Self {

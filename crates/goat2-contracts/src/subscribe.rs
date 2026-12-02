@@ -1112,6 +1112,56 @@ pub enum ClientFrame {
         request_id: crate::ids::RequestId,
         answer: crate::secret::SecretRequestAnswer,
     },
+    /// List metadata-only descriptors for host-managed secrets. Never returns raw secret values.
+    ListSecrets {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+    },
+    /// Create a host-managed secret in the owner-only local vault and return its metadata entry.
+    /// Raw secret bytes are never logged, cached in the dedupe store, or echoed in any reply or error.
+    CreateSecret {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        name: String,
+        scope: crate::secret::SecretScope,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        domain: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        description: Option<String>,
+        value: crate::secret::SecretPlaintext,
+    },
+    /// Rotate the stored value of an existing host-managed secret and return its updated metadata.
+    /// Raw secret bytes are never logged, cached in the dedupe store, or echoed in any reply or error.
+    RotateSecret {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        id: String,
+        value: crate::secret::SecretPlaintext,
+    },
+    /// Revoke and delete a host-managed secret by id.
+    RevokeSecret {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        id: String,
+    },
     UpdateBot {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
@@ -3604,6 +3654,18 @@ impl ClientFrame {
             | Self::AnswerSecretRequest {
                 client_request_id, ..
             }
+            | Self::ListSecrets {
+                client_request_id, ..
+            }
+            | Self::CreateSecret {
+                client_request_id, ..
+            }
+            | Self::RotateSecret {
+                client_request_id, ..
+            }
+            | Self::RevokeSecret {
+                client_request_id, ..
+            }
             | Self::StartThread {
                 client_request_id, ..
             }
@@ -4365,6 +4427,33 @@ pub struct CommandValue {
     #[ts(optional)]
     #[schemars(with = "crate::ScheduledTaskRunResult")]
     pub scheduled_task_run: Option<Box<crate::ScheduledTaskRunResult>>,
+    /// Result of `list_secrets`: metadata-only secret entries (never raw values).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Vec<crate::ManagedSecretEntry>")]
+    pub secrets: Option<Box<Vec<crate::ManagedSecretEntry>>>,
+    /// Result of `create_secret` and `rotate_secret`: metadata-only secret entry (never raw value).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::ManagedSecretEntry")]
+    pub secret: Option<Box<crate::ManagedSecretEntry>>,
+    /// Result of `revoke_secret`: id of the revoked host-managed secret.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub revoked_secret_id: Option<Box<String>>,
 }
 
 /// Failure class, v1 `AgentSurfaceErrorCode` (`agentSurface/envelope.ts`). The domain cause goes in

@@ -945,6 +945,17 @@ export const client_frame__create_scheduled_task = {
   "type": "create_scheduled_task"
 } satisfies ClientFrame;
 
+export const client_frame__create_secret = {
+  "clientRequestId": "c",
+  "description": "Fixture secret entry",
+  "domain": "api.example.com",
+  "name": "EXAMPLE_TOKEN",
+  "reqId": "r",
+  "scope": "global",
+  "type": "create_secret",
+  "value": "fixture-placeholder-not-a-secret"
+} satisfies ClientFrame;
+
 export const client_frame__delete_bot = {
   "botId": "bot-example",
   "clientRequestId": "example",
@@ -1173,6 +1184,12 @@ export const client_frame__list_scheduled_tasks = {
   "projectId": "proj_1",
   "reqId": "req-sched-list-1",
   "type": "list_scheduled_tasks"
+} satisfies ClientFrame;
+
+export const client_frame__list_secrets = {
+  "clientRequestId": "c",
+  "reqId": "r",
+  "type": "list_secrets"
 } satisfies ClientFrame;
 
 export const client_frame__mark_read = {
@@ -1664,6 +1681,21 @@ export const client_frame__revoke_computer_use_app = {
   "reqId": "r",
   "threadId": "thread-1",
   "type": "revoke_computer_use_app"
+} satisfies ClientFrame;
+
+export const client_frame__revoke_secret = {
+  "clientRequestId": "c",
+  "id": "sec_0123456789abcdef0123456789abcdef",
+  "reqId": "r",
+  "type": "revoke_secret"
+} satisfies ClientFrame;
+
+export const client_frame__rotate_secret = {
+  "clientRequestId": "c",
+  "id": "sec_0123456789abcdef0123456789abcdef",
+  "reqId": "r",
+  "type": "rotate_secret",
+  "value": "fixture-placeholder-not-a-secret"
 } satisfies ClientFrame;
 
 export const client_frame__run_scheduled_task = {

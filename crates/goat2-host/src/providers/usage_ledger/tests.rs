@@ -405,11 +405,13 @@ fn truncation_in_place_rotation_and_deletion_reset_or_prune_cleanly() {
     assert_eq!(snap3.today.totals.total_tokens, 1200);
     assert_eq!(snap3.today.by_session[0].session_id, "rot-larger");
 
-    // Case C: Delete file -> pruned cleanly on next scan.
+    // Case C: Delete file -> pruned from active cursors while preserving historical totals.
     fs::remove_file(&codex_file).unwrap();
     let s4 = ledger.scan().unwrap();
     assert_eq!(s4.files_pruned, 1);
-    assert_eq!(ledger.snapshot_at(now).all.totals.event_count, 0);
+    assert!(ledger.cursor_store().files.is_empty());
+    assert_eq!(ledger.snapshot_at(now).all.totals.event_count, 2);
+    assert_eq!(ledger.snapshot_at(now).all.totals.total_tokens, 1200);
 }
 
 #[test]
@@ -2234,4 +2236,253 @@ fn scans_cursor_acp_store_db_grok_jsonl_and_display_name_pricing_aliases() {
     assert_eq!(grok.aggregate.reasoning_tokens, 50);
     assert_eq!(grok.aggregate.total_tokens, 1_200);
     assert_eq!(grok.aggregate.priced_event_count, 1);
+}
+
+#[test]
+fn rotated_and_removed_files_preserve_totals_and_avoid_double_counting_on_rename_or_reappear() {
+    let tmp = TempDir::new().expect("tempdir");
+    let home = tmp.path().join("home");
+    let data = tmp.path().join("data");
+    let sessions_dir = home.join(".codex").join("sessions").join("2026").join("12");
+    fs::create_dir_all(&sessions_dir).unwrap();
+
+    let file_a = sessions_dir.join("sess-a.jsonl");
+    let line_1 = concat!(
+        r#"{"timestamp":"2026-12-01T10:00:00Z","type":"session_meta","payload":{"id":"codex-rot-1","model":"gpt-5.4"}}"#,
+        "\n",
+        r#"{"timestamp":"2026-12-01T10:01:00Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":400,"cached_input_tokens":0,"output_tokens":100,"reasoning_output_tokens":0,"total_tokens":500}}}}"#,
+        "\n"
+    );
+    fs::write(&file_a, line_1).unwrap();
+
+    let config = UsageLedgerConfig::new(&home, Some(data));
+    let mut ledger = UsageLedger::open(config.clone());
+    ledger.scan().unwrap();
+    let now = parse_utc("2026-12-01T12:00:00Z");
+    assert_eq!(ledger.snapshot_at(now).today.totals.event_count, 1);
+    assert_eq!(ledger.snapshot_at(now).today.totals.total_tokens, 500);
+
+    // 1. Rename within discovered directory + append a new event: must migrate cursor without
+    //    double-counting the first event!
+    let file_b = sessions_dir.join("sess-b.jsonl");
+    fs::rename(&file_a, &file_b).unwrap();
+    {
+        let mut f = OpenOptions::new().append(true).open(&file_b).unwrap();
+        f.write_all(
+            concat!(
+                r#"{"timestamp":"2026-12-01T10:02:00Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":200,"cached_input_tokens":0,"output_tokens":50,"reasoning_output_tokens":0,"total_tokens":250}}}}"#,
+                "\n"
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+    }
+    let s_rename = ledger.scan().unwrap();
+    assert_eq!(s_rename.files_pruned, 0);
+    assert_eq!(s_rename.events_added, 1);
+    let snap_rename = ledger.snapshot_at(now);
+    assert_eq!(snap_rename.today.totals.event_count, 2);
+    assert_eq!(snap_rename.today.totals.total_tokens, 750);
+
+    // 2. Rotate away outside discovered `.jsonl` files (e.g. `sess-b.jsonl.1`):
+    //    active cursor is pruned, historical totals MUST be preserved across rescans AND restart!
+    let rotated_away = sessions_dir.join("sess-b.jsonl.1");
+    fs::rename(&file_b, &rotated_away).unwrap();
+    let s_rot = ledger.scan().unwrap();
+    assert_eq!(s_rot.files_pruned, 1);
+    assert!(ledger.cursor_store().files.is_empty());
+    assert_eq!(ledger.cursor_store().archived_files.len(), 1);
+    assert_eq!(ledger.snapshot_at(now).today.totals.event_count, 2);
+    assert_eq!(ledger.snapshot_at(now).today.totals.total_tokens, 750);
+
+    // Reopen from disk to prove archived totals survive host restart.
+    let mut reopened = UsageLedger::open(config.clone());
+    reopened.scan().unwrap();
+    assert_eq!(reopened.snapshot_at(now).today.totals.event_count, 2);
+    assert_eq!(reopened.snapshot_at(now).today.totals.total_tokens, 750);
+
+    // 3. Re-expose the rotated file back as a `.jsonl` file: must restore archived cursor
+    //    without double-counting any historical events!
+    let restored_path = sessions_dir.join("sess-restored.jsonl");
+    fs::rename(&rotated_away, &restored_path).unwrap();
+    let s_reappear = reopened.scan().unwrap();
+    assert_eq!(s_reappear.events_added, 0);
+    assert!(reopened.cursor_store().archived_files.is_empty());
+    assert_eq!(reopened.cursor_store().files.len(), 1);
+    assert_eq!(reopened.snapshot_at(now).today.totals.event_count, 2);
+    assert_eq!(reopened.snapshot_at(now).today.totals.total_tokens, 750);
+
+    // 4. Permanently delete the file: totals remain preserved forever in historical archive.
+    fs::remove_file(&restored_path).unwrap();
+    let s_del = reopened.scan().unwrap();
+    assert_eq!(s_del.files_pruned, 1);
+    assert_eq!(reopened.snapshot_at(now).all.totals.event_count, 2);
+    assert_eq!(reopened.snapshot_at(now).all.totals.total_tokens, 750);
+}
+
+#[tokio::test]
+async fn service_background_pricing_refresh_and_json_overrides_and_bounded_cold_query() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    struct CountingFetcher {
+        calls: AtomicUsize,
+        result: Result<String, String>,
+    }
+
+    impl PricingFetcher for CountingFetcher {
+        fn fetch(&self, _url: &str) -> Result<String, String> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.result.clone()
+        }
+    }
+
+    let tmp = TempDir::new().expect("tempdir");
+    let home = tmp.path().join("home");
+    let data = tmp.path().join("data");
+    let sessions_dir = home.join(".codex").join("sessions").join("2026").join("12");
+    fs::create_dir_all(&sessions_dir).unwrap();
+    let now_ts = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    fs::write(
+        sessions_dir.join("custom-model.jsonl"),
+        format!(
+            "{{\"type\":\"turn_context\",\"timestamp\":\"{now_ts}\",\"payload\":{{\"model\":\"my-remote-only-model\"}}}}\n\
+             {{\"type\":\"event_msg\",\"timestamp\":\"{now_ts}\",\"payload\":{{\"type\":\"token_count\",\"info\":{{\"last_token_usage\":{{\"input_tokens\":1000000,\"cached_input_tokens\":0,\"output_tokens\":0,\"reasoning_output_tokens\":0,\"total_tokens\":1000000}}}}}}}}\n"
+        ),
+    )
+    .unwrap();
+
+    // 1. Offline fetcher fails gracefully without breaking startup or scans.
+    let offline_fetcher = Arc::new(CountingFetcher {
+        calls: AtomicUsize::new(0),
+        result: Err("offline network".to_owned()),
+    });
+    let cfg = UsageLedgerConfig::new(&home, Some(data.clone()));
+    let offline_svc = UsageLedgerService::with_refresh_interval_and_fetcher(
+        cfg.clone(),
+        Duration::from_secs(60),
+        offline_fetcher.clone(),
+    );
+    offline_svc.start_background();
+    let _ = offline_svc.refresh_pricing_if_stale().await;
+    assert!(offline_fetcher.calls.load(Ordering::SeqCst) >= 1);
+    let offline_snap = offline_svc.query(true).await;
+    assert_eq!(offline_snap.all.totals.event_count, 1);
+    assert_eq!(offline_snap.all.totals.unpriced_event_count, 1);
+    offline_svc.shutdown();
+
+    // 2. Working remote pricing fetcher populates cache in background and prices the model.
+    let remote_json = r#"{
+        "my-remote-only-model": {
+            "input_cost_per_token": 0.000004,
+            "output_cost_per_token": 0.000012
+        }
+    }"#;
+    let online_fetcher = Arc::new(CountingFetcher {
+        calls: AtomicUsize::new(0),
+        result: Ok(remote_json.to_owned()),
+    });
+    let svc = UsageLedgerService::with_refresh_interval_and_fetcher(
+        cfg,
+        Duration::from_secs(60),
+        online_fetcher.clone(),
+    );
+
+    // Cold `snapshot_or_trigger_refresh` returns immediately (cached empty) and warms in background!
+    let cold = svc.snapshot_or_trigger_refresh();
+    assert_eq!(cold.all.totals.event_count, 0);
+
+    let mut rx = svc.subscribe();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let snap = rx.borrow_and_update().clone();
+            if snap.all.totals.event_count == 1
+                && snap.all.totals.priced_event_count == 1
+                && (snap.all.totals.estimated_cost_usd - 4.0).abs() < 1e-6
+            {
+                break;
+            }
+            rx.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("background scan + background pricing refresh priced remote-only model");
+    assert!(data.join("usage-pricing-cache.json").exists());
+    assert!(!svc.pricing_status().cache_stale);
+
+    // 3. Settings JSON overrides take precedence over remote catalog and immediately update snapshot.
+    svc.apply_pricing_overrides_json(&serde_json::json!({
+        "my-remote-only-model": {
+            "inputPerMillion": 9.5,
+            "outputPerMillion": 20.0
+        }
+    }))
+    .unwrap();
+    let overridden = svc.snapshot();
+    assert_approx(overridden.all.totals.estimated_cost_usd, 9.5);
+
+    // 4. `query_bounded(true, ...)` returns fresh snapshot promptly when scan is fast.
+    let bounded = svc.query_bounded(true, Duration::from_secs(4)).await;
+    assert_approx(bounded.all.totals.estimated_cost_usd, 9.5);
+
+    svc.shutdown();
+}
+
+#[test]
+fn archived_cursor_survives_inode_reuse_and_compacts_bounded_archive_totals() {
+    let tmp = TempDir::new().expect("tempdir");
+    let home = tmp.path().join("home");
+    let data = tmp.path().join("data");
+    let sessions_dir = home.join(".codex").join("sessions").join("2026").join("12");
+    fs::create_dir_all(&sessions_dir).unwrap();
+
+    // Create 260 distinct rotated files (> MAX_ARCHIVED_FILE_CURSORS = 256) and delete them all;
+    // historical totals must survive 100% while `archived_files` stays compacted & bounded.
+    let cfg = UsageLedgerConfig::new(&home, Some(data.clone()));
+    let mut ledger = UsageLedger::open(cfg.clone());
+    let now_ts = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let mut created_paths = Vec::new();
+    for i in 0..260u64 {
+        let p = sessions_dir.join(format!("sess-{i:04}.jsonl"));
+        let line = format!(
+            "{{\"type\":\"session_meta\",\"timestamp\":\"{now_ts}\",\"payload\":{{\"id\":\"sess-{i:04}\"}}}}\n\
+             {{\"type\":\"turn_context\",\"timestamp\":\"{now_ts}\",\"payload\":{{\"model\":\"gpt-5.4\"}}}}\n\
+             {{\"type\":\"event_msg\",\"timestamp\":\"{now_ts}\",\"payload\":{{\"type\":\"token_count\",\"info\":{{\"last_token_usage\":{{\"input_tokens\":10,\"cached_input_tokens\":0,\"output_tokens\":5,\"reasoning_output_tokens\":0,\"total_tokens\":15}}}}}}}}\n"
+        );
+        fs::write(&p, line).unwrap();
+        created_paths.push(p);
+    }
+    ledger.scan().unwrap();
+    assert_eq!(ledger.snapshot_local().all.totals.total_tokens, 260 * 15);
+
+    // Delete all 260 files and scan again -> all archived, compacted <= 257 entries, totals preserved!
+    for p in &created_paths {
+        fs::remove_file(p).unwrap();
+    }
+    ledger.scan().unwrap();
+    let after_delete = ledger.snapshot_local();
+    assert_eq!(after_delete.all.totals.total_tokens, 260 * 15);
+    assert!(
+        ledger.cursor_store_archived_len() <= 257,
+        "archived_files must stay bounded via rollup compaction, got {}",
+        ledger.cursor_store_archived_len()
+    );
+
+    // Now write a brand-new unrelated file (which on ext4 commonly reuses one of the freed inodes);
+    // verify its events ADD to the preserved historical total instead of wiping any archived events.
+    let new_file = sessions_dir.join("brand-new-after-delete.jsonl");
+    fs::write(
+        &new_file,
+        format!(
+            "{{\"type\":\"turn_context\",\"timestamp\":\"{now_ts}\",\"payload\":{{\"model\":\"gpt-5.4\"}}}}\n\
+             {{\"type\":\"event_msg\",\"timestamp\":\"{now_ts}\",\"payload\":{{\"type\":\"token_count\",\"info\":{{\"last_token_usage\":{{\"input_tokens\":100,\"cached_input_tokens\":0,\"output_tokens\":20,\"reasoning_output_tokens\":0,\"total_tokens\":120}}}}}}}}\n"
+        ),
+    )
+    .unwrap();
+    ledger.scan().unwrap();
+    assert_eq!(
+        ledger.snapshot_local().all.totals.total_tokens,
+        260 * 15 + 120
+    );
 }

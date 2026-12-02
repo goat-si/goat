@@ -125,7 +125,7 @@
     "guide": "Read aggregated token and USD cost usage from this machine's Usage Ledger or across the Pen 2 fleet. Omit window for all windows (today, week7d, month30d, quarter90d, all), or pass window for a single bucket. Pass fleet=true for a multi-host Pen rollup, or host naming one authorized remote machine. Cannot combine fleet=true with host.",
     "effect": "read",
     "requires": "either",
-    "hostRoutable": false,
+    "hostRoutable": true,
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,

@@ -55,7 +55,9 @@ import type { ScreenTabOutcome } from "./ScreenTabOutcome.ts";
 import type { ScreenTabRef } from "./ScreenTabRef.ts";
 import type { ScreenTabReset } from "./ScreenTabReset.ts";
 import type { SearchQuery } from "./SearchQuery.ts";
+import type { SecretPlaintext } from "./SecretPlaintext.ts";
 import type { SecretRequestAnswer } from "./SecretRequestAnswer.ts";
+import type { SecretScope } from "./SecretScope.ts";
 import type { SnoozePresetInput } from "./SnoozePresetInput.ts";
 import type { StartMode } from "./StartMode.ts";
 import type { StopAgentTarget } from "./StopAgentTarget.ts";
@@ -213,7 +215,7 @@ cwd?: string,
  * When `true`, also append named built-in skills (`goat-discipline`, `goat-docs`) at
  * lowest precedence after disk roots. Absent-only.
  */
-includeBuiltIn?: boolean, } | { "type": "remove_global_skill", reqId: string, clientRequestId: string, name: string, } | { "type": "answer_secret_request", reqId: string, clientRequestId: string, threadId: ThreadId, requestId: RequestId, answer: SecretRequestAnswer, } | { "type": "update_bot", reqId: string, clientRequestId: string, botId: BotId, name?: string, purpose?: string, face?: BotFace, defaultModelSelection?: ModelSelection,
+includeBuiltIn?: boolean, } | { "type": "remove_global_skill", reqId: string, clientRequestId: string, name: string, } | { "type": "answer_secret_request", reqId: string, clientRequestId: string, threadId: ThreadId, requestId: RequestId, answer: SecretRequestAnswer, } | { "type": "list_secrets", reqId: string, clientRequestId: string, } | { "type": "create_secret", reqId: string, clientRequestId: string, name: string, scope: SecretScope, domain?: string, description?: string, value: SecretPlaintext, } | { "type": "rotate_secret", reqId: string, clientRequestId: string, id: string, value: SecretPlaintext, } | { "type": "revoke_secret", reqId: string, clientRequestId: string, id: string, } | { "type": "update_bot", reqId: string, clientRequestId: string, botId: BotId, name?: string, purpose?: string, face?: BotFace, defaultModelSelection?: ModelSelection,
 /**
  * v1 `BotInstructions`: at most 16384 characters (as `BotProfile.instructions`).
  */

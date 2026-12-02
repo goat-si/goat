@@ -1552,3 +1552,166 @@ async fn pen_peer_search_client_caches_unsupported_peers_without_reopening_socke
 
     pen_links.stop();
 }
+
+/// Regression: on cold start `/mesh/usage` MUST return the cached snapshot immediately (never
+/// stalling past the 6 s peer timeout) and kick off a background refresh, while
+/// `/mesh/usage?refresh=true` invokes `query_usage(true)` (bounded under the peer timeout).
+#[tokio::test]
+async fn peer_usage_fast_cached_cold_path_and_explicit_refresh_true() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    struct SlowColdUsageHost {
+        inner: Arc<Fake>,
+        watch_tx: tokio::sync::watch::Sender<goat2_contracts::UsageLedgerSnapshot>,
+        watch_calls: AtomicUsize,
+        query_refresh_calls: AtomicUsize,
+        slow_query: AtomicBool,
+        has_scanned: AtomicBool,
+    }
+
+    #[async_trait]
+    impl WsHost for SlowColdUsageHost {
+        fn ui_token(&self) -> String {
+            self.inner.ui_token()
+        }
+        fn store(&self) -> Arc<dyn ThreadStore> {
+            self.inner.store()
+        }
+        fn bots(&self) -> Vec<BotProfile> {
+            self.inner.bots()
+        }
+        fn watch_cards(&self) -> broadcast::Receiver<CardUpdate> {
+            self.inner.watch_cards()
+        }
+        fn live_streams(&self, thread_id: &ThreadId, streams: &[u64]) -> HashSet<u64> {
+            self.inner.live_streams(thread_id, streams)
+        }
+        fn watch_thread(
+            &self,
+            thread_id: &ThreadId,
+        ) -> (broadcast::Receiver<ThreadLive>, Vec<StreamingItem>) {
+            self.inner.watch_thread(thread_id)
+        }
+        fn running_items(&self, thread_id: &ThreadId) -> Vec<Arc<TurnItem>> {
+            self.inner.running_items(thread_id)
+        }
+        fn item_is_running(&self, thread_id: &ThreadId, item: &Arc<TurnItem>) -> bool {
+            self.inner.item_is_running(thread_id, item)
+        }
+        async fn command(&self, cmd: crate::api::Command) -> CommandReply {
+            self.inner.command(cmd).await
+        }
+        fn this_machine(&self) -> Option<MachineRef> {
+            serde_json::from_value(json!({"nodeId": "cold-peer", "name": "Cold Peer"})).ok()
+        }
+        fn watch_usage(
+            &self,
+        ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::UsageLedgerSnapshot>> {
+            self.watch_calls.fetch_add(1, Ordering::SeqCst);
+            Some(self.watch_tx.subscribe())
+        }
+        fn usage_has_scanned(&self) -> Option<bool> {
+            Some(self.has_scanned.load(Ordering::SeqCst))
+        }
+        async fn query_usage(&self, refresh: bool) -> Option<goat2_contracts::UsageLedgerSnapshot> {
+            if refresh {
+                self.query_refresh_calls.fetch_add(1, Ordering::SeqCst);
+            }
+            if self.slow_query.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_secs(10)).await;
+            }
+            let mut snap = crate::providers::usage_ledger::empty_wire_snapshot();
+            snap.all.totals.event_count = 42;
+            snap.all.totals.total_tokens = 9_999;
+            self.has_scanned.store(true, Ordering::SeqCst);
+            self.watch_tx.send_replace(snap.clone());
+            Some(snap)
+        }
+    }
+
+    let (_dir, fake, _url) = setup().await;
+    let mut initial_warm = crate::providers::usage_ledger::empty_wire_snapshot();
+    initial_warm.all.totals.event_count = 7;
+    initial_warm.all.totals.total_tokens = 1_234;
+    let (watch_tx, _) = tokio::sync::watch::channel(initial_warm);
+    let host = Arc::new(SlowColdUsageHost {
+        inner: fake,
+        watch_tx,
+        watch_calls: AtomicUsize::new(0),
+        query_refresh_calls: AtomicUsize::new(0),
+        slow_query: AtomicBool::new(true),
+        has_scanned: AtomicBool::new(true),
+    });
+
+    let access = PeerAccess::new("self");
+    access.set_members(members(&["self", "p"]));
+    let (tx, rx) = mpsc::channel(8);
+    let router = peer_router(host.clone(), access.clone(), WsOptions::default());
+    tokio::spawn(serve_peers(rx, router));
+
+    // 1. Warm cache `/mesh/usage` must NOT call the 10 s blocking `query_usage`; it returns cached
+    //    snapshot immediately via `watch_usage()` (which wakes background scan if stale).
+    let started = std::time::Instant::now();
+    let (client, server) = tokio::io::duplex(1 << 16);
+    tx.send((peer_io(Vec::new(), server), Peer { node_id: "p".into(), name: "p".into() }))
+        .await
+        .unwrap();
+    let (mut ws, _) = tokio_tungstenite::client_async(
+        format!("ws://peer{}", crate::ws::peer::peer_usage_path(false)),
+        client,
+    )
+    .await
+    .unwrap();
+    let hello = next_frame(&mut ws).await.expect("mesh_hello");
+    assert_eq!(hello["machine"]["nodeId"], "cold-peer");
+    let cached = next_frame(&mut ws).await.expect("cached PeerHostUsage");
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "warm /mesh/usage must return immediately, took {:?}",
+        started.elapsed()
+    );
+    assert_eq!(cached["snapshot"]["all"]["totals"]["eventCount"], 7);
+    assert_eq!(host.watch_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(host.query_refresh_calls.load(Ordering::SeqCst), 0);
+
+    // 2. Truly cold (`has_scanned == false`) waits up to PEER_USAGE_REFRESH_TIMEOUT for a real
+    //    initial scan instead of returning fake zeros.
+    host.has_scanned.store(false, Ordering::SeqCst);
+    host.slow_query.store(false, Ordering::SeqCst);
+    let (client_cold, server_cold) = tokio::io::duplex(1 << 16);
+    tx.send((
+        peer_io(Vec::new(), server_cold),
+        Peer { node_id: "p".into(), name: "p".into() },
+    ))
+    .await
+    .unwrap();
+    let (mut ws_cold, _) = tokio_tungstenite::client_async(
+        format!("ws://peer{}", crate::ws::peer::peer_usage_path(false)),
+        client_cold,
+    )
+    .await
+    .unwrap();
+    let _hello_cold = next_frame(&mut ws_cold).await.expect("mesh_hello");
+    let first_real = next_frame(&mut ws_cold)
+        .await
+        .expect("cold /mesh/usage populates real initial scan");
+    assert_eq!(first_real["snapshot"]["all"]["totals"]["eventCount"], 42);
+    assert_eq!(first_real["snapshot"]["all"]["totals"]["totalTokens"], 9_999);
+
+    // 3. Explicit `/mesh/usage?refresh=true` invokes `query_usage(true)` and returns refreshed data.
+    let (client2, server2) = tokio::io::duplex(1 << 16);
+    tx.send((peer_io(Vec::new(), server2), Peer { node_id: "p".into(), name: "p".into() }))
+        .await
+        .unwrap();
+    let (mut ws2, _) = tokio_tungstenite::client_async(
+        format!("ws://peer{}", crate::ws::peer::peer_usage_path(true)),
+        client2,
+    )
+    .await
+    .unwrap();
+    let _hello2 = next_frame(&mut ws2).await.expect("mesh_hello");
+    let refreshed = next_frame(&mut ws2).await.expect("refreshed PeerHostUsage");
+    assert_eq!(refreshed["snapshot"]["all"]["totals"]["eventCount"], 42);
+    assert_eq!(refreshed["snapshot"]["all"]["totals"]["totalTokens"], 9_999);
+    assert_eq!(host.query_refresh_calls.load(Ordering::SeqCst), 1);
+}

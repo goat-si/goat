@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::{Local, SecondsFormat, Utc};
 use goat2_contracts::limits::MAX_SAFE_WIRE_INTEGER;
@@ -21,11 +21,13 @@ use goat2_contracts::{
     UsageLedgerSessionRow as WireSessionRow, UsageLedgerSnapshot as WireSnapshot,
     UsageLedgerWindow as WireWindow,
 };
+use serde_json::Value;
 use tokio::sync::{Notify, watch};
 
 use super::UsageLedger;
 use super::pricing_catalog::{
-    ModelPriceOverride, PricingCatalog, PricingCatalogStatus, PricingFetcher,
+    CurlPricingFetcher, ModelPriceOverride, PricingCatalog, PricingCatalogStatus, PricingFetcher,
+    PricingOverridesFile, parse_litellm_catalog,
 };
 use super::types::{
     DailyUsageRow, ModelUsageRow, ProviderUsageRow, SessionUsageRow, UsageAggregate,
@@ -34,6 +36,9 @@ use super::types::{
 
 /// Default periodic refresh interval while at least one WS subscriber is active.
 pub const DEFAULT_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
+
+/// Minimum retry backoff after a failed remote pricing catalog fetch (avoids tight offline retries).
+pub const PRICING_REFRESH_ERROR_BACKOFF: Duration = Duration::from_secs(60 * 60);
 
 /// Maximum sessions included per window bucket on the wire to keep WS frames small and bounded.
 pub const MAX_WIRE_SESSIONS: usize = 50;
@@ -47,14 +52,20 @@ pub struct UsageLedgerService {
 struct Inner {
     config: UsageLedgerConfig,
     refresh_interval: Duration,
+    pricing_fetcher: Arc<dyn PricingFetcher>,
+    pricing_auto_refresh: bool,
     ledger: Mutex<Option<UsageLedger>>,
     tx: watch::Sender<WireSnapshot>,
     has_scanned: AtomicBool,
+    last_scan_at: Mutex<Option<Instant>>,
     in_flight: Mutex<bool>,
     scan_done_tx: watch::Sender<u64>,
     wake: Notify,
     explicit_wake: AtomicBool,
     bg_task: Mutex<Option<tokio::task::AbortHandle>>,
+    bg_pricing_task: Mutex<Option<tokio::task::AbortHandle>>,
+    pricing_in_flight: AtomicBool,
+    last_pricing_attempt: Mutex<Option<Instant>>,
 }
 
 impl UsageLedgerService {
@@ -65,20 +76,51 @@ impl UsageLedgerService {
 
     /// Construct a new service with a custom periodic refresh interval (useful in tests).
     pub fn with_refresh_interval(config: UsageLedgerConfig, refresh_interval: Duration) -> Self {
+        let pricing_auto_refresh = config.pricing_auto_refresh;
+        Self::build(
+            config,
+            refresh_interval,
+            Arc::new(CurlPricingFetcher),
+            pricing_auto_refresh,
+        )
+    }
+
+    /// Construct a new service with a custom periodic refresh interval and injectable
+    /// [`PricingFetcher`] (enables background pricing refresh using the supplied fetcher).
+    pub fn with_refresh_interval_and_fetcher(
+        config: UsageLedgerConfig,
+        refresh_interval: Duration,
+        pricing_fetcher: Arc<dyn PricingFetcher>,
+    ) -> Self {
+        Self::build(config, refresh_interval, pricing_fetcher, true)
+    }
+
+    fn build(
+        config: UsageLedgerConfig,
+        refresh_interval: Duration,
+        pricing_fetcher: Arc<dyn PricingFetcher>,
+        pricing_auto_refresh: bool,
+    ) -> Self {
         let (tx, _) = watch::channel(empty_wire_snapshot());
         let (scan_done_tx, _) = watch::channel(0);
         Self {
             inner: Arc::new(Inner {
                 config,
                 refresh_interval,
+                pricing_fetcher,
+                pricing_auto_refresh,
                 ledger: Mutex::new(None),
                 tx,
                 has_scanned: AtomicBool::new(false),
+                last_scan_at: Mutex::new(None),
                 in_flight: Mutex::new(false),
                 scan_done_tx,
                 wake: Notify::new(),
                 explicit_wake: AtomicBool::new(false),
                 bg_task: Mutex::new(None),
+                bg_pricing_task: Mutex::new(None),
+                pricing_in_flight: AtomicBool::new(false),
+                last_pricing_attempt: Mutex::new(None),
             }),
         }
     }
@@ -97,13 +139,52 @@ impl UsageLedgerService {
             service.background_loop().await;
         });
         *slot = Some(handle.abort_handle());
+        drop(slot);
+
+        if self.inner.pricing_auto_refresh {
+            self.start_pricing_refresh();
+        }
     }
 
-    /// Cancel the background refresh task cleanly (called by `Host::shutdown`).
+    /// Start the non-blocking background LiteLLM pricing refresh task (idempotent).
+    ///
+    /// Offline hosts degrade gracefully to cached or pinned pricing without failing startup.
+    pub fn start_pricing_refresh(&self) {
+        if self.inner.config.pricing_url.trim().is_empty() {
+            return;
+        }
+        let mut slot = self
+            .inner
+            .bg_pricing_task
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if slot.is_some() {
+            return;
+        }
+        if tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        let service = self.clone();
+        let handle = tokio::spawn(async move {
+            service.pricing_refresh_loop().await;
+        });
+        *slot = Some(handle.abort_handle());
+    }
+
+    /// Cancel the background refresh and pricing tasks cleanly (called by `Host::shutdown`).
     pub fn shutdown(&self) {
         if let Some(handle) = self
             .inner
             .bg_task
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            handle.abort();
+        }
+        if let Some(handle) = self
+            .inner
+            .bg_pricing_task
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take()
@@ -117,19 +198,46 @@ impl UsageLedgerService {
         self.inner.has_scanned.load(Ordering::Acquire)
     }
 
+    /// True when no scan has completed yet or the last completed scan is older than
+    /// `refresh_interval`.
+    pub fn is_stale(&self) -> bool {
+        if !self.has_scanned() {
+            return true;
+        }
+        let guard = self
+            .inner
+            .last_scan_at
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        match *guard {
+            Some(at) => at.elapsed() >= self.inner.refresh_interval,
+            None => true,
+        }
+    }
+
     /// Return the current cached wire snapshot without blocking.
     pub fn snapshot(&self) -> WireSnapshot {
         self.inner.tx.borrow().clone()
     }
 
+    /// Return the cached wire snapshot immediately and trigger a non-blocking background refresh
+    /// if the cache is cold or stale. Ideal for latency-bounded peer `/mesh/usage` requests.
+    pub fn snapshot_or_trigger_refresh(&self) -> WireSnapshot {
+        let cached = self.snapshot();
+        if self.is_stale() {
+            self.trigger_refresh();
+        }
+        cached
+    }
+
     /// Subscribe to live wire snapshots. Non-blocking: returns the watch receiver immediately
-    /// and wakes the background loop so an idle/unscanned loop scans right away and resumes
+    /// and wakes the background loop so a cold, idle, or stale loop scans right away and resumes
     /// periodic refreshes while subscribers remain attached.
     pub fn subscribe(&self) -> watch::Receiver<WireSnapshot> {
         let was_idle = self.inner.tx.receiver_count() == 0;
         let rx = self.inner.tx.subscribe();
         self.start_background();
-        if was_idle || !self.has_scanned() {
+        if was_idle || self.is_stale() {
             self.inner.explicit_wake.store(true, Ordering::Release);
         }
         self.inner.wake.notify_one();
@@ -154,6 +262,24 @@ impl UsageLedgerService {
         }
     }
 
+    /// Bounded usage query for latency-sensitive callers (such as peer `/mesh/usage`):
+    /// - When `refresh` is `false`, immediately returns the cached snapshot and kicks off a
+    ///   non-blocking background refresh if cold or stale.
+    /// - When `refresh` is `true`, awaits a single-flight scan up to `timeout`; if the scan does
+    ///   not finish in time, ensures background refresh continues and returns the cached snapshot.
+    pub async fn query_bounded(&self, refresh: bool, timeout: Duration) -> WireSnapshot {
+        if !refresh {
+            return self.snapshot_or_trigger_refresh();
+        }
+        match tokio::time::timeout(timeout, self.run_single_flight_scan()).await {
+            Ok(fresh) => fresh,
+            Err(_) => {
+                self.trigger_refresh();
+                self.snapshot()
+            }
+        }
+    }
+
     /// Validate, persist (when configured), and apply per-host model price overrides,
     /// immediately rebuilding the cached snapshot when a scan has already run.
     pub fn set_pricing_overrides(
@@ -170,21 +296,137 @@ impl UsageLedgerService {
         Ok(())
     }
 
+    /// Parse per-host pricing overrides from a JSON settings value (accepting either
+    /// `{ "overrides": { "<model>": ... } }` or a bare `{ "<model>": ... }` map) and apply them.
+    pub fn apply_pricing_overrides_json(&self, raw: &Value) -> Result<(), String> {
+        let overrides: BTreeMap<String, ModelPriceOverride> = if raw.get("overrides").is_some() {
+            serde_json::from_value::<PricingOverridesFile>(raw.clone())
+                .map_err(|err| format!("invalid usage pricing overrides: {err}"))?
+                .overrides
+        } else {
+            serde_json::from_value::<BTreeMap<String, ModelPriceOverride>>(raw.clone())
+                .map_err(|err| format!("invalid usage pricing overrides: {err}"))?
+        };
+        self.set_pricing_overrides(overrides)
+    }
+
+    /// Reload per-host pricing overrides from `<data_dir>/usage-pricing-overrides.json` (merged
+    /// with static config overrides) and rebuild the cached wire snapshot if already scanned.
+    pub fn reload_pricing_overrides_from_disk(&self) -> Result<usize, String> {
+        let mut merged = BTreeMap::new();
+        if let Some(path) = self.inner.config.pricing_overrides_path.as_deref()
+            && let Some(file) = PricingOverridesFile::load(path)
+        {
+            merged.extend(file.overrides);
+        }
+        for (model, ov) in &self.inner.config.pricing_overrides {
+            if !model.trim().is_empty() && ov.validate().is_ok() {
+                merged.insert(model.clone(), ov.clone());
+            }
+        }
+        let count = merged.len();
+        self.set_pricing_overrides(merged)?;
+        Ok(count)
+    }
+
     /// Refresh the LiteLLM pricing catalog from `url` using `fetcher`, atomically persisting
     /// the cache when configured and rebuilding the cached snapshot if already scanned.
+    ///
+    /// Network fetch and JSON parsing execute outside the ledger mutex so concurrent scans
+    /// and queries are never stalled by remote I/O.
     pub fn refresh_pricing_with(
         &self,
         url: &str,
         fetcher: &dyn PricingFetcher,
     ) -> Result<usize, String> {
+        let body = fetcher.fetch(url)?;
+        let parsed = parse_litellm_catalog(&body)?;
         let mut guard = self.inner.ledger.lock().unwrap_or_else(|e| e.into_inner());
         let ledger = guard.get_or_insert_with(|| UsageLedger::open(self.inner.config.clone()));
-        let count = ledger.refresh_pricing_with(url, fetcher)?;
+        let count = ledger.install_pricing_entries(url, parsed)?;
         if self.has_scanned() {
             let wire = to_wire_snapshot(&ledger.snapshot_local());
             self.inner.tx.send_replace(wire);
         }
         Ok(count)
+    }
+
+    /// Refresh the LiteLLM pricing catalog asynchronously on Tokio's blocking pool using the
+    /// service's configured `pricing_url` and `pricing_fetcher`.
+    pub async fn refresh_pricing(&self) -> Result<usize, String> {
+        let url = self.inner.config.pricing_url.clone();
+        if url.trim().is_empty() {
+            return Err("usage pricing URL is empty".to_owned());
+        }
+        let service = self.clone();
+        let fetcher = self.inner.pricing_fetcher.clone();
+        tokio::task::spawn_blocking(move || service.refresh_pricing_with(&url, fetcher.as_ref()))
+            .await
+            .map_err(|err| format!("pricing refresh task failed: {err}"))?
+    }
+
+    /// Refresh the LiteLLM pricing catalog if the cache is stale and not currently in-flight or
+    /// within the error retry backoff window. Returns `Ok(None)` when skipped.
+    pub async fn refresh_pricing_if_stale(&self) -> Result<Option<usize>, String> {
+        if self.inner.config.pricing_url.trim().is_empty() {
+            return Ok(None);
+        }
+        // Run `pricing_status()` on the blocking pool so an in-progress cold disk scan holding the
+        // ledger mutex (or initial pricing cache read from disk) never stalls a Tokio worker.
+        let service_for_status = self.clone();
+        let cache_stale =
+            tokio::task::spawn_blocking(move || service_for_status.pricing_status().cache_stale)
+                .await
+                .unwrap_or(false);
+        if !cache_stale {
+            return Ok(None);
+        }
+        {
+            let last_attempt = self
+                .inner
+                .last_pricing_attempt
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(at) = *last_attempt
+                && at.elapsed() < PRICING_REFRESH_ERROR_BACKOFF
+            {
+                return Ok(None);
+            }
+        }
+        if self
+            .inner
+            .pricing_in_flight
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Ok(None);
+        }
+        struct PricingBusyGuard<'a>(&'a Inner);
+        impl Drop for PricingBusyGuard<'_> {
+            fn drop(&mut self) {
+                self.0.pricing_in_flight.store(false, Ordering::Release);
+            }
+        }
+        let _busy = PricingBusyGuard(&self.inner);
+
+        match self.refresh_pricing().await {
+            Ok(count) => {
+                *self
+                    .inner
+                    .last_pricing_attempt
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = None;
+                Ok(Some(count))
+            }
+            Err(err) => {
+                *self
+                    .inner
+                    .last_pricing_attempt
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+                Err(err)
+            }
+        }
     }
 
     /// Return diagnostic status for the active pricing catalog layers.
@@ -194,6 +436,24 @@ impl UsageLedgerService {
             ledger.pricing_status()
         } else {
             PricingCatalog::load(&self.inner.config).status()
+        }
+    }
+
+    async fn pricing_refresh_loop(self) {
+        let check_interval = self
+            .inner
+            .config
+            .pricing_cache_ttl
+            .min(PRICING_REFRESH_ERROR_BACKOFF)
+            .max(Duration::from_secs(60));
+        loop {
+            if let Err(err) = self.refresh_pricing_if_stale().await {
+                tracing::debug!(
+                    error = %err,
+                    "usage pricing catalog refresh skipped; using cached or pinned defaults"
+                );
+            }
+            tokio::time::sleep(check_interval).await;
         }
     }
 
@@ -256,14 +516,41 @@ impl UsageLedgerService {
             return self.snapshot();
         }
 
-        struct BusyGuard<'a>(&'a Inner);
-        impl Drop for BusyGuard<'_> {
-            fn drop(&mut self) {
-                *self.0.in_flight.lock().unwrap_or_else(|e| e.into_inner()) = false;
-                self.0.scan_done_tx.send_modify(|g| *g = g.wrapping_add(1));
+        struct BusyGuard {
+            inner: Arc<Inner>,
+            active: bool,
+        }
+        impl BusyGuard {
+            fn complete(&mut self) {
+                if self.active {
+                    self.active = false;
+                    *self
+                        .inner
+                        .in_flight
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner()) = false;
+                }
             }
         }
-        let _guard = BusyGuard(&self.inner);
+        impl Drop for BusyGuard {
+            fn drop(&mut self) {
+                if self.active {
+                    self.active = false;
+                    *self
+                        .inner
+                        .in_flight
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner()) = false;
+                    self.inner
+                        .scan_done_tx
+                        .send_modify(|g| *g = g.wrapping_add(1));
+                }
+            }
+        }
+        let mut busy_guard = BusyGuard {
+            inner: self.inner.clone(),
+            active: true,
+        };
 
         let inner = self.inner.clone();
         let scanned = tokio::task::spawn_blocking(move || {
@@ -273,22 +560,29 @@ impl UsageLedgerService {
                 tracing::debug!(error = %err, "usage ledger cursor save skipped");
             }
             let snap = ledger.snapshot_local();
-            to_wire_snapshot(&snap)
+            let wire = to_wire_snapshot(&snap);
+            inner.has_scanned.store(true, Ordering::Release);
+            *inner.last_scan_at.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+            // Release single-flight slot BEFORE publishing to `tx` so a subscriber that wakes on
+            // `tx` and immediately calls `query(true)` starts a fresh scan instead of coalescing
+            // onto this already-completed pass; keep `ledger` locked across `tx.send_replace` so
+            // concurrent `set_pricing_overrides`/`refresh_pricing_with` updates are never
+            // overwritten by an older snapshot.
+            busy_guard.complete();
+            let changed = {
+                let prev = inner.tx.borrow();
+                !snapshots_data_equal(&prev, &wire)
+            };
+            if changed {
+                inner.tx.send_replace(wire.clone());
+            }
+            inner.scan_done_tx.send_modify(|g| *g = g.wrapping_add(1));
+            wire
         })
         .await;
 
         match scanned {
-            Ok(wire) => {
-                self.inner.has_scanned.store(true, Ordering::Release);
-                let changed = {
-                    let prev = self.inner.tx.borrow();
-                    !snapshots_data_equal(&prev, &wire)
-                };
-                if changed {
-                    self.inner.tx.send_replace(wire.clone());
-                }
-                wire
-            }
+            Ok(wire) => wire,
             Err(_) => self.snapshot(),
         }
     }

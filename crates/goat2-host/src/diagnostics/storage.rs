@@ -6,7 +6,8 @@
 //! and re-verify both item identity tokens and canonical containment inside `<data_dir>`.
 
 use std::collections::{HashMap, HashSet};
-use std::fs;
+use std::fs::{self, File, OpenOptions};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -15,12 +16,17 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
+use uuid::Uuid;
 
 use crate::diagnostics::host_log::{HostLogLevel, HostLogWriter};
 use crate::util::{new_id, token_eq};
 
 /// Default validity period for a storage cleanup approval ticket (60 minutes).
 pub const DEFAULT_TICKET_TTL_SECS: u64 = 60 * 60;
+
+/// Filename inside `<data_dir>` used to atomically persist diagnostic consent tickets.
+pub const CONSENT_TICKETS_FILENAME: &str = "diagnostics-consent-tickets.json";
+const CONSENT_TICKETS_SCHEMA_VERSION: u32 = 1;
 
 const MAX_WALK_DEPTH: usize = 32;
 const MAX_WALK_ENTRIES: usize = 100_000;
@@ -123,6 +129,16 @@ pub struct StorageConsentTicket {
     pub expires_at: String,
     pub approved: bool,
     pub consumed: bool,
+    #[serde(default)]
+    pub revoked: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PersistedTicketStore {
+    version: u32,
+    #[serde(default)]
+    tickets: Vec<StorageConsentTicket>,
 }
 
 /// Per-item execution outcome during storage compaction.
@@ -203,6 +219,7 @@ impl StorageConsentGuard {
         ticket_ttl: Duration,
         clock: ClockFn,
     ) -> Self {
+        let loaded = load_persisted_tickets(&data_dir.join(CONSENT_TICKETS_FILENAME));
         Self {
             inner: Arc::new(Inner {
                 data_dir,
@@ -211,9 +228,14 @@ impl StorageConsentGuard {
                 clock,
                 scan_lock: Mutex::new(()),
                 latest_report: Mutex::new(None),
-                tickets: Mutex::new(HashMap::new()),
+                tickets: Mutex::new(loaded),
             }),
         }
+    }
+
+    /// Path where consent tickets are atomically persisted on disk.
+    pub fn tickets_path(&self) -> PathBuf {
+        self.inner.data_dir.join(CONSENT_TICKETS_FILENAME)
     }
 
     /// Return the most recent cached scan report, if any.
@@ -379,6 +401,12 @@ impl StorageConsentGuard {
                     "MCP keys".to_owned(),
                     "MCP credentials and keys are protected.".to_owned(),
                 ),
+                CONSENT_TICKETS_FILENAME => (
+                    StorageItemKind::Other,
+                    StorageItemState::Protected,
+                    "Diagnostics consent tickets".to_owned(),
+                    "Persisted diagnostic consent tickets are protected.".to_owned(),
+                ),
                 "worktrees" => (
                     StorageItemKind::Worktrees,
                     StorageItemState::ReportOnly,
@@ -457,7 +485,7 @@ impl StorageConsentGuard {
         report
     }
 
-    /// Mark an open, unexpired, unconsumed consent ticket as person-approved.
+    /// Mark an open, unexpired, unconsumed, unrevoked consent ticket as person-approved and persist.
     pub fn approve_ticket(&self, approval_id: &str) -> Result<StorageConsentTicket, String> {
         let now = (self.inner.clock)();
         let mut tickets = self.inner.tickets.lock().unwrap_or_else(|e| e.into_inner());
@@ -467,11 +495,43 @@ impl StorageConsentGuard {
         if stored.ticket.consumed {
             return Err("approval ticket already consumed".to_owned());
         }
+        if stored.ticket.revoked {
+            return Err("approval ticket revoked".to_owned());
+        }
         if now > stored.expires_at_dt {
             return Err("approval ticket expired".to_owned());
         }
+        let prev_approved = stored.ticket.approved;
         stored.ticket.approved = true;
-        Ok(stored.ticket.clone())
+        let updated = stored.ticket.clone();
+        if let Err(err) = persist_tickets_atomic(&self.tickets_path(), &tickets) {
+            if let Some(entry) = tickets.get_mut(approval_id) {
+                entry.ticket.approved = prev_approved;
+            }
+            return Err(format!("could not persist approved ticket: {err}"));
+        }
+        Ok(updated)
+    }
+
+    /// Revoke a consent ticket so it can never be approved or executed (even across restarts).
+    pub fn revoke_ticket(&self, approval_id: &str) -> Result<StorageConsentTicket, String> {
+        let mut tickets = self.inner.tickets.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(stored) = tickets.get_mut(approval_id) else {
+            return Err("approval ticket not found".to_owned());
+        };
+        if stored.ticket.consumed {
+            return Err("approval ticket already consumed".to_owned());
+        }
+        let prev_revoked = stored.ticket.revoked;
+        stored.ticket.revoked = true;
+        let updated = stored.ticket.clone();
+        if let Err(err) = persist_tickets_atomic(&self.tickets_path(), &tickets) {
+            if let Some(entry) = tickets.get_mut(approval_id) {
+                entry.ticket.revoked = prev_revoked;
+            }
+            return Err(format!("could not persist revoked ticket: {err}"));
+        }
+        Ok(updated)
     }
 
     /// Preview, request person consent for, or execute storage compaction for removable items.
@@ -535,6 +595,7 @@ impl StorageConsentGuard {
                 expires_at: expires_at_dt.to_rfc3339_opts(SecondsFormat::Millis, true),
                 approved: false,
                 consumed: false,
+                revoked: false,
             };
 
             {
@@ -547,6 +608,13 @@ impl StorageConsentGuard {
                         expires_at_dt,
                     },
                 );
+                if let Err(err) = persist_tickets_atomic(&self.tickets_path(), &tickets) {
+                    tickets.remove(&ticket.approval_id);
+                    return StorageCompactionOutcome::Refused {
+                        code: "ticket_persist_failed".to_owned(),
+                        message: format!("Could not persist storage approval ticket: {err}"),
+                    };
+                }
             }
 
             if let Some(log) = host_log {
@@ -587,6 +655,12 @@ impl StorageConsentGuard {
                         .to_owned(),
                 };
             }
+            if stored.ticket.revoked {
+                return StorageCompactionOutcome::Refused {
+                    code: "ticket_revoked".to_owned(),
+                    message: "Approval ticket has been revoked; request a new approval.".to_owned(),
+                };
+            }
             if now > stored.expires_at_dt {
                 return StorageCompactionOutcome::Refused {
                     code: "ticket_expired".to_owned(),
@@ -610,6 +684,15 @@ impl StorageConsentGuard {
                 };
             }
             stored.ticket.consumed = true;
+            if let Err(err) = persist_tickets_atomic(&self.tickets_path(), &tickets) {
+                if let Some(entry) = tickets.get_mut(approval_id) {
+                    entry.ticket.consumed = false;
+                }
+                return StorageCompactionOutcome::Refused {
+                    code: "ticket_persist_failed".to_owned(),
+                    message: format!("Could not persist consumed storage approval ticket: {err}"),
+                };
+            }
         }
 
         // Re-scan live filesystem and re-verify each item's token and canonical containment.
@@ -1102,10 +1185,103 @@ fn build_approval_summary(items: &[StorageUsageItem], total_bytes: u64) -> Strin
 }
 
 fn prune_old_tickets(tickets: &mut HashMap<String, StoredTicket>, now: DateTime<Utc>) {
-    // Retain recently expired/consumed tickets briefly if map is small; bound total size.
+    // Retain recently expired/consumed/revoked tickets briefly if map is small; bound total size.
     if tickets.len() >= 128 {
-        tickets.retain(|_, stored| !stored.ticket.consumed && now <= stored.expires_at_dt);
+        tickets.retain(|_, stored| {
+            !stored.ticket.consumed && !stored.ticket.revoked && now <= stored.expires_at_dt
+        });
     }
+}
+
+fn load_persisted_tickets(path: &Path) -> HashMap<String, StoredTicket> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(_) => return HashMap::new(),
+    };
+    let store: PersistedTicketStore = match serde_json::from_slice(&bytes) {
+        Ok(store) => store,
+        Err(_) => return HashMap::new(),
+    };
+    if store.version != CONSENT_TICKETS_SCHEMA_VERSION {
+        return HashMap::new();
+    }
+    let mut map = HashMap::with_capacity(store.tickets.len());
+    for ticket in store.tickets {
+        let Ok(parsed_exp) = DateTime::parse_from_rfc3339(&ticket.expires_at) else {
+            continue;
+        };
+        let expires_at_dt = parsed_exp.with_timezone(&Utc);
+        map.insert(
+            ticket.approval_id.clone(),
+            StoredTicket {
+                ticket,
+                expires_at_dt,
+            },
+        );
+    }
+    map
+}
+
+fn persist_tickets_atomic(
+    path: &Path,
+    tickets: &HashMap<String, StoredTicket>,
+) -> std::io::Result<()> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
+    }
+
+    let mut list: Vec<StorageConsentTicket> = tickets.values().map(|s| s.ticket.clone()).collect();
+    list.sort_by(|a, b| a.approval_id.cmp(&b.approval_id));
+
+    let payload = PersistedTicketStore {
+        version: CONSENT_TICKETS_SCHEMA_VERSION,
+        tickets: list,
+    };
+    let body = serde_json::to_vec(&payload).map_err(std::io::Error::other)?;
+
+    let tmp_name = format!(".{CONSENT_TICKETS_FILENAME}.tmp.{}", Uuid::new_v4());
+    let tmp_path = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.join(tmp_name),
+        _ => PathBuf::from(tmp_name),
+    };
+
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+
+    let write_result = (|| -> std::io::Result<()> {
+        let mut file = options.open(&tmp_path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
+        file.write_all(&body)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&tmp_path, path)?;
+        Ok(())
+    })();
+
+    if let Err(err) = write_result {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+        && let Ok(dir) = File::open(parent)
+    {
+        let _ = dir.sync_all();
+    }
+
+    Ok(())
 }
 
 #[derive(Default, Clone, Copy)]

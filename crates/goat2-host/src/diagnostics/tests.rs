@@ -118,8 +118,13 @@ fn host_log_ring_eviction_and_filtering_preserve_chronological_order() {
 
 #[test]
 fn host_log_rotates_under_cap_and_counts_dropped_on_error() {
+    assert_eq!(HOST_LOG_MAX_BYTES, 20 * 1024 * 1024);
+    assert_eq!(HOST_LOG_MAX_FILES, 6);
+
     let dir = tempfile::tempdir().unwrap();
     let writer = HostLogWriter::open_capped(dir.path(), 600, 32).unwrap();
+    assert_eq!(writer.max_bytes(), 600);
+    assert_eq!(writer.max_files(), HOST_LOG_MAX_FILES);
 
     for i in 0..40 {
         writer.record(
@@ -131,12 +136,22 @@ fn host_log_rotates_under_cap_and_counts_dropped_on_error() {
     }
 
     let stats = writer.stats();
+    let max_archives = (HOST_LOG_MAX_FILES - 1) as u64;
     assert!(stats.current_file_bytes <= 600, "{stats:?}");
     assert!(stats.rotated_file_bytes > 0, "{stats:?}");
-    assert!(stats.rotated_file_bytes <= 600, "{stats:?}");
+    assert!(stats.rotated_file_bytes <= max_archives * 600, "{stats:?}");
     assert_eq!(stats.total_written, 40);
     assert_eq!(stats.dropped_on_error, 0);
     assert!(older_log(writer.path()).exists());
+    for idx in 1..=5 {
+        let archive = rotated_log_path(writer.path(), idx);
+        assert!(archive.exists(), "expected rotated archive {archive:?}");
+        assert!(fs::metadata(&archive).unwrap().len() <= 600);
+    }
+    assert!(
+        !rotated_log_path(writer.path(), 6).exists(),
+        "6 total files = active + .1..=.5, so .6 must not exist"
+    );
 
     // Oversized single entry is dropped on error without disabling subsequent smaller writes.
     writer.record(HostLogLevel::Error, "rot", "x".repeat(1000), None);
@@ -164,6 +179,38 @@ fn host_log_rotates_under_cap_and_counts_dropped_on_error() {
     let final_stats = writer.stats();
     assert!(final_stats.current_file_bytes <= 600, "{final_stats:?}");
     assert!(final_stats.dropped_on_error > 1, "{final_stats:?}");
+}
+
+#[test]
+fn host_log_tracing_layer_records_structured_fields_and_redacts() {
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let writer = HostLogWriter::open(dir.path()).unwrap();
+    let subscriber = tracing_subscriber::registry().with(writer.tracing_layer());
+
+    let secret = "sk-proj-SECRETVALUE1234567890ABCDEF";
+    tracing::subscriber::with_default(subscriber, || {
+        tracing::info!(
+            target: "diagnostics.test",
+            attempts = 3u64,
+            ok = true,
+            credential = secret,
+            "completed sync with {secret}"
+        );
+        tracing::warn!(target: "diagnostics.test", "warning without fields");
+    });
+
+    let entries = writer.recent(10, None, Some("diagnostics.test"));
+    assert_eq!(entries.len(), 2, "{entries:?}");
+    assert_eq!(entries[0].level, HostLogLevel::Info);
+    assert!(!entries[0].message.contains(secret), "{:?}", entries[0]);
+    let fields = entries[0].fields.as_ref().expect("structured fields");
+    assert_eq!(fields["attempts"], json!(3));
+    assert_eq!(fields["ok"], json!(true));
+    assert!(!fields["credential"].as_str().unwrap().contains(secret));
+    assert_eq!(entries[1].level, HostLogLevel::Warn);
+    assert_eq!(entries[1].message, "warning without fields");
 }
 
 // ---------------------------------------------------------------------------
@@ -232,6 +279,16 @@ fn serve_base_dir_and_orphaned_server_and_stray_reason_rules() {
     );
     assert_eq!(serve_base_dir("goat doctor --base-dir /tmp/x"), None);
     assert_eq!(serve_base_dir("goat serve --port 1"), None);
+    // Non-GOAT binaries whose name starts with "goat" or whose args mention "goat" must not match.
+    assert_eq!(serve_base_dir("goatkeeper serve --data-dir /tmp/x"), None);
+    assert_eq!(
+        serve_base_dir("python3 app.py serve --data-dir /tmp/goat-home"),
+        None
+    );
+    assert_eq!(
+        serve_base_dir("/Applications/GOAT Desktop/goat2-host serve --data-dir /tmp/x"),
+        Some("/tmp/x".to_owned())
+    );
 
     let self_dir = Path::new("/home/user/.goat");
     let row = ProcessRow {
@@ -1212,4 +1269,438 @@ async fn collect_snapshot_aggregates_all_diagnostics_and_rescans_via_blocking_po
             .get("longestEventLoopStallMsLast5m")
             .is_some()
     );
+}
+
+#[test]
+fn consent_tickets_persist_across_restart_preserving_approval_revocation_and_expiry() {
+    let dir = tempfile::tempdir().unwrap();
+    seed_data_dir(dir.path());
+
+    let clock_now = Arc::new(Mutex::new(
+        Utc.with_ymd_and_hms(2026, 12, 1, 12, 0, 0).unwrap(),
+    ));
+    let make_guard = |clock: &Arc<Mutex<chrono::DateTime<Utc>>>| {
+        let clock_ref = clock.clone();
+        StorageConsentGuard::with_ttl_and_clock(
+            dir.path().to_path_buf(),
+            "env-persist".to_owned(),
+            Duration::from_secs(60 * 60),
+            Arc::new(move || *clock_ref.lock().unwrap()),
+        )
+    };
+
+    let guard = make_guard(&clock_now);
+    let report = guard.scan();
+    let rotated_1 = report
+        .items
+        .iter()
+        .find(|i| i.id == "rotated_logs:logs/host.jsonl.1")
+        .unwrap()
+        .clone();
+    let rotated_old = report
+        .items
+        .iter()
+        .find(|i| i.id == "rotated_logs:logs/stalls.ndjson.old")
+        .unwrap()
+        .clone();
+    let tmp_item = report
+        .items
+        .iter()
+        .find(|i| i.kind == StorageItemKind::Temp)
+        .unwrap()
+        .clone();
+
+    let sel_valid = vec![StorageCleanSelection {
+        id: rotated_1.id.clone(),
+        token: rotated_1.token.clone(),
+    }];
+    let sel_revoked = vec![StorageCleanSelection {
+        id: rotated_old.id.clone(),
+        token: rotated_old.token.clone(),
+    }];
+    let sel_expiring = vec![StorageCleanSelection {
+        id: tmp_item.id.clone(),
+        token: tmp_item.token.clone(),
+    }];
+
+    // Issue and approve ticket 1 (valid after restart).
+    let valid_ticket =
+        match guard.request_or_execute(false, Some(sel_valid.clone()), None, "agent", None) {
+            StorageCompactionOutcome::NeedsConsent { ticket } => ticket,
+            other => panic!("expected NeedsConsent, got {other:?}"),
+        };
+    guard.approve_ticket(&valid_ticket.approval_id).unwrap();
+
+    // Issue, approve, and then revoke ticket 2 (must stay rejected after restart).
+    let revoked_ticket =
+        match guard.request_or_execute(false, Some(sel_revoked.clone()), None, "agent", None) {
+            StorageCompactionOutcome::NeedsConsent { ticket } => ticket,
+            other => panic!("expected NeedsConsent, got {other:?}"),
+        };
+    guard.approve_ticket(&revoked_ticket.approval_id).unwrap();
+    let revoked_state = guard.revoke_ticket(&revoked_ticket.approval_id).unwrap();
+    assert!(revoked_state.revoked);
+    assert!(guard.approve_ticket(&revoked_ticket.approval_id).is_err());
+
+    // Issue and approve ticket 3 (will expire after restart).
+    let expiring_ticket =
+        match guard.request_or_execute(false, Some(sel_expiring.clone()), None, "agent", None) {
+            StorageCompactionOutcome::NeedsConsent { ticket } => ticket,
+            other => panic!("expected NeedsConsent, got {other:?}"),
+        };
+    guard.approve_ticket(&expiring_ticket.approval_id).unwrap();
+
+    // Verify file exists with 0600 permissions on Unix.
+    let tickets_path = guard.tickets_path();
+    assert!(tickets_path.exists());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&tickets_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            mode, 0o600,
+            "consent tickets file must be 0600, got {mode:o}"
+        );
+    }
+
+    // Drop guard to simulate host shutdown and reopen fresh.
+    drop(guard);
+    let reopened = make_guard(&clock_now);
+
+    // 1. Revoked ticket stays rejected after restart.
+    let revoked_res = reopened.request_or_execute(
+        false,
+        Some(sel_revoked),
+        Some(&revoked_ticket.approval_id),
+        "agent",
+        None,
+    );
+    assert!(matches!(
+        revoked_res,
+        StorageCompactionOutcome::Refused { ref code, .. } if code == "ticket_revoked"
+    ));
+    assert!(dir.path().join("logs/stalls.ndjson.old").exists());
+
+    // 2. Valid approved ticket succeeds after restart without re-approving.
+    let exec_res = reopened.request_or_execute(
+        false,
+        Some(sel_valid.clone()),
+        Some(&valid_ticket.approval_id),
+        "agent",
+        None,
+    );
+    assert!(matches!(
+        exec_res,
+        StorageCompactionOutcome::Executed { .. }
+    ));
+    assert!(!dir.path().join("logs/host.jsonl.1").exists());
+
+    // 3. Drop and reopen a second time: consumed ticket replay is STILL rejected, and
+    //    advancing the clock rejects the expired ticket.
+    drop(reopened);
+    let reopened2 = make_guard(&clock_now);
+    let replay_res = reopened2.request_or_execute(
+        false,
+        Some(sel_expiring.clone()),
+        Some(&valid_ticket.approval_id),
+        "agent",
+        None,
+    );
+    assert!(matches!(
+        replay_res,
+        StorageCompactionOutcome::Refused { ref code, .. } if code == "ticket_already_consumed"
+    ));
+
+    *clock_now.lock().unwrap() += chrono::Duration::seconds(60 * 60 + 1);
+    let expired_res = reopened2.request_or_execute(
+        false,
+        Some(sel_expiring),
+        Some(&expiring_ticket.approval_id),
+        "agent",
+        None,
+    );
+    assert!(matches!(
+        expired_res,
+        StorageCompactionOutcome::Refused { ref code, .. } if code == "ticket_expired"
+    ));
+    assert!(dir.path().join("tmp/scratch/a.tmp").exists());
+}
+
+#[tokio::test]
+async fn stray_monitor_detects_non_init_strays_and_protects_active_goat_processes() {
+    let root = tempfile::tempdir().unwrap();
+    let self_data_dir = root.path().join("self-home");
+    fs::create_dir_all(&self_data_dir).unwrap();
+
+    let fake_tmp_root = root.path().join("fake-tmp");
+    fs::create_dir_all(&fake_tmp_root).unwrap();
+    let old_temp_home = fake_tmp_root.join("old-temp");
+    fs::create_dir_all(&old_temp_home).unwrap();
+    let live_real_home = root.path().join("live-real-home");
+    fs::create_dir_all(&live_real_home).unwrap();
+
+    let missing_systemd = root.path().join("missing-systemd");
+    let missing_dead_parent = root.path().join("missing-dead-parent");
+    let missing_shell_old = root.path().join("missing-shell-old");
+    let missing_shell_fresh = root.path().join("missing-shell-fresh");
+    let missing_self_child = root.path().join("missing-self-child");
+    let missing_other_goat_child = root.path().join("missing-other-goat-child");
+
+    let now_ms = 2_000_000_000_000i64;
+    let old_ms = now_ms - (STRAY_TEMPORARY_HOME_MIN_AGE_MS as i64) - 5_000;
+    let fresh_ms = now_ms - 5_000;
+
+    let self_pid = 900u32;
+    let rows = vec![
+        // Systemd user subreaper (non-PID-1!)
+        (
+            ProcessRow {
+                pid: 50,
+                ppid: 1,
+                uid: 501,
+                started_at_ms: old_ms,
+                command: "/lib/systemd/systemd --user".to_owned(),
+            },
+            FakeBehavior::IgnoreTerm,
+        ),
+        // Active parent shell
+        (
+            ProcessRow {
+                pid: 60,
+                ppid: 50,
+                uid: 501,
+                started_at_ms: old_ms,
+                command: "/bin/zsh -l".to_owned(),
+            },
+            FakeBehavior::IgnoreTerm,
+        ),
+        // Active ancestor of self
+        (
+            ProcessRow {
+                pid: 800,
+                ppid: 50,
+                uid: 501,
+                started_at_ms: old_ms,
+                command: "/Applications/GOAT.app/Contents/MacOS/electron".to_owned(),
+            },
+            FakeBehavior::IgnoreTerm,
+        ),
+        // Self host process
+        (
+            ProcessRow {
+                pid: self_pid,
+                ppid: 800,
+                uid: 501,
+                started_at_ms: old_ms,
+                command: format!("goat2-host serve --data-dir {}", self_data_dir.display()),
+            },
+            FakeBehavior::IgnoreTerm,
+        ),
+        // Another live GOAT host with a real home
+        (
+            ProcessRow {
+                pid: 700,
+                ppid: 50,
+                uid: 501,
+                started_at_ms: old_ms,
+                command: format!("goat2-host serve --data-dir {}", live_real_home.display()),
+            },
+            FakeBehavior::IgnoreTerm,
+        ),
+        // STRAY 1: reparented to `systemd --user` (ppid 50 != 1) with deleted home
+        (
+            ProcessRow {
+                pid: 301,
+                ppid: 50,
+                uid: 501,
+                started_at_ms: fresh_ms,
+                command: format!("goat2-host serve --data-dir {}", missing_systemd.display()),
+            },
+            FakeBehavior::ExitOnTerm,
+        ),
+        // STRAY 2: reparented to `systemd --user` (ppid 50 != 1) with aged temp home
+        (
+            ProcessRow {
+                pid: 302,
+                ppid: 50,
+                uid: 501,
+                started_at_ms: old_ms,
+                command: format!("goat2-host serve --data-dir {}", old_temp_home.display()),
+            },
+            FakeBehavior::ExitOnTerm,
+        ),
+        // STRAY 3: dead/missing parent (ppid 9999 not in table) with deleted home
+        (
+            ProcessRow {
+                pid: 303,
+                ppid: 9999,
+                uid: 501,
+                started_at_ms: fresh_ms,
+                command: format!(
+                    "goat2-host serve --data-dir {}",
+                    missing_dead_parent.display()
+                ),
+            },
+            FakeBehavior::ExitOnTerm,
+        ),
+        // PROTECTED 0: server whose launcher shell is still alive (even if old or missing home)
+        // must NEVER be classified as a stray or killed.
+        (
+            ProcessRow {
+                pid: 304,
+                ppid: 60,
+                uid: 501,
+                started_at_ms: old_ms,
+                command: format!(
+                    "goat2-host serve --data-dir {}",
+                    missing_shell_old.display()
+                ),
+            },
+            FakeBehavior::IgnoreTerm,
+        ),
+        // PROTECTED 1: freshly started under shell (age < 60s -> startup race protection)
+        (
+            ProcessRow {
+                pid: 401,
+                ppid: 60,
+                uid: 501,
+                started_at_ms: fresh_ms,
+                command: format!(
+                    "goat2-host serve --data-dir {}",
+                    missing_shell_fresh.display()
+                ),
+            },
+            FakeBehavior::IgnoreTerm,
+        ),
+        // PROTECTED 2: descendant of self_pid (even with missing dir)
+        (
+            ProcessRow {
+                pid: 402,
+                ppid: self_pid,
+                uid: 501,
+                started_at_ms: old_ms,
+                command: format!(
+                    "goat2-host serve --data-dir {}",
+                    missing_self_child.display()
+                ),
+            },
+            FakeBehavior::IgnoreTerm,
+        ),
+        // PROTECTED 3: child of another active live GOAT host
+        (
+            ProcessRow {
+                pid: 403,
+                ppid: 700,
+                uid: 501,
+                started_at_ms: old_ms,
+                command: format!(
+                    "goat2-host serve --data-dir {}",
+                    missing_other_goat_child.display()
+                ),
+            },
+            FakeBehavior::IgnoreTerm,
+        ),
+        // PROTECTED 4: unrelated process under systemd --user
+        (
+            ProcessRow {
+                pid: 404,
+                ppid: 50,
+                uid: 501,
+                started_at_ms: old_ms,
+                command: "/usr/bin/python3 -m http.server 8000".to_owned(),
+            },
+            FakeBehavior::IgnoreTerm,
+        ),
+    ];
+
+    let inspector = Arc::new(MockInspector::new(501, rows));
+    let monitor = StrayProcessMonitor::with_inspector_and_clock(
+        self_data_dir.clone(),
+        inspector.clone(),
+        self_pid,
+        Duration::from_millis(30),
+        Duration::from_millis(5),
+        Arc::new(move || now_ms),
+        Some(vec![fake_tmp_root]),
+    );
+    let host_log = HostLogWriter::open(&self_data_dir).unwrap();
+    let storage = StorageConsentGuard::new(self_data_dir.clone(), "env-stray".to_owned());
+    let diag = HostDiagnostics::with_components(host_log, monitor, storage);
+
+    let report = diag.strays().scan();
+    let detected_pids: Vec<u32> = report.strays.iter().map(|s| s.pid).collect();
+    assert_eq!(detected_pids, vec![302, 301, 303], "{report:?}");
+
+    let cleanup = diag.run_stray_cleanup(false).await;
+    assert_eq!(cleanup.attempted, 3, "{cleanup:?}");
+    assert_eq!(cleanup.stopped, 3, "{cleanup:?}");
+    assert_eq!(cleanup.failed, 0, "{cleanup:?}");
+
+    let termed = inspector.term_calls();
+    for pid in [301, 302, 303] {
+        assert!(termed.contains(&pid), "expected stray {pid} to be signaled");
+    }
+    for protected in [50, 60, 304, 700, 800, self_pid, 401, 402, 403, 404] {
+        assert!(
+            !termed.contains(&protected),
+            "protected process {protected} must NEVER be signaled"
+        );
+    }
+}
+
+#[test]
+fn storage_consent_tickets_fail_closed_and_rollback_when_persistence_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    seed_data_dir(dir.path());
+
+    let guard = StorageConsentGuard::new(dir.path().to_path_buf(), "env-fail-closed".to_owned());
+    let report = guard.scan();
+    let rotated = report
+        .items
+        .iter()
+        .find(|i| i.id == "rotated_logs:logs/host.jsonl.1")
+        .unwrap()
+        .clone();
+    let sel = vec![StorageCleanSelection {
+        id: rotated.id.clone(),
+        token: rotated.token.clone(),
+    }];
+
+    // Issue a valid ticket first.
+    let ticket = match guard.request_or_execute(false, Some(sel.clone()), None, "agent", None) {
+        StorageCompactionOutcome::NeedsConsent { ticket } => ticket,
+        other => panic!("expected NeedsConsent, got {other:?}"),
+    };
+    guard.approve_ticket(&ticket.approval_id).unwrap();
+
+    // Sabotage ticket persistence by replacing the tickets file with a directory so atomic rename fails.
+    let tickets_path = dir.path().join("diagnostics-consent-tickets.json");
+    fs::remove_file(&tickets_path).unwrap();
+    fs::create_dir(&tickets_path).unwrap();
+
+    // Revoke must fail closed and roll back.
+    assert!(guard.revoke_ticket(&ticket.approval_id).is_err());
+
+    // Consume must fail closed (refused, file NOT deleted) and roll back `consumed` flag.
+    let refused = guard.request_or_execute(
+        false,
+        Some(sel.clone()),
+        Some(&ticket.approval_id),
+        "agent",
+        None,
+    );
+    assert!(matches!(
+        refused,
+        StorageCompactionOutcome::Refused { ref code, .. } if code == "ticket_persist_failed"
+    ));
+    assert!(
+        dir.path().join("logs/host.jsonl.1").exists(),
+        "file must not be deleted when ticket consumption cannot be persisted"
+    );
+
+    // Once persistence is restored, the rolled-back ticket can be revoked cleanly.
+    fs::remove_dir(&tickets_path).unwrap();
+    let revoked = guard.revoke_ticket(&ticket.approval_id).unwrap();
+    assert!(revoked.revoked);
+    assert!(!revoked.consumed);
 }

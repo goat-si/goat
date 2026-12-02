@@ -2111,6 +2111,11 @@ export class FakeHost implements Transport {
       case "delete_scheduled_task":
       case "run_scheduled_task":
         return this.unavailable("not_available", "unavailable", "Scheduled tasks are not available on the demo host.");
+      case "list_secrets":
+      case "create_secret":
+      case "rotate_secret":
+      case "revoke_secret":
+        return this.unavailable("not_available", "unavailable", "Secrets vault is not available on this host yet.");
     }
   }
 

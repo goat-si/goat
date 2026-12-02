@@ -8,7 +8,7 @@
 //! ([PermissionStatus::not_ready]): grants count only when the driver runs inside a verified
 //! GOAT app's responsibility chain ([HostTcc]); otherwise the state is `identity_unverified` and
 //! both grants read `unknown` (what the driver saw belongs to another process). Pane URLs and
-//! titles follow v1 apps/desktop/src/permissions/MacPermission.ts:1-19 @ 916b5ccc1b2.
+//! titles target the macOS Privacy & Security System Settings panes.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -69,8 +69,8 @@ pub fn launch_for(data_dir: &Path) -> Option<DriverLaunch> {
     DriverLaunch::for_host(data_dir.join(PROBE_DIR))
 }
 
-/// Full async helper resolution for a permissions probe (read-only GOAT 1 adoption -> GOAT 2
-/// atomic managed helper -> bundled fallback).
+/// Full async helper resolution for a permissions probe (read-only shared signed helper adoption
+/// -> managed atomic helper install -> bundled fallback).
 pub async fn resolve_launch_for(
     data_dir: &Path,
     busy: bool,
@@ -410,7 +410,7 @@ fn platform() -> ComputerUsePlatform {
     }
 }
 
-/// v1 MAC_PERMISSION_SETTINGS_URLS / MAC_PERMISSION_TITLES (MacPermission.ts:1-19).
+/// macOS System Settings pane URLs and titles for Accessibility and Screen Recording.
 pub fn panes() -> ComputerUsePanes {
     let pane = |permission: Permission| ComputerUsePane {
         url: match permission {
@@ -730,7 +730,7 @@ mod tests {
                 "/Users/me/.goat/desktop-nightly/userdata/computer-use-helper/GOAT Computer Use.app/Contents/MacOS/GOAT Computer Use",
             ),
             bundle_id: "si.goat.desktop.nightly.computer-use".into(),
-            source: super::super::helper::HelperSource::SharedGoat1Nightly,
+            source: super::super::helper::HelperSource::SharedNightly,
         };
         let meta = StatusMeta {
             enabled: Some(true),
@@ -745,7 +745,7 @@ mod tests {
             &meta,
         ));
         assert_eq!(v["enabled"], true);
-        assert_eq!(v["helperSource"], "shared_goat1_nightly");
+        assert_eq!(v["helperSource"], helper_app.source.to_contract().as_str());
         assert_eq!(
             v["helperPath"],
             "/Users/me/.goat/desktop-nightly/userdata/computer-use-helper/GOAT Computer Use.app"

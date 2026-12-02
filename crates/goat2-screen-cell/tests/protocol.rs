@@ -859,3 +859,103 @@ fn blocked_host_output_does_not_outlive_cell_deadline() {
         &evidence[..evidence.len().min(300)]
     );
 }
+
+#[test]
+fn screen_cursor_state_and_set_enabled_validate_args_and_return_frozen_guest_objects() {
+    let mut p = Process::new();
+    p.cell(
+        "cursor-api",
+        r#"
+        const checks = {
+            frozenApi: Object.isFrozen(screen.cursor),
+            guestApi: screen.cursor instanceof Object,
+            invalid: [],
+        };
+        const badCalls = [
+            () => screen.cursor.state('extra'),
+            () => screen.cursor.state(123),
+            () => screen.cursor.setEnabled(),
+            () => screen.cursor.setEnabled(null),
+            () => screen.cursor.setEnabled(undefined),
+            () => screen.cursor.setEnabled('true'),
+            () => screen.cursor.setEnabled(1),
+            () => screen.cursor.setEnabled({ enabled: true }),
+            () => screen.cursor.setEnabled(true, false),
+        ];
+        for (const fn of badCalls) {
+            try {
+                await fn();
+                checks.invalid.push(false);
+            } catch (e) {
+                checks.invalid.push(e.code === 'invalid_argument' && e.nothingSent === true);
+            }
+        }
+        const initial = await screen.cursor.state();
+        checks.initialFrozen = Object.isFrozen(initial);
+        checks.initialGuest = initial instanceof Object;
+        checks.initial = initial;
+
+        const disabled = await screen.cursor.setEnabled(false);
+        checks.disabledFrozen = Object.isFrozen(disabled);
+        checks.disabled = disabled;
+
+        const reenabled = await screen.cursor.setEnabled(true);
+        checks.reenabledFrozen = Object.isFrozen(reenabled);
+        checks.reenabled = reenabled;
+        return checks;
+        "#,
+        false,
+        deadline(5000),
+    );
+
+    let call1 = p.next();
+    assert_eq!(call1["t"], "call", "{call1}");
+    assert_eq!(call1["method"], "cursor_state", "{call1}");
+    assert_eq!(call1["args"], json!([{}]), "{call1}");
+    p.send(json!({
+        "t": "reply",
+        "cellId": "cursor-api",
+        "callId": call1["callId"],
+        "result": {"v": {"enabled": true, "visible": false}}
+    }));
+
+    let call2 = p.next();
+    assert_eq!(call2["t"], "call", "{call2}");
+    assert_eq!(call2["method"], "cursor_set_enabled", "{call2}");
+    assert_eq!(call2["args"], json!([{"enabled": false}]), "{call2}");
+    p.send(json!({
+        "t": "reply",
+        "cellId": "cursor-api",
+        "callId": call2["callId"],
+        "result": {"v": {"enabled": false, "visible": false}}
+    }));
+
+    let call3 = p.next();
+    assert_eq!(call3["t"], "call", "{call3}");
+    assert_eq!(call3["method"], "cursor_set_enabled", "{call3}");
+    assert_eq!(call3["args"], json!([{"enabled": true}]), "{call3}");
+    p.send(json!({
+        "t": "reply",
+        "cellId": "cursor-api",
+        "callId": call3["callId"],
+        "result": {"v": {"enabled": true, "visible": true}}
+    }));
+
+    let out = p.next();
+    assert_eq!(out["status"], "completed", "{out}");
+    assert_eq!(
+        out["value"],
+        json!({
+            "frozenApi": true,
+            "guestApi": true,
+            "invalid": [true, true, true, true, true, true, true, true, true],
+            "initialFrozen": true,
+            "initialGuest": true,
+            "initial": {"enabled": true, "visible": false},
+            "disabledFrozen": true,
+            "disabled": {"enabled": false, "visible": false},
+            "reenabledFrozen": true,
+            "reenabled": {"enabled": true, "visible": true},
+        })
+    );
+}

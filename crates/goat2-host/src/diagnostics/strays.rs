@@ -1,9 +1,13 @@
 //! Stray host process detection and safe cleanup.
 //!
-//! Identifies orphaned server processes owned by the current user whose parent is PID 1 and whose
-//! home directory is either deleted or an aged temporary directory. Raw command lines are parsed
-//! in memory only and never serialized, returned in diagnostic payloads, or written to logs.
+//! Identifies orphaned or detached server processes owned by the current user — whether reparented
+//! to PID 1, a user-session/container subreaper (such as `systemd --user`), a dead/missing parent,
+//! or a lingering non-GOAT parent — whose home directory is either deleted or an aged temporary
+//! directory. Active GOAT host/desktop process trees (`self`, ancestors, descendants, and children
+//! of active GOAT parents) and unrelated processes are strictly protected. Raw command lines are
+//! parsed in memory only and never serialized, returned in diagnostic payloads, or written to logs.
 
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -268,22 +272,62 @@ pub fn serve_base_dir(command: &str) -> Option<String> {
 }
 
 fn contains_host_entrypoint(command: &str) -> bool {
-    let lower = command.to_ascii_lowercase();
-    let bytes = lower.as_bytes();
-    for needle in ["goat2-host", "goat"] {
-        let mut search_from = 0;
-        while let Some(rel) = lower[search_from..].find(needle) {
-            let idx = search_from + rel;
-            let boundary_ok = idx == 0
-                || bytes[idx - 1].is_ascii_whitespace()
-                || bytes[idx - 1] == b'/'
-                || bytes[idx - 1] == b'\\';
-            if boundary_ok {
-                return true;
-            }
-            search_from = idx + 1;
+    // Only inspect tokens preceding the `serve` subcommand so arguments like
+    // `--data-dir /tmp/goat-x` on an unrelated server can never match.
+    let mut prefix_tokens = Vec::new();
+    let mut saw_serve = false;
+    for tok in command.split_whitespace() {
+        if tok == "serve" {
+            saw_serve = true;
+            break;
+        }
+        prefix_tokens.push(tok);
+    }
+    if !saw_serve || prefix_tokens.is_empty() {
+        return false;
+    }
+
+    let first_base = prefix_tokens[0]
+        .trim_matches(|c| c == '"' || c == '\'')
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let first_stem = first_base.strip_suffix(".exe").unwrap_or(&first_base);
+    if matches!(first_stem, "goat" | "goat2" | "goat2-host") {
+        return true;
+    }
+
+    // Handle paths with spaces before `serve` (e.g. `/Applications/GOAT Desktop/goat2-host serve`).
+    if let Some(last_before_serve) = prefix_tokens.last() {
+        let base = last_before_serve
+            .trim_matches(|c| c == '"' || c == '\'')
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let stem = base.strip_suffix(".exe").unwrap_or(&base);
+        if matches!(stem, "goat" | "goat2" | "goat2-host") {
+            return true;
         }
     }
+
+    // Also allow JS runtimes (`node`, `bun`, `deno`, `electron`) invoking a GOAT server script.
+    if matches!(first_stem, "node" | "bun" | "deno" | "electron") {
+        for tok in &prefix_tokens[1..] {
+            let trimmed = tok.trim_matches(|c| c == '"' || c == '\'');
+            for seg in trimmed.split(['/', '\\']) {
+                let seg_lower = seg.to_ascii_lowercase();
+                if matches!(seg_lower.as_str(), "goat" | "goat2" | "goat2-host")
+                    || seg_lower.starts_with("goat-")
+                    || seg_lower.starts_with("goat2-")
+                {
+                    return true;
+                }
+            }
+        }
+    }
+
     false
 }
 
@@ -361,6 +405,144 @@ pub fn orphaned_server(
     if paths_match(&base_dir, self_data_dir) {
         return None;
     }
+    Some(base_dir)
+}
+
+/// Process-table-aware variant of [`orphaned_server`] that also detects detached/orphaned servers
+/// whose parent is not PID 1 (e.g., `systemd --user`, `tini`, `dumb-init`, `supervisord`, or a
+/// parent PID missing from the process table) while strictly protecting processes whose launcher is
+/// still alive, `self_pid`, its ancestors and descendants, other users' processes, and unrelated
+/// processes.
+pub fn orphaned_server_in_table(
+    row: &ProcessRow,
+    rows: &[ProcessRow],
+    self_pid: u32,
+    self_uid: u32,
+    self_data_dir: &Path,
+) -> Option<String> {
+    let by_pid = index_by_pid(rows);
+    let self_ancestors = collect_ancestors(self_pid, &by_pid);
+    let self_descendants = collect_descendants(self_pid, rows);
+    classify_candidate_in_table(
+        row,
+        &by_pid,
+        &self_ancestors,
+        &self_descendants,
+        self_pid,
+        self_uid,
+        self_data_dir,
+    )
+}
+
+fn index_by_pid(rows: &[ProcessRow]) -> HashMap<u32, &ProcessRow> {
+    let mut map = HashMap::with_capacity(rows.len());
+    for row in rows {
+        map.insert(row.pid, row);
+    }
+    map
+}
+
+fn collect_ancestors(start_pid: u32, by_pid: &HashMap<u32, &ProcessRow>) -> HashSet<u32> {
+    let mut ancestors = HashSet::new();
+    let mut current = start_pid;
+    for _ in 0..=by_pid.len() {
+        let Some(row) = by_pid.get(&current) else {
+            break;
+        };
+        if row.ppid == 0 || row.ppid == current || !ancestors.insert(row.ppid) {
+            break;
+        }
+        current = row.ppid;
+    }
+    ancestors
+}
+
+fn collect_descendants(root_pid: u32, rows: &[ProcessRow]) -> HashSet<u32> {
+    let mut children_by_ppid: HashMap<u32, Vec<u32>> = HashMap::new();
+    for row in rows {
+        if row.pid != row.ppid {
+            children_by_ppid.entry(row.ppid).or_default().push(row.pid);
+        }
+    }
+    let mut descendants = HashSet::new();
+    let mut stack = vec![root_pid];
+    while let Some(pid) = stack.pop() {
+        if let Some(children) = children_by_ppid.get(&pid) {
+            for &child in children {
+                if descendants.insert(child) {
+                    stack.push(child);
+                }
+            }
+        }
+    }
+    descendants
+}
+
+fn command_executable_basename(command: &str) -> Option<String> {
+    let first = command.split_whitespace().next()?;
+    let trimmed = first.trim_matches(|c| c == '"' || c == '\'');
+    let base = trimmed
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(trimmed)
+        .trim_start_matches('-')
+        .to_ascii_lowercase();
+    (!base.is_empty()).then_some(base)
+}
+
+fn is_subreaper_process(command: &str) -> bool {
+    let Some(base) = command_executable_basename(command) else {
+        return false;
+    };
+    match base.as_str() {
+        "systemd" => {
+            command.split_whitespace().any(|tok| tok == "--user")
+                || command.starts_with("/lib/systemd/systemd")
+                || command.starts_with("/usr/lib/systemd/systemd")
+        }
+        "init" | "upstart" | "tini" | "dumb-init" | "docker-init" | "catatonit" | "launchd"
+        | "s6-svscan" | "s6-supervise" | "supervisord" => true,
+        _ => false,
+    }
+}
+
+fn classify_candidate_in_table(
+    row: &ProcessRow,
+    by_pid: &HashMap<u32, &ProcessRow>,
+    self_ancestors: &HashSet<u32>,
+    self_descendants: &HashSet<u32>,
+    self_pid: u32,
+    self_uid: u32,
+    self_data_dir: &Path,
+) -> Option<String> {
+    if row.pid == self_pid
+        || row.uid != self_uid
+        || self_ancestors.contains(&row.pid)
+        || self_descendants.contains(&row.pid)
+    {
+        return None;
+    }
+    let base_dir = serve_base_dir(&row.command)?;
+    if paths_match(&base_dir, self_data_dir) {
+        return None;
+    }
+
+    // Only orphaned processes qualify: reparented to init (PID 1/0), missing parent in the process
+    // table, or reparented to a known user-session / container subreaper (e.g. `systemd --user`).
+    // Any server whose launcher is still alive (shell, tmux, test harness, desktop app) is never
+    // classified as a stray.
+    let detached = if row.ppid == 1 || row.ppid == 0 {
+        true
+    } else {
+        match by_pid.get(&row.ppid) {
+            None => true,
+            Some(parent) => is_subreaper_process(&parent.command),
+        }
+    };
+    if !detached {
+        return None;
+    }
+
     Some(base_dir)
 }
 
@@ -701,12 +883,21 @@ impl StrayProcessMonitor {
 
         let temp_roots = self.temp_roots();
         let now_ms = (self.inner.now_ms)();
+        let by_pid = index_by_pid(&rows);
+        let self_ancestors = collect_ancestors(self_pid, &by_pid);
+        let self_descendants = collect_descendants(self_pid, &rows);
         let mut strays = Vec::new();
 
         for row in &rows {
-            let Some(base_dir) =
-                orphaned_server(row, self_pid, self_uid, self.inner.data_dir.as_path())
-            else {
+            let Some(base_dir) = classify_candidate_in_table(
+                row,
+                &by_pid,
+                &self_ancestors,
+                &self_descendants,
+                self_pid,
+                self_uid,
+                self.inner.data_dir.as_path(),
+            ) else {
                 continue;
             };
             let base_path = Path::new(&base_dir);
@@ -884,11 +1075,14 @@ impl StrayProcessMonitor {
         if row.started_at_ms != stray.started_at_ms {
             return CandidateCheck::IdentityChanged;
         }
-        if row.pid == self.inner.self_pid || row.uid != self_uid || row.ppid != 1 {
-            return CandidateCheck::Protected;
-        }
-        let Some(base_dir) = orphaned_server(
+        let by_pid = index_by_pid(&rows);
+        let self_ancestors = collect_ancestors(self.inner.self_pid, &by_pid);
+        let self_descendants = collect_descendants(self.inner.self_pid, &rows);
+        let Some(base_dir) = classify_candidate_in_table(
             row,
+            &by_pid,
+            &self_ancestors,
+            &self_descendants,
             self.inner.self_pid,
             self_uid,
             self.inner.data_dir.as_path(),
@@ -897,6 +1091,21 @@ impl StrayProcessMonitor {
         };
         if normalize_path_str(&base_dir) != normalize_path_str(&stray.base_dir) {
             return CandidateCheck::IdentityChanged;
+        }
+        let base_path = Path::new(&base_dir);
+        let home_exists = base_path.try_exists().unwrap_or(true);
+        let resolved_home = if home_exists {
+            fs::canonicalize(base_path).unwrap_or_else(|_| base_path.to_path_buf())
+        } else {
+            base_path.to_path_buf()
+        };
+        let temp_roots = self.temp_roots();
+        let home_is_temp = is_under_any_root(&resolved_home, &temp_roots);
+        let age_ms = (self.inner.now_ms)()
+            .saturating_sub(row.started_at_ms)
+            .max(0) as u64;
+        if stray_reason(home_exists, home_is_temp, age_ms).is_none() {
+            return CandidateCheck::Protected;
         }
         CandidateCheck::Verified
     }

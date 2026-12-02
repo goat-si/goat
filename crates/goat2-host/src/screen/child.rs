@@ -1191,6 +1191,25 @@ impl ScreenChild {
                                     continue;
                                 }
 
+                                // Host-owned cursor state / native overlay toggle (`screen.cursor.*`).
+                                if matches!(method_name, "cursor_state" | "cursor_set_enabled") {
+                                    let response = handle_cursor_call(
+                                        method_name,
+                                        &frame,
+                                        run_id,
+                                        engine.as_deref(),
+                                        cursor_phases.as_ref(),
+                                    )
+                                    .await;
+                                    let mut reply = json!({"t":"reply", "cellId":cell_id, "callId":frame["callId"]});
+                                    reply
+                                        .as_object_mut()
+                                        .unwrap()
+                                        .extend(response.as_object().cloned().unwrap_or_default());
+                                    send_frame(input, &reply).await?;
+                                    continue;
+                                }
+
                                 // Tab calls go through the desktop relay; any other method on a tab
                                 // target is not connected yet (never the app engine's).
                                 let tab_target = super::tabs::is_tab_target(&frame);
@@ -1772,6 +1791,96 @@ impl ScreenChild {
 impl Drop for ScreenChild {
     fn drop(&mut self) {
         self.kill_group();
+    }
+}
+
+async fn handle_cursor_call(
+    method: &str,
+    frame: &Value,
+    run_id: &str,
+    engine: Option<&dyn super::app_port::AppEngine>,
+    cursor_phases: Option<&crate::cursor::ScreenCursorPhases>,
+) -> Value {
+    let invalid = |message: &str| {
+        json!({
+            "error": {
+                "code": "invalid_argument",
+                "message": message,
+                "effectStarted": false,
+                "safety": {"possibleCommit": false}
+            }
+        })
+    };
+    if frame.get("targetRef").is_some() {
+        return invalid("screen.cursor calls do not take a target reference.");
+    }
+    let Some(args) = frame.get("args").and_then(Value::as_array) else {
+        return invalid("screen.cursor call arguments must be an array.");
+    };
+    let host_allowed = engine.is_none_or(|e| e.host_cursor_allowed());
+    match method {
+        "cursor_state" => {
+            if args.len() > 1 {
+                return invalid("screen.cursor.state() takes no arguments.");
+            }
+            if let Some(first) = args.first() {
+                match first.as_object() {
+                    Some(map) if map.is_empty() => {}
+                    _ => return invalid("screen.cursor.state() takes no arguments."),
+                }
+            }
+            let view = cursor_phases.map(|phases| phases.view(run_id));
+            let agent_enabled = view.is_none_or(|v| v.enabled);
+            let enabled = host_allowed && agent_enabled;
+            let visible = enabled && view.is_some_and(|v| v.visible);
+            json!({
+                "result": {
+                    "v": {
+                        "enabled": enabled,
+                        "visible": visible
+                    }
+                }
+            })
+        }
+        "cursor_set_enabled" => {
+            if args.len() != 1 {
+                return invalid("screen.cursor.setEnabled(enabled) requires a boolean.");
+            }
+            let Some(map) = args[0].as_object() else {
+                return invalid("screen.cursor.setEnabled(enabled) requires a boolean.");
+            };
+            if map.len() != 1 {
+                return invalid(
+                    "screen.cursor.setEnabled(enabled) only accepts the boolean enabled flag.",
+                );
+            }
+            let Some(requested) = map.get("enabled").and_then(Value::as_bool) else {
+                return invalid("screen.cursor.setEnabled(enabled) requires a boolean.");
+            };
+            if let Some(phases) = cursor_phases {
+                phases.set_enabled(run_id, requested);
+            }
+            let overlay_enabled =
+                cursor_phases.map_or(requested, |phases| phases.native_overlay_enabled());
+            let engine_effective = if let Some(eng) = engine {
+                eng.set_agent_cursor_enabled(overlay_enabled).await
+            } else {
+                overlay_enabled
+            };
+            let view = cursor_phases.map(|phases| phases.view(run_id));
+            let agent_enabled = view.map_or(requested, |v| v.enabled);
+            let enabled = host_allowed && agent_enabled && (!overlay_enabled || engine_effective);
+            let visible = enabled && view.is_some_and(|v| v.visible);
+            json!({
+                "result": {
+                    "v": {
+                        "enabled": enabled,
+                        "visible": visible
+                    }
+                }
+            })
+        }
+        _ => invalid("Unknown screen.cursor method."),
     }
 }
 
@@ -2416,6 +2525,7 @@ read reply
                 "thread",
                 None,
                 None,
+                None,
                 Default::default(),
                 Default::default(),
                 Default::default(),
@@ -2486,6 +2596,7 @@ read reply
                 "thread",
                 None,
                 None,
+                None,
                 Default::default(),
                 Default::default(),
                 Default::default(),
@@ -2550,6 +2661,7 @@ read reply
                 "thread",
                 None,
                 None,
+                None,
                 Default::default(),
                 Default::default(),
                 Default::default(),
@@ -2612,6 +2724,7 @@ read reply
                     code_ctx: Some(ctx2),
                 },
                 "thread",
+                None,
                 None,
                 None,
                 Default::default(),
@@ -2716,6 +2829,7 @@ read reply
                 "thread",
                 None,
                 None,
+                None,
                 Default::default(),
                 landed.clone(),
                 Default::default(),
@@ -2757,6 +2871,7 @@ read reply
                     code_ctx: Some(ctx2),
                 },
                 "thread",
+                None,
                 None,
                 None,
                 Default::default(),
@@ -2815,6 +2930,7 @@ read reply
                 code_ctx: Some(ctx1),
             },
             "thread",
+            None,
             None,
             None,
             Default::default(),
@@ -2913,6 +3029,7 @@ read reply
                 "thread",
                 None,
                 None,
+                None,
                 Default::default(),
                 Default::default(),
                 Default::default(),
@@ -2951,6 +3068,7 @@ read reply
                 "thread",
                 None,
                 None,
+                None,
                 Default::default(),
                 Default::default(),
                 Default::default(),
@@ -2963,5 +3081,84 @@ read reply
             port2.calls.lock().unwrap().is_empty(),
             "user.send must NEVER run a second time after effect_started error"
         );
+    }
+
+    #[tokio::test]
+    async fn host_rejects_malformed_cursor_calls_and_theme_motion_overrides_from_raw_child() {
+        let record = "printf '%s\\n' \"$reply\" >> \"$0.replies\"\n";
+        let calls: String = [
+            // 1. Non-boolean enabled
+            call_line(1, "cursor_set_enabled", "{\"enabled\":\"true\"}", None),
+            // 2. Attempt to pass theme/motion override alongside enabled
+            call_line(
+                2,
+                "cursor_set_enabled",
+                "{\"enabled\":true,\"theme\":\"custom\"}",
+                None,
+            ),
+            // 3. targetRef attached to cursor_state
+            call_line(
+                3,
+                "cursor_state",
+                "{}",
+                Some("{\"kind\":\"app\",\"id\":\"t1\"}"),
+            ),
+            // 4. Unexpected argument on cursor_state
+            call_line(4, "cursor_state", "{\"motion\":\"fast\"}", None),
+            // 5. Valid cursor_set_enabled(true) while host ceiling is false
+            call_line(5, "cursor_set_enabled", "{\"enabled\":true}", None),
+        ]
+        .into_iter()
+        .map(|line| line + record)
+        .collect();
+
+        let dir = tempfile::tempdir().unwrap();
+        let app = std::sync::Arc::new(super::super::app_port::fake::FakeApp::new());
+        app.set_host_cursor_allowed(false);
+        let phases = crate::cursor::ScreenCursorPhases::new(|_| {});
+        let landed = std::sync::Arc::new(std::sync::Mutex::new(Default::default()));
+        let path = protocol_child(dir.path(), &calls);
+        let mut child = ScreenChild::spawn(&path).await.unwrap();
+        let result = child
+            .run_with_engine(
+                CellRequest {
+                    run_id: "run",
+                    turn_id: "turn",
+                    cell_id: "cell",
+                    code: "",
+                    reset: false,
+                    limits: json!({}),
+                    wall_ms: 30_000,
+                    mode: super::super::goat_port::CellMode::Screen,
+                    code_ctx: None,
+                },
+                "thread",
+                Some(app),
+                None,
+                Some(phases),
+                Default::default(),
+                landed.clone(),
+                Default::default(),
+                Default::default(),
+            )
+            .await;
+        assert!(result.is_ok(), "{result:?}");
+        let replies: Vec<Value> = std::fs::read_to_string(format!("{}.replies", path.display()))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(replies.len(), 5);
+        for reply in &replies[0..4] {
+            assert_eq!(reply["error"]["code"], "invalid_argument", "{reply}");
+            assert_eq!(reply["error"]["effectStarted"], false, "{reply}");
+        }
+        assert_eq!(
+            replies[4]["result"]["v"],
+            json!({"enabled": false, "visible": false}),
+            "{}",
+            replies[4]
+        );
+        assert!(landed.lock().unwrap().is_empty());
     }
 }

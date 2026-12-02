@@ -393,6 +393,8 @@ impl PricingFetcher for CurlPricingFetcher {
         let output = std::process::Command::new("curl")
             .args([
                 "-fsSL",
+                "--connect-timeout",
+                "3",
                 "--max-time",
                 "15",
                 "--max-filesize",
@@ -532,6 +534,17 @@ impl PricingCatalog {
     ) -> Result<usize, String> {
         let body = fetcher.fetch(url)?;
         let parsed = parse_litellm_catalog(&body)?;
+        self.install_remote_entries(url, parsed, cache_path)
+    }
+
+    /// Install a pre-fetched, parsed LiteLLM pricing catalog and atomically persist it to
+    /// `cache_path` when supplied. Allows callers to perform network I/O outside any mutex.
+    pub fn install_remote_entries(
+        &mut self,
+        url: &str,
+        parsed: BTreeMap<String, CatalogModelPricing>,
+        cache_path: Option<&Path>,
+    ) -> Result<usize, String> {
         if parsed.is_empty() {
             return Err(
                 "remote LiteLLM pricing catalog contained no valid model entries".to_owned(),

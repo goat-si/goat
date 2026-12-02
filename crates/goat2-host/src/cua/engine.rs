@@ -1,26 +1,26 @@
-//! The desktop app engine behind screen.app (P3-S's AppEngine port, screen/app_port.rs) over
+//! The desktop app engine behind screen.app (the AppEngine port, screen/app_port.rs) over
 //! goat-cu's cua-driver (cua-driver-rs-v0.69.0-goat.1): one driver per host, started with a
 //! capability manifest that admits exactly the apps a person allowed, the approval / pause /
-//! lease gates before any app call, and v1's desktop engine (cua::desktop, ported line by line
-//! from v1 apps/server/src/screenCode/DesktopTargetHost.ts @ 916b5ccc1b2) for each method.
+//! lease gates before any app call, and the desktop automation engine (cua::desktop) for each
+//! method.
 //!
-//! What this part covers, and what is refused (typed, NotSent) until the next parts land:
-//! - list_apps, list_windows (with other threads' use marked), bind_app (v1 bindApp's window
-//!   matching), get_window_state / get_accessibility_tree (v1 runDesktopObserve), and the
-//!   inputs click, right_click, scroll, drag, type_text, press_key, set_value, bring_to_front
-//!   and invoke_menu (v1 prepareDesktopInput / validateMenuInput, withoutWindowWatch and
-//!   applyDesktopPointerArgs, then the driver's own outcome, as v1 runInputAlone without verify).
-//! - launch_app (v1 makeLaunch; bind: true answers the opened window's binding).
-//! - verify_state is the same read as get_window_state (v1 DesktopTargetHost.ts:635);
-//!   select_text goes through the input gates to the driver's select_text (v1 makeSelectText).
-//! - Refused: hover (v1 has no desktop hover; tabs only) and list_menu_bar_extras (the manifest
-//!   excludes it, owner ruling).
+//! What this module covers, and what is refused (typed, NotSent):
+//! - list_apps, list_windows (with other threads' use marked), bind_app (window matching),
+//!   get_window_state / get_accessibility_tree (desktop observe), and the inputs click,
+//!   right_click, scroll, drag, type_text, press_key, set_value, bring_to_front and invoke_menu
+//!   (prepareDesktopInput / validateMenuInput, withoutWindowWatch and applyDesktopPointerArgs,
+//!   then the driver's own outcome).
+//! - launch_app (bind: true answers the opened window's binding).
+//! - verify_state is the same read as get_window_state; select_text goes through the input gates
+//!   to the driver's select_text.
+//! - Refused: hover (tabs only; pinned driver has no desktop hover) and list_menu_bar_extras
+//!   (excluded by the capability manifest).
 //! - screenshot: an AppImage beside the value, never while secure input is on (checked by the
 //!   host every 5 ms through the capture).
 //! - Approvals: an app with no answer gets one person-only needs-you approval (cua::desk;
 //!   Approve = Allow once, Always allow this session = Always allow, Decline = Deny) through
 //!   [ApprovalDesk] and the call is refused app_needs_approval, nothing sent; the next call reads
-//!   the answer. Always allow lives in memory for now (persisted later).
+//!   the answer.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -132,9 +132,9 @@ pub trait ApprovalDesk: Send + Sync {
     async fn record_emergency_stop(&self, _thread: &ThreadId, _reason: &str) {}
 }
 
-/// G36 (C5-44): the desktop's permission guide, the window v1 showed beside System Settings
-/// (MacPermissionHelper.ts), reached through the attached desktop (the screen relay's
-/// ShowPermissionGuide / ClosePermissionGuide). server.rs implements it over the relay.
+/// The desktop permission guide shown beside System Settings, reached through the attached
+/// desktop relay (ShowPermissionGuide / ClosePermissionGuide). server.rs implements it over
+/// the relay.
 #[async_trait]
 pub trait PermissionGuide: Send + Sync {
     /// Show the guide for `permission` ("accessibility" | "screen_recording") with `app` (the
@@ -226,6 +226,31 @@ struct Inner {
     epoch: u64,
 }
 
+fn pause_all_cursors_with(
+    phases_lock: &std::sync::RwLock<Option<ScreenCursorPhases>>,
+    active_lock: &std::sync::Mutex<HashMap<(ThreadId, String), ScreenTargetRef>>,
+    reason: CursorHideReason,
+) {
+    let targets: Vec<ScreenTargetRef> = active_lock
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .drain()
+        .map(|(_, target)| target)
+        .collect();
+    if targets.is_empty() {
+        return;
+    }
+    if let Some(phases) = phases_lock
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+    {
+        for target in &targets {
+            phases.paused(target, reason);
+        }
+    }
+}
+
 #[derive(Clone)]
 struct EngineStopHandle {
     desk: Arc<dyn ApprovalDesk>,
@@ -286,23 +311,11 @@ impl EngineStopHandle {
             kill.kill_now();
         }
         *self.ready.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        if let Some(phases) = self
-            .cursor_phases
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-        {
-            let targets: Vec<ScreenTargetRef> = self
-                .active_cursor_targets
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .drain()
-                .map(|(_, target)| target)
-                .collect();
-            for target in &targets {
-                phases.ended(target, CursorHideReason::Ended);
-            }
-        }
+        pause_all_cursors_with(
+            &self.cursor_phases,
+            &self.active_cursor_targets,
+            CursorHideReason::Ended,
+        );
         self.publish_state(goat2_contracts::ComputerUseControlState {
             emergency_stopped: true,
             reason: Some(normalized.clone()),
@@ -412,8 +425,8 @@ fn instant_of(deadline_ms: i64) -> tokio::time::Instant {
     tokio::time::Instant::now() + Duration::from_millis((deadline_ms - now_ms()).max(0) as u64)
 }
 
-/// The static text the port allows for each v1 ScreenRunError code (dynamic detail stays in the
-/// host's own log; owner ruling on AppError).
+/// The static text the port allows for each ScreenRunError code (dynamic detail stays in the
+/// host's own log).
 fn static_text(code: &str) -> (&'static str, &'static str) {
     match code {
         "invalid_argument" => (
@@ -467,7 +480,7 @@ fn static_text(code: &str) -> (&'static str, &'static str) {
     }
 }
 
-/// A v1 ScreenRunError as the port's static AppError; an effect that may have started stays
+/// Maps a ScreenRunError to the port's static AppError; an effect that may have started stays
 /// possibly started (Unknown), never nothing sent.
 pub fn app_error(error: &ScreenRunError) -> AppError {
     let (message, next_step) = static_text(error.code);
@@ -498,8 +511,7 @@ fn permission_declined() -> AppError {
     )
 }
 
-/// v1 DesktopTargetHost.ts:835-837: a focus landed when either the driver's focused or its
-/// focus_confirmed is true.
+/// A focus landed when either the driver's focused or its focus_confirmed flag is true.
 fn focus_landed(value: &Value) -> bool {
     value.get("focused") == Some(&Value::Bool(true))
         || value.get("focus_confirmed") == Some(&Value::Bool(true))
@@ -520,9 +532,8 @@ unsafe extern "C" {
     fn IsSecureEventInputEnabled() -> u8;
 }
 
-/// Whether secure input is on anywhere on this Mac: no picture is taken then (owner ruling on
-/// AppImage; v1 relied on the driver's secure_input_active / secure_field refusals, which still
-/// apply on top of this check).
+/// Whether secure input is on anywhere on this Mac: no picture is taken then (in addition to
+/// the driver's own secure_input_active / secure_field refusals).
 pub fn secure_input_active() -> bool {
     #[cfg(target_os = "macos")]
     {
@@ -730,7 +741,7 @@ impl super::desktop::launch::LaunchDriver for LaunchVia<'_> {
     }
 }
 
-/// The inputs this part sends (v1 tool names; right_click stays right_click).
+/// The input tools this engine dispatches (right_click stays right_click).
 fn input_tool(method: AppMethod) -> Option<&'static str> {
     Some(match method {
         AppMethod::Click => "click",
@@ -747,7 +758,7 @@ fn input_tool(method: AppMethod) -> Option<&'static str> {
 
 impl CuaAppEngine {
     /// The engine for a host whose data dir is `data_dir`: resolves and re-verifies the helper
-    /// dynamically on every use (GOAT 1 zero-regrant adoption -> GOAT 2 managed atomic install ->
+    /// dynamically on every use (shared signed helper adoption -> managed atomic install ->
     /// bundled fallback).
     pub async fn for_host(data_dir: &std::path::Path, desk: Arc<dyn ApprovalDesk>) -> Self {
         let busy = super::driver::is_helper_busy();
@@ -809,6 +820,12 @@ impl CuaAppEngine {
             cursor_phases: Arc::new(std::sync::RwLock::new(None)),
             active_cursor_targets: Arc::new(std::sync::Mutex::new(HashMap::new())),
         }
+    }
+
+    /// Attaches the host-owned agent cursor phase tracker for live cursor snapshot emissions.
+    pub fn with_cursor_phases(self, phases: ScreenCursorPhases) -> Self {
+        self.set_cursor_phases(phases);
+        self
     }
 
     #[cfg(test)]
@@ -917,6 +934,28 @@ impl CuaAppEngine {
         }
     }
 
+    fn hide_cursor_target_by_key(&self, key: &(ThreadId, String), reason: CursorHideReason) {
+        let target = self
+            .active_cursor_targets
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(key);
+        if let (Some(target), Some(phases)) = (target, self.cursor_phases()) {
+            phases.ended(&target, reason);
+        }
+    }
+
+    fn pause_cursor_target_by_key(&self, key: &(ThreadId, String), reason: CursorHideReason) {
+        let target = self
+            .active_cursor_targets
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(key);
+        if let (Some(target), Some(phases)) = (target, self.cursor_phases()) {
+            phases.paused(&target, reason);
+        }
+    }
+
     fn hide_thread_cursors(&self, thread: &ThreadId, reason: CursorHideReason) {
         let targets = self.take_thread_cursor_targets(thread);
         if let Some(phases) = self.cursor_phases() {
@@ -963,6 +1002,10 @@ impl CuaAppEngine {
                 phases.ended(target, reason);
             }
         }
+    }
+
+    fn pause_all_cursors(&self, reason: CursorHideReason) {
+        pause_all_cursors_with(&self.cursor_phases, &self.active_cursor_targets, reason);
     }
 
     fn emit_cua_pointer(
@@ -1289,6 +1332,7 @@ impl CuaAppEngine {
 
     async fn handle_driver_drop_locked(&self, inner: &mut Inner) {
         *self.ready.lock().expect("ready cache") = None;
+        self.hide_all_cursors(CursorHideReason::Ended);
         let released = inner.leases.release_all();
         let now = now_ms();
         {
@@ -1319,6 +1363,7 @@ impl CuaAppEngine {
 
     fn mark_unconfirmed_stop_locked(&self, inner: &mut Inner) {
         *self.ready.lock().expect("ready cache") = None;
+        self.hide_all_cursors(CursorHideReason::Ended);
         let released = inner.leases.release_all();
         let now = now_ms();
         {
@@ -1628,7 +1673,7 @@ impl CuaAppEngine {
         }
     }
 
-    /// The approval gate for one app (v1's per-session admission, GOAT 2 scopes).
+    /// The approval gate for one app (per-session and thread-scoped admission).
     async fn approved(
         &self,
         inner: &mut Inner,
@@ -1714,6 +1759,7 @@ impl CuaAppEngine {
         if inner.pending_approvals.insert(pending_key) {
             self.refresh_cursor_badge_locked(inner, ctx.deadline).await;
         }
+        self.pause_thread_cursors(&ctx.thread, CursorHideReason::Idle);
         Err(not_sent(
             "app_needs_approval",
             "The person has not allowed this app yet.",
@@ -1814,8 +1860,8 @@ impl CuaAppEngine {
         })
     }
 
-    /// v1 bindApp (DesktopTargetHost.ts:400-640): the window the cell named, checked against the
-    /// driver's own lists; the dispatcher mints the targetRef from the binding answered here.
+    /// Resolves the window the cell named against the driver's own lists; the dispatcher mints
+    /// the targetRef from the binding answered here.
     async fn bind(
         &self,
         inner: &mut Inner,
@@ -1862,8 +1908,8 @@ impl CuaAppEngine {
             .and_then(|v| v.get("apps"))
             .cloned();
         // The driver reads an app's windows only once the manifest admits it, so the app is
-        // approved (and admitted) before its own windows are listed, as v1 admitted apps before
-        // any use. Its bundle id is the cell's, or the one list_apps gives the named app.
+        // approved (and admitted) before its own windows are listed. Its bundle id is the cell's,
+        // or the one list_apps gives the named app.
         let app_bundle = bundle_id.clone().or_else(|| {
             listed
                 .as_ref()?
@@ -2066,8 +2112,9 @@ impl CuaAppEngine {
         };
         let observe_result = if capture {
             // Confirm the native agent cursor is hidden BEFORE every screenshot (fail-closed if
-            // unconfirmed), hide any native window border overlay, and restore cursor visibility
-            // after capture when it was enabled.
+            // unconfirmed), hide any native window border overlay and cursor phase, and restore
+            // native cursor visibility after capture when it was enabled.
+            self.pause_cursor_target_by_key(&key, CursorHideReason::Capture);
             driver.send_overlay(json!({"op": "hide"}));
             let mut evict_bound = false;
             let captured =
@@ -2120,6 +2167,7 @@ impl CuaAppEngine {
                             .or_default()
                             .evict_target(&key.1);
                         inner.bound.remove(&key);
+                        self.hide_cursor_target_by_key(&key, CursorHideReason::Ended);
                     }
                 })
         };
@@ -2196,7 +2244,7 @@ impl CuaAppEngine {
         let empty = Map::new();
         let args_map = args.as_object().unwrap_or(&empty);
         let observations = inner.observations.entry(ctx.thread.clone()).or_default();
-        // v1 tokenOf: the driver token behind an element ref of the bound window's latest
+        // Resolves the driver token behind an element ref of the bound window's latest
         // observation; a ref of another target or surface generation resolves to nothing.
         let resolve = |el: &Map<String, Value>, b: &BoundWindow| {
             let text = |k: &str| el.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
@@ -2224,9 +2272,9 @@ impl CuaAppEngine {
             DriverVersions::default(),
         )
         .map_err(|e| app_error(&e))?;
-        // v1 invoke: on macOS an input does not wait for the window to settle unless the call
-        // asked to verify; then its pointer (element center, window point or screenshot pixel)
-        // is resolved and bounds-checked against the bound window.
+        // On macOS an input does not wait for the window to settle unless the call asked to
+        // verify; then its pointer (element center, window point or screenshot pixel) is
+        // resolved and bounds-checked against the bound window.
         let mut forwarded = if cfg!(target_os = "macos") {
             without_window_watch(tool, &prepared.forwarded, args_map)
         } else {
@@ -2244,12 +2292,16 @@ impl CuaAppEngine {
             bound.last_clicked_table_cell = Some(clicked);
         }
         let clear_clicked = prepared.admission.clear_clicked_table_cell;
-        {
-            let bound_ref = inner.bound.get(&key);
-            self.emit_cua_pointer(ctx, tool, &forwarded, window_point, bound_ref);
-        }
         let reply = self
-            .send_input(inner, ctx, &key, tool, Value::Object(forwarded), &app)
+            .send_input(
+                inner,
+                ctx,
+                &key,
+                tool,
+                Value::Object(forwarded),
+                &app,
+                window_point,
+            )
             .await?;
         let replied = driver_value(&reply);
         let focused = replied.is_some_and(focus_landed);
@@ -2262,9 +2314,8 @@ impl CuaAppEngine {
         Ok(input_reply(tool, &reply, window_point))
     }
 
-    /// v1 launch (DesktopLaunch.ts makeLaunch): the app approved and admitted first, the pause
-    /// and lease gate, then launch_app; with bind: true the window it opened is bound, and the
-    /// dispatcher mints the targetRef from the binding answered here.
+    /// Launches an approved app through the pause and lease gates; with `bind: true` the window
+    /// it opened is bound and the dispatcher mints the targetRef from the binding answered here.
     async fn launch(
         &self,
         inner: &mut Inner,
@@ -2378,7 +2429,7 @@ impl CuaAppEngine {
         })
     }
 
-    /// v1 invoke_menu: the menu path checked and admitted, then sent to the bound window.
+    /// Validates the menu path and invokes it on the bound window through the input gates.
     async fn invoke_menu(
         &self,
         inner: &mut Inner,
@@ -2400,19 +2451,12 @@ impl CuaAppEngine {
         let path = validate_menu_input(args.as_object().unwrap_or(&empty), bound, None)
             .map_err(|e| app_error(&e))?;
         let forwarded = json!({"pid": bound.pid, "window_id": bound.window_id, "path": path});
-        if let Some(map) = forwarded.as_object() {
-            let bound_ref = inner.bound.get(&key);
-            self.emit_cua_pointer(ctx, "invoke_menu", map, None, bound_ref);
-        }
         let reply = self
-            .send_input(inner, ctx, &key, "invoke_menu", forwarded, &app)
+            .send_input(inner, ctx, &key, "invoke_menu", forwarded, &app, None)
             .await?;
         Ok(input_reply("invoke_menu", &reply, None))
     }
 
-    /// The pause and lease gate, then one input to the driver (v1 boundRequest for an input):
-    /// the lease is recorded, the agent's own input is announced to the screen pause, and a
-    /// driver error after dispatch keeps its possible effect.
     /// Resolves and verifies the helper computer use runs through right now.
     async fn helper(&self) -> Option<super::driver::HelperApp> {
         self.resolve_launch(super::driver::is_helper_busy())
@@ -2420,11 +2464,9 @@ impl CuaAppEngine {
             .and_then(|l| l.helper)
     }
 
-    /// G36 (v1 DesktopCuaDriver.ts:816-833: prompt as the grants' owner, then report what is
-    /// missing): the helper's grants are missing, so this call opens the person-only request,
-    /// has the helper raise macOS's prompts once per run, and rechecks until the grants arrive
-    /// (the driver is then restarted and the call goes on) or the cell's deadline (refused
-    /// computer_use_permission_pending, nothing sent). A decline refuses for the run.
+    /// Prompts as the grants' owner when helper grants are missing: opens the person-only
+    /// request, has the helper raise macOS prompts once per run, and rechecks until grants
+    /// arrive (restarting the driver so the call continues) or the cell deadline expires.
     async fn wait_for_grants(&self, ctx: &AppCallCtx) -> Result<(), AppError> {
         use std::sync::atomic::Ordering;
         if !self.is_enabled() {
@@ -2590,11 +2632,11 @@ impl CuaAppEngine {
         self.pause.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// The gate before any app input (v1 admit, with GOAT 2's pause): while a person's input
-    /// holds the pause, the call is refused screen_paused, nothing sent, and the thread's run
-    /// gets one person-only "Paused, you used the screen" request; the person's Resume there
-    /// lifts the pause for every thread. Then another thread's lease refuses app_busy. An
-    /// admitted input opens the judging window and starts the human-input monitor.
+    /// The gate before any app input: while a person's input holds the pause, the call is
+    /// refused screen_paused, nothing sent, and the thread's run gets one person-only "Paused,
+    /// you used the screen" request; the person's Resume lifts the pause for every thread. Then
+    /// another thread's lease refuses app_busy. An admitted input opens the judging window and
+    /// starts the human-input monitor.
     async fn gate(
         &self,
         inner: &mut Inner,
@@ -2652,6 +2694,7 @@ impl CuaAppEngine {
                         .push((at, ctx.thread.clone(), ctx.run_id.clone()));
                 }
                 self.refresh_cursor_badge_locked(inner, ctx.deadline).await;
+                self.pause_all_cursors(CursorHideReason::HumanInput);
                 return Err(paused());
             }
         }
@@ -2659,8 +2702,8 @@ impl CuaAppEngine {
             let pause = self.pause();
             admit(&pause, &inner.leases, &ctx.thread, need, now)
         };
-        // Stop (v1 ComputerUseLeases releases on stop and turn end): a lease whose holder has no
-        // active run any more is released, its open spans end, and the call is judged again.
+        // A lease whose holder has no active run any more is released, its open spans end,
+        // and the call is judged again.
         let mut released_stale_lease = false;
         while let Err(Refusal::Busy(busy)) = &verdict {
             if self.desk.run_active(&busy.holder).await {
@@ -2670,6 +2713,7 @@ impl CuaAppEngine {
             inner.leases.release_thread(&holder);
             released_stale_lease = true;
             self.pause().owner_ended(holder.as_str(), now_ms());
+            self.hide_thread_cursors(&holder, CursorHideReason::Ended);
             verdict = {
                 let pause = self.pause();
                 admit(&pause, &inner.leases, &ctx.thread, need, now)
@@ -2681,16 +2725,16 @@ impl CuaAppEngine {
         match verdict {
             Ok(()) => {}
             Err(Refusal::EmergencyStopped) => {
-                self.hide_all_cursors(CursorHideReason::Ended);
+                self.pause_all_cursors(CursorHideReason::Ended);
                 return Err(Self::emergency_stopped_error());
             }
             Err(Refusal::Paused) => {
-                self.pause_thread_cursors(&ctx.thread, CursorHideReason::HumanInput);
                 let paused_at = self.pause().paused_at();
                 if let Some(at) = paused_at {
                     let _ = self.desk.ask_resume(&ctx.thread, &ctx.run_id, at).await;
                 }
                 self.refresh_cursor_badge_locked(inner, ctx.deadline).await;
+                self.pause_all_cursors(CursorHideReason::HumanInput);
                 return Err(paused());
             }
             Err(Refusal::Busy(_)) => {
@@ -2722,13 +2766,25 @@ impl CuaAppEngine {
         );
         if inner.monitor.is_none() {
             let (pause, active) = (self.pause.clone(), self.active_until.clone());
+            let cursor_phases = self.cursor_phases.clone();
+            let active_cursor_targets = self.active_cursor_targets.clone();
             inner.monitor = super::human_input::InputMonitor::start(move |at, kind| {
                 let now = now_ms();
                 if now > active.load(std::sync::atomic::Ordering::Acquire) {
                     return;
                 }
-                let mut pause = pause.lock().unwrap_or_else(|e| e.into_inner());
-                let _ = pause.human_input(now, &[(at, Some(kind))]);
+                let paused = {
+                    let mut pause = pause.lock().unwrap_or_else(|e| e.into_inner());
+                    let _ = pause.human_input(now, &[(at, Some(kind))]);
+                    pause.is_paused()
+                };
+                if paused {
+                    pause_all_cursors_with(
+                        &cursor_phases,
+                        &active_cursor_targets,
+                        CursorHideReason::HumanInput,
+                    );
+                }
             });
             if inner.monitor.is_none() {
                 tracing::warn!(target: "goat2_host::cua", "human-input monitor did not start");
@@ -2737,6 +2793,7 @@ impl CuaAppEngine {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn send_input_raw(
         &self,
         inner: &mut Inner,
@@ -2745,6 +2802,7 @@ impl CuaAppEngine {
         tool: &'static str,
         forwarded: Value,
         app: &str,
+        window_point: Option<(f64, f64)>,
     ) -> Result<Value, AppError> {
         let need = need_for(tool, &forwarded, Some(app));
         let now = now_ms();
@@ -2755,10 +2813,31 @@ impl CuaAppEngine {
             return Err(Self::emergency_stopped_error());
         }
         if self.pause().is_paused() {
+            self.pause_all_cursors(CursorHideReason::HumanInput);
             return Err(Self::screen_paused_error());
         }
         if inner.driver.is_none() {
             return Err(Self::driver_unavailable_error());
+        }
+        // If `call()` deferred cursor tracking while the screen was paused and `gate()` just
+        // resumed via human hand-back, start tracking now; if `call()` already tracked this
+        // call key, `ScreenCursorPhases::track` returns an inert guard.
+        let _resumed_cursor_guard = match (
+            self.cursor_phases(),
+            Self::app_cursor_target(ctx, inner.bound.get(key)),
+        ) {
+            (Some(phases), Some(target)) => {
+                self.remember_cursor_target(&target);
+                Some(phases.track(
+                    &target,
+                    CallKey::Text(format!("{}\u{0}{}", ctx.cell_id, ctx.call_id)),
+                ))
+            }
+            _ => None,
+        };
+        if let Some(map) = forwarded.as_object() {
+            let bound_ref = inner.bound.get(key);
+            self.emit_cua_pointer(ctx, tool, map, window_point, bound_ref);
         }
         let owner = ctx.thread.as_str().to_owned();
         let call_key = format!("{}:{}", ctx.cell_id, ctx.call_id);
@@ -2816,10 +2895,11 @@ impl CuaAppEngine {
         if let Some(bound) = inner.bound.get_mut(key) {
             bound.input_driven_at = Some(now_ms());
         }
+        drop(_resumed_cursor_guard);
         Ok(reply.envelope)
     }
 
-    /// An input through the gates; the driver's error (v1 driverError) becomes the AppError.
+    /// Dispatches one input through the gates and maps any driver error into AppError.
     #[allow(clippy::too_many_arguments)]
     async fn send_input(
         &self,
@@ -2829,9 +2909,10 @@ impl CuaAppEngine {
         tool: &'static str,
         forwarded: Value,
         app: &str,
+        window_point: Option<(f64, f64)>,
     ) -> Result<Value, AppError> {
         let envelope = self
-            .send_input_raw(inner, ctx, key, tool, forwarded.clone(), app)
+            .send_input_raw(inner, ctx, key, tool, forwarded.clone(), app, window_point)
             .await?;
         if let Some(error) = driver_error(&envelope, Some(tool), Some(&forwarded)) {
             return Err(app_error(&error));
@@ -2839,9 +2920,9 @@ impl CuaAppEngine {
         Ok(envelope)
     }
 
-    /// v1 makeSelectText (DesktopSelectionExtras.ts): the selection's arguments built from the
-    /// bound window's references, the same approval, pause and lease gates as an input, and the
-    /// driver's own select_text; a driver without the tool is refused unsupported, nothing sent.
+    /// Builds selection arguments from the bound window's references, runs the approval, pause,
+    /// and lease gates, and dispatches `select_text`; a driver without the tool is refused
+    /// unsupported, nothing sent.
     async fn select_text(
         &self,
         inner: &mut Inner,
@@ -2882,12 +2963,16 @@ impl CuaAppEngine {
             super::desktop::selection_extras::select_text_args(args_map, bound, resolve)
                 .map_err(|e| app_error(&e))?;
         let forwarded = Value::Object(forwarded);
-        if let Some(map) = forwarded.as_object() {
-            let bound_ref = inner.bound.get(&key);
-            self.emit_cua_pointer(ctx, "select_text", map, None, bound_ref);
-        }
         let envelope = self
-            .send_input_raw(inner, ctx, &key, "select_text", forwarded.clone(), &app)
+            .send_input_raw(
+                inner,
+                ctx,
+                &key,
+                "select_text",
+                forwarded.clone(),
+                &app,
+                None,
+            )
             .await?;
         if super::desktop::selection_extras::tool_unavailable(&envelope, "select_text", &forwarded)
         {
@@ -3028,7 +3113,7 @@ fn cua_action_points(
 }
 
 /// An input's reply: the driver's verdict as the effect (refused = nothing sent, unverifiable =
-/// unknown, else started), with v1's pointer annotation.
+/// unknown, else started), with pointer annotation.
 fn input_reply(tool: &str, reply: &Value, window_point: Option<(f64, f64)>) -> AppReply {
     let result = driver_result(tool, reply);
     let effect = match result.category {
@@ -3054,8 +3139,7 @@ fn input_reply(tool: &str, reply: &Value, window_point: Option<(f64, f64)>) -> A
     }
 }
 
-/// v1 boundRequest after a driver replacement: the new driver holds none of the old one's
-/// snapshots, screenshots or element tokens.
+/// Retires driver-held snapshots, screenshots, and element tokens after a driver replacement.
 fn retire_driver_reads(bound: &mut BoundWindow) {
     bound.observation_id = None;
     bound.snapshot_id = None;
@@ -3259,6 +3343,7 @@ impl AppEngine for CuaAppEngine {
                 | AppMethod::BindApp
                 | AppMethod::LaunchApp
                 | AppMethod::Hover
+                | AppMethod::Screenshot
         ) {
             None
         } else {
@@ -3275,15 +3360,20 @@ impl AppEngine for CuaAppEngine {
                 image: None,
             });
         }
-        let _cursor_guard = match (self.cursor_phases(), cursor_target.as_ref()) {
-            (Some(phases), Some(target)) => {
-                self.remember_cursor_target(target);
-                Some(phases.track(
-                    target,
-                    CallKey::Text(format!("{}\u{0}{}", ctx.cell_id, ctx.call_id)),
-                ))
+        let already_paused_or_stopped = self.is_emergency_stopped() || self.pause().is_paused();
+        let _cursor_guard = if already_paused_or_stopped {
+            None
+        } else {
+            match (self.cursor_phases(), cursor_target.as_ref()) {
+                (Some(phases), Some(target)) => {
+                    self.remember_cursor_target(target);
+                    Some(phases.track(
+                        target,
+                        CallKey::Text(format!("{}\u{0}{}", ctx.cell_id, ctx.call_id)),
+                    ))
+                }
+                _ => None,
             }
-            _ => None,
         };
         match method {
             AppMethod::ListApps | AppMethod::ListWindows => {
@@ -3331,6 +3421,10 @@ impl AppEngine for CuaAppEngine {
 
     async fn set_agent_cursor_enabled(&self, enabled: bool) -> bool {
         CuaAppEngine::set_agent_cursor_enabled(self, enabled).await
+    }
+
+    fn host_cursor_allowed(&self) -> bool {
+        self.cursor_config().show_agent_cursor
     }
 
     fn control_state(&self) -> goat2_contracts::ComputerUseControlState {
@@ -3435,7 +3529,7 @@ mod tests {
     }
 
     #[test]
-    fn focus_lands_on_either_flag_v1_835() {
+    fn focus_lands_on_either_flag() {
         assert!(focus_landed(
             &json!({"focused": false, "focus_confirmed": true})
         ));
@@ -4724,13 +4818,13 @@ read line
                 .expect("type_text");
             eprintln!("typed: {} ({:?})", typed.value, typed.effect);
             assert_ne!(typed.effect, Effect::NotSent, "{:?}", typed.value);
-            // verify_state is the same read as get_window_state (v1).
+            // verify_state is the same read as get_window_state.
             let verified = engine
                 .call(at(4), AppMethod::VerifyState, json!({}))
                 .await
                 .expect("verify_state");
             assert!(verified.value["observationId"].is_string(), "{}", verified.value);
-            // select_text on the text area of that read (v1 makeSelectText).
+            // select_text on the text area of that read.
             let area = verified.value["elements"]
                 .as_array()
                 .into_iter()
@@ -6209,5 +6303,398 @@ for raw in sys.stdin:
         );
         assert_eq!(move_pts.len(), 1);
         assert!(!move_pts[0].1);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn desktop_cua_actions_emit_cursor_phases_points_and_hub_snapshots() {
+        use goat2_contracts::AgentCursorPhase;
+
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("calls.jsonl");
+        let extra = r#"
+        if name == "list_apps":
+            send({"jsonrpc": "2.0", "id": req_id, "result": ok_result({"apps": [
+                {"pid": 42, "bundle_id": "com.apple.TextEdit", "name": "TextEdit"}
+            ]})})
+            handled = True
+        elif name == "list_windows":
+            send({"jsonrpc": "2.0", "id": req_id, "result": ok_result({"windows": [
+                {"pid": 42, "window_id": 7, "title": "Doc", "layer": 0, "bounds": {"x": 100, "y": 50, "width": 400, "height": 200}}
+            ]})})
+            handled = True
+        elif name == "get_window_state":
+            if args.get("include_screenshot"):
+                png_1x1 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+                send({"jsonrpc": "2.0", "id": req_id, "result": {
+                    "isError": False,
+                    "content": [
+                        {"type": "text", "text": "window"},
+                        {"type": "image", "mimeType": "image/png", "data": png_1x1}
+                    ],
+                    "structuredContent": {
+                        "pid": 42,
+                        "window_id": 7,
+                        "window_title": "Doc",
+                        "snapshot_id": "snap-1",
+                        "window_bounds": {"x": 100, "y": 50, "width": 400, "height": 200},
+                        "screenshot_width": 1,
+                        "screenshot_height": 1,
+                        "screenshot_scale": 1.0,
+                        "capture_id": "cap-1"
+                    }
+                }})
+            else:
+                send({"jsonrpc": "2.0", "id": req_id, "result": ok_result({
+                    "pid": 42,
+                    "window_id": 7,
+                    "window_title": "Doc",
+                    "snapshot_id": "snap-1",
+                    "window_bounds": {"x": 100, "y": 50, "width": 400, "height": 200},
+                    "tree_markdown": "- [0] AXWindow \"Doc\"\n  - [1] AXButton \"Save\"",
+                    "elements_complete": True,
+                    "elements": [
+                        {"element_index": 0, "element_token": "tok-win", "role": "AXWindow", "label": "Doc", "frame": {"x": 100, "y": 50, "w": 400, "h": 200}},
+                        {"element_index": 1, "parent_index": 0, "element_token": "tok-save", "role": "AXButton", "label": "Save", "actions": ["AXPress"], "frame": {"x": 180, "y": 90, "w": 40, "h": 20}}
+                    ]
+                })})
+            handled = True
+"#;
+        let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, extra);
+        let exe = write_fake_mcp_executable(dir.path(), "fake-driver-cursor-phases-hub", &script);
+        let launch = DriverLaunch {
+            executable: exe,
+            state_dir: dir.path().join("cua"),
+            helper: None,
+        };
+        let desk = Arc::new(Desk::default());
+        *desk.answer.lock().unwrap() = Some(AppAnswer::AlwaysAllow);
+
+        let hub = crate::cursor::CursorHub::new();
+        let flusher = tokio::spawn(hub.clone().run());
+        let (_, mut hub_rx) = hub.subscribe(&ThreadId::new("thread-1"));
+        let recorded = Arc::new(std::sync::Mutex::new(
+            Vec::<crate::cursor::CursorPhaseEvent>::new(),
+        ));
+        let rec_sink = recorded.clone();
+        let hub_sink = hub.clone();
+        let phases = ScreenCursorPhases::new(move |event| {
+            rec_sink.lock().unwrap().push(event.clone());
+            if !event.overlay_only {
+                hub_sink.publish(event.thread_id, event.snapshot);
+            }
+        });
+
+        let engine = CuaAppEngine::new(Some(launch), None, desk).with_cursor_phases(phases);
+
+        let make_ctx = |call_id: u64, binding, target_ref| AppCallCtx {
+            thread: ThreadId::new("thread-1"),
+            run_id: RunId::new("run-1"),
+            turn_id: "turn-1".into(),
+            cell_id: "cell-1".into(),
+            call_id,
+            binding,
+            target_ref,
+            limits: AppLimits::default(),
+            deadline: tokio::time::Instant::now() + Duration::from_secs(10),
+        };
+        let app_binding = Some(AppBinding {
+            pid: 42,
+            window_id: 7,
+        });
+        let app_ref = Some(json!({
+            "kind": "app",
+            "environmentId": "thread-1",
+            "runId": "run-1",
+            "turnId": "turn-1",
+            "id": "target-1",
+            "generation": 1
+        }));
+
+        // 1. Bind the window.
+        let _ = engine
+            .call(
+                make_ctx(1, None, None),
+                AppMethod::BindApp,
+                json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
+            )
+            .await
+            .expect("bind_app");
+
+        // 2. Observe populates element frames and emits Thinking -> Resting.
+        let obs = engine
+            .call(
+                make_ctx(2, app_binding, app_ref.clone()),
+                AppMethod::GetAccessibilityTree,
+                json!({}),
+            )
+            .await
+            .expect("observe");
+        let save_ref = obs.value["elements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["name"] == "Save")
+            .unwrap()["ref"]
+            .clone();
+
+        // 3. Click on the observed Save button emits Thinking -> Acting(0.25, 0.25) -> Resting.
+        let _ = engine
+            .call(
+                make_ctx(3, app_binding, app_ref.clone()),
+                AppMethod::Click,
+                json!({"elementRef": save_ref}),
+            )
+            .await
+            .expect("click Save");
+
+        // 4. Screenshot hides the cursor with Capture reason.
+        let _ = engine
+            .call(
+                make_ctx(4, app_binding, app_ref.clone()),
+                AppMethod::Screenshot,
+                json!({}),
+            )
+            .await
+            .expect("screenshot");
+
+        // 5. Subsequent TypeText after Screenshot resumes on a higher generation.
+        let _ = engine
+            .call(
+                make_ctx(5, app_binding, app_ref.clone()),
+                AppMethod::TypeText,
+                json!({"text": "hello"}),
+            )
+            .await
+            .expect("type_text");
+
+        // 6. EndForeground hides the cursor with Ended reason.
+        let _ = engine
+            .call(
+                make_ctx(6, app_binding, app_ref),
+                AppMethod::EndForeground,
+                json!({}),
+            )
+            .await
+            .expect("end_foreground");
+
+        let events = recorded.lock().unwrap().clone();
+        let summary: Vec<(u64, AgentCursorPhase, Option<CursorHideReason>)> = events
+            .iter()
+            .map(|e| {
+                (
+                    e.snapshot.identity.generation,
+                    e.snapshot.phase.clone(),
+                    e.hide_reason,
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                (1, AgentCursorPhase::Thinking, None),
+                (1, AgentCursorPhase::Resting, None),
+                (1, AgentCursorPhase::Thinking, None),
+                (1, AgentCursorPhase::Acting, None),
+                (1, AgentCursorPhase::Resting, None),
+                (1, AgentCursorPhase::Hidden, Some(CursorHideReason::Capture)),
+                (2, AgentCursorPhase::Thinking, None),
+                (2, AgentCursorPhase::Acting, None),
+                (2, AgentCursorPhase::Resting, None),
+                (2, AgentCursorPhase::Hidden, Some(CursorHideReason::Ended)),
+            ],
+            "unexpected cursor phase sequence: {summary:?}"
+        );
+        // Verify the Acting event carried the exact normalized Save button center (0.25, 0.25).
+        assert_eq!(
+            events[3].snapshot.point,
+            Some(AgentCursorPoint { fx: 0.25, fy: 0.25 })
+        );
+
+        // Verify CursorHub fanned out live frames to thread subscribers and cleared replay on end.
+        let mut received = Vec::new();
+        while let Ok(Some(frame)) =
+            tokio::time::timeout(Duration::from_millis(120), hub_rx.recv()).await
+        {
+            received.push(frame);
+        }
+        assert!(
+            !received.is_empty(),
+            "CursorHub subscriber must receive snapshots"
+        );
+        assert_eq!(received.last().unwrap().phase, AgentCursorPhase::Hidden);
+        let (replay, _) = hub.subscribe(&ThreadId::new("thread-1"));
+        assert!(replay.is_empty(), "ended target leaves no stale replay");
+        flusher.abort();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn desktop_cua_cursor_phases_handle_emergency_stop_pause_and_approval_wait() {
+        use goat2_contracts::AgentCursorPhase;
+
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("calls.jsonl");
+        let extra = r#"
+        if name == "list_apps":
+            send({"jsonrpc": "2.0", "id": req_id, "result": ok_result({"apps": [
+                {"pid": 42, "bundle_id": "com.apple.TextEdit", "name": "TextEdit"},
+                {"pid": 43, "bundle_id": "com.apple.Notes", "name": "Notes"}
+            ]})})
+            handled = True
+        elif name == "list_windows":
+            send({"jsonrpc": "2.0", "id": req_id, "result": ok_result({"windows": [
+                {"pid": 42, "window_id": 7, "title": "Doc", "layer": 0, "bounds": {"x": 0, "y": 0, "width": 400, "height": 200}},
+                {"pid": 43, "window_id": 8, "title": "Note", "layer": 0, "bounds": {"x": 0, "y": 0, "width": 400, "height": 200}}
+            ]})})
+            handled = True
+"#;
+        let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, extra);
+        let exe = write_fake_mcp_executable(dir.path(), "fake-driver-cursor-lifecycle", &script);
+        let launch = DriverLaunch {
+            executable: exe,
+            state_dir: dir.path().join("cua"),
+            helper: None,
+        };
+        let desk = Arc::new(Desk::default());
+        *desk.answer.lock().unwrap() = Some(AppAnswer::AlwaysAllow);
+
+        let recorded = Arc::new(std::sync::Mutex::new(
+            Vec::<crate::cursor::CursorPhaseEvent>::new(),
+        ));
+        let sink = recorded.clone();
+        let phases = ScreenCursorPhases::new(move |event| {
+            sink.lock().unwrap().push(event);
+        });
+        let engine = CuaAppEngine::new(Some(launch), None, desk.clone());
+        engine.set_cursor_phases(phases);
+
+        let make_ctx = |call_id: u64, binding, target_ref| AppCallCtx {
+            thread: ThreadId::new("thread-1"),
+            run_id: RunId::new("run-1"),
+            turn_id: "turn-1".into(),
+            cell_id: "cell-1".into(),
+            call_id,
+            binding,
+            target_ref,
+            limits: AppLimits::default(),
+            deadline: tokio::time::Instant::now() + Duration::from_secs(10),
+        };
+        let app_binding = Some(AppBinding {
+            pid: 42,
+            window_id: 7,
+        });
+        let app_ref = Some(json!({
+            "kind": "app",
+            "environmentId": "thread-1",
+            "runId": "run-1",
+            "turnId": "turn-1",
+            "id": "target-1",
+            "generation": 1
+        }));
+
+        let _ = engine
+            .call(
+                make_ctx(1, None, None),
+                AppMethod::BindApp,
+                json!({"bundle_id": "com.apple.TextEdit", "window_id": 7}),
+            )
+            .await
+            .expect("bind");
+
+        let _ = engine
+            .call(
+                make_ctx(2, app_binding, app_ref.clone()),
+                AppMethod::PressKey,
+                json!({"key": "a"}),
+            )
+            .await
+            .expect("press_key");
+
+        // 1. Emergency stop hides cursor immediately and allows resumable recovery after resume.
+        let _ = engine.emergency_stop_esc().await;
+        assert!(engine.resume_from_emergency_stop());
+
+        // 2. Next input resumes on generation 2.
+        let _ = engine
+            .call(
+                make_ctx(3, app_binding, app_ref.clone()),
+                AppMethod::PressKey,
+                json!({"key": "b"}),
+            )
+            .await
+            .expect("press_key after resume");
+
+        // 3. Human-input pause followed by an input hides cursor with HumanInput.
+        let now = now_ms();
+        engine.pause().human_input(now, &[(now, None)]);
+        let err = engine
+            .call(
+                make_ctx(4, app_binding, app_ref.clone()),
+                AppMethod::PressKey,
+                json!({"key": "c"}),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), "screen_paused");
+
+        // 4. Person resumes -> next input resumes on generation 3.
+        desk.resumed
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = engine
+            .call(
+                make_ctx(5, app_binding, app_ref.clone()),
+                AppMethod::PressKey,
+                json!({"key": "d"}),
+            )
+            .await
+            .expect("press_key after human resume");
+
+        // 5. Approval wait on another app in the same thread hides cursor with Idle.
+        *desk.answer.lock().unwrap() = None;
+        let err = engine
+            .call(
+                make_ctx(6, None, None),
+                AppMethod::BindApp,
+                json!({"bundle_id": "com.apple.Notes", "window_id": 8}),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), "app_needs_approval");
+
+        let summary: Vec<(u64, AgentCursorPhase, Option<CursorHideReason>)> = recorded
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|e| {
+                (
+                    e.snapshot.identity.generation,
+                    e.snapshot.phase.clone(),
+                    e.hide_reason,
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                (1, AgentCursorPhase::Thinking, None),
+                (1, AgentCursorPhase::Acting, None),
+                (1, AgentCursorPhase::Resting, None),
+                (1, AgentCursorPhase::Hidden, Some(CursorHideReason::Ended)),
+                (2, AgentCursorPhase::Thinking, None),
+                (2, AgentCursorPhase::Acting, None),
+                (2, AgentCursorPhase::Resting, None),
+                (
+                    2,
+                    AgentCursorPhase::Hidden,
+                    Some(CursorHideReason::HumanInput)
+                ),
+                (3, AgentCursorPhase::Thinking, None),
+                (3, AgentCursorPhase::Acting, None),
+                (3, AgentCursorPhase::Resting, None),
+                (3, AgentCursorPhase::Hidden, Some(CursorHideReason::Idle)),
+            ],
+            "unexpected lifecycle cursor sequence: {summary:?}"
+        );
     }
 }

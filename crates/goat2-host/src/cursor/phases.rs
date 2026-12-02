@@ -670,6 +670,11 @@ impl ScreenCursorPhases {
         self.state().view(run_id)
     }
 
+    /// True when no active run has disabled the native cursor overlay.
+    pub fn native_overlay_enabled(&self) -> bool {
+        self.state().disabled_runs.is_empty()
+    }
+
     /// v1 `finishTurn`: forget every target of a finished turn.
     pub fn finish_turn(&self, run_id: &str, turn_id: &str) {
         self.state().finish_turn(run_id, turn_id);

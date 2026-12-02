@@ -311,7 +311,7 @@ async fn an_invite_names_allowed_relays_and_an_accepted_pairing_is_listed_once()
     assert_eq!(op["op"], "service.invite");
     assert_eq!(op["id"], invite.invite_id.as_str());
     let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(invite.qr.strip_prefix("goat://pair?pen=").unwrap())
+        .decode(invite.qr.strip_prefix("goat2://pair?pen=").unwrap())
         .unwrap();
     let text = String::from_utf8_lossy(&payload);
     assert!(text.contains("goat2-pen-relay.pos090001.workers.dev"));
@@ -319,7 +319,7 @@ async fn an_invite_names_allowed_relays_and_an_accepted_pairing_is_listed_once()
     assert!(!format!("{invite:?}").contains(&invite.qr));
 
     let mut events = phones.pairing_events();
-    assert!(
+    assert_eq!(
         phones
             .start_pairing(
                 "AAAAAAAAAAAAAAAA",
@@ -329,7 +329,8 @@ async fn an_invite_names_allowed_relays_and_an_accepted_pairing_is_listed_once()
                 "y".into(),
                 None
             )
-            .is_none(),
+            .unwrap_err(),
+        StartPairingError::Expired,
         "only on the live invite"
     );
     let (pairing, decided) = phones
@@ -573,7 +574,7 @@ async fn create_invite_sets_two_minute_ttl_and_start_pairing_fails_closed_after_
 
     // Fail-closed check: at or past expires_at_ms, start_pairing_at refuses even if the
     // background expiry task has not fired yet.
-    assert!(
+    assert_eq!(
         phones
             .start_pairing_at(
                 &invite.invite_id,
@@ -584,10 +585,11 @@ async fn create_invite_sets_two_minute_ttl_and_start_pairing_fails_closed_after_
                 None,
                 node_expires_at_ms,
             )
-            .is_none(),
+            .unwrap_err(),
+        StartPairingError::Expired,
         "pairing at exact expiry boundary must fail closed"
     );
-    assert!(
+    assert_eq!(
         phones
             .start_pairing_at(
                 &invite.invite_id,
@@ -598,7 +600,8 @@ async fn create_invite_sets_two_minute_ttl_and_start_pairing_fails_closed_after_
                 None,
                 node_expires_at_ms + 1,
             )
-            .is_none(),
+            .unwrap_err(),
+        StartPairingError::Expired,
         "pairing after 2m expiry must fail closed"
     );
     assert!(
@@ -618,7 +621,7 @@ async fn create_invite_sets_two_minute_ttl_and_start_pairing_fails_closed_after_
                 None,
                 node_expires_at_ms - 1,
             )
-            .is_some(),
+            .is_ok(),
         "pairing before expiry must succeed"
     );
 }
@@ -672,7 +675,7 @@ async fn invite_timer_expires_pending_pairings_after_two_minutes() {
     assert!(phones.waiting().is_empty());
 
     // After timer-driven expiry, no new pairings can start on the expired invite.
-    assert!(
+    assert_eq!(
         phones
             .start_pairing(
                 &invite.invite_id,
@@ -682,6 +685,124 @@ async fn invite_timer_expires_pending_pairings_after_two_minutes() {
                 "ios".into(),
                 None,
             )
-            .is_none()
+            .unwrap_err(),
+        StartPairingError::Expired,
     );
+}
+
+#[tokio::test]
+async fn create_invite_emits_goat2_schemes_for_release_and_dev_channels() {
+    let dir = tempfile::tempdir().unwrap();
+    let phones = Arc::new(Phones::load(dir.path()));
+    let (reg, mut lines) = node().await;
+    phones.attach(reg).await;
+    lines.recv().await.unwrap();
+
+    phones.set_node(Some(NodeInfo {
+        channel: PenChannel::Release,
+        node_id: NODE.into(),
+        noise_pub: [7; 32],
+        relays: vec![RELAY.into()],
+    }));
+    let release_invite = phones.create_invite().await.unwrap();
+    lines.recv().await.unwrap();
+    assert!(
+        release_invite.qr.starts_with("goat2://pair?pen="),
+        "expected goat2:// scheme for Release channel"
+    );
+
+    phones.set_node(Some(NodeInfo {
+        channel: PenChannel::Dev,
+        node_id: NODE.into(),
+        noise_pub: [7; 32],
+        relays: vec![RELAY.into()],
+    }));
+    let dev_invite = phones.create_invite().await.unwrap();
+    lines.recv().await.unwrap();
+    assert!(
+        dev_invite.qr.starts_with("goat2-dev://pair?pen="),
+        "expected goat2-dev:// scheme for Dev channel"
+    );
+}
+
+#[tokio::test]
+async fn start_pairing_caps_pending_queue_dedupes_by_noise_pub_and_frees_capacity_after_answer() {
+    let phones = Arc::new(Phones::in_memory());
+    phones.live_invite_for_test("0Fh_z1uKAGoODu_-");
+
+    // Retries from the same phone noise_pub replace its existing pending prompt instead of
+    // duplicating prompts or consuming additional slots.
+    let (first_id, first_rx) = phones
+        .start_pairing(
+            "0Fh_z1uKAGoODu_-",
+            KEY_A,
+            "000001".into(),
+            "Phone A".into(),
+            "ios".into(),
+            None,
+        )
+        .expect("first pairing");
+    let (retry_id, _retry_rx) = phones
+        .start_pairing(
+            "0Fh_z1uKAGoODu_-",
+            KEY_A,
+            "000002".into(),
+            "Phone A".into(),
+            "ios".into(),
+            None,
+        )
+        .expect("retry pairing replaces existing");
+    assert_ne!(first_id, retry_id);
+    assert_eq!(phones.waiting().len(), 1);
+    assert_eq!(phones.waiting()[0].pairing_id, retry_id);
+    assert_eq!(*first_rx.borrow(), Some(Decision::Refused("replaced")));
+
+    let mut ids = vec![retry_id];
+    for idx in 1..MAX_PENDING_PAIRINGS {
+        let key = format!("phone-key-{idx:02}");
+        let (pairing_id, _) = phones
+            .start_pairing(
+                "0Fh_z1uKAGoODu_-",
+                &key,
+                format!("{idx:06}"),
+                format!("Phone {idx}"),
+                "ios".into(),
+                None,
+            )
+            .expect("within bounded pending capacity");
+        ids.push(pairing_id);
+    }
+    assert_eq!(phones.waiting().len(), MAX_PENDING_PAIRINGS);
+
+    assert_eq!(
+        phones
+            .start_pairing(
+                "0Fh_z1uKAGoODu_-",
+                KEY_B,
+                "999999".into(),
+                "Overflow Phone".into(),
+                "android".into(),
+                None,
+            )
+            .unwrap_err(),
+        StartPairingError::QueueFull
+    );
+    assert_eq!(phones.waiting().len(), MAX_PENDING_PAIRINGS);
+
+    // Declining one pending pairing frees a slot immediately.
+    phones.answer(&ids[0], false).await.unwrap();
+    assert_eq!(phones.waiting().len(), MAX_PENDING_PAIRINGS - 1);
+    assert!(
+        phones
+            .start_pairing(
+                "0Fh_z1uKAGoODu_-",
+                KEY_B,
+                "888888".into(),
+                "Recovered Phone".into(),
+                "android".into(),
+                None,
+            )
+            .is_ok()
+    );
+    assert_eq!(phones.waiting().len(), MAX_PENDING_PAIRINGS);
 }

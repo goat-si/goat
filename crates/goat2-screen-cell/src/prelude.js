@@ -1229,7 +1229,34 @@ const __launch = async (query = {}) => {
   __remember({ call: 'launch', verdict: __verdict(reply) });
   return reply.v;
 };
-const __screen = { values: __values, state: __guestState,
+const __frozenPublicResult = (promise) => {
+  const result = new __guestPromise((resolve, reject) => {
+    Promise.prototype.then.call(promise, (value) => {
+      try {
+        const guest = __guestValue(value);
+        resolve(guest !== null && typeof guest === 'object' ? __freeze(guest) : guest);
+      } catch (error) { reject(error); }
+    }, reject);
+  });
+  Object.defineProperty(result, 'then', { value: __guestThen, configurable: true, writable: true });
+  return result;
+};
+const __cursor = (() => {
+  const obj = Object.create(__guestObjectPrototype);
+  obj.state = (...args) => __frozenPublicResult((async () => {
+    if (args.length > 1 || (args.length === 1 && args[0] !== undefined))
+      throw new ScreenError('invalid_argument', 'screen.cursor.state() takes no arguments; nothing was sent.', true);
+    return __call('cursor_state', {});
+  })());
+  obj.setEnabled = (...args) => __frozenPublicResult((async () => {
+    if (args.length !== 1 || typeof args[0] !== 'boolean')
+      throw new ScreenError('invalid_argument', 'screen.cursor.setEnabled(enabled) requires a boolean; nothing was sent.', true);
+    return __call('cursor_set_enabled', { enabled: args[0] });
+  })());
+  __surfaces.add(obj);
+  return Object.freeze(obj);
+})();
+const __screen = { values: __values, state: __guestState, cursor: __cursor,
   get debug() { return __debug; }, set debug(value) { __debug = value === true; },
   discover: async () => {
     const result = { apps: [], windows: [], tabs: [], unavailable: {} };

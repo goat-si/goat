@@ -3178,7 +3178,29 @@ impl Host {
     /// cursor phase tracker and the configured desktop app engine.
     pub async fn set_agent_cursor_enabled(&self, run_id: &str, enabled: bool) -> bool {
         self.inner.cursor_phases.set_enabled(run_id, enabled);
-        self.inner.screen.set_agent_cursor_enabled(enabled).await
+        let overlay_enabled = self.inner.cursor_phases.native_overlay_enabled();
+        self.inner
+            .screen
+            .set_agent_cursor_enabled(overlay_enabled)
+            .await
+    }
+
+    /// Clears per-run cursor state synchronously when a run finishes and asynchronously restores
+    /// native cursor visibility if no other active run has disabled it (without blocking run-end
+    /// publication or the thread fence lock).
+    pub fn finish_cursor_run(&self, run_id: &str) {
+        self.inner.cursor_phases.finish_run(run_id);
+        let overlay_enabled = self.inner.cursor_phases.native_overlay_enabled();
+        let host = self.clone();
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            rt.spawn(async move {
+                let _ = host
+                    .inner
+                    .screen
+                    .set_agent_cursor_enabled(overlay_enabled)
+                    .await;
+            });
+        }
     }
 
     fn spawn_memory_sampler(&self) {

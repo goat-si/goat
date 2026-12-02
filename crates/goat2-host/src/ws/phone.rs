@@ -16,7 +16,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::extract::ws::{Message, WebSocket};
 use axum::extract::{ConnectInfo, State, WebSocketUpgrade};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use futures_util::SinkExt;
 use goat2_contracts::{
@@ -220,9 +220,17 @@ impl PhoneSession {
 async fn upgrade(
     State(app): State<PhoneApp>,
     ConnectInfo(PhoneAddr(client)): ConnectInfo<PhoneAddr>,
-    headers: axum::http::HeaderMap,
+    headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
+    if let Err(rejection) = crate::phone_pairing::validate_origin(&headers) {
+        tracing::warn!(
+            phone = %client.id,
+            reason = rejection.reason(),
+            "phone WebSocket upgrade rejected due to untrusted origin"
+        );
+        return rejection.into_response();
+    }
     if app.gate.is_closed() {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
@@ -408,7 +416,9 @@ pub fn phone_frame_allowed(frame: &ClientFrame) -> bool {
         | ClientFrame::RemoveWorktree { .. }
         | ClientFrame::GetThreadWorkspaceStatus { .. }
         | ClientFrame::RestoreThreadWorkspace { .. }
-        | ClientFrame::McpAppRequest { .. } => true,
+        | ClientFrame::McpAppRequest { .. }
+        // Allowed: emergency computer-use stop from a paired phone (resume stays desktop-only)
+        | ClientFrame::StopComputerUse { .. } => true,
 
         // Denied: desktop screen relay
         ClientFrame::DesktopScreenAttach { .. }
@@ -433,6 +443,10 @@ pub fn phone_frame_allowed(frame: &ClientFrame) -> bool {
         | ClientFrame::RescanGlobalSkills { .. }
         | ClientFrame::RemoveGlobalSkill { .. }
         | ClientFrame::AnswerSecretRequest { .. }
+        | ClientFrame::ListSecrets { .. }
+        | ClientFrame::CreateSecret { .. }
+        | ClientFrame::RotateSecret { .. }
+        | ClientFrame::RevokeSecret { .. }
         // Denied: provider install, auth, and instance management
         | ClientFrame::ProviderInstallStart { .. }
         | ClientFrame::ProviderInstallCancel { .. }
@@ -456,7 +470,7 @@ pub fn phone_frame_allowed(frame: &ClientFrame) -> bool {
         | ClientFrame::ListComputerUseApps { .. }
         | ClientFrame::ListDesktopApps { .. }
         | ClientFrame::RevokeComputerUseApp { .. }
-        | ClientFrame::StopComputerUse { .. }
+        // Resuming computer use stays strictly desktop-only (StopComputerUse is allowed above).
         | ClientFrame::ResumeComputerUse { .. }
         // Denied: host-local memory subsystem maintenance
         | ClientFrame::MemorySyncNow { .. }
@@ -621,6 +635,7 @@ mod tests {
             json!({"type": "query_usage", "reqId": "r-qu", "refresh": true}),
             json!({"type": "archive_bot", "reqId": "r9", "clientRequestId": "c9", "botId": "bot-1"}),
             json!({"type": "restore_bot", "reqId": "r10", "clientRequestId": "c10", "botId": "bot-1"}),
+            json!({"type": "stop_computer_use", "reqId": "cua-stop-1", "clientRequestId": "cid-stop-1", "reason": "phone_emergency_stop"}),
         ];
         for sample in allowed_samples {
             let frame: ClientFrame = serde_json::from_value(sample.clone())
@@ -670,13 +685,34 @@ mod tests {
             json!({"type": "delete_provider_instance", "reqId": "r5", "clientRequestId": "c5", "instanceId": "codex"}),
             json!({"type": "computer_use_permissions", "reqId": "r6", "clientRequestId": "c6"}),
             json!({"type": "list_desktop_apps", "reqId": "r7", "clientRequestId": "c7"}),
-            json!({"type": "stop_computer_use", "reqId": "r8", "clientRequestId": "c8"}),
             json!({"type": "resume_computer_use", "reqId": "r9", "clientRequestId": "c9"}),
             json!({"type": "git_create_branch", "reqId": "r10", "clientRequestId": "c10", "cwd": "/tmp", "branch": "feat/x"}),
             json!({"type": "git_checkout_branch", "reqId": "r11", "clientRequestId": "c11", "cwd": "/tmp", "branch": "main"}),
             json!({"type": "git_delete_branch", "reqId": "r12", "clientRequestId": "c12", "cwd": "/tmp", "branch": "feat/x"}),
             json!({"type": "revert_checkpoint", "reqId": "r13", "clientRequestId": "c13", "threadId": "th-1", "restoreFiles": true}),
             json!({"type": "delete_bot", "reqId": "r11", "clientRequestId": "c11", "botId": "bot-1"}),
+            json!({"type": "list_secrets", "reqId": "sec-1", "clientRequestId": "cid-sec-1"}),
+            json!({
+                "type": "create_secret",
+                "reqId": "sec-2",
+                "clientRequestId": "cid-sec-2",
+                "name": "API_KEY",
+                "scope": "global",
+                "value": "canary-super-secret-value-9f8e7d6c"
+            }),
+            json!({
+                "type": "rotate_secret",
+                "reqId": "sec-3",
+                "clientRequestId": "cid-sec-3",
+                "id": "sec_0123456789abcdef0123456789abcdef",
+                "value": "canary-super-secret-value-9f8e7d6c"
+            }),
+            json!({
+                "type": "revoke_secret",
+                "reqId": "sec-4",
+                "clientRequestId": "cid-sec-4",
+                "id": "sec_0123456789abcdef0123456789abcdef"
+            }),
         ];
         for sample in denied_samples {
             let frame: ClientFrame = serde_json::from_value(sample.clone())
@@ -694,5 +730,214 @@ mod tests {
         assert!(gate.is_closed());
         rx.changed().await.unwrap();
         assert!(*rx.borrow());
+    }
+
+    #[tokio::test]
+    async fn phone_ws_streams_cua_state_allows_stop_denies_resume_and_rejects_untrusted_origin() {
+        use futures_util::StreamExt as _;
+        use tokio_tungstenite::tungstenite::{self, Message as WsMsg};
+
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().to_path_buf();
+        let phone_id = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let phone_key = "ZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmY";
+
+        std::fs::create_dir_all(data_dir.join("mesh")).unwrap();
+        std::fs::write(
+            data_dir.join("mesh/phones.json"),
+            serde_json::to_vec(&json!({
+                "phones": [{
+                    "id": phone_id,
+                    "noisePub": phone_key,
+                    "name": "Test Phone",
+                    "platform": "ios",
+                    "pairedAt": "2026-12-01T00:00:00Z"
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let mut opts =
+            crate::core::HostOptions::new(data_dir.clone(), 1, "ui-token".into(), "/tmp".into());
+        opts.memory_sample = Duration::from_secs(3600);
+        let (store, _) = crate::store::LaneAStore::open_unsynced(&data_dir).unwrap();
+        let fake = crate::engine::fake::FakeEngine::new(crate::engine::fake::FakeScript::default());
+        let stall = crate::stall::StallRecorder::open(&data_dir).unwrap();
+        let host = Arc::new(
+            crate::core::Host::open(opts, Arc::new(store), Arc::new(fake), stall).unwrap(),
+        );
+        let machine: goat2_contracts::MachineRef = serde_json::from_value(json!({
+            "nodeId": "host-env-1",
+            "name": "Host Machine"
+        }))
+        .unwrap();
+        host.set_machine(machine);
+
+        let phones = Arc::new(Phones::load(&data_dir));
+        let gate = PhoneGate::new();
+        let (stream_tx, stream_rx) = mpsc::channel(8);
+        let server = tokio::spawn(serve_phones(
+            stream_rx,
+            phone_router(host.clone(), phones, gate.clone(), WsOptions::default()),
+        ));
+
+        // 1. Untrusted Origin header on /ws upgrade is rejected with HTTP 403.
+        let (client_io, server_io) = tokio::io::duplex(1 << 16);
+        stream_tx
+            .send((
+                peer_io(Vec::new(), server_io),
+                ServiceClient {
+                    id: phone_id.into(),
+                    noise_pub: phone_key.into(),
+                },
+            ))
+            .await
+            .unwrap();
+        let bad_req = tungstenite::http::Request::builder()
+            .uri(format!("ws://pen{PHONE_WS_PATH}"))
+            .header("Host", "pen")
+            .header("Connection", "Upgrade")
+            .header("Upgrade", "websocket")
+            .header("Sec-WebSocket-Version", "13")
+            .header("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+            .header("Origin", "https://evil.example")
+            .body(())
+            .unwrap();
+        let err = tokio_tungstenite::client_async(bad_req, client_io)
+            .await
+            .expect_err("untrusted origin must be rejected on phone WS upgrade");
+        match err {
+            tungstenite::Error::Http(resp) => assert_eq!(resp.status(), StatusCode::FORBIDDEN),
+            other => panic!("expected HTTP 403 rejection, got {other:?}"),
+        }
+
+        // 2. Native mobile client (no Origin) upgrades, gets PhoneHello first, then ComputerUseState.
+        let (client_io, server_io) = tokio::io::duplex(1 << 16);
+        stream_tx
+            .send((
+                peer_io(Vec::new(), server_io),
+                ServiceClient {
+                    id: phone_id.into(),
+                    noise_pub: phone_key.into(),
+                },
+            ))
+            .await
+            .unwrap();
+        let (mut ws, _) =
+            tokio_tungstenite::client_async(format!("ws://pen{PHONE_WS_PATH}"), client_io)
+                .await
+                .expect("native phone connects");
+
+        async fn read_json(
+            ws: &mut tokio_tungstenite::WebSocketStream<tokio::io::DuplexStream>,
+        ) -> serde_json::Value {
+            loop {
+                let msg = tokio::time::timeout(Duration::from_secs(5), ws.next())
+                    .await
+                    .expect("frame timeout")
+                    .expect("stream open")
+                    .expect("valid ws frame");
+                if let WsMsg::Text(text) = msg {
+                    return serde_json::from_str::<serde_json::Value>(&text).unwrap();
+                }
+            }
+        }
+
+        let first = read_json(&mut ws).await;
+        assert_eq!(
+            first["type"], "phone_hello",
+            "first frame must be phone_hello"
+        );
+
+        let initial_cua = read_json(&mut ws).await;
+        assert_eq!(
+            initial_cua["type"], "computer_use_state",
+            "phone socket must receive initial computer_use_state frame"
+        );
+        assert_eq!(initial_cua["emergencyStopped"], false);
+
+        // 3. StopComputerUse is allowed from phone socket and streams updated state.
+        ws.send(WsMsg::Text(
+            json!({
+                "type": "stop_computer_use",
+                "reqId": "req-stop-1",
+                "clientRequestId": "cid-stop-1",
+                "reason": "mobile_emergency_stop"
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+
+        let mut saw_stop_ok = false;
+        let mut saw_stopped_state = false;
+        while !(saw_stop_ok && saw_stopped_state) {
+            let frame = read_json(&mut ws).await;
+            if frame["type"] == "command_result" && frame["reqId"] == "req-stop-1" {
+                assert_eq!(frame["ok"], true, "{frame}");
+                assert_eq!(frame["value"]["computerUseState"]["emergencyStopped"], true);
+                saw_stop_ok = true;
+            } else if frame["type"] == "computer_use_state" && frame["emergencyStopped"] == true {
+                saw_stopped_state = true;
+            }
+        }
+
+        // 4. ResumeComputerUse is strictly rejected on phone socket (desktop-only).
+        ws.send(WsMsg::Text(
+            json!({
+                "type": "resume_computer_use",
+                "reqId": "req-resume-1",
+                "clientRequestId": "cid-resume-1"
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+        let resume_reply = loop {
+            let frame = read_json(&mut ws).await;
+            if frame["type"] == "command_result" && frame["reqId"] == "req-resume-1" {
+                break frame;
+            }
+        };
+        assert_eq!(resume_reply["ok"], false, "{resume_reply}");
+        assert_eq!(resume_reply["error"]["code"], "permission_denied");
+        assert_eq!(resume_reply["error"]["reason"], "not_authorized");
+        assert!(
+            host.inner.computer_use_state.borrow().emergency_stopped,
+            "rejected phone resume must not un-stop computer use"
+        );
+
+        // 5. Secrets management commands are rejected on phone socket and never leak canary values.
+        let canary = "canary-super-secret-value-9f8e7d6c";
+        ws.send(WsMsg::Text(
+            json!({
+                "type": "create_secret",
+                "reqId": "req-sec-1",
+                "clientRequestId": "cid-sec-1",
+                "name": "MOBILE_BLOCKED",
+                "scope": "global",
+                "value": canary
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+        let secret_reply = loop {
+            let frame = read_json(&mut ws).await;
+            if frame["type"] == "command_result" && frame["reqId"] == "req-sec-1" {
+                break frame;
+            }
+        };
+        assert_eq!(secret_reply["ok"], false, "{secret_reply}");
+        assert_eq!(secret_reply["error"]["code"], "permission_denied");
+        assert_eq!(secret_reply["error"]["reason"], "not_authorized");
+        assert!(!secret_reply.to_string().contains(canary));
+
+        gate.close_all();
+        server.abort();
     }
 }

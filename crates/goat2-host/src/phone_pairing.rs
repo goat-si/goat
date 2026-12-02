@@ -18,16 +18,19 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
-use axum::body::Bytes;
+use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, DefaultBodyLimit, State};
-use axum::http::StatusCode;
+use axum::http::header::{CACHE_CONTROL, ORIGIN};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Request, StatusCode};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use goat2_mesh::pen::ServicePairing;
 use serde::Deserialize;
 use tokio::sync::{mpsc, watch};
 
 use crate::api::WsHost;
-use crate::phones::{Decision, Phones};
+use crate::http_guard::{DESKTOP_RENDERER_ORIGINS, GuardRejection, parse_canonical_origin};
+use crate::phones::{Decision, Phones, StartPairingError};
 use crate::ws::peer::PeerIo;
 
 pub const PAIR_PATH: &str = "/api/pen/pair";
@@ -103,11 +106,77 @@ struct PairingApp {
 /// Who this machine is for a phone, asked at answer time ([phone_machine] on the host).
 pub type MachineFn = Arc<dyn Fn() -> Option<(String, String)> + Send + Sync>;
 
+/// Strict `Origin` and `Sec-Fetch-Site` validation for phone pairing HTTP and phone WebSocket
+/// endpoints.
+///
+/// Native mobile clients communicating over Pen do not send browser `Origin` or `Sec-Fetch-Site`
+/// headers and continue to pass. Any browser request carrying a duplicate, malformed, `"null"`,
+/// or untrusted `Origin` (or cross-site/same-site fetch metadata without a trusted app origin) is
+/// rejected fail-closed with `403 Forbidden`.
+pub(crate) fn validate_origin(headers: &HeaderMap) -> Result<(), GuardRejection> {
+    let mut origins = headers.get_all(ORIGIN).iter();
+    let trusted_origin = if let Some(raw_value) = origins.next() {
+        if origins.next().is_some() {
+            return Err(GuardRejection::DuplicateOrigin);
+        }
+        let raw_str = raw_value
+            .to_str()
+            .map_err(|_| GuardRejection::InvalidOrigin)?;
+        let canonical =
+            parse_canonical_origin(raw_str).map_err(|_| GuardRejection::InvalidOrigin)?;
+        if !DESKTOP_RENDERER_ORIGINS.contains(&canonical.as_str()) {
+            return Err(GuardRejection::OriginNotAllowed);
+        }
+        true
+    } else {
+        false
+    };
+
+    let fetch_site_header = HeaderName::from_static("sec-fetch-site");
+    let mut fetch_sites = headers.get_all(&fetch_site_header).iter();
+    if let Some(raw_value) = fetch_sites.next() {
+        if fetch_sites.next().is_some() {
+            return Err(GuardRejection::DuplicateSecFetchSite);
+        }
+        let raw_str = raw_value
+            .to_str()
+            .map_err(|_| GuardRejection::InvalidSecFetchSite)?;
+        if !raw_str.is_ascii() || raw_str.bytes().any(|b| b.is_ascii_control()) {
+            return Err(GuardRejection::InvalidSecFetchSite);
+        }
+        match raw_str.trim().to_ascii_lowercase().as_str() {
+            "same-origin" => {}
+            "none" if trusted_origin => {}
+            "none" => return Err(GuardRejection::FetchMetadataRejected),
+            "same-site" if trusted_origin => {}
+            "same-site" => return Err(GuardRejection::SameSiteRejected),
+            "cross-site" if trusted_origin => {}
+            "cross-site" => return Err(GuardRejection::CrossSiteRejected),
+            _ => return Err(GuardRejection::InvalidSecFetchSite),
+        }
+    }
+
+    Ok(())
+}
+
+async fn pairing_origin_middleware(req: Request<Body>, next: Next) -> Response {
+    if let Err(rejection) = validate_origin(req.headers()) {
+        tracing::warn!(
+            reason = rejection.reason(),
+            method = %req.method(),
+            "phone_pairing rejected request with untrusted origin"
+        );
+        return rejection.into_response();
+    }
+    next.run(req).await
+}
+
 /// The pairing router (only ever served by [serve_pairings]).
 pub fn pairing_router(machine: MachineFn, phones: Arc<Phones>) -> Router {
     Router::new()
         .route(PAIR_PATH, axum::routing::post(pair))
         .route(PAIR_RESULT_PATH, axum::routing::get(result))
+        .layer(middleware::from_fn(pairing_origin_middleware))
         .layer(DefaultBodyLimit::max(BODY_CAP))
         .with_state(PairingApp { machine, phones })
 }
@@ -138,6 +207,21 @@ fn refused(reason: &'static str) -> Response {
         axum::Json(serde_json::json!({ "reason": reason })),
     )
         .into_response()
+}
+
+fn queue_full() -> Response {
+    let mut response = (
+        StatusCode::TOO_MANY_REQUESTS,
+        axum::Json(serde_json::json!({
+            "reason": "too_many_pending",
+            "message": "too many pairing requests are already pending",
+        })),
+    )
+        .into_response();
+    response
+        .headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
 }
 
 fn is_phone_id(s: &str) -> bool {
@@ -180,12 +264,13 @@ async fn pair(
         platform,
         replaces,
     ) {
-        Some((_, decided)) => {
+        Ok((_, decided)) => {
             tracing::info!("phone pairing waits for the person");
             *started = Some(decided);
             StatusCode::ACCEPTED.into_response()
         }
-        None => refused("expired"),
+        Err(StartPairingError::Expired) => refused("expired"),
+        Err(StartPairingError::QueueFull) => queue_full(),
     }
 }
 

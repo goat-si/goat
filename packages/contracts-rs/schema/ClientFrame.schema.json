@@ -1903,6 +1903,10 @@
       "pattern": "\\S",
       "type": "string"
     },
+    "SecretPlaintext": {
+      "description": "Write-only secret plaintext carried on client create and rotate commands.\nNever printed in `Debug` output, never echoed in deserialization errors, and never returned on\nany host frame.",
+      "type": "string"
+    },
     "SecretReference": {
       "description": "v1 `SecretReference`: a pointer into a password manager (stage 2), e.g. a 1Password `op://` path.\nReading applies v1's checks (provider slug of at most 64, one-line reference of at most 1024\nUTF-16 units, both trimmed and non-blank); read errors and `Debug` never show the reference.",
       "properties": {
@@ -2030,6 +2034,17 @@
           "type": "object"
         }
       ]
+    },
+    "SecretScope": {
+      "description": "Scope category for a host-managed secret.",
+      "enum": [
+        "global",
+        "project",
+        "provider",
+        "mcp",
+        "webhook"
+      ],
+      "type": "string"
     },
     "SnoozePresetDayKnown": {
       "enum": [
@@ -3640,6 +3655,142 @@
         "threadId",
         "requestId",
         "answer"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "List metadata-only descriptors for host-managed secrets. Never returns raw secret values.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "list_secrets",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Create a host-managed secret in the owner-only local vault and return its metadata entry.\nRaw secret bytes are never logged, cached in the dedupe store, or echoed in any reply or error.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "domain": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "scope": {
+          "$ref": "#/$defs/SecretScope"
+        },
+        "type": {
+          "const": "create_secret",
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/SecretPlaintext"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "name",
+        "scope",
+        "value"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Rotate the stored value of an existing host-managed secret and return its updated metadata.\nRaw secret bytes are never logged, cached in the dedupe store, or echoed in any reply or error.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "rotate_secret",
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/SecretPlaintext"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "id",
+        "value"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Revoke and delete a host-managed secret by id.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "revoke_secret",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "id"
       ],
       "type": "object"
     },

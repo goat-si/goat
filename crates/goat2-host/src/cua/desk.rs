@@ -2004,7 +2004,7 @@ mod tests {
         use std::sync::Arc;
         use std::time::Duration;
 
-        // Person-only commands are denied on phone / remote surfaces.
+        // Emergency stop is allowed from paired phones; resume remains desktop-only.
         let stop_frame: goat2_contracts::ClientFrame = serde_json::from_value(serde_json::json!({
             "type": "stop_computer_use",
             "reqId": "r-stop",
@@ -2019,7 +2019,7 @@ mod tests {
                 "clientRequestId": "c-resume"
             }))
             .unwrap();
-        assert!(!crate::ws::phone::phone_frame_allowed(&stop_frame));
+        assert!(crate::ws::phone::phone_frame_allowed(&stop_frame));
         assert!(!crate::ws::phone::phone_frame_allowed(&resume_frame));
 
         let dir = tempfile::tempdir().unwrap();

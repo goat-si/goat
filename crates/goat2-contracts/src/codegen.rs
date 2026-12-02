@@ -394,6 +394,10 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<SecretRequest>(&cfg)?;
         export::<SecretRequestAnswerInput>(&cfg)?;
         export::<SecretRequestFailureReason>(&cfg)?;
+        export::<SecretScope>(&cfg)?;
+        export::<SecretSourceKind>(&cfg)?;
+        export::<SecretPlaintext>(&cfg)?;
+        export::<ManagedSecretEntry>(&cfg)?;
         export::<McpAppRequestErrorReason>(&cfg)?;
         export::<WorktreesDirectoryStatus>(&cfg)?;
         export::<WorktreeMcpHandoffInput>(&cfg)?;

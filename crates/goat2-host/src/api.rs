@@ -499,6 +499,10 @@ pub trait WsHost: Send + Sync + 'static {
     ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::UsageLedgerSnapshot>> {
         None
     }
+    /// Whether the usage ledger has completed at least one scan (`Some(false)` = cache is cold).
+    fn usage_has_scanned(&self) -> Option<bool> {
+        None
+    }
     /// One-shot multi-window usage ledger query (`query_usage`); None = usage ledger not wired.
     async fn query_usage(&self, refresh: bool) -> Option<goat2_contracts::UsageLedgerSnapshot> {
         let _ = refresh;

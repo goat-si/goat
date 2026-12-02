@@ -414,6 +414,10 @@ pub struct UsageLedgerConfig {
     pub pricing_url: String,
     /// Freshness TTL for the on-disk LiteLLM pricing cache.
     pub pricing_cache_ttl: Duration,
+    /// Whether `UsageLedgerService::start_background` automatically starts the periodic remote
+    /// pricing refresh loop (disabled by default in `UsageLedgerConfig::new` so unit and
+    /// integration tests never invoke external network tools unless opted in).
+    pub pricing_auto_refresh: bool,
     /// Static per-host model price overrides layered on top of disk overrides.
     pub pricing_overrides: BTreeMap<String, ModelPriceOverride>,
     /// Maximum length of a single JSONL line buffered into memory (default: 4 MiB).
@@ -458,6 +462,7 @@ impl UsageLedgerConfig {
             pricing_overrides_path,
             pricing_url: DEFAULT_LITELLM_PRICING_URL.to_owned(),
             pricing_cache_ttl: DEFAULT_PRICING_CACHE_TTL,
+            pricing_auto_refresh: false,
             pricing_overrides: BTreeMap::new(),
             max_line_bytes: Self::DEFAULT_MAX_LINE_BYTES,
             max_bytes_per_file_per_scan: Self::DEFAULT_MAX_BYTES_PER_FILE_PER_SCAN,

@@ -20,6 +20,7 @@ import type { GitDeleteBranchResult } from "./GitDeleteBranchResult.ts";
 import type { GitStatusResult } from "./GitStatusResult.ts";
 import type { GlobalSkillsInventory } from "./GlobalSkillsInventory.ts";
 import type { InputId } from "./InputId.ts";
+import type { ManagedSecretEntry } from "./ManagedSecretEntry.ts";
 import type { McpAppCallToolResult } from "./McpAppCallToolResult.ts";
 import type { McpAppReadResourceResult } from "./McpAppReadResourceResult.ts";
 import type { McpAppToolInfo } from "./McpAppToolInfo.ts";
@@ -284,4 +285,16 @@ scheduledTaskDeleted?: boolean,
 /**
  * Result of `run_scheduled_task`.
  */
-scheduledTaskRun?: ScheduledTaskRunResult, };
+scheduledTaskRun?: ScheduledTaskRunResult,
+/**
+ * Result of `list_secrets`: metadata-only secret entries (never raw values).
+ */
+secrets?: Array<ManagedSecretEntry>,
+/**
+ * Result of `create_secret` and `rotate_secret`: metadata-only secret entry (never raw value).
+ */
+secret?: ManagedSecretEntry,
+/**
+ * Result of `revoke_secret`: id of the revoked host-managed secret.
+ */
+revokedSecretId?: string, };

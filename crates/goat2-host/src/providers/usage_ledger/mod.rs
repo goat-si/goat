@@ -161,6 +161,17 @@ impl UsageLedger {
             .refresh_remote(url, fetcher, self.config.pricing_cache_path.as_deref())
     }
 
+    /// Install a pre-fetched, parsed LiteLLM pricing catalog and atomically persist to
+    /// `config.pricing_cache_path` when configured.
+    pub fn install_pricing_entries(
+        &mut self,
+        url: &str,
+        entries: BTreeMap<String, CatalogModelPricing>,
+    ) -> Result<usize, String> {
+        self.pricing
+            .install_remote_entries(url, entries, self.config.pricing_cache_path.as_deref())
+    }
+
     /// Record a direct in-memory [`UsageEvent`] (for providers without scanned logs).
     pub fn record_event(&mut self, event: UsageEvent) {
         if !event.tokens.is_zero() || event.reported_cost_usd.is_some() {
@@ -170,16 +181,18 @@ impl UsageLedger {
 
     /// Run an incremental scan pass without writing the cursor file to disk.
     pub fn scan_without_save(&mut self) -> ScanStats {
-        scanner::scan_all(&self.config, &mut self.store)
+        scanner::scan_all_with_pricing(&self.config, &mut self.store, Some(&self.pricing)).0
     }
 
     /// Run an incremental scan pass and atomically persist the cursor file when
     /// `config.cursor_path` is configured and committed state changed (or no cursor file
     /// exists yet). Unchanged partial-trailing passes do not trigger redundant disk writes.
     pub fn scan(&mut self) -> std::io::Result<ScanStats> {
-        let stats = self.scan_without_save();
+        let (stats, store_dirty) =
+            scanner::scan_all_with_pricing(&self.config, &mut self.store, Some(&self.pricing));
         if let Some(path) = self.config.cursor_path.as_deref() {
-            let changed = stats.bytes_read > 0
+            let changed = store_dirty
+                || stats.bytes_read > 0
                 || stats.events_added > 0
                 || stats.files_reset_rotated > 0
                 || stats.files_pruned > 0
@@ -199,14 +212,25 @@ impl UsageLedger {
         Ok(())
     }
 
-    /// Iterate over raw normalized usage events across all files and direct records
-    /// (before cross-file deduplication).
+    /// Iterate over raw normalized usage events across all active files, archived rotated/deleted
+    /// files, and direct records (before cross-file deduplication).
     pub fn raw_events(&self) -> impl Iterator<Item = &UsageEvent> {
         self.store
             .files
             .values()
             .flat_map(|cursor| cursor.events.iter())
+            .chain(
+                self.store
+                    .archived_files
+                    .iter()
+                    .flat_map(|cursor| cursor.events.iter()),
+            )
             .chain(self.direct_events.iter())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cursor_store_archived_len(&self) -> usize {
+        self.store.archived_files.len()
     }
 
     /// Collect all usage events after cross-file deduplication (collapsing matching

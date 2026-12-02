@@ -29,13 +29,32 @@ pub fn subscriber<W>(
 where
     W: for<'w> MakeWriter<'w> + Send + Sync + 'static,
 {
-    tracing_subscriber::registry().with(
-        tracing_subscriber::fmt::layer()
-            .with_writer(writer)
-            .with_ansi(ansi)
-            .with_filter(filter)
-            .with_filter(tracing_subscriber::filter::filter_fn(allowed)),
-    )
+    subscriber_with_host_log(filter, writer, ansi, None)
+}
+
+/// The subscriber main installs with an optional structured [`crate::diagnostics::HostLogWriter`]
+/// layer so host tracing events flow into the rotated `host.jsonl` ring and file alongside stderr.
+pub fn subscriber_with_host_log<W>(
+    filter: EnvFilter,
+    writer: W,
+    ansi: bool,
+    host_log: Option<crate::diagnostics::HostLogWriter>,
+) -> impl tracing::Subscriber + Send + Sync
+where
+    W: for<'w> MakeWriter<'w> + Send + Sync + 'static,
+{
+    let fmt_layer = tracing_subscriber::fmt::layer()
+        .with_writer(writer)
+        .with_ansi(ansi)
+        .with_filter(tracing_subscriber::filter::filter_fn(allowed));
+    let host_layer = host_log.map(|log| {
+        log.tracing_layer()
+            .with_filter(tracing_subscriber::filter::filter_fn(allowed))
+    });
+    tracing_subscriber::registry()
+        .with(filter)
+        .with(fmt_layer)
+        .with(host_layer)
 }
 
 #[cfg(test)]
@@ -84,5 +103,45 @@ mod tests {
         ] {
             assert!(written.contains(kept), "{written}");
         }
+    }
+
+    #[test]
+    fn host_log_layer_captures_and_redacts_tracing_events_while_filtering_transport() {
+        let dir = tempfile::tempdir().unwrap();
+        let host_log = crate::diagnostics::HostLogWriter::open(dir.path()).unwrap();
+        let buffer = Buffer::default();
+        let writer = buffer.clone();
+        let subscriber = super::subscriber_with_host_log(
+            tracing_subscriber::EnvFilter::new("trace"),
+            move || writer.clone(),
+            false,
+            Some(host_log.clone()),
+        );
+        let fake_sk = "sk-proj-ABCDEFGHIJKLMNOP1234567890";
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::trace!(target: "tungstenite::protocol", "Received message SECRET-WS");
+            tracing::warn!(
+                target: "goat2_host::test",
+                token = fake_sk,
+                code = 503u64,
+                "upstream warning with key={fake_sk}"
+            );
+            tracing::error!(target: "goat2_host::test", "fatal diagnostic line");
+        });
+
+        let entries = host_log.recent(10, None, None);
+        assert_eq!(entries.len(), 2, "{entries:?}");
+        assert_eq!(entries[0].level, crate::diagnostics::HostLogLevel::Warn);
+        assert_eq!(entries[0].category, "goat2_host::test");
+        assert!(!entries[0].message.contains(fake_sk), "{:?}", entries[0]);
+        let fields_json = serde_json::to_string(&entries[0].fields).unwrap();
+        assert!(!fields_json.contains(fake_sk), "{fields_json}");
+        assert!(fields_json.contains("503"), "{fields_json}");
+        assert_eq!(entries[1].level, crate::diagnostics::HostLogLevel::Error);
+        assert_eq!(entries[1].message, "fatal diagnostic line");
+
+        let on_disk = std::fs::read_to_string(host_log.path()).unwrap();
+        assert!(!on_disk.contains("SECRET-WS"), "{on_disk}");
+        assert!(!on_disk.contains(fake_sk), "{on_disk}");
     }
 }
