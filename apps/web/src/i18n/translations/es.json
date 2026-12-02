@@ -1,6 +1,7 @@
 {
   "00110a6838484265": "No hay hosts de Expo.",
   "001dec08c2317790": "Hora",
+  "002964e242acb354": "Otra respuesta",
   "002c2e4a8d3d9e78": "Disponibilidad de {label}",
   "002fa063deda988d": "Para el modo oscuro",
   "0038788a6ebd5e09": "Escribe las instrucciones que deben usar los entornos seleccionados.",
@@ -329,6 +330,7 @@
   "167406fb41c2f299": "GOAT se reiniciará sin Tailscale Serve.",
   "169a7d3d5366d94f": "Dirección del nodo central",
   "16bde6c59ac7bb22": "Revocando…",
+  "16c7399e366bb4fa": "Responder",
   "16d64f650840fe06": "Mostrar código",
   "16dfd6305f3951a3": "Terminal: Cerrar",
   "16e620e21eb69fbd": "segundos",
@@ -1424,6 +1426,7 @@
   "5c04103935c5510c": "Abrir archivo",
   "5c05c11095f5fba8": "Indexando archivos del proyecto…",
   "5c17613bac933fdc": "Tus instrucciones guían los mensajes de commit y los títulos y descripciones de las solicitudes.",
+  "5c209420703f32b3": "Reintentar el envío",
   "5c32eecc91573a92": "Cada {count} min",
   "5c5a53ae73e4dc51": "Revisa las memorias que necesitan atención.",
   "5c693e8e156b92bf": "devuelto",

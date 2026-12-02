@@ -1,6 +1,7 @@
 {
   "00110a6838484265": "No Expo hosts.",
   "001dec08c2317790": "Time",
+  "002964e242acb354": "Something else",
   "002c2e4a8d3d9e78": "{label} availability",
   "002fa063deda988d": "For dark mode",
   "0038788a6ebd5e09": "Write the instructions each selected environment should use.",
@@ -329,6 +330,7 @@
   "167406fb41c2f299": "GOAT restarts without Tailscale Serve.",
   "169a7d3d5366d94f": "Hub address",
   "16bde6c59ac7bb22": "Revoking…",
+  "16c7399e366bb4fa": "Reply",
   "16d64f650840fe06": "Show code",
   "16dfd6305f3951a3": "Terminal: Close",
   "16e620e21eb69fbd": "seconds",
@@ -1424,6 +1426,7 @@
   "5c04103935c5510c": "Open file",
   "5c05c11095f5fba8": "Indexing project files…",
   "5c17613bac933fdc": "Your instructions shape commit messages and pull request titles and descriptions.",
+  "5c209420703f32b3": "Retry sending",
   "5c32eecc91573a92": "Every {count} min",
   "5c5a53ae73e4dc51": "Review memories that need attention.",
   "5c693e8e156b92bf": "returned",

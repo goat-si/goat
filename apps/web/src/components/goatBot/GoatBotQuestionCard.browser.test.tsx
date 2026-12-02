@@ -1,3 +1,5 @@
+import { GTProvider } from "gt-react";
+import chinese from "../../i18n/translations/zh.json";
 import type { GoatBotRow } from "@goat/client-runtime/goatBot";
 import type { ReactNode } from "react";
 import { userEvent } from "vite-plus/test/browser";
@@ -86,4 +88,15 @@ it("keeps only the picked row once the question is answered", async () => {
     ),
   );
   await expect.element(screen.getByText("Sending…")).toBeVisible();
+});
+
+it("exposes the free-form answer in the active language", async () => {
+  await using screen = await render(
+    <GTProvider locale="zh" translations={{ zh: chinese }}>
+      {inChat(<GoatBotQuestionCard row={question} body={question.text} onPick={() => {}} />)}
+    </GTProvider>,
+    { router: false },
+  );
+  const other = screen.getByRole("textbox", { name: "其他回答" });
+  await expect.element(other).toHaveAttribute("placeholder", "其他回答");
 });

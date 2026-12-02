@@ -1,6 +1,7 @@
 {
   "00110a6838484265": "Aucun hôte Expo.",
   "001dec08c2317790": "Heure",
+  "002964e242acb354": "Autre réponse",
   "002c2e4a8d3d9e78": "Disponibilité de {label}",
   "002fa063deda988d": "Pour le mode sombre",
   "0038788a6ebd5e09": "Saisissez les consignes à utiliser dans les environnements sélectionnés.",
@@ -329,6 +330,7 @@
   "167406fb41c2f299": "GOAT redémarrera sans Tailscale Serve.",
   "169a7d3d5366d94f": "Adresse du concentrateur",
   "16bde6c59ac7bb22": "Révocation…",
+  "16c7399e366bb4fa": "Répondre",
   "16d64f650840fe06": "Afficher le code",
   "16dfd6305f3951a3": "Terminal : Fermer",
   "16e620e21eb69fbd": "secondes",
@@ -1424,6 +1426,7 @@
   "5c04103935c5510c": "Ouvrir le fichier",
   "5c05c11095f5fba8": "Indexation des fichiers du projet…",
   "5c17613bac933fdc": "Vos consignes guident les messages de commit ainsi que les titres et descriptions des pull requests.",
+  "5c209420703f32b3": "Réessayer l’envoi",
   "5c32eecc91573a92": "Toutes les {count} min",
   "5c5a53ae73e4dc51": "Consultez les mémoires qui nécessitent votre attention.",
   "5c693e8e156b92bf": "restitué",

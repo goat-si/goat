@@ -1,6 +1,7 @@
 {
   "00110a6838484265": "Keine Expo-Hosts.",
   "001dec08c2317790": "Uhrzeit",
+  "002964e242acb354": "Etwas anderes",
   "002c2e4a8d3d9e78": "Verfügbarkeit von {label}",
   "002fa063deda988d": "Für den dunklen Modus",
   "0038788a6ebd5e09": "Gib die Anweisungen für alle ausgewählten Umgebungen ein.",
@@ -329,6 +330,7 @@
   "167406fb41c2f299": "GOAT startet ohne Tailscale Serve neu.",
   "169a7d3d5366d94f": "Hub-Adresse",
   "16bde6c59ac7bb22": "Wird widerrufen…",
+  "16c7399e366bb4fa": "Antworten",
   "16d64f650840fe06": "Code anzeigen",
   "16dfd6305f3951a3": "Terminal: Schließen",
   "16e620e21eb69fbd": "Sekunden",
@@ -1424,6 +1426,7 @@
   "5c04103935c5510c": "Datei öffnen",
   "5c05c11095f5fba8": "Projektdateien werden indiziert…",
   "5c17613bac933fdc": "Deine Anweisungen bestimmen Commit-Nachrichten sowie Titel und Beschreibungen von Pull Requests.",
+  "5c209420703f32b3": "Erneut senden",
   "5c32eecc91573a92": "Alle {count} Min.",
   "5c5a53ae73e4dc51": "Erinnerungen prüfen, die Aufmerksamkeit benötigen.",
   "5c693e8e156b92bf": "zurückgegeben",
