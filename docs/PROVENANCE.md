@@ -3598,6 +3598,8 @@ Pure TS/Web slice wiring v1 thread context chip drag-and-drop into `V1ThreadComp
 
 `apps/web/src/v1/seam/goat2/sidebar/ThreadSidebarList.tsx` adapts the full-row navigation and right-aligned status of GOAT 1 `apps/web/src/components/chat/ThreadRelationshipsControl.tsx:207-255,850-875` (`origin/dev`) for local and launched children.
 
+`apps/web/src/v1/seam/goat2/timeline/screenCellRow.ts` and its test adapt GOAT 1 `apps/server/src/cua/ScreenCellRow.ts` and `ScreenCellRow.test.ts` @ `aff016ec4486d50c56662e879ab93d4ad5d371b8`; this is the formatting and privacy foundation only, pending receipt collection and timeline integration.
+
 ## Wave B-2: Checkpoint Rollback, Turn Fork (`onForkFromRun`) & Codex Mid-Turn Live Diff (2026-12-02)
 
 | GOAT 2 | GOAT 1 (`origin/dev` @ `916b5ccc1b2`) | Treatment |
