@@ -57,6 +57,7 @@ export interface WebviewLruCandidate {
   readonly isRecording: boolean;
   readonly hasBackgroundActivity: boolean;
   readonly isPictureInPicture: boolean;
+  readonly isRestoring?: boolean;
 }
 
 /** Deterministic result of partitioning live webview candidates against the live budget. */
@@ -74,7 +75,8 @@ export function isWebviewLruCandidateProtected(candidate: WebviewLruCandidate): 
     candidate.isAgentAttached ||
     candidate.isRecording ||
     candidate.hasBackgroundActivity ||
-    candidate.isPictureInPicture
+    candidate.isPictureInPicture ||
+    candidate.isRestoring === true
   );
 }
 
@@ -195,6 +197,7 @@ export interface WebviewLruPoolState {
   readonly agentPinnedTabIds: ReadonlySet<string>;
   readonly suspendedByRuntimeTabId: Readonly<Record<string, SuspendedWebviewSnapshot>>;
   readonly restoringByRuntimeTabId: Readonly<Record<string, SuspendedWebviewSnapshot>>;
+  readonly mountGenerationByTabId: Readonly<Record<string, number>>;
   readonly touchTab: (runtimeTabId: string, options?: { readonly pinAgent?: boolean }) => void;
   readonly setAgentPinned: (runtimeTabId: string, pinned: boolean) => void;
   readonly suspendTabs: (snapshots: ReadonlyArray<SuspendedWebviewSnapshot>) => void;
@@ -216,6 +219,7 @@ export const useWebviewLruPoolStore = create<WebviewLruPoolState>()((set) => ({
   agentPinnedTabIds: new Set<string>(),
   suspendedByRuntimeTabId: {},
   restoringByRuntimeTabId: {},
+  mountGenerationByTabId: {},
 
   touchTab: (runtimeTabId, options) => {
     const seq = allocateUseSeq();
@@ -236,6 +240,7 @@ export const useWebviewLruPoolStore = create<WebviewLruPoolState>()((set) => ({
       const suspended = state.suspendedByRuntimeTabId[runtimeTabId];
       let suspendedByRuntimeTabId = state.suspendedByRuntimeTabId;
       let restoringByRuntimeTabId = state.restoringByRuntimeTabId;
+      let mountGenerationByTabId = state.mountGenerationByTabId;
       if (suspended !== undefined) {
         const nextSuspended = { ...state.suspendedByRuntimeTabId };
         delete nextSuspended[runtimeTabId];
@@ -243,6 +248,10 @@ export const useWebviewLruPoolStore = create<WebviewLruPoolState>()((set) => ({
         restoringByRuntimeTabId = {
           ...state.restoringByRuntimeTabId,
           [runtimeTabId]: suspended,
+        };
+        mountGenerationByTabId = {
+          ...state.mountGenerationByTabId,
+          [runtimeTabId]: (state.mountGenerationByTabId[runtimeTabId] ?? 0) + 1,
         };
       }
 
@@ -255,6 +264,7 @@ export const useWebviewLruPoolStore = create<WebviewLruPoolState>()((set) => ({
         agentPinnedTabIds,
         suspendedByRuntimeTabId,
         restoringByRuntimeTabId,
+        mountGenerationByTabId,
       };
     });
   },
@@ -314,8 +324,10 @@ export const useWebviewLruPoolStore = create<WebviewLruPoolState>()((set) => ({
         ? state.liveTabIds
         : new Set([...state.liveTabIds, runtimeTabId]);
       const suspended = state.suspendedByRuntimeTabId[runtimeTabId];
+      const existingRestoring = state.restoringByRuntimeTabId[runtimeTabId];
       let suspendedByRuntimeTabId = state.suspendedByRuntimeTabId;
       let restoringByRuntimeTabId = state.restoringByRuntimeTabId;
+      let shouldBumpMountGeneration = false;
 
       if (suspended !== undefined) {
         const nextSuspended = { ...state.suspendedByRuntimeTabId };
@@ -327,15 +339,25 @@ export const useWebviewLruPoolStore = create<WebviewLruPoolState>()((set) => ({
           ...state.restoringByRuntimeTabId,
           [runtimeTabId]: promoted,
         };
-      } else if (overrideUrl !== undefined && runtimeTabId in state.restoringByRuntimeTabId) {
-        const existing = state.restoringByRuntimeTabId[runtimeTabId];
-        if (existing !== undefined) {
+        shouldBumpMountGeneration = true;
+      } else if (existingRestoring !== undefined) {
+        if (overrideUrl !== undefined) {
           restoringByRuntimeTabId = {
             ...state.restoringByRuntimeTabId,
-            [runtimeTabId]: { ...existing, url: overrideUrl },
+            [runtimeTabId]: { ...existingRestoring, url: overrideUrl },
           };
         }
+        shouldBumpMountGeneration = true;
+      } else if (overrideUrl !== undefined) {
+        shouldBumpMountGeneration = true;
       }
+
+      const mountGenerationByTabId = shouldBumpMountGeneration
+        ? {
+            ...state.mountGenerationByTabId,
+            [runtimeTabId]: (state.mountGenerationByTabId[runtimeTabId] ?? 0) + 1,
+          }
+        : state.mountGenerationByTabId;
 
       return {
         liveTabIds,
@@ -345,6 +367,7 @@ export const useWebviewLruPoolStore = create<WebviewLruPoolState>()((set) => ({
         },
         suspendedByRuntimeTabId,
         restoringByRuntimeTabId,
+        mountGenerationByTabId,
       };
     });
   },
@@ -358,6 +381,7 @@ export const useWebviewLruPoolStore = create<WebviewLruPoolState>()((set) => ({
       const nextSeq = { ...state.lastUsedSeqByTabId };
       const nextSuspended = { ...state.suspendedByRuntimeTabId };
       const nextRestoring = { ...state.restoringByRuntimeTabId };
+      const nextMountGeneration = { ...state.mountGenerationByTabId };
 
       for (const runtimeTabId of runtimeTabIds) {
         if (nextLive.delete(runtimeTabId)) changed = true;
@@ -374,6 +398,10 @@ export const useWebviewLruPoolStore = create<WebviewLruPoolState>()((set) => ({
           delete nextRestoring[runtimeTabId];
           changed = true;
         }
+        if (runtimeTabId in nextMountGeneration) {
+          delete nextMountGeneration[runtimeTabId];
+          changed = true;
+        }
       }
 
       if (!changed) return state;
@@ -383,6 +411,7 @@ export const useWebviewLruPoolStore = create<WebviewLruPoolState>()((set) => ({
         agentPinnedTabIds: nextPinned,
         suspendedByRuntimeTabId: nextSuspended,
         restoringByRuntimeTabId: nextRestoring,
+        mountGenerationByTabId: nextMountGeneration,
       };
     });
   },
@@ -397,6 +426,7 @@ export function resetWebviewLruPoolForTests(): void {
     agentPinnedTabIds: new Set<string>(),
     suspendedByRuntimeTabId: {},
     restoringByRuntimeTabId: {},
+    mountGenerationByTabId: {},
   });
 }
 
@@ -418,9 +448,11 @@ let isReconciling = false;
 
 /**
  * Reconciles the live <webview> pool across all open threads:
- * - Unpins agent-pinned tabs once a human takes over (`controller === "human"`) with no active cursor.
+ * - Keeps agent-pinned, agent-attached, visible, recording, capture-active, PiP, and restoring tabs
+ *   protected from eviction (agent-pinned tabs remain pinned until closed or forgotten).
  * - Evicts LRU idle live tabs beyond `maxLive`, capturing `SuspendedWebviewSnapshot`s and marking
- *   evicted overlays `hasWebContents: false` while keeping tab metadata persisted.
+ *   evicted overlays `hasWebContents: false` with cleared back/forward history while keeping tab
+ *   metadata persisted.
  */
 export function reconcileWebviewLruPool(
   maxLive = MAX_LIVE_WEBVIEWS,
@@ -458,36 +490,22 @@ export function reconcileWebviewLruPool(
       for (const tab of Object.values(threadState.tabs)) {
         if (!openTabIds.has(tab.tabId)) continue;
         const runtimeTabId = tab.runtimeTabId ?? previewRuntimeTabId(threadRef, null, tab.tabId);
-        const desktopOverlay = threadState.desktopByTabId[tab.tabId] ?? null;
-
-        // Auto-unpin agent-opened tabs once a human takes control and no agent cursor remains active.
-        if (
-          useWebviewLruPoolStore.getState().agentPinnedTabIds.has(runtimeTabId) &&
-          desktopOverlay?.controller === "human" &&
-          selectAgentCursorForTab(
-            agentCursorsByThreadId,
-            threadRef.threadId,
-            tab.tabId,
-            runtimeTabId,
-          ).snapshot === null
-        ) {
-          useWebviewLruPoolStore.getState().setAgentPinned(runtimeTabId, false);
-        }
-
         if (!pool.liveTabIds.has(runtimeTabId)) continue;
+        const desktopOverlay = threadState.desktopByTabId[tab.tabId] ?? null;
 
         const presentation = surfaceState.byTabId[runtimeTabId];
         const isVisible = presentation?.visible === true;
         const hasBackgroundActivity = (surfaceState.activityByTabId[runtimeTabId] ?? 0) > 0;
         const isRecording = activeRecordingTabIds.has(runtimeTabId);
         const isPictureInPicture = desktopOverlay?.pictureInPicture === true;
+        const isRestoring = runtimeTabId in pool.restoringByRuntimeTabId;
         const isAgentAttached = isTabAgentAttached({
           threadId: threadRef.threadId,
           tabId: tab.tabId,
           runtimeTabId,
           desktopOverlay,
           agentCursorsByThreadId,
-          agentPinnedTabIds: useWebviewLruPoolStore.getState().agentPinnedTabIds,
+          agentPinnedTabIds: pool.agentPinnedTabIds,
         });
 
         liveEntriesByRuntimeId.set(runtimeTabId, {
@@ -504,6 +522,7 @@ export function reconcileWebviewLruPool(
           isRecording,
           hasBackgroundActivity,
           isPictureInPicture,
+          isRestoring,
         });
       }
     }
@@ -546,6 +565,8 @@ export function reconcileWebviewLruPool(
         ...entry.desktopOverlay,
         hasWebContents: false,
         loading: false,
+        canGoBack: false,
+        canGoForward: false,
         navStatus: settledNavStatusOnSuspend(
           entry.desktopOverlay.navStatus,
           snapshot.url,

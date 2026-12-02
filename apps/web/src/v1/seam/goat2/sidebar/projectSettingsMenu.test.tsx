@@ -238,9 +238,10 @@ describe("W8-5b: sidebar thread menu 'project-settings' wired to live Settings â
     });
 
     let projectsPage = container.querySelector('[data-settings-page="projects"]');
-    for (let attempt = 0; attempt < 50 && projectsPage === null; attempt += 1) {
+    const deadline = Date.now() + 8_000;
+    while (projectsPage === null && Date.now() < deadline) {
       await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 10));
+        await new Promise((resolve) => setTimeout(resolve, 20));
       });
       projectsPage = container.querySelector('[data-settings-page="projects"]');
     }

@@ -84,7 +84,7 @@ function escapeCssAttributeValue(value: string): string {
   return value.replaceAll("\\", "\\\\").replaceAll('"', '\\"');
 }
 
-function restoreWebviewScrollPosition(
+function restoreViewportWrapperScrollPosition(
   runtimeTabId: string,
   scrollLeft: number,
   scrollTop: number,
@@ -97,12 +97,6 @@ function restoreWebviewScrollPosition(
   const wrapper = document.querySelector<HTMLElement>(`[data-preview-viewport="${escaped}"]`);
   if (wrapper && typeof wrapper.scrollTo === "function") {
     wrapper.scrollTo({ left: safeLeft, top: safeTop });
-  }
-  const webview = document.querySelector<
-    HTMLElement & { readonly executeJavaScript?: (code: string, userGesture?: boolean) => Promise<unknown> }
-  >(`webview[data-preview-tab="${escaped}"]`);
-  if (webview && typeof webview.executeJavaScript === "function") {
-    void webview.executeJavaScript(`window.scrollTo(${safeLeft}, ${safeTop})`, false).catch(() => undefined);
   }
 }
 
@@ -413,11 +407,13 @@ function useBrowserHostLifetime(): void {
           const tab = threadState.tabs[tabId] ?? prevThread?.tabs[tabId];
           const runtimeTabId = tab?.runtimeTabId ?? goat2RuntimeTabId(threadRef, tabId);
 
-          if (nextOverlay?.hasWebContents === true) {
-            const restoring = useWebviewLruPoolStore.getState().restoringByRuntimeTabId[runtimeTabId];
-            if (restoring !== undefined) {
+          const restoring = useWebviewLruPoolStore.getState().restoringByRuntimeTabId[runtimeTabId];
+          if (restoring !== undefined) {
+            if (nextOverlay?.navStatus._tag === "LoadFailed") {
               pool.clearRestoring(runtimeTabId);
-              restoreWebviewScrollPosition(runtimeTabId, restoring.scrollLeft, restoring.scrollTop);
+            } else if (nextOverlay?.hasWebContents === true) {
+              pool.clearRestoring(runtimeTabId);
+              restoreViewportWrapperScrollPosition(runtimeTabId, restoring.scrollLeft, restoring.scrollTop);
             }
           }
 
@@ -499,6 +495,7 @@ export function Goat2BrowserHost() {
   const byThreadKey = useGoat2BrowserTabsStore((state) => state.byThreadKey);
   const liveTabIds = useWebviewLruPoolStore((state) => state.liveTabIds);
   const restoringByRuntimeTabId = useWebviewLruPoolStore((state) => state.restoringByRuntimeTabId);
+  const mountGenerationByTabId = useWebviewLruPoolStore((state) => state.mountGenerationByTabId);
   // Re-render when surfaces open or close so a closed tab's guest unmounts cleanly.
   useRightPanelStore((state) => state.byThreadKey);
   const defaultProfileId = useBrowserDefaults().profileId;
@@ -509,7 +506,7 @@ export function Goat2BrowserHost() {
       <div className="contents" data-electron-browser-host data-goat2-browser-host>
         {tabs.map(({ threadRef, tab, runtimeTabId, viewport, zoomFactor }) => (
           <HostedBrowserWebview
-            key={runtimeTabId}
+            key={`${runtimeTabId}:${mountGenerationByTabId[runtimeTabId] ?? 0}`}
             threadRef={threadRef}
             tabId={tab.tabId}
             runtimeTabId={runtimeTabId}

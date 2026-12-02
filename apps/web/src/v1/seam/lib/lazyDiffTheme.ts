@@ -1,7 +1,8 @@
 // Seam (bundle split): lightweight diff theme name constants and resolver without statically importing
 // @pierre/diffs (used by ChatMarkdown, MarkdownCodeBlock, HighlightedTokens, V2ItemInspector, and
 // lazySyntaxHighlighting via apps/web/vite-plugin-v1.ts).
-import { READABLE_DARK_THEME_NAME, READABLE_LIGHT_THEME_NAME } from "./lazyReadableSyntaxTheme.ts";
+export const READABLE_LIGHT_THEME_NAME = "goat-light";
+export const READABLE_DARK_THEME_NAME = "goat-dark";
 
 export const DIFF_THEME_NAMES = {
   light: "pierre-light",

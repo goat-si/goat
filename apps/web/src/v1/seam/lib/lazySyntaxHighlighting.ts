@@ -1,7 +1,7 @@
 // Seam (bundle split): on-demand replacement for lifted v1 lib/syntaxHighlighting.ts with ZERO static import
-// of @pierre/diffs or @goat/client-runtime/assembly-highlighting. Dynamically loads @pierre/diffs and registers
-// custom extensions, readable syntax themes, and renderTokenLines once on first code-highlight request, loading
-// ONLY the requested language grammar on demand.
+// of @pierre/diffs or @goat/client-runtime/assembly-highlighting. Dynamically loads @pierre/diffs,
+// @goat/client-runtime/assembly-highlighting, and v1/lib/readableSyntaxTheme.ts once on first code-highlight
+// request, loading ONLY the requested language grammar on demand.
 import type {
   DiffsHighlighter,
   HighlighterTypes,
@@ -10,7 +10,6 @@ import type {
 
 import { DIFF_THEME_NAMES } from "./lazyDiffTheme.ts";
 import { bindRenderTokenLines } from "./lazyIncrementalHighlighting.ts";
-import { ensureReadableSyntaxThemes } from "./lazyReadableSyntaxTheme.ts";
 
 /**
  * Highlights' hand-written WASM lexers tokenize large files 10-40x faster than
@@ -20,25 +19,35 @@ import { ensureReadableSyntaxThemes } from "./lazyReadableSyntaxTheme.ts";
 export const PREFERRED_HIGHLIGHTER: HighlighterTypes = "highlights";
 
 type PierreDiffsModule = typeof import("@pierre/diffs");
+type DiffsModuleLoader = () => Promise<PierreDiffsModule>;
 
+const defaultDiffsModuleLoader: DiffsModuleLoader = () =>
+  Promise.all([
+    import("@pierre/diffs"),
+    import("@goat/client-runtime/assembly-highlighting"),
+    import("../../lib/readableSyntaxTheme.ts"),
+  ]).then(([diffsMod]) => diffsMod);
+
+let diffsModuleLoader: DiffsModuleLoader = defaultDiffsModuleLoader;
 let diffsModulePromise: Promise<PierreDiffsModule> | null = null;
 let customExtensionsRegistered = false;
 
+/** Test-only override to deterministically simulate transient dynamic-import failures. */
+export function __setDiffsModuleLoaderForTests(loader: DiffsModuleLoader | null): void {
+  diffsModuleLoader = loader ?? defaultDiffsModuleLoader;
+}
+
 function loadDiffsModule(): Promise<PierreDiffsModule> {
   if (diffsModulePromise) return diffsModulePromise;
-  const promise = Promise.all([
-    import("@pierre/diffs"),
-    import("@goat/client-runtime/assembly-highlighting"),
-  ])
-    .then(([diffsMod]) => {
+  const promise = diffsModuleLoader()
+    .then((diffsMod) => {
       if (!customExtensionsRegistered) {
-        customExtensionsRegistered = true;
         // Highlights has no lexer for these dialects, so they use their base language's.
         diffsMod.setCustomExtension("luau", "lua");
         diffsMod.setCustomExtension("xsl", "xml");
         diffsMod.setCustomExtension("xslt", "xml");
+        customExtensionsRegistered = true;
       }
-      ensureReadableSyntaxThemes(diffsMod);
       bindRenderTokenLines(diffsMod.renderTokenLines);
       return diffsMod;
     })
@@ -58,19 +67,25 @@ export function getSyntaxHighlighterPromise(language: string): Promise<DiffsHigh
 
   const promise = loadDiffsModule()
     .then((diffsMod) =>
-      diffsMod.getSharedHighlighter({
-        // Every palette, so toggling the New design never needs a new highlighter.
-        themes: Object.values(DIFF_THEME_NAMES),
-        langs: [language as SupportedLanguages],
-        preferredHighlighter: PREFERRED_HIGHLIGHTER,
-      }),
+      diffsMod
+        .getSharedHighlighter({
+          // Every palette, so toggling the New design never needs a new highlighter.
+          themes: Object.values(DIFF_THEME_NAMES),
+          langs: [language as SupportedLanguages],
+          preferredHighlighter: PREFERRED_HIGHLIGHTER,
+        })
+        .catch((error) => {
+          if (language === "text") {
+            throw error;
+          }
+          return getSyntaxHighlighterPromise("text");
+        }),
     )
     .catch((error) => {
-      if (language === "text") {
+      if (highlighterPromiseCache.get(language) === promise) {
         highlighterPromiseCache.delete(language);
-        throw error;
       }
-      return getSyntaxHighlighterPromise("text");
+      throw error;
     });
   highlighterPromiseCache.set(language, promise);
   return promise;

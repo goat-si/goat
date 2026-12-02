@@ -18,6 +18,12 @@ const SURFACE_SUBPATHS: Readonly<Record<string, string>> = {
   "@v1/surfaces/fixture": "surfaces-fixture.ts",
 };
 
+const LAZY_SYNTAX_HIGHLIGHTING_IMPORTERS = [
+  path.join("components", "chat", "MarkdownCodeBlock.tsx"),
+  path.join("components", "chat", "HighlightedTokens.tsx"),
+  path.join("components", "chat", "V2ItemInspector.tsx"),
+];
+
 const LAZY_DIFF_THEME_IMPORTERS = [
   path.join("components", "ChatMarkdown.tsx"),
   path.join("components", "chat", "HighlightedTokens.tsx"),
@@ -28,8 +34,9 @@ const LAZY_DIFF_THEME_IMPORTERS = [
 ];
 
 export function v1Aliases(webRoot: string): Plugin {
-  const repoRoot = path.resolve(webRoot, "../..");
-  const v1Dir = path.join(webRoot, "src", "v1") + path.sep;
+  const resolvedWebRoot = path.resolve(webRoot);
+  const repoRoot = path.resolve(resolvedWebRoot, "../..");
+  const v1Dir = path.join(resolvedWebRoot, "src", "v1") + path.sep;
   const seamLibDir = path.join(v1Dir, "seam", "lib") + path.sep;
   const usagePackagesDirs = [
     path.join(repoRoot, "packages", "usage-model") + path.sep,
@@ -83,7 +90,8 @@ export function v1Aliases(webRoot: string): Plugin {
     async resolveId(source, importer, options) {
       const surfaceFile = SURFACE_SUBPATHS[source];
       if (surfaceFile !== undefined) return path.join(v1Dir, "seam", "goat2", surfaceFile);
-      const importerPath = importer?.split("?")[0];
+      const rawImporter = importer?.split("?")[0];
+      const importerPath = rawImporter ? path.resolve(rawImporter) : null;
       if (!importerPath) return null;
       // Deduplicate @goat/contracts and @goat/shared from workspace packages (usage-model / packages/v1/shared)
       // onto apps/web/src/v1/packages/* so the web build never bundles two 1.1+ MB copies of v1 contracts.
@@ -109,8 +117,13 @@ export function v1Aliases(webRoot: string): Plugin {
       }
       // On-demand Shiki / @pierre/diffs highlighting: redirect verbatim v1 syntaxHighlighting & incrementalHighlighting
       // imports to lazy seams so @pierre/diffs and its language grammars stay out of the cold boot entry chunk.
+      // Only cold-boot chat importers redirect syntaxHighlighting; already-lazy diff/file/settings consumers keep real
+      // v1/lib/syntaxHighlighting.ts so assembly-highlighting and luau/xsl/xslt extensions always register on load.
       if (!importerPath.startsWith(seamLibDir)) {
-        if (/(?:^|\/)lib\/syntaxHighlighting(?:\.ts)?$/.test(source)) {
+        if (
+          /(?:^|\/)lib\/syntaxHighlighting(?:\.ts)?$/.test(source) &&
+          LAZY_SYNTAX_HIGHLIGHTING_IMPORTERS.some((suffix) => importerPath.endsWith(suffix))
+        ) {
           return this.resolve(path.join(v1Dir, "seam", "lib", "lazySyntaxHighlighting.ts"), importer, {
             ...options,
             skipSelf: true,

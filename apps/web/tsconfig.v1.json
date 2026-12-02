@@ -22,7 +22,6 @@
     "src/v1/seam/goat2/surfaces-fixture.ts",
     "src/v1/seam/lib/lazySyntaxHighlighting.ts",
     "src/v1/seam/lib/lazyIncrementalHighlighting.ts",
-    "src/v1/seam/lib/lazyReadableSyntaxTheme.ts",
     "src/v1/seam/lib/lazyDiffTheme.ts",
     "src/v1/components/settings/DiskUsageSettings.tsx",
     "src/v1/components/DiskPressureNotificationCoordinator.tsx",

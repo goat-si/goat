@@ -39,6 +39,7 @@ import {
   useThreadRecentHistory,
 } from "../../browserHistoryStore";
 import {
+  applyPreviewDesktopState,
   goat2PreviewSnapshot,
   openGoat2BrowserTab,
   resolveGoat2RuntimeTabId,
@@ -94,8 +95,8 @@ function BrowserTabSuspendedSurface(props: {
     <div
       className={
         isSuspended
-          ? "absolute inset-0 z-[35] flex cursor-pointer items-center justify-center overflow-hidden bg-background/95 p-6"
-          : "absolute inset-0 z-[35] flex items-center justify-center overflow-hidden bg-background/95 p-6"
+          ? "pointer-events-auto absolute inset-0 z-[35] flex cursor-pointer items-center justify-center overflow-hidden bg-background/95 p-6"
+          : "pointer-events-auto absolute inset-0 z-[35] flex items-center justify-center overflow-hidden bg-background/95 p-6"
       }
       data-browser-tab-suspended={isSuspended ? runtimeTabId : undefined}
       data-browser-tab-restoring={isSuspended ? undefined : runtimeTabId}
@@ -133,7 +134,21 @@ function BrowserTabSuspendedSurface(props: {
           >
             Restore tab
           </Button>
-        ) : null}
+        ) : (
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            className="mt-1 rounded-full px-3"
+            data-browser-retry-restore={runtimeTabId}
+            onClick={(event) => {
+              event.stopPropagation();
+              onRestore();
+            }}
+          >
+            Retry
+          </Button>
+        )}
       </div>
     </div>
   );
@@ -209,17 +224,6 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
   const restoringSnapshot = useWebviewLruPoolStore((state) =>
     runtimeTabId ? (state.restoringByRuntimeTabId[runtimeTabId] ?? null) : null,
   );
-  const isSuspended = runtimeTabId !== null && suspendedSnapshot !== null;
-  const isRestoring =
-    runtimeTabId !== null &&
-    !isSuspended &&
-    restoringSnapshot !== null &&
-    !(desktopOverlay?.hasWebContents ?? false);
-  const activeRestoreSnapshot = isSuspended
-    ? suspendedSnapshot
-    : isRestoring
-      ? restoringSnapshot
-      : null;
   const snapshot = tab
     ? goat2PreviewSnapshot(threadRef.threadId, tab, null, tabId ? browser.viewportByTabId[tabId] : undefined)
     : null;
@@ -227,8 +231,20 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
   const navStatus = previewNavigationStatus(snapshot, desktopOverlay?.navStatus);
   const url = navStatus._tag === "Idle" ? "" : navStatus.url;
   const loading = navStatus._tag === "Loading" || (desktopOverlay?.loading ?? false);
-  const canGoBack = desktopOverlay?.canGoBack ?? snapshot?.canGoBack ?? false;
-  const canGoForward = desktopOverlay?.canGoForward ?? snapshot?.canGoForward ?? false;
+  const isSuspended = runtimeTabId !== null && suspendedSnapshot !== null;
+  const isRestoring =
+    runtimeTabId !== null &&
+    !isSuspended &&
+    restoringSnapshot !== null &&
+    !(desktopOverlay?.hasWebContents ?? false) &&
+    navStatus._tag !== "LoadFailed";
+  const activeRestoreSnapshot = isSuspended
+    ? suspendedSnapshot
+    : isRestoring
+      ? restoringSnapshot
+      : null;
+  const canGoBack = !isSuspended && !isRestoring && (desktopOverlay?.canGoBack ?? snapshot?.canGoBack ?? false);
+  const canGoForward = !isSuspended && !isRestoring && (desktopOverlay?.canGoForward ?? snapshot?.canGoForward ?? false);
   const refreshDisabled = navStatus._tag === "Idle";
   const showEmptyState = navStatus._tag === "Idle";
   const isUnreachable = navStatus._tag === "LoadFailed";
@@ -262,15 +278,50 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
     setFindFocusNonce((value) => value + 1);
   };
 
+  const prepareOverlayForRestore = (overrideUrl?: string) => {
+    if (!tabId || !desktopOverlay) return;
+    const targetUrl =
+      overrideUrl ??
+      activeRestoreSnapshot?.url ??
+      (desktopOverlay.navStatus._tag !== "Idle" ? desktopOverlay.navStatus.url : null) ??
+      tab?.url ??
+      null;
+    if (targetUrl === null) return;
+    if (desktopOverlay.navStatus._tag !== "LoadFailed" && overrideUrl === undefined) return;
+    const fallbackTitle =
+      overrideUrl !== undefined
+        ? ""
+        : (tab?.title ??
+            (desktopOverlay.navStatus._tag !== "Idle" ? desktopOverlay.navStatus.title : ""));
+    applyPreviewDesktopState(threadRef, tabId, {
+      ...desktopOverlay,
+      hasWebContents: false,
+      loading: true,
+      canGoBack: false,
+      canGoForward: false,
+      navStatus: {
+        _tag: "Loading",
+        url: targetUrl,
+        title: fallbackTitle,
+      },
+    });
+  };
+
   const handleRestoreSuspended = () => {
     if (!runtimeTabId) return;
+    prepareOverlayForRestore();
     restoreSuspendedWebviewTab(runtimeTabId);
   };
 
   const navigateToResolvedUrl = async (resolvedUrl: string) => {
     if (tab && tab.url !== null && runtimeTabId && previewBridge) {
-      if (useWebviewLruPoolStore.getState().suspendedByRuntimeTabId[runtimeTabId]) {
+      const pool = useWebviewLruPoolStore.getState();
+      const isTabSuspended = runtimeTabId in pool.suspendedByRuntimeTabId;
+      const isTabRestoringUnattached =
+        runtimeTabId in pool.restoringByRuntimeTabId && !(desktopOverlay?.hasWebContents ?? false);
+      if (isTabSuspended || isTabRestoringUnattached) {
         openGoat2BrowserTab(threadRef, tab.tabId, resolvedUrl, tab.runtimeTabId, tab.profileId);
+        prepareOverlayForRestore(resolvedUrl);
         restoreSuspendedWebviewTab(runtimeTabId, { overrideUrl: resolvedUrl });
         return;
       }
@@ -292,9 +343,16 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
     }
   };
   const handleRefresh = () => {
-    if (runtimeTabId && useWebviewLruPoolStore.getState().suspendedByRuntimeTabId[runtimeTabId]) {
-      restoreSuspendedWebviewTab(runtimeTabId);
-      return;
+    if (runtimeTabId) {
+      const pool = useWebviewLruPoolStore.getState();
+      const isTabSuspended = runtimeTabId in pool.suspendedByRuntimeTabId;
+      const isTabRestoringUnattached =
+        runtimeTabId in pool.restoringByRuntimeTabId && !(desktopOverlay?.hasWebContents ?? false);
+      if (isTabSuspended || isTabRestoringUnattached) {
+        prepareOverlayForRestore();
+        restoreSuspendedWebviewTab(runtimeTabId);
+        return;
+      }
     }
     if (previewBridge && runtimeTabId) void previewBridge.refresh(runtimeTabId).catch(() => undefined);
   };
@@ -476,6 +534,17 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
   ) : null;
 
   const surfaceVisible = visible && !isUnreachable;
+  const hasSurfaceSlot = Boolean(runtimeTabId && snapshot && !showEmptyState && previewBridge);
+  const renderSuspendedInSlot = hasSurfaceSlot && surfaceVisible;
+  const suspendedSurfaceNode =
+    runtimeTabId && activeRestoreSnapshot ? (
+      <BrowserTabSuspendedSurface
+        runtimeTabId={runtimeTabId}
+        snapshot={activeRestoreSnapshot}
+        mode={isSuspended ? "suspended" : "restoring"}
+        onRestore={handleRestoreSuspended}
+      />
+    ) : null;
 
   return (
     <div
@@ -532,6 +601,7 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
                     focusNonce={findFocusNonce}
                     onClose={() => setFindOpen(false)}
                   />
+                  {suspendedSurfaceNode}
                 </>
               ) : null}
             </BrowserSurfaceSlot>
@@ -546,15 +616,8 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
         {snapshot && desktopOverlay ? (
           <ZoomIndicator zoomFactor={desktopOverlay.zoomFactor} />
         ) : null}
-        {runtimeTabId && activeRestoreSnapshot ? (
-          <BrowserTabSuspendedSurface
-            runtimeTabId={runtimeTabId}
-            snapshot={activeRestoreSnapshot}
-            mode={isSuspended ? "suspended" : "restoring"}
-            onRestore={handleRestoreSuspended}
-          />
-        ) : null}
-        {navStatus._tag === "LoadFailed" && !isSuspended && !isRestoring ? (
+        {!renderSuspendedInSlot ? suspendedSurfaceNode : null}
+        {navStatus._tag === "LoadFailed" && !isSuspended ? (
           <div className="absolute inset-0 z-10 bg-background">
             <PreviewUnreachable
               url={navStatus.url}
