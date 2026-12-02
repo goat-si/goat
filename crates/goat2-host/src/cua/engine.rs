@@ -1170,6 +1170,10 @@ impl CuaAppEngine {
         phase: &'static str,
         tool: Option<&str>,
     ) {
+        if self.pause().is_paused() {
+            driver.send_overlay(json!({"op": "hide"}));
+            return;
+        }
         let cursor_cfg = self.cursor_config();
         if cursor_cfg.cursor_window_border {
             let status_text = overlay_status_text(app, tool, cursor_cfg.waiting_for_user);
@@ -3138,8 +3142,10 @@ fn overlay_status_text(app: &str, tool: Option<&str>, waiting_for_user: bool) ->
     if waiting_for_user {
         format!("Waiting for you · {label}")
     } else {
+        // Leave the stop hint ("Esc to stop" vs "Stop in GOAT") to Overlay.swift so it reflects
+        // live Input Monitoring (`escapeAvailable`) rather than advertising an unavailable Esc key.
         let verb = overlay_action_verb(tool);
-        format!("GOAT · {verb} {label} · Esc to stop")
+        format!("GOAT · {verb} {label}")
     }
 }
 
@@ -6855,7 +6861,8 @@ for raw in sys.stdin:
     async fn overlay_show_fires_on_bind_observe_screenshot_restore_and_input_with_cursor_sync() {
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("calls.jsonl");
-        let overlay_log = dir.path().join("overlay.jsonl");
+        let overlay_dir = dir.path().join("overlays");
+        std::fs::create_dir_all(&overlay_dir).unwrap();
         let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=";
         let extra = format!(
             r#"
@@ -6864,9 +6871,10 @@ for raw in sys.stdin:
             import threading
             def watch_overlay():
                 try:
+                    per_pid_log = os.path.join({overlay_dir:?}, f"overlay-{{os.getpid()}}.jsonl")
                     with os.fdopen(os.dup(3), "r", buffering=1) as ov:
                         for ov_line in ov:
-                            with open({overlay_log:?}, "a") as of:
+                            with open(per_pid_log, "a") as of:
                                 of.write(ov_line)
                                 of.flush()
                 except Exception:
@@ -6894,7 +6902,7 @@ for raw in sys.stdin:
             send({{"jsonrpc": "2.0", "id": req_id, "result": ok_result(structured, content)}})
             handled = True
 "#,
-            overlay_log = overlay_log.display().to_string(),
+            overlay_dir = overlay_dir.display().to_string(),
             png_b64 = png_b64,
         );
         let bundle_id = "si.goat.goat2.dev.computer-use";
@@ -6950,17 +6958,36 @@ for raw in sys.stdin:
             .await
             .expect("click");
 
-        // Wait boundedly for the helper's fd 3 reader thread to flush all overlay commands.
+        // 5. While CUA is paused, observe must NOT re-show the overlay (keeps it hidden).
+        engine.pause().human_input(
+            now_ms(),
+            &[(now_ms(), Some(super::super::input_log::InputKind::Keyboard))],
+        );
+        let _ = engine
+            .call(bound_ctx(), AppMethod::GetWindowState, json!({}))
+            .await
+            .expect("get_window_state while paused");
+
+        // Wait boundedly for the active helper process's dedicated fd 3 log to flush all 6 commands
+        // (isolated per helper PID so an earlier driver restart's shutdown `hide` cannot race).
         let overlay_cmds = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
-                if let Ok(raw) = std::fs::read_to_string(&overlay_log) {
-                    let parsed: Vec<Value> = raw
-                        .lines()
-                        .filter_map(|l| serde_json::from_str(l).ok())
-                        .collect();
-                    // bind(show) + observe(show) + screenshot(hide + show) + click(show) >= 5
-                    if parsed.len() >= 5 {
-                        return parsed;
+                if let Ok(entries) = std::fs::read_dir(&overlay_dir) {
+                    for entry in entries.flatten() {
+                        let Ok(raw) = std::fs::read_to_string(entry.path()) else {
+                            continue;
+                        };
+                        let parsed: Vec<Value> = raw
+                            .lines()
+                            .filter_map(|l| serde_json::from_str(l).ok())
+                            .collect();
+                        let has_click_acting = parsed.iter().any(|e| {
+                            e["command"]["op"] == "show" && e["command"]["phase"] == "acting"
+                        });
+                        // bind(show) + observe(show) + screenshot(hide + show) + click(show) + paused-observe(hide) = 6
+                        if has_click_acting && parsed.len() >= 6 {
+                            return parsed;
+                        }
                     }
                 }
                 tokio::time::sleep(Duration::from_millis(20)).await;
@@ -6999,6 +7026,10 @@ for raw in sys.stdin:
             Some("acting"),
             "click overlay phase must be acting: {ops:?}"
         );
+        assert_eq!(
+            ops[5].0, "hide",
+            "observe while paused must keep overlay hidden: {ops:?}"
+        );
 
         for entry in overlay_cmds.iter().filter(|e| e["command"]["op"] == "show") {
             let cmd = &entry["command"];
@@ -7011,6 +7042,10 @@ for raw in sys.stdin:
             assert!(
                 status.contains("TextEdit"),
                 "statusText must name the controlled app: {status}"
+            );
+            assert!(
+                !status.contains("Esc to stop"),
+                "Rust host must leave the Esc/Stop-in-GOAT hint to Overlay.swift's escapeAvailable check: {status}"
             );
         }
 

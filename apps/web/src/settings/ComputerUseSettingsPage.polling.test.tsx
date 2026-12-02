@@ -223,4 +223,44 @@ describe("ComputerUseSettingsPage permission polling busy state", () => {
     expect(findCheckAgainButton(el)?.textContent?.trim()).toBe("Check again");
     expect(findCheckAgainButton(el)?.disabled).toBe(false);
   });
+
+  it("clears 'Checking…' cleanly if the poller is stopped mid-manual-check (e.g. host client swap)", async () => {
+    vi.useFakeTimers();
+    const { startComputerUsePermissionPolling } = await import("./computerUsePermissionPoller.ts");
+    const pending: Array<ReturnType<typeof createDeferred<CommandResult>>> = [];
+    const busyStates: boolean[] = [];
+    let hasPerms = true;
+
+    const controller = startComputerUsePermissionPolling({
+      sendCommand: () => {
+        const d = createDeferred<CommandResult>();
+        pending.push(d);
+        return d.promise;
+      },
+      hasPermissions: () => hasPerms,
+      pollWhileUnfocused: () => false,
+      onResult: () => {
+        hasPerms = true;
+      },
+      onError: () => {},
+      onBusyChange: (busy) => {
+        busyStates.push(busy);
+      },
+    });
+
+    // Initial silent poll started because permissions already existed.
+    expect(busyStates).toEqual([]);
+    // User triggers manual check while silent poll is in-flight -> busy becomes true.
+    controller.trigger({ showBusy: true, force: true });
+    expect(busyStates).toEqual([true]);
+
+    // Poller is disposed before the in-flight request settles -> busy must reset to false.
+    controller.stop();
+    expect(busyStates).toEqual([true, false]);
+
+    // Settling the disposed promise must not emit duplicate busy changes.
+    pending.shift()!.resolve(makePermissionReply(1730000004000));
+    await Promise.resolve();
+    expect(busyStates).toEqual([true, false]);
+  });
 });

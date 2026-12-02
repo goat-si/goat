@@ -212,7 +212,7 @@ final class AgentOverlay {
     if !showBorder {
       view.statusText = ""
     } else if let customStatus, !customStatus.isEmpty {
-      view.statusText = customStatus
+      view.statusText = needsYou ? customStatus : "\(customStatus) · \(stopHint)"
     } else if needsYou {
       view.statusText = "Waiting for you · \(app)"
     } else {

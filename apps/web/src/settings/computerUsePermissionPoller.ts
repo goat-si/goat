@@ -31,23 +31,30 @@ export function startComputerUsePermissionPolling(
 ): PermissionPollingController {
   let disposed = false;
   let inFlight = false;
+  let isBusy = false;
   let hasRunInitial = false;
   let queuedBusy = false;
   let queuedSilent = false;
+
+  const setBusy = (next: boolean) => {
+    if (isBusy === next) return;
+    isBusy = next;
+    opts.onBusyChange(next);
+  };
 
   const runCheck = ({ showBusy, force = false }: PermissionCheckRequest) => {
     if (disposed) return;
     if (inFlight) {
       if (showBusy) {
         queuedBusy = true;
-        opts.onBusyChange(true);
+        setBusy(true);
       } else if (force) {
         queuedSilent = true;
       }
       return;
     }
     inFlight = true;
-    if (showBusy) opts.onBusyChange(true);
+    if (showBusy) setBusy(true);
     void readComputerUsePermissions(true, opts.sendCommand)
       .then((result) => {
         if (!disposed) opts.onResult(result);
@@ -64,7 +71,7 @@ export function startComputerUsePermissionPolling(
           runCheck({ showBusy: true });
           return;
         }
-        if (showBusy) opts.onBusyChange(false);
+        if (showBusy) setBusy(false);
         if (queuedSilent) {
           queuedSilent = false;
           runCheck({ showBusy: false });
@@ -89,7 +96,10 @@ export function startComputerUsePermissionPolling(
     trigger: runCheck,
     stop: () => {
       disposed = true;
+      queuedBusy = false;
+      queuedSilent = false;
       stopWatch();
+      setBusy(false);
     },
   };
 }
