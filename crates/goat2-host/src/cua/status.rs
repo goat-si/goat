@@ -207,6 +207,20 @@ async fn probe(launch: &DriverLaunch) -> Probe {
                             Some(super::permissions::input_monitoring_granted());
                     }
                 }
+                if status.automation.is_none() {
+                    status.automation = tokio::task::spawn_blocking(|| {
+                        super::permissions::AutomationDiagnostics::from_targets(vec![
+                            super::permissions::AutomationTargetStatus {
+                                bundle_id: "com.apple.systemevents".into(),
+                                status: super::permissions::probe_automation_tcc(
+                                    "com.apple.systemevents",
+                                ),
+                            },
+                        ])
+                    })
+                    .await
+                    .ok();
+                }
                 Probe::Answered(status)
             }
             Err(error) => {

@@ -915,8 +915,12 @@ impl CuaDriver {
         Self::start_with_driver_callbacks(
             launch,
             manifest_text,
-            DriverCallbacks { on_emergency_stop, on_human_input: None },
-        ).await
+            DriverCallbacks {
+                on_emergency_stop,
+                on_human_input: None,
+            },
+        )
+        .await
     }
 
     /// Start the driver with overlay and safety callbacks.
@@ -935,7 +939,10 @@ impl CuaDriver {
         callbacks: DriverCallbacks,
         extra_env: &[(String, String)],
     ) -> Result<Self, CuaError> {
-        let DriverCallbacks { on_emergency_stop, on_human_input } = callbacks;
+        let DriverCallbacks {
+            on_emergency_stop,
+            on_human_input,
+        } = callbacks;
         write_private(&launch.state_dir, MANIFEST_FILE, manifest_text)
             .map_err(|e| CuaError::Start(format!("writing the capability manifest: {e}")))?;
         let mut command = tokio::process::Command::new(&launch.executable);
@@ -2031,7 +2038,8 @@ mod tests {
     }
 
     #[test]
-    fn display_mask_env_and_menu_bar_extras_read_only_guard() {
+    fn display_mask_env_plumbing_and_menu_bar_extras_read_only_guard() {
+        // Forward-compatible DisplayMaskPolicy env allowlist plumbing + strict read-only guard.
         let policy = crate::cua::private_mode::DisplayMaskPolicy::default_security(true)
             .with_allowed_pids([101, 202]);
         let mut extra = policy.to_driver_env();

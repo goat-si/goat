@@ -44,7 +44,7 @@ use super::desktop::driver_replies::{DispatchCategory, driver_error, driver_resu
 use super::desktop::host::{ListKey, with_holders};
 use super::desktop::input_plan::{
     DriverVersions, apply_foreground_delivery, pointer_state_for, prepare_desktop_input,
-    validate_menu_input, without_window_watch,
+    requests_foreground_delivery, validate_menu_input, without_window_watch,
 };
 use super::desktop::observations::ScreenObservations;
 use super::desktop::observe::{ObserveCall, ObserveDeps, ObserveDriver, run_observe};
@@ -3195,13 +3195,25 @@ impl CuaAppEngine {
         self.activity_handle().touch_session(&ctx.thread);
         self.driver(inner, Some(&app), ctx.deadline).await?;
         let key = Self::bound_key(ctx).expect("bound above");
-        let run_key = (ctx.thread.clone(), ctx.run_id.clone());
-        let foreground_granted = !inner.foreground_ended.contains(&run_key)
-            && (self.desk.foreground_allowed(&ctx.thread, &ctx.run_id).await
-                || (self.desk.person_started(&ctx.thread, &ctx.run_id).await
-                    && self.desk.full_access(&ctx.thread).await));
         let empty = Map::new();
         let args_map = args.as_object().unwrap_or(&empty);
+        let wants_foreground = requests_foreground_delivery(args_map);
+        let foreground_granted = if wants_foreground {
+            let run_key = (ctx.thread.clone(), ctx.run_id.clone());
+            !inner.foreground_ended.contains(&run_key)
+                && (self.desk.foreground_allowed(&ctx.thread, &ctx.run_id).await
+                    || (self.desk.person_started(&ctx.thread, &ctx.run_id).await
+                        && self.desk.full_access(&ctx.thread).await))
+        } else {
+            false
+        };
+        if wants_foreground && !foreground_granted {
+            return Err(not_sent(
+                "foreground_not_approved",
+                "Foreground control is not approved for this run.",
+                "Request foreground approval with computer_use.request({ foreground: true }) first.",
+            ));
+        }
         let settle_opts = WindowSettleOptions::from_args(args_map).or_else(|| {
             (tool == "bring_to_front"
                 && args_map.get("settle") != Some(&Value::Bool(false))
@@ -4049,7 +4061,87 @@ impl CuaAppEngine {
             .or_else(|| args_map.get("timeoutMs"))
             .and_then(Value::as_u64)
             .map(|ms| ms.clamp(100, 10_000));
+        let apps_reply = {
+            let driver = self.driver(inner, None, ctx.deadline).await?;
+            driver
+                .call_envelope("list_apps", json!({}), ctx.deadline)
+                .await
+        };
+        if is_driver_connection_lost(&apps_reply.envelope)
+            || inner
+                .driver
+                .as_ref()
+                .is_some_and(CuaDriver::is_connection_lost)
+        {
+            self.handle_driver_drop_locked(inner).await;
+        }
+        if let Some(err) = driver_error(&apps_reply.envelope, Some("list_apps"), None) {
+            return Err(app_error(&err));
+        }
+        let pid_apps: HashMap<u64, (Option<String>, Option<String>)> =
+            driver_value(&apps_reply.envelope)
+                .and_then(|v| v.get("apps").or_else(|| v.get("applications")))
+                .and_then(Value::as_array)
+                .map(|apps| {
+                    apps.iter()
+                        .filter_map(|app| {
+                            let obj = app.as_object()?;
+                            let pid = obj.get("pid").and_then(Value::as_u64)?;
+                            let bundle_id = obj
+                                .get("bundle_id")
+                                .or_else(|| obj.get("bundleId"))
+                                .and_then(Value::as_str)
+                                .map(str::to_owned);
+                            let name = obj
+                                .get("name")
+                                .or_else(|| obj.get("app"))
+                                .and_then(Value::as_str)
+                                .map(str::to_owned);
+                            Some((pid, (bundle_id, name)))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+        let is_excluded_pid = |pid: u64| -> bool {
+            pid_apps.get(&pid).is_some_and(|(bundle_id, name)| {
+                bundle_id
+                    .as_deref()
+                    .is_some_and(super::manifest::is_excluded_application)
+                    || name
+                        .as_deref()
+                        .is_some_and(super::manifest::is_excluded_application)
+            })
+        };
         let target_pid = if let Some(pid) = requested_pid {
+            if is_excluded_pid(pid) {
+                return Err(not_sent(
+                    "app_excluded",
+                    "This application's menu bar extras are excluded by safety policy.",
+                    "Inspect only SystemUIServer or approved, non-excluded applications.",
+                ));
+            }
+            let is_system_ui = pid_apps.get(&pid).is_some_and(|(bundle_id, _)| {
+                bundle_id
+                    .as_deref()
+                    .is_some_and(|b| b.eq_ignore_ascii_case("com.apple.systemuiserver"))
+            });
+            let is_admitted_pid = is_system_ui
+                || inner
+                    .bound
+                    .values()
+                    .any(|b| b.pid == pid && inner.admitted.contains(&b.app_id))
+                || pid_apps.get(&pid).is_some_and(|(bundle_id, _)| {
+                    bundle_id
+                        .as_deref()
+                        .is_some_and(|b| inner.admitted.contains(&app_key(b)))
+                });
+            if !is_admitted_pid {
+                return Err(not_sent(
+                    "app_not_approved",
+                    "That pid is not SystemUIServer or an approved application.",
+                    "Omit pid to inspect SystemUIServer, or approve the application first.",
+                ));
+            }
             pid
         } else {
             let sys_args = json!({"operation": "system"});
@@ -4125,6 +4217,13 @@ impl CuaAppEngine {
                 let Some(obj) = item.as_object() else {
                     return true;
                 };
+                if ["owner_pid", "host_pid"]
+                    .iter()
+                    .filter_map(|k| obj.get(*k).and_then(Value::as_u64))
+                    .any(&is_excluded_pid)
+                {
+                    return false;
+                }
                 ![
                     "bundle_id",
                     "owner_bundle_id",

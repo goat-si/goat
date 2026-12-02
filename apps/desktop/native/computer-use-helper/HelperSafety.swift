@@ -19,11 +19,14 @@ enum FocusedSecureField: Equatable {
 
 enum HelperSafety {
   static let privateModeEnvVar = "GOAT2_CUA_PRIVATE_MODE"
+  /// Opt-in at the helper layer (default off, matching GOAT 1 #1695) so unreadable AX focus
+  /// (`.unknown`) never falsely blanks live preview frames or stalls non-private apps unless
+  /// explicitly enabled via `GOAT2_CUA_PRIVATE_MODE=1` or per-watch `privateMode: true`.
   static func isPrivateModeEnabled(environment: [String: String] = ProcessInfo.processInfo.environment, override: Bool? = nil) -> Bool {
     if let override { return override }
     switch environment[privateModeEnvVar]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-    case "0", "false", "off", "no": return false
-    default: return true
+    case "1", "true", "on", "yes": return true
+    default: return false
     }
   }
   static var privateModeDisabled: Bool { !isPrivateModeEnabled() }

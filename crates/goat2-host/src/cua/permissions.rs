@@ -1023,7 +1023,6 @@ pub struct PermissionDiagnostics {
     pub screen_recording: bool,
     pub automation: AutomationDiagnostics,
     pub gatekeeper: Option<GatekeeperAssessment>,
-
 }
 
 /// The driver's `check_permissions` structuredContent (fields GOAT reads).

@@ -3,6 +3,10 @@ use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
 
 pub const PRIVATE_MODE_ENV: &str = "GOAT2_CUA_PRIVATE_MODE";
+/// Forward-compatible allowlisted driver environment variables for DisplayMaskPolicy.
+/// Host-side capture masking (`evaluate_capture_privacy`, `scrub_secure_elements_in_tree`,
+/// `extract_secure_redact_rects`) enforces privacy regardless of whether the pinned driver
+/// binary reads these env vars.
 pub const DRIVER_ALLOWED_PIDS_ENV: &str = "CUA_DRIVER_ALLOWED_PIDS";
 pub const DRIVER_EXCLUDED_BUNDLES_ENV: &str = "CUA_DRIVER_EXCLUDED_BUNDLES";
 pub const DEFAULT_EXCLUDED_MASK_BUNDLES: &[&str] = &[

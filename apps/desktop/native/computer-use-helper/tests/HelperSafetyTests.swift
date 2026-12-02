@@ -15,8 +15,8 @@ struct HelperSafetyTests {
     }
 
     check(
-      "private mode is enabled by default",
-      HelperSafety.isPrivateModeEnabled(environment: [:]))
+      "private mode is disabled by default (opt-in via env or watch override)",
+      !HelperSafety.isPrivateModeEnabled(environment: [:]) && HelperSafety.privateModeDisabled)
 
     check("a focus read refused for a missing or stale grant is unknown", HelperSafety.focusReadIsUnknown(.apiDisabled))
     check("a focus read the app could not complete is unknown", HelperSafety.focusReadIsUnknown(.cannotComplete))
@@ -151,13 +151,14 @@ struct HelperSafetyTests {
       "nil role and subrole are not secure",
       !HelperSafety.isSecureTextField(role: nil, subrole: nil))
 
-    for value in ["0", "FALSE", " off ", "No"] {
-      check("private mode can be disabled: \(value)", !HelperSafety.isPrivateModeEnabled(environment: [HelperSafety.privateModeEnvVar: value]))
+    check("private mode defaults off when unset", !HelperSafety.isPrivateModeEnabled(environment: [:]))
+    for value in ["0", "FALSE", " off ", "No", "", "other"] {
+      check("private mode stays off for: \(value)", !HelperSafety.isPrivateModeEnabled(environment: [HelperSafety.privateModeEnvVar: value]))
     }
-    for value in ["1", "true", "on", "yes", "", "other"] {
-      check("private mode defaults enabled: \(value)", HelperSafety.isPrivateModeEnabled(environment: [HelperSafety.privateModeEnvVar: value]))
+    for value in ["1", "TRUE", " on ", "yes"] {
+      check("private mode opt-in enabled: \(value)", HelperSafety.isPrivateModeEnabled(environment: [HelperSafety.privateModeEnvVar: value]))
     }
-    check("override wins", !HelperSafety.isPrivateModeEnabled(environment: [:], override: false) && HelperSafety.isPrivateModeEnabled(environment: [HelperSafety.privateModeEnvVar: "0"], override: true))
+    check("override wins", !HelperSafety.isPrivateModeEnabled(environment: [HelperSafety.privateModeEnvVar: "1"], override: false) && HelperSafety.isPrivateModeEnabled(environment: [:], override: true))
     for title in ["Site — Private Browsing", "Site - Private Browsing", "Site (Incognito)", "Site - Incognito", "Site - InPrivate", "Site [InPrivate]", "Site — Private", "[Private Browsing]"] {
       check("private title \(title)", HelperSafety.isPrivateBrowsingTitle(title))
     }

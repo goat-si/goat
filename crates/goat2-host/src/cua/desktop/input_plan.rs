@@ -153,10 +153,6 @@ pub fn without_window_watch(
         && !args
             .get("waitForSettle")
             .is_some_and(|v| *v != Value::Bool(false) && !v.is_null())
-        && args.get("delivery_mode").and_then(Value::as_str) != Some("foreground")
-        && args.get("foreground") != Some(&Value::Bool(true))
-        && (args.get("verify") == Some(&Value::Bool(false))
-            || args.get("fast") == Some(&Value::Bool(true)))
     {
         result.insert("post_action_wait".into(), json!("none"));
     }
@@ -474,7 +470,9 @@ fn build_forwarded_input(
         forwarded.insert("element_token".into(), json!(token));
     }
     if method == "move_cursor" {
-        forwarded.insert("scope".into(), json!("window"));
+        // Window scope is the driver's default when `target: {kind: "window", ...}` is set;
+        // sending both `target` and `scope` is rejected by cua-driver with invalid_action_target.
+        forwarded.remove("scope");
         forwarded.remove("delivery_mode");
         forwarded.remove("post_action_wait");
         forwarded.remove("element_token");
@@ -502,6 +500,12 @@ fn build_forwarded_input(
     forwarded
 }
 
+/// Whether the caller explicitly requested foreground delivery for this input.
+pub fn requests_foreground_delivery(args: &Map<String, Value>) -> bool {
+    args.get("foreground") == Some(&Value::Bool(true))
+        || args.get("delivery_mode").and_then(Value::as_str) == Some("foreground")
+}
+
 /// Apply foreground delivery only after host authorization.
 pub fn apply_foreground_delivery(
     method: &str,
@@ -514,8 +518,7 @@ pub fn apply_foreground_delivery(
         && method != "move_cursor"
         && forwarded.contains_key("delivery_mode")
         && args.get("send") != Some(&Value::Bool(true))
-        && (args.get("foreground") == Some(&Value::Bool(true))
-            || args.get("delivery_mode").and_then(Value::as_str) == Some("foreground"))
+        && requests_foreground_delivery(args)
     {
         forwarded.insert("delivery_mode".into(), json!("foreground"));
     }
@@ -953,23 +956,27 @@ mod prepare_tests {
 mod settle_planning_tests {
     use super::*;
     #[test]
-    fn wait_is_only_disabled_when_requested() {
+    fn wait_is_disabled_by_default_unless_verify_or_settle_requested() {
         for args in [
             json!({}),
+            json!({"verify":false}),
+            json!({"fast":true}),
+            json!({"waitForSettle":false}),
+        ] {
+            assert_eq!(
+                without_window_watch("click", &Map::new(), args.as_object().unwrap())["post_action_wait"],
+                "none"
+            );
+        }
+        for args in [
             json!({"verify":true,"fast":true}),
             json!({"settle":true,"fast":true}),
             json!({"waitForSettle":{},"fast":true}),
-            json!({"foreground":true,"fast":true}),
+            json!({"waitForSettle":true}),
         ] {
             assert!(
                 !without_window_watch("click", &Map::new(), args.as_object().unwrap())
                     .contains_key("post_action_wait")
-            );
-        }
-        for args in [json!({"verify":false}), json!({"fast":true})] {
-            assert_eq!(
-                without_window_watch("click", &Map::new(), args.as_object().unwrap())["post_action_wait"],
-                "none"
             );
         }
         assert_eq!(
@@ -991,21 +998,31 @@ mod settle_planning_tests {
     fn hover_scope_and_foreground_grant() {
         let bound = BoundWindow::new(json!({}), 42, 7, "app".into());
         let args = json!({"scope":"desktop","fast":true,"settle":true,"foreground":true,"waitForSettle":true});
-        let mut f =
-            build_forwarded_input("move_cursor", args.as_object().unwrap(), &bound, None, None);
-        assert_eq!(f["scope"], "window");
+        let mut f = build_forwarded_input(
+            "move_cursor",
+            args.as_object().unwrap(),
+            &bound,
+            Some("tok-1"),
+            None,
+        );
+        assert_eq!(f["target"]["kind"], "window");
+        assert_eq!(f["target"]["window_id"], 7);
         for key in [
+            "scope",
             "fast",
             "settle",
             "foreground",
             "waitForSettle",
             "delivery_mode",
+            "post_action_wait",
+            "element_token",
         ] {
-            assert!(!f.contains_key(key));
+            assert!(!f.contains_key(key), "unexpected move_cursor key: {key}");
         }
         apply_foreground_delivery("move_cursor", &mut f, args.as_object().unwrap(), true);
         assert!(!f.contains_key("delivery_mode"));
         let mut f = build_forwarded_input("click", args.as_object().unwrap(), &bound, None, None);
+        assert!(requests_foreground_delivery(args.as_object().unwrap()));
         apply_foreground_delivery("click", &mut f, args.as_object().unwrap(), false);
         assert_eq!(f["delivery_mode"], "background");
         apply_foreground_delivery("click", &mut f, args.as_object().unwrap(), true);
