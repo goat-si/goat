@@ -1408,6 +1408,7 @@ export function BotChat({ bot, onOpenTask, onOpenComputerUseSettings }: { bot: B
             />
           }
           dropTargetKey={`bot:${bot.botId}`}
+          editorRef={inputRef}
           onDropThreadContext={canDropThreadContext ? handleDropThreadContext : null}
           attachments={editing === null && dock.active !== "question" ? uploads : null}
           picker={<div style={{ display: "flex", alignItems: "center", gap: 4, minWidth: 0, flexShrink: 1 }}>{bot.threadId ? <ContextUsageRing usage={contextUsage} modelName={modelSelection.model} /> : null}<BotModelPicker bot={bot} running={running || (!fenced && bot.card?.status === "running")} openRequestNonce={modelPickerNonce} /></div>}

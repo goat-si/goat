@@ -28,6 +28,7 @@ import {
   useThreadContextDrop,
 } from "../../../components/chat/threadContextDrag";
 import { makeWorkspaceFileDropHandlers } from "../../../components/chat/workspaceFileDrop";
+import { toastManager } from "../../../components/ui/toast";
 import { cn } from "../../../lib/utils";
 import { V1Boundary } from "../../V1Boundary.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
@@ -40,6 +41,8 @@ import {
   ComposerSnapShotFeedbackBanner,
 } from "./ComposerSnapShotAction.tsx";
 import { ComposerStatusSheet } from "./composerStatusSheet.ts";
+import type { ComposerEditorHandle } from "./ComposerPromptEditor.tsx";
+import { droppedFolderChip } from "./folderDrop.ts";
 import {
   includeActiveRuntimeMode,
   resolveProviderSupportedRuntimeModes,
@@ -153,6 +156,7 @@ export function V1ThreadComposer(props: {
   readonly providerUsage?: UsageSelection | null | undefined;
   readonly onSwitchModel?: (() => void) | undefined;
   readonly attachments?: ComposerUploads | null | undefined;
+  readonly editorRef?: { readonly current: ComposerEditorHandle | null } | undefined;
   /** W5-S3: Target identity key for v1 pointer-based thread context drag-and-drop. */
   readonly dropTargetKey?: string | undefined;
   /** W5-S3: Called when one or more threads are dropped onto the composer surface. */
@@ -254,10 +258,12 @@ export function V1ThreadComposer(props: {
 
   const uploads = props.attachments ?? null;
   const canAttach = uploads !== null && uploads.available;
+  const canDropFolder = uploads !== null && props.editorRef !== undefined;
+  const canDropFilesOrFolders = canAttach || canDropFolder;
   const canDropThreadContext = Boolean(props.onDropThreadContext);
 
   // Reset stale drag highlights immediately during render if capabilities turn off mid-drag.
-  if (!canAttach && isDragOver) setIsDragOver(false);
+  if (!canDropFilesOrFolders && isDragOver) setIsDragOver(false);
   if (!canDropThreadContext && isHtmlThreadDragOver) setIsHtmlThreadDragOver(false);
 
   const onDropThreadContextRef = useRef(props.onDropThreadContext);
@@ -285,15 +291,35 @@ export function V1ThreadComposer(props: {
     },
   );
 
-  const dragOver = (canAttach && isDragOver) || (canDropThreadContext && isHtmlThreadDragOver);
-  const fileDropHandlers = canAttach
+  const dragOver = (canDropFilesOrFolders && isDragOver) || (canDropThreadContext && isHtmlThreadDragOver);
+  const fileDropHandlers = canDropFilesOrFolders
     ? makeWorkspaceFileDropHandlers({
         setDragActive: setIsDragOver,
         addFiles: (files) => {
-          uploads.add(files);
-          focusEditor();
+          if (canAttach) {
+            uploads.add(files);
+            focusEditor();
+          }
         },
-        addFolders: noop,
+        addFolders: (folders) => {
+          const editor = props.editorRef?.current;
+          for (const folder of folders) {
+            const chip = droppedFolderChip(folder);
+            if (!chip) {
+              toastManager.add({
+                type: "error",
+                title: `Couldn't get the path of "${folder.name}"`,
+                description: "Type the folder path with @ instead.",
+              });
+            } else if (!editor) {
+              toastManager.add({ type: "error", title: "Unable to add folder", description: "The composer is busy; try again once it is ready." });
+              return;
+            } else {
+              editor.focusAtEnd();
+              editor.insertChips([chip]);
+            }
+          }
+        },
       })
     : null;
 
@@ -423,10 +449,10 @@ export function V1ThreadComposer(props: {
                       data-drag-over={dragOver ? "true" : undefined}
                       {...(canDropThreadContext ? threadContextDropTargetProps() : {})}
                       onMouseDown={handleSurfaceMouseDown}
-                      onDragEnter={canAttach || canDropThreadContext ? handleDragEnter : undefined}
-                      onDragOver={canAttach || canDropThreadContext ? handleDragOver : undefined}
-                      onDragLeave={canAttach || canDropThreadContext ? handleDragLeave : undefined}
-                      onDrop={canAttach || canDropThreadContext ? handleDrop : undefined}
+                      onDragEnter={canDropFilesOrFolders || canDropThreadContext ? handleDragEnter : undefined}
+                      onDragOver={canDropFilesOrFolders || canDropThreadContext ? handleDragOver : undefined}
+                      onDragLeave={canDropFilesOrFolders || canDropThreadContext ? handleDragLeave : undefined}
+                      onDrop={canDropFilesOrFolders || canDropThreadContext ? handleDrop : undefined}
                       className={cn(
                         "rounded-2xl transition-[background-color] duration-200",
                         "data-[thread-context-over=true]:bg-accent/45 data-[thread-context-over=true]:ring-1 data-[thread-context-over=true]:ring-inset data-[thread-context-over=true]:ring-primary/70",
