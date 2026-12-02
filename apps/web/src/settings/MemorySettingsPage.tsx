@@ -142,6 +142,7 @@ export function MemorySettingsMain({
   const [botExclusionOverrides, setBotExclusionOverrides] = useState<Readonly<Record<string, boolean>>>({});
   const [savingSettings, setSavingSettings] = useState(false);
   const [dreaming, setDreaming] = useState(false);
+  const [cancellingDream, setCancellingDream] = useState(false);
   const [dreamNotice, setDreamNotice] = useState<string | null>(null);
   const [semanticBusy, setSemanticBusy] = useState(false);
   const [semanticNotice, setSemanticNotice] = useState<string | null>(null);
@@ -178,7 +179,9 @@ export function MemorySettingsMain({
 
   const statusReady = feed.state === "ready" && feed.status !== null;
   const status = feed.status;
-  const detail = status ? mergeDetailWithOverrides(readMemoryStatusDetail(status), detailOverrides) : null;
+  const detail = status
+    ? mergeDetailWithOverrides(status.updatedAt, readMemoryStatusDetail(status), detailOverrides)
+    : null;
   const botsList = deriveBotsList(botsRecord, botExclusionOverrides);
 
   // oxlint-disable-next-line goat/react-effect-budget -- Load memory file listing from host when memory status becomes ready or refreshes.
@@ -294,9 +297,7 @@ export function MemorySettingsMain({
     });
   };
 
-  const openFileNow = (path: string) => {
-    ensureFolderOpen(folderPrefixForPath(path));
-    setSelectedPath(path);
+  const clearEditorState = () => {
     setEditing(false);
     setEditBaseRevision(null);
     setEditBaseContent("");
@@ -305,6 +306,12 @@ export function MemorySettingsMain({
     setEditError(null);
     setEditConflict(null);
     setRequireShrinkConfirm(false);
+  };
+
+  const openFileNow = (path: string) => {
+    ensureFolderOpen(folderPrefixForPath(path));
+    setSelectedPath(path);
+    clearEditorState();
   };
 
   const handleSelectFile = (path: string) => {
@@ -316,11 +323,12 @@ export function MemorySettingsMain({
   };
 
   const handleOpenFolder = () => {
-    const rootPath = detail?.memoryRootPath ?? "~/.goat/memory";
+    const rootPath = detail?.memoryRootPath;
+    if (!rootPath) return;
     const desktopBridge = typeof window !== "undefined" ? window.goat2Desktop : undefined;
-    if (typeof desktopBridge?.revealInFinder === "function" && detail?.memoryRootPath) {
+    if (typeof desktopBridge?.revealInFinder === "function") {
       setHeaderError(null);
-      void desktopBridge.revealInFinder(detail.memoryRootPath).catch((err: unknown) => {
+      void desktopBridge.revealInFinder(rootPath).catch((err: unknown) => {
         setHeaderError(err instanceof Error ? err.message : webT("settings.memory.copyPath"));
       });
       return;
@@ -364,8 +372,11 @@ export function MemorySettingsMain({
         setSyncActionError(outcome.message);
         return;
       }
+      if (!detail?.hasV2Fields || !status) return;
+      const stampedAt = status.updatedAt;
       setDetailOverrides((prev) => ({
-        ...prev,
+        ...(prev.statusUpdatedAt === stampedAt ? prev : {}),
+        statusUpdatedAt: stampedAt,
         ...(patch.memoryEpisodicRetention !== undefined
           ? { episodicRetention: patch.memoryEpisodicRetention }
           : {}),
@@ -425,14 +436,7 @@ export function MemorySettingsMain({
         return;
       }
       if (outcome.value.status === "ok") {
-        setEditing(false);
-        setEditBaseRevision(null);
-        setEditBaseContent("");
-        setEditorDirty(false);
-        setPendingDiscardPath(null);
-        setEditConflict(null);
-        setRequireShrinkConfirm(false);
-        setEditError(null);
+        clearEditorState();
         setFilesReloadNonce((n) => n + 1);
         setFileReloadNonce((n) => n + 1);
         setHistoryReloadNonce((n) => n + 1);
@@ -565,11 +569,6 @@ export function MemorySettingsMain({
           message: null,
         }));
       }
-      const nextStage =
-        outcome.value.stage === "completed" || outcome.value.stage === "cancelled"
-          ? null
-          : outcome.value.stage;
-      setDetailOverrides((prev) => ({ ...prev, dreamStage: nextStage }));
       setDreamNotice(outcome.value.summary ?? webT("settings.memory.config.dreamRunning"));
       setFilesReloadNonce((n) => n + 1);
       setHistoryReloadNonce((n) => n + 1);
@@ -577,14 +576,16 @@ export function MemorySettingsMain({
   };
 
   const handleCancelDream = () => {
+    if (cancellingDream) return;
+    setCancellingDream(true);
     setSyncActionError(null);
     void memoryCancelDream(client, memoryTransport).then((outcome) => {
+      setCancellingDream(false);
       setDreaming(false);
       if (!outcome.ok) {
         setSyncActionError(outcome.message);
         return;
       }
-      setDetailOverrides((prev) => ({ ...prev, dreamStage: null }));
       setDreamNotice(null);
     });
   };
@@ -594,13 +595,20 @@ export function MemorySettingsMain({
     setSemanticBusy(true);
     setSyncActionError(null);
     setSemanticNotice(null);
+    const stampedAt = status?.updatedAt;
     void memorySemanticAction(client, { action }, memoryTransport).then((outcome) => {
       setSemanticBusy(false);
       if (!outcome.ok) {
         setSyncActionError(outcome.message);
         return;
       }
-      setDetailOverrides((prev) => ({ ...prev, semantic: outcome.value }));
+      if (stampedAt !== undefined) {
+        setDetailOverrides((prev) => ({
+          ...(prev.statusUpdatedAt === stampedAt ? prev : {}),
+          statusUpdatedAt: stampedAt,
+          semantic: outcome.value,
+        }));
+      }
       setSemanticNotice(webT("settings.memory.config.semanticChunks", { count: outcome.value.indexedChunks }));
     });
   };
@@ -679,7 +687,11 @@ export function MemorySettingsMain({
     setRebuildingIndex(true);
     setSyncActionError(null);
     setSyncNotice(null);
-    void memoryRebuildIndex(client, memoryTransport).then((outcome) => {
+    const shouldRebuildSemantic = Boolean(detail?.hasV2Fields && detail.semantic.enabled);
+    void memoryRebuildIndex(client, memoryTransport).then(async (outcome) => {
+      if (shouldRebuildSemantic) {
+        await memorySemanticAction(client, { action: "rebuild" }, memoryTransport);
+      }
       setRebuildingIndex(false);
       if (!outcome.ok) {
         setSyncActionError(outcome.message);
@@ -708,7 +720,18 @@ export function MemorySettingsMain({
     Boolean(detail?.memoryRootPath);
 
   const forgetPurgeScope =
-    forgetTarget && status ? estimateForgetPurgeScope(forgetTarget, files, status) : null;
+    forgetTarget && status
+      ? estimateForgetPurgeScope(
+          {
+            ...forgetTarget,
+            ...(activeFile && activeFile.path === forgetTarget.path && activeFile.history
+              ? { historyVersionCount: activeFile.history.length }
+              : {}),
+          },
+          files,
+          status,
+        )
+      : null;
 
   return (
     <V1Boundary
@@ -740,6 +763,7 @@ export function MemorySettingsMain({
           feed={feed}
           status={status}
           activeTab={activeTab}
+          hasMemoryRootPath={Boolean(detail?.memoryRootPath)}
           desktopRevealAvailable={desktopRevealAvailable}
           folderFeedback={folderFeedback}
           headerSaving={headerSaving}
@@ -834,14 +858,7 @@ export function MemorySettingsMain({
                 }}
                 onCancelDiscard={() => setPendingDiscardPath(null)}
                 onCancelEdit={() => {
-                  setEditing(false);
-                  setEditBaseRevision(null);
-                  setEditBaseContent("");
-                  setEditorDirty(false);
-                  setPendingDiscardPath(null);
-                  setEditError(null);
-                  setEditConflict(null);
-                  setRequireShrinkConfirm(false);
+                  clearEditorState();
                   setFileReloadNonce((n) => n + 1);
                 }}
                 onSaveEdit={(content, options) => {

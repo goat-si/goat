@@ -536,4 +536,25 @@ describe("MemoryV2Screen 3-tab rendering and copy guardrails", () => {
     const sourceText = fs.readFileSync(path.resolve(__dirname, "./MemoryV2Screen.tsx"), "utf8");
     expect(sourceText).not.toContain("—");
   });
+
+  it("renders an honest unavailable screen with zero fake data when no live snapshot is connected, and refuses fake success without action handlers", async () => {
+    const unavailableEl = await mountScreen({
+      environmentId: TEST_ENV,
+      snapshot: null,
+      actions: null,
+    });
+    expect(unavailableEl.textContent).toContain("Not available on mobile yet");
+    expect(unavailableEl.textContent).not.toContain("89 MB");
+    expect(unavailableEl.textContent).not.toContain("Dream now");
+
+    const unwiredEl = await mountScreen({
+      environmentId: TEST_ENV,
+      initialTab: "configure",
+      snapshot: SAMPLE_SNAPSHOT,
+      actions: null,
+    });
+    const dreamBtn = findButton(unwiredEl, "Dream now");
+    expect(dreamBtn?.disabled).toBe(true);
+    expect(unwiredEl.textContent).not.toContain("Consolidation started");
+  });
 });

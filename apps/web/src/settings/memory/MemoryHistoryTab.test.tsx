@@ -244,11 +244,11 @@ describe("MemoryHistoryTab", () => {
     expect(panel?.textContent).not.toContain("updated: 2026-12-01");
     expect(panel?.textContent).toContain("Hiding 2 timestamp metadata lines");
 
-    // Word-level changed spans & accessible +/- gutters
-    expect(panel?.querySelector('[data-memory-diff-gutter="+"]')?.getAttribute("aria-label")).toBe(
+    // Word-level changed spans & accessible +/- gutters (via screen-reader text + aria-hidden symbol)
+    expect(panel?.querySelector('[data-memory-diff-gutter="+"] .memory-sr-only')?.textContent).toBe(
       "Added line",
     );
-    expect(panel?.querySelector('[data-memory-diff-gutter="-"]')?.getAttribute("aria-label")).toBe(
+    expect(panel?.querySelector('[data-memory-diff-gutter="-"] .memory-sr-only')?.textContent).toBe(
       "Removed line",
     );
     expect(panel?.querySelectorAll('[data-memory-diff-word-changed="add"]').length).toBeGreaterThan(0);

@@ -89,6 +89,7 @@ function makeStatus(overrides: Partial<MemoryStatusSnapshot> = {}): MemoryStatus
 
 function makeDetail(overrides: Partial<MemoryStatusDetail> = {}): MemoryStatusDetail {
   return {
+    hasV2Fields: true,
     memoryRootPath: "/Users/jun/.goat/memory",
     semantic: {
       enabled: true,

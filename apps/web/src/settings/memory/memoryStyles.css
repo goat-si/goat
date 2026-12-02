@@ -2,9 +2,21 @@
    Calm achromatic productivity chrome: zero gradients, zero one-sided accent bars. */
 
 :is([data-settings-page="memory"], [data-memory-modal], [data-memory-drawer])
-  :is(button, input, select, textarea, [role="switch"], [role="tab"], a):focus-visible {
-  outline: 2px solid var(--goat2-focus-ring, #2F6FED);
-  outline-offset: 2px;
+  :is(button, input, select, textarea, [role="switch"], [role="tab"], a, [tabindex="-1"]):focus-visible {
+  outline: 2px solid var(--goat2-focus-ring, #2F6FED) !important;
+  outline-offset: 2px !important;
+}
+
+:is([data-settings-page="memory"], [data-memory-modal], [data-memory-drawer]) .memory-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 
 :is([data-settings-page="memory"], [data-memory-modal], [data-memory-drawer])

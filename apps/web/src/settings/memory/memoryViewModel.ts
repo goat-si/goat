@@ -870,21 +870,12 @@ export function describeSemanticStatus(semantic: MemorySemanticStatus): {
     case "not_downloaded":
       return { label: "Not downloaded", detail: "Download local search model for semantic recall", tone: "muted", canDownload: true, canRebuild: false };
     case "fallback_fts_only":
-      return { label: "FTS-only fallback", detail: "Using exact and keyword search until semantic model is ready", tone: "warn", canDownload: true, canRebuild: true };
+      return { label: "Keyword search only", detail: "Using exact and keyword search until semantic model is ready", tone: "warn", canDownload: true, canRebuild: true };
     case "disabled":
       return { label: "Disabled", detail: "Semantic recall is turned off", tone: "muted", canDownload: false, canRebuild: false };
     case "error":
       return { label: "Error", detail: semantic.error?.trim() || "Local search model could not be loaded", tone: "danger", canDownload: true, canRebuild: true };
   }
-}
-
-function hashPromptText(text: string): string {
-  let hash = 2166136261;
-  for (let i = 0; i < text.length; i++) {
-    hash ^= text.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  return (hash >>> 0).toString(16).padStart(8, "0");
 }
 
 export function buildFallbackEffectivePromptPreview(
@@ -933,9 +924,8 @@ export function buildFallbackEffectivePromptPreview(
 
   const scope = botId ? (excludeSharedMemory ? `bot:${botId}` : `bot:${botId}|shared`) : "shared";
   const body = sections.join("\n\n");
-  const l1Hash = hashPromptText(`${scope}\n${body}`);
-  const rendered = `<goat_memory l1_hash="${l1Hash}" scope="${scope}">\n${body}\n</goat_memory>`;
-  return { botId, excludeSharedMemory, l1Hash, slots, rendered };
+  const rendered = `<goat_memory scope="${scope}" estimate="true">\n${body}\n</goat_memory>`;
+  return { botId, excludeSharedMemory, l1Hash: "", slots, rendered };
 }
 
 export function estimateForgetPurgeScope(

@@ -542,7 +542,7 @@ describe("Memory v2 viewModel helpers (scope, episodic months, diff, history run
       "Ready · Idle",
       "Downloading 42%",
       "Not downloaded",
-      "FTS-only fallback",
+      "Keyword search only",
       "Disabled",
       "Error",
     ]);
@@ -568,6 +568,7 @@ describe("Memory v2 viewModel helpers (scope, episodic months, diff, history run
       excludeSharedMemory: true,
     });
     expect(preview.excludeSharedMemory).toBe(true);
+    expect(preview.l1Hash).toBe("");
     expect(preview.slots.find((s) => s.slot === "user")?.included).toBe(false);
     expect(preview.slots.find((s) => s.slot === "bot_memory")?.included).toBe(true);
     expect(preview.slots.find((s) => s.slot === "taxonomy")?.included).toBe(false);

@@ -1,7 +1,8 @@
-import { useEffect, useId } from "react";
+import { useEffect, useId, useRef } from "react";
 import { useWebT } from "../../i18n/index.ts";
 import { Button, INK, LINE, MUTED, text } from "../../providers/ui.tsx";
 import { AlertTriangleIcon, BanIcon } from "./memoryIcons.tsx";
+import { attachModalFocusTrap } from "./memoryPageHelpers.ts";
 import type { MemoryForgetPurgeScope } from "./memoryViewModel.ts";
 import "./memoryStyles.css";
 
@@ -34,11 +35,13 @@ export function MemoryForgetDialog({
 }: MemoryForgetDialogProps) {
   const webT = useWebT();
   const titleId = useId();
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const isOpen = target !== null;
 
-  // oxlint-disable-next-line goat/react-effect-budget -- Listen for Escape key on window while the forget confirmation modal is open.
+  // oxlint-disable-next-line goat/react-effect-budget -- Manage keyboard focus entry, Tab trap, Escape dismissal, and focus restore while the forget confirmation modal is open.
   useEffect(() => {
     if (!isOpen) return;
+    const detachFocus = dialogRef.current ? attachModalFocusTrap(dialogRef.current) : undefined;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape" && !busy) {
         event.preventDefault();
@@ -46,7 +49,10 @@ export function MemoryForgetDialog({
       }
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      detachFocus?.();
+    };
   }, [isOpen, busy, onCancel]);
 
   if (!target) return null;
@@ -73,6 +79,8 @@ export function MemoryForgetDialog({
       }}
     >
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}

@@ -652,6 +652,7 @@ describe("Memory v2 constants, readMemoryStatusDetail, and v2 command wrappers",
     // Older host omitting all v2 fields gets graceful defaults
     const legacyDetail = readMemoryStatusDetail(sampleStatus());
     expect(legacyDetail).toEqual({
+      hasV2Fields: false,
       memoryRootPath: null,
       semantic: {
         enabled: true,

@@ -213,11 +213,10 @@ function FileDiffCard({
               <div key={`${file.path}-${rowIdx}`} data-memory-diff-row={row.kind} style={{ display: "grid", gridTemplateColumns: "28px minmax(0, 1fr)", ...diffRowStyle(row.kind) }}>
                 <span
                   data-memory-diff-gutter={row.gutter}
-                  aria-label={gutterAria}
-                  aria-hidden={gutterAria === undefined ? true : undefined}
                   style={{ userSelect: "none", textAlign: "center", fontWeight: 600, color: gutterColor, padding: "1px 4px", borderRight: `1px solid ${LINE}`, fontVariantNumeric: "tabular-nums" }}
                 >
-                  {row.gutter}
+                  {gutterAria ? <span className="memory-sr-only">{gutterAria}</span> : null}
+                  <span aria-hidden="true">{row.gutter}</span>
                 </span>
                 <span style={{ padding: "1px 10px", whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
                   {row.spans.map((span, spanIdx) =>

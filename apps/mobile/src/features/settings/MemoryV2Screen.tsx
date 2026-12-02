@@ -161,8 +161,8 @@ export interface MemoryV2Actions {
 export interface MemoryV2ScreenProps {
   readonly environmentId: EnvironmentId;
   readonly initialTab?: MemoryV2Tab;
-  readonly snapshot?: MemoryV2Snapshot;
-  readonly actions?: MemoryV2Actions;
+  readonly snapshot?: MemoryV2Snapshot | null;
+  readonly actions?: MemoryV2Actions | null;
 }
 
 export interface MemoryV2FileSection {
@@ -360,12 +360,12 @@ export function buildDefaultMemoryV2Snapshot(deviceLabel: string, memoryEnabled:
     dreamPendingSessions: 0,
     dreamStage: null,
     semantic: {
-      enabled: true,
-      state: "ready_unloaded",
+      enabled: false,
+      state: "not_downloaded",
       modelLabel: "Bekko a8m · MIT",
       downloadPercent: null,
       indexedSections: 0,
-      ramBytes: 89 * 1024 * 1024,
+      ramBytes: 0,
       error: null,
     },
     sync: { enabled: false, pendingRemovals: 0, peers: [] },
@@ -444,8 +444,53 @@ export function MemoryV2Screen({ environmentId, initialTab = "overview", snapsho
     savedConnectionsById[environmentId]?.environmentLabel ??
     config?.environment.label ??
     "GOAT 2 host";
-  const baseSnapshot = providedSnapshot ?? buildDefaultMemoryV2Snapshot(deviceLabel, true);
 
+  if (!providedSnapshot) {
+    return (
+      <ScreenScrollView contentInsetAdjustmentBehavior="automatic">
+        <View className="gap-4 px-4 py-4">
+          <View className="gap-1">
+            <Text textRole="title" className="font-goat-semibold text-foreground">{`Memory · ${deviceLabel}`}</Text>
+            <Text textRole="footnote" className="text-foreground-muted">
+              Plain Markdown files that GOAT remembers across conversations.
+            </Text>
+          </View>
+          <SettingsSection title="Not available on mobile yet">
+            <View className="gap-2 px-4 py-3">
+              <Text textRole="body" className="text-foreground">
+                Live Memory v2 sync is not connected on mobile for this GOAT 2 host yet.
+              </Text>
+              <Text textRole="footnote" className="text-foreground-muted">
+                Manage Memory files, recent changes, dreaming, and semantic search from GOAT 2 Desktop or Web.
+              </Text>
+            </View>
+          </SettingsSection>
+        </View>
+      </ScreenScrollView>
+    );
+  }
+
+  return (
+    <MemoryV2ConnectedScreen
+      initialTab={initialTab}
+      baseSnapshot={providedSnapshot}
+      deviceLabel={deviceLabel}
+      actions={actions ?? null}
+    />
+  );
+}
+
+function MemoryV2ConnectedScreen({
+  initialTab,
+  baseSnapshot,
+  deviceLabel,
+  actions,
+}: {
+  readonly initialTab: MemoryV2Tab;
+  readonly baseSnapshot: MemoryV2Snapshot;
+  readonly deviceLabel: string;
+  readonly actions: MemoryV2Actions | null;
+}) {
   const [activeTab, setActiveTab] = useState<MemoryV2Tab>(initialTab);
   const [scope, setScope] = useState<MemoryV2Scope>("all");
   const [searchDraft, setSearchDraft] = useState("");
@@ -481,35 +526,84 @@ export function MemoryV2Screen({ environmentId, initialTab = "overview", snapsho
   const effectiveSlots = resolveEffectivePromptSlots({ ...baseSnapshot, bots: effectiveBots }, scope);
   const historyDayGroups = groupHistoryRunsByDay(baseSnapshot.historyRuns, historyFilter);
 
+  const runAction = async (
+    handler: (() => Promise<void> | void) | undefined,
+    onSuccess: () => void,
+  ) => {
+    if (!handler) {
+      setNotice("This action is not connected to the host yet.");
+      return;
+    }
+    try {
+      await handler();
+      onSuccess();
+    } catch (error) {
+      const message = error instanceof Error && error.message.trim().length > 0
+        ? error.message.trim()
+        : "The host could not complete this request.";
+      setNotice(message);
+    }
+  };
+
   const handleRemoveFile = async (path: string) => {
-    await actions?.onRemoveFile?.(path);
-    setRemovedPaths((prev) => (prev.includes(path) ? prev : [...prev, path]));
-    setConfirmRemovePath(null);
-    setNotice(`Removed ${path}. You can restore it from History.`);
+    await runAction(
+      actions?.onRemoveFile ? () => actions.onRemoveFile?.(path) : undefined,
+      () => {
+        setRemovedPaths((prev) => (prev.includes(path) ? prev : [...prev, path]));
+        setConfirmRemovePath(null);
+        setNotice(`Removed ${path}. You can restore it from History.`);
+      },
+    );
   };
 
   const handlePermanentForget = async (file: MemoryV2FileItem) => {
-    await actions?.onPermanentForgetFile?.(file.path);
-    setRemovedPaths((prev) => (prev.includes(file.path) ? prev : [...prev, file.path]));
-    setForgetTarget(null);
-    setNotice(`Permanently forgot ${file.path}.`);
+    await runAction(
+      actions?.onPermanentForgetFile ? () => actions.onPermanentForgetFile?.(file.path) : undefined,
+      () => {
+        setRemovedPaths((prev) => (prev.includes(file.path) ? prev : [...prev, file.path]));
+        setForgetTarget(null);
+        setNotice(`Permanently forgot ${file.path}.`);
+      },
+    );
   };
 
   const handleConfirmRevert = async (run: MemoryV2HistoryRun) => {
-    const feedback = (await actions?.onRevertRun?.(run.runId)) ?? {
-      restoredCount: run.files.length, skippedTombstoned: 0, mergedPaths: [],
-    };
-    setRevertedRunIds((prev) => (prev.includes(run.runId) ? prev : [...prev, run.runId]));
-    setConfirmRevertRunId(null);
-    const parts = [`Reverted ${feedback.restoredCount} file(s).`];
-    if (feedback.skippedTombstoned > 0) parts.push(`${feedback.skippedTombstoned} permanently forgotten item(s) stayed removed.`);
-    if (feedback.mergedPaths.length > 0) parts.push(`Preserved later edits in: ${feedback.mergedPaths.join(", ")}`);
-    setNotice(parts.join(" "));
+    const handler = actions?.onRevertRun;
+    if (!handler) {
+      setNotice("Revert is not connected to the host yet.");
+      return;
+    }
+    try {
+      const feedback = await handler(run.runId);
+      setRevertedRunIds((prev) => (prev.includes(run.runId) ? prev : [...prev, run.runId]));
+      setConfirmRevertRunId(null);
+      const parts = [`Reverted ${feedback.restoredCount} file(s).`];
+      if (feedback.skippedTombstoned > 0) parts.push(`${feedback.skippedTombstoned} permanently forgotten item(s) stayed removed.`);
+      if (feedback.mergedPaths.length > 0) parts.push(`Preserved later edits in: ${feedback.mergedPaths.join(", ")}`);
+      setNotice(parts.join(" "));
+    } catch (error) {
+      const message = error instanceof Error && error.message.trim().length > 0
+        ? error.message.trim()
+        : "Could not revert this run.";
+      setNotice(message);
+    }
   };
 
   const handleCompact = async () => {
-    const freed = (await actions?.onCompact?.()) ?? 0;
-    setNotice(freed > 0 ? `Compacted memory, freed ${formatMemoryBytes(freed)}` : "Compacted memory, already compact");
+    const handler = actions?.onCompact;
+    if (!handler) {
+      setNotice("Compact is not connected to the host yet.");
+      return;
+    }
+    try {
+      const freed = await handler();
+      setNotice(freed > 0 ? `Compacted memory, freed ${formatMemoryBytes(freed)}` : "Compacted memory, already compact");
+    } catch (error) {
+      const message = error instanceof Error && error.message.trim().length > 0
+        ? error.message.trim()
+        : "Could not compact memory.";
+      setNotice(message);
+    }
   };
 
   return (
@@ -760,7 +854,13 @@ export function MemoryV2Screen({ environmentId, initialTab = "overview", snapsho
                 icon="brain"
                 label="Use GOAT memory in conversations"
                 value={memoryEnabled}
-                onValueChange={(next) => { setOverrides((prev) => ({ ...prev, memoryEnabled: next })); void actions?.onToggleMemory?.(next); }}
+                disabled={!actions?.onToggleMemory}
+                onValueChange={(next) => {
+                  void runAction(
+                    actions?.onToggleMemory ? () => actions.onToggleMemory?.(next) : undefined,
+                    () => setOverrides((prev) => ({ ...prev, memoryEnabled: next })),
+                  );
+                }}
               />
               <View className="gap-2 px-4 py-3">
                 <Text textRole="footnote" className="text-foreground-muted">Keep daily notes</Text>
@@ -768,7 +868,12 @@ export function MemoryV2Screen({ environmentId, initialTab = "overview", snapsho
                   size="compact"
                   options={RETENTION_OPTIONS}
                   selected={retention}
-                  onSelect={(next) => { setOverrides((prev) => ({ ...prev, retention: next })); void actions?.onChangeRetention?.(next); }}
+                  onSelect={(next) => {
+                    void runAction(
+                      actions?.onChangeRetention ? () => actions.onChangeRetention?.(next) : undefined,
+                      () => setOverrides((prev) => ({ ...prev, retention: next })),
+                    );
+                  }}
                 />
               </View>
               <SettingsSwitchRow
@@ -776,7 +881,13 @@ export function MemoryV2Screen({ environmentId, initialTab = "overview", snapsho
                 label="Require approval before Dreaming edits MEMORY.md"
                 subtitle="Holds global rule updates for 1-click review instead of applying automatically."
                 value={requireL1Approval}
-                onValueChange={(next) => { setOverrides((prev) => ({ ...prev, requireL1Approval: next })); void actions?.onToggleL1Approval?.(next); }}
+                disabled={!actions?.onToggleL1Approval}
+                onValueChange={(next) => {
+                  void runAction(
+                    actions?.onToggleL1Approval ? () => actions.onToggleL1Approval?.(next) : undefined,
+                    () => setOverrides((prev) => ({ ...prev, requireL1Approval: next })),
+                  );
+                }}
               />
             </SettingsSection>
 
@@ -792,7 +903,13 @@ export function MemoryV2Screen({ environmentId, initialTab = "overview", snapsho
                 icon="sparkles"
                 label="Automatic dreaming"
                 value={dreamEnabled}
-                onValueChange={(next) => { setOverrides((prev) => ({ ...prev, dreamEnabled: next })); void actions?.onToggleDreamEnabled?.(next); }}
+                disabled={!actions?.onToggleDreamEnabled}
+                onValueChange={(next) => {
+                  void runAction(
+                    actions?.onToggleDreamEnabled ? () => actions.onToggleDreamEnabled?.(next) : undefined,
+                    () => setOverrides((prev) => ({ ...prev, dreamEnabled: next })),
+                  );
+                }}
               />
               <SettingsRow icon="house" label="Home leader" value={baseSnapshot.dreamLeaderDevice} />
               <SettingsRow icon="clock" label="Last run" value={formatMemoryDateLabel(baseSnapshot.dreamLastRunAt)} />
@@ -809,14 +926,32 @@ export function MemoryV2Screen({ environmentId, initialTab = "overview", snapsho
                   <SettingsActionRow
                     icon="xmark"
                     label="Cancel"
-                    onPress={() => { void actions?.onCancelDream?.(); setOverrides((prev) => ({ ...prev, dreamStage: null })); setNotice("Consolidation cancelled."); }}
+                    disabled={!actions?.onCancelDream}
+                    onPress={() => {
+                      void runAction(
+                        actions?.onCancelDream ? () => actions.onCancelDream?.() : undefined,
+                        () => {
+                          setOverrides((prev) => ({ ...prev, dreamStage: null }));
+                          setNotice("Consolidation cancelled.");
+                        },
+                      );
+                    }}
                   />
                 </View>
               ) : (
                 <SettingsActionRow
                   icon="play"
                   label="Dream now"
-                  onPress={() => { setOverrides((prev) => ({ ...prev, dreamStage: "collect" })); void actions?.onDreamNow?.(); setNotice("Consolidation started on Home leader."); }}
+                  disabled={!actions?.onDreamNow}
+                  onPress={() => {
+                    void runAction(
+                      actions?.onDreamNow ? () => actions.onDreamNow?.() : undefined,
+                      () => {
+                        setOverrides((prev) => ({ ...prev, dreamStage: "collect" }));
+                        setNotice("Consolidation started on Home leader.");
+                      },
+                    );
+                  }}
                 />
               )}
             </SettingsSection>
@@ -829,7 +964,13 @@ export function MemoryV2Screen({ environmentId, initialTab = "overview", snapsho
                 icon="magnifyingglass"
                 label="Semantic recall"
                 value={semanticEnabled}
-                onValueChange={(next) => { setOverrides((prev) => ({ ...prev, semanticEnabled: next })); void actions?.onToggleSemantic?.(next); }}
+                disabled={!actions?.onToggleSemantic}
+                onValueChange={(next) => {
+                  void runAction(
+                    actions?.onToggleSemantic ? () => actions.onToggleSemantic?.(next) : undefined,
+                    () => setOverrides((prev) => ({ ...prev, semanticEnabled: next })),
+                  );
+                }}
               />
               <SettingsRow icon="info.circle" label="Local search model" value={formatSemanticStateLabel(baseSnapshot.semantic)} valuePosition="below" />
               <TabularStatRow label="Indexed sections" value={`${baseSnapshot.semantic.indexedSections} indexed sections`} />
@@ -837,13 +978,25 @@ export function MemoryV2Screen({ environmentId, initialTab = "overview", snapsho
                 <SettingsActionRow
                   icon="arrow.down.circle"
                   label={baseSnapshot.semantic.state === "error" ? "Retry download" : "Download model"}
-                  onPress={() => { void actions?.onSemanticAction?.("download"); setNotice("Model download started."); }}
+                  disabled={!actions?.onSemanticAction}
+                  onPress={() => {
+                    void runAction(
+                      actions?.onSemanticAction ? () => actions.onSemanticAction?.("download") : undefined,
+                      () => setNotice("Model download started."),
+                    );
+                  }}
                 />
               ) : null}
               <SettingsActionRow
                 icon="arrow.clockwise"
                 label="Rebuild index"
-                onPress={() => { void actions?.onSemanticAction?.("rebuild"); setNotice("Search index rebuild started."); }}
+                disabled={!actions?.onSemanticAction}
+                onPress={() => {
+                  void runAction(
+                    actions?.onSemanticAction ? () => actions.onSemanticAction?.("rebuild") : undefined,
+                    () => setNotice("Search index rebuild started."),
+                  );
+                }}
               />
             </SettingsSection>
 
@@ -855,7 +1008,13 @@ export function MemoryV2Screen({ environmentId, initialTab = "overview", snapsho
                 icon="point.3.connected.trianglepath.dotted"
                 label="Sync across your devices"
                 value={syncEnabled}
-                onValueChange={(next) => { setOverrides((prev) => ({ ...prev, syncEnabled: next })); void actions?.onToggleSync?.(next); }}
+                disabled={!actions?.onToggleSync}
+                onValueChange={(next) => {
+                  void runAction(
+                    actions?.onToggleSync ? () => actions.onToggleSync?.(next) : undefined,
+                    () => setOverrides((prev) => ({ ...prev, syncEnabled: next })),
+                  );
+                }}
               />
               <TabularStatRow label="Pending removals" value={String(baseSnapshot.sync.pendingRemovals)} />
               {baseSnapshot.sync.peers.length > 0 ? (
@@ -873,7 +1032,17 @@ export function MemoryV2Screen({ environmentId, initialTab = "overview", snapsho
                   <Text textRole="footnote" className="text-foreground-muted">No other devices are paired yet.</Text>
                 </View>
               )}
-              <SettingsActionRow icon="arrow.clockwise" label="Sync now" onPress={() => { void actions?.onSyncNow?.(); setNotice("Sync started."); }} />
+              <SettingsActionRow
+                icon="arrow.clockwise"
+                label="Sync now"
+                disabled={!actions?.onSyncNow}
+                onPress={() => {
+                  void runAction(
+                    actions?.onSyncNow ? () => actions.onSyncNow?.() : undefined,
+                    () => setNotice("Sync started."),
+                  );
+                }}
+              />
             </SettingsSection>
 
             <SettingsSection title="Per-bot memory isolation" footer="Choose whether each bot can read and contribute to shared account memory.">
@@ -889,9 +1058,18 @@ export function MemoryV2Screen({ environmentId, initialTab = "overview", snapsho
                       label={bot.name}
                       subtitle="Exclude shared account memory"
                       value={bot.excludeSharedMemory}
+                      disabled={!actions?.onToggleBotExcludeShared}
                       onValueChange={(next) => {
-                        setOverrides((prev) => ({ ...prev, botIsolation: { ...prev.botIsolation, [bot.botId]: next } }));
-                        void actions?.onToggleBotExcludeShared?.(bot.botId, next);
+                        void runAction(
+                          actions?.onToggleBotExcludeShared
+                            ? () => actions.onToggleBotExcludeShared?.(bot.botId, next)
+                            : undefined,
+                          () =>
+                            setOverrides((prev) => ({
+                              ...prev,
+                              botIsolation: { ...prev.botIsolation, [bot.botId]: next },
+                            })),
+                        );
                       }}
                     />
                     <SettingsActionRow
@@ -909,7 +1087,12 @@ export function MemoryV2Screen({ environmentId, initialTab = "overview", snapsho
               <StorageMeterRow label="Recent changes" bytes={baseSnapshot.storage.historyBytes} quotaBytes={baseSnapshot.storage.quotaBytes} />
               <StorageMeterRow label="Search index" bytes={baseSnapshot.storage.searchIndexBytes} quotaBytes={baseSnapshot.storage.quotaBytes} />
               <StorageMeterRow label="Sync queue" bytes={baseSnapshot.storage.syncQueueBytes} quotaBytes={baseSnapshot.storage.quotaBytes} />
-              <SettingsActionRow icon="internaldrive" label="Compact" onPress={() => { void handleCompact(); }} />
+              <SettingsActionRow
+                icon="internaldrive"
+                label="Compact"
+                disabled={!actions?.onCompact}
+                onPress={() => { void handleCompact(); }}
+              />
             </SettingsSection>
           </View>
         ) : null}

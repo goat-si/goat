@@ -20,6 +20,7 @@ export interface MemorySettingsHeaderProps {
   readonly feed: MemoryStatusFeed;
   readonly status: MemoryStatusSnapshot | null;
   readonly activeTab: MemorySettingsTab;
+  readonly hasMemoryRootPath: boolean;
   readonly desktopRevealAvailable: boolean;
   readonly folderFeedback: string | null;
   readonly headerSaving: boolean;
@@ -52,6 +53,7 @@ export function MemorySettingsHeader({
   feed,
   status,
   activeTab,
+  hasMemoryRootPath,
   desktopRevealAvailable,
   folderFeedback,
   headerSaving,
@@ -105,35 +107,37 @@ export function MemorySettingsHeader({
         </div>
         {status ? (
           <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap", flexShrink: 0 }}>
-            <button
-              type="button"
-              className="memory-chip-btn"
-              data-memory-open-folder=""
-              onClick={onOpenFolder}
-              style={{
-                all: "unset",
-                boxSizing: "border-box",
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 6,
-                height: 30,
-                paddingInline: 10,
-                borderRadius: 8,
-                border: "1px solid var(--goat2-border-strong, #DADADA)",
-                backgroundColor: "var(--goat2-surface, #FFFFFF)",
-                cursor: "pointer",
-                ...text(12, INK, 500),
-              }}
-            >
-              {folderFeedback ? (
-                <CheckIcon size={14} />
-              ) : desktopRevealAvailable ? (
-                <FolderOpenIcon size={14} />
-              ) : (
-                <CopyIcon size={14} />
-              )}
-              <span>{folderFeedback ?? webT("settings.memory.openFolder")}</span>
-            </button>
+            {hasMemoryRootPath ? (
+              <button
+                type="button"
+                className="memory-chip-btn"
+                data-memory-open-folder=""
+                onClick={onOpenFolder}
+                style={{
+                  all: "unset",
+                  boxSizing: "border-box",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 6,
+                  height: 30,
+                  paddingInline: 10,
+                  borderRadius: 8,
+                  border: "1px solid var(--goat2-border-strong, #DADADA)",
+                  backgroundColor: "var(--goat2-surface, #FFFFFF)",
+                  cursor: "pointer",
+                  ...text(12, INK, 500),
+                }}
+              >
+                {folderFeedback ? (
+                  <CheckIcon size={14} />
+                ) : desktopRevealAvailable ? (
+                  <FolderOpenIcon size={14} />
+                ) : (
+                  <CopyIcon size={14} />
+                )}
+                <span>{folderFeedback ?? webT("settings.memory.openFolder")}</span>
+              </button>
+            ) : null}
 
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
               <span style={text(13, INK, 500)}>{webT("settings.memory.useInConversations")}</span>

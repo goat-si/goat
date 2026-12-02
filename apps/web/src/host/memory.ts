@@ -132,6 +132,7 @@ export interface MemoryRemoveResult {
 }
 
 export interface MemoryStatusDetail {
+  readonly hasV2Fields: boolean;
   readonly memoryRootPath: string | null;
   readonly semantic: MemorySemanticStatus;
   readonly episodicRetention: MemoryEpisodicRetention;
@@ -554,7 +555,17 @@ function parseSemanticStatus(raw: unknown): MemorySemanticStatus {
 export function readMemoryStatusDetail(status: MemoryStatusSnapshot): MemoryStatusDetail {
   const rec: Record<string, unknown> = isRecord(status) ? status : {};
   const retRaw = readString(pickField(rec, "episodicRetention", "episodic_retention"));
+  const hasV2Fields =
+    pickField(rec, "memoryRootPath", "memory_root_path") !== undefined ||
+    pickField(rec, "semantic") !== undefined ||
+    retRaw !== null ||
+    pickField(rec, "dreamEnabled", "dream_enabled") !== undefined ||
+    pickField(rec, "dreamRequireL1Approval", "dream_require_l1_approval") !== undefined ||
+    pickField(rec, "dreamLeaderDevice", "dream_leader_device") !== undefined ||
+    pickField(rec, "dreamStage", "dream_stage") !== undefined ||
+    pickField(rec, "hasGitDir", "has_git_dir") !== undefined;
   return {
+    hasV2Fields,
     memoryRootPath: readNonEmptyString(pickField(rec, "memoryRootPath", "memory_root_path")),
     semantic: parseSemanticStatus(pickField(rec, "semantic")),
     episodicRetention:
@@ -814,7 +825,7 @@ export async function memoryDreamNow(
       const statusVal = pickField(payload, "status") ?? pickField(val, "memoryStatus", "memory_status");
       return {
         runId: readString(pickField(payload, "runId", "run_id")),
-        stage: readString(pickField(payload, "stage")) ?? "commit",
+        stage: readString(pickField(payload, "stage")) ?? "completed",
         dryRun: readBool(pickField(payload, "dryRun", "dry_run"), input?.dryRun === true),
         summary: readString(pickField(payload, "summary")),
         status: isRecord(statusVal) ? (statusVal as unknown as MemoryStatusSnapshot) : null,
@@ -954,10 +965,12 @@ export async function memoryRemoveFile(
     "Invalid memory remove response.",
     (r) => {
       const payload = unwrapPayload(r.value, [["memoryRemove", "memory_remove"], ["memoryRemoveFile", "memory_remove_file"]]);
+      const removedRaw = pickField(payload, "removed");
+      if (typeof removedRaw !== "boolean") return null;
       return {
         path: readString(pickField(payload, "path")) ?? input.path,
         runId: readString(pickField(payload, "runId", "run_id")),
-        removed: readBool(pickField(payload, "removed"), true),
+        removed: removedRaw,
       };
     },
   );

@@ -220,6 +220,7 @@ export function MemoryConfigureTab({
 }: MemoryConfigureTabProps) {
   const webT = useWebT();
   const controlsDisabled = savingSettings || disconnected;
+  const v2ControlsDisabled = controlsDisabled || !detail.hasV2Fields;
   const isOffHome = Boolean(detail.dreamLeaderDevice && detail.dreamLeaderDevice !== status.deviceId);
   const leaderName = detail.dreamLeaderDevice ?? status.deviceId;
   const activeDreamIndex = resolveActiveDreamStageIndex(detail.dreamStage, dreaming);
@@ -265,11 +266,11 @@ export function MemoryConfigureTab({
                   role="radio"
                   aria-checked={selected}
                   data-memory-retention-option={option.value}
-                  disabled={controlsDisabled}
+                  disabled={v2ControlsDisabled}
                   onClick={() => onUpdateSettings({ memoryEpisodicRetention: option.value })}
                   style={{
-                    all: "unset", boxSizing: "border-box", cursor: controlsDisabled ? "default" : "pointer",
-                    opacity: controlsDisabled ? 0.6 : 1, height: 24, paddingInline: 10, borderRadius: 7,
+                    all: "unset", boxSizing: "border-box", cursor: v2ControlsDisabled ? "default" : "pointer",
+                    opacity: v2ControlsDisabled ? 0.6 : 1, height: 24, paddingInline: 10, borderRadius: 7,
                     display: "inline-flex", alignItems: "center",
                     backgroundColor: selected ? "var(--goat2-surface, #FFFFFF)" : "transparent",
                     boxShadow: selected ? "var(--goat2-border-strong, #DFDFDF) 0px 0px 0px 1px inset" : undefined,
@@ -292,7 +293,7 @@ export function MemoryConfigureTab({
           <Toggle
             label={webT("settings.memory.config.l1ApprovalLabel")}
             on={detail.dreamRequireL1Approval}
-            disabled={controlsDisabled}
+            disabled={v2ControlsDisabled}
             onChange={(next) => onUpdateSettings({ memoryDreamRequireL1Approval: next })}
           />
         </div>
@@ -307,7 +308,7 @@ export function MemoryConfigureTab({
           <Toggle
             label={webT("settings.memory.config.dreamAutoLabel")}
             on={detail.dreamEnabled}
-            disabled={controlsDisabled}
+            disabled={v2ControlsDisabled}
             onChange={(next) => onUpdateSettings({ memoryDreamEnabled: next })}
           />
         </div>
@@ -358,7 +359,7 @@ export function MemoryConfigureTab({
           </div>
 
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-            <ConfigActionButton disabled={dreaming || disconnected} onClick={onDreamNow} dataAttrs={{ "data-memory-dream-now": "" }}>
+            <ConfigActionButton disabled={dreaming || disconnected || !detail.hasV2Fields} onClick={onDreamNow} dataAttrs={{ "data-memory-dream-now": "" }}>
               {dreaming ? webT("settings.memory.config.dreamRunning") : webT("settings.memory.config.dreamNow")}
             </ConfigActionButton>
             {showDreamCancel ? (
@@ -388,7 +389,7 @@ export function MemoryConfigureTab({
           <Toggle
             label={webT("settings.memory.config.semanticToggle")}
             on={detail.semantic.enabled}
-            disabled={controlsDisabled}
+            disabled={v2ControlsDisabled}
             onChange={(next) => onUpdateSettings({ memorySemanticEnabled: next })}
           />
         </div>
@@ -436,7 +437,7 @@ export function MemoryConfigureTab({
 
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
             {showSemanticDownload ? (
-              <ConfigActionButton disabled={semanticBusy || disconnected} onClick={() => onSemanticAction("download")} dataAttrs={{ "data-memory-semantic-download": "" }}>
+              <ConfigActionButton disabled={semanticBusy || disconnected || !detail.hasV2Fields} onClick={() => onSemanticAction("download")} dataAttrs={{ "data-memory-semantic-download": "" }}>
                 {detail.semantic.state === "error" ? webT("settings.memory.config.semanticRetry") : webT("settings.memory.config.semanticDownload")}
               </ConfigActionButton>
             ) : null}
@@ -477,7 +478,7 @@ export function MemoryConfigureTab({
         ) : (
           <div style={{ display: "flex", flexDirection: "column" }}>
             {bots.map((bot) => {
-              const botBusy = togglingBotId === bot.botId || disconnected;
+              const botBusy = togglingBotId === bot.botId || disconnected || !detail.hasV2Fields;
               return (
                 <div key={bot.botId} data-memory-bot-row={bot.botId} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 14, flexWrap: "wrap", borderTop: `1px solid ${LINE}`, paddingBlock: 12 }}>
                   <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0, flex: "1 1 200px" }}>

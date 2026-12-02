@@ -1,8 +1,9 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { MemoryEffectivePromptPreview, MemoryEffectivePromptSlot } from "../../host/memory.ts";
 import { useWebT } from "../../i18n/index.ts";
 import { Chevron, FAINT, INK, LINE, MUTED, text } from "../../providers/ui.tsx";
 import { AlertTriangleIcon, EyeIcon, XIcon } from "./memoryIcons.tsx";
+import { attachModalFocusTrap } from "./memoryPageHelpers.ts";
 import "./memoryStyles.css";
 
 export interface MemoryEffectivePromptDrawerBot {
@@ -61,11 +62,13 @@ export function MemoryEffectivePromptDrawer({
   const webT = useWebT();
   const titleId = useId();
   const scopeSelectId = useId();
+  const drawerRef = useRef<HTMLDivElement | null>(null);
   const [showRaw, setShowRaw] = useState(false);
 
-  // oxlint-disable-next-line goat/react-effect-budget -- Listen for Escape key on window while the effective prompt preview drawer is open.
+  // oxlint-disable-next-line goat/react-effect-budget -- Manage keyboard focus entry, Tab trap, Escape dismissal, and focus restore while the effective prompt preview drawer is open.
   useEffect(() => {
     if (!open) return;
+    const detachFocus = drawerRef.current ? attachModalFocusTrap(drawerRef.current) : undefined;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
@@ -73,7 +76,10 @@ export function MemoryEffectivePromptDrawer({
       }
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      detachFocus?.();
+    };
   }, [open, onClose]);
 
   if (!open) return null;
@@ -95,6 +101,8 @@ export function MemoryEffectivePromptDrawer({
       }}
     >
       <div
+        ref={drawerRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
@@ -243,19 +251,30 @@ export function MemoryEffectivePromptDrawer({
                 }}
               >
                 <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                  <span style={text(11, FAINT, 600)}>
-                    {webT("settings.memory.prompt.hashLabel")}
-                  </span>
-                  <code
-                    data-memory-prompt-hash=""
-                    style={{
-                      ...text(12, INK, 600),
-                      fontFamily: "var(--font-mono, ui-monospace, monospace)",
-                      fontVariantNumeric: "tabular-nums",
-                    }}
-                  >
-                    {preview.l1Hash}
-                  </code>
+                  {preview.l1Hash.length > 0 ? (
+                    <>
+                      <span style={text(11, FAINT, 600)}>
+                        {webT("settings.memory.prompt.hashLabel")}
+                      </span>
+                      <code
+                        data-memory-prompt-hash=""
+                        style={{
+                          ...text(12, INK, 600),
+                          fontFamily: "var(--font-mono, ui-monospace, monospace)",
+                          fontVariantNumeric: "tabular-nums",
+                        }}
+                      >
+                        {preview.l1Hash}
+                      </code>
+                    </>
+                  ) : (
+                    <span
+                      data-memory-prompt-estimate=""
+                      style={text(11, MUTED, 600)}
+                    >
+                      Local estimate
+                    </span>
+                  )}
                 </div>
                 {preview.excludeSharedMemory ? (
                   <span

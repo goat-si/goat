@@ -823,7 +823,7 @@ export class FakeMemory {
     const status = this.getStatus();
     this.broadcastStatus();
     return commandOk({
-      memoryDreamRun: { runId, stage: "commit", dryRun: false, summary, status },
+      memoryDreamRun: { runId, stage: "completed", dryRun: false, summary, status },
       memoryStatus: status,
     } as unknown as CommandValue);
   }
