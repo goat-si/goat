@@ -39,10 +39,10 @@ pub const DEFAULT_INSTALL_SCRIPT: &str =
 /// Provider CLIs probed in [`SshHostPrepareStage::ProviderDiagnosis`].
 pub const PROVIDER_CLIS: [&str; 7] = ["codex", "claude", "agy", "cursor", "opencode", "pi", "ocx"];
 
-const MAX_HOST_ALIAS_BYTES: usize = 255;
+const MAX_HOST_ALIAS_BYTES: usize = 256;
 const MAX_JOIN_CODE_BYTES: usize = 512;
 const MAX_VERSION_BYTES: usize = 128;
-const MAX_DATA_DIR_BYTES: usize = 4096;
+const MAX_DATA_DIR_BYTES: usize = 512;
 const REDACTED_MARKER: &str = "[REDACTED]";
 const JOIN_REDACT_REPLACEMENT: &str = "$1[REDACTED]";
 const SERVICE_RUNNING_CONFIRMATION: &str = "Service status confirms a running service-owned host.";
@@ -672,6 +672,22 @@ pub async fn prepare_host_with_config<T: SshTransport + ?Sized>(
                 state.server_healthy = false;
                 return state.fail(SshHostPrepareStage::HealthWait, msg);
             }
+        }
+    } else if let Some(ref join_code) = validated.join_code {
+        // Host binary and service are already healthy, but caller explicitly requested Pen 2 join.
+        let join_cmd = build_pen_join_command(join_code);
+        let join_out = match transport
+            .exec(&validated.host, &join_cmd, config.command_timeout)
+            .await
+        {
+            Ok(out) => out,
+            Err(err) => return state.fail(SshHostPrepareStage::Install, err.to_string()),
+        };
+        if join_out.exit_code != 0 {
+            return state.fail(
+                SshHostPrepareStage::Install,
+                format_exec_failure("remote Pen 2 join", &join_out),
+            );
         }
     }
 
@@ -1451,6 +1467,25 @@ async fn wait_for_remote_health<T: SshTransport + ?Sized>(
     ))
 }
 
+fn build_pen_join_command(join_code: &str) -> String {
+    let quoted_code = shell_quote(join_code);
+    format!(
+        "PATH=\"$HOME/.local/bin:$PATH\"\n\
+pen=$(command -v goat2-pen 2>/dev/null || true)\n\
+if [ -z \"$pen\" ]; then\n\
+  printf 'verified Pen 2 (goat2-pen) is not installed on remote host\\n' >&2\n\
+  exit 1\n\
+fi\n\
+probe_code=0\n\
+probe=$(\"$pen\" identity --json goat2-installer-probe 2>&1) || probe_code=$?\n\
+if [ \"$probe_code\" -ne 2 ] || [ \"$probe\" != 'usage: goat2-pen identity [--json]' ]; then\n\
+  printf 'goat2-pen binary could not be verified\\n' >&2\n\
+  exit 1\n\
+fi\n\
+\"$pen\" join {quoted_code}"
+    )
+}
+
 fn build_provider_diagnosis_command() -> String {
     let cli_list = PROVIDER_CLIS.join(" ");
     format!(
@@ -1757,7 +1792,7 @@ mod tests {
             );
         }
 
-        let too_long = "a".repeat(256);
+        let too_long = "a".repeat(MAX_HOST_ALIAS_BYTES + 1);
         assert!(validate_ssh_host_alias(&too_long).is_err());
 
         // End-to-end orchestrator fails closed at Validate with zero SSH calls.
@@ -2208,5 +2243,53 @@ mod tests {
             );
             assert!(err.contains(REDACTED_MARKER));
         }
+    }
+
+    #[tokio::test]
+    async fn join_code_runs_on_already_ready_host_and_redacts_errors() {
+        let secret_join = "pen2-ready-host-secret-9999";
+        let healthy_probe = "\
+OS=Linux
+ARCH=x86_64
+BIN=/home/ubuntu/.local/bin/goat2-host
+VERSION=0.2.0
+HEALTHY=yes
+WRITABLE=yes";
+
+        // 1. Healthy host with joinCode runs goat2-pen join and proceeds to Ready.
+        let transport = MockTransport::new();
+        transport.push_exec_ok(healthy_probe);
+        transport.push_exec_ok("joined\n");
+        transport.push_exec_ok(sample_provider_diag_stdout());
+
+        let req = SshHostPrepareRequest {
+            host: "devbox".into(),
+            join_code: Some(secret_join.into()),
+            ..Default::default()
+        };
+        let res = prepare_host_with_config(&transport, &req, &fast_test_config()).await;
+        assert_eq!(res.status, SshHostPrepareStatus::Ready);
+        assert_eq!(res.stage, SshHostPrepareStage::Complete);
+        let cmds = transport.exec_commands();
+        assert_eq!(cmds.len(), 3, "expected probe + pen join + diagnosis");
+        assert!(cmds[1].contains("goat2-pen") && cmds[1].contains("join"));
+
+        // 2. If Pen 2 join fails on an already-ready host, fail closed and redact joinCode.
+        let fail_transport = MockTransport::new();
+        fail_transport.push_exec_ok(healthy_probe);
+        fail_transport.push_exec(move |_, _| {
+            Ok(SshExecOutput {
+                exit_code: 1,
+                stdout: String::new(),
+                stderr: format!("join rejected for {secret_join}"),
+            })
+        });
+
+        let fail_res = prepare_host_with_config(&fail_transport, &req, &fast_test_config()).await;
+        assert_eq!(fail_res.status, SshHostPrepareStatus::Failed);
+        assert_eq!(fail_res.stage, SshHostPrepareStage::Install);
+        let err = fail_res.error.as_deref().expect("error");
+        assert!(!err.contains(secret_join), "join_code leaked: {err}");
+        assert!(err.contains(REDACTED_MARKER));
     }
 }
