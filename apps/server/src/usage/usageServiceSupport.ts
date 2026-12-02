@@ -4,6 +4,7 @@ import {
   type UsageProviderKind,
   type UsageSource,
   type ServerSettings as ServerSettingsValue,
+  type UsageReadError,
 } from "@goat/contracts";
 import * as HostProcess from "@goat/shared/HostProcess";
 import type { ProviderDriver } from "@goat/provider-core/server/driver";
@@ -11,6 +12,7 @@ import { mergeProviderInstanceEnvironment } from "@goat/provider-core/server/ins
 import type {
   ProviderUsageInstance,
   TranscriptUsageFormat,
+  UsageHistoryPruneGuard,
   UsageRecord,
 } from "@goat/provider-core/server/usage";
 import * as Clock from "effect/Clock";
@@ -21,8 +23,8 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import * as ServerConfig from "../config.ts";
-import { BUILT_IN_USAGE_DRIVERS } from "../provider/builtInDrivers.ts";
-import { readTranscriptRecords } from "./usageTranscriptReader.ts";
+import { BUILT_IN_USAGE_DRIVERS, type BuiltInUsageReadersEnv } from "../provider/builtInDrivers.ts";
+import { readDirectoryVolumeId, readTranscriptRecords } from "./usageTranscriptReader.ts";
 import {
   dedupeWithinFile,
   LEGACY_SCAN_CACHE_FILE_NAMES,
@@ -36,7 +38,7 @@ export const transcriptReaders = BUILT_IN_USAGE_DRIVERS.flatMap((driver) =>
   driver.usage?.kind === "transcripts" ? [{ driver, reader: driver.usage }] : [],
 );
 
-export const scanReaders = BUILT_IN_USAGE_DRIVERS.flatMap((driver) =>
+const scanReaders = BUILT_IN_USAGE_DRIVERS.flatMap((driver) =>
   driver.usage?.kind === "scan" ? [{ driver, reader: driver.usage }] : [],
 );
 
@@ -439,4 +441,112 @@ export function makeWithinDir(
     }
     return within;
   };
+}
+
+export function makeScanReaderCache() {
+  const entries = new Map<
+    string,
+    {
+      readonly settingsKey: string;
+      readonly windowStartMs: number;
+      readonly dirs: readonly ScannedDir[];
+    }
+  >();
+  return {
+    read(
+      providers: ReadonlyArray<string>,
+      settingsKey: string,
+      windowStartMs: number,
+    ): readonly (readonly ScannedDir[])[] | null {
+      if (providers.length === 0) return null;
+      const out: Array<readonly ScannedDir[]> = [];
+      for (const provider of providers) {
+        const entry = entries.get(provider);
+        if (
+          entry === undefined ||
+          entry.settingsKey !== settingsKey ||
+          entry.windowStartMs > windowStartMs
+        ) {
+          return null;
+        }
+        out.push(entry.dirs);
+      }
+      return out;
+    },
+    write(
+      provider: string,
+      settingsKey: string,
+      windowStartMs: number,
+      dirs: readonly ScannedDir[],
+    ) {
+      entries.set(provider, { settingsKey, windowStartMs, dirs });
+    },
+  };
+}
+
+export function collectScanReaderDirs(input: {
+  readonly cache: ReturnType<typeof makeScanReaderCache>;
+  readonly settings: ServerSettingsValue;
+  readonly windowStartMs: number;
+  readonly retentionCutoffMs: number;
+  readonly awaitRefresh: boolean;
+  readonly fromMemory: boolean;
+  readonly usageInstances: ReturnType<typeof makeUsageInstances>;
+  readonly withHistoryPruneGuard: UsageHistoryPruneGuard;
+  readonly physicalSourceIdentity: (
+    dir: string,
+  ) => Effect.Effect<{ readonly physicalSourceId?: string }>;
+  readonly readerContext: import("effect/Context").Context<BuiltInUsageReadersEnv>;
+}): Effect.Effect<readonly (readonly ScannedDir[])[], UsageReadError> {
+  const settingsKey = JSON.stringify(input.settings);
+  const cachedScanDirs = input.fromMemory
+    ? input.cache.read(
+        scanReaders.map(({ reader }) => reader.provider),
+        settingsKey,
+        input.windowStartMs,
+      )
+    : null;
+  if (cachedScanDirs !== null) return Effect.succeed(cachedScanDirs);
+  return Effect.forEach(
+    scanReaders,
+    ({ driver, reader }) =>
+      input.usageInstances(driver, input.settings).pipe(
+        Effect.flatMap((instances) =>
+          reader.scan({
+            instances,
+            settings: input.settings,
+            windowStartMs: input.windowStartMs,
+            retentionCutoffMs: input.retentionCutoffMs,
+            withHistoryPruneGuard: input.withHistoryPruneGuard,
+            awaitRefresh: input.awaitRefresh,
+          }),
+        ),
+        Effect.flatMap((sources) =>
+          Effect.forEach(sources, ({ volumeId, ...source }) =>
+            Effect.map(
+              volumeId === undefined
+                ? Effect.all({
+                    volumeId: Effect.promise(() => readDirectoryVolumeId(source.dir)),
+                    physical: input.physicalSourceIdentity(source.dir),
+                  })
+                : Effect.succeed({ volumeId, physical: {} }),
+              (identity): ScannedDir => ({
+                ...source,
+                files: source.files?.map((file) => ({ ...file, malformedRecords: [] })) ?? null,
+                provider: reader.provider,
+                volumeId: identity.volumeId,
+                ...identity.physical,
+              }),
+            ),
+          ),
+        ),
+        Effect.tap((resolvedDirs) =>
+          Effect.sync(() =>
+            input.cache.write(reader.provider, settingsKey, input.windowStartMs, resolvedDirs),
+          ),
+        ),
+        Effect.provideContext(input.readerContext),
+      ),
+    { concurrency: "unbounded" },
+  );
 }

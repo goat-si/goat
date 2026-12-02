@@ -182,6 +182,16 @@ export default function App() {
   );
 }
 
+function DeferredSubscriptionUsageCoordinator() {
+  const [mounted, setMounted] = useState(false);
+  // oxlint-disable-next-line goat/react-effect-budget -- defer widget quota sync past first paint so Frame 0 stays unblocked
+  useEffect(() => {
+    const timer = setTimeout(() => setMounted(true), 250);
+    return () => clearTimeout(timer);
+  }, []);
+  return mounted ? <SubscriptionUsageCoordinator /> : null;
+}
+
 function AppContent() {
   const { themeAppearance } = useAppearancePreferences();
   const navigationTheme = useMobileNavigationTheme();
@@ -197,7 +207,7 @@ function AppContent() {
   return (
     <>
       <SplashScreenCoordinator />
-      <SubscriptionUsageCoordinator />
+      <DeferredSubscriptionUsageCoordinator />
       <GestureHandlerRootView className="flex-1">
         <KeyboardProvider statusBarTranslucent>
           <SafeAreaProvider>

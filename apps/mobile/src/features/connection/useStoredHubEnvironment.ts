@@ -27,7 +27,6 @@ export function useStoredHubEnvironment() {
   useFocusEffect(
     useCallback(() => {
       let active = true;
-      setLoaded(false);
       void load(undefined).then((result) => {
         if (!active) return;
         if (AsyncResult.isSuccess(result)) {

@@ -104,13 +104,12 @@ function RetainedWorkspaceTab(props: {
     () => ({ byRoute: optionsByRoute, set: setRouteOptions }),
     [optionsByRoute, setRouteOptions],
   );
-  // oxlint-disable-next-line goat/react-effect-budget -- keeps the outgoing tab visible until native options settle
+  // oxlint-disable-next-line goat/react-effect-budget -- keeps the outgoing tab visible for one frame while the incoming tab commits
   useLayoutEffect(() => {
     if (!active || ready) return;
     const frame = requestAnimationFrame(() => setReady(identity, true));
     return () => cancelAnimationFrame(frame);
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- new header options re-arm the frame
-  }, [active, ready, identity, optionsByRoute, setReady]);
+  }, [active, ready, identity, setReady]);
 
   // oxlint-disable-next-line goat/react-effect-budget -- a removed or reassigned slot must mount again
   useLayoutEffect(() => () => setReady(identity, false), [identity, setReady]);

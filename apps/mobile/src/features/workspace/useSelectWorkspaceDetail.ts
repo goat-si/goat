@@ -1,3 +1,4 @@
+import { setFocusedEstablishmentEnvironment } from "@goat/client-runtime/connection";
 import { EnvironmentId, ThreadId } from "@goat/contracts";
 import { useNavigation } from "@react-navigation/native";
 import { useAdaptiveWorkspaceLayout } from "../layout/adaptive-workspace-context";
@@ -17,7 +18,9 @@ export function startOpeningDetail(detail: WorkspaceDetail) {
   const environmentId = first(detail.params?.environmentId);
   const threadId = first(detail.params?.threadId);
   if (environmentId && threadId) {
-    startOpeningEnvironmentThread(EnvironmentId.make(environmentId), ThreadId.make(threadId));
+    const envId = EnvironmentId.make(environmentId);
+    setFocusedEstablishmentEnvironment(envId);
+    startOpeningEnvironmentThread(envId, ThreadId.make(threadId));
   }
 }
 

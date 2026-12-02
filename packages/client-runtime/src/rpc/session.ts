@@ -79,6 +79,7 @@ export interface RpcSession {
   readonly probe: Effect.Effect<void, ConnectionAttemptError>;
   readonly inboundFrames: Effect.Effect<number>;
   readonly awaitingReply?: Effect.Effect<boolean>;
+  readonly pingInterval?: Duration.Input;
   readonly closed: Effect.Effect<never, ConnectionAttemptError>;
 }
 
@@ -581,6 +582,7 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
       awaitingReply: Effect.sync(
         () => !Deferred.isDoneUnsafe(disconnected) && pendingRequests.size > 0,
       ),
+      ...(options.pingInterval === undefined ? {} : { pingInterval: options.pingInterval }),
       closed: Effect.raceFirst(
         Deferred.await(disconnected),
         Deferred.await(configSubscriptionClosed),
