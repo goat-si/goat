@@ -11,3 +11,4 @@ apps/web/src/i18n/runtime.ts
 apps/web/src/i18n/GENERALTRANSLATION-ICU-NOTICES
 dir:apps/web/src/i18n/translations
 pkg:@goat/client-runtime/locales
+adapted:apps/web/src/i18n/translations/ko.json 39db884156569e5e883ee1f3a470475d018ad734f2ef62071370e43fc5d4dd57  # GOAT 2: Korean copy for "Mark done" / "Reopen"

@@ -1,2 +1,2 @@
 # P5-T thread actions: the sidebar thread context menu (owner 2026-11-30: port v1 menu fully). v1 @ 916b5ccc1b2, verbatim.
-apps/web/src/components/threadActionMenu.logic.ts
+adapted:apps/web/src/components/threadActionMenu.logic.ts e3a933f909e5688d12f983218056587dde22a59bcfbecdf849ab45c7839f0747  # GOAT 2: "Settle" copy renamed to "Mark done" / "Reopen"
