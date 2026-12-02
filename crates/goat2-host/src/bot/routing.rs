@@ -114,10 +114,12 @@ pub(super) fn parent_thread_id(
         return Some(parent.thread_id.clone());
     }
     let launched = card.launched_by.as_ref()?;
-    if let Some(env_id) = launched.environment_id.as_ref()
-        && crate::api::WsHost::this_machine(host).is_some_and(|m| m.node_id != env_id.as_str())
-    {
-        return None;
+    if let Some(env_id) = launched.environment_id.as_ref() {
+        let is_this_machine =
+            crate::api::WsHost::this_machine(host).is_some_and(|m| m.node_id == env_id.as_str());
+        if !is_this_machine {
+            return None;
+        }
     }
     let id = launched.thread_id.as_str().trim();
     if id.is_empty() || id == card.id.as_str() {
@@ -556,8 +558,8 @@ mod tests {
             "parent bot must be able to read routed decision from launched_by thread: {read_res:?}"
         );
 
-        // 2. Worker created via remote `task.create` lineage (`parent: None`, `launched_by` with
-        //    `via: DelegateTask`).
+        // 2. Worker created via local `task.create` lineage (`parent: None`, `launched_by` with
+        //    `via: DelegateTask`, `environment_id: None`).
         let task_card = create_thread(
             &host,
             None,
@@ -570,8 +572,8 @@ mod tests {
                 launched_by: Some(LaunchLineage {
                     kind: LaunchLineageKind::Launch,
                     thread_id: ProjectText::parse(bot_thread.as_str()).unwrap(),
-                    environment_id: Some(ProjectText::parse("peer-origin").unwrap()),
-                    environment_label: Some("origin".into()),
+                    environment_id: None,
+                    environment_label: None,
                     thread_title: Some("GOAT".into()),
                     via: Some(LaunchLineageVia::DelegateTask),
                     work_kind: None,
@@ -609,7 +611,60 @@ mod tests {
             DecisionRoute::Parent
         );
 
-        // 3. Direct `parent` takes precedence over `launched_by`, and self-launch is ignored.
+        // 3. Remote-origin lineage (`environment_id: Some("peer-origin")`) MUST fail closed when
+        //    this host's machine identity is unknown or does not match `environment_id`.
+        let remote_card = create_thread(
+            &host,
+            None,
+            NewThread {
+                project_id: None,
+                kind: ThreadKind::Worker,
+                title: "Remote peer worker".into(),
+                bot_id: None,
+                parent: None,
+                launched_by: Some(LaunchLineage {
+                    kind: LaunchLineageKind::Launch,
+                    thread_id: ProjectText::parse(bot_thread.as_str()).unwrap(),
+                    environment_id: Some(ProjectText::parse("peer-origin").unwrap()),
+                    environment_label: Some("origin".into()),
+                    thread_title: Some("GOAT".into()),
+                    via: Some(LaunchLineageVia::DelegateTask),
+                    work_kind: None,
+                    run_id: None,
+                }),
+                side_chat_of: None,
+                engine: test_engine(),
+            },
+        )
+        .unwrap();
+        assert_eq!(parent_thread_id(&host, &remote_card), None);
+        let req_remote = open_request("req-remote", RequestKind::Question, "Remote question?");
+        host.append(
+            &remote_card.id,
+            vec![LogEvent::RequestOpened(req_remote.clone())],
+        )
+        .unwrap();
+        assert!(
+            !unrouted(&host)
+                .iter()
+                .any(|(tid, r, _)| tid == &remote_card.id && r.request_id == req_remote.request_id),
+            "remote launched_by must not route to a local parent when machine identity is unknown"
+        );
+        opened(host.clone(), remote_card.id.clone(), req_remote.clone()).await;
+        let remote_item_id = super::super::decisions::item_id(&remote_card.id, &req_remote);
+        assert!(route(&host, &remote_item_id).is_none());
+        let remote_read = super::super::decisions::read(
+            &host,
+            &parent_caller,
+            super::super::decisions::DecisionReadArgs { id: remote_item_id },
+        )
+        .await;
+        assert!(
+            !remote_read.is_ok(),
+            "local parent must not read remote launched_by worker decisions: {remote_read:?}"
+        );
+
+        // 4. Direct `parent` takes precedence over `launched_by`, and self-launch is ignored.
         let mut with_both = launched_card.clone();
         let direct_parent = ThreadId::new("t-direct-parent");
         with_both.parent = Some(ParentRef {

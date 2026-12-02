@@ -45,7 +45,7 @@
         }
       }
     ],
-    "guide": "Request approval before controlling desktop applications. Pass apps for background app access, or foreground:true with apps omitted for whole-desktop foreground control. Optionally pass minutes (1 to 1440) or timeoutMs to bound the request expiry. Returns ok immediately when already approved for this thread and run; otherwise opens a person-only approval card and returns needs_human. Excluded apps are refused.",
+    "guide": "Request approval before controlling desktop applications. Pass apps for per-app access. Whole-desktop foreground control (foreground:true) is not available yet and returns unavailable. Optionally pass minutes (1 to 1440) or timeoutMs to bound how long the approval request stays open. Returns ok immediately when already approved for this thread and run; otherwise opens a person-only approval card and returns needs_human. Excluded apps are refused.",
     "annotations": {
       "title": "Request computer use approval",
       "idempotentHint": false,

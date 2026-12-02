@@ -64,7 +64,7 @@
         }
       }
     ],
-    "guide": "Open a durable decision request on this thread with 1 to 20 options and distinct non-empty option ids. Optional requiredProfile must name a valid permission profile (observer, worker, manager, merge-manager, owner). Returns ok with the durable decision id and item; end your turn and wait for the answer. Reuse clientRequestId for idempotent retries.",
+    "guide": "Open a durable decision request on this thread with 1 to 20 options and distinct non-empty option ids. Optional requiredProfile is validated against known profile names (observer, worker, manager, merge-manager, owner) and recorded as advisory context metadata only; permission-profile answer gating is not yet enforced. Returns ok with the durable decision id and item; end your turn and wait for the answer. Reuse clientRequestId for idempotent retries.",
     "annotations": {
       "title": "Request a decision",
       "idempotentHint": false,

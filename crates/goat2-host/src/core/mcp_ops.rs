@@ -3856,6 +3856,8 @@ impl McpHost for Host {
                 }
                 if view == ThreadReadView::Messages {
                     lines.retain(|l| is_message_view_event(&l.event));
+                } else if view == ThreadReadView::Activity {
+                    lines.retain(|l| is_activity_view_event(&l.event));
                 }
                 let mut trimmed_by_runs = false;
                 if let Some(max_runs) = run_limit {
@@ -4084,8 +4086,11 @@ impl McpHost for Host {
                     .iter()
                     .any(|l| matches!(&l.event, LogEvent::RunStarted(s) if s.run_id == *wanted_run))
                 {
-                    self.wait_child(caller, &card.id, Some(total_budget.as_millis() as u64))
-                        .await
+                    SurfaceResult::ok(json!({
+                        "released": "unknown",
+                        "runId": wanted_run,
+                        "card": card_json(&self.with_fence(card.clone())),
+                    }))
                 } else {
                     return err(
                         ErrorCode::NotFound,
@@ -4108,7 +4113,7 @@ impl McpHost for Host {
                     return base_result;
                 }
                 let busy_child = self.inner.store.cards().into_iter().find(|c| {
-                    c.parent.as_ref().map(|p| &p.thread_id) == Some(&card.id)
+                    self.is_owned_child_or_launch(&card.id, c)
                         && self.runtime_of(&c.id).is_some_and(|rt| rt.busy)
                 });
                 let wait_target = if let Some(child) = busy_child {
@@ -6987,15 +6992,18 @@ impl McpHost for Host {
             } else {
                 None
             };
-            SurfaceResult::ok(json!({
+            let mut payload = json!({
                 "id": decision_id,
                 "requestId": request_id,
                 "status": state,
                 "title": summary,
-                "requiredProfile": required_profile.as_deref().unwrap_or("owner"),
                 "expiresAt": expires_at,
                 "item": item,
-            }))
+            });
+            if let Some(ref profile) = required_profile {
+                payload["requiredProfile"] = json!(profile);
+            }
+            SurfaceResult::ok(payload)
         };
         let request_id = match &args.client_request_id {
             Some(key) => RequestId::new(format!(
@@ -7263,24 +7271,18 @@ impl McpHost for Host {
                 return *e;
             }
         };
-        let input = crate::api::InterruptArgs {
-            thread_id: card.id.clone(),
-            run_id: None,
+        let result = match ask(self, &card.id, |tx| Msg::CancelTask {
             reason: reason.clone(),
-            stopped_by: None,
-            stop_cascade: false,
-            client_request_id: args
-                .client_request_id
-                .as_deref()
-                .map(|k| mcp_command_key(caller, "task.cancel", k)),
-        };
-        let result = match self.interrupt_thread(input, false).await {
+            reply: tx,
+        })
+        .await
+        {
             Ok(outcome) => SurfaceResult::ok(json!({
                 "taskId": card.id,
                 "threadId": card.id,
-                "cancelled": true,
+                "cancelled": outcome.cancelled,
                 "status": outcome.status,
-                "stoppedRunId": outcome.run_id,
+                "stoppedRunId": outcome.stopped_run_id,
                 "reason": reason,
             })),
             Err(r) => {
@@ -9404,6 +9406,23 @@ fn is_message_view_event(event: &LogEvent) -> bool {
     }
 }
 
+fn is_activity_view_event(event: &LogEvent) -> bool {
+    match event {
+        LogEvent::RunStarted(_)
+        | LogEvent::RunFinished(_)
+        | LogEvent::RequestOpened(_)
+        | LogEvent::RequestResolved(_)
+        | LogEvent::ChildReported(_)
+        | LogEvent::ThreadChanged(_) => true,
+        LogEvent::ItemCompleted(ic) => !matches!(
+            ic.item.body,
+            goat2_contracts::TurnItemBody::UserMessage { .. }
+                | goat2_contracts::TurnItemBody::AssistantMessage { .. }
+        ),
+        _ => false,
+    }
+}
+
 fn log_event_run_id(event: &LogEvent) -> Option<goat2_contracts::RunId> {
     match event {
         LogEvent::RunStarted(e) => Some(e.run_id.clone()),
@@ -10031,6 +10050,21 @@ mod mcp3b_contract_tests {
         assert_eq!(open.kind, RequestKind::Decision);
         assert!(open.context.as_deref().unwrap_or("").contains("owner"));
 
+        // Omitting requiredProfile must omit the key from the response rather than fabricating one.
+        let mut without_profile = args.clone();
+        without_profile.required_profile = None;
+        without_profile.client_request_id = Some("dec-rc-no-profile".into());
+        let SurfaceResult::Ok {
+            value: no_prof_val, ..
+        } = host.decision_request(&caller, without_profile).await
+        else {
+            panic!("decision_request without requiredProfile must succeed");
+        };
+        assert!(
+            no_prof_val.get("requiredProfile").is_none(),
+            "omitted requiredProfile must not be fabricated in response: {no_prof_val}"
+        );
+
         // Idempotent replay with same key + different payload must fail with idempotency_mismatch.
         let mut mismatched = args.clone();
         mismatched.title = "Different decision title".into();
@@ -10394,8 +10428,169 @@ mod mcp3b_contract_tests {
             panic!("task_cancel failed");
         };
         assert_eq!(cancel_val["taskId"], child_id.as_str());
-        assert_eq!(cancel_val["cancelled"], true);
+        assert_eq!(cancel_val["cancelled"], false);
+        assert_eq!(cancel_val["status"], "not_running");
         assert_eq!(cancel_val["reason"], "No longer needed");
+
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn task_cancel_cancels_slot_waiting_task_and_prevents_it_from_starting() {
+        use crate::api::WsHost;
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store: Arc<dyn ThreadStore> = Arc::new(LaneAStore::open(dir.path()).unwrap().0);
+        let mut opts = HostOptions::new(
+            dir.path().to_path_buf(),
+            1,
+            "ui-token".into(),
+            dir.path().display().to_string(),
+        );
+        opts.max_runs = Some(1);
+        let fake = Arc::new(FakeEngine::new(FakeScript {
+            auto_finish: false,
+            ..FakeScript::default()
+        }));
+        let stall = StallRecorder::open(dir.path()).unwrap();
+        let host = Host::open(opts, store, fake.clone(), stall).unwrap();
+        host.start(&[]).await.unwrap();
+
+        let parent = create_thread(
+            &host,
+            None,
+            NewThread {
+                project_id: Some(ProjectId::new("proj-alpha")),
+                kind: ThreadKind::User,
+                side_chat_of: None,
+                title: "Parent".into(),
+                bot_id: None,
+                parent: None,
+                launched_by: None,
+                engine: EngineConfig {
+                    provider_instance_id: "codex".into(),
+                    model_selection: ModelSelection {
+                        instance_id: "codex".into(),
+                        model: "gpt-5.3-codex".into(),
+                        options: None,
+                    },
+                    runtime_mode: RuntimeMode::Auto,
+                    cwd: dir.path().display().to_string(),
+                },
+            },
+        )
+        .unwrap();
+        let parent_run = RunId::new("run_parent_slot_test");
+        host.runtime_update(&parent.id, |rt| {
+            rt.kind = Some(ThreadKind::User);
+            rt.active_run = Some(parent_run.clone());
+            rt.session_alive = true;
+            rt.process_generation = 1;
+        });
+        let caller = Caller {
+            process_generation: 1,
+            thread_id: parent.id.clone(),
+            run_id: parent_run,
+            kind: ThreadKind::User,
+        };
+
+        // Occupy the single concurrency slot with child A.
+        let child_a = make_child(&host, &dir, &parent.id, "Slot Holder", None);
+        let child_b = make_child(&host, &dir, &parent.id, "Queued Before Slot", None);
+
+        host.command(goat2_contracts::ClientFrame::SendInput {
+            req_id: "r-a".into(),
+            client_request_id: "in-slot-a".into(),
+            thread_id: child_a.clone(),
+            text: "hold the only run slot".into(),
+            mode: goat2_contracts::InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+        })
+        .await
+        .unwrap();
+        let start = std::time::Instant::now();
+        while fake.active_turn(&child_a).is_none() {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "child A did not start"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        // Start child B while the single run slot is busy -> child B waits in WaitingPermit.
+        host.command(goat2_contracts::ClientFrame::SendInput {
+            req_id: "r-b".into(),
+            client_request_id: "in-slot-b".into(),
+            thread_id: child_b.clone(),
+            text: "must be cancelled before getting a slot".into(),
+            mode: goat2_contracts::InputMode::Followup,
+            attachments: None,
+            workspace_strategy: None,
+        })
+        .await
+        .unwrap();
+        let wait_start = std::time::Instant::now();
+        while !host.runtime_of(&child_b).is_some_and(|rt| rt.busy) {
+            assert!(
+                wait_start.elapsed() < Duration::from_secs(5),
+                "child B did not enter waiting state"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(fake.active_turn(&child_b).is_none());
+
+        // Cancel child B before it gets a slot.
+        let SurfaceResult::Ok {
+            value: cancel_val, ..
+        } = host
+            .task_cancel(
+                &caller,
+                TaskCancelArgs {
+                    task_id: child_b.clone(),
+                    reason: Some("Slot no longer needed".into()),
+                    client_request_id: Some("cancel-slot-wait-b".into()),
+                },
+            )
+            .await
+        else {
+            panic!("task_cancel on slot-waiting child must succeed");
+        };
+        assert_eq!(cancel_val["cancelled"], true);
+        assert_eq!(cancel_val["status"], "cancelled_before_start");
+        assert!(cancel_val["stoppedRunId"].is_null());
+
+        // Release child A's slot and verify child B NEVER starts.
+        assert!(fake.finish_turn(&child_a, "done"));
+        let done_start = std::time::Instant::now();
+        while host.runtime_of(&child_a).is_some_and(|rt| rt.busy) {
+            assert!(
+                done_start.elapsed() < Duration::from_secs(5),
+                "child A did not finish"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(
+            fake.turn_texts(&child_b).is_empty(),
+            "cancelled slot-waiting child B must never start after slot frees"
+        );
+        assert_eq!(
+            host.store().card(&child_b).unwrap().status,
+            goat2_contracts::ThreadStatus::Queued,
+            "cancelled slot-waiting child B stays held as Queued rather than Running"
+        );
+        assert!(
+            host.is_queue_held(&child_b),
+            "cancelled slot-waiting child B queue must stay held"
+        );
+        assert!(
+            host.runtime_of(&child_b)
+                .and_then(|rt| rt.active_run)
+                .is_none(),
+            "cancelled child B must have no active run"
+        );
 
         host.shutdown().await;
     }

@@ -1280,18 +1280,25 @@ pub(crate) fn safe_review_task_filename(task_id: &str) -> Result<String, Box<Sur
     ))
 }
 
+fn legacy_review_task_filename(owner_thread_id: &str, task_id: &str) -> String {
+    format!(
+        "{}.json",
+        crate::util::stable_id(&[owner_thread_id, task_id])
+    )
+}
+
 fn is_review_task_thread(host: &Host, task_id: &ThreadId) -> Result<bool, String> {
     let lines = host
         .store()
         .read_after(task_id, 0)
         .map_err(|err| err.to_string())?;
-    Ok(lines.iter().any(|line| {
-        matches!(
-            &line.event,
-            LogEvent::InputAccepted(input)
-                if input.text.trim_start().starts_with(REVIEW_ROLE_PROMPT_PREFIX)
-        )
-    }))
+    Ok(lines
+        .iter()
+        .find_map(|line| match &line.event {
+            LogEvent::InputAccepted(input) => Some(input.text.as_str()),
+            _ => None,
+        })
+        .is_some_and(|first| first.trim_start().starts_with(REVIEW_ROLE_PROMPT_PREFIX)))
 }
 
 fn parse_review_bound(raw: &str) -> Result<chrono::DateTime<chrono::Utc>, String> {
@@ -1448,17 +1455,25 @@ async fn handle_review_findings_record(host: &Host, caller: &Caller, args: Value
         Err(e) => return *e,
     };
     let task_id_str = task_card.id.to_string();
-    let ledger_path = host
-        .options()
-        .data_dir
-        .join(REVIEW_FINDINGS_DIR)
-        .join(filename);
+    let ledger_dir = host.options().data_dir.join(REVIEW_FINDINGS_DIR);
+    let ledger_path = ledger_dir.join(filename);
+    let legacy_ledger_path = ledger_dir.join(legacy_review_task_filename(
+        caller.thread_id.as_str(),
+        task_card.id.as_str(),
+    ));
     let run_id = caller.run_id.to_string();
 
     let result = tokio::task::spawn_blocking(
         move || -> Result<(ReviewFindingsRecordMcpResult, Vec<ReviewRecordedEntry>), Box<SurfaceResult>> {
             let _guard = file_lock().lock().unwrap_or_else(|e| e.into_inner());
-            let mut ledger = load_review_ledger(&ledger_path, &task_id_str).map_err(|err| {
+            let read_path = if ledger_path.exists() {
+                &ledger_path
+            } else if legacy_ledger_path.exists() {
+                &legacy_ledger_path
+            } else {
+                &ledger_path
+            };
+            let mut ledger = load_review_ledger(read_path, &task_id_str).map_err(|err| {
                 Box::new(SurfaceResult::err(
                     ErrorCode::Internal,
                     "storage_failed",
@@ -1692,14 +1707,19 @@ async fn handle_review_findings_export(host: &Host, caller: &Caller, args: Value
     };
 
     let data_dir = host.options().data_dir.clone();
-    let mut specs: Vec<(ThreadCard, PathBuf)> = Vec::with_capacity(targets.len());
+    let ledger_dir = data_dir.join(REVIEW_FINDINGS_DIR);
+    let mut specs: Vec<(ThreadCard, PathBuf, PathBuf)> = Vec::with_capacity(targets.len());
     for card in targets {
         let filename = match safe_review_task_filename(card.id.as_str()) {
             Ok(name) => name,
             Err(err) => return (*err).into(),
         };
-        let path = data_dir.join(REVIEW_FINDINGS_DIR).join(filename);
-        specs.push((card, path));
+        let path = ledger_dir.join(filename);
+        let legacy_path = ledger_dir.join(legacy_review_task_filename(
+            caller.thread_id.as_str(),
+            card.id.as_str(),
+        ));
+        specs.push((card, path, legacy_path));
     }
 
     let single_task_requested = args.task_id.is_some();
@@ -1707,11 +1727,18 @@ async fn handle_review_findings_export(host: &Host, caller: &Caller, args: Value
         move || -> std::io::Result<Vec<(ThreadCard, PersistedReviewLedger)>> {
             let _guard = file_lock().lock().unwrap_or_else(|e| e.into_inner());
             let mut out = Vec::new();
-            for (card, path) in specs {
-                if !single_task_requested && !path.exists() {
-                    continue;
-                }
-                let ledger = load_review_ledger(&path, card.id.as_str())?;
+            for (card, path, legacy_path) in specs {
+                let read_path = if path.exists() {
+                    &path
+                } else if legacy_path.exists() {
+                    &legacy_path
+                } else {
+                    if !single_task_requested {
+                        continue;
+                    }
+                    &path
+                };
+                let ledger = load_review_ledger(read_path, card.id.as_str())?;
                 out.push((card, ledger));
             }
             Ok(out)
@@ -1857,13 +1884,6 @@ fn clean_cua_revoke_apps(
         }
     }
     Ok(out)
-}
-
-fn cua_foreground_request_id(thread: &ThreadId, run: &RunId) -> RequestId {
-    RequestId::new(format!(
-        "cua_{}",
-        crate::util::stable_id(&[thread.as_str(), "cua.foreground", run.as_str()])
-    ))
 }
 
 fn cua_attempt_id(base: &RequestId, attempt: u32) -> RequestId {
@@ -2139,7 +2159,9 @@ async fn open_cua_app_approvals(
                     context.push_str(&format!("\nPurpose: {p}"));
                 }
                 if let Some(m) = minutes {
-                    context.push_str(&format!("\nRequested duration: {m} minute(s)."));
+                    context.push_str(&format!(
+                        "\nThis approval request expires in {m} minute(s)."
+                    ));
                 }
                 context.push_str(
                     "\nApprove: this run only. Always allow this session: this conversation from now on, until revoked. Decline: not in this run.",
@@ -2178,7 +2200,9 @@ async fn open_cua_app_approvals(
                     context.push_str(&format!("\nPurpose: {p}"));
                 }
                 if let Some(m) = minutes {
-                    context.push_str(&format!("\nRequested duration: {m} minute(s)."));
+                    context.push_str(&format!(
+                        "\nThis approval request expires in {m} minute(s)."
+                    ));
                 }
                 context.push_str(
                     "\nApprove: this run only. Always allow this session: this conversation from now on, until revoked. Decline: not in this run.",
@@ -2226,98 +2250,6 @@ async fn open_cua_app_approvals(
     }
 }
 
-async fn open_cua_foreground_approval(
-    host: &Host,
-    caller: &Caller,
-    purpose: &str,
-    minutes: Option<u64>,
-    expires_at: Option<String>,
-) -> Result<CuaApprovalProgress, SurfaceResult> {
-    let _fenced = match host.fence(caller).await {
-        Ok(guard) => guard,
-        Err(e) => return Err(*e),
-    };
-    let events = read_thread_log_events(host, &caller.thread_id)
-        .await
-        .map_err(|err| {
-            SurfaceResult::err(
-                ErrorCode::Internal,
-                "storage_failed",
-                format!("Failed to read thread log for foreground approval: {err}"),
-                true,
-            )
-        })?;
-    let base = cua_foreground_request_id(&caller.thread_id, &caller.run_id);
-    let summary = clamp_chars(
-        &format!("Allow foreground computer use: {purpose}"),
-        NEEDS_YOU_SUMMARY_MAX_CHARS,
-    );
-    match cua_request_state_in(events.iter(), &base, None) {
-        CuaRequestState::Decided(AppAnswer::Deny) => Err(SurfaceResult::err(
-            ErrorCode::PermissionDenied,
-            "foreground_denied",
-            "Foreground computer use was declined in this run.",
-            false,
-        )),
-        CuaRequestState::Decided(AppAnswer::AllowOnce | AppAnswer::AlwaysAllow) => {
-            Ok(CuaApprovalProgress::AllApproved)
-        }
-        CuaRequestState::Open(existing_id) => Ok(CuaApprovalProgress::Pending {
-            first_request_id: existing_id,
-            title: summary,
-        }),
-        CuaRequestState::None | CuaRequestState::ClosedAt(_) => {
-            let next_attempt = match cua_request_state_in(events.iter(), &base, None) {
-                CuaRequestState::ClosedAt(n) => n.saturating_add(1),
-                _ => 0,
-            };
-            let id = cua_attempt_id(&base, next_attempt);
-            let mut context = format!(
-                "GOAT's computer use requests foreground desktop control for this run.\nPurpose: {purpose}"
-            );
-            if let Some(m) = minutes {
-                context.push_str(&format!("\nRequested duration: {m} minute(s)."));
-            }
-            context.push_str(
-                "\nForeground control can briefly take keyboard and pointer focus. Approve for this run or Decline.",
-            );
-            host.append(
-                &caller.thread_id,
-                vec![LogEvent::RequestOpened(RequestOpened {
-                    code_cell_approval: None,
-                    computer_use_app: None,
-                    opened_at: None,
-                    request_id: id.clone(),
-                    run_id: Some(caller.run_id.clone()),
-                    item_id: None,
-                    kind: RequestKind::Approval,
-                    summary: summary.clone(),
-                    context: Some(clamp_chars(&context, REQUEST_CONTEXT_MAX_CHARS)),
-                    options: None,
-                    recommended: None,
-                    item: None,
-                    origin: Some(RequestOrigin::Engine),
-                    expires_at,
-                    secret: None,
-                    handoff: None,
-                })],
-            )
-            .map_err(|err| {
-                SurfaceResult::err(
-                    ErrorCode::Internal,
-                    "storage_failed",
-                    format!("Failed to open foreground computer use approval: {err}"),
-                    true,
-                )
-            })?;
-            Ok(CuaApprovalProgress::Pending {
-                first_request_id: id,
-                title: summary,
-            })
-        }
-    }
-}
-
 async fn handle_computer_use_request(host: &Host, caller: &Caller, args: Value) -> SurfaceResult {
     let args: ComputerUseRequestArgs = match serde_json::from_value(args) {
         Ok(v) => v,
@@ -2360,41 +2292,12 @@ async fn handle_computer_use_request(host: &Host, caller: &Caller, args: Value) 
         if args.apps.is_some() {
             return invalid_params("apps must be omitted when foreground is true.");
         }
-        return match open_cua_foreground_approval(
-            host,
-            caller,
-            &purpose,
-            args.minutes,
-            expires_at.clone(),
-        )
-        .await
-        {
-            Ok(CuaApprovalProgress::AllApproved) => SurfaceResult::ok(json!({
-                "granted": true,
-                "purpose": purpose,
-                "apps": [],
-                "foreground": true,
-                "minutes": args.minutes,
-                "alwaysAllowedApps": always_allowed,
-                "servesComputerUseApps": serves_cua,
-            })),
-            Ok(CuaApprovalProgress::Pending {
-                first_request_id,
-                title,
-            }) => SurfaceResult::NeedsHuman {
-                handoff: Handoff {
-                    handoff_id: first_request_id.to_string(),
-                    kind: "approval".to_owned(),
-                    title,
-                    state: "open".to_owned(),
-                    expires_at,
-                    target_path: "computer_use.request".to_owned(),
-                },
-                next: None,
-                cell_abort: None,
-            },
-            Err(err_res) => err_res,
-        };
+        return SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "foreground_not_available",
+            "Whole-desktop foreground control is not available yet; pass specific app names in apps.",
+            false,
+        );
     }
 
     let requested_apps = match clean_cua_apps(args.apps) {
@@ -2402,9 +2305,7 @@ async fn handle_computer_use_request(host: &Host, caller: &Caller, args: Value) 
         Err(err_res) => return *err_res,
     };
     if requested_apps.is_empty() {
-        return invalid_params(
-            "apps must name at least one application (or set foreground: true with apps omitted).",
-        );
+        return invalid_params("apps must name at least one application.");
     }
 
     let always_keys: HashSet<String> = always_allowed.iter().map(|a| app_key(a)).collect();
@@ -4300,7 +4201,7 @@ mod tests {
             SurfaceResult::Error { ref error } if error.reason == "no_active_run"
         ));
 
-        // Foreground mode opens a foreground approval and grants after resolution.
+        // Foreground mode is honestly refused until wired into CUA/screen admission.
         let fg_req = handle_host(
             &host,
             &caller,
@@ -4313,42 +4214,15 @@ mod tests {
         )
         .await
         .unwrap();
-        let SurfaceResult::NeedsHuman {
-            handoff: fg_handoff,
-            ..
-        } = fg_req
-        else {
-            panic!("expected foreground NeedsHuman, got {fg_req:?}");
-        };
-        host.command(ClientFrame::ResolveRequest {
-            req_id: "res-fg-1".into(),
-            client_request_id: "res-fg-key-1".into(),
-            thread_id: tid.clone(),
-            request_id: RequestId::new(fg_handoff.handoff_id),
-            outcome: RequestOutcome::Accept,
-            text: None,
-            answers: None,
-            option_id: None,
-        })
-        .await
-        .unwrap();
-        let fg_granted = handle_host(
-            &host,
-            &caller,
-            "computer_use.request",
-            json!({
-                "purpose": "Focus dialog window",
-                "foreground": true,
-                "minutes": 5
-            }),
-        )
-        .await
-        .unwrap();
-        let SurfaceResult::Ok { value: fgv, .. } = fg_granted else {
-            panic!("expected foreground grant after approval, got {fg_granted:?}");
-        };
-        assert_eq!(fgv["granted"], json!(true));
-        assert_eq!(fgv["foreground"], json!(true));
+        assert!(
+            matches!(
+                fg_req,
+                SurfaceResult::Error { ref error }
+                    if error.code == ErrorCode::Unavailable
+                        && error.reason == "foreground_not_available"
+            ),
+            "expected Unavailable/foreground_not_available for foreground:true, got {fg_req:?}"
+        );
 
         // computer_use.update scope & validation:
         // 1) Refuses host-wide `enabled` toggle from thread callers.

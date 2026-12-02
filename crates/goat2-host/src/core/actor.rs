@@ -292,6 +292,14 @@ pub struct Resolution {
     pub answered_by: Option<String>,
 }
 
+/// Result of `task.cancel` on an actor across running, starting, slot-wait, preparing, and idle phases.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CancelTaskOutcome {
+    pub cancelled: bool,
+    pub status: &'static str,
+    pub stopped_run_id: Option<RunId>,
+}
+
 pub enum Msg {
     AcquireForkHead {
         id: String,
@@ -339,6 +347,12 @@ pub enum Msg {
     Stop {
         hold: bool,
         reply: Option<Reply<Option<RunId>>>,
+    },
+    /// `task.cancel`: cancels running, starting, slot-waiting, preparing, or unheld queued work,
+    /// preserving wait-child cascade and recording `reason` on `run.finished`.
+    CancelTask {
+        reason: Option<String>,
+        reply: Reply<CancelTaskOutcome>,
     },
     ResumeQueue(Reply<()>),
     /// `queued_run.start`: start this queued input now, alone, while the thread is stopped.
@@ -421,6 +435,7 @@ impl std::fmt::Debug for Msg {
             Msg::TuiReleased => "tui_released",
             Msg::SwitchProvider { .. } => "switch_provider",
             Msg::Stop { .. } => "stop",
+            Msg::CancelTask { .. } => "cancel_task",
             Msg::Interrupt { .. } => "interrupt",
             Msg::ResumeQueue(_) => "resume_queue",
             Msg::StartQueued(..) => "start_queued",
@@ -855,6 +870,7 @@ fn refuse_deleted(msg: Msg) {
         Msg::Stop {
             reply: Some(reply), ..
         } => drop(reply.send(Err(gone()))),
+        Msg::CancelTask { reply, .. } => drop(reply.send(Err(gone()))),
         Msg::ResumeQueue(reply) => drop(reply.send(Err(gone()))),
         Msg::Resolve(_, reply) => drop(reply.send(Err(gone()))),
         Msg::Queue(_, reply) => drop(reply.send(Err(gone()))),
@@ -1456,6 +1472,10 @@ impl Actor {
                 if let Some(reply) = reply {
                     let _ = reply.send(Ok(stopped));
                 }
+            }
+            Msg::CancelTask { reason, reply } => {
+                let outcome = self.cancel_task(reason).await;
+                let _ = reply.send(Ok(outcome));
             }
             Msg::ResumeQueue(reply) => {
                 let result = self.check_tui_free().await;
@@ -5710,6 +5730,97 @@ impl Actor {
                     self.interrupt_or_fence(&turn_id).await;
                 }
                 Some(run_id)
+            }
+        }
+    }
+
+    async fn cancel_task(&mut self, reason: Option<String>) -> CancelTaskOutcome {
+        if matches!(self.phase, Phase::Running(_)) {
+            self.stop_screen().await;
+        }
+        self.start_only = None;
+        let already_stopping = match &mut self.phase {
+            Phase::Running(run) => std::mem::replace(&mut run.stopping, true),
+            _ => false,
+        };
+        if matches!(&self.phase, Phase::Running(_)) {
+            self.host.runtime_update(&self.id, |rt| rt.stopping = true);
+        }
+        match &mut self.phase {
+            Phase::Idle if self.preparing => {
+                self.set_held(true);
+                CancelTaskOutcome {
+                    cancelled: true,
+                    status: "cancelled_before_start",
+                    stopped_run_id: None,
+                }
+            }
+            Phase::WaitingPermit | Phase::Starting(_) => {
+                self.set_held(true);
+                if let Some(wait) = self.permit_wait.take() {
+                    wait.abort();
+                }
+                self.host.inner.sched.withdraw(&self.id);
+                if matches!(self.phase, Phase::Starting(_)) {
+                    self.pgen += 1;
+                    self.host.revoke_tokens(&self.id);
+                }
+                self.phase = Phase::Idle;
+                self.withdraw_starts();
+                CancelTaskOutcome {
+                    cancelled: true,
+                    status: "cancelled_before_start",
+                    stopped_run_id: None,
+                }
+            }
+            Phase::Idle => {
+                let has_unheld_queued = !self.held
+                    && self
+                        .host
+                        .inner
+                        .store
+                        .fold(&self.id)
+                        .is_some_and(|f| !pending_in(&f).is_empty());
+                if has_unheld_queued {
+                    self.set_held(true);
+                    CancelTaskOutcome {
+                        cancelled: true,
+                        status: "cancelled_queued",
+                        stopped_run_id: None,
+                    }
+                } else {
+                    CancelTaskOutcome {
+                        cancelled: false,
+                        status: "not_running",
+                        stopped_run_id: None,
+                    }
+                }
+            }
+            Phase::Running(run) => {
+                if !already_stopping && run.interrupted_by.is_none() && reason.is_some() {
+                    run.interrupted_by = Some(Box::new(InterruptedBy {
+                        reason: reason.clone(),
+                        stopped_by: None,
+                    }));
+                }
+                let (run_id, turn_id) = (run.run_id.clone(), run.turn_id.clone());
+                self.stop_wait_children(&run_id);
+                if !already_stopping {
+                    if turn_id.is_empty() {
+                        self.finish_run(
+                            RunOutcome::Interrupted,
+                            reason.or_else(|| Some("cancelled".to_owned())),
+                        )
+                        .await;
+                    } else {
+                        self.interrupt_or_fence(&turn_id).await;
+                    }
+                }
+                CancelTaskOutcome {
+                    cancelled: true,
+                    status: "cancelled",
+                    stopped_run_id: Some(run_id),
+                }
             }
         }
     }
